@@ -31,7 +31,7 @@
     [
       "@semantic-release/exec",
       {
-        "generateNotesCmd": "python3 tools/release/release_notes.py draft ${nextRelease.version} --channel \"${nextRelease.channel || 'stable'}\" --refresh && python3 tools/release/release_notes.py render ${nextRelease.version} --github",
+        "generateNotesCmd": "sh -c 'set -- \"$2\" --channel \"$3\" ${1:+--since} ${1:+\"$1\"} --refresh; python3 tools/release/release_notes.py draft \"$@\" && python3 tools/release/release_notes.py render \"$1\" --github' -- \"${lastRelease.gitHead || ''}\" \"${nextRelease.version}\" \"${nextRelease.channel || 'stable'}\"",
         "prepareCmd": "bash tools/release/bump-version.sh ${nextRelease.version} && python3 tools/release/release_notes.py render ${nextRelease.version} --changelog"
       }
     ],
