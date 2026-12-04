@@ -51,3 +51,6 @@ PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──�
 - **Zéro `ffprobe` dans les scans :** `crates/probe` lit les en-têtes MKV/MP4 directement en Rust.
 - **UI embarquée (`web/`) :** React + Vite + TanStack Router/Query + Tailwind compilé en statique et embarqué via `rust-embed` (zéro Node.js au runtime).
 - **Site compagnon (`site/`) :** `caramel.video` en TanStack Start sur Cloudflare Workers.
+- **Design & Maquettes (Kite) :** https://kite.new/p/8jxb3pd62kxkr7qc
+- **Skills d'agents :** copiés et figés dans `.claude/skills/` (avec leurs licences) ; `CLAUDE.md` l'emporte toujours.
+- **Relecture :** suivre `REVIEW.md` ; 1 passe Bugbot à l'ouverture (`.cursor/config/bugbot.yaml`), puis relecture locale (`Relu: <sha>`).

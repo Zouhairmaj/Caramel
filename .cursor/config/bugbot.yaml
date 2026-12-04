@@ -1,0 +1,5 @@
+# Une seule passe automatique Bugbot par PR (à l'ouverture) — règle Kinomo/Caramel.
+# Les commits suivants sont relus en local par un agent indépendant (`Relu: <sha>`).
+auto_review:
+  enabled: true
+  review_on_push: false
