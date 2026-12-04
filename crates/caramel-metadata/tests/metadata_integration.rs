@@ -1,0 +1,634 @@
+use std::fs;
+use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use caramel_core::CreditRole;
+use caramel_metadata::{
+    ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, MetadataResolver, MetadataSource, NfoKind,
+    POSTER_MAX_WIDTH, TmdbClient, TmdbConfig, discover_local_artwork, find_episode_nfo,
+    find_movie_nfo, find_series_nfo, parse_nfo_str,
+};
+use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+use serde::Deserialize;
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+fn make_png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut img = RgbaImage::new(width, height);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255]);
+    }
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, ImageFormat::Png)
+        .expect("encode test PNG");
+    buf.into_inner()
+}
+
+fn make_jpeg_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut img = RgbImage::new(width, height);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = Rgb([((x * 3) % 256) as u8, ((y * 5) % 256) as u8, 90]);
+    }
+    let mut buf = Cursor::new(Vec::new());
+    img.write_to(&mut buf, ImageFormat::Jpeg)
+        .expect("encode test JPEG");
+    buf.into_inner()
+}
+
+fn assert_webp_magic(bytes: &[u8]) {
+    assert!(
+        bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "expected RIFF....WEBP magic bytes, got {:?}",
+        &bytes[..bytes.len().min(12)]
+    );
+}
+
+#[test]
+fn parses_movie_nfo_with_director_always_before_actors() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<movie>
+  <title>Dune: Part Two</title>
+  <originaltitle>Dune: Part Two</originaltitle>
+  <sorttitle>Dune 02</sorttitle>
+  <year>2024</year>
+  <plot>Paul Atreides unites with Chani and the Fremen while seeking revenge.</plot>
+  <outline>Short outline that should not override plot.</outline>
+  <tagline>Long live the fighters.</tagline>
+  <runtime>166</runtime>
+  <ratings>
+    <rating name="imdb" max="10" default="true">
+      <value>8.5</value>
+      <votes>500000</votes>
+    </rating>
+  </ratings>
+  <uniqueid type="tmdb" default="true">693134</uniqueid>
+  <uniqueid type="imdb">tt15239678</uniqueid>
+  <set>
+    <name>Dune Collection</name>
+    <overview>Frank Herbert's sci-fi saga.</overview>
+  </set>
+  <actor>
+    <name>Timothée Chalamet</name>
+    <role>Paul Atreides</role>
+    <order>0</order>
+    <thumb>https://image.tmdb.org/t/p/original/timothee.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Zendaya</name>
+    <role>Chani</role>
+    <order>1</order>
+  </actor>
+  <director>Denis Villeneuve</director>
+</movie>"#;
+
+    let meta = parse_nfo_str(xml).expect("parse movie NFO");
+
+    assert_eq!(meta.kind, Some(NfoKind::Movie));
+    assert_eq!(meta.title.as_deref(), Some("Dune: Part Two"));
+    assert_eq!(meta.original_title.as_deref(), Some("Dune: Part Two"));
+    assert_eq!(meta.sort_title.as_deref(), Some("Dune 02"));
+    assert_eq!(meta.year, Some(2024));
+    assert_eq!(
+        meta.overview.as_deref(),
+        Some("Paul Atreides unites with Chani and the Fremen while seeking revenge.")
+    );
+    assert_eq!(meta.tagline.as_deref(), Some("Long live the fighters."));
+    assert_eq!(meta.runtime_seconds, Some(166 * 60));
+    assert_eq!(meta.rating, Some(8.5));
+    assert_eq!(meta.tmdb_id, Some(693_134));
+    assert_eq!(meta.imdb_id.as_deref(), Some("tt15239678"));
+    assert_eq!(meta.collection_name.as_deref(), Some("Dune Collection"));
+    assert_eq!(
+        meta.collection_overview.as_deref(),
+        Some("Frank Herbert's sci-fi saga.")
+    );
+
+    // CRITICAL UI RULE: Director MUST appear first even though <actor> preceded <director> in XML.
+    assert_eq!(meta.credits.len(), 3);
+    assert_eq!(meta.credits[0].role, CreditRole::Director);
+    assert_eq!(meta.credits[0].person_name, "Denis Villeneuve");
+    assert_eq!(meta.credits[0].display_order, 0);
+
+    assert_eq!(meta.credits[1].role, CreditRole::Actor);
+    assert_eq!(meta.credits[1].person_name, "Timothée Chalamet");
+    assert_eq!(
+        meta.credits[1].character_name.as_deref(),
+        Some("Paul Atreides")
+    );
+    assert_eq!(meta.credits[1].display_order, 1);
+
+    assert_eq!(meta.credits[2].role, CreditRole::Actor);
+    assert_eq!(meta.credits[2].person_name, "Zendaya");
+    assert_eq!(meta.credits[2].character_name.as_deref(), Some("Chani"));
+    assert_eq!(meta.credits[2].display_order, 2);
+}
+
+#[test]
+fn parses_tvshow_and_episode_nfo_with_creator_first() {
+    let tvshow_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tvshow>
+  <title>Severance</title>
+  <premiered>2022-02-18</premiered>
+  <outline>Mark leads a team of office workers whose memories have been surgically divided.</outline>
+  <rating>8.7</rating>
+  <tmdbid>95396</tmdbid>
+  <imdbid>tt11280740</imdbid>
+  <actor>
+    <name>Adam Scott</name>
+    <role>Mark Scout</role>
+    <order>0</order>
+  </actor>
+  <creator>Dan Erickson</creator>
+</tvshow>"#;
+
+    let show = parse_nfo_str(tvshow_xml).expect("parse tvshow NFO");
+    assert_eq!(show.kind, Some(NfoKind::TvShow));
+    assert_eq!(show.title.as_deref(), Some("Severance"));
+    assert_eq!(show.year, Some(2022));
+    assert_eq!(show.tmdb_id, Some(95_396));
+    assert_eq!(show.imdb_id.as_deref(), Some("tt11280740"));
+    assert_eq!(show.rating, Some(8.7));
+
+    // Creator MUST appear before Actor.
+    assert_eq!(show.credits.len(), 2);
+    assert_eq!(show.credits[0].role, CreditRole::Creator);
+    assert_eq!(show.credits[0].person_name, "Dan Erickson");
+    assert_eq!(show.credits[1].role, CreditRole::Actor);
+    assert_eq!(show.credits[1].person_name, "Adam Scott");
+
+    let episode_xml = r#"<episodedetails>
+  <title>Good News About Hell</title>
+  <season>1</season>
+  <episode>1</episode>
+  <aired>2022-02-18</aired>
+  <plot>Mark is promoted to lead a team of employees.</plot>
+  <actor><name>Britt Lower</name><role>Helly R.</role></actor>
+  <director>Ben Stiller</director>
+</episodedetails>"#;
+
+    let ep = parse_nfo_str(episode_xml).expect("parse episode NFO");
+    assert_eq!(ep.kind, Some(NfoKind::Episode));
+    assert_eq!(ep.season_number, Some(1));
+    assert_eq!(ep.episode_number, Some(1));
+    assert_eq!(ep.credits[0].role, CreditRole::Director);
+    assert_eq!(ep.credits[0].person_name, "Ben Stiller");
+    assert_eq!(ep.credits[1].role, CreditRole::Actor);
+}
+
+#[test]
+fn discovers_local_artwork_and_caches_resized_webp() {
+    let dir = TempDir::new().expect("temp dir");
+    let media_dir = dir.path().join("Inception (2010)");
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&media_dir).expect("create media dir");
+
+    let video_path = media_dir.join("Inception (2010).mkv");
+    fs::write(&video_path, b"fake-mkv").expect("write video stub");
+
+    // Oversized local poster (1200x1800 JPEG) and backdrop (2400x1350 PNG).
+    let poster_src = media_dir.join("Inception (2010)-poster.jpg");
+    let backdrop_src = media_dir.join("fanart.png");
+    fs::write(&poster_src, make_jpeg_bytes(1200, 1800)).expect("write poster");
+    fs::write(&backdrop_src, make_png_bytes(2400, 1350)).expect("write fanart");
+
+    // Also test generic movie.nfo vs stem.nfo discovery.
+    let movie_nfo = media_dir.join("movie.nfo");
+    fs::write(&movie_nfo, "<movie><title>Inception</title></movie>").expect("write movie.nfo");
+    assert_eq!(find_movie_nfo(&video_path), Some(movie_nfo));
+
+    let local_art = discover_local_artwork(&video_path);
+    assert_eq!(local_art.poster.as_deref(), Some(poster_src.as_path()));
+    assert_eq!(local_art.backdrop.as_deref(), Some(backdrop_src.as_path()));
+
+    let cache = ArtworkCache::new(&cache_dir);
+    let media_id = Uuid::new_v4();
+
+    let cached_poster = cache
+        .cache_from_file(media_id, ArtworkKind::Poster, &poster_src)
+        .expect("cache poster as webp");
+    let cached_backdrop = cache
+        .cache_from_file(media_id, ArtworkKind::Backdrop, &backdrop_src)
+        .expect("cache backdrop as webp");
+
+    assert_eq!(
+        cached_poster,
+        cache_dir
+            .join("artwork")
+            .join(format!("{media_id}_poster.webp"))
+    );
+    assert_eq!(
+        cached_backdrop,
+        cache_dir
+            .join("artwork")
+            .join(format!("{media_id}_backdrop.webp"))
+    );
+
+    let poster_webp_bytes = fs::read(&cached_poster).expect("read cached poster");
+    let backdrop_webp_bytes = fs::read(&cached_backdrop).expect("read cached backdrop");
+    assert_webp_magic(&poster_webp_bytes);
+    assert_webp_magic(&backdrop_webp_bytes);
+
+    let decoded_poster = image::load_from_memory(&poster_webp_bytes).expect("decode poster webp");
+    assert_eq!(decoded_poster.width(), POSTER_MAX_WIDTH);
+    assert_eq!(decoded_poster.height(), 900);
+
+    let decoded_backdrop =
+        image::load_from_memory(&backdrop_webp_bytes).expect("decode backdrop webp");
+    assert_eq!(decoded_backdrop.width(), BACKDROP_MAX_WIDTH);
+    assert_eq!(decoded_backdrop.height(), 1080);
+
+    // Ensure atomic rename left zero .tmp files behind.
+    let leftover_tmp: Vec<_> = fs::read_dir(cache.artwork_dir())
+        .expect("read artwork dir")
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert!(leftover_tmp.is_empty(), "found leftover .tmp files");
+}
+
+#[derive(Clone)]
+struct MockTmdbState {
+    image_hits: Arc<AtomicUsize>,
+    poster_jpeg: Vec<u8>,
+    backdrop_png: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    query: String,
+}
+
+async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
+    let image_hits = Arc::new(AtomicUsize::new(0));
+    let state = MockTmdbState {
+        image_hits: Arc::clone(&image_hits),
+        poster_jpeg: make_jpeg_bytes(900, 1350),
+        backdrop_png: make_png_bytes(2000, 1125),
+    };
+
+    let app = Router::new()
+        .route(
+            "/3/search/movie",
+            get(|Query(q): Query<SearchQuery>| async move {
+                if q.query.to_lowercase().contains("interstellar") {
+                    axum::Json(json!({
+                        "results": [{
+                            "id": 157336,
+                            "title": "Interstellar",
+                            "original_title": "Interstellar",
+                            "release_date": "2014-11-05",
+                            "poster_path": "/interstellar_poster.jpg",
+                            "backdrop_path": "/interstellar_backdrop.png"
+                        }]
+                    }))
+                } else {
+                    axum::Json(json!({ "results": [] }))
+                }
+            }),
+        )
+        .route(
+            "/3/movie/{id}",
+            get(|AxumPath(id): AxumPath<i64>| async move {
+                if id == 157_336 {
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "id": 157336,
+                            "imdb_id": "tt0816692",
+                            "title": "Interstellar",
+                            "original_title": "Interstellar",
+                            "release_date": "2014-11-05",
+                            "overview": "A team of explorers travel through a wormhole in space.",
+                            "tagline": "Mankind was born on Earth. It was never meant to die here.",
+                            "runtime": 169,
+                            "vote_average": 8.4,
+                            "poster_path": "/interstellar_poster.jpg",
+                            "backdrop_path": "/interstellar_backdrop.png",
+                            "belongs_to_collection": {
+                                "id": 999001,
+                                "name": "Nolan Sci-Fi Saga",
+                                "poster_path": "/saga_poster.jpg",
+                                "backdrop_path": "/saga_backdrop.jpg"
+                            },
+                            "credits": {
+                                "cast": [
+                                    {
+                                        "name": "Matthew McConaughey",
+                                        "character": "Cooper",
+                                        "profile_path": "/mcconaughey.jpg",
+                                        "order": 0
+                                    },
+                                    {
+                                        "name": "Anne Hathaway",
+                                        "character": "Brand",
+                                        "profile_path": "/hathaway.jpg",
+                                        "order": 1
+                                    }
+                                ],
+                                "crew": [
+                                    {
+                                        "name": "Hans Zimmer",
+                                        "job": "Original Music Composer",
+                                        "profile_path": "/zimmer.jpg"
+                                    },
+                                    {
+                                        "name": "Christopher Nolan",
+                                        "job": "Director",
+                                        "profile_path": "/nolan.jpg"
+                                    }
+                                ]
+                            }
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        )
+        .route(
+            "/3/search/tv",
+            get(|Query(q): Query<SearchQuery>| async move {
+                if q.query.to_lowercase().contains("andor") {
+                    axum::Json(json!({
+                        "results": [{
+                            "id": 83867,
+                            "name": "Andor",
+                            "original_name": "Andor",
+                            "first_air_date": "2022-09-21",
+                            "poster_path": "/andor_poster.jpg",
+                            "backdrop_path": "/andor_backdrop.png"
+                        }]
+                    }))
+                } else {
+                    axum::Json(json!({ "results": [] }))
+                }
+            }),
+        )
+        .route(
+            "/3/tv/{id}",
+            get(|AxumPath(id): AxumPath<i64>| async move {
+                if id == 83_867 {
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "id": 83867,
+                            "name": "Andor",
+                            "original_name": "Andor",
+                            "first_air_date": "2022-09-21",
+                            "overview": "In an era filled with danger, Cassian Andor embarks on a path destined to turn him into a rebel hero.",
+                            "tagline": "The rebellion begins.",
+                            "episode_run_time": [45],
+                            "vote_average": 8.3,
+                            "poster_path": "/andor_poster.jpg",
+                            "backdrop_path": "/andor_backdrop.png",
+                            "external_ids": { "imdb_id": "tt9253284" },
+                            "created_by": [
+                                { "name": "Tony Gilroy", "profile_path": "/gilroy.jpg" }
+                            ],
+                            "credits": {
+                                "cast": [
+                                    { "name": "Diego Luna", "character": "Cassian Andor", "order": 0 }
+                                ],
+                                "crew": []
+                            }
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        )
+        .route(
+            "/t/p/{size}/{file}",
+            get(
+                |State(state): State<MockTmdbState>,
+                 AxumPath((_size, file)): AxumPath<(String, String)>| async move {
+                    state.image_hits.fetch_add(1, Ordering::SeqCst);
+                    if file.ends_with(".png") {
+                        (StatusCode::OK, state.backdrop_png.clone()).into_response()
+                    } else {
+                        (StatusCode::OK, state.poster_jpeg.clone()).into_response()
+                    }
+                },
+            ),
+        )
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock TMDB listener");
+    let addr = listener.local_addr().expect("mock TMDB local addr");
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve mock TMDB");
+    });
+
+    (format!("http://{addr}"), image_hits)
+}
+
+#[tokio::test]
+async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
+    let (base, image_hits) = start_mock_tmdb().await;
+    let dir = TempDir::new().expect("temp dir");
+    let movie_dir = dir.path().join("Interstellar");
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&movie_dir).expect("create movie dir");
+
+    let movie_file = movie_dir.join("Interstellar (2014).mkv");
+    fs::write(&movie_file, b"stub").expect("write stub");
+
+    let client = TmdbClient::new(
+        TmdbConfig::new("test-key")
+            .with_base_url(format!("{base}/3"))
+            .with_image_base_url(format!("{base}/t/p"))
+            .with_min_request_interval(Duration::ZERO),
+    )
+    .expect("create TMDB client");
+
+    let resolver = MetadataResolver::new(&cache_dir, Some(client));
+    let media_id = Uuid::new_v4();
+
+    let resolved = resolver
+        .resolve_movie(media_id, &movie_file, "Interstellar", Some(2014))
+        .await
+        .expect("resolve movie from mock TMDB");
+
+    assert_eq!(resolved.source, MetadataSource::TmdbOnly);
+    assert_eq!(resolved.title, "Interstellar");
+    assert_eq!(resolved.year, Some(2014));
+    assert_eq!(resolved.tmdb_id, Some(157_336));
+    assert_eq!(resolved.imdb_id.as_deref(), Some("tt0816692"));
+    assert_eq!(resolved.runtime_seconds, Some(169 * 60));
+
+    let saga = resolved.collection.as_ref().expect("collection extracted");
+    assert_eq!(saga.tmdb_id, Some(999_001));
+    assert_eq!(saga.name, "Nolan Sci-Fi Saga");
+
+    // Director MUST be first, before Matthew McConaughey and Anne Hathaway.
+    assert_eq!(resolved.credits.len(), 3);
+    assert_eq!(resolved.credits[0].role, CreditRole::Director);
+    assert_eq!(resolved.credits[0].person_name, "Christopher Nolan");
+    assert_eq!(resolved.credits[1].role, CreditRole::Actor);
+    assert_eq!(resolved.credits[1].person_name, "Matthew McConaughey");
+    assert_eq!(resolved.credits[2].role, CreditRole::Actor);
+    assert_eq!(resolved.credits[2].person_name, "Anne Hathaway");
+
+    // Verify conversion to caramel-core PersonCredit preserves ordering.
+    let db_credits = resolved.to_person_credits(media_id);
+    assert_eq!(db_credits[0].role, CreditRole::Director);
+    assert_eq!(db_credits[0].media_item_id, media_id);
+
+    // Poster & backdrop downloaded and cached as WebP.
+    let poster_path = resolved.poster_path.expect("cached poster");
+    let backdrop_path = resolved.backdrop_path.expect("cached backdrop");
+    assert_webp_magic(&fs::read(&poster_path).expect("read cached poster"));
+    assert_webp_magic(&fs::read(&backdrop_path).expect("read cached backdrop"));
+    assert_eq!(image_hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first() {
+    let (base, image_hits) = start_mock_tmdb().await;
+    let dir = TempDir::new().expect("temp dir");
+    let movie_dir = dir.path().join("Interstellar");
+    let series_dir = dir.path().join("Andor");
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&movie_dir).expect("create movie dir");
+    fs::create_dir_all(&series_dir).expect("create series dir");
+
+    let movie_file = movie_dir.join("Interstellar.mkv");
+    fs::write(&movie_file, b"stub").expect("write stub");
+    fs::write(
+        movie_dir.join("Interstellar.nfo"),
+        r#"<movie>
+  <title>Interstellar (Custom Local Title)</title>
+  <tmdbid>157336</tmdbid>
+</movie>"#,
+    )
+    .expect("write local nfo");
+    // Local poster exists, backdrop does not → local poster wins (no remote poster download),
+    // backdrop falls back to TMDB!
+    fs::write(movie_dir.join("poster.png"), make_png_bytes(400, 600)).expect("write local poster");
+
+    let client = TmdbClient::new(
+        TmdbConfig::new("test-key")
+            .with_base_url(format!("{base}/3"))
+            .with_image_base_url(format!("{base}/t/p"))
+            .with_min_request_interval(Duration::ZERO),
+    )
+    .expect("create TMDB client");
+
+    let resolver = MetadataResolver::new(&cache_dir, Some(client));
+    let movie_id = Uuid::new_v4();
+
+    let movie = resolver
+        .resolve_movie(movie_id, &movie_file, "Interstellar", Some(2014))
+        .await
+        .expect("resolve merged movie");
+
+    assert_eq!(movie.source, MetadataSource::Merged);
+    // Local title wins over TMDB title.
+    assert_eq!(movie.title, "Interstellar (Custom Local Title)");
+    // Missing overview & tagline are enriched from TMDB.
+    assert_eq!(
+        movie.tagline.as_deref(),
+        Some("Mankind was born on Earth. It was never meant to die here.")
+    );
+    // Only backdrop was downloaded from TMDB (local poster had priority).
+    assert_eq!(image_hits.load(Ordering::SeqCst), 1);
+
+    let cached_poster_bytes = fs::read(movie.poster_path.expect("poster")).expect("read poster");
+    assert_webp_magic(&cached_poster_bytes);
+    let img = image::load_from_memory(&cached_poster_bytes).expect("decode local poster webp");
+    // 400x600 local poster was not upscaled and came from local file, not 900x1350 TMDB poster.
+    assert_eq!(img.width(), 400);
+    assert_eq!(img.height(), 600);
+
+    // Also verify TV series resolution puts Creator first.
+    let series_id = Uuid::new_v4();
+    let series = resolver
+        .resolve_series(series_id, &series_dir, "Andor", Some(2022))
+        .await
+        .expect("resolve TV series");
+
+    assert_eq!(series.source, MetadataSource::TmdbOnly);
+    assert_eq!(series.title, "Andor");
+    assert_eq!(series.imdb_id.as_deref(), Some("tt9253284"));
+    assert_eq!(series.credits.len(), 2);
+    assert_eq!(series.credits[0].role, CreditRole::Creator);
+    assert_eq!(series.credits[0].person_name, "Tony Gilroy");
+    assert_eq!(series.credits[1].role, CreditRole::Actor);
+    assert_eq!(series.credits[1].person_name, "Diego Luna");
+}
+
+#[tokio::test]
+async fn works_gracefully_offline_without_tmdb_api_key() {
+    let dir = TempDir::new().expect("temp dir");
+    let series_dir = dir.path().join("Dark");
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&series_dir).expect("create series dir");
+
+    let tvshow_nfo = series_dir.join("tvshow.nfo");
+    fs::write(
+        &tvshow_nfo,
+        r#"<tvshow>
+  <title>Dark</title>
+  <year>2017</year>
+  <actor><name>Louis Hofmann</name><role>Jonas Kahnwald</role></actor>
+  <creator>Baran bo Odar, Jantje Friese</creator>
+</tvshow>"#,
+    )
+    .expect("write tvshow.nfo");
+
+    assert_eq!(find_series_nfo(&series_dir), Some(tvshow_nfo));
+
+    let ep_path = series_dir.join("Dark S01E01.mkv");
+    let ep_nfo = series_dir.join("Dark S01E01.nfo");
+    fs::write(&ep_path, b"stub").expect("write ep");
+    fs::write(
+        &ep_nfo,
+        "<episodedetails><title>Secrets</title></episodedetails>",
+    )
+    .expect("write ep nfo");
+    assert_eq!(find_episode_nfo(&ep_path), Some(ep_nfo));
+
+    // Offline resolver (`tmdb: None`) works with zero network calls.
+    let resolver = MetadataResolver::new(&cache_dir, None);
+    let resolved = resolver
+        .resolve_series(Uuid::new_v4(), &series_dir, "Dark", None)
+        .await
+        .expect("offline resolve");
+
+    assert_eq!(resolved.source, MetadataSource::LocalOnly);
+    assert_eq!(resolved.title, "Dark");
+    assert_eq!(resolved.year, Some(2017));
+    assert_eq!(resolved.credits.len(), 3);
+    assert_eq!(resolved.credits[0].role, CreditRole::Creator);
+    assert_eq!(resolved.credits[0].person_name, "Baran bo Odar");
+    assert_eq!(resolved.credits[1].role, CreditRole::Creator);
+    assert_eq!(resolved.credits[1].person_name, "Jantje Friese");
+    assert_eq!(resolved.credits[2].role, CreditRole::Actor);
+    assert_eq!(resolved.credits[2].person_name, "Louis Hofmann");
+
+    // Completely bare file with no NFO and no TMDB falls back gracefully.
+    let bare_file = dir.path().join("Home Video.mp4");
+    fs::write(&bare_file, b"stub").expect("write bare file");
+    let fallback = resolver
+        .resolve_movie(Uuid::new_v4(), &bare_file, "Home Video", Some(2025))
+        .await
+        .expect("offline fallback");
+    assert_eq!(fallback.source, MetadataSource::Fallback);
+    assert_eq!(fallback.title, "Home Video");
+    assert_eq!(fallback.year, Some(2025));
+}
