@@ -1,5 +1,6 @@
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   CheckCircle2,
@@ -7,28 +8,51 @@ import {
   Minimize,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Subtitles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMediaItem, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
 import { MediaArtwork } from '@/components/MediaArtwork';
+
+const PROGRESS_SAVE_INTERVAL_MS = 5000;
+const COMPLETED_THRESHOLD_RATIO = 0.95;
+
+function buildStreamUrl(
+  baseUrl: string | undefined,
+  audioId: string,
+  episodeId?: string,
+): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const parsed = new URL(baseUrl, window.location.origin);
+    if (audioId) parsed.searchParams.set('audio', audioId);
+    if (episodeId) parsed.searchParams.set('episode', episodeId);
+    return parsed.toString();
+  } catch {
+    return baseUrl;
+  }
+}
 
 export function PlayerPage() {
   const { id } = useParams({ from: '/play/$id' });
   const search = useSearch({ from: '/play/$id' });
   const navigate = useNavigate();
 
-  const { data: item } = useMediaItem(id);
+  const { data: item, isLoading } = useMediaItem(id);
   const { mutate: saveProgress } = useUpdateProgress();
 
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideHudTimerRef = useRef<number | null>(null);
+  const initializedKeyRef = useRef<string | null>(null);
+  const currentTimeRef = useRef<number>(0);
+  const playbackMetaRef = useRef<{ mediaId: string; episodeId?: string } | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
@@ -40,14 +64,66 @@ export function PlayerPage() {
   const [trackMenuOpen, setTrackMenuOpen] = useState(false);
   const [selectedAudioId, setSelectedAudioId] = useState<string>('');
   const [selectedSubtitleId, setSelectedSubtitleId] = useState<string>('off');
-  const [hasRealStream, setHasRealStream] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
 
-  // Initialize state from loaded media item & route search params
+  const activeEpisode = useMemo(() => {
+    if (!item || item.type !== 'show' || !item.episodes || item.episodes.length === 0) {
+      return undefined;
+    }
+    if (search.episode) {
+      return item.episodes.find((ep) => ep.id === search.episode) ?? item.episodes[0];
+    }
+    return undefined;
+  }, [item, search.episode]);
+
+  const playbackKey = item ? (activeEpisode ? `${item.id}:${activeEpisode.id}` : item.id) : null;
+  const hasRealStream = Boolean(item?.streamUrl);
+
+  const effectiveStreamUrl = useMemo(
+    () => buildStreamUrl(item?.streamUrl, selectedAudioId, activeEpisode?.id),
+    [item?.streamUrl, selectedAudioId, activeEpisode?.id],
+  );
+
+  // Keep refs in sync for interval, pause, and unmount saves
   useEffect(() => {
-    if (!item) return;
-    setDuration(item.durationSeconds);
-    setCurrentTime(item.progressSeconds ?? 0);
-    setHasRealStream(Boolean(item.streamUrl));
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
+
+  useEffect(() => {
+    if (item) {
+      playbackMetaRef.current = { mediaId: item.id, episodeId: activeEpisode?.id };
+    } else {
+      playbackMetaRef.current = null;
+    }
+  }, [item, activeEpisode?.id]);
+
+  const persistCurrentProgress = useCallback(() => {
+    const meta = playbackMetaRef.current;
+    if (!meta || currentTimeRef.current <= 0) return;
+    saveProgress({
+      mediaId: meta.mediaId,
+      progressSeconds: currentTimeRef.current,
+      episodeId: meta.episodeId,
+    });
+  }, [saveProgress]);
+
+  // Initialize playback state ONLY when the active media/episode changes (not on query refetch)
+  useEffect(() => {
+    if (!item || !playbackKey) return;
+    if (initializedKeyRef.current === playbackKey) return;
+    initializedKeyRef.current = playbackKey;
+
+    const targetDuration = activeEpisode?.durationSeconds ?? item.durationSeconds;
+    const rawProgress = activeEpisode?.progressSeconds ?? item.progressSeconds ?? 0;
+    const isCompleted =
+      targetDuration > 0 && rawProgress >= targetDuration * COMPLETED_THRESHOLD_RATIO;
+    const startPosition = isCompleted ? 0 : rawProgress;
+
+    setDuration(targetDuration);
+    setCurrentTime(startPosition);
+    currentTimeRef.current = startPosition;
+    setStreamError(null);
+    setIsPlaying(true);
 
     const defaultAudio =
       item.audioTracks.find((t) => t.id === search.audio) ??
@@ -60,7 +136,43 @@ export function PlayerPage() {
 
     setSelectedAudioId(defaultAudio?.id ?? '');
     setSelectedSubtitleId(defaultSub?.id ?? 'off');
-  }, [item, search.audio, search.sub]);
+  }, [item, playbackKey, activeEpisode, search.audio, search.sub]);
+
+  // Periodic progress save every 5s while playing + immediate save on unmount
+  useEffect(() => {
+    if (!isPlaying || !playbackKey || streamError) return;
+    const interval = window.setInterval(() => {
+      persistCurrentProgress();
+    }, PROGRESS_SAVE_INTERVAL_MS);
+    return () => window.clearInterval(interval);
+  }, [isPlaying, playbackKey, streamError, persistCurrentProgress]);
+
+  useEffect(() => {
+    return () => {
+      persistCurrentProgress();
+    };
+  }, [persistCurrentProgress]);
+
+  // Wire selectedSubtitleId to HTML5 <video> textTracks when present
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !video.textTracks || video.textTracks.length === 0) return;
+    const chosenSub = item?.subtitleTracks.find((t) => t.id === selectedSubtitleId);
+
+    for (let i = 0; i < video.textTracks.length; i += 1) {
+      const track = video.textTracks[i];
+      if (!track) continue;
+      if (selectedSubtitleId === 'off' || !chosenSub) {
+        track.mode = 'disabled';
+      } else {
+        const matches =
+          track.id === chosenSub.id ||
+          track.label.toLowerCase() === chosenSub.title.toLowerCase() ||
+          track.language.toLowerCase() === chosenSub.languageCode.toLowerCase();
+        track.mode = matches ? 'showing' : 'disabled';
+      }
+    }
+  }, [selectedSubtitleId, item]);
 
   // Auto-hide HUD while playing
   const revealHud = useCallback(() => {
@@ -68,12 +180,12 @@ export function PlayerPage() {
     if (hideHudTimerRef.current) {
       window.clearTimeout(hideHudTimerRef.current);
     }
-    if (isPlaying && !trackMenuOpen) {
+    if (isPlaying && !trackMenuOpen && !streamError) {
       hideHudTimerRef.current = window.setTimeout(() => {
         setHudVisible(false);
       }, 3000);
     }
-  }, [isPlaying, trackMenuOpen]);
+  }, [isPlaying, trackMenuOpen, streamError]);
 
   useEffect(() => {
     revealHud();
@@ -86,7 +198,7 @@ export function PlayerPage() {
 
   // Preview timer when no backend stream URL is attached yet
   useEffect(() => {
-    if (hasRealStream || !isPlaying || duration <= 0) return;
+    if (hasRealStream || !isPlaying || duration <= 0 || streamError) return;
     const interval = window.setInterval(() => {
       setCurrentTime((prev) => {
         if (prev + 1 >= duration) {
@@ -97,37 +209,37 @@ export function PlayerPage() {
       });
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [hasRealStream, isPlaying, duration]);
-
-  // Persist progress periodically
-  useEffect(() => {
-    if (!item || currentTime <= 0) return;
-    const handle = window.setTimeout(() => {
-      saveProgress({ mediaId: item.id, progressSeconds: currentTime });
-    }, 1500);
-    return () => window.clearTimeout(handle);
-  }, [item, currentTime, saveProgress]);
+  }, [hasRealStream, isPlaying, duration, streamError]);
 
   const togglePlay = useCallback(() => {
+    if (streamError) return;
     const video = videoRef.current;
     if (hasRealStream && video) {
       if (video.paused) {
-        void video.play();
+        void video.play().catch(() => {
+          setStreamError('Unable to start video playback.');
+          setIsPlaying(false);
+        });
         setIsPlaying(true);
       } else {
         video.pause();
         setIsPlaying(false);
+        persistCurrentProgress();
       }
     } else {
-      setIsPlaying((prev) => !prev);
+      setIsPlaying((prev) => {
+        if (prev) persistCurrentProgress();
+        return !prev;
+      });
     }
     revealHud();
-  }, [hasRealStream, revealHud]);
+  }, [hasRealStream, persistCurrentProgress, revealHud, streamError]);
 
   const seekTo = useCallback(
     (nextSeconds: number) => {
       const clamped = Math.max(0, Math.min(duration, nextSeconds));
       setCurrentTime(clamped);
+      currentTimeRef.current = clamped;
       if (hasRealStream && videoRef.current) {
         videoRef.current.currentTime = clamped;
       }
@@ -165,6 +277,19 @@ export function PlayerPage() {
     revealHud();
   }, [revealHud]);
 
+  const handleRetryStream = () => {
+    setStreamError(null);
+    const video = videoRef.current;
+    if (video) {
+      video.load();
+      void video.play().catch(() => {
+        setStreamError('Stream failed to load. Verify your server connection and file path.');
+        setIsPlaying(false);
+      });
+      setIsPlaying(true);
+    }
+  };
+
   useEffect(() => {
     const onFullscreenChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -188,10 +313,10 @@ export function PlayerPage() {
         togglePlay();
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
-        seekTo(currentTime + 10);
+        seekTo(currentTimeRef.current + 10);
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        seekTo(currentTime - 10);
+        seekTo(currentTimeRef.current - 10);
       } else if (event.key.toLowerCase() === 'm') {
         event.preventDefault();
         toggleMute();
@@ -206,12 +331,9 @@ export function PlayerPage() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentTime, seekTo, toggleFullscreen, toggleMute, togglePlay, trackMenuOpen]);
+  }, [seekTo, toggleFullscreen, toggleMute, togglePlay, trackMenuOpen]);
 
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
-  const activeSubtitle = item?.subtitleTracks.find((t) => t.id === selectedSubtitleId);
-
-  if (!item) {
+  if (isLoading) {
     return (
       <div className="flex h-screen items-center justify-center bg-black text-white">
         <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-[#F0A04B]" />
@@ -219,40 +341,74 @@ export function PlayerPage() {
     );
   }
 
+  if (!item) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center bg-[#0A0A0B] px-6 text-center">
+        <h1 className="text-2xl font-semibold text-white">Media not found</h1>
+        <p className="mt-2 text-sm text-white/55">
+          We couldn&apos;t find this title in your Caramel library.
+        </p>
+        <Link
+          to="/"
+          className="mt-6 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+        >
+          Back to Home
+        </Link>
+      </div>
+    );
+  }
+
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const activeSubtitle = item.subtitleTracks.find((t) => t.id === selectedSubtitleId);
+  const displayTitle = activeEpisode
+    ? `${item.title} — S${activeEpisode.seasonNumber} · E${activeEpisode.episodeNumber}: ${activeEpisode.title}`
+    : item.title;
+
   return (
     <div
       ref={containerRef}
       onMouseMove={revealHud}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          setTrackMenuOpen(false);
-          togglePlay();
-        }
-      }}
       className={`relative h-screen w-screen overflow-hidden bg-black select-none ${
         hudVisible ? 'cursor-default' : 'cursor-none'
       }`}
     >
       {/* Native HTML5 Video Element */}
-      <video
-        ref={videoRef}
-        src={item.streamUrl}
-        autoPlay={Boolean(item.streamUrl)}
-        playsInline
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => {
-          if (e.currentTarget.duration > 0) {
-            setDuration(e.currentTarget.duration);
-          }
-          if (item.progressSeconds && item.progressSeconds > 0) {
-            e.currentTarget.currentTime = item.progressSeconds;
-          }
-        }}
-        onError={() => setHasRealStream(false)}
-        className={`h-full w-full object-contain ${hasRealStream ? 'block' : 'hidden'}`}
-      />
+      {hasRealStream && (
+        <video
+          ref={videoRef}
+          src={effectiveStreamUrl}
+          autoPlay
+          playsInline
+          onClick={() => {
+            setTrackMenuOpen(false);
+            togglePlay();
+          }}
+          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onPause={() => {
+            setIsPlaying(false);
+            persistCurrentProgress();
+          }}
+          onPlay={() => setIsPlaying(true)}
+          onLoadedMetadata={(e) => {
+            if (e.currentTarget.duration > 0) {
+              setDuration(e.currentTarget.duration);
+            }
+            if (currentTimeRef.current > 0) {
+              e.currentTarget.currentTime = currentTimeRef.current;
+            }
+          }}
+          onError={() => {
+            setIsPlaying(false);
+            setHudVisible(true);
+            setStreamError(
+              'Playback stream failed to load. Check that caramel-server is running and the media file is accessible.',
+            );
+          }}
+          className="h-full w-full object-contain"
+        />
+      )}
 
-      {/* Offline Cinema Canvas Fallback when backend stream URL isn't active yet */}
+      {/* Offline Cinema Canvas Fallback ONLY when no backend streamUrl exists yet */}
       {!hasRealStream && (
         <div
           className="absolute inset-0"
@@ -281,18 +437,52 @@ export function PlayerPage() {
         </div>
       )}
 
+      {/* Playback Stream Error Banner */}
+      {streamError && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 px-6 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-2xl border border-white/12 bg-[#141416] p-6 text-center shadow-2xl">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-red-500/30 bg-red-500/12 text-red-400">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <h2 className="mt-4 text-lg font-semibold text-white">Playback Error</h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-white/60">{streamError}</p>
+            <div className="mt-6 flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleRetryStream}
+                className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => void navigate({ to: '/media/$id', params: { id: item.id } })}
+                className="rounded-full border border-white/15 bg-white/[0.06] px-5 py-2 text-xs font-medium text-white transition hover:bg-white/12"
+              >
+                Back to Details
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Top Floating Cinema HUD */}
       <div
         className={`pointer-events-none absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-6 pt-6 pb-16 transition-opacity duration-300 sm:px-10 ${
           hudVisible ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        <div className="pointer-events-auto flex items-center justify-between gap-4">
+        <div
+          className={`flex items-center justify-between gap-4 ${
+            hudVisible ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
           <div className="flex items-center gap-4">
             <button
               type="button"
               onClick={() => {
-                saveProgress({ mediaId: item.id, progressSeconds: currentTime });
+                persistCurrentProgress();
                 void navigate({ to: '/media/$id', params: { id: item.id } });
               }}
               aria-label="Back to details"
@@ -302,7 +492,7 @@ export function PlayerPage() {
             </button>
             <div>
               <h1 className="text-base font-semibold tracking-tight text-white sm:text-lg">
-                {item.title}
+                {displayTitle}
               </h1>
               <p className="text-xs text-white/60">
                 {item.specs.resolution} · {item.specs.hdr} · {item.specs.audioFormat} ·{' '}
@@ -327,7 +517,11 @@ export function PlayerPage() {
           hudVisible ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        <div className="pointer-events-auto mx-auto max-w-6xl">
+        <div
+          className={`mx-auto max-w-6xl ${
+            hudVisible ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
           {/* Seek Bar */}
           <div className="mb-4 flex items-center gap-3.5">
             <span className="w-14 text-right font-mono text-xs text-white/80">

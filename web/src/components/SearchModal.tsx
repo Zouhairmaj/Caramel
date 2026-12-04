@@ -143,7 +143,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
         setSelectedIndex((prev) =>
           results.length === 0 ? 0 : (prev - 1 + results.length) % results.length,
         );
-      } else if (event.key === 'Enter') {
+      } else if (event.key === 'Enter' && document.activeElement === inputRef.current) {
         const current = results[selectedIndex];
         if (current) {
           event.preventDefault();

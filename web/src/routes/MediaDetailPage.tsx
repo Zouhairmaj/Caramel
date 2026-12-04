@@ -75,13 +75,25 @@ export function MediaDetailPage() {
     ? Math.min(98, Math.round(((item.progressSeconds ?? 0) / item.durationSeconds) * 100))
     : 0;
 
-  const handlePlay = () => {
+  const handlePlay = (episodeId?: string) => {
+    const resolvedEpisodeId =
+      episodeId ??
+      (item.type === 'show' && item.episodes && item.episodes.length > 0
+        ? (item.episodes.find(
+            (ep) =>
+              typeof ep.progressSeconds === 'number' &&
+              ep.progressSeconds > 0 &&
+              ep.progressSeconds < ep.durationSeconds - 60,
+          )?.id ?? item.episodes[0]?.id)
+        : undefined);
+
     void navigate({
       to: '/play/$id',
       params: { id: item.id },
       search: {
         audio: selectedAudioId || undefined,
         sub: selectedSubtitleId || undefined,
+        episode: resolvedEpisodeId,
       },
     });
   };
@@ -90,12 +102,14 @@ export function MediaDetailPage() {
     <div className="min-h-screen bg-[#0A0A0B] pb-24">
       {/* Full-bleed Backdrop Hero */}
       <section className="relative min-h-[72vh] w-full overflow-hidden">
-        <MediaArtwork
-          src={item.backdropUrl}
-          alt={item.title}
-          art={item.art}
-          variant="backdrop"
-        />
+        <div className="absolute inset-0">
+          <MediaArtwork
+            src={item.backdropUrl}
+            alt={item.title}
+            art={item.art}
+            variant="backdrop"
+          />
+        </div>
 
         {/* Cinema bottom and left dark gradients */}
         <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0B] via-[#0A0A0B]/55 to-black/35" />
@@ -151,7 +165,7 @@ export function MediaDetailPage() {
             <div className="mt-7 flex flex-wrap items-center gap-4">
               <button
                 type="button"
-                onClick={handlePlay}
+                onClick={() => handlePlay()}
                 className="inline-flex items-center gap-2.5 rounded-full bg-white px-8 py-3.5 text-sm font-semibold text-[#0A0A0B] shadow-[0_10px_30px_rgba(0,0,0,0.45)] transition hover:bg-white/90"
               >
                 <Play className="h-4 w-4 fill-current" />
@@ -296,7 +310,7 @@ export function MediaDetailPage() {
                   <button
                     key={ep.id}
                     type="button"
-                    onClick={handlePlay}
+                    onClick={() => handlePlay(ep.id)}
                     className="group flex items-start gap-4 rounded-xl border border-white/[0.08] bg-[#141416] p-4 text-left transition hover:border-white/20 hover:bg-[#1A1A1E]"
                   >
                     <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-sm font-semibold text-white/80 group-hover:bg-white group-hover:text-[#0A0A0B] transition">

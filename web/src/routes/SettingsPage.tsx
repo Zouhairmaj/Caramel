@@ -13,6 +13,7 @@ import {
   User,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { caramelApi } from '@/api/client';
 import {
   useAddLibrary,
   useLibraries,
@@ -33,13 +34,16 @@ export function SettingsPage() {
   const { mutateAsync: scanLibrary } = useScanLibrary();
   const { mutateAsync: removeLibrary } = useRemoveLibrary();
 
-  const [scanningId, setScanningId] = useState<string | null>(null);
+  const [scanningIds, setScanningIds] = useState<Set<string>>(() => new Set());
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState<MediaType>('movie');
   const [newPath, setNewPath] = useState('');
 
-  const [passwordSaved, setPasswordSaved] = useState(false);
+  const [passwordStatus, setPasswordStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
+    'idle',
+  );
+  const [passwordMessage, setPasswordMessage] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [nextPassword, setNextPassword] = useState('');
 
@@ -53,21 +57,40 @@ export function SettingsPage() {
   };
 
   const handleScan = async (id: string) => {
-    setScanningId(id);
+    setScanningIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     try {
       await scanLibrary(id);
     } finally {
-      setScanningId(null);
+      setScanningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
-  const handlePasswordUpdate = (e: FormEvent) => {
+  const handlePasswordUpdate = async (e: FormEvent) => {
     e.preventDefault();
-    if (nextPassword.length < 8) return;
-    setCurrentPassword('');
-    setNextPassword('');
-    setPasswordSaved(true);
-    window.setTimeout(() => setPasswordSaved(false), 3000);
+    if (!status?.apiConnected || nextPassword.length < 8) return;
+
+    setPasswordStatus('saving');
+    setPasswordMessage('');
+    try {
+      await caramelApi.updatePassword(currentPassword, nextPassword);
+      setCurrentPassword('');
+      setNextPassword('');
+      setPasswordStatus('saved');
+      setPasswordMessage('Password updated.');
+    } catch (err) {
+      setPasswordStatus('error');
+      setPasswordMessage(
+        err instanceof Error ? err.message : 'Unable to update password on server.',
+      );
+    }
   };
 
   return (
@@ -228,7 +251,7 @@ export function SettingsPage() {
 
             <div className="space-y-3">
               {libraries.map((lib) => {
-                const isScanning = scanningId === lib.id;
+                const isScanning = scanningIds.has(lib.id);
                 return (
                   <div
                     key={lib.id}
@@ -391,12 +414,26 @@ export function SettingsPage() {
               </div>
 
               <form
-                onSubmit={handlePasswordUpdate}
+                onSubmit={(e) => void handlePasswordUpdate(e)}
                 className="mt-6 max-w-md space-y-4 border-t border-white/[0.08] pt-6"
               >
-                <p className="text-xs font-semibold tracking-wide text-white/70 uppercase">
-                  Update Password
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold tracking-wide text-white/70 uppercase">
+                    Update Password
+                  </p>
+                  {!status?.apiConnected && (
+                    <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-white/50">
+                      Requires live server
+                    </span>
+                  )}
+                </div>
+
+                {!status?.apiConnected && (
+                  <p className="text-xs text-white/45">
+                    Password changes are disabled in offline preview mode and will be enabled once
+                    connected to your local caramel-server backend.
+                  </p>
+                )}
 
                 <div>
                   <label
@@ -409,9 +446,10 @@ export function SettingsPage() {
                     id="acc-current-pw"
                     type="password"
                     required
+                    disabled={!status?.apiConnected}
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-[#0A0A0B] px-3.5 py-2 text-sm text-white"
+                    className="w-full rounded-xl border border-white/10 bg-[#0A0A0B] px-3.5 py-2 text-sm text-white disabled:cursor-not-allowed disabled:opacity-45"
                   />
                 </div>
 
@@ -424,24 +462,27 @@ export function SettingsPage() {
                     type="password"
                     required
                     minLength={8}
+                    disabled={!status?.apiConnected}
                     value={nextPassword}
                     onChange={(e) => setNextPassword(e.target.value)}
                     placeholder="Minimum 8 characters"
-                    className="w-full rounded-xl border border-white/10 bg-[#0A0A0B] px-3.5 py-2 text-sm text-white placeholder:text-white/30"
+                    className="w-full rounded-xl border border-white/10 bg-[#0A0A0B] px-3.5 py-2 text-sm text-white placeholder:text-white/30 disabled:cursor-not-allowed disabled:opacity-45"
                   />
                 </div>
 
                 <div className="flex items-center gap-3">
                   <button
                     type="submit"
-                    className="rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+                    disabled={!status?.apiConnected || passwordStatus === 'saving'}
+                    className="rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#0A0A0B] transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-45"
                   >
-                    Save Password
+                    {passwordStatus === 'saving' ? 'Saving...' : 'Save Password'}
                   </button>
-                  {passwordSaved && (
-                    <span className="text-xs font-medium text-[#5BC883]">
-                      Password updated locally
-                    </span>
+                  {passwordStatus === 'saved' && (
+                    <span className="text-xs font-medium text-[#5BC883]">{passwordMessage}</span>
+                  )}
+                  {passwordStatus === 'error' && (
+                    <span className="text-xs font-medium text-red-300">{passwordMessage}</span>
                   )}
                 </div>
               </form>

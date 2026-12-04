@@ -67,13 +67,29 @@ interface ContinueWatchingCardProps {
 }
 
 export function ContinueWatchingCard({ item }: ContinueWatchingCardProps) {
-  const progress = item.progressSeconds ?? 0;
-  const pct = Math.min(98, Math.max(4, Math.round((progress / item.durationSeconds) * 100)));
+  const activeEpisode =
+    item.type === 'show' && item.episodes && item.episodes.length > 0
+      ? item.episodes.find(
+          (ep) =>
+            typeof ep.progressSeconds === 'number' &&
+            ep.progressSeconds > 0 &&
+            ep.progressSeconds < ep.durationSeconds - 60,
+        ) ?? item.episodes[0]
+      : undefined;
+
+  const duration = activeEpisode?.durationSeconds ?? item.durationSeconds;
+  const progress = activeEpisode?.progressSeconds ?? item.progressSeconds ?? 0;
+  const pct = Math.min(98, Math.max(4, Math.round((progress / Math.max(1, duration)) * 100)));
+
+  const episodeLabel = activeEpisode
+    ? `S${activeEpisode.seasonNumber} · E${activeEpisode.episodeNumber}`
+    : item.specs.resolution;
 
   return (
     <Link
       to="/play/$id"
       params={{ id: item.id }}
+      search={activeEpisode ? { episode: activeEpisode.id } : undefined}
       className="group block w-[300px] shrink-0 sm:w-[340px]"
     >
       <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#141416] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition-all duration-300 group-hover:border-white/25">
@@ -101,8 +117,7 @@ export function ContinueWatchingCard({ item }: ContinueWatchingCardProps) {
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-white">{item.title}</p>
               <p className="mt-0.5 text-xs text-white/60">
-                {item.type === 'show' ? 'S1 · E2' : item.specs.resolution} ·{' '}
-                {formatRemaining(item.durationSeconds, progress)}
+                {episodeLabel} · {formatRemaining(duration, progress)}
               </p>
             </div>
             {item.specs.directPlay && (

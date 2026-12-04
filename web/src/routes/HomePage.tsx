@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { ChevronRight, Info, Play, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCollections, useMediaList } from '@/api/queries';
 import { formatRuntime, type Collection } from '@/api/types';
 import { MediaArtwork } from '@/components/MediaArtwork';
@@ -12,6 +12,37 @@ export function HomePage() {
   const { data: media = [] } = useMediaList();
   const { data: collections = [] } = useCollections();
   const [activeCollection, setActiveCollection] = useState<Collection | null>(null);
+  const lastFocusedRef = useRef<HTMLElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  const openCollection = (collection: Collection) => {
+    if (document.activeElement instanceof HTMLElement) {
+      lastFocusedRef.current = document.activeElement;
+    }
+    setActiveCollection(collection);
+  };
+
+  const closeCollection = () => {
+    setActiveCollection(null);
+    window.requestAnimationFrame(() => {
+      lastFocusedRef.current?.focus();
+    });
+  };
+
+  useEffect(() => {
+    if (!activeCollection) return;
+    closeButtonRef.current?.focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeCollection();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeCollection]);
 
   const heroItem = useMemo(
     () => media.find((item) => item.featured) ?? media[0],
@@ -48,13 +79,15 @@ export function HomePage() {
       {/* Full-bleed Cinema Hero */}
       {heroItem && (
         <section className="relative h-[78vh] min-h-[540px] max-h-[820px] w-full overflow-hidden">
-          <MediaArtwork
-            src={heroItem.backdropUrl}
-            alt={heroItem.title}
-            art={heroItem.art}
-            variant="backdrop"
-            className="scale-[1.01]"
-          />
+          <div className="absolute inset-0">
+            <MediaArtwork
+              src={heroItem.backdropUrl}
+              alt={heroItem.title}
+              art={heroItem.art}
+              variant="backdrop"
+              className="scale-[1.01]"
+            />
+          </div>
 
           {/* Subtle Apple TV+ / Infuse bottom & left cinema vignettes */}
           <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0B] via-[#0A0A0B]/35 to-black/30" />
@@ -156,7 +189,7 @@ export function HomePage() {
             <CollectionCard
               key={collection.id}
               collection={collection}
-              onSelect={setActiveCollection}
+              onSelect={openCollection}
             />
           ))}
         </MediaRail>
@@ -167,24 +200,27 @@ export function HomePage() {
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setActiveCollection(null);
+            if (e.target === e.currentTarget) closeCollection();
           }}
           role="dialog"
           aria-modal="true"
           aria-label={activeCollection.title}
         >
-          <div className="w-full max-w-4xl overflow-hidden rounded-2xl border border-white/12 bg-[#141416] shadow-[0_28px_80px_rgba(0,0,0,0.8)]">
+          <div className="max-h-[85vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-white/12 bg-[#141416] shadow-[0_28px_80px_rgba(0,0,0,0.8)]">
             <div className="relative h-44 overflow-hidden">
-              <MediaArtwork
-                src={activeCollection.backdropUrl}
-                alt={activeCollection.title}
-                art={activeCollection.art}
-                variant="backdrop"
-              />
+              <div className="absolute inset-0">
+                <MediaArtwork
+                  src={activeCollection.backdropUrl}
+                  alt={activeCollection.title}
+                  art={activeCollection.art}
+                  variant="backdrop"
+                />
+              </div>
               <div className="absolute inset-0 bg-gradient-to-t from-[#141416] via-[#141416]/40 to-transparent" />
               <button
+                ref={closeButtonRef}
                 type="button"
-                onClick={() => setActiveCollection(null)}
+                onClick={closeCollection}
                 aria-label="Close collection"
                 className="absolute top-4 right-4 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/80 backdrop-blur-xl transition hover:bg-black/70 hover:text-white"
               >
@@ -203,7 +239,7 @@ export function HomePage() {
 
             <div className="grid grid-cols-2 gap-4 p-6 sm:grid-cols-3 md:grid-cols-4">
               {activeCollectionItems.map((item) => (
-                <div key={item.id} onClick={() => setActiveCollection(null)}>
+                <div key={item.id} onClick={closeCollection}>
                   <PosterCard item={item} />
                 </div>
               ))}

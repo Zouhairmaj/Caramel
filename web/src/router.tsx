@@ -99,9 +99,12 @@ const mediaDetailRoute = createRoute({
 const playerRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/play/$id',
-  validateSearch: (search: Record<string, unknown>): { audio?: string; sub?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { audio?: string; sub?: string; episode?: string } => ({
     audio: typeof search.audio === 'string' ? search.audio : undefined,
     sub: typeof search.sub === 'string' ? search.sub : undefined,
+    episode: typeof search.episode === 'string' ? search.episode : undefined,
   }),
   component: PlayerPage,
 });

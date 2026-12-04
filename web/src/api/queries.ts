@@ -95,8 +95,15 @@ export function useCompleteOnboarding() {
 export function useUpdateProgress() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ mediaId, progressSeconds }: { mediaId: string; progressSeconds: number }) =>
-      caramelApi.updatePlaybackProgress(mediaId, progressSeconds),
+    mutationFn: ({
+      mediaId,
+      progressSeconds,
+      episodeId,
+    }: {
+      mediaId: string;
+      progressSeconds: number;
+      episodeId?: string;
+    }) => caramelApi.updatePlaybackProgress(mediaId, progressSeconds, episodeId),
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.mediaAll });
       void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(variables.mediaId) });
