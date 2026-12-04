@@ -2,10 +2,13 @@
 //! and embedded `web/` SPA via `rust-embed`.
 
 pub mod auth;
+pub mod autostart;
+pub mod cli;
 pub mod dto;
 pub mod error;
 pub mod routes;
 pub mod state;
+pub mod tray;
 
 use axum::Router;
 use axum::routing::{delete, get, post, put};
