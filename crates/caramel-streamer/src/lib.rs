@@ -3,6 +3,7 @@
 pub mod headers;
 pub mod path;
 pub mod range;
+pub mod remux;
 pub mod stream;
 
 pub use headers::{
@@ -11,6 +12,11 @@ pub use headers::{
 };
 pub use path::resolve_safe_media_path;
 pub use range::{ByteRange, RangeError, parse_byte_range};
+pub use remux::{
+    FrameContext, FrameTransform, HlsConfig, HlsSegmentInfo, HlsSession, IdentityTransform,
+    MkvCodec, MkvFrame, MkvIndex, MkvTrack, serve_hls_init, serve_hls_master, serve_hls_media,
+    serve_hls_segment,
+};
 pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
 
 /// Playback strategy selected for a given client + media pair.

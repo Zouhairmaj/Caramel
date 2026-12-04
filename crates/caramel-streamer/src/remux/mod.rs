@@ -1,0 +1,17 @@
+//! Pure-Rust on-the-fly MKV (EBML/Matroska) → CMAF fMP4 / HLS v7 remuxing engine.
+//!
+//! Zero external process spawning, `#![forbid(unsafe_code)]`, 100% static musl-compatible.
+
+pub mod fmp4;
+pub mod hls;
+pub mod mkv_reader;
+
+pub use fmp4::{
+    Fmp4TrackConfig, FrameContext, FrameTransform, IdentityTransform, VIDEO_TIMESCALE,
+    build_init_segment, build_media_segment,
+};
+pub use hls::{
+    DEFAULT_TARGET_SEGMENT_DURATION_SECS, HlsConfig, HlsSegmentInfo, HlsSession, MIME_FMP4_SEGMENT,
+    MIME_HLS_PLAYLIST, serve_hls_init, serve_hls_master, serve_hls_media, serve_hls_segment,
+};
+pub use mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
