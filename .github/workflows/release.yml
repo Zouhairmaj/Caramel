@@ -30,12 +30,13 @@ jobs:
 
       - name: Ensure local toolchains in PATH
         run: |
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
           if [ -d "$HOME/.nvm/versions/node" ]; then
             LATEST_NODE="$(ls -1 "$HOME/.nvm/versions/node" | sort -V | tail -n 1)"
             [ -n "$LATEST_NODE" ] && echo "$HOME/.nvm/versions/node/$LATEST_NODE/bin" >> "$GITHUB_PATH"
           fi
+          # Prepend ~/.local/bin last so native ~/.local/bin/claude takes precedence over Homebrew
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Check untested commits (main only, non-blocking)
         if: github.ref_name == 'main'

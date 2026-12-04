@@ -1,0 +1,120 @@
+name: Build Synology SPK (DSM 7)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version override (defaults to VERSION file)"
+        required: false
+        default: ""
+  release:
+    types: [published]
+  pull_request:
+    branches: [alpha, beta, main]
+    paths:
+      - "packaging/synology/**"
+      - ".github/workflows/build-spk.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-web:
+    name: Build embedded Web UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Upload web/dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  build-spk:
+    name: Build SPK (${{ matrix.arch }})
+    needs: build-web
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: armv8
+            target: aarch64-unknown-linux-musl
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download web/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: spk-${{ matrix.target }}
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Cross-compile static Linux musl binary (${{ matrix.target }})
+        run: cargo zigbuild --release --target ${{ matrix.target }} -p caramel-server
+
+      - name: Package Synology DSM 7 .spk
+        id: spk
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ] && [ "${{ github.event_name }}" = "release" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION="$(cat VERSION)"
+          fi
+          VERSION="${VERSION#v}"
+          bash packaging/synology/build-spk.sh \
+            "${{ matrix.arch }}" \
+            "$VERSION" \
+            "target/${{ matrix.target }}/release/caramel" \
+            "dist/spk"
+          SPK_FILE="dist/spk/caramel-${VERSION}-${{ matrix.arch }}.spk"
+          ls -lh "$SPK_FILE"
+          echo "spk_file=$SPK_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload SPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: caramel-synology-${{ matrix.arch }}
+          path: ${{ steps.spk.outputs.spk_file }}
+          retention-days: 14
+
+      - name: Attach SPK to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "${{ steps.spk.outputs.spk_file }}" --clobber
