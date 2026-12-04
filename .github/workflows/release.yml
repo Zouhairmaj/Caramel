@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    branches: [beta, main]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      vars.CARAMEL_RELEASES_ENABLED == 'true' &&
+      !contains(github.event.head_commit.message, '[skip release]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tools/release/package-lock.json
+
+      - name: Install semantic-release dependencies
+        working-directory: tools/release
+        run: npm ci
+
+      - name: Check untested commits (main only, non-blocking)
+        if: github.ref == 'refs/heads/main'
+        run: bash tools/release/untested.sh warn
+
+      - name: Run semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CARAMEL_RELEASE_NOTES_MODEL: ${{ vars.CARAMEL_RELEASE_NOTES_MODEL }}
+        run: ./tools/release/node_modules/.bin/semantic-release
