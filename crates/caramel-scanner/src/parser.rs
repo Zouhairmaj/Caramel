@@ -333,11 +333,7 @@ fn is_unrecognized_stem(stem: &str) -> bool {
     // Must contain at least one ASCII letter or non-ASCII alphabetic character,
     // unless it's a known numeric movie title accompanied by a release year (e.g. "1917 (2019)", "300 (2006)").
     let has_alpha = stem.chars().any(char::is_alphabetic);
-    if !has_alpha && extract_year_from_str(stem).is_none() {
-        return true;
-    }
-
-    false
+    !has_alpha && extract_year_from_str(stem).is_none()
 }
 
 fn extract_version_tag(text: &str) -> Option<String> {
