@@ -17,6 +17,17 @@ repository = "https://github.com/Zouhairmaj/caramel"
 homepage = "https://caramel.video"
 rust-version = "1.94"
 
+[workspace.dependencies]
+argon2 = "0.6.0"
+chrono = { version = "0.4.45", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros", "chrono", "uuid"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+toml = "1.2.3"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
