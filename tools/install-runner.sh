@@ -11,6 +11,7 @@ REPO=Zouhairmaj/caramel
 VERSION=2.338.2
 SHA256=25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388   # actions-runner-osx-arm64-2.338.2.tar.gz
 DIR=${CARAMEL_RUNNER_DIR:-$HOME/actions-runner-caramel}
+DIR=${DIR:A}
 NAME=caramel-$(scutil --get LocalHostName 2>/dev/null || hostname -s)
 TAR=actions-runner-osx-arm64-$VERSION.tar.gz
 
@@ -37,14 +38,21 @@ install() {
   [[ -f $DIR/.runner ]] && die "déjà installé dans $DIR (status | uninstall)"
   mkdir -p "$DIR" && cd "$DIR"
   if [[ ! -f $TAR ]]; then
-    curl -fsSL -o $TAR https://github.com/actions/runner/releases/download/v$VERSION/$TAR
+    curl -fsSL -o "$TAR.tmp" "https://github.com/actions/runner/releases/download/v$VERSION/$TAR" || { rm -f "$TAR.tmp"; die "échec du téléchargement de $TAR"; }
+    mv "$TAR.tmp" "$TAR"
   fi
-  local got=$(shasum -a 256 $TAR | cut -d' ' -f1)
+  local got=$(shasum -a 256 "$TAR" | cut -d' ' -f1)
   local published=$(gh api repos/actions/runner/releases/tags/v$VERSION --jq .body | sed -n 's/.*BEGIN SHA osx-arm64 -->\([0-9a-f]*\)<!--.*/\1/p')
-  [[ $got == $SHA256 ]] || die "empreinte inattendue : $got (épinglée $SHA256)"
-  [[ $got == $published ]] || die "empreinte différente de la page de la version : $published"
+  if [[ $got != $SHA256 ]]; then
+    rm -f "$TAR"
+    die "empreinte inattendue : $got (épinglée $SHA256)"
+  fi
+  if [[ $got != $published ]]; then
+    rm -f "$TAR"
+    die "empreinte différente de la page de la version : $published"
+  fi
   print "empreinte vérifiée : $got"
-  tar xzf $TAR && rm $TAR
+  tar xzf "$TAR" && rm -f "$TAR"
   ./config.sh --unattended --replace --url https://github.com/$REPO \
     --token "$(gh api -X POST repos/$REPO/actions/runners/registration-token --jq .token)" \
     --name "$NAME" --labels caramel --work _work

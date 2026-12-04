@@ -3,7 +3,7 @@
   "private": true,
   "description": "semantic-release pour Caramel : versions bêta (branche beta) et stables (main), voir .releaserc.json.",
   "engines": {
-    "node": ">=22.14"
+    "node": "^22.22.2 || >=24.15.0"
   },
   "devDependencies": {
     "@semantic-release/commit-analyzer": "13.0.1",

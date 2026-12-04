@@ -185,7 +185,7 @@ def call_anthropic_api(prompt):
     api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
         return None
-    model = os.environ.get("CARAMEL_RELEASE_NOTES_MODEL", "claude-sonnet-4-20250514").strip()
+    model = (os.environ.get("CARAMEL_RELEASE_NOTES_MODEL") or "").strip() or "claude-sonnet-4-20250514"
     payload = json.dumps(
         {
             "model": model,
@@ -217,14 +217,19 @@ def normalize_entry(item):
     if isinstance(item, str):
         return {"text": item.strip(), "commits": []}
     if isinstance(item, dict):
-        return {
-            "text": str(item.get("text", "")).strip(),
-            "commits": [str(h).strip() for h in item.get("commits", []) if str(h).strip()],
-        }
+        raw_text = item.get("text", "")
+        text = raw_text.strip() if isinstance(raw_text, str) else ""
+        raw_commits = item.get("commits", [])
+        commits_list = (
+            [h.strip() for h in raw_commits if isinstance(h, str) and h.strip()]
+            if isinstance(raw_commits, list)
+            else []
+        )
+        return {"text": text, "commits": commits_list}
     return {"text": "", "commits": []}
 
 
-def validate(data, allowed_hashes):
+def validate(data, allowed_hashes, require_entries=False):
     errs = []
     if not isinstance(data, dict):
         return ["racine JSON invalide"]
@@ -233,24 +238,45 @@ def validate(data, allowed_hashes):
         if not isinstance(block, dict):
             errs.append(f"bloc '{lang}' manquant")
             continue
-        if not str(block.get("title", "")).strip():
-            errs.append(f"{lang}.title vide")
-        if not str(block.get("intro", "")).strip():
-            errs.append(f"{lang}.intro vide")
-        all_texts = [str(block.get("title", "")), str(block.get("intro", ""))]
+        title = block.get("title")
+        if not isinstance(title, str) or not title.strip():
+            errs.append(f"{lang}.title vide ou invalide")
+            title = ""
+        intro = block.get("intro")
+        if not isinstance(intro, str) or not intro.strip():
+            errs.append(f"{lang}.intro vide ou invalide")
+            intro = ""
+        all_texts = [title, intro]
+        entry_count = 0
         for key in ("new", "improved", "fixed"):
             arr = block.get(key, [])
             if not isinstance(arr, list):
                 errs.append(f"{lang}.{key} doit être une liste")
                 continue
             for raw in arr:
-                entry = normalize_entry(raw)
-                if not entry["text"]:
+                if not isinstance(raw, dict):
+                    errs.append(f"{lang}.{key} contient une entrée invalide")
+                    continue
+                text = raw.get("text")
+                if not isinstance(text, str) or not text.strip():
                     errs.append(f"{lang}.{key} contient une entrée vide")
-                all_texts.append(entry["text"])
-                for h in entry["commits"]:
+                else:
+                    all_texts.append(text.strip())
+                    entry_count += 1
+                raw_commits = raw.get("commits")
+                if not isinstance(raw_commits, list) or not all(
+                    isinstance(h, str) and h.strip() for h in raw_commits
+                ):
+                    errs.append(f"{lang}.{key} contient des commits invalides")
+                    continue
+                clean_commits = [h.strip() for h in raw_commits]
+                if allowed_hashes and not clean_commits:
+                    errs.append(f"{lang}.{key} contient une entrée sans commit")
+                for h in clean_commits:
                     if allowed_hashes and h not in allowed_hashes:
                         errs.append(f"commit inconnu '{h}' dans {lang}.{key}")
+        if require_entries and entry_count == 0:
+            errs.append(f"{lang} ne contient aucune entrée")
         joined = " ".join(all_texts).lower()
         for term in FORBIDDEN_TERMS:
             if term.lower() in joined:
@@ -258,33 +284,51 @@ def validate(data, allowed_hashes):
     return errs
 
 
+def sanitize_forbidden_terms(text):
+    cleaned = text
+    for term in sorted(FORBIDDEN_TERMS, key=len, reverse=True):
+        cleaned = re.sub(re.escape(term), "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+    cleaned = cleaned.lstrip(" -:;,.").rstrip(" -:;,")
+    if not cleaned or not re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]", cleaned):
+        return ""
+    return cleaned[0].upper() + cleaned[1:]
+
+
 def mechanical_draft(version, items):
     shown_fr = re.sub(r"-beta\.(\d+)$", r" bêta \1", version)
     shown_en = re.sub(r"-beta\.(\d+)$", r" Beta \1", version)
-    buckets = {"new": [], "improved": [], "fixed": []}
+    buckets_en = {"new": [], "improved": [], "fixed": []}
+    buckets_fr = {"new": [], "improved": [], "fixed": []}
     for c in items:
-        desc = c["desc"][0].upper() + c["desc"][1:] if c["desc"] else c["subject"]
-        entry = {"text": desc, "commits": [c["hash"]]}
+        raw_desc = c["desc"] or c["subject"]
+        desc = sanitize_forbidden_terms(raw_desc)
+        entry_en = {"text": desc or "General maintenance update", "commits": [c["hash"]]}
+        entry_fr = {"text": desc or "Mise à jour de maintenance", "commits": [c["hash"]]}
         if c["type"] == "feat":
-            buckets["new"].append(entry)
+            buckets_en["new"].append(entry_en)
+            buckets_fr["new"].append(entry_fr)
         elif c["type"] == "perf":
-            buckets["improved"].append(entry)
+            buckets_en["improved"].append(entry_en)
+            buckets_fr["improved"].append(entry_fr)
         else:
-            buckets["fixed"].append(entry)
+            buckets_en["fixed"].append(entry_en)
+            buckets_fr["fixed"].append(entry_fr)
     return {
         "en": {
             "title": f"Caramel {shown_en}",
             "intro": f"Release {shown_en} of Caramel.",
-            "new": buckets["new"],
-            "improved": buckets["improved"],
-            "fixed": buckets["fixed"],
+            "new": buckets_en["new"],
+            "improved": buckets_en["improved"],
+            "fixed": buckets_en["fixed"],
         },
         "fr": {
             "title": f"Caramel {shown_fr}",
             "intro": f"Version {shown_fr} de Caramel.",
-            "new": buckets["new"],
-            "improved": buckets["improved"],
-            "fixed": buckets["fixed"],
+            "new": buckets_fr["new"],
+            "improved": buckets_fr["improved"],
+            "fixed": buckets_fr["fixed"],
         },
     }
 
@@ -292,14 +336,14 @@ def mechanical_draft(version, items):
 def draft_dict(version, since, channel, no_ai):
     all_c = commits(since)
     items = user_commits(all_c)
-    allowed = {c["hash"] for c in all_c}
+    allowed = {c["hash"] for c in items}
     if not no_ai and items:
         prompt = build_prompt(version, channel, items)
         for label, fn in (("claude-cli", call_claude_cli), ("anthropic-api", call_anthropic_api)):
             data = fn(prompt)
             if data is None:
                 continue
-            errs = validate(data, allowed)
+            errs = validate(data, allowed, require_entries=bool(items))
             if not errs:
                 return data, f"IA ({label})"
             log(f"réponse {label} refusée : {'; '.join(errs)}")
@@ -469,7 +513,9 @@ def main():
         if opt("--from-json"):
             d = json.load(open(opt("--from-json"), encoding="utf-8"))
             how = opt("--how", "rédigée")
-            errs = validate(d, {c["hash"] for c in commits(since)})
+            items = user_commits(commits(since))
+            allowed = {c["hash"] for c in items}
+            errs = validate(d, allowed, require_entries=bool(items))
             if errs:
                 sys.exit("release_notes : réponse refusée : " + " ; ".join(errs))
         else:
