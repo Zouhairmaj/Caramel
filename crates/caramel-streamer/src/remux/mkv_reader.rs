@@ -48,6 +48,13 @@ const ID_CONTENT_ENCODING: u32 = 0x6240;
 const ID_CONTENT_COMPRESSION: u32 = 0x5034;
 const ID_CONTENT_COMP_ALGO: u32 = 0x4254;
 const ID_CONTENT_COMP_SETTINGS: u32 = 0x4255;
+const ID_BLOCK_ADDITION_MAPPING: u32 = 0x41E4;
+const ID_BLOCK_ADD_ID_TYPE: u32 = 0x41E7;
+const ID_BLOCK_ADD_ID_EXTRA_DATA: u32 = 0x41ED;
+
+// Dolby Vision BlockAddIDType fourccs
+const DV_BLOCK_ADD_DVCC: u64 = 0x6476_6343; // "dvcC"
+const DV_BLOCK_ADD_DVVC: u64 = 0x6476_7643; // "dvvC"
 
 // Cues & children IDs
 const ID_CUE_POINT: u32 = 0xBB;
@@ -132,6 +139,8 @@ pub struct MkvTrack {
     pub bit_depth: Option<u16>,
     /// Optional prefix bytes stripped by Matroska ContentCompression (algo=3).
     pub header_strip_bytes: Vec<u8>,
+    /// Optional raw `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC`) from `BlockAdditionMapping`.
+    pub dv_config: Option<Vec<u8>>,
 }
 
 /// Single seekable keyframe cluster entry from `Cues` (or fallback cluster scan).
@@ -992,6 +1001,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
     let mut channels: Option<u16> = None;
     let mut bit_depth: Option<u16> = None;
     let mut header_strip_bytes: Vec<u8> = Vec::new();
+    let mut dv_config: Option<Vec<u8>> = None;
 
     for _ in 0..MAX_HEADER_ELEMENTS {
         let pos = reader.stream_position()?;
@@ -1059,6 +1069,11 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
                     header_strip_bytes = stripped;
                 }
             }
+            ID_BLOCK_ADDITION_MAPPING => {
+                if let Some(cfg) = parse_block_addition_mapping(reader, elem_end)? {
+                    dv_config = Some(cfg);
+                }
+            }
             _ => {}
         }
         reader.seek(SeekFrom::Start(elem_end))?;
@@ -1112,7 +1127,45 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
             None
         },
         header_strip_bytes,
+        dv_config,
     }))
+}
+
+fn parse_block_addition_mapping<R: Read + Seek>(
+    reader: &mut R,
+    end: u64,
+) -> CaramelResult<Option<Vec<u8>>> {
+    let mut add_type: Option<u64> = None;
+    let mut extra_data: Option<Vec<u8>> = None;
+
+    for _ in 0..MAX_HEADER_ELEMENTS {
+        let pos = reader.stream_position()?;
+        if pos >= end {
+            break;
+        }
+        let header = read_element_header(reader, end)?;
+        let elem_end = header.data_end(end).unwrap_or(end);
+        let len = elem_end.saturating_sub(header.data_start);
+
+        match header.id {
+            ID_BLOCK_ADD_ID_TYPE if len <= 8 => {
+                add_type = Some(read_uint(reader, len)?);
+            }
+            ID_BLOCK_ADD_ID_EXTRA_DATA if len <= MAX_LEAF_BYTES => {
+                let mut buf = vec![0u8; len as usize];
+                reader.read_exact(&mut buf)?;
+                extra_data = Some(buf);
+            }
+            _ => {}
+        }
+        reader.seek(SeekFrom::Start(elem_end))?;
+    }
+
+    if matches!(add_type, Some(DV_BLOCK_ADD_DVCC | DV_BLOCK_ADD_DVVC)) {
+        Ok(extra_data.filter(|d| d.len() >= 5))
+    } else {
+        Ok(None)
+    }
 }
 
 fn parse_video_element<R: Read + Seek>(
