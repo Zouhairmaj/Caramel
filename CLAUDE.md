@@ -1,0 +1,53 @@
+# CLAUDE.md — Règles du dépôt Caramel
+
+> Document vivant qui fait foi pour tous les agents IA (Claude Code, Antigravity/Gemini, Codex…) travaillant sur **Caramel**.
+
+## 1. Règle principale : dernières versions d'abord
+
+Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours vérifier la dernière version stable à la source officielle** (crates.io, npm, docs officielles), jamais de mémoire.
+
+### Tableau des versions vérifiées (4 décembre 2026)
+
+| Outil / Crate | Version vérifiée | Raison / Note | Réexamen |
+| :--- | :--- | :--- | :--- |
+| Rust (`rustc` / `cargo`) | `1.99.1` (edition `2024`) | Dernière stable installée localement | 2027-03 |
+| `axum` | `0.8.9` | Dernière stable crates.io | 2027-03 |
+| `tokio` | `1.54.1` | Dernière stable crates.io (MSRV 1.85) | 2027-03 |
+| `sqlx` | `0.9.1` | Dernière stable crates.io (MSRV 1.94) | 2027-03 |
+| `tower-http` | `0.7.1` | Dernière stable crates.io | 2027-03 |
+| `rust-embed` | `8.14.0` | Dernière stable crates.io | 2027-03 |
+| `tray-icon` | `0.27.0` | Dernière stable crates.io | 2027-03 |
+| `dolby_vision` | `3.4.0` | Dernière stable crates.io (MSRV 1.88) | 2027-03 |
+| Node.js / pnpm | `24.22.1` / `10.30.1` | Dernières stables locales | 2027-03 |
+| FFmpeg / ffprobe | `7.1` | Référence pour tests différentiels & fallback GPU | 2027-03 |
+
+## 2. Branches : `alpha`, `beta`, `main`
+
+```text
+PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──▶ beta ──(« Passer en prod »)──▶ main
+```
+
+- **`alpha`** : intégration quotidienne. Fusionnée **uniquement par l'orchestrateur** via `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>`. Ne publie rien.
+- **`beta`** : pré-releases. **Accord explicite de la personne obligatoire**, 1 PR par vague en *merge commit*, puis PR `beta → alpha`.
+- **`main`** : production stable. **Accord explicite de la personne obligatoire**.
+- **Interdiction absolue** de `gh pr merge` direct ou de fusionner via l'UI GitHub.
+- Les commits `feat:`, `fix:`, `perf:` sont **strictement réservés à ce que l'utilisateur final voit**. L'outillage, CI, build et scripts prennent `ci:`, `build:`, `chore:`, `test:` ou `docs:`.
+
+## 3. Règles strictes pour les agents
+
+1. **Worktree isolé** : chaque lot travaille dans son propre `git worktree` créé depuis `origin/alpha`. Jamais directement dans le dossier principal de la personne.
+2. **Jamais `git stash`** (ni `push`, `pop`, `apply`, `drop`) : la pile est partagée entre tous les worktrees. Utiliser un commit temporaire sur sa branche.
+3. **Pas de PR empilées par défaut** : 1 branche et 1 PR par tâche (ou 1 PR pour un lot qui touche les mêmes fichiers). Rebase + `git push --force-with-lease` sur sa propre branche uniquement.
+4. **Builds via `./tools/agent-build.sh`** : utilise un `CARGO_TARGET_DIR` partagé (et `sccache` si installé), un verrou (1 build complet à la fois) et vérifie qu'il reste au moins **12 Go d'espace disque libre** (`CARAMEL_BUILD_MIN_FREE_GB`).
+5. **Tests différentiels** : toute évolution du parser binaire natif (`crates/probe`) doit être validée par tests différentiels contre `ffprobe`.
+6. **Disjoncteur** : au plus **2 allers-retours de relecture** sur une même PR ou **3 échecs consécutifs** de build/test sur le même problème → arrêter et rendre la main à l'orchestrateur.
+7. **Zéro télémétrie dans le serveur Caramel** : aucune donnée utilisateur ni crash report envoyé vers l'extérieur depuis le binaire serveur.
+8. **Kite avant le code** : tout nouvel écran UI est validé dans Kite (page `DRAFT`) avant l'implémentation.
+9. **In Review ≠ rework** : si un agent reprend une PR après relecture, la tâche repasse en `In Progress` dans Linear jusqu'au nouveau push.
+
+## 4. Architecture & Principes Non-Négociables
+
+- **Budget ressources :** < 30 Mo RAM au repos, démarrage < 1s, 1 seul binaire autonome.
+- **Zéro `ffprobe` dans les scans :** `crates/probe` lit les en-têtes MKV/MP4 directement en Rust.
+- **UI embarquée (`web/`) :** React + Vite + TanStack Router/Query + Tailwind compilé en statique et embarqué via `rust-embed` (zéro Node.js au runtime).
+- **Site compagnon (`site/`) :** `caramel.video` en TanStack Start sur Cloudflare Workers.

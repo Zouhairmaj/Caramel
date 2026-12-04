@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/caramel-core",
+  "crates/caramel-db",
+  "crates/caramel-probe",
+  "crates/caramel-scanner",
+  "crates/caramel-streamer",
+  "crates/caramel-server",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Zouhairmaj/caramel"
+homepage = "https://caramel.video"
+rust-version = "1.94"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3

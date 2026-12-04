@@ -1,0 +1,12 @@
+[package]
+name = "caramel-scanner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+caramel-core = { path = "../caramel-core" }
+caramel-probe = { path = "../caramel-probe" }
+
+[lints]
+workspace = true

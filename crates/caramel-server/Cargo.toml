@@ -1,0 +1,19 @@
+[package]
+name = "caramel-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "caramel"
+path = "src/main.rs"
+
+[dependencies]
+caramel-core = { path = "../caramel-core" }
+caramel-db = { path = "../caramel-db" }
+caramel-probe = { path = "../caramel-probe" }
+caramel-scanner = { path = "../caramel-scanner" }
+caramel-streamer = { path = "../caramel-streamer" }
+
+[lints]
+workspace = true

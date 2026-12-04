@@ -1,0 +1,11 @@
+[package]
+name = "caramel-streamer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+caramel-core = { path = "../caramel-core" }
+
+[lints]
+workspace = true

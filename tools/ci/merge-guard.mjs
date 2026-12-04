@@ -1,0 +1,149 @@
+#!/usr/bin/env node
+/**
+ * Caramel Merge Guard — adapted from Kinomo's product workflow.
+ * Never merge PRs with raw `gh pr merge` or GitHub UI.
+ *
+ * Usage:
+ *   node tools/ci/merge-guard.mjs check <PR> [--base alpha|beta|main] [--type-ok]
+ *   node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun> [--base alpha|beta|main] [--accord-personne] [--type-ok]
+ */
+
+import { execFileSync } from "node:child_process";
+
+const args = process.argv.slice(2);
+const action = args[0];
+const prNumber = args[1];
+
+if (!["check", "merge"].includes(action) || !prNumber) {
+  console.error(
+    "Usage: node tools/ci/merge-guard.mjs <check|merge> <PR> [--verifie suite|ciblés|aucun] [--base alpha|beta|main] [--accord-personne] [--type-ok]"
+  );
+  process.exit(2);
+}
+
+function getFlag(name) {
+  const idx = args.indexOf(name);
+  return idx !== -1 ? args[idx + 1] : null;
+}
+
+const hasFlag = (name) => args.includes(name);
+const expectedBase = getFlag("--base") || "alpha";
+const verifie = getFlag("--verifie");
+const accordPersonne = hasFlag("--accord-personne");
+const typeOk = hasFlag("--type-ok");
+
+function gh(ghArgs) {
+  return execFileSync("gh", ghArgs, { encoding: "utf8" }).trim();
+}
+
+const prJson = JSON.parse(
+  gh([
+    "pr",
+    "view",
+    prNumber,
+    "--json",
+    "number,title,baseRefName,headRefOid,mergeable,statusCheckRollup,comments,files",
+  ])
+);
+
+const errors = [];
+
+// 1. Base branch guard
+if (prJson.baseRefName !== expectedBase) {
+  errors.push(
+    `Base branch mismatch: PR targets '${prJson.baseRefName}', expected '${expectedBase}'.`
+  );
+}
+if ((expectedBase === "beta" || expectedBase === "main") && !accordPersonne) {
+  errors.push(
+    `Merging into '${expectedBase}' requires explicit human approval (--accord-personne).`
+  );
+}
+
+// 2. Mergeable / no conflicts
+if (prJson.mergeable === "CONFLICTING") {
+  errors.push("PR has merge conflicts with base branch.");
+}
+
+// 3. CI checks on latest commit
+const checks = prJson.statusCheckRollup || [];
+for (const c of checks) {
+  const state = c.conclusion || c.status || c.state;
+  if (!["SUCCESS", "NEUTRAL", "SKIPPED"].includes(state)) {
+    errors.push(`Check '${c.name || c.context}' is not green (${state}).`);
+  }
+}
+
+// 4. Review check (Bugbot or `Relu: <sha>` comment on latest commit)
+const files = (prJson.files || []).map((f) => f.path);
+const docsOnly =
+  files.length > 0 &&
+  files.every((p) => p.startsWith("docs/") || p.endsWith(".md") || p.startsWith("release-notes/"));
+
+const headShort = prJson.headRefOid.slice(0, 7);
+const comments = prJson.comments || [];
+const hasLocalReview = comments.some(
+  (c) =>
+    typeof c.body === "string" &&
+    (c.body.includes(`Relu: ${prJson.headRefOid}`) || c.body.includes(`Relu: ${headShort}`))
+);
+const hasBugbot = checks.some(
+  (c) =>
+    (c.name || "").toLowerCase().includes("bugbot") &&
+    ["SUCCESS", "NEUTRAL"].includes(c.conclusion || c.status)
+);
+
+if (!docsOnly && !hasLocalReview && !hasBugbot) {
+  errors.push(
+    `Latest commit (${headShort}) has neither a green Bugbot check nor a 'Relu: ${headShort}' review comment.`
+  );
+}
+
+// 5. Commit type check (feat/fix/perf must not be tooling-only)
+const isUserFacingType = /^(feat|fix|perf)(\([^)]+\))?:/.test(prJson.title);
+const toolingOnly =
+  files.length > 0 &&
+  files.every(
+    (p) =>
+      p.startsWith(".github/") ||
+      p.startsWith("tools/") ||
+      p.startsWith("docs/") ||
+      p.endsWith(".md")
+  );
+if (isUserFacingType && toolingOnly && !typeOk) {
+  errors.push(
+    `PR title '${prJson.title}' uses feat/fix/perf but only touches tooling/docs. Use ci:/build:/chore:/docs: (or pass --type-ok).`
+  );
+}
+
+if (errors.length > 0) {
+  console.error(`Merge Guard FAILED for PR #${prNumber}:`);
+  for (const e of errors) console.error(`  - ${e}`);
+  process.exit(1);
+}
+
+if (action === "check") {
+  console.log(`Merge Guard OK for PR #${prNumber} -> ${expectedBase} (${headShort}).`);
+  process.exit(0);
+}
+
+// Merge action
+if (!["suite", "ciblés", "aucun"].includes(verifie)) {
+  console.error("For merge, pass --verifie suite | ciblés | aucun.");
+  process.exit(2);
+}
+
+const strategy = expectedBase === "alpha" ? "--squash" : "--merge";
+const body = `Vérifié: ${verifie}`;
+
+gh([
+  "pr",
+  "merge",
+  prNumber,
+  strategy,
+  "--match-head-commit",
+  prJson.headRefOid,
+  "--body",
+  body,
+]);
+console.log(`Merged PR #${prNumber} into ${expectedBase} (${strategy}, Vérifié: ${verifie}).`);
