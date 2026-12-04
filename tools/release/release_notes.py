@@ -162,6 +162,13 @@ def call_claude_cli(prompt):
     if not shutil.which("claude"):
         return None
     try:
+        # GitHub Actions exports unset secrets as empty strings; an empty
+        # ANTHROPIC_API_KEY overrides local claude.ai Keychain auth and fails.
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not (k == "ANTHROPIC_API_KEY" and not v.strip())
+        }
         res = subprocess.run(
             ["claude", "-p", "--output-format", "json", "--tools", ""],
             input=prompt,
@@ -169,9 +176,11 @@ def call_claude_cli(prompt):
             text=True,
             timeout=90,
             check=False,
+            env=env,
         )
         if res.returncode != 0 or not res.stdout.strip():
-            log(f"claude CLI a échoué (code {res.returncode})")
+            err_hint = (res.stderr or "").strip().splitlines()[:1]
+            log(f"claude CLI a échoué (code {res.returncode}){': ' + err_hint[0] if err_hint else ''}")
             return None
         envelope = json.loads(res.stdout)
         content = envelope.get("result", "") if isinstance(envelope, dict) else ""
