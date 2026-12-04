@@ -1,0 +1,337 @@
+//! End-to-end integration tests for `caramel-scanner` + `caramel-probe` + `caramel-db`.
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use caramel_core::{HdrFormat, LibraryKind, MediaKind, TrackKind};
+use caramel_db::Database;
+use caramel_scanner::{LibraryWatcher, scan_library};
+use tempfile::TempDir;
+
+// -----------------------------------------------------------------------------
+// Minimal synthetic Matroska (EBML) fixture builder (zero external deps)
+// -----------------------------------------------------------------------------
+
+const ID_EBML: u32 = 0x1A45_DFA3;
+const ID_DOC_TYPE: u32 = 0x4282;
+const ID_SEGMENT: u32 = 0x1853_8067;
+const ID_INFO: u32 = 0x1549_A966;
+const ID_TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
+const ID_DURATION: u32 = 0x4489;
+const ID_TRACKS: u32 = 0x1654_AE6B;
+const ID_TRACK_ENTRY: u32 = 0xAE;
+const ID_TRACK_TYPE: u32 = 0x83;
+const ID_CODEC_ID: u32 = 0x86;
+const ID_LANGUAGE: u32 = 0x22_B59C;
+const ID_LANGUAGE_BCP47: u32 = 0x22_B59D;
+const ID_NAME: u32 = 0x536E;
+const ID_FLAG_DEFAULT: u32 = 0x88;
+const ID_FLAG_FORCED: u32 = 0x55AA;
+const ID_VIDEO: u32 = 0xE0;
+const ID_PIXEL_WIDTH: u32 = 0xB0;
+const ID_PIXEL_HEIGHT: u32 = 0xBA;
+const ID_COLOUR: u32 = 0x55B0;
+const ID_TRANSFER_CHARACTERISTICS: u32 = 0x55BA;
+const ID_PRIMARIES: u32 = 0x55BB;
+const ID_BLOCK_ADDITION_MAPPING: u32 = 0x41E4;
+const ID_BLOCK_ADD_ID_TYPE: u32 = 0x41E7;
+const ID_BLOCK_ADD_ID_EXTRA_DATA: u32 = 0x41ED;
+const ID_AUDIO: u32 = 0xE1;
+const ID_CHANNELS: u32 = 0x9F;
+const ID_CLUSTER: u32 = 0x1F43_B675;
+const DV_BLOCK_ADD_DVVC: u64 = 0x6476_7643;
+
+fn encode_id(id: u32) -> Vec<u8> {
+    if id <= 0xFF {
+        vec![id as u8]
+    } else if id <= 0xFFFF {
+        (id as u16).to_be_bytes().to_vec()
+    } else if id <= 0xFF_FFFF {
+        vec![
+            ((id >> 16) & 0xFF) as u8,
+            ((id >> 8) & 0xFF) as u8,
+            (id & 0xFF) as u8,
+        ]
+    } else {
+        id.to_be_bytes().to_vec()
+    }
+}
+
+fn encode_vint_size(size: u64) -> Vec<u8> {
+    if size < 0x7F {
+        vec![(size as u8) | 0x80]
+    } else if size < 0x3FFF {
+        let v = (size as u16) | 0x4000;
+        v.to_be_bytes().to_vec()
+    } else {
+        let v = (size as u32) | 0x1000_0000;
+        v.to_be_bytes().to_vec()
+    }
+}
+
+fn elem(id: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = encode_id(id);
+    out.extend_from_slice(&encode_vint_size(payload.len() as u64));
+    out.extend_from_slice(payload);
+    out
+}
+
+fn elem_uint(id: u32, val: u64) -> Vec<u8> {
+    let bytes = val.to_be_bytes();
+    let first_nz = bytes.iter().position(|&b| b != 0).unwrap_or(7);
+    elem(id, &bytes[first_nz..])
+}
+
+fn build_synthetic_mkv(
+    duration_ms: f64,
+    width: u64,
+    height: u64,
+    dv_profile: Option<u8>,
+) -> Vec<u8> {
+    let ebml = elem(ID_EBML, &elem(ID_DOC_TYPE, b"matroska"));
+
+    let mut info_payload = Vec::new();
+    info_payload.extend_from_slice(&elem_uint(ID_TIMESTAMP_SCALE, 1_000_000));
+    info_payload.extend_from_slice(&elem(ID_DURATION, &duration_ms.to_be_bytes()));
+    let info = elem(ID_INFO, &info_payload);
+
+    let mut video_payload = Vec::new();
+    video_payload.extend_from_slice(&elem_uint(ID_PIXEL_WIDTH, width));
+    video_payload.extend_from_slice(&elem_uint(ID_PIXEL_HEIGHT, height));
+    if dv_profile.is_some() {
+        let mut colour = Vec::new();
+        colour.extend_from_slice(&elem_uint(ID_TRANSFER_CHARACTERISTICS, 16));
+        colour.extend_from_slice(&elem_uint(ID_PRIMARIES, 9));
+        video_payload.extend_from_slice(&elem(ID_COLOUR, &colour));
+    }
+
+    let mut vtrack = Vec::new();
+    vtrack.extend_from_slice(&elem_uint(ID_TRACK_TYPE, 1));
+    vtrack.extend_from_slice(&elem(ID_CODEC_ID, b"V_MPEGH/ISO/HEVC"));
+    vtrack.extend_from_slice(&elem(ID_VIDEO, &video_payload));
+    if let Some(prof) = dv_profile {
+        let mut bam = Vec::new();
+        bam.extend_from_slice(&elem_uint(ID_BLOCK_ADD_ID_TYPE, DV_BLOCK_ADD_DVVC));
+        let dvcc = [1u8, 0, (prof << 1), 0x06, 0x10];
+        bam.extend_from_slice(&elem(ID_BLOCK_ADD_ID_EXTRA_DATA, &dvcc));
+        vtrack.extend_from_slice(&elem(ID_BLOCK_ADDITION_MAPPING, &bam));
+    }
+
+    let mut atrack = Vec::new();
+    atrack.extend_from_slice(&elem_uint(ID_TRACK_TYPE, 2));
+    atrack.extend_from_slice(&elem(ID_CODEC_ID, b"A_TRUEHD"));
+    atrack.extend_from_slice(&elem(ID_LANGUAGE_BCP47, b"fr"));
+    atrack.extend_from_slice(&elem(ID_NAME, b"TrueHD Atmos 7.1"));
+    atrack.extend_from_slice(&elem(ID_AUDIO, &elem_uint(ID_CHANNELS, 8)));
+
+    let mut strack = Vec::new();
+    strack.extend_from_slice(&elem_uint(ID_TRACK_TYPE, 17));
+    strack.extend_from_slice(&elem(ID_CODEC_ID, b"S_TEXT/UTF8"));
+    strack.extend_from_slice(&elem(ID_LANGUAGE, b"fre"));
+    strack.extend_from_slice(&elem_uint(ID_FLAG_DEFAULT, 0));
+    strack.extend_from_slice(&elem_uint(ID_FLAG_FORCED, 1));
+
+    let mut tracks_payload = Vec::new();
+    tracks_payload.extend_from_slice(&elem(ID_TRACK_ENTRY, &vtrack));
+    tracks_payload.extend_from_slice(&elem(ID_TRACK_ENTRY, &atrack));
+    tracks_payload.extend_from_slice(&elem(ID_TRACK_ENTRY, &strack));
+    let tracks = elem(ID_TRACKS, &tracks_payload);
+
+    let mut seg_payload = Vec::new();
+    seg_payload.extend_from_slice(&info);
+    seg_payload.extend_from_slice(&tracks);
+    seg_payload.extend_from_slice(&elem(ID_CLUSTER, &[0u8; 32]));
+
+    let mut out = ebml;
+    out.extend_from_slice(&elem(ID_SEGMENT, &seg_payload));
+    out
+}
+
+fn write_fixture(root: &Path, rel: &str, bytes: &[u8]) {
+    let full = root.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    fs::write(full, bytes).expect("write fixture file");
+}
+
+#[tokio::test]
+async fn full_incremental_scan_lifecycle_and_orphan_cleanup() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    let mkv_4k = build_synthetic_mkv(9_960_000.0, 3840, 2160, Some(8));
+    let mkv_1080p = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+
+    // Movies + TV Shows + Anime + Unrecognized/Sample files + non-video files
+    write_fixture(
+        root,
+        "Dune.Part.Two.2024.2160p.REMUX.DV.HDR10.TrueHD.Atmos.mkv",
+        &mkv_4k,
+    );
+    write_fixture(root, "The Matrix (1999).mkv", &mkv_1080p);
+    write_fixture(
+        root,
+        "The Bear (2022)/Season 01/S01E01.System.1080p.mkv",
+        &mkv_1080p,
+    );
+    write_fixture(
+        root,
+        "[SubsPlease] Frieren - 01 (1080p) [A1B2C3D4].mkv",
+        &mkv_1080p,
+    );
+
+    // Unrecognized / sample / trailer — must NEVER become ghost movies
+    write_fixture(root, "sample.mkv", &mkv_1080p);
+    write_fixture(root, "Dune.Part.Two.2024.Trailer.mkv", &mkv_1080p);
+    write_fixture(root, "deadbeef12345678.mkv", &mkv_1080p);
+
+    // Non-video file — ignored during walk
+    write_fixture(root, "readme.txt", b"hello");
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+
+    // 1. Initial full scan
+    let report1 = scan_library(&db, &library).await.expect("initial scan");
+    assert_eq!(report1.scanned_files, 7);
+    assert_eq!(report1.added, 4);
+    assert_eq!(report1.updated, 0);
+    assert_eq!(report1.skipped_unchanged, 0);
+    assert_eq!(report1.removed, 0);
+    assert_eq!(report1.unrecognized.len(), 3);
+    assert!(report1.errors.is_empty(), "errors: {:?}", report1.errors);
+
+    // Verify persisted items: 2 movies + 2 series + 2 seasons + 2 episodes = 8 media_items
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    let movies: Vec<_> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Movie)
+        .collect();
+    let series: Vec<_> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Series)
+        .collect();
+    let seasons: Vec<_> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Season)
+        .collect();
+    let episodes: Vec<_> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Episode)
+        .collect();
+
+    assert_eq!(movies.len(), 2);
+    assert_eq!(series.len(), 2);
+    assert_eq!(seasons.len(), 2);
+    assert_eq!(episodes.len(), 2);
+
+    // Verify zero ghost movies from sample/trailer/garbage
+    assert!(
+        !items
+            .iter()
+            .any(|i| i.title.to_ascii_lowercase().contains("sample")
+                || i.title.to_ascii_lowercase().contains("trailer")
+                || i.title.to_ascii_lowercase().contains("deadbeef"))
+    );
+
+    // Verify sort_title on "The Matrix" -> "Matrix"
+    let matrix = movies.iter().find(|m| m.title == "The Matrix").unwrap();
+    assert_eq!(matrix.sort_title, "Matrix");
+    assert_eq!(matrix.year, Some(1999));
+
+    // Verify probed tracks were persisted for Dune Part Two (DV Profile 8 + TrueHD + Forced SRT)
+    let files = db.list_library_files(library.id).await.unwrap();
+    assert_eq!(files.len(), 4);
+    let dune_file = files
+        .iter()
+        .find(|f| f.path.contains("Dune.Part.Two"))
+        .unwrap();
+    assert_eq!(dune_file.container, "mkv");
+
+    let tracks = db.list_media_tracks(dune_file.id).await.unwrap();
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks[0].kind, TrackKind::Video);
+    assert_eq!(tracks[0].codec, "hevc");
+    assert_eq!(tracks[0].width, Some(3840));
+    assert_eq!(tracks[0].height, Some(2160));
+    assert_eq!(tracks[0].hdr_format, Some(HdrFormat::DolbyVision));
+    assert_eq!(tracks[0].dv_profile, Some(8));
+    assert_eq!(tracks[1].kind, TrackKind::Audio);
+    assert_eq!(tracks[1].codec, "truehd");
+    assert_eq!(tracks[1].channels, Some(8));
+    assert_eq!(tracks[2].kind, TrackKind::Subtitle);
+    assert!(tracks[2].is_forced);
+
+    // 2. Second scan with no changes -> skips all 4 indexed files without re-probing
+    let report2 = scan_library(&db, &library).await.expect("second scan");
+    assert_eq!(report2.added, 0);
+    assert_eq!(report2.updated, 0);
+    assert_eq!(report2.skipped_unchanged, 4);
+    assert_eq!(report2.removed, 0);
+    assert_eq!(report2.unrecognized.len(), 3);
+
+    // 3. Modify one file (replace with different size) -> updated == 1
+    let mut modified_mkv = mkv_1080p.clone();
+    modified_mkv.extend_from_slice(&[0u8; 64]);
+    write_fixture(root, "The Matrix (1999).mkv", &modified_mkv);
+
+    let report3 = scan_library(&db, &library).await.expect("third scan");
+    assert_eq!(report3.added, 0);
+    assert_eq!(report3.updated, 1);
+    assert_eq!(report3.skipped_unchanged, 3);
+    assert_eq!(report3.removed, 0);
+
+    // 4. Delete a movie file on disk -> removed == 1 & orphaned movie pruned
+    fs::remove_file(root.join("The Matrix (1999).mkv")).expect("delete movie file");
+
+    let report4 = scan_library(&db, &library).await.expect("fourth scan");
+    assert_eq!(report4.removed, 1);
+    assert_eq!(report4.added, 0);
+    assert_eq!(report4.skipped_unchanged, 3);
+
+    let remaining_files = db.list_library_files(library.id).await.unwrap();
+    assert_eq!(remaining_files.len(), 3);
+    let remaining_items = db.list_library_media_items(library.id).await.unwrap();
+    assert!(!remaining_items.iter().any(|i| i.title == "The Matrix"));
+
+    // 5. Delete the only episode of Frieren -> removes file AND prunes orphaned Episode, Season, Series
+    fs::remove_file(root.join("[SubsPlease] Frieren - 01 (1080p) [A1B2C3D4].mkv"))
+        .expect("delete anime file");
+    let report5 = scan_library(&db, &library).await.expect("fifth scan");
+    assert_eq!(report5.removed, 1);
+    let remaining_items = db.list_library_media_items(library.id).await.unwrap();
+    assert!(!remaining_items.iter().any(|i| i.title == "Frieren"));
+}
+
+#[tokio::test]
+async fn watcher_emits_debounced_library_id_on_file_creation() {
+    let tmp = TempDir::new().expect("tempdir");
+    let library_id = uuid::Uuid::new_v4();
+
+    let (mut watcher, mut rx) =
+        LibraryWatcher::new(Duration::from_millis(80)).expect("create watcher");
+    watcher
+        .watch_library(library_id, tmp.path())
+        .expect("watch tempdir");
+
+    // Give the OS watcher a brief moment to register
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Trigger multiple rapid writes -> should coalesce into library_id notifications
+    fs::write(tmp.path().join("Inception (2010).mkv"), b"part1").unwrap();
+    fs::write(tmp.path().join("Inception (2010).mkv"), b"part1-part2").unwrap();
+
+    let received = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("watcher should emit within timeout")
+        .expect("channel should remain open");
+
+    assert_eq!(received, library_id);
+
+    watcher.unwatch_library(library_id).expect("unwatch");
+}

@@ -90,6 +90,25 @@ fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
     })
 }
 
+fn row_to_media_file(row: &SqliteRow) -> CaramelResult<MediaFile> {
+    let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
+    let item_id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+    let modified_str: String = row.try_get("modified_at").map_err(map_sqlx_err)?;
+    let created_str: String = row.try_get("created_at").map_err(map_sqlx_err)?;
+
+    Ok(MediaFile {
+        id: parse_uuid(&id_str, "media_files.id")?,
+        media_item_id: parse_uuid(&item_id_str, "media_files.media_item_id")?,
+        path: row.try_get("path").map_err(map_sqlx_err)?,
+        size_bytes: row.try_get("size_bytes").map_err(map_sqlx_err)?,
+        container: row.try_get("container").map_err(map_sqlx_err)?,
+        duration_seconds: row.try_get("duration_seconds").map_err(map_sqlx_err)?,
+        bitrate_bps: row.try_get("bitrate_bps").map_err(map_sqlx_err)?,
+        modified_at: parse_ts(&modified_str, "media_files.modified_at")?,
+        created_at: parse_ts(&created_str, "media_files.created_at")?,
+    })
+}
+
 fn row_to_media_track(row: &SqliteRow) -> CaramelResult<MediaTrack> {
     let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
     let file_id_str: String = row.try_get("media_file_id").map_err(map_sqlx_err)?;
@@ -404,9 +423,121 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// List all media items belonging to a library.
+    pub async fn list_library_media_items(
+        &self,
+        library_id: Uuid,
+    ) -> CaramelResult<Vec<MediaItem>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, added_at, updated_at
+            FROM media_items
+            WHERE library_id = ?1
+            ORDER BY sort_title COLLATE NOCASE ASC
+            "#,
+        )
+        .bind(library_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
+    /// Delete orphaned media items in a library that no longer have any physical files
+    /// (movies and episodes without `media_files`, then empty seasons, then empty series).
+    pub async fn delete_orphaned_media_items(&self, library_id: Uuid) -> CaramelResult<u64> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+        let lib_id = library_id.to_string();
+
+        let leaf = sqlx::query(
+            r#"
+            DELETE FROM media_items
+            WHERE library_id = ?1
+              AND kind IN ('movie', 'episode')
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_files f WHERE f.media_item_id = media_items.id
+              )
+            "#,
+        )
+        .bind(&lib_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let seasons = sqlx::query(
+            r#"
+            DELETE FROM media_items
+            WHERE library_id = ?1
+              AND kind = 'season'
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_items child WHERE child.parent_id = media_items.id
+              )
+            "#,
+        )
+        .bind(&lib_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let series = sqlx::query(
+            r#"
+            DELETE FROM media_items
+            WHERE library_id = ?1
+              AND kind = 'series'
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_items child WHERE child.parent_id = media_items.id
+              )
+            "#,
+        )
+        .bind(&lib_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        tx.commit().await.map_err(map_sqlx_err)?;
+
+        Ok(leaf.rows_affected() + seasons.rows_affected() + series.rows_affected())
+    }
+
     // -------------------------------------------------------------------------
     // Media files & tracks
     // -------------------------------------------------------------------------
+
+    /// List all physical media files associated with items in a library.
+    pub async fn list_library_files(&self, library_id: Uuid) -> CaramelResult<Vec<MediaFile>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                f.id, f.media_item_id, f.path, f.size_bytes, f.container,
+                f.duration_seconds, f.bitrate_bps, f.modified_at, f.created_at
+            FROM media_files f
+            JOIN media_items m ON m.id = f.media_item_id
+            WHERE m.library_id = ?1
+            "#,
+        )
+        .bind(library_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_file).collect()
+    }
+
+    /// Delete a physical media file by its exact path (cascades to its tracks).
+    /// Returns `true` if a row was deleted.
+    pub async fn delete_media_file_by_path(&self, path: &str) -> CaramelResult<bool> {
+        let res = sqlx::query("DELETE FROM media_files WHERE path = ?1")
+            .bind(path)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
 
     /// Insert or update a physical media file record.
     pub async fn upsert_media_file(&self, file: &MediaFile) -> CaramelResult<()> {
