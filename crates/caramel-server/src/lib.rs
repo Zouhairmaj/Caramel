@@ -1,0 +1,66 @@
+//! Caramel HTTP server library: Axum REST API v0.1, HMAC-SHA256 sessions, Direct Play streaming,
+//! and embedded `web/` SPA via `rust-embed`.
+
+pub mod auth;
+pub mod dto;
+pub mod error;
+pub mod routes;
+pub mod state;
+
+use axum::Router;
+use axum::routing::{delete, get, post, put};
+use tower_http::cors::CorsLayer;
+use tower_http::trace::TraceLayer;
+
+pub use state::AppState;
+
+/// Construct the complete Axum [`Router`] with all REST API v0.1 endpoints,
+/// Direct Play streaming routes, and embedded static SPA fallback.
+pub fn build_router(state: AppState) -> Router {
+    let api_v1 = Router::new()
+        // System & health
+        .route("/health", get(routes::system::health))
+        .route("/status", get(routes::system::status))
+        .route("/system/status", get(routes::system::status))
+        // Onboarding & Auth
+        .route("/onboarding", post(routes::auth::onboarding))
+        .route("/onboarding/complete", post(routes::auth::onboarding))
+        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/me", get(routes::auth::me))
+        .route("/account/password", post(routes::auth::update_password))
+        // Libraries
+        .route(
+            "/libraries",
+            get(routes::libraries::list_libraries).post(routes::libraries::create_library),
+        )
+        .route("/libraries/{id}", delete(routes::libraries::delete_library))
+        .route(
+            "/libraries/{id}/scan",
+            post(routes::libraries::scan_library_handler),
+        )
+        // Media, Home, Search, Collections, Progress
+        .route("/media", get(routes::media::list_media))
+        .route("/media/{id}", get(routes::media::get_media_detail))
+        .route("/media/{id}/progress", put(routes::media::update_progress))
+        .route("/progress/{id}", post(routes::media::update_progress))
+        .route("/home", get(routes::media::home))
+        .route("/search", get(routes::media::search_media))
+        .route("/collections", get(routes::media::list_collections))
+        // Direct Play Streaming
+        .route(
+            "/stream/{id}",
+            get(routes::stream::stream_get).head(routes::stream::stream_head),
+        );
+
+    Router::new()
+        .nest("/api/v1", api_v1)
+        .route(
+            "/api/stream/{id}",
+            get(routes::stream::stream_get).head(routes::stream::stream_head),
+        )
+        .fallback(routes::spa::serve_spa)
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
