@@ -5,7 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+axum.workspace = true
 caramel-core = { path = "../caramel-core" }
+tokio = { workspace = true, default-features = false, features = ["fs", "io-util"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

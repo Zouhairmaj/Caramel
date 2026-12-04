@@ -1,0 +1,80 @@
+name: Sync main to beta
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-main-to-beta
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      vars.CARAMEL_RELEASES_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.head_branch == 'main' &&
+         github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: beta
+
+      - name: Merge main into beta (or open conflict PR)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          open_conflict_pr() {
+            BRANCH="chore/sync-main-to-beta-${GITHUB_RUN_ID}"
+            git checkout -B "$BRANCH" origin/main
+            git push -u origin "$BRANCH"
+            gh pr create \
+              --base beta \
+              --head "$BRANCH" \
+              --title "chore(sync): merge main into beta (conflict)" \
+              --body "La synchronisation automatique \`main → beta\` a rencontré un conflit. Résoudre et fusionner dans \`beta\`."
+            echo "[sync] Conflit détecté — PR ouverte sur ${BRANCH}."
+          }
+
+          for attempt in 1 2 3; do
+            git fetch origin main beta
+            git checkout -B beta origin/beta
+
+            if ! git merge --no-edit origin/main; then
+              git merge --abort
+              open_conflict_pr
+              exit 0
+            fi
+
+            push_out=""
+            if push_out=$(git push origin beta 2>&1); then
+              [ -n "$push_out" ] && echo "$push_out"
+              echo "[sync] main synchronisée dans beta."
+              exit 0
+            fi
+            echo "$push_out" >&2
+
+            if echo "$push_out" | grep -Eqi 'non-fast-forward|fetch first|\[rejected\]'; then
+              echo "[sync] Push refusé (mise à jour concurrente sur beta), tentative ${attempt}/3..."
+              if [ "$attempt" -lt 3 ]; then
+                sleep 2
+                continue
+              fi
+            fi
+
+            echo "[sync] Échec du push sur beta." >&2
+            exit 1
+          done

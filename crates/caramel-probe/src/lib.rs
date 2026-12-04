@@ -1,6 +1,17 @@
-//! Native pure-Rust binary header parser for MKV / MP4 containers (zero ffprobe).
+//! Native pure-Rust binary header parser for MKV / WebM (EBML) and MP4 / M4V / MOV (ISOBMFF).
+//!
+//! Zero external process spawning, zero `unsafe` code, and seek-based payload skipping (`Cluster` /
+//! `mdat`) so local header probing completes in sub-millisecond time even on multi-gigabyte remuxes.
 
+pub mod mkv;
+pub mod mp4;
+
+use std::fs::File;
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
+
+use caramel_core::{CaramelError, CaramelResult, HdrFormat, TrackKind};
+use serde::{Deserialize, Serialize};
 
 /// Recognized media container based on magic bytes or extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,17 +21,173 @@ pub enum ContainerFormat {
     Unknown,
 }
 
-/// Quick container detection by file extension (placeholder until EBML/ISOBMFF binary probe).
+/// Quick container detection by file extension.
+#[must_use]
 pub fn detect_container_by_ext(path: &Path) -> ContainerFormat {
     match path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
+        .map(str::to_ascii_lowercase)
         .as_deref()
     {
         Some("mkv" | "webm") => ContainerFormat::Matroska,
         Some("mp4" | "m4v" | "mov") => ContainerFormat::Mp4,
         _ => ContainerFormat::Unknown,
+    }
+}
+
+/// Structured metadata extracted from a media container's binary headers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeResult {
+    /// Canonical lowercase container name (`"mkv"`, `"webm"`, `"mp4"`, `"m4v"`, `"mov"`).
+    pub container: String,
+    /// Total file or stream size in bytes.
+    pub size_bytes: u64,
+    /// Container duration in seconds, if present in headers.
+    pub duration_seconds: Option<f64>,
+    /// Overall container bitrate in bits per second, if computable.
+    pub bitrate_bps: Option<i64>,
+    /// Elementary streams in container order.
+    pub tracks: Vec<ProbedTrack>,
+}
+
+/// Elementary video, audio, or subtitle stream parsed from container headers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbedTrack {
+    pub stream_index: i32,
+    pub kind: TrackKind,
+    pub codec: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub is_default: bool,
+    pub is_forced: bool,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub hdr_format: Option<HdrFormat>,
+    pub dv_profile: Option<i32>,
+    pub channels: Option<i32>,
+    pub bitrate_bps: Option<i64>,
+}
+
+/// Probes a media file on disk by reading only its binary container headers.
+///
+/// # Errors
+/// Returns [`CaramelError::Io`] if the file cannot be opened or read, or
+/// [`CaramelError::Validation`] if the container is unsupported or malformed.
+pub fn probe_file(path: &Path) -> CaramelResult<ProbeResult> {
+    let file = File::open(path)?;
+    let size_bytes = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    probe_reader_with_size(&mut reader, size_bytes)
+}
+
+/// Probes a seekable binary stream containing an MKV / WebM / MP4 / M4V / MOV container.
+///
+/// # Errors
+/// Returns [`CaramelError::Io`] on underlying read/seek failures or
+/// [`CaramelError::Validation`] if the container is unsupported or malformed.
+pub fn probe_reader<R: Read + Seek>(reader: &mut R) -> CaramelResult<ProbeResult> {
+    let size_bytes = reader.seek(SeekFrom::End(0))?;
+    reader.seek(SeekFrom::Start(0))?;
+    probe_reader_with_size(reader, size_bytes)
+}
+
+/// Probes an in-memory byte slice containing an MKV / WebM / MP4 / M4V / MOV container.
+///
+/// # Errors
+/// Returns [`CaramelError::Validation`] if the container is unsupported or malformed.
+pub fn probe_bytes(bytes: &[u8]) -> CaramelResult<ProbeResult> {
+    let mut cursor = Cursor::new(bytes);
+    probe_reader_with_size(&mut cursor, bytes.len() as u64)
+}
+
+fn probe_reader_with_size<R: Read + Seek>(
+    reader: &mut R,
+    size_bytes: u64,
+) -> CaramelResult<ProbeResult> {
+    if size_bytes < 8 {
+        return Err(CaramelError::Validation(
+            "media file is too small to contain a valid container header".into(),
+        ));
+    }
+
+    let mut magic = [0u8; 8];
+    reader.read_exact(&mut magic)?;
+    reader.seek(SeekFrom::Start(0))?;
+
+    // EBML header magic: 0x1A 0x45 0xDF 0xA3
+    if magic[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        return mkv::parse_mkv(reader, size_bytes);
+    }
+
+    // ISOBMFF top-level box type at bytes 4..8
+    if matches!(
+        &magic[4..8],
+        b"ftyp" | b"moov" | b"mdat" | b"free" | b"skip" | b"wide" | b"pnot"
+    ) {
+        return mp4::parse_mp4(reader, size_bytes);
+    }
+
+    Err(CaramelError::Validation(
+        "unsupported or unrecognized media container magic bytes".into(),
+    ))
+}
+
+/// Parses the 7-bit Dolby Vision profile from a `dvcC` / `dvvC` / `dvwC` configuration record.
+pub(crate) fn parse_dv_profile(data: &[u8]) -> Option<i32> {
+    if data.len() < 4 {
+        return None;
+    }
+    Some(i32::from((data[2] >> 1) & 0x7F))
+}
+
+/// Classifies video HDR format from Dolby Vision profile and ISO/IEC 23091-4 color transfer.
+pub(crate) fn classify_hdr(
+    dv_profile: Option<i32>,
+    transfer_characteristics: Option<u64>,
+    _colour_primaries: Option<u64>,
+) -> HdrFormat {
+    if dv_profile.is_some() {
+        return HdrFormat::DolbyVision;
+    }
+    match transfer_characteristics {
+        Some(16) => HdrFormat::Hdr10, // SMPTE ST 2084 (PQ)
+        Some(18) => HdrFormat::Hlg,   // ARIB STD-B67 (HLG)
+        _ => HdrFormat::Sdr,
+    }
+}
+
+/// Computes overall container bitrate in bits/sec from byte size and duration.
+pub(crate) fn compute_bitrate_bps(size_bytes: u64, duration_seconds: Option<f64>) -> Option<i64> {
+    let duration = duration_seconds?;
+    if !duration.is_finite() || duration <= 0.0 || size_bytes == 0 {
+        return None;
+    }
+    let bps = ((size_bytes as f64) * 8.0 / duration).round();
+    if bps.is_finite() && bps > 0.0 && bps <= i64::MAX as f64 {
+        Some(bps as i64)
+    } else {
+        None
+    }
+}
+
+/// Normalizes a container language tag, stripping NUL/whitespace and treating `"und"` as `None`.
+pub(crate) fn normalize_language(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "und" { None } else { Some(lower) }
+}
+
+/// Normalizes an optional human-readable track title.
+pub(crate) fn normalize_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
     }
 }
 
@@ -38,5 +205,48 @@ mod tests {
             detect_container_by_ext(Path::new("Interstellar.mp4")),
             ContainerFormat::Mp4
         );
+        assert_eq!(
+            detect_container_by_ext(Path::new("clip.mov")),
+            ContainerFormat::Mp4
+        );
+        assert_eq!(
+            detect_container_by_ext(Path::new("clip.m4v")),
+            ContainerFormat::Mp4
+        );
+        assert_eq!(
+            detect_container_by_ext(Path::new("clip.webm")),
+            ContainerFormat::Matroska
+        );
+        assert_eq!(
+            detect_container_by_ext(Path::new("notes.txt")),
+            ContainerFormat::Unknown
+        );
+    }
+
+    #[test]
+    fn rejects_empty_and_unknown_inputs() {
+        assert!(probe_bytes(&[]).is_err());
+        assert!(probe_bytes(b"short").is_err());
+        assert!(probe_bytes(b"not a media container at all").is_err());
+    }
+
+    #[test]
+    fn classifies_hdr_and_dv_profiles() {
+        // DV profile 8: byte 2 = (8 << 1) = 0x10
+        assert_eq!(parse_dv_profile(&[1, 0, 0x10, 0x06]), Some(8));
+        // DV profile 5: byte 2 = (5 << 1) = 0x0A
+        assert_eq!(parse_dv_profile(&[1, 0, 0x0A, 0x06]), Some(5));
+        // DV profile 7: byte 2 = (7 << 1) | 1 = 0x0F
+        assert_eq!(parse_dv_profile(&[1, 0, 0x0F, 0x06]), Some(7));
+        assert_eq!(parse_dv_profile(&[1, 0]), None);
+
+        assert_eq!(
+            classify_hdr(Some(8), Some(16), Some(9)),
+            HdrFormat::DolbyVision
+        );
+        assert_eq!(classify_hdr(None, Some(16), Some(9)), HdrFormat::Hdr10);
+        assert_eq!(classify_hdr(None, Some(18), Some(9)), HdrFormat::Hlg);
+        assert_eq!(classify_hdr(None, Some(1), Some(1)), HdrFormat::Sdr);
+        assert_eq!(classify_hdr(None, None, None), HdrFormat::Sdr);
     }
 }

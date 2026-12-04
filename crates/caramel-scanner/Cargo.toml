@@ -6,7 +6,20 @@ license.workspace = true
 
 [dependencies]
 caramel-core = { path = "../caramel-core" }
+caramel-db = { path = "../caramel-db" }
 caramel-probe = { path = "../caramel-probe" }
+chrono.workspace = true
+jwalk.workspace = true
+notify.workspace = true
+rayon.workspace = true
+regex.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

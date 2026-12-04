@@ -4,16 +4,39 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "caramel_server"
+path = "src/lib.rs"
+
 [[bin]]
 name = "caramel"
 path = "src/main.rs"
 
 [dependencies]
+axum.workspace = true
+base64.workspace = true
 caramel-core = { path = "../caramel-core" }
 caramel-db = { path = "../caramel-db" }
 caramel-probe = { path = "../caramel-probe" }
 caramel-scanner = { path = "../caramel-scanner" }
 caramel-streamer = { path = "../caramel-streamer" }
+chrono.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tempfile.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

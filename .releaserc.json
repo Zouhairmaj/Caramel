@@ -1,0 +1,60 @@
+{
+  "branches": [
+    "main",
+    {
+      "name": "beta",
+      "prerelease": true
+    }
+  ],
+  "tagFormat": "v${version}",
+  "plugins": [
+    [
+      "@semantic-release/commit-analyzer",
+      {
+        "preset": "conventionalcommits",
+        "releaseRules": [
+          { "breaking": true, "release": "major" },
+          { "type": "feat", "release": "minor" },
+          { "type": "fix", "release": "patch" },
+          { "type": "perf", "release": "patch" },
+          { "type": "revert", "release": "patch" },
+          { "type": "docs", "release": false },
+          { "type": "style", "release": false },
+          { "type": "refactor", "release": false },
+          { "type": "test", "release": false },
+          { "type": "build", "release": false },
+          { "type": "ci", "release": false },
+          { "type": "chore", "release": false }
+        ]
+      }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "generateNotesCmd": "sh -c 'set -- \"$2\" --channel \"$3\" ${1:+--since} ${1:+\"$1\"} --refresh; python3 tools/release/release_notes.py draft \"$@\" && python3 tools/release/release_notes.py render \"$1\" --github' -- \"${lastRelease.gitHead || ''}\" \"${nextRelease.version}\" \"${nextRelease.channel || 'stable'}\"",
+        "prepareCmd": "bash tools/release/bump-version.sh ${nextRelease.version} && python3 tools/release/release_notes.py render ${nextRelease.version} --changelog"
+      }
+    ],
+    [
+      "@semantic-release/git",
+      {
+        "assets": [
+          "VERSION",
+          "Cargo.toml",
+          "Cargo.lock",
+          "CHANGELOG.md",
+          "release-notes/*.md"
+        ],
+        "message": "chore(release): ${nextRelease.version} [skip release]\n\n${nextRelease.notes}"
+      }
+    ],
+    [
+      "@semantic-release/github",
+      {
+        "successComment": false,
+        "failComment": false,
+        "releasedLabels": false
+      }
+    ]
+  ]
+}
