@@ -131,6 +131,9 @@ name = "caramel-probe"
 version = "0.1.0-alpha.0"
 dependencies = [
  "caramel-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
