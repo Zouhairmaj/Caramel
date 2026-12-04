@@ -123,30 +123,29 @@ CREATE TABLE watch_progress (
 
 CREATE INDEX idx_watch_progress_continue ON watch_progress (user_id, completed, last_watched_at DESC);
 
--- Full-text search index over media_items kept in sync via triggers
+-- Full-text search index over media_items kept in sync via triggers.
+-- Standalone FTS5 table keyed by media_item_id (UNINDEXED) so VACUUM rowid
+-- renumbering on TEXT-PK media_items can never desync search results.
 CREATE VIRTUAL TABLE media_items_fts USING fts5(
+    media_item_id UNINDEXED,
     title,
     original_title,
     overview,
     tagline,
-    content='media_items',
-    content_rowid='rowid',
     tokenize='unicode61 remove_diacritics 2'
 );
 
 CREATE TRIGGER media_items_fts_ai AFTER INSERT ON media_items BEGIN
-    INSERT INTO media_items_fts(rowid, title, original_title, overview, tagline)
-    VALUES (new.rowid, new.title, new.original_title, new.overview, new.tagline);
+    INSERT INTO media_items_fts(media_item_id, title, original_title, overview, tagline)
+    VALUES (new.id, new.title, new.original_title, new.overview, new.tagline);
 END;
 
 CREATE TRIGGER media_items_fts_ad AFTER DELETE ON media_items BEGIN
-    INSERT INTO media_items_fts(media_items_fts, rowid, title, original_title, overview, tagline)
-    VALUES ('delete', old.rowid, old.title, old.original_title, old.overview, old.tagline);
+    DELETE FROM media_items_fts WHERE media_item_id = old.id;
 END;
 
 CREATE TRIGGER media_items_fts_au AFTER UPDATE ON media_items BEGIN
-    INSERT INTO media_items_fts(media_items_fts, rowid, title, original_title, overview, tagline)
-    VALUES ('delete', old.rowid, old.title, old.original_title, old.overview, old.tagline);
-    INSERT INTO media_items_fts(rowid, title, original_title, overview, tagline)
-    VALUES (new.rowid, new.title, new.original_title, new.overview, new.tagline);
+    DELETE FROM media_items_fts WHERE media_item_id = old.id;
+    INSERT INTO media_items_fts(media_item_id, title, original_title, overview, tagline)
+    VALUES (new.id, new.title, new.original_title, new.overview, new.tagline);
 END;

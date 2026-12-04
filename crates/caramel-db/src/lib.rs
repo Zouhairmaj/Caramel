@@ -31,10 +31,16 @@ impl Database {
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_millis(5000));
 
-        let max_connections = if url.contains(":memory:") { 1 } else { 8 };
+        let pool_options = if url.contains(":memory:") {
+            SqlitePoolOptions::new()
+                .max_connections(1)
+                .idle_timeout(None)
+                .max_lifetime(None)
+        } else {
+            SqlitePoolOptions::new().max_connections(8)
+        };
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(max_connections)
+        let pool = pool_options
             .connect_with(options)
             .await
             .map_err(repo::map_sqlx_err)?;

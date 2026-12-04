@@ -333,11 +333,81 @@ async fn fts5_search_indexes_inserts_and_updates() {
 
     // Punctuation-only / empty queries return empty safely without SQL error
     assert!(
-        db.search_media_fts("   \"\"***  ", 10)
+        db.search_media_fts("   \"\"*** - ' ", 10)
             .await
             .expect("empty fts")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn fts5_handles_hyphens_apostrophes_and_survives_vacuum() {
+    let dir = tempdir().expect("create temp dir");
+    let db_path = dir.path().join("fts_vacuum.db");
+    let url = format!("sqlite://{}", db_path.display());
+    let db = Database::connect(&url).await.expect("connect file db");
+
+    let lib = db
+        .create_library("Cinema", LibraryKind::Movies, "/media/cinema")
+        .await
+        .expect("create library");
+
+    // Insert a throwaway item first so deleting it before VACUUM forces rowid renumbering
+    let throwaway = sample_movie(lib.id, "Temporary Film", 2000, "Will be deleted.");
+    let dune = sample_movie(lib.id, "Dune: Part Two", 2024, "Desert epic.");
+    let lhomme = sample_movie(lib.id, "L'Homme de Rio", 1964, "Aventure à Rio.");
+
+    for m in [&throwaway, &dune, &lhomme] {
+        db.upsert_media_item(m).await.expect("insert movie");
+    }
+
+    // Spaced hyphen query must not cause FTS5 syntax error and must match
+    let res = db
+        .search_media_fts("Dune - Part Two", 10)
+        .await
+        .expect("fts hyphen query");
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].id, dune.id);
+
+    // Apostrophe query must split cleanly and match
+    let res = db
+        .search_media_fts("L'Homme", 10)
+        .await
+        .expect("fts apostrophe query");
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].id, lhomme.id);
+
+    // Delete first row and run VACUUM to trigger implicit rowid renumbering
+    sqlx::query("DELETE FROM media_items WHERE id = ?1")
+        .bind(throwaway.id.to_string())
+        .execute(db.pool())
+        .await
+        .expect("delete throwaway");
+    sqlx::query("VACUUM;")
+        .execute(db.pool())
+        .await
+        .expect("vacuum db");
+
+    // FTS5 search must still return the exact surviving items after VACUUM
+    let res = db
+        .search_media_fts("Dune - Part Two", 10)
+        .await
+        .expect("fts after vacuum");
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].id, dune.id);
+
+    let res = db
+        .search_media_fts("L'Homme", 10)
+        .await
+        .expect("fts lhomme after vacuum");
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].id, lhomme.id);
+
+    let deleted = db
+        .search_media_fts("Temporary", 10)
+        .await
+        .expect("fts deleted after vacuum");
+    assert!(deleted.is_empty());
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ argon2.workspace = true
 caramel-core = { path = "../caramel-core" }
 chrono.workspace = true
 sqlx.workspace = true
+tokio = { workspace = true, default-features = false, features = ["rt"] }
 uuid.workspace = true
 
 [dev-dependencies]

@@ -166,20 +166,15 @@ fn row_to_watch_progress(row: &SqliteRow) -> CaramelResult<WatchProgress> {
 }
 
 /// Sanitize a free-text user query into a safe FTS5 prefix MATCH expression.
+///
+/// Splits on any non-alphanumeric / non-underscore character (matching `unicode61`
+/// token boundaries such as hyphens and apostrophes) so inputs like `"Dune - Part Two"`
+/// or `"L'Homme"` never trigger FTS5 syntax errors or miss matches.
 fn build_fts5_query(raw: &str) -> Option<String> {
     let tokens: Vec<String> = raw
-        .split_whitespace()
-        .filter_map(|token| {
-            let cleaned: String = token
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-                .collect();
-            if cleaned.is_empty() {
-                None
-            } else {
-                Some(format!("\"{cleaned}\"*"))
-            }
-        })
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("\"{token}\"*"))
         .collect();
 
     if tokens.is_empty() {
@@ -394,7 +389,7 @@ impl Database {
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
                 m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.added_at, m.updated_at
             FROM media_items_fts
-            JOIN media_items m ON m.rowid = media_items_fts.rowid
+            JOIN media_items m ON m.id = media_items_fts.media_item_id
             WHERE media_items_fts MATCH ?1
             ORDER BY bm25(media_items_fts) ASC
             LIMIT ?2
@@ -609,7 +604,12 @@ impl Database {
             ));
         }
 
-        let password_hash = hash_password(password)?;
+        let password_owned = password.to_owned();
+        let password_hash = tokio::task::spawn_blocking(move || hash_password(&password_owned))
+            .await
+            .map_err(|err| {
+                CaramelError::Internal(format!("password hashing task panicked: {err}"))
+            })??;
         let now = Utc::now();
         let user = User {
             id: Uuid::new_v4(),
@@ -683,7 +683,14 @@ impl Database {
         };
 
         let password_hash: String = row.try_get("password_hash").map_err(map_sqlx_err)?;
-        if !verify_password(password, &password_hash)? {
+        let password_owned = password.to_owned();
+        let valid =
+            tokio::task::spawn_blocking(move || verify_password(&password_owned, &password_hash))
+                .await
+                .map_err(|err| {
+                    CaramelError::Internal(format!("password verification task panicked: {err}"))
+                })??;
+        if !valid {
             return Ok(None);
         }
 

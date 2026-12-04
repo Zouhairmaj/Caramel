@@ -32,6 +32,10 @@ pub enum CaramelError {
     /// Filesystem or OS I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+
+    /// Unexpected internal runtime error.
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
 /// Convenience result alias using [`CaramelError`].
