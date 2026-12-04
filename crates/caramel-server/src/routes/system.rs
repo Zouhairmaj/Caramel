@@ -53,12 +53,11 @@ pub async fn status(State(state): State<AppState>) -> ApiResult<Json<ServerStatu
 fn current_rss_mb() -> u64 {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(rss_pages_str) = statm.split_whitespace().nth(1) {
-                if let Ok(rss_pages) = rss_pages_str.parse::<u64>() {
-                    return (rss_pages * 4096) / (1024 * 1024);
-                }
-            }
+        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
+            && let Some(rss_pages_str) = statm.split_whitespace().nth(1)
+            && let Ok(rss_pages) = rss_pages_str.parse::<u64>()
+        {
+            return (rss_pages * 4096) / (1024 * 1024);
         }
     }
     0
