@@ -3,16 +3,16 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
-## 0.1.0 bêta 2 — 2026-12-04 — Caramel 0.1.0 bêta 2
+## 0.1.0 bêta 2 — 2026-12-04 — MKV en direct, Dolby Vision, métadonnées, barre de menus
 
-Version 0.1.0 bêta 2 de Caramel.
+Cette bêta permet de lire vos fichiers MKV directement dans le navigateur et sur les appareils Apple sans réencodage, rend lisibles les fichiers Dolby Vision Profil 7, enrichit votre bibliothèque d'affiches et de fiches détaillées, et ajoute un mode barre de menus sur macOS.
 
 ### Nouveautés
 
-- Convert Dolby Vision Profile 7 to 8.1 on the fly during remux (CAR-12) (#16)
-- Add caramel-metadata crate with local.nfo, TMDB enrichment, and WebP cache (CAR-13) (#14)
-- Implement pure-Rust MKV to fMP4/HLS on-the-fly remuxer (CAR-11) (#15)
-- Add macOS menu bar and system tray mode (--tray) (CAR-14) (#13)
+- Les fichiers MKV se lisent désormais directement en flux HLS dans le navigateur et sur Apple TV, convertis à la volée, sans réencodage ni perte de qualité.
+- Les fichiers Dolby Vision Profil 7 (fréquents dans les rips de Blu-ray UHD) sont convertis à la volée en Profil 8.1 et deviennent lisibles sur les appareils qui ne gèrent pas le Profil 7.
+- Votre bibliothèque affiche maintenant titres, résumés et visuels, lus d'abord dans vos fichiers .nfo locaux puis complétés par TMDB, avec des images gardées en cache pour une navigation plus rapide.
+- Caramel peut tourner depuis la barre de menus de macOS ou la zone de notification, pour que le serveur reste discret pendant qu'il fonctionne.
 
 ## 0.1.0 bêta 1 — 2026-12-04 — Première bêta : scannez, parcourez et lisez vos films
 
