@@ -74,7 +74,7 @@ for (const c of checks) {
   }
 }
 
-// 4. Review check (Bugbot or `Relu: <sha>` comment on latest commit)
+// 4. Review check (CodeRabbit or `Relu: <sha>` comment on latest commit)
 const files = (prJson.files || []).map((f) => f.path);
 const docsOnly =
   files.length > 0 &&
@@ -87,15 +87,15 @@ const hasLocalReview = comments.some(
     typeof c.body === "string" &&
     (c.body.includes(`Relu: ${prJson.headRefOid}`) || c.body.includes(`Relu: ${headShort}`))
 );
-const hasBugbot = checks.some(
+const hasCodeRabbit = checks.some(
   (c) =>
-    (c.name || "").toLowerCase().includes("bugbot") &&
+    (c.name || "").toLowerCase().includes("coderabbit") &&
     ["SUCCESS", "NEUTRAL"].includes(c.conclusion || c.status)
 );
 
-if (!docsOnly && !hasLocalReview && !hasBugbot) {
+if (!docsOnly && !hasLocalReview && !hasCodeRabbit) {
   errors.push(
-    `Latest commit (${headShort}) has neither a green Bugbot check nor a 'Relu: ${headShort}' review comment.`
+    `Latest commit (${headShort}) has neither a green CodeRabbit check nor a 'Relu: ${headShort}' review comment.`
   );
 }
 

@@ -1,6 +1,6 @@
 # REVIEW.md — Checklist de relecture Caramel
 
-Utilisé par Cursor Bugbot et par l'agent de relecture indépendant avant toute fusion vers `alpha`.
+Utilisé par **CodeRabbit** (`.coderabbit.yaml`) et par l'agent de relecture indépendant avant toute fusion vers `alpha`.
 
 ## 1. Performance & Budget Ressources
 - Pas de régression RAM au repos (objectif **< 30 Mo**) ni d'allocations inutiles dans les boucles chaudes de streaming (`crates/streamer`) ou de parsing (`crates/probe`).

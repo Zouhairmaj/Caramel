@@ -53,4 +53,4 @@ PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──�
 - **Site compagnon (`site/`) :** `caramel.video` en TanStack Start sur Cloudflare Workers.
 - **Design & Maquettes (Kite) :** https://kite.new/p/8jxb3pd62kxkr7qc
 - **Skills d'agents :** copiés et figés dans `.claude/skills/` (avec leurs licences) ; `CLAUDE.md` l'emporte toujours.
-- **Relecture :** suivre `REVIEW.md` ; 1 passe Bugbot à l'ouverture (`.cursor/config/bugbot.yaml`), puis relecture locale (`Relu: <sha>`).
+- **Relecture :** suivre `REVIEW.md` ; relecture automatique **CodeRabbit** (`.coderabbit.yaml`, gratuit en open-source) + relecture locale indépendante (`Relu: <sha>`).
