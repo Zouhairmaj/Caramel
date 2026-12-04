@@ -1,0 +1,48 @@
+name: Sync main to beta
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-main-to-beta
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: vars.CARAMEL_RELEASES_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: beta
+
+      - name: Merge main into beta (or open conflict PR)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main beta
+
+          if git merge --no-edit origin/main; then
+            git push origin beta
+            echo "[sync] main synchronisée dans beta."
+          else
+            git merge --abort
+            BRANCH="chore/sync-main-to-beta-${GITHUB_RUN_ID}"
+            git checkout -B "$BRANCH" origin/main
+            git push -u origin "$BRANCH"
+            gh pr create \
+              --base beta \
+              --head "$BRANCH" \
+              --title "chore(sync): merge main into beta (conflict)" \
+              --body "La synchronisation automatique \`main → beta\` a rencontré un conflit. Résoudre et fusionner dans \`beta\`."
+            echo "[sync] Conflit détecté — PR ouverte sur ${BRANCH}."
+          fi

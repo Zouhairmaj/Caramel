@@ -30,3 +30,7 @@ dist/
 
 # Locks & Build Temps
 .agent-build.lock/
+
+# Python
+__pycache__/
+*.py[cod]
