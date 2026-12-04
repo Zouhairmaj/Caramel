@@ -63,7 +63,7 @@ cat <<'EOF' > "$WORK/pkg/ui/config"
       "desc": "Caramel Media Server",
       "icon": "images/caramel_{0}.png",
       "protocol": "http",
-      "port": "8096",
+      "port": "8098",
       "url": "/"
     }
   }
@@ -95,7 +95,7 @@ support_url="https://github.com/Zouhairmaj/caramel/issues"
 description="Fast, lightweight open-source media server in Rust (< 15 MB idle RAM, Direct Play, native MKV/MP4 probe, zero telemetry)."
 dsmuidir="ui"
 dsmappname="SYNO.SDS.Caramel"
-adminport="8096"
+adminport="8098"
 adminprotocol="http"
 ctl_stop="yes"
 startable="yes"
@@ -151,7 +151,7 @@ start_daemon() {
   fi
   CARAMEL_DATA_DIR="${VAR_DIR}" \
   CARAMEL_DATABASE_URL="sqlite://${VAR_DIR}/caramel.db" \
-  CARAMEL_LISTEN_ADDR="0.0.0.0:8096" \
+  CARAMEL_LISTEN_ADDR="0.0.0.0:8098" \
   CARAMEL_LOG_LEVEL="info" \
   nohup "${BIN}" >> "${LOG_FILE}" 2>&1 &
   echo "$!" > "${PID_FILE}"
