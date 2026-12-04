@@ -12,6 +12,7 @@ use axum::response::Response;
 use caramel_core::{CaramelError, CaramelResult};
 
 use crate::path::resolve_safe_media_path;
+use crate::remux::dolby_vision::DvProfile7To81Transform;
 use crate::remux::fmp4::{
     Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment, build_media_segment,
 };
@@ -40,6 +41,41 @@ impl Default for HlsConfig {
         Self {
             target_segment_duration_secs: DEFAULT_TARGET_SEGMENT_DURATION_SECS,
             transform: Arc::new(IdentityTransform),
+        }
+    }
+}
+
+impl HlsConfig {
+    /// Sets a custom [`FrameTransform`] hook on this configuration.
+    #[must_use]
+    pub fn with_transform(mut self, transform: Arc<dyn FrameTransform>) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Enables on-the-fly Dolby Vision Profile 7 → 8.1 RPU conversion & EL stripping.
+    #[must_use]
+    pub fn with_dv_p7_to_81(mut self) -> Self {
+        self.transform = Arc::new(DvProfile7To81Transform::new());
+        self
+    }
+}
+
+/// High-level options for opening an [`HlsSession`] with built-in transforms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HlsOptions {
+    /// Target duration for each HLS segment in seconds (actual boundaries align to MKV Cues).
+    pub target_segment_duration_secs: f64,
+    /// When `true`, enables on-the-fly Dolby Vision Profile 7 → 8.1 RPU rewriting & EL stripping,
+    /// automatically detecting the HEVC NAL length prefix size from the track's `hvcC`.
+    pub convert_dv_p7_to_81: bool,
+}
+
+impl Default for HlsOptions {
+    fn default() -> Self {
+        Self {
+            target_segment_duration_secs: DEFAULT_TARGET_SEGMENT_DURATION_SECS,
+            convert_dv_p7_to_81: false,
         }
     }
 }
@@ -78,9 +114,58 @@ impl HlsSession {
         Self::open_with_config(path, HlsConfig::default())
     }
 
+    /// Opens an MKV file with a custom [`FrameTransform`] and default target segment duration.
+    pub fn open_with_transform(
+        path: &Path,
+        transform: Arc<dyn FrameTransform>,
+    ) -> CaramelResult<Self> {
+        Self::open_with_config(path, HlsConfig::default().with_transform(transform))
+    }
+
+    /// Opens an MKV file with high-level [`HlsOptions`] (such as on-the-fly Dolby Vision
+    /// Profile 7 → 8.1 conversion with automatic `hvcC` NAL length size detection).
+    pub fn open_with_options(path: &Path, options: HlsOptions) -> CaramelResult<Self> {
+        let index = MkvIndex::open(path)?;
+        let transform: Arc<dyn FrameTransform> = if options.convert_dv_p7_to_81 {
+            let dv_transform = index
+                .primary_video_track()
+                .map(|v| DvProfile7To81Transform::from_hvcc(&v.codec_private))
+                .unwrap_or_default();
+            Arc::new(dv_transform)
+        } else {
+            Arc::new(IdentityTransform)
+        };
+        Self::from_index(path, index, options.target_segment_duration_secs, transform)
+    }
+
+    /// Opens an MKV file with on-the-fly Dolby Vision Profile 7 → 8.1 conversion enabled.
+    pub fn open_with_dv_p7_to_81(path: &Path) -> CaramelResult<Self> {
+        Self::open_with_options(
+            path,
+            HlsOptions {
+                convert_dv_p7_to_81: true,
+                ..HlsOptions::default()
+            },
+        )
+    }
+
     /// Opens an MKV file with a custom [`HlsConfig`] (e.g. custom target duration or [`FrameTransform`]).
     pub fn open_with_config(path: &Path, config: HlsConfig) -> CaramelResult<Self> {
         let index = MkvIndex::open(path)?;
+        Self::from_index(
+            path,
+            index,
+            config.target_segment_duration_secs,
+            config.transform,
+        )
+    }
+
+    fn from_index(
+        path: &Path,
+        index: MkvIndex,
+        target_segment_duration_secs: f64,
+        transform: Arc<dyn FrameTransform>,
+    ) -> CaramelResult<Self> {
         let mut tracks = Vec::new();
         let mut next_track_id = 1u32;
 
@@ -98,7 +183,7 @@ impl HlsSession {
             ));
         }
 
-        let target_ms = (config.target_segment_duration_secs.max(1.0) * 1000.0).round() as u64;
+        let target_ms = (target_segment_duration_secs.max(1.0) * 1000.0).round() as u64;
         let segments = build_segment_table(
             &index.cues,
             index.first_cluster_offset,
@@ -111,7 +196,7 @@ impl HlsSession {
             index,
             tracks,
             segments,
-            transform: config.transform,
+            transform,
         })
     }
 

@@ -13,9 +13,10 @@ pub use headers::{
 pub use path::resolve_safe_media_path;
 pub use range::{ByteRange, RangeError, parse_byte_range};
 pub use remux::{
-    FrameContext, FrameTransform, HlsConfig, HlsSegmentInfo, HlsSession, IdentityTransform,
-    MkvCodec, MkvFrame, MkvIndex, MkvTrack, serve_hls_init, serve_hls_master, serve_hls_media,
-    serve_hls_segment,
+    DvProfile7To81Transform, Fmp4TrackConfig, FrameContext, FrameTransform, HlsConfig, HlsOptions,
+    HlsSegmentInfo, HlsSession, IdentityTransform, MkvCodec, MkvFrame, MkvIndex, MkvTrack,
+    parse_hvcc_nal_length_size, rewrite_dv_config_p7_to_81, serve_hls_init, serve_hls_master,
+    serve_hls_media, serve_hls_segment,
 };
 pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
 

@@ -69,6 +69,8 @@ pub struct Fmp4TrackConfig {
     pub timescale: u32,
     pub default_duration_ticks: u32,
     pub codec_private: Vec<u8>,
+    /// Optional raw `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC`) for Dolby Vision tracks.
+    pub dv_config: Option<Vec<u8>>,
     pub language: Option<String>,
     pub width: u16,
     pub height: u16,
@@ -122,6 +124,7 @@ impl Fmp4TrackConfig {
             timescale,
             default_duration_ticks,
             codec_private: track.codec_private.clone(),
+            dv_config: track.dv_config.clone(),
             language: track.language.clone(),
             width: track.width.unwrap_or(1920).min(u32::from(u16::MAX)) as u16,
             height: track.height.unwrap_or(1080).min(u32::from(u16::MAX)) as u16,
@@ -221,7 +224,11 @@ pub fn build_init_segment(
     for track in tracks {
         let codec_config =
             transform.transform_codec_config(track.kind, track.codec_private.clone())?;
-        write_trak_box(&mut moov_body, track, &codec_config)?;
+        let dv_config = match &track.dv_config {
+            Some(dv) => Some(transform.transform_codec_config(track.kind, dv.clone())?),
+            None => None,
+        };
+        write_trak_box(&mut moov_body, track, &codec_config, dv_config.as_deref())?;
     }
 
     // mvex (mehd + trex per track)
@@ -501,6 +508,7 @@ fn write_trak_box(
     out: &mut Vec<u8>,
     track: &Fmp4TrackConfig,
     codec_config: &[u8],
+    dv_config: Option<&[u8]>,
 ) -> CaramelResult<()> {
     let mut trak_body = Vec::with_capacity(512);
 
@@ -587,7 +595,7 @@ fn write_trak_box(
 
     // stbl
     let mut stbl_body = Vec::with_capacity(256);
-    write_stsd_box(&mut stbl_body, track, codec_config)?;
+    write_stsd_box(&mut stbl_body, track, codec_config, dv_config)?;
 
     // Empty mandatory sample tables for fragmented MP4
     write_full_box(&mut stbl_body, *b"stts", 0, 0, |buf| {
@@ -615,6 +623,7 @@ fn write_stsd_box(
     out: &mut Vec<u8>,
     track: &Fmp4TrackConfig,
     codec_config: &[u8],
+    dv_config: Option<&[u8]>,
 ) -> CaramelResult<()> {
     let mut entry = Vec::with_capacity(128 + codec_config.len());
 
@@ -629,6 +638,13 @@ fn write_stsd_box(
             write_box(&mut entry, *b"hvc1", |buf| {
                 write_visual_sample_entry_header(buf, track.width, track.height);
                 write_raw_box(buf, *b"hvcC", codec_config);
+                if let Some(dv) = dv_config
+                    && dv.len() >= 5
+                {
+                    let profile = (dv[2] >> 1) & 0x7F;
+                    let fourcc = if profile >= 8 { *b"dvvC" } else { *b"dvcC" };
+                    write_raw_box(buf, fourcc, dv);
+                }
             });
         }
         MkvCodec::Aac => {
