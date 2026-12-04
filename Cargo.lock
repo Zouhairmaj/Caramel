@@ -339,6 +339,7 @@ dependencies = [
  "axum",
  "caramel-core",
  "http-body-util",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",
