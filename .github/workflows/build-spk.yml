@@ -73,10 +73,15 @@ jobs:
         with:
           key: spk-${{ matrix.target }}
 
-      - name: Install zig and cargo-zigbuild
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+
+      - name: Install cargo-zigbuild
         uses: taiki-e/install-action@v2
         with:
-          tool: zig,cargo-zigbuild
+          tool: cargo-zigbuild
 
       - name: Cross-compile static Linux musl binary (${{ matrix.target }})
         run: cargo zigbuild --release --target ${{ matrix.target }} -p caramel-server
