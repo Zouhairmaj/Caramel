@@ -1,0 +1,787 @@
+//! Async repository methods on [`Database`].
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use sqlx::{Row, sqlite::SqliteRow};
+use uuid::Uuid;
+
+use caramel_core::{
+    CaramelError, CaramelResult, CreditRole, HdrFormat, Library, LibraryKind, MediaFile, MediaItem,
+    MediaKind, MediaTrack, PersonCredit, TrackKind, User, UserRole, WatchProgress,
+};
+
+use crate::Database;
+use crate::auth::{hash_password, verify_password};
+
+fn fmt_ts(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+fn parse_uuid(raw: &str, field: &str) -> CaramelResult<Uuid> {
+    Uuid::parse_str(raw)
+        .map_err(|err| CaramelError::Database(format!("invalid UUID in column '{field}': {err}")))
+}
+
+fn parse_opt_uuid(raw: Option<String>, field: &str) -> CaramelResult<Option<Uuid>> {
+    raw.map(|v| parse_uuid(&v, field)).transpose()
+}
+
+fn parse_ts(raw: &str, field: &str) -> CaramelResult<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|err| {
+            CaramelError::Database(format!("invalid timestamp in column '{field}': {err}"))
+        })
+}
+
+pub(crate) fn map_sqlx_err(err: sqlx::Error) -> CaramelError {
+    if let sqlx::Error::Database(ref db_err) = err
+        && db_err.is_unique_violation()
+    {
+        return CaramelError::Conflict(db_err.message().to_owned());
+    }
+    CaramelError::Database(err.to_string())
+}
+
+fn row_to_library(row: &SqliteRow) -> CaramelResult<Library> {
+    let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
+    let kind_str: String = row.try_get("kind").map_err(map_sqlx_err)?;
+    let created_str: String = row.try_get("created_at").map_err(map_sqlx_err)?;
+    let updated_str: String = row.try_get("updated_at").map_err(map_sqlx_err)?;
+
+    Ok(Library {
+        id: parse_uuid(&id_str, "libraries.id")?,
+        name: row.try_get("name").map_err(map_sqlx_err)?,
+        kind: kind_str.parse::<LibraryKind>()?,
+        root_path: row.try_get("root_path").map_err(map_sqlx_err)?,
+        created_at: parse_ts(&created_str, "libraries.created_at")?,
+        updated_at: parse_ts(&updated_str, "libraries.updated_at")?,
+    })
+}
+
+fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
+    let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
+    let library_id_str: String = row.try_get("library_id").map_err(map_sqlx_err)?;
+    let parent_id_str: Option<String> = row.try_get("parent_id").map_err(map_sqlx_err)?;
+    let kind_str: String = row.try_get("kind").map_err(map_sqlx_err)?;
+    let added_str: String = row.try_get("added_at").map_err(map_sqlx_err)?;
+    let updated_str: String = row.try_get("updated_at").map_err(map_sqlx_err)?;
+
+    Ok(MediaItem {
+        id: parse_uuid(&id_str, "media_items.id")?,
+        library_id: parse_uuid(&library_id_str, "media_items.library_id")?,
+        parent_id: parse_opt_uuid(parent_id_str, "media_items.parent_id")?,
+        kind: kind_str.parse::<MediaKind>()?,
+        title: row.try_get("title").map_err(map_sqlx_err)?,
+        sort_title: row.try_get("sort_title").map_err(map_sqlx_err)?,
+        original_title: row.try_get("original_title").map_err(map_sqlx_err)?,
+        year: row.try_get("year").map_err(map_sqlx_err)?,
+        season_number: row.try_get("season_number").map_err(map_sqlx_err)?,
+        episode_number: row.try_get("episode_number").map_err(map_sqlx_err)?,
+        overview: row.try_get("overview").map_err(map_sqlx_err)?,
+        tagline: row.try_get("tagline").map_err(map_sqlx_err)?,
+        runtime_seconds: row.try_get("runtime_seconds").map_err(map_sqlx_err)?,
+        rating: row.try_get("rating").map_err(map_sqlx_err)?,
+        tmdb_id: row.try_get("tmdb_id").map_err(map_sqlx_err)?,
+        imdb_id: row.try_get("imdb_id").map_err(map_sqlx_err)?,
+        poster_path: row.try_get("poster_path").map_err(map_sqlx_err)?,
+        backdrop_path: row.try_get("backdrop_path").map_err(map_sqlx_err)?,
+        added_at: parse_ts(&added_str, "media_items.added_at")?,
+        updated_at: parse_ts(&updated_str, "media_items.updated_at")?,
+    })
+}
+
+fn row_to_media_track(row: &SqliteRow) -> CaramelResult<MediaTrack> {
+    let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
+    let file_id_str: String = row.try_get("media_file_id").map_err(map_sqlx_err)?;
+    let kind_str: String = row.try_get("kind").map_err(map_sqlx_err)?;
+    let hdr_str: Option<String> = row.try_get("hdr_format").map_err(map_sqlx_err)?;
+    let is_default: i64 = row.try_get("is_default").map_err(map_sqlx_err)?;
+    let is_forced: i64 = row.try_get("is_forced").map_err(map_sqlx_err)?;
+
+    Ok(MediaTrack {
+        id: parse_uuid(&id_str, "media_tracks.id")?,
+        media_file_id: parse_uuid(&file_id_str, "media_tracks.media_file_id")?,
+        stream_index: row.try_get("stream_index").map_err(map_sqlx_err)?,
+        kind: kind_str.parse::<TrackKind>()?,
+        codec: row.try_get("codec").map_err(map_sqlx_err)?,
+        language: row.try_get("language").map_err(map_sqlx_err)?,
+        title: row.try_get("title").map_err(map_sqlx_err)?,
+        is_default: is_default != 0,
+        is_forced: is_forced != 0,
+        width: row.try_get("width").map_err(map_sqlx_err)?,
+        height: row.try_get("height").map_err(map_sqlx_err)?,
+        hdr_format: hdr_str.map(|s| s.parse::<HdrFormat>()).transpose()?,
+        dv_profile: row.try_get("dv_profile").map_err(map_sqlx_err)?,
+        channels: row.try_get("channels").map_err(map_sqlx_err)?,
+        bitrate_bps: row.try_get("bitrate_bps").map_err(map_sqlx_err)?,
+    })
+}
+
+fn row_to_credit(row: &SqliteRow) -> CaramelResult<PersonCredit> {
+    let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
+    let item_id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+    let role_str: String = row.try_get("role").map_err(map_sqlx_err)?;
+
+    Ok(PersonCredit {
+        id: parse_uuid(&id_str, "media_credits.id")?,
+        media_item_id: parse_uuid(&item_id_str, "media_credits.media_item_id")?,
+        person_name: row.try_get("person_name").map_err(map_sqlx_err)?,
+        role: role_str.parse::<CreditRole>()?,
+        character_name: row.try_get("character_name").map_err(map_sqlx_err)?,
+        profile_path: row.try_get("profile_path").map_err(map_sqlx_err)?,
+        display_order: row.try_get("display_order").map_err(map_sqlx_err)?,
+    })
+}
+
+fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
+    let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
+    let role_str: String = row.try_get("role").map_err(map_sqlx_err)?;
+    let created_str: String = row.try_get("created_at").map_err(map_sqlx_err)?;
+    let updated_str: String = row.try_get("updated_at").map_err(map_sqlx_err)?;
+
+    Ok(User {
+        id: parse_uuid(&id_str, "users.id")?,
+        username: row.try_get("username").map_err(map_sqlx_err)?,
+        display_name: row.try_get("display_name").map_err(map_sqlx_err)?,
+        role: role_str.parse::<UserRole>()?,
+        created_at: parse_ts(&created_str, "users.created_at")?,
+        updated_at: parse_ts(&updated_str, "users.updated_at")?,
+    })
+}
+
+fn row_to_watch_progress(row: &SqliteRow) -> CaramelResult<WatchProgress> {
+    let user_id_str: String = row.try_get("user_id").map_err(map_sqlx_err)?;
+    let item_id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+    let completed: i64 = row.try_get("completed").map_err(map_sqlx_err)?;
+    let last_watched_str: String = row.try_get("last_watched_at").map_err(map_sqlx_err)?;
+
+    Ok(WatchProgress {
+        user_id: parse_uuid(&user_id_str, "watch_progress.user_id")?,
+        media_item_id: parse_uuid(&item_id_str, "watch_progress.media_item_id")?,
+        position_seconds: row.try_get("position_seconds").map_err(map_sqlx_err)?,
+        duration_seconds: row.try_get("duration_seconds").map_err(map_sqlx_err)?,
+        completed: completed != 0,
+        last_watched_at: parse_ts(&last_watched_str, "watch_progress.last_watched_at")?,
+    })
+}
+
+/// Sanitize a free-text user query into a safe FTS5 prefix MATCH expression.
+///
+/// Splits on any non-alphanumeric / non-underscore character (matching `unicode61`
+/// token boundaries such as hyphens and apostrophes) so inputs like `"Dune - Part Two"`
+/// or `"L'Homme"` never trigger FTS5 syntax errors or miss matches.
+fn build_fts5_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("\"{token}\"*"))
+        .collect();
+
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
+}
+
+impl Database {
+    // -------------------------------------------------------------------------
+    // Libraries CRUD
+    // -------------------------------------------------------------------------
+
+    /// Create and persist a new media library.
+    pub async fn create_library(
+        &self,
+        name: &str,
+        kind: LibraryKind,
+        root_path: &str,
+    ) -> CaramelResult<Library> {
+        let now = Utc::now();
+        let library = Library {
+            id: Uuid::new_v4(),
+            name: name.to_owned(),
+            kind,
+            root_path: root_path.to_owned(),
+            created_at: now,
+            updated_at: now,
+        };
+
+        sqlx::query(
+            r#"
+            INSERT INTO libraries (id, name, kind, root_path, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "#,
+        )
+        .bind(library.id.to_string())
+        .bind(&library.name)
+        .bind(library.kind.as_str())
+        .bind(&library.root_path)
+        .bind(fmt_ts(library.created_at))
+        .bind(fmt_ts(library.updated_at))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(library)
+    }
+
+    /// List all configured libraries ordered alphabetically by name.
+    pub async fn list_libraries(&self) -> CaramelResult<Vec<Library>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT id, name, kind, root_path, created_at, updated_at
+            FROM libraries
+            ORDER BY name COLLATE NOCASE ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_library).collect()
+    }
+
+    /// Fetch a single library by ID.
+    pub async fn get_library(&self, id: Uuid) -> CaramelResult<Option<Library>> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, name, kind, root_path, created_at, updated_at
+            FROM libraries
+            WHERE id = ?1
+            "#,
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_library).transpose()
+    }
+
+    /// Delete a library by ID (cascades to its media items). Returns `true` if a row was deleted.
+    pub async fn delete_library(&self, id: Uuid) -> CaramelResult<bool> {
+        let res = sqlx::query("DELETE FROM libraries WHERE id = ?1")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    // -------------------------------------------------------------------------
+    // Media items CRUD & FTS5 search
+    // -------------------------------------------------------------------------
+
+    /// Insert or update a media item. FTS5 triggers automatically synchronize the search index.
+    pub async fn upsert_media_item(&self, item: &MediaItem) -> CaramelResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO media_items (
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, added_at, updated_at
+            )
+            VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                ?8, ?9, ?10, ?11, ?12, ?13,
+                ?14, ?15, ?16, ?17, ?18, ?19, ?20
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                library_id = excluded.library_id,
+                parent_id = excluded.parent_id,
+                kind = excluded.kind,
+                title = excluded.title,
+                sort_title = excluded.sort_title,
+                original_title = excluded.original_title,
+                year = excluded.year,
+                season_number = excluded.season_number,
+                episode_number = excluded.episode_number,
+                overview = excluded.overview,
+                tagline = excluded.tagline,
+                runtime_seconds = excluded.runtime_seconds,
+                rating = excluded.rating,
+                tmdb_id = excluded.tmdb_id,
+                imdb_id = excluded.imdb_id,
+                poster_path = excluded.poster_path,
+                backdrop_path = excluded.backdrop_path,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(item.id.to_string())
+        .bind(item.library_id.to_string())
+        .bind(item.parent_id.map(|id| id.to_string()))
+        .bind(item.kind.as_str())
+        .bind(&item.title)
+        .bind(&item.sort_title)
+        .bind(&item.original_title)
+        .bind(item.year)
+        .bind(item.season_number)
+        .bind(item.episode_number)
+        .bind(&item.overview)
+        .bind(&item.tagline)
+        .bind(item.runtime_seconds)
+        .bind(item.rating)
+        .bind(item.tmdb_id)
+        .bind(&item.imdb_id)
+        .bind(&item.poster_path)
+        .bind(&item.backdrop_path)
+        .bind(fmt_ts(item.added_at))
+        .bind(fmt_ts(item.updated_at))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(())
+    }
+
+    /// Fetch a media item by ID.
+    pub async fn get_media_item(&self, id: Uuid) -> CaramelResult<Option<MediaItem>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, added_at, updated_at
+            FROM media_items
+            WHERE id = ?1
+            "#,
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_media_item).transpose()
+    }
+
+    /// List the most recently added media items.
+    pub async fn list_recent_media(&self, limit: u32) -> CaramelResult<Vec<MediaItem>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, added_at, updated_at
+            FROM media_items
+            ORDER BY added_at DESC
+            LIMIT ?1
+            "#,
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
+    /// Instant full-text search across media titles, original titles, taglines, and overviews via FTS5.
+    pub async fn search_media_fts(&self, query: &str, limit: u32) -> CaramelResult<Vec<MediaItem>> {
+        let Some(fts_query) = build_fts5_query(query) else {
+            return Ok(Vec::new());
+        };
+
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
+                m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
+                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.added_at, m.updated_at
+            FROM media_items_fts
+            JOIN media_items m ON m.id = media_items_fts.media_item_id
+            WHERE media_items_fts MATCH ?1
+            ORDER BY bm25(media_items_fts) ASC
+            LIMIT ?2
+            "#,
+        )
+        .bind(fts_query)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
+    // -------------------------------------------------------------------------
+    // Media files & tracks
+    // -------------------------------------------------------------------------
+
+    /// Insert or update a physical media file record.
+    pub async fn upsert_media_file(&self, file: &MediaFile) -> CaramelResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO media_files (
+                id, media_item_id, path, size_bytes, container,
+                duration_seconds, bitrate_bps, modified_at, created_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ON CONFLICT(id) DO UPDATE SET
+                media_item_id = excluded.media_item_id,
+                path = excluded.path,
+                size_bytes = excluded.size_bytes,
+                container = excluded.container,
+                duration_seconds = excluded.duration_seconds,
+                bitrate_bps = excluded.bitrate_bps,
+                modified_at = excluded.modified_at
+            "#,
+        )
+        .bind(file.id.to_string())
+        .bind(file.media_item_id.to_string())
+        .bind(&file.path)
+        .bind(file.size_bytes)
+        .bind(&file.container)
+        .bind(file.duration_seconds)
+        .bind(file.bitrate_bps)
+        .bind(fmt_ts(file.modified_at))
+        .bind(fmt_ts(file.created_at))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(())
+    }
+
+    /// Atomically replace all tracks for a given media file.
+    pub async fn replace_media_tracks(
+        &self,
+        media_file_id: Uuid,
+        tracks: &[MediaTrack],
+    ) -> CaramelResult<()> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+
+        sqlx::query("DELETE FROM media_tracks WHERE media_file_id = ?1")
+            .bind(media_file_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+
+        for track in tracks {
+            sqlx::query(
+                r#"
+                INSERT INTO media_tracks (
+                    id, media_file_id, stream_index, kind, codec, language, title,
+                    is_default, is_forced, width, height, hdr_format, dv_profile,
+                    channels, bitrate_bps
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                "#,
+            )
+            .bind(track.id.to_string())
+            .bind(media_file_id.to_string())
+            .bind(track.stream_index)
+            .bind(track.kind.as_str())
+            .bind(&track.codec)
+            .bind(&track.language)
+            .bind(&track.title)
+            .bind(i64::from(track.is_default))
+            .bind(i64::from(track.is_forced))
+            .bind(track.width)
+            .bind(track.height)
+            .bind(track.hdr_format.map(HdrFormat::as_str))
+            .bind(track.dv_profile)
+            .bind(track.channels)
+            .bind(track.bitrate_bps)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// List all elementary streams for a media file ordered by `stream_index`.
+    pub async fn list_media_tracks(&self, media_file_id: Uuid) -> CaramelResult<Vec<MediaTrack>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, media_file_id, stream_index, kind, codec, language, title,
+                is_default, is_forced, width, height, hdr_format, dv_profile,
+                channels, bitrate_bps
+            FROM media_tracks
+            WHERE media_file_id = ?1
+            ORDER BY stream_index ASC
+            "#,
+        )
+        .bind(media_file_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_track).collect()
+    }
+
+    // -------------------------------------------------------------------------
+    // Credits (Director / Creator always first)
+    // -------------------------------------------------------------------------
+
+    /// Atomically replace all credits for a media item.
+    pub async fn replace_media_credits(
+        &self,
+        media_item_id: Uuid,
+        credits: &[PersonCredit],
+    ) -> CaramelResult<()> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+
+        sqlx::query("DELETE FROM media_credits WHERE media_item_id = ?1")
+            .bind(media_item_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+
+        for credit in credits {
+            sqlx::query(
+                r#"
+                INSERT INTO media_credits (
+                    id, media_item_id, person_name, role, character_name, profile_path, display_order
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "#,
+            )
+            .bind(credit.id.to_string())
+            .bind(media_item_id.to_string())
+            .bind(&credit.person_name)
+            .bind(credit.role.as_str())
+            .bind(&credit.character_name)
+            .bind(&credit.profile_path)
+            .bind(credit.display_order)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// List credits for a media item with Directors and Creators always sorted first,
+    /// followed by Actors ordered by `display_order`.
+    pub async fn list_media_credits(
+        &self,
+        media_item_id: Uuid,
+    ) -> CaramelResult<Vec<PersonCredit>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT id, media_item_id, person_name, role, character_name, profile_path, display_order
+            FROM media_credits
+            WHERE media_item_id = ?1
+            ORDER BY
+                CASE role
+                    WHEN 'director' THEN 0
+                    WHEN 'creator' THEN 1
+                    ELSE 2
+                END ASC,
+                display_order ASC,
+                person_name COLLATE NOCASE ASC
+            "#,
+        )
+        .bind(media_item_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_credit).collect()
+    }
+
+    // -------------------------------------------------------------------------
+    // Users & Argon2id authentication
+    // -------------------------------------------------------------------------
+
+    /// Create a new user account, hashing the password with Argon2id.
+    pub async fn create_user(
+        &self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+        role: UserRole,
+    ) -> CaramelResult<User> {
+        let username = username.trim();
+        if username.is_empty() {
+            return Err(CaramelError::Validation(
+                "username must not be empty".to_owned(),
+            ));
+        }
+
+        let password_owned = password.to_owned();
+        let password_hash = tokio::task::spawn_blocking(move || hash_password(&password_owned))
+            .await
+            .map_err(|err| {
+                CaramelError::Internal(format!("password hashing task panicked: {err}"))
+            })??;
+        let now = Utc::now();
+        let user = User {
+            id: Uuid::new_v4(),
+            username: username.to_owned(),
+            display_name: display_name.to_owned(),
+            role,
+            created_at: now,
+            updated_at: now,
+        };
+
+        sqlx::query(
+            r#"
+            INSERT INTO users (id, username, display_name, password_hash, role, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "#,
+        )
+        .bind(user.id.to_string())
+        .bind(&user.username)
+        .bind(&user.display_name)
+        .bind(password_hash)
+        .bind(user.role.as_str())
+        .bind(fmt_ts(user.created_at))
+        .bind(fmt_ts(user.updated_at))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(user)
+    }
+
+    /// Look up a user by username (case-insensitive).
+    pub async fn get_user_by_username(&self, username: &str) -> CaramelResult<Option<User>> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, username, display_name, role, created_at, updated_at
+            FROM users
+            WHERE username = ?1
+            "#,
+        )
+        .bind(username.trim())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_user).transpose()
+    }
+
+    /// Authenticate a user by username and plaintext password via Argon2id.
+    ///
+    /// Returns `Ok(Some(user))` on valid credentials, or `Ok(None)` if the user does not
+    /// exist or the password does not match.
+    pub async fn authenticate_user(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> CaramelResult<Option<User>> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, username, display_name, password_hash, role, created_at, updated_at
+            FROM users
+            WHERE username = ?1
+            "#,
+        )
+        .bind(username.trim())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        let password_hash: String = row.try_get("password_hash").map_err(map_sqlx_err)?;
+        let password_owned = password.to_owned();
+        let valid =
+            tokio::task::spawn_blocking(move || verify_password(&password_owned, &password_hash))
+                .await
+                .map_err(|err| {
+                    CaramelError::Internal(format!("password verification task panicked: {err}"))
+                })??;
+        if !valid {
+            return Ok(None);
+        }
+
+        row_to_user(&row).map(Some)
+    }
+
+    /// Returns `true` if at least one user account exists (used for first-run setup detection).
+    pub async fn has_any_user(&self) -> CaramelResult<bool> {
+        let exists: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+
+        Ok(exists != 0)
+    }
+
+    // -------------------------------------------------------------------------
+    // Watch progress
+    // -------------------------------------------------------------------------
+
+    /// Insert or update a user's playback progress for a media item.
+    pub async fn upsert_watch_progress(&self, progress: &WatchProgress) -> CaramelResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO watch_progress (
+                user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(user_id, media_item_id) DO UPDATE SET
+                position_seconds = excluded.position_seconds,
+                duration_seconds = excluded.duration_seconds,
+                completed = excluded.completed,
+                last_watched_at = excluded.last_watched_at
+            "#,
+        )
+        .bind(progress.user_id.to_string())
+        .bind(progress.media_item_id.to_string())
+        .bind(progress.position_seconds)
+        .bind(progress.duration_seconds)
+        .bind(i64::from(progress.completed))
+        .bind(fmt_ts(progress.last_watched_at))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(())
+    }
+
+    /// Fetch watch progress for a specific `(user_id, media_item_id)` pair.
+    pub async fn get_watch_progress(
+        &self,
+        user_id: Uuid,
+        media_item_id: Uuid,
+    ) -> CaramelResult<Option<WatchProgress>> {
+        let row = sqlx::query(
+            r#"
+            SELECT user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at
+            FROM watch_progress
+            WHERE user_id = ?1 AND media_item_id = ?2
+            "#,
+        )
+        .bind(user_id.to_string())
+        .bind(media_item_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_watch_progress).transpose()
+    }
+
+    /// List in-progress (not completed, `position_seconds > 0`) items for a user, most recent first.
+    pub async fn list_continue_watching(
+        &self,
+        user_id: Uuid,
+        limit: u32,
+    ) -> CaramelResult<Vec<WatchProgress>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at
+            FROM watch_progress
+            WHERE user_id = ?1 AND completed = 0 AND position_seconds > 0
+            ORDER BY last_watched_at DESC
+            LIMIT ?2
+            "#,
+        )
+        .bind(user_id.to_string())
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_watch_progress).collect()
+    }
+}
