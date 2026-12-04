@@ -3,17 +3,18 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
-## 0.1.0 bêta 1 — 2026-12-04 — Caramel 0.1.0 bêta 1
+## 0.1.0 bêta 1 — 2026-12-04 — Première bêta : scannez, parcourez et lisez vos films
 
-Version 0.1.0 bêta 1 de Caramel.
+La première bêta publique de Caramel réunit l'essentiel d'un serveur média auto-hébergé dans une seule application autonome : elle scanne vos dossiers de films et de séries, les organise et les lit dans votre navigateur sans conversion.
 
 ### Nouveautés
 
-- REST API v0.1, auth, Direct Play, and embedded web UI (CAR-9) (#9)
-- Implement parallel incremental scanner, filename parser, and fs watcher (CAR-7) (#8)
-- Implement native MKV/MP4 binary header parser with ffprobe differential tests (CAR-6) (#7)
-- Implement zero-copy HTTP Range Direct Play engine (CAR-8) (#6)
-- Implement Caramel v0.1 Cinema Web UI (CAR-10) (#4)
-- Domain models, SQLite WAL migrations, FTS5 search, and Argon2 auth (CAR-5) (#3)
-- Add minimal caramel.video landing page on Cloudflare Workers (#2)
+- Ajoutez vos dossiers de films et de séries : Caramel les scanne rapidement, ne relit que ce qui a changé aux scans suivants et repère tout seul les fichiers ajoutés, renommés ou supprimés.
+- Titres, années, saisons et épisodes sont reconnus directement à partir du nom de vos fichiers.
+- Caramel lit lui-même les caractéristiques de vos fichiers MKV et MP4 (définition, codecs, pistes audio et sous-titres, HDR), sans logiciel supplémentaire à installer.
+- La lecture directe (Direct Play) diffuse vos fichiers tels quels, avec une navigation instantanée dans la vidéo et sans transcodage.
+- Une nouvelle interface web façon salle de cinéma permet de parcourir votre bibliothèque et de regarder depuis n'importe quel navigateur.
+- Une recherche rapide dans toute votre bibliothèque.
+- Des comptes utilisateurs avec connexion par mot de passe protègent l'accès à votre serveur.
+- Le site caramel.video est en ligne, avec une première présentation du projet.
 

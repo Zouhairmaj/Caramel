@@ -7,11 +7,13 @@ license.workspace = true
 [dependencies]
 axum.workspace = true
 caramel-core = { path = "../caramel-core" }
-tokio = { workspace = true, default-features = false, features = ["fs", "io-util"] }
+dolby_vision.workspace = true
+tokio = { workspace = true, default-features = false, features = ["fs", "io-util", "rt"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tower.workspace = true
