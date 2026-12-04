@@ -5,8 +5,9 @@ use sqlx::{Row, sqlite::SqliteRow};
 use uuid::Uuid;
 
 use caramel_core::{
-    CaramelError, CaramelResult, CreditRole, HdrFormat, Library, LibraryKind, MediaFile, MediaItem,
-    MediaKind, MediaTrack, PersonCredit, TrackKind, User, UserRole, WatchProgress,
+    CaramelError, CaramelResult, Collection, CreditRole, HdrFormat, Library, LibraryKind,
+    MediaFile, MediaItem, MediaKind, MediaTrack, PersonCredit, TrackKind, User, UserRole,
+    WatchProgress,
 };
 
 use crate::Database;
@@ -165,6 +166,21 @@ fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
         role: role_str.parse::<UserRole>()?,
         created_at: parse_ts(&created_str, "users.created_at")?,
         updated_at: parse_ts(&updated_str, "users.updated_at")?,
+    })
+}
+
+fn row_to_collection(row: &SqliteRow) -> CaramelResult<Collection> {
+    let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
+    let created_str: String = row.try_get("created_at").map_err(map_sqlx_err)?;
+    let updated_str: String = row.try_get("updated_at").map_err(map_sqlx_err)?;
+
+    Ok(Collection {
+        id: parse_uuid(&id_str, "collections.id")?,
+        name: row.try_get("name").map_err(map_sqlx_err)?,
+        overview: row.try_get("overview").map_err(map_sqlx_err)?,
+        poster_path: row.try_get("poster_path").map_err(map_sqlx_err)?,
+        created_at: parse_ts(&created_str, "collections.created_at")?,
+        updated_at: parse_ts(&updated_str, "collections.updated_at")?,
     })
 }
 
@@ -914,5 +930,254 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_watch_progress).collect()
+    }
+
+    // -------------------------------------------------------------------------
+    // Additional queries for caramel-server REST API
+    // -------------------------------------------------------------------------
+
+    /// Count total configured libraries.
+    pub async fn count_libraries(&self) -> CaramelResult<i64> {
+        sqlx::query_scalar("SELECT COUNT(*) FROM libraries")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_err)
+    }
+
+    /// Count total top-level media items (movies and series).
+    pub async fn count_media_items(&self) -> CaramelResult<i64> {
+        sqlx::query_scalar("SELECT COUNT(*) FROM media_items WHERE kind IN ('movie', 'series')")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_err)
+    }
+
+    /// Count top-level media items (movies and series) belonging to a library.
+    pub async fn count_library_media_items(&self, library_id: Uuid) -> CaramelResult<i64> {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media_items WHERE library_id = ?1 AND kind IN ('movie', 'series')",
+        )
+        .bind(library_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_err)
+    }
+
+    /// List media items optionally filtered by [`MediaKind`], ordered by `sort_title`.
+    /// When `kind` is `None`, returns top-level items (`movie` and `series`).
+    pub async fn list_media_items(
+        &self,
+        kind: Option<MediaKind>,
+        limit: u32,
+    ) -> CaramelResult<Vec<MediaItem>> {
+        let rows = if let Some(kind) = kind {
+            sqlx::query(
+                r#"
+                SELECT
+                    id, library_id, parent_id, kind, title, sort_title, original_title,
+                    year, season_number, episode_number, overview, tagline, runtime_seconds,
+                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, added_at, updated_at
+                FROM media_items
+                WHERE kind = ?1
+                ORDER BY sort_title COLLATE NOCASE ASC
+                LIMIT ?2
+                "#,
+            )
+            .bind(kind.as_str())
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?
+        } else {
+            sqlx::query(
+                r#"
+                SELECT
+                    id, library_id, parent_id, kind, title, sort_title, original_title,
+                    year, season_number, episode_number, overview, tagline, runtime_seconds,
+                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, added_at, updated_at
+                FROM media_items
+                WHERE kind IN ('movie', 'series')
+                ORDER BY sort_title COLLATE NOCASE ASC
+                LIMIT ?1
+                "#,
+            )
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?
+        };
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
+    /// List direct child media items for a parent (e.g., seasons of a series or episodes of a season).
+    pub async fn list_child_media_items(&self, parent_id: Uuid) -> CaramelResult<Vec<MediaItem>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, added_at, updated_at
+            FROM media_items
+            WHERE parent_id = ?1
+            ORDER BY
+                COALESCE(season_number, 0) ASC,
+                COALESCE(episode_number, 0) ASC,
+                sort_title COLLATE NOCASE ASC
+            "#,
+        )
+        .bind(parent_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
+    /// Fetch a single physical media file by its ID.
+    pub async fn get_media_file(&self, id: Uuid) -> CaramelResult<Option<MediaFile>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, media_item_id, path, size_bytes, container,
+                duration_seconds, bitrate_bps, modified_at, created_at
+            FROM media_files
+            WHERE id = ?1
+            "#,
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_media_file).transpose()
+    }
+
+    /// List all physical media files associated with a specific media item.
+    pub async fn list_media_files_for_item(
+        &self,
+        media_item_id: Uuid,
+    ) -> CaramelResult<Vec<MediaFile>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, media_item_id, path, size_bytes, container,
+                duration_seconds, bitrate_bps, modified_at, created_at
+            FROM media_files
+            WHERE media_item_id = ?1
+            ORDER BY created_at ASC
+            "#,
+        )
+        .bind(media_item_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_file).collect()
+    }
+
+    /// Look up a user by ID.
+    pub async fn get_user_by_id(&self, id: Uuid) -> CaramelResult<Option<User>> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, username, display_name, role, created_at, updated_at
+            FROM users
+            WHERE id = ?1
+            "#,
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_user).transpose()
+    }
+
+    /// Fetch the earliest created admin user (used for server status overview).
+    pub async fn get_primary_admin(&self) -> CaramelResult<Option<User>> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, username, display_name, role, created_at, updated_at
+            FROM users
+            WHERE role = 'admin'
+            ORDER BY created_at ASC
+            LIMIT 1
+            "#,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_user).transpose()
+    }
+
+    /// Update a user's password hash using Argon2id. Returns `true` if the user existed.
+    pub async fn update_user_password(
+        &self,
+        user_id: Uuid,
+        new_password: &str,
+    ) -> CaramelResult<bool> {
+        let password_owned = new_password.to_owned();
+        let password_hash = tokio::task::spawn_blocking(move || hash_password(&password_owned))
+            .await
+            .map_err(|err| {
+                CaramelError::Internal(format!("password hashing task panicked: {err}"))
+            })??;
+
+        let res = sqlx::query(
+            r#"
+            UPDATE users
+            SET password_hash = ?1, updated_at = ?2
+            WHERE id = ?3
+            "#,
+        )
+        .bind(password_hash)
+        .bind(fmt_ts(Utc::now()))
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// List all collections together with their ordered member media item IDs.
+    pub async fn list_collections(&self) -> CaramelResult<Vec<(Collection, Vec<Uuid>)>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT id, name, overview, poster_path, created_at, updated_at
+            FROM collections
+            ORDER BY name COLLATE NOCASE ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut results = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let collection = row_to_collection(row)?;
+            let item_rows = sqlx::query(
+                r#"
+                SELECT media_item_id
+                FROM collection_items
+                WHERE collection_id = ?1
+                ORDER BY position ASC, added_at ASC
+                "#,
+            )
+            .bind(collection.id.to_string())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+
+            let mut item_ids = Vec::with_capacity(item_rows.len());
+            for item_row in &item_rows {
+                let id_str: String = item_row.try_get("media_item_id").map_err(map_sqlx_err)?;
+                item_ids.push(parse_uuid(&id_str, "collection_items.media_item_id")?);
+            }
+            results.push((collection, item_ids));
+        }
+
+        Ok(results)
     }
 }
