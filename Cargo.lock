@@ -176,7 +176,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "caramel-core"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "chrono",
  "serde",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-db"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "argon2",
  "caramel-core",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-probe"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "caramel-core",
  "serde",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-scanner"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "caramel-core",
  "caramel-db",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-server"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-streamer"
-version = "0.1.0-alpha.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "axum",
  "caramel-core",
