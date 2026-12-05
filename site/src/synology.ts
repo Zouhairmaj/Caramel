@@ -37,6 +37,7 @@ type SpkArch = "armv8" | "x86_64";
 interface GitHubAsset {
   name: string;
   size: number;
+  download_count?: number;
   browser_download_url: string;
 }
 
@@ -56,12 +57,24 @@ interface SynologyPackage {
   dname: string;
   desc: string;
   link: string;
+  md5: string;
   size: number;
+  maintainer: string;
+  maintainer_url: string;
+  distributor: string;
+  distributor_url: string;
+  deppkgs: string | null;
+  conflictpkgs: string | null;
+  snapshot: string[];
   thumbnail: string[];
+  thumbnail_retina: string[];
+  startable: string;
   qinst: boolean;
   qstart: boolean;
   qupgrade: boolean;
   beta: boolean;
+  download_count: number;
+  recent_download_count: number;
   changelog: string;
 }
 
@@ -128,6 +141,31 @@ function findMatchingAsset(
   );
 }
 
+async function fetchAssetMd5(
+  assets: GitHubAsset[],
+  spkAsset: GitHubAsset,
+): Promise<string> {
+  const md5Asset = assets.find((a) => a.name === `${spkAsset.name}.md5`);
+  if (!md5Asset) {
+    return "";
+  }
+  try {
+    const init: CloudflareRequestInit = {
+      headers: { "User-Agent": "caramel-synology-feed" },
+      cf: { cacheTtl: 300, cacheEverything: true },
+    };
+    const resp = await fetch(md5Asset.browser_download_url, init);
+    if (!resp.ok) {
+      return "";
+    }
+    const text = (await resp.text()).trim();
+    const match = text.match(/^[0-9a-fA-F]{32}/);
+    return match ? match[0].toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
 function formatChangelog(release: GitHubRelease): string {
   const raw = (release.body ?? "").trim();
   if (!raw) {
@@ -150,7 +188,10 @@ function formatChangelog(release: GitHubRelease): string {
   return `${plain.slice(0, 317).trimEnd()}...`;
 }
 
-async function readRequestParams(request: Request, url: URL): Promise<URLSearchParams> {
+async function readRequestParams(
+  request: Request,
+  url: URL,
+): Promise<URLSearchParams> {
   const params = new URLSearchParams(url.searchParams);
   if (request.method !== "POST") {
     return params;
@@ -191,7 +232,7 @@ function jsonResponse(payload: SynologyFeedResponse, status = 200): Response {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "public, max-age=300",
+      "Cache-Control": "no-cache",
     },
   });
 }
@@ -274,18 +315,33 @@ export async function handleSynologyFeed(
   }
 
   const { release, asset } = selected;
+  const md5 = await fetchAssetMd5(release.assets ?? [], asset);
+  const downloads = asset.download_count ?? 0;
+
   const pkg: SynologyPackage = {
     package: "Caramel",
     version: toDsmVersion(release.tag_name),
     dname: "Caramel",
     desc: PACKAGE_DESCRIPTION,
     link: asset.browser_download_url,
+    md5,
     size: asset.size,
-    thumbnail: [PACKAGE_THUMBNAIL],
+    maintainer: "Caramel",
+    maintainer_url: "https://caramel.video",
+    distributor: "Caramel",
+    distributor_url: "https://github.com/Zouhairmaj/caramel",
+    deppkgs: null,
+    conflictpkgs: null,
+    snapshot: [],
+    thumbnail: [PACKAGE_THUMBNAIL, PACKAGE_THUMBNAIL],
+    thumbnail_retina: [PACKAGE_THUMBNAIL, PACKAGE_THUMBNAIL],
+    startable: "yes",
     qinst: true,
     qstart: true,
     qupgrade: true,
     beta: Boolean(release.prerelease),
+    download_count: downloads,
+    recent_download_count: downloads,
     changelog: formatChangelog(release),
   };
 
