@@ -184,26 +184,8 @@ impl HlsSession {
         }
 
         let target_ms = (target_segment_duration_secs.max(1.0) * 1000.0).round() as u64;
-        // Segment boundaries must land on video keyframes: when Cues also index other
-        // tracks (audio, subtitles), only keep the video track's entries.
-        let video_cues: Vec<CueEntry> = index
-            .primary_video_track()
-            .map(|video| {
-                index
-                    .cues
-                    .iter()
-                    .copied()
-                    .filter(|c| c.track_number == video.track_number)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let cues = if video_cues.is_empty() {
-            &index.cues
-        } else {
-            &video_cues
-        };
         let segments = build_segment_table(
-            cues,
+            &index.cues,
             index.first_cluster_offset,
             index.duration_ms,
             target_ms,

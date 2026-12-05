@@ -517,3 +517,83 @@ fn hevc_open_gop_segments_decode_continuously_and_skip_dts_default_audio() {
     );
     verify_decodable_with_ffmpeg(&joined_path);
 }
+
+/// Long-GOP MKV without Cues: the Cluster-scan fallback yields segment boundaries that are
+/// not keyframes. Every segment must stay bounded (no read to EOF) and every frame must
+/// still appear exactly once across the playlist.
+#[test]
+fn long_gop_without_cues_keeps_every_frame_and_bounded_reads() {
+    let dir = tempdir().unwrap();
+    let mkv_path = dir.path().join("long_gop_no_cues.mkv");
+    let output = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=24:duration=24",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "240",
+            "-keyint_min",
+            "240",
+            "-sc_threshold",
+            "0",
+            "-cluster_time_limit",
+            "1000",
+            "-live",
+            "1",
+        ])
+        .arg(&mkv_path)
+        .output()
+        .expect("ffmpeg must be installed for tests");
+    assert!(
+        output.status.success(),
+        "ffmpeg failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let session = HlsSession::open_with_config(
+        &mkv_path,
+        HlsConfig {
+            target_segment_duration_secs: 2.0,
+            ..HlsConfig::default()
+        },
+    )
+    .unwrap();
+    assert!(!session.mkv_index().has_native_cues);
+    assert!(
+        session.segments().len() >= 6,
+        "expected cluster-level segments, got {}",
+        session.segments().len()
+    );
+
+    let start = Instant::now();
+    let mut joined = session.generate_init_segment().unwrap();
+    for i in 0..session.segments().len() {
+        // A segment holding no keyframe has no video of its own: its frames belong to the
+        // previous segment's GOP, so an empty segment is acceptable here.
+        if let Ok(bytes) = session.generate_media_segment(i as u32) {
+            joined.extend_from_slice(&bytes);
+        }
+    }
+    assert!(
+        start.elapsed().as_secs() < 10,
+        "segment generation took {:?}",
+        start.elapsed()
+    );
+
+    let joined_path = dir.path().join("joined.mp4");
+    fs::write(&joined_path, &joined).unwrap();
+    assert_eq!(
+        count_video_frames(&joined_path),
+        count_video_frames(&mkv_path)
+    );
+    verify_decodable_with_ffmpeg(&joined_path);
+}

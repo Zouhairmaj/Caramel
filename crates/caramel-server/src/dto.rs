@@ -408,11 +408,20 @@ pub fn build_media_summary(
         _ => tracks.iter().collect(),
     };
     let video_track = tracks.iter().copied().find(|t| t.kind == TrackKind::Video);
-    let audio_track = tracks
-        .iter()
-        .copied()
-        .find(|t| t.kind == TrackKind::Audio && t.is_default)
-        .or_else(|| tracks.iter().copied().find(|t| t.kind == TrackKind::Audio));
+    // Describe the audio track the HLS remuxer will play: the default remuxable track,
+    // else the first remuxable one, else the default / first track.
+    let audio_tracks_iter = || {
+        tracks
+            .iter()
+            .copied()
+            .filter(|t| t.kind == TrackKind::Audio)
+    };
+    let remuxable = |t: &&MediaTrack| crate::playback::is_hls_audio_codec(&t.codec);
+    let audio_track = audio_tracks_iter()
+        .find(|t| t.is_default && remuxable(t))
+        .or_else(|| audio_tracks_iter().find(remuxable))
+        .or_else(|| audio_tracks_iter().find(|t| t.is_default))
+        .or_else(|| audio_tracks_iter().next());
     // Direct play means the HLS remuxer can serve the file without transcoding: playable
     // video plus, when the file has audio, at least one remuxable audio track.
     let has_audio = tracks.iter().any(|t| t.kind == TrackKind::Audio);
@@ -547,12 +556,7 @@ pub fn build_media_summary(
         MediaKind::Series | MediaKind::Season | MediaKind::Episode => "show",
     };
 
-    let is_mkv = primary_file.is_some_and(|f| {
-        matches!(
-            f.container.trim().to_ascii_lowercase().as_str(),
-            "mkv" | "matroska"
-        )
-    });
+    let is_mkv = primary_file.is_some_and(crate::playback::is_hls_container);
     let hls_url = is_mkv.then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
     let poster_url = item
         .poster_path

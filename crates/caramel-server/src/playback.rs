@@ -6,7 +6,6 @@
 //! be remuxed and need a server-side transcode, which Caramel does not do yet.
 
 use caramel_core::{MediaFile, MediaTrack, TrackKind};
-use uuid::Uuid;
 
 /// Returns `true` if `codec` (canonical probe name) can be remuxed into HLS/fMP4 video.
 #[must_use]
@@ -26,24 +25,34 @@ pub fn is_hls_audio_codec(codec: &str) -> bool {
     )
 }
 
-/// Ranks how well a file plays through HLS: playable video and audio beats video alone,
-/// which beats nothing playable.
-fn hls_rank(file_id: Uuid, tracks: &[MediaTrack]) -> u8 {
+/// Returns `true` if the HLS remuxer can open `file` (it only reads Matroska).
+#[must_use]
+pub fn is_hls_container(file: &MediaFile) -> bool {
+    matches!(
+        file.container.trim().to_ascii_lowercase().as_str(),
+        "mkv" | "matroska"
+    )
+}
+
+/// Ranks how well a file plays through HLS: a Matroska file comes first (only those are
+/// remuxed), then playable video and audio beats video alone, which beats nothing playable.
+fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     let mut video = false;
     let mut audio = false;
-    for track in tracks.iter().filter(|t| t.media_file_id == file_id) {
+    for track in tracks.iter().filter(|t| t.media_file_id == file.id) {
         match track.kind {
             TrackKind::Video => video |= is_hls_video_codec(&track.codec),
             TrackKind::Audio => audio |= is_hls_audio_codec(&track.codec),
             TrackKind::Subtitle => {}
         }
     }
-    u8::from(video) * 2 + u8::from(audio)
+    u8::from(is_hls_container(file)) * 4 + u8::from(video) * 2 + u8::from(audio)
 }
 
 /// Picks the file to play for a media item that has several versions: the first file
-/// (in scan order) with the best HLS rank, so a version with a remuxable audio track
-/// wins over one that only carries DTS-HD MA or TrueHD.
+/// (in scan order) with the best HLS rank, so a Matroska version with a remuxable audio
+/// track wins over one that only carries DTS-HD MA or TrueHD. Used by the HLS, Direct
+/// Play and DTO paths so they all describe and serve the same file.
 #[must_use]
 pub fn preferred_playback_file<'a>(
     files: &'a [MediaFile],
@@ -51,7 +60,7 @@ pub fn preferred_playback_file<'a>(
 ) -> Option<&'a MediaFile> {
     let mut best: Option<(&MediaFile, u8)> = None;
     for file in files {
-        let rank = hls_rank(file.id, tracks);
+        let rank = hls_rank(file, tracks);
         if best.is_none_or(|(_, best_rank)| rank > best_rank) {
             best = Some((file, rank));
         }
@@ -63,14 +72,16 @@ pub fn preferred_playback_file<'a>(
 mod tests {
     use super::*;
     use chrono::Utc;
+    use uuid::Uuid;
 
     fn file(path: &str) -> MediaFile {
+        let container = path.rsplit('.').next().unwrap_or("mkv").to_owned();
         MediaFile {
             id: Uuid::new_v4(),
             media_item_id: Uuid::nil(),
             path: path.to_owned(),
             size_bytes: 1,
-            container: "mkv".to_owned(),
+            container,
             duration_seconds: None,
             bitrate_bps: None,
             modified_at: Utc::now(),
@@ -132,6 +143,23 @@ mod tests {
             Some("/m/a.mkv")
         );
         assert!(preferred_playback_file(&[], &tracks).is_none());
+    }
+
+    #[test]
+    fn keeps_a_matroska_version_over_a_non_remuxable_container() {
+        let mkv = file("/m/a.mkv");
+        let mp4 = file("/m/b.mp4");
+        let tracks = vec![
+            track(&mkv, TrackKind::Video, "hevc"),
+            track(&mkv, TrackKind::Audio, "dts"),
+            track(&mp4, TrackKind::Video, "h264"),
+            track(&mp4, TrackKind::Audio, "aac"),
+        ];
+        let files = [mkv, mp4];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/a.mkv")
+        );
     }
 
     #[test]

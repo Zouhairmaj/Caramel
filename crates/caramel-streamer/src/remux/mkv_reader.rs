@@ -496,6 +496,9 @@ impl MkvIndex {
         // Non-video tracks are cut by timestamp: keep scanning a little past `end_ms` so
         // interleaving jitter cannot drop their last frames.
         let stop_cluster_ms = end_ms.saturating_add(500);
+        // Upper bound on how far past `end_ms` an open video cut may read to reach the
+        // next keyframe (long GOPs without Cues); frames beyond it are dropped.
+        let max_video_lookahead_ms = end_ms.saturating_add(MAX_VIDEO_LOOKAHEAD_MS);
 
         let mut frames = Vec::new();
 
@@ -555,11 +558,15 @@ impl MkvIndex {
                         let cluster_ms =
                             cluster_ts_ticks.saturating_mul(self.timestamp_scale) / 1_000_000;
                         // Video is cut in decode order at the next keyframe, which may sit
-                        // past the lookahead (e.g. Cluster-scan fallback): keep reading until
-                        // it has been seen.
-                        if cluster_ms >= stop_cluster_ms
-                            && (!wants_video || window.video == VideoCut::Closed)
-                        {
+                        // past the lookahead (e.g. Cluster-scan fallback): keep reading an
+                        // open video cut until it closes, within a bounded lookahead. A cut
+                        // still waiting for its first keyframe can no longer open here.
+                        let video_settled = !wants_video
+                            || match window.video {
+                                VideoCut::Waiting | VideoCut::Closed => true,
+                                VideoCut::Open => cluster_ms >= max_video_lookahead_ms,
+                            };
+                        if cluster_ms >= stop_cluster_ms && video_settled {
                             cluster_exceeded = true;
                             break;
                         }
@@ -742,6 +749,9 @@ impl MkvIndex {
         Ok(())
     }
 }
+
+/// Longest GOP tail (in ms) a segment reads past its end to reach the next keyframe.
+const MAX_VIDEO_LOOKAHEAD_MS: u64 = 30_000;
 
 /// Tolerance when matching a keyframe against a segment boundary: Cue times are rounded
 /// down to whole milliseconds, so a keyframe may sit just after its boundary.
