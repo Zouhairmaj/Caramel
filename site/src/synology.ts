@@ -309,8 +309,10 @@ export async function handleSynologyFeed(
     ({ release }) => !release.prerelease,
   );
 
-  const includePrereleases =
-    channel === "beta" || stableCandidates.length === 0;
+  // Prereleases only reach NAS units that opted into beta versions in
+  // Package Center (package_update_channel=beta). Since DSM hides entries
+  // flagged `beta`, the feed itself must not serve them to stable devices.
+  const includePrereleases = channel === "beta";
 
   const selected = includePrereleases ? candidates[0] : stableCandidates[0];
   if (!selected) {
