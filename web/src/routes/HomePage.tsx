@@ -1,252 +1,273 @@
 import { Link } from '@tanstack/react-router';
-import { ChevronRight, Info, Play, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Info, Play, Plus } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { useCollections, useMediaList } from '@/api/queries';
-import { formatRuntime, type Collection } from '@/api/types';
+import { formatRemaining, formatRuntime } from '@/api/types';
+import { CollectionCard } from '@/components/CollectionCard';
+import { FormatStrip, RatingsStrip } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
-import { CollectionCard, ContinueWatchingCard, PosterCard } from '@/components/MediaCard';
+import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
-import { TechBadge } from '@/components/TechBadge';
+import { getMediaBackdropUrl, getProgressRatio, getRatings } from '@/lib/viewModel';
 
 export function HomePage() {
-  const { data: media = [] } = useMediaList();
+  const { data: media = [], isLoading } = useMediaList();
   const { data: collections = [] } = useCollections();
-  const [activeCollection, setActiveCollection] = useState<Collection | null>(null);
-  const lastFocusedRef = useRef<HTMLElement | null>(null);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const [inMyList, setInMyList] = useState(false);
 
-  const openCollection = (collection: Collection) => {
-    if (document.activeElement instanceof HTMLElement) {
-      lastFocusedRef.current = document.activeElement;
-    }
-    setActiveCollection(collection);
-  };
-
-  const closeCollection = () => {
-    setActiveCollection(null);
-    window.requestAnimationFrame(() => {
-      lastFocusedRef.current?.focus();
-    });
-  };
-
-  useEffect(() => {
-    if (!activeCollection) return;
-    closeButtonRef.current?.focus();
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        closeCollection();
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeCollection]);
-
-  const heroItem = useMemo(
-    () => media.find((item) => item.featured) ?? media[0],
-    [media],
-  );
+  const hero = useMemo(() => {
+    if (media.length === 0) return undefined;
+    return media.find((item) => item.featured) ?? media[0];
+  }, [media]);
 
   const continueWatching = useMemo(
     () =>
-      media.filter(
-        (item) =>
-          typeof item.progressSeconds === 'number' &&
-          item.progressSeconds > 0 &&
-          item.progressSeconds < item.durationSeconds - 60,
-      ),
+      media
+        .filter((item) => {
+          const r = getProgressRatio(item);
+          return r > 0.02 && r < 0.94;
+        })
+        .sort((a, b) => (b.progressSeconds ?? 0) - (a.progressSeconds ?? 0)),
     [media],
   );
 
   const recentlyAdded = useMemo(
-    () =>
-      [...media].sort(
-        (a, b) => new Date(b.addedAt).getTime() - new Date(a.addedAt).getTime(),
-      ),
+    () => [...media].sort((a, b) => b.addedAt.localeCompare(a.addedAt)),
     [media],
   );
 
-  const activeCollectionItems = useMemo(() => {
-    if (!activeCollection) return [];
-    const ids = new Set(activeCollection.itemIds);
-    return media.filter((item) => ids.has(item.id));
-  }, [activeCollection, media]);
+  const newMovies = useMemo(
+    () => recentlyAdded.filter((item) => item.type === 'movie'),
+    [recentlyAdded],
+  );
+
+  const newShows = useMemo(
+    () => recentlyAdded.filter((item) => item.type === 'show'),
+    [recentlyAdded],
+  );
+
+  const mediaById = useMemo(() => new Map(media.map((m) => [m.id, m])), [media]);
+
+  if (isLoading && media.length === 0) {
+    return (
+      <div className="min-h-screen bg-[#0A0A0B]">
+        <div className="h-[760px] w-full animate-pulse bg-[#141416]" />
+      </div>
+    );
+  }
+
+  if (!hero) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#0A0A0B] px-6 text-center">
+        <div className="flex h-16 w-16 items-center justify-center rounded-[18px] bg-white/[0.05] text-white/50">
+          <Play className="h-7 w-7" />
+        </div>
+        <h1 className="mt-5 text-[24px] font-bold tracking-[-0.5px] text-white">
+          Your library is empty
+        </h1>
+        <p className="mt-2 max-w-[420px] text-[14px] leading-relaxed text-white/52">
+          Add a folder with your movies and shows to get started.
+        </p>
+        <Link
+          to="/settings"
+          className="mt-6 flex h-10 items-center rounded-full bg-white px-5 text-[14px] font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+        >
+          Add Folder
+        </Link>
+      </div>
+    );
+  }
+
+  const heroRatings = getRatings(hero);
+  const heroRatio = getProgressRatio(hero);
+  const heroHasProgress = heroRatio > 0.02 && heroRatio < 0.94;
+  const heroActiveEp = hero.episodes?.find(
+    (ep) => ep.progressSeconds && ep.progressSeconds < ep.durationSeconds * 0.92,
+  );
+
+  const heroEyebrow =
+    hero.type === 'show'
+      ? `Series · ${hero.seasonCount ?? 1} ${(hero.seasonCount ?? 1) === 1 ? 'season' : 'seasons'} · ${hero.year}`
+      : `Movie · ${hero.year} · ${formatRuntime(hero.runtimeMinutes)}`;
+
+  const heroProgressLabel = heroActiveEp
+    ? `S${heroActiveEp.seasonNumber} · E${heroActiveEp.episodeNumber} — ${heroActiveEp.title} · ${formatRemaining(
+        heroActiveEp.durationSeconds,
+        heroActiveEp.progressSeconds ?? 0,
+      )}`
+    : hero.progressSeconds
+      ? formatRemaining(hero.durationSeconds, hero.progressSeconds)
+      : undefined;
 
   return (
     <div className="min-h-screen bg-[#0A0A0B] pb-24">
-      {/* Full-bleed Cinema Hero */}
-      {heroItem && (
-        <section className="relative h-[78vh] min-h-[540px] max-h-[820px] w-full overflow-hidden">
-          <div className="absolute inset-0">
-            <MediaArtwork
-              src={heroItem.backdropUrl}
-              alt={heroItem.title}
-              art={heroItem.art}
-              variant="backdrop"
-              className="scale-[1.01]"
-            />
-          </div>
+      {/* Full-bleed Hero (760px — exact Kite 1.2 Home spec) */}
+      <section className="relative h-[760px] w-full overflow-hidden">
+        <div className="absolute inset-0">
+          <MediaArtwork
+            src={getMediaBackdropUrl(hero)}
+            alt={hero.title}
+            art={hero.art}
+            variant="backdrop"
+            objectPosition="center 25%"
+          />
+        </div>
+        <div className="kite-veil-left pointer-events-none absolute inset-0" />
+        <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
 
-          {/* Subtle Apple TV+ / Infuse bottom & left cinema vignettes */}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0B] via-[#0A0A0B]/35 to-black/30" />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#0A0A0B]/90 via-[#0A0A0B]/40 to-transparent" />
+        <div className="relative mx-auto h-full w-full max-w-[1440px] px-6 md:px-12">
+          <div className="flex max-w-[600px] flex-col items-start pt-[150px]">
+            <p className="text-[12px] font-semibold tracking-[0.12em] text-white/70 uppercase">
+              {heroEyebrow}
+            </p>
 
-          <div className="relative mx-auto flex h-full max-w-[1600px] flex-col justify-end px-6 pb-14 sm:px-10 lg:px-14">
-            <div className="max-w-2xl">
-              <p className="text-xs font-medium tracking-[0.2em] text-white/60 uppercase">
-                Featured in Your Library
-              </p>
+            <h1 className="mt-[18px] text-[52px] leading-[1.03] font-extrabold tracking-[-0.04em] text-white sm:text-[64px]">
+              {hero.title}
+            </h1>
 
-              <h1 className="mt-2.5 text-4xl font-semibold tracking-tight text-white sm:text-6xl">
-                {heroItem.title}
-              </h1>
+            <div className="mt-[26px]">
+              <RatingsStrip {...heroRatings} />
+            </div>
 
-              {/* Metadata line */}
-              <div className="mt-3.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-white/70">
-                <span>{heroItem.year}</span>
-                <span className="text-white/30">·</span>
-                <span>{formatRuntime(heroItem.runtimeMinutes)}</span>
-                <span className="text-white/30">·</span>
-                <span>{heroItem.rating}</span>
-                <span className="text-white/30">·</span>
-                <span>{heroItem.genres.slice(0, 2).join(', ')}</span>
+            <div className="mt-4">
+              <FormatStrip
+                resolution={hero.specs.resolution}
+                hdr={hero.specs.hdr}
+                audio={hero.specs.audioFormat}
+                extraText={
+                  hero.audioTracks[0]?.language
+                    ? `${hero.audioTracks[0].language} · CC`
+                    : 'English · CC'
+                }
+              />
+            </div>
+
+            <p className="mt-[18px] line-clamp-3 max-w-[520px] text-[16px] leading-[1.55] text-white/78">
+              {hero.synopsis}
+            </p>
+
+            {heroHasProgress && heroProgressLabel && (
+              <div className="mt-[22px] flex items-center gap-3">
+                <div className="h-1 w-[180px] overflow-hidden rounded-[2px] bg-white/22">
+                  <div
+                    className="h-full rounded-[2px] bg-[#F0A04B]"
+                    style={{ width: `${Math.max(5, Math.round(heroRatio * 100))}%` }}
+                  />
+                </div>
+                <span className="text-[13px] text-white/60">{heroProgressLabel}</span>
               </div>
+            )}
 
-              {/* Technical badges */}
-              <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                <TechBadge label={heroItem.specs.resolution} />
-                {heroItem.specs.hdr !== 'SDR' && <TechBadge label={heroItem.specs.hdr} />}
-                <TechBadge label={heroItem.specs.audioFormat} />
-                {heroItem.specs.directPlay && <TechBadge label="Direct Play" variant="direct" />}
-              </div>
+            <div className="mt-6 flex items-center gap-3">
+              <Link
+                to="/play/$id"
+                params={{ id: hero.id }}
+                search={heroActiveEp ? { episode: heroActiveEp.id } : {}}
+                className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[15px] font-semibold text-[#0A0A0B] transition hover:bg-white/92"
+              >
+                <Play className="h-[17px] w-[17px] fill-current" />
+                <span>{heroHasProgress ? 'Resume' : 'Play'}</span>
+              </Link>
 
-              <p className="mt-4 line-clamp-3 max-w-xl text-sm leading-relaxed text-white/75 sm:text-[15px]">
-                {heroItem.synopsis}
-              </p>
+              <Link
+                to="/media/$id"
+                params={{ id: hero.id }}
+                className="kite-glass-btn flex h-[46px] items-center gap-2 rounded-[23px] px-5 text-[15px] font-semibold text-white transition"
+              >
+                <Info className="h-[17px] w-[17px]" strokeWidth={1.9} />
+                <span>More Info</span>
+              </Link>
 
-              {/* Actions */}
-              <div className="mt-7 flex flex-wrap items-center gap-3">
-                <Link
-                  to="/play/$id"
-                  params={{ id: heroItem.id }}
-                  className="inline-flex items-center gap-2.5 rounded-full bg-white px-7 py-3 text-sm font-semibold text-[#0A0A0B] shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition hover:bg-white/90"
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  {heroItem.progressSeconds ? 'Resume' : 'Play'}
-                </Link>
-
-                <Link
-                  to="/media/$id"
-                  params={{ id: heroItem.id }}
-                  className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.08] px-6 py-3 text-sm font-medium text-white backdrop-blur-xl transition hover:border-white/25 hover:bg-white/14"
-                >
-                  <Info className="h-4 w-4" />
-                  Details
-                </Link>
-              </div>
+              <button
+                type="button"
+                onClick={() => setInMyList((v) => !v)}
+                aria-label={inMyList ? 'Remove from My List' : 'Add to My List'}
+                className={`kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full transition ${
+                  inMyList ? 'border-[#F0A04B]/60 text-[#F0A04B]' : 'text-white'
+                }`}
+              >
+                {inMyList ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
+              </button>
             </div>
           </div>
-        </section>
-      )}
+        </div>
+      </section>
 
-      {/* Cinema Rails */}
-      <div className="mx-auto mt-2 max-w-[1600px] space-y-12">
+      {/* Main Content Rails — Exact Kite 1.2 Home Order */}
+      <div className="relative z-10 mx-auto -mt-[40px] w-full max-w-[1440px] space-y-12 px-6 md:px-12">
         {/* 1. Continue Watching */}
         {continueWatching.length > 0 && (
-          <MediaRail title="Continue Watching">
+          <MediaRail title="Continue Watching" seeAllTo="/movies">
             {continueWatching.map((item) => (
-              <ContinueWatchingCard key={item.id} item={item} />
+              <MediaCard key={item.id} item={item} variant="landscape" />
             ))}
           </MediaRail>
         )}
 
         {/* 2. Recently Added */}
-        <MediaRail
-          title="Recently Added"
-          action={
-            <Link
-              to="/movies"
-              className="inline-flex items-center gap-1 text-xs font-medium text-white/60 transition hover:text-white"
-            >
-              Browse All
-              <ChevronRight className="h-3.5 w-3.5" />
-            </Link>
-          }
-        >
-          {recentlyAdded.map((item) => (
-            <PosterCard key={item.id} item={item} className="w-[155px] sm:w-[180px]" />
-          ))}
-        </MediaRail>
+        {recentlyAdded.length > 0 && (
+          <MediaRail title="Recently Added" seeAllTo="/movies">
+            {recentlyAdded.map((item) => (
+              <MediaCard key={item.id} item={item} variant="poster" />
+            ))}
+          </MediaRail>
+        )}
 
-        {/* 3. Collections — immediately after Recently Added */}
-        <MediaRail
-          title="Collections"
-          subtitle="Curated sagas, directors, and reference discs"
-        >
-          {collections.map((collection) => (
-            <CollectionCard
-              key={collection.id}
-              collection={collection}
-              onSelect={openCollection}
-            />
-          ))}
-        </MediaRail>
-      </div>
-
-      {/* Collection Preview Sheet */}
-      {activeCollection && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) closeCollection();
-          }}
-          role="dialog"
-          aria-modal="true"
-          aria-label={activeCollection.title}
-        >
-          <div className="max-h-[85vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-white/12 bg-[#141416] shadow-[0_28px_80px_rgba(0,0,0,0.8)]">
-            <div className="relative h-44 overflow-hidden">
-              <div className="absolute inset-0">
-                <MediaArtwork
-                  src={activeCollection.backdropUrl}
-                  alt={activeCollection.title}
-                  art={activeCollection.art}
-                  variant="backdrop"
-                />
-              </div>
-              <div className="absolute inset-0 bg-gradient-to-t from-[#141416] via-[#141416]/40 to-transparent" />
-              <button
-                ref={closeButtonRef}
-                type="button"
-                onClick={closeCollection}
-                aria-label="Close collection"
-                className="absolute top-4 right-4 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/80 backdrop-blur-xl transition hover:bg-black/70 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-              <div className="absolute inset-x-0 bottom-0 p-6">
-                <p className="text-xs font-medium tracking-wider text-[#F0A04B] uppercase">
-                  Collection · {activeCollection.subtitle}
-                </p>
-                <h2 className="mt-1 text-2xl font-semibold text-white">
-                  {activeCollection.title}
+        {/* 3. Collections (right after Recently Added — exact Kite order) */}
+        {collections.length > 0 && (
+          <section className="w-full">
+            <div className="mb-4 flex items-baseline justify-between">
+              <div className="flex items-baseline gap-3">
+                <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-white">
+                  Collections
                 </h2>
-                <p className="mt-1 text-sm text-white/65">{activeCollection.description}</p>
+                <span className="text-[13px] text-white/45">
+                  Sagas &amp; directors from your library
+                </span>
               </div>
+              <Link
+                to="/collections"
+                className="text-[13px] font-medium text-white/50 transition hover:text-white"
+              >
+                See All
+              </Link>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 p-6 sm:grid-cols-3 md:grid-cols-4">
-              {activeCollectionItems.map((item) => (
-                <div key={item.id} onClick={closeCollection}>
-                  <PosterCard item={item} />
-                </div>
-              ))}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {collections.slice(0, 4).map((collection) => {
+                const colItems = collection.itemIds
+                  .map((id) => mediaById.get(id))
+                  .filter((m): m is NonNullable<typeof m> => Boolean(m));
+                return (
+                  <CollectionCard
+                    key={collection.id}
+                    collection={collection}
+                    items={colItems}
+                  />
+                );
+              })}
             </div>
-          </div>
-        </div>
-      )}
+          </section>
+        )}
+
+        {/* 4. New Movies */}
+        {newMovies.length > 0 && (
+          <MediaRail title="New Movies" seeAllTo="/movies">
+            {newMovies.map((item) => (
+              <MediaCard key={item.id} item={item} variant="poster" />
+            ))}
+          </MediaRail>
+        )}
+
+        {/* 5. New TV Shows */}
+        {newShows.length > 0 && (
+          <MediaRail title="New TV Shows" seeAllTo="/shows">
+            {newShows.map((item) => (
+              <MediaCard key={item.id} item={item} variant="poster" />
+            ))}
+          </MediaRail>
+        )}
+      </div>
     </div>
   );
 }

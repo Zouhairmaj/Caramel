@@ -103,13 +103,21 @@ pub async fn get_media_detail(
     }
 
     let credits = state.db.list_media_credits(item.id).await?;
+    let collection_ids = state.db.list_collection_ids_for_item(item.id).await?;
     let user_id = user.map(|u| u.id);
     let watch_progress = match user_id {
         Some(uid) => state.db.get_watch_progress(uid, item.id).await?,
         None => None,
     };
 
-    let summary = build_media_summary(&item, &files, &tracks, &credits, watch_progress.as_ref());
+    let summary = build_media_summary(
+        &item,
+        &files,
+        &tracks,
+        &credits,
+        collection_ids,
+        watch_progress.as_ref(),
+    );
 
     let mut episodes = Vec::new();
     if item.kind == MediaKind::Series {
@@ -295,6 +303,7 @@ async fn hydrate_summary(
         tracks = state.db.list_media_tracks(first_file.id).await?;
     }
     let credits = state.db.list_media_credits(item.id).await?;
+    let collection_ids = state.db.list_collection_ids_for_item(item.id).await?;
     let progress = match user_id {
         Some(uid) => state.db.get_watch_progress(uid, item.id).await?,
         None => None,
@@ -305,6 +314,7 @@ async fn hydrate_summary(
         &files,
         &tracks,
         &credits,
+        collection_ids,
         progress.as_ref(),
     ))
 }

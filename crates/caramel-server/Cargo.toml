@@ -22,6 +22,7 @@ axum.workspace = true
 base64.workspace = true
 caramel-core = { path = "../caramel-core" }
 caramel-db = { path = "../caramel-db" }
+caramel-metadata = { path = "../caramel-metadata" }
 caramel-probe = { path = "../caramel-probe" }
 caramel-scanner = { path = "../caramel-scanner" }
 caramel-streamer = { path = "../caramel-streamer" }

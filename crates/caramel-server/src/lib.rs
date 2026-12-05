@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod cli;
 pub mod dto;
 pub mod error;
+pub mod metadata;
 pub mod routes;
 pub mod state;
 pub mod tray;
@@ -18,13 +19,20 @@ use tower_http::trace::TraceLayer;
 pub use state::AppState;
 
 /// Construct the complete Axum [`Router`] with all REST API v0.1 endpoints,
-/// Direct Play streaming routes, and embedded static SPA fallback.
+/// Direct Play streaming routes, pure-Rust MKV → fMP4/HLS remux routes,
+/// cached WebP artwork serving, and embedded static SPA fallback.
 pub fn build_router(state: AppState) -> Router {
     let api_v1 = Router::new()
         // System & health
         .route("/health", get(routes::system::health))
         .route("/status", get(routes::system::status))
         .route("/system/status", get(routes::system::status))
+        // Settings
+        .route(
+            "/settings/metadata",
+            get(routes::settings::get_metadata_settings)
+                .put(routes::settings::update_metadata_settings),
+        )
         // Onboarding & Auth
         .route("/onboarding", post(routes::auth::onboarding))
         .route("/onboarding/complete", post(routes::auth::onboarding))
@@ -50,11 +58,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/home", get(routes::media::home))
         .route("/search", get(routes::media::search_media))
         .route("/collections", get(routes::media::list_collections))
+        // Cached WebP artwork
+        .route("/artwork/{filename}", get(routes::artwork::serve_artwork))
         // Direct Play Streaming
         .route(
             "/stream/{id}",
             get(routes::stream::stream_get).head(routes::stream::stream_head),
-        );
+        )
+        // Pure-Rust MKV → fMP4/HLS remuxing (+ automatic Dolby Vision P7 → 8.1)
+        .route("/hls/{id}/master.m3u8", get(routes::hls::hls_master))
+        .route("/hls/{id}/media.m3u8", get(routes::hls::hls_media))
+        .route("/hls/{id}/init.mp4", get(routes::hls::hls_init))
+        .route("/hls/{id}/{segment}", get(routes::hls::hls_segment));
 
     Router::new()
         .nest("/api/v1", api_v1)

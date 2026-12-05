@@ -6,10 +6,13 @@ import {
   createRouter,
   useRouterState,
 } from '@tanstack/react-router';
+import { Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Navbar } from '@/components/Navbar';
 import { SearchModal } from '@/components/SearchModal';
 import { CatalogPage } from '@/routes/CatalogPage';
+import { CollectionDetailPage } from '@/routes/CollectionDetailPage';
+import { CollectionsPage } from '@/routes/CollectionsPage';
 import { HomePage } from '@/routes/HomePage';
 import { MediaDetailPage } from '@/routes/MediaDetailPage';
 import { OnboardingPage } from '@/routes/OnboardingPage';
@@ -35,7 +38,7 @@ function RootLayout() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] text-[#F5F5F7]">
+    <div className="min-h-screen bg-[#0A0A0B] text-white">
       {!hideChrome && <Navbar onOpenSearch={() => setSearchOpen(true)} />}
       <main>
         <Outlet />
@@ -48,21 +51,43 @@ function RootLayout() {
 function NotFoundView() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#0A0A0B] px-6 text-center">
-      <img
-        src="/caramel-icon.png"
-        alt="Caramel"
-        className="h-12 w-12 rounded-xl object-contain opacity-85"
-      />
-      <h1 className="mt-4 text-2xl font-semibold text-white">Page not found</h1>
-      <p className="mt-1.5 text-sm text-white/50">
-        The requested view does not exist on this Caramel server.
+      {/* Exact Kite 7.2 Not Found Film Strip */}
+      <div className="flex h-[220px] items-center justify-center gap-3.5">
+        <div className="h-[165px] w-[110px] -rotate-8 rounded-[8px] bg-white/[0.04]" />
+        <div className="flex h-[195px] w-[130px] items-center justify-center rounded-[10px] border border-dashed border-[#F0A04B]/50 bg-white/[0.06] text-[44px] font-extrabold tracking-[-1px] text-[#F0A04B]">
+          404
+        </div>
+        <div className="h-[165px] w-[110px] rotate-8 rounded-[8px] bg-white/[0.04]" />
+      </div>
+
+      <h1 className="mt-6 text-[30px] font-bold tracking-[-0.8px] text-white">
+        This title isn&rsquo;t here anymore
+      </h1>
+      <p className="mt-3 max-w-[480px] text-[15px] leading-[23px] text-white/[0.58]">
+        It may have been deleted, or the link you followed is out of date.
       </p>
-      <Link
-        to="/"
-        className="mt-6 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-[#0A0A0B] transition hover:bg-white/90"
-      >
-        Return Home
-      </Link>
+
+      <div className="mt-6 flex items-center gap-2.5">
+        <Link
+          to="/"
+          className="flex h-[44px] items-center rounded-[22px] bg-white px-[22px] text-[14px] font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+        >
+          Go Home
+        </Link>
+        <button
+          type="button"
+          onClick={() =>
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))
+          }
+          className="flex h-[44px] items-center gap-2 rounded-[22px] bg-white/[0.08] px-5 text-[14px] font-semibold text-white transition hover:bg-white/[0.14]"
+        >
+          <Search className="h-[15px] w-[15px]" />
+          <span>Search Library</span>
+          <span className="rounded-[5px] bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-white/65">
+            ⌘K
+          </span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -90,6 +115,18 @@ const showsRoute = createRoute({
   component: () => <CatalogPage type="show" />,
 });
 
+const collectionsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/collections',
+  component: CollectionsPage,
+});
+
+const collectionDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/collections/$id',
+  component: CollectionDetailPage,
+});
+
 const mediaDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/media/$id',
@@ -101,10 +138,12 @@ const playerRoute = createRoute({
   path: '/play/$id',
   validateSearch: (
     search: Record<string, unknown>,
-  ): { audio?: string; sub?: string; episode?: string } => ({
+  ): { audio?: string; sub?: string; episode?: string; stats?: string; panel?: string } => ({
     audio: typeof search.audio === 'string' ? search.audio : undefined,
     sub: typeof search.sub === 'string' ? search.sub : undefined,
     episode: typeof search.episode === 'string' ? search.episode : undefined,
+    stats: search.stats !== undefined && search.stats !== null ? String(search.stats) : undefined,
+    panel: typeof search.panel === 'string' ? search.panel : undefined,
   }),
   component: PlayerPage,
 });
@@ -125,6 +164,8 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   moviesRoute,
   showsRoute,
+  collectionsRoute,
+  collectionDetailRoute,
   mediaDetailRoute,
   playerRoute,
   onboardingRoute,

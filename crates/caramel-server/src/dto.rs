@@ -316,8 +316,14 @@ pub struct MediaSummaryDto {
     pub added_at: String,
     #[serde(rename = "collectionIds")]
     pub collection_ids: Vec<Uuid>,
+    #[serde(rename = "posterUrl", skip_serializing_if = "Option::is_none")]
+    pub poster_url: Option<String>,
+    #[serde(rename = "backdropUrl", skip_serializing_if = "Option::is_none")]
+    pub backdrop_url: Option<String>,
     #[serde(rename = "streamUrl")]
     pub stream_url: String,
+    #[serde(rename = "hlsUrl", skip_serializing_if = "Option::is_none")]
+    pub hls_url: Option<String>,
     pub art: ArtPaletteDto,
     pub specs: TechnicalSpecsDto,
     #[serde(rename = "audioTracks")]
@@ -387,6 +393,7 @@ pub fn build_media_summary(
     files: &[MediaFile],
     tracks: &[MediaTrack],
     credits: &[PersonCredit],
+    collection_ids: Vec<Uuid>,
     progress: Option<&WatchProgress>,
 ) -> MediaSummaryDto {
     let primary_file = files.first();
@@ -521,6 +528,22 @@ pub fn build_media_summary(
         MediaKind::Series | MediaKind::Season | MediaKind::Episode => "show",
     };
 
+    let is_mkv = primary_file.is_some_and(|f| {
+        matches!(
+            f.container.trim().to_ascii_lowercase().as_str(),
+            "mkv" | "matroska"
+        )
+    });
+    let hls_url = is_mkv.then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
+    let poster_url = item
+        .poster_path
+        .as_deref()
+        .and_then(crate::metadata::normalize_artwork_url);
+    let backdrop_url = item
+        .backdrop_path
+        .as_deref()
+        .and_then(crate::metadata::normalize_artwork_url);
+
     MediaSummaryDto {
         id: item.id,
         library_id: item.library_id,
@@ -539,8 +562,11 @@ pub fn build_media_summary(
         synopsis: item.overview.clone().unwrap_or_default(),
         overview: item.overview.clone(),
         added_at: item.added_at.to_rfc3339(),
-        collection_ids: Vec::new(),
+        collection_ids,
+        poster_url,
+        backdrop_url,
         stream_url: format!("/api/v1/stream/{}", item.id),
+        hls_url,
         art: ArtPaletteDto::for_uuid(item.id),
         specs: TechnicalSpecsDto {
             resolution,

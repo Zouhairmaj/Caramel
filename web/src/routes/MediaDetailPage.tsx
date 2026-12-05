@@ -1,393 +1,772 @@
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 import {
-  ArrowLeft,
-  CheckCircle2,
-  HardDrive,
+  BookmarkPlus,
+  Check,
+  CheckCheck,
+  Clapperboard,
+  EyeOff,
+  FileText,
+  FolderPlus,
+  ListPlus,
+  MoreHorizontal,
+  Pencil,
   Play,
-  Star,
-  Subtitles,
-  Volume2,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  Shuffle,
+  Trash2,
+  Unlink,
+  X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { useMediaItem } from '@/api/queries';
+import { useMemo, useState } from 'react';
+import { useMediaItem, useMediaList } from '@/api/queries';
+import { formatRemaining, formatRuntime, type Episode } from '@/api/types';
 import {
-  formatRemaining,
-  formatRuntime,
-  orderCastWithDirectorFirst,
-} from '@/api/types';
+  DolbyAtmosLogo,
+  DolbyVisionLogo,
+  FormatStrip,
+  RatingsStrip,
+} from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
-import { TechBadge } from '@/components/TechBadge';
+import { MediaCard } from '@/components/MediaCard';
+import { MediaRail } from '@/components/MediaRail';
+import {
+  getDirectorOrCreator,
+  getMediaBackdropUrl,
+  getOrderedCast,
+  getProgressRatio,
+  getRatings,
+} from '@/lib/viewModel';
 
 export function MediaDetailPage() {
-  const { id } = useParams({ from: '/media/$id' });
-  const navigate = useNavigate();
-  const { data: item, isLoading } = useMediaItem(id);
+  const { id } = useParams({ strict: false }) as { id: string };
+  const { data: media, isLoading } = useMediaItem(id);
+  const { data: allMedia = [] } = useMediaList();
 
-  const [selectedAudioId, setSelectedAudioId] = useState<string>('');
-  const [selectedSubtitleId, setSelectedSubtitleId] = useState<string>('');
+  const [selectedSeason, setSelectedSeason] = useState(1);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [episodeMenuId, setEpisodeMenuId] = useState<string | null>(null);
+  const [fileInfoOpen, setFileInfoOpen] = useState(false);
+  const [watchedOverride, setWatchedOverride] = useState<boolean | null>(null);
 
-  useEffect(() => {
-    if (!item) return;
-    const defaultAudio =
-      item.audioTracks.find((t) => t.isDefault) ?? item.audioTracks[0];
-    const defaultSub =
-      item.subtitleTracks.find((t) => t.isDefault) ?? item.subtitleTracks[0];
-    setSelectedAudioId(defaultAudio?.id ?? '');
-    setSelectedSubtitleId(defaultSub?.id ?? 'off');
-  }, [item]);
+  const seasons = useMemo(() => {
+    if (!media?.episodes) return [];
+    const unique = new Set(media.episodes.map((ep) => ep.seasonNumber));
+    return [...unique].sort((a, b) => a - b);
+  }, [media]);
 
-  const orderedCast = useMemo(
-    () => (item ? orderCastWithDirectorFirst(item.cast) : []),
-    [item],
-  );
+  const seasonEpisodes = useMemo(() => {
+    if (!media?.episodes) return [];
+    return media.episodes.filter((ep) => ep.seasonNumber === selectedSeason);
+  }, [media, selectedSeason]);
 
-  if (isLoading) {
+  const orderedCast = useMemo(() => (media ? getOrderedCast(media) : []), [media]);
+
+  const related = useMemo(() => {
+    if (!media) return [];
+    return allMedia
+      .filter((item) => item.id !== media.id)
+      .sort((a, b) => {
+        const aShared = a.genres.filter((g) => media.genres.includes(g)).length;
+        const bShared = b.genres.filter((g) => media.genres.includes(g)).length;
+        return bShared - aShared;
+      })
+      .slice(0, 8);
+  }, [allMedia, media]);
+
+  if (isLoading && !media) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0A0A0B]">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-[#F0A04B]" />
+      <div className="min-h-screen bg-[#0A0A0B]">
+        <div className="h-[760px] animate-pulse bg-[#141416]" />
       </div>
     );
   }
 
-  if (!item) {
+  if (!media) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#0A0A0B] px-6 text-center">
-        <h1 className="text-2xl font-semibold text-white">Title not found</h1>
-        <p className="mt-2 text-sm text-white/55">
-          This media item may have been moved or removed from your library.
+        <h1 className="text-[28px] font-bold tracking-[-0.6px] text-white">Title not found</h1>
+        <p className="mt-2 text-[14px] text-white/50">
+          This item is no longer available in your Caramel library.
         </p>
         <Link
           to="/"
-          className="mt-6 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+          className="mt-6 flex h-11 items-center rounded-full bg-white px-6 text-[14px] font-semibold text-[#0A0A0B]"
         >
-          Back to Home
+          Go Home
         </Link>
       </div>
     );
   }
 
-  const hasProgress =
-    typeof item.progressSeconds === 'number' &&
-    item.progressSeconds > 0 &&
-    item.progressSeconds < item.durationSeconds - 60;
+  const director = getDirectorOrCreator(media);
+  const ratings = getRatings(media);
+  const ratio = getProgressRatio(media);
+  const hasProgress = ratio > 0.02 && ratio < 0.94;
+  const activeEpisode: Episode | undefined =
+    media.episodes?.find(
+      (ep) => ep.progressSeconds && ep.progressSeconds < ep.durationSeconds * 0.92,
+    ) ?? media.episodes?.[0];
 
-  const progressPct = hasProgress
-    ? Math.min(98, Math.round(((item.progressSeconds ?? 0) / item.durationSeconds) * 100))
-    : 0;
+  const actors = orderedCast.filter((c) => !c.isDirectorOrCreator);
 
-  const handlePlay = (episodeId?: string) => {
-    const resolvedEpisodeId =
-      episodeId ??
-      (item.type === 'show' && item.episodes && item.episodes.length > 0
-        ? (item.episodes.find(
-            (ep) =>
-              typeof ep.progressSeconds === 'number' &&
-              ep.progressSeconds > 0 &&
-              ep.progressSeconds < ep.durationSeconds - 60,
-          )?.id ?? item.episodes[0]?.id)
-        : undefined);
+  const metaLine =
+    media.type === 'show'
+      ? `${media.year} · ${media.seasonCount ?? 1} ${(media.seasonCount ?? 1) === 1 ? 'season' : 'seasons'} · ${media.episodeCount ?? media.episodes?.length ?? 0} episodes · ${media.genres.slice(0, 2).join(' · ')}`
+      : `${media.year} · ${formatRuntime(media.runtimeMinutes)} · ${media.genres.slice(0, 2).join(' · ')}${director ? ` · ${director.name}` : ''}`;
 
-    void navigate({
-      to: '/play/$id',
-      params: { id: item.id },
-      search: {
-        audio: selectedAudioId || undefined,
-        sub: selectedSubtitleId || undefined,
-        episode: resolvedEpisodeId,
-      },
-    });
-  };
+  const primaryLabel =
+    media.type === 'show' && activeEpisode
+      ? `${activeEpisode.progressSeconds ? 'Resume' : 'Play'} S${activeEpisode.seasonNumber} · E${activeEpisode.episodeNumber}`
+      : hasProgress && media.progressSeconds
+        ? `Resume · ${formatRemaining(media.durationSeconds, media.progressSeconds).replace(' left', '')}`
+        : 'Play';
+
+  const seasonTotalMinutes = Math.round(
+    seasonEpisodes.reduce((acc, ep) => acc + ep.durationSeconds, 0) / 60,
+  );
+  const seasonWatchedCount = seasonEpisodes.filter(
+    (ep) => ep.progressSeconds && ep.progressSeconds / ep.durationSeconds >= 0.9,
+  ).length;
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pb-24">
-      {/* Full-bleed Backdrop Hero */}
-      <section className="relative min-h-[72vh] w-full overflow-hidden">
+    <div
+      className="min-h-screen bg-[#0A0A0B] pb-24"
+      onClick={() => {
+        if (actionsMenuOpen) setActionsMenuOpen(false);
+        if (episodeMenuId) setEpisodeMenuId(null);
+      }}
+    >
+      {/* Full-bleed Backdrop Hero (exact Kite 3.1 Movie / 3.2 Series) */}
+      <section className="relative h-[780px] w-full overflow-hidden">
         <div className="absolute inset-0">
           <MediaArtwork
-            src={item.backdropUrl}
-            alt={item.title}
-            art={item.art}
+            src={getMediaBackdropUrl(media)}
+            alt={media.title}
+            art={media.art}
             variant="backdrop"
+            objectPosition="center 20%"
           />
         </div>
+        <div className="kite-veil-left pointer-events-none absolute inset-0" />
+        <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
 
-        {/* Cinema bottom and left dark gradients */}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0B] via-[#0A0A0B]/55 to-black/35" />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#0A0A0B]/92 via-[#0A0A0B]/50 to-transparent" />
-
-        <div className="relative mx-auto flex min-h-[72vh] max-w-[1600px] flex-col justify-between px-6 pt-24 pb-12 sm:px-10 lg:px-14">
-          {/* Back button */}
-          <div>
-            <button
-              type="button"
-              onClick={() => window.history.back()}
-              className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.06] px-4 py-1.5 text-xs font-medium text-white/80 backdrop-blur-xl transition hover:border-white/25 hover:bg-white/12 hover:text-white"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back
-            </button>
-          </div>
-
-          {/* Primary Metadata & Play CTA */}
-          <div className="mt-16 max-w-3xl">
-            <div className="flex flex-wrap items-center gap-2.5 text-xs font-medium text-white/65">
-              <span>{item.type === 'movie' ? 'Movie' : 'TV Series'}</span>
-              <span className="text-white/30">·</span>
-              <span>{item.year}</span>
-              <span className="text-white/30">·</span>
-              <span>
-                {item.type === 'show' && item.seasonCount
-                  ? `${item.seasonCount} ${item.seasonCount === 1 ? 'Season' : 'Seasons'}`
-                  : formatRuntime(item.runtimeMinutes)}
-              </span>
-              <span className="text-white/30">·</span>
-              <span className="rounded border border-white/15 px-1.5 py-0.5 text-[11px] text-white/80">
-                {item.rating}
-              </span>
-              <span className="text-white/30">·</span>
-              <span className="inline-flex items-center gap-1 text-white/90">
-                <Star className="h-3.5 w-3.5 fill-[#F0A04B] text-[#F0A04B]" />
-                {item.score.toFixed(1)}
-              </span>
-            </div>
-
-            <h1 className="mt-3 text-4xl font-semibold tracking-tight text-white sm:text-6xl">
-              {item.title}
+        <div className="relative mx-auto h-full w-full max-w-[1440px] px-6 md:px-12">
+          <div className="flex max-w-[640px] flex-col items-start pt-[132px]">
+            <h1 className="text-[52px] leading-[1.03] font-extrabold tracking-[-0.04em] text-white sm:text-[62px]">
+              {media.title}
             </h1>
 
-            <p className="mt-3 text-sm font-medium text-white/55">{item.genres.join(' · ')}</p>
+            <p className="mt-3.5 text-[14px] text-white/65">{metaLine}</p>
 
-            <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-white/80">
-              {item.synopsis}
+            <div className="mt-5">
+              <RatingsStrip {...ratings} />
+            </div>
+
+            <div className="mt-4">
+              <FormatStrip
+                resolution={media.specs.resolution}
+                hdr={media.specs.hdr}
+                audio={media.specs.audioFormat}
+                extraText={
+                  media.audioTracks[0]?.language
+                    ? `${media.audioTracks[0].language} · CC`
+                    : 'English · CC'
+                }
+              />
+            </div>
+
+            <p className="mt-5 max-w-[540px] text-[15px] leading-[1.55] text-white/78">
+              {media.synopsis}
             </p>
 
-            {/* Primary Play Action + Resume progress */}
-            <div className="mt-7 flex flex-wrap items-center gap-4">
+            <p className="mt-3 text-[13px] text-white/48">
+              {media.type === 'show' && director ? `Created by ${director.name} · ` : ''}
+              Starring {actors.slice(0, 4).map((a) => a.name).join(', ')}
+            </p>
+
+            {/* Primary Actions Row */}
+            <div className="relative mt-6 flex flex-wrap items-center gap-3">
+              <Link
+                to="/play/$id"
+                params={{ id: media.id }}
+                search={activeEpisode ? { episode: activeEpisode.id } : {}}
+                className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[14px] font-semibold text-[#0A0A0B] transition hover:bg-white/92"
+              >
+                <Play className="h-[16px] w-[16px] fill-current" />
+                <span>{primaryLabel}</span>
+              </Link>
+
+              {media.type === 'show' ? (
+                <Link
+                  to="/play/$id"
+                  params={{ id: media.id }}
+                  search={
+                    seasonEpisodes.length > 0
+                      ? {
+                          episode:
+                            seasonEpisodes[Math.floor(seasonEpisodes.length / 2)]?.id ??
+                            seasonEpisodes[0].id,
+                        }
+                      : {}
+                  }
+                  className="kite-glass-btn flex h-[46px] items-center gap-2 rounded-[23px] px-5 text-[14px] font-semibold text-white transition"
+                >
+                  <Shuffle className="h-[15px] w-[15px]" />
+                  <span>Shuffle</span>
+                </Link>
+              ) : (
+                <Link
+                  to="/play/$id"
+                  params={{ id: media.id }}
+                  className="kite-glass-btn flex h-[46px] items-center gap-2 rounded-[23px] px-5 text-[14px] font-semibold text-white transition"
+                >
+                  <RotateCcw className="h-[15px] w-[15px]" />
+                  <span>Start Over</span>
+                </Link>
+              )}
+
               <button
                 type="button"
-                onClick={() => handlePlay()}
-                className="inline-flex items-center gap-2.5 rounded-full bg-white px-8 py-3.5 text-sm font-semibold text-[#0A0A0B] shadow-[0_10px_30px_rgba(0,0,0,0.45)] transition hover:bg-white/90"
+                aria-label="Play trailer"
+                title="Trailer"
+                className="kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full text-white"
               >
-                <Play className="h-4 w-4 fill-current" />
-                {hasProgress ? 'Resume' : 'Play'}
+                <Clapperboard className="h-[17px] w-[17px]" />
               </button>
 
-              {hasProgress && (
-                <div className="flex items-center gap-3 rounded-full border border-white/10 bg-white/[0.06] px-4 py-2.5 backdrop-blur-xl">
-                  <div className="h-1.5 w-24 overflow-hidden rounded-full bg-white/15">
-                    <div
-                      className="h-full rounded-full bg-[#F0A04B]"
-                      style={{ width: `${progressPct}%` }}
-                    />
+              {/* More Actions (•••) Popover — exact Kite 3.1 / 3.2 Actions menu */}
+              <div className="relative" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  aria-label="More actions"
+                  aria-expanded={actionsMenuOpen}
+                  onClick={() => setActionsMenuOpen((v) => !v)}
+                  className={`kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full text-white ${
+                    actionsMenuOpen ? 'bg-white/22' : ''
+                  }`}
+                >
+                  <MoreHorizontal className="h-[18px] w-[18px]" />
+                </button>
+
+                {actionsMenuOpen && (
+                  <div className="kite-glass-menu absolute top-[54px] left-0 z-40 w-[300px] rounded-[18px] p-1.5 text-[13px] text-white/90">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWatchedOverride(true);
+                        setActionsMenuOpen(false);
+                      }}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <CheckCheck className="h-4 w-4 text-white/70" />
+                      <span>
+                        {media.type === 'show' ? 'Mark Series as Watched' : 'Mark as Watched'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWatchedOverride(false);
+                        setActionsMenuOpen(false);
+                      }}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <EyeOff className="h-4 w-4 text-white/70" />
+                      <span>Mark as Unwatched</span>
+                    </button>
+
+                    <div className="my-1.5 h-px bg-white/[0.08]" />
+
+                    <button
+                      type="button"
+                      onClick={() => setActionsMenuOpen(false)}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <BookmarkPlus className="h-4 w-4 text-white/70" />
+                      <span>Add to My List</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActionsMenuOpen(false)}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <FolderPlus className="h-4 w-4 text-white/70" />
+                      <span>Add to Collection</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActionsMenuOpen(false)}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <ListPlus className="h-4 w-4 text-white/70" />
+                      <span>Add to Playlist</span>
+                    </button>
+
+                    <div className="my-1.5 h-px bg-white/[0.08]" />
+
+                    <button
+                      type="button"
+                      onClick={() => setActionsMenuOpen(false)}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <Pencil className="h-4 w-4 text-white/70" />
+                      <span>Edit Info</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActionsMenuOpen(false)}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <Unlink className="h-4 w-4 text-white/70" />
+                      <span>Fix Match</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActionsMenuOpen(false)}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <RefreshCw className="h-4 w-4 text-white/70" />
+                      <span>Refresh Metadata</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFileInfoOpen(true);
+                        setActionsMenuOpen(false);
+                      }}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <FileText className="h-4 w-4 text-white/70" />
+                      <span>File Info</span>
+                    </button>
+
+                    <div className="my-1.5 h-px bg-white/[0.08]" />
+
+                    <button
+                      type="button"
+                      onClick={() => setActionsMenuOpen(false)}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
+                    >
+                      <Share2 className="h-4 w-4 text-white/70" />
+                      <span>Share</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActionsMenuOpen(false)}
+                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left text-[#FF6B5E] transition hover:bg-[#FF6B5E]/10"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      <span>Delete from Server…</span>
+                    </button>
                   </div>
-                  <span className="text-xs font-medium text-white/75">
-                    {formatRemaining(item.durationSeconds, item.progressSeconds ?? 0)}
-                  </span>
-                </div>
+                )}
+              </div>
+
+              {watchedOverride !== null && (
+                <span className="ml-2 text-[12px] text-[#F0A04B]">
+                  {watchedOverride ? 'Marked as watched' : 'Marked as unwatched'}
+                </span>
               )}
             </div>
           </div>
         </div>
       </section>
 
-      <div className="mx-auto max-w-[1600px] space-y-12 px-6 sm:px-10 lg:px-14">
-        {/* Technical Strip (caramel-probe metadata) */}
-        <section
-          aria-label="Technical specifications"
-          className="rounded-2xl border border-white/[0.08] bg-[#141416]/90 p-5 backdrop-blur-xl"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <TechBadge label={item.specs.resolution} size="md" />
-              {item.specs.hdr !== 'SDR' && <TechBadge label={item.specs.hdr} size="md" />}
-              <TechBadge label={item.specs.audioFormat} size="md" />
-              <TechBadge label={item.specs.videoCodec} size="md" />
-              <TechBadge label={item.specs.container} size="md" />
-              <TechBadge label={`${item.specs.bitrateMbps.toFixed(1)} Mbps`} size="md" />
-              <TechBadge label={`${item.specs.fileSizeGb.toFixed(1)} GB`} size="md" />
-              {item.specs.directPlay && (
-                <TechBadge label="Direct Play" variant="direct" size="md" />
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 text-xs text-white/45">
-              <HardDrive className="h-3.5 w-3.5 shrink-0" />
-              <span className="max-w-xs truncate font-mono text-[11px] sm:max-w-md">
-                {item.specs.filePath}
-              </span>
-            </div>
-          </div>
-
-          {/* Interactive Audio & Subtitle Track Selectors */}
-          <div className="mt-5 grid grid-cols-1 gap-4 border-t border-white/[0.08] pt-5 md:grid-cols-2">
-            {/* Audio Track Selector */}
-            <div>
-              <label
-                htmlFor="detail-audio-track"
-                className="mb-2 flex items-center gap-2 text-xs font-medium tracking-wide text-white/55 uppercase"
-              >
-                <Volume2 className="h-3.5 w-3.5 text-white/60" />
-                Audio Track
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {item.audioTracks.map((track) => {
-                  const selected = track.id === selectedAudioId;
-                  return (
-                    <button
-                      key={track.id}
-                      id={selected ? 'detail-audio-track' : undefined}
-                      type="button"
-                      onClick={() => setSelectedAudioId(track.id)}
-                      className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
-                        selected
-                          ? 'border-[#F0A04B]/45 bg-[#F0A04B]/12 text-white'
-                          : 'border-white/10 bg-white/[0.03] text-white/70 hover:border-white/20 hover:text-white'
-                      }`}
-                    >
-                      <span>{track.title}</span>
-                      {track.directPlay && (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-[#5BC883]" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Subtitle Track Selector */}
-            <div>
-              <label
-                htmlFor="detail-subtitle-track"
-                className="mb-2 flex items-center gap-2 text-xs font-medium tracking-wide text-white/55 uppercase"
-              >
-                <Subtitles className="h-3.5 w-3.5 text-white/60" />
-                Subtitles
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {item.subtitleTracks.map((track) => {
-                  const selected = track.id === selectedSubtitleId;
-                  return (
-                    <button
-                      key={track.id}
-                      id={selected ? 'detail-subtitle-track' : undefined}
-                      type="button"
-                      onClick={() => setSelectedSubtitleId(track.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
-                        selected
-                          ? 'border-[#F0A04B]/45 bg-[#F0A04B]/12 text-white'
-                          : 'border-white/10 bg-white/[0.03] text-white/70 hover:border-white/20 hover:text-white'
-                      }`}
-                    >
-                      <span>{track.title}</span>
-                      {track.id !== 'off' && (
-                        <span className="text-[10px] text-white/45">{track.format}</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Episodes (TV Shows only) */}
-        {item.type === 'show' && item.episodes && item.episodes.length > 0 && (
+      {/* Main Content Sections */}
+      <div className="relative z-10 mx-auto -mt-[48px] w-full max-w-[1440px] space-y-14 px-6 md:px-12">
+        {/* Episodes Section (Series only — exact Kite 3.2 & 3.3 Episode Menu) */}
+        {media.type === 'show' && seasonEpisodes.length > 0 && (
           <section>
-            <div className="mb-4 flex items-end justify-between">
-              <div>
-                <h2 className="text-xl font-semibold tracking-tight text-white">Episodes</h2>
-                <p className="mt-0.5 text-xs text-white/50">Season 1</p>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2">
+                  {seasons.map((seasonNum) => (
+                    <button
+                      key={seasonNum}
+                      type="button"
+                      onClick={() => setSelectedSeason(seasonNum)}
+                      className={`h-[34px] rounded-[17px] px-4 text-[13px] transition ${
+                        selectedSeason === seasonNum
+                          ? 'bg-white font-semibold text-[#0A0A0B]'
+                          : 'border border-white/10 bg-white/[0.05] font-medium text-white/70 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      Season {seasonNum}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[13px] text-white/48">
+                  {seasonEpisodes.length} episodes · {formatRuntime(seasonTotalMinutes)} ·{' '}
+                  {seasonWatchedCount} watched
+                </span>
               </div>
+
+              <button
+                type="button"
+                className="flex items-center gap-1.5 text-[13px] font-medium text-white/60 transition hover:text-white"
+              >
+                <CheckCheck className="h-4 w-4" />
+                <span>Mark All as Watched</span>
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {item.episodes.map((ep) => {
-                const epPct =
-                  ep.progressSeconds && ep.durationSeconds > 0
-                    ? Math.min(100, Math.round((ep.progressSeconds / ep.durationSeconds) * 100))
-                    : 0;
+            <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
+              {seasonEpisodes.map((ep) => {
+                const epRatio = ep.progressSeconds
+                  ? Math.min(1, ep.progressSeconds / ep.durationSeconds)
+                  : 0;
+                const epWatched = epRatio >= 0.9;
+                const epInProgress = epRatio > 0.02 && !epWatched;
+                const menuOpen = episodeMenuId === ep.id;
+
                 return (
-                  <button
-                    key={ep.id}
-                    type="button"
-                    onClick={() => handlePlay(ep.id)}
-                    className="group flex items-start gap-4 rounded-xl border border-white/[0.08] bg-[#141416] p-4 text-left transition hover:border-white/20 hover:bg-[#1A1A1E]"
-                  >
-                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-sm font-semibold text-white/80 group-hover:bg-white group-hover:text-[#0A0A0B] transition">
-                      <Play className="h-4 w-4 fill-current" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="truncate text-sm font-semibold text-white">
-                          E{ep.episodeNumber} · {ep.title}
-                        </p>
-                        <span className="shrink-0 text-xs text-white/45">
-                          {Math.round(ep.durationSeconds / 60)}m
+                  <div key={ep.id} className="group relative w-[320px] shrink-0">
+                    <div
+                      className={`relative h-[180px] w-[320px] overflow-hidden rounded-[10px] bg-[#141416] ${
+                        epInProgress ? 'ring-1 ring-[#F0A04B]/75' : ''
+                      }`}
+                    >
+                      <Link
+                        to="/play/$id"
+                        params={{ id: media.id }}
+                        search={{ episode: ep.id }}
+                        className="block h-full w-full"
+                      >
+                        <MediaArtwork
+                          src={getMediaBackdropUrl(media)}
+                          alt={ep.title}
+                          art={media.art}
+                          variant="landscape"
+                        />
+                        <div className="pointer-events-none absolute inset-0 bg-black/20 opacity-0 transition group-hover:opacity-100" />
+                        <span className="pointer-events-none absolute top-1/2 left-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-[#0A0A0B] opacity-0 shadow-xl transition group-hover:opacity-100">
+                          <Play className="ml-0.5 h-5 w-5 fill-current" />
                         </span>
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-white/55">
-                        {ep.synopsis}
-                      </p>
-                      {epPct > 0 && (
-                        <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-white/15">
+                      </Link>
+
+                      {epWatched && (
+                        <span className="pointer-events-none absolute top-2.5 right-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#141416]/80 text-white backdrop-blur-md group-hover:opacity-0">
+                          <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                        </span>
+                      )}
+
+                      {/* Episode ••• Menu trigger (exact Kite 3.3 Episode Menu) */}
+                      <button
+                        type="button"
+                        aria-label={`Episode ${ep.episodeNumber} actions`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEpisodeMenuId(menuOpen ? null : ep.id);
+                        }}
+                        className={`absolute top-2.5 right-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-md transition ${
+                          menuOpen
+                            ? 'opacity-100 ring-1 ring-white/25'
+                            : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
+
+                      {epInProgress && (
+                        <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/22">
                           <div
-                            className="h-full rounded-full bg-[#F0A04B]"
-                            style={{ width: `${epPct}%` }}
+                            className="h-full bg-[#F0A04B]"
+                            style={{ width: `${Math.round(epRatio * 100)}%` }}
                           />
                         </div>
                       )}
                     </div>
-                  </button>
+
+                    {/* Episode Actions Popover (3.3 Episode Menu) */}
+                    {menuOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="kite-glass-menu absolute top-[40px] right-0 z-40 w-[264px] rounded-[16px] p-1.5 text-[13px] text-white/90"
+                      >
+                        <Link
+                          to="/play/$id"
+                          params={{ id: media.id }}
+                          search={{ episode: ep.id }}
+                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 transition hover:bg-white/10"
+                        >
+                          <Play className="h-3.5 w-3.5 text-white/70" />
+                          <span>Play from Beginning</span>
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => setEpisodeMenuId(null)}
+                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
+                        >
+                          <Check className="h-3.5 w-3.5 text-white/70" />
+                          <span>Mark as Watched</span>
+                        </button>
+                        <div className="my-1 h-px bg-white/[0.08]" />
+                        <button
+                          type="button"
+                          onClick={() => setEpisodeMenuId(null)}
+                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
+                        >
+                          <ListPlus className="h-3.5 w-3.5 text-white/70" />
+                          <span>Add to Playlist</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFileInfoOpen(true);
+                            setEpisodeMenuId(null);
+                          }}
+                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-white/70" />
+                          <span>File Info</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEpisodeMenuId(null)}
+                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5 text-white/70" />
+                          <span>Refresh Metadata</span>
+                        </button>
+                        <div className="my-1 h-px bg-white/[0.08]" />
+                        <button
+                          type="button"
+                          onClick={() => setEpisodeMenuId(null)}
+                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left text-[#FF6B5E] transition hover:bg-[#FF6B5E]/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Delete Episode…</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="mt-2.5 flex items-baseline justify-between gap-2">
+                      <p className="truncate text-[14px] font-semibold text-white">
+                        {ep.episodeNumber}. {ep.title}
+                      </p>
+                      <span
+                        className={`shrink-0 text-[12px] ${
+                          epInProgress ? 'font-medium text-[#F0A04B]' : 'text-white/48'
+                        }`}
+                      >
+                        {epInProgress && ep.progressSeconds
+                          ? formatRemaining(ep.durationSeconds, ep.progressSeconds)
+                          : `${Math.round(ep.durationSeconds / 60)} min`}
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[13px] leading-[1.45] text-white/50">
+                      {ep.synopsis}
+                    </p>
+                  </div>
                 );
               })}
             </div>
           </section>
         )}
 
-        {/* Cast & Crew Row — Director / Creator ALWAYS First */}
-        <section aria-label="Cast and Crew">
-          <div className="mb-5">
-            <h2 className="text-xl font-semibold tracking-tight text-white">Cast &amp; Crew</h2>
-            <p className="mt-0.5 text-xs text-white/50">
-              {item.type === 'movie' ? 'Director' : 'Creator'} and principal cast
-            </p>
+        {/* Cast Section — Round 120px Avatars, Director/Creator ALWAYS FIRST */}
+        <section>
+          <div className="mb-5 flex items-baseline justify-between">
+            <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-white">Cast</h2>
+            <span className="text-[13px] text-white/45">{orderedCast.length} people</span>
           </div>
 
-          <div className="no-scrollbar flex gap-5 overflow-x-auto pb-2">
-            {orderedCast.map((person, index) => {
-              const isLeadRole = index === 0 && Boolean(person.isDirectorOrCreator);
+          <div className="no-scrollbar flex gap-6 overflow-x-auto pb-2">
+            {orderedCast.map((member) => {
+              const isLeadCrew =
+                member.isDirectorOrCreator ||
+                member.role.toLowerCase().includes('director') ||
+                member.role.toLowerCase().includes('creator');
+
               return (
-                <div
-                  key={person.id}
-                  className="flex w-32 shrink-0 flex-col items-center text-center"
-                >
+                <div key={member.id} className="flex w-[120px] shrink-0 flex-col items-center">
                   <div
-                    className={`relative flex h-24 w-24 items-center justify-center rounded-full border text-lg font-semibold tracking-tight text-white/90 shadow-lg ${
-                      isLeadRole
-                        ? 'border-[#F0A04B]/50 ring-2 ring-[#F0A04B]/20'
-                        : 'border-white/12'
-                    }`}
-                    style={{ backgroundColor: person.tone }}
+                    className="relative flex h-[120px] w-[120px] items-center justify-center overflow-hidden rounded-full border border-white/[0.08] text-[24px] font-semibold tracking-tight text-white/85"
+                    style={{
+                      background: `linear-gradient(155deg, ${member.tone} 0%, #141416 100%)`,
+                    }}
                   >
-                    {person.initials}
-                    {isLeadRole && (
-                      <span className="absolute -bottom-2 rounded-full border border-[#F0A04B]/40 bg-[#141416] px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[#F0A04B]">
-                        {person.role}
-                      </span>
+                    {member.photoUrl ? (
+                      <img
+                        src={member.photoUrl}
+                        alt={member.name}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <span>{member.initials}</span>
                     )}
                   </div>
-                  <p className="mt-3.5 line-clamp-1 text-sm font-medium text-white">
-                    {person.name}
+
+                  <p className="mt-3 w-full truncate text-center text-[13px] font-semibold text-white">
+                    {member.name}
                   </p>
-                  <p className="mt-0.5 line-clamp-1 text-xs text-white/50">
-                    {isLeadRole ? person.role : person.character ?? person.role}
+                  <p
+                    className={`mt-0.5 w-full truncate text-center text-[12px] ${
+                      isLeadCrew ? 'font-medium text-[#F0A04B]' : 'text-white/48'
+                    }`}
+                  >
+                    {isLeadCrew ? member.role : (member.character ?? member.role)}
                   </p>
                 </div>
               );
             })}
           </div>
         </section>
+
+        {/* You Might Also Like */}
+        {related.length > 0 && (
+          <MediaRail title="You Might Also Like">
+            {related.map((item) => (
+              <MediaCard key={item.id} item={item} variant="poster" showTypeBadge />
+            ))}
+          </MediaRail>
+        )}
+
+        {/* Details 5-Column Technical Strip — exact Kite 3.1 / 3.2 */}
+        <section className="border-t border-white/[0.08] pt-8">
+          <h2 className="mb-6 text-[18px] font-semibold tracking-[-0.02em] text-white">Details</h2>
+
+          <div className="grid grid-cols-2 gap-8 md:grid-cols-5">
+            {/* Column 1: Director / Created By */}
+            <div className="space-y-4">
+              <div>
+                <p className="text-[11px] font-semibold tracking-[0.08em] text-white/40 uppercase">
+                  {media.type === 'show' ? 'Created By' : 'Director'}
+                </p>
+                <p className="mt-1.5 text-[13px] text-white/90">{director?.name ?? 'Unknown'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold tracking-[0.08em] text-white/40 uppercase">
+                  {media.type === 'show' ? 'Aired' : 'Released'}
+                </p>
+                <p className="mt-1.5 text-[13px] text-white/90">{media.year}</p>
+              </div>
+            </div>
+
+            {/* Column 2: Video */}
+            <div>
+              <p className="text-[11px] font-semibold tracking-[0.08em] text-white/40 uppercase">
+                Video
+              </p>
+              <div className="mt-2 space-y-1.5">
+                {media.specs.hdr === 'Dolby Vision' ? (
+                  <DolbyVisionLogo className="h-[14px] w-[96px]" />
+                ) : (
+                  <p className="text-[13px] font-semibold text-white">{media.specs.hdr}</p>
+                )}
+                <p className="text-[13px] text-white/85">
+                  {media.specs.height}p · {media.specs.videoCodec} 10-bit
+                </p>
+                <p className="text-[12px] text-white/45">
+                  {media.specs.directPlay ? 'Direct Play ready' : 'Transcode fallback'}
+                </p>
+              </div>
+            </div>
+
+            {/* Column 3: Audio */}
+            <div>
+              <p className="text-[11px] font-semibold tracking-[0.08em] text-white/40 uppercase">
+                Audio
+              </p>
+              <div className="mt-2 space-y-1.5">
+                {media.specs.audioFormat === 'Dolby Atmos' ? (
+                  <DolbyAtmosLogo className="h-[14px] w-[100px]" />
+                ) : (
+                  <p className="text-[13px] font-semibold text-white">{media.specs.audioFormat}</p>
+                )}
+                {media.audioTracks.slice(0, 2).map((t) => (
+                  <p key={t.id} className="text-[13px] text-white/80">
+                    {t.language} · {t.codec}
+                    {t.codec.includes(t.channels) ? '' : ` ${t.channels}`}
+                  </p>
+                ))}
+              </div>
+            </div>
+
+            {/* Column 4: Subtitles */}
+            <div>
+              <p className="text-[11px] font-semibold tracking-[0.08em] text-white/40 uppercase">
+                Subtitles
+              </p>
+              <p className="mt-2 text-[13px] leading-relaxed text-white/85">
+                {media.subtitleTracks
+                  .filter((s) => s.id !== 'off')
+                  .map((s) => s.title)
+                  .join(', ') || 'None'}
+              </p>
+            </div>
+
+            {/* Column 5: File */}
+            <div>
+              <p className="text-[11px] font-semibold tracking-[0.08em] text-white/40 uppercase">
+                {media.type === 'show' ? 'Files' : 'File'}
+              </p>
+              <div className="mt-2 space-y-1 text-[13px]">
+                <p className="text-white/90">
+                  {media.specs.container} · {media.specs.fileSizeGb.toFixed(1)} GB ·{' '}
+                  {media.specs.bitrateMbps.toFixed(1)} Mb/s
+                </p>
+                <p className="text-[12px] text-white/48">
+                  Library &ldquo;{media.type === 'show' ? 'TV Shows' : '4K Movies'}&rdquo;
+                </p>
+                <p className="text-[12px] text-white/42">Added {media.addedAt.slice(0, 10)}</p>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
+
+      {/* File Info Modal (Kite 3.7 File Info) */}
+      {fileInfoOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0B]/75 px-4 backdrop-blur-md"
+          onClick={() => setFileInfoOpen(false)}
+        >
+          <div
+            className="kite-glass-modal w-full max-w-[540px] rounded-[22px] p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-[18px] font-semibold text-white">File Info</h2>
+              <button
+                type="button"
+                onClick={() => setFileInfoOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-white/55 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-5 space-y-3 text-[13px]">
+              <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
+                <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
+                  Path
+                </p>
+                <p className="mt-1 font-mono text-[12px] break-all text-white/85">
+                  {media.specs.filePath}
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
+                  <p className="text-[11px] text-white/45 uppercase">Video</p>
+                  <p className="mt-1 font-mono text-[12px] text-white">
+                    {media.specs.width}×{media.specs.height} · {media.specs.videoCodec}
+                  </p>
+                </div>
+                <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
+                  <p className="text-[11px] text-white/45 uppercase">Container</p>
+                  <p className="mt-1 font-mono text-[12px] text-white">
+                    {media.specs.container} · {media.specs.fileSizeGb} GB ·{' '}
+                    {media.specs.bitrateMbps} Mb/s
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
