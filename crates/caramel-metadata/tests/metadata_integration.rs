@@ -313,6 +313,28 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                             "vote_average": 8.4,
                             "poster_path": "/interstellar_poster.jpg",
                             "backdrop_path": "/interstellar_backdrop.png",
+                            "images": {
+                                "logos": [
+                                    {
+                                        "file_path": "/interstellar_vector.svg",
+                                        "iso_639_1": "en",
+                                        "vote_average": 9.9,
+                                        "vote_count": 50
+                                    },
+                                    {
+                                        "file_path": "/interstellar_logo_fr.png",
+                                        "iso_639_1": "fr",
+                                        "vote_average": 8.0,
+                                        "vote_count": 10
+                                    },
+                                    {
+                                        "file_path": "/interstellar_logo_en.png",
+                                        "iso_639_1": "en",
+                                        "vote_average": 5.5,
+                                        "vote_count": 5
+                                    }
+                                ]
+                            },
                             "belongs_to_collection": {
                                 "id": 999001,
                                 "name": "Nolan Sci-Fi Saga",
@@ -391,6 +413,16 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                             "vote_average": 8.3,
                             "poster_path": "/andor_poster.jpg",
                             "backdrop_path": "/andor_backdrop.png",
+                            "images": {
+                                "logos": [
+                                    {
+                                        "file_path": "/andor_logo_en.png",
+                                        "iso_639_1": "en",
+                                        "vote_average": 7.5,
+                                        "vote_count": 12
+                                    }
+                                ]
+                            },
                             "external_ids": { "imdb_id": "tt9253284" },
                             "created_by": [
                                 { "name": "Tony Gilroy", "profile_path": "/gilroy.jpg" }
@@ -489,12 +521,14 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
     assert_eq!(db_credits[0].role, CreditRole::Director);
     assert_eq!(db_credits[0].media_item_id, media_id);
 
-    // Poster & backdrop downloaded and cached as WebP.
+    // Poster, backdrop & title logo downloaded and cached as WebP (.svg skipped).
     let poster_path = resolved.poster_path.expect("cached poster");
     let backdrop_path = resolved.backdrop_path.expect("cached backdrop");
+    let logo_path = resolved.logo_path.expect("cached title logo");
     assert_webp_magic(&fs::read(&poster_path).expect("read cached poster"));
     assert_webp_magic(&fs::read(&backdrop_path).expect("read cached backdrop"));
-    assert_eq!(image_hits.load(Ordering::SeqCst), 2);
+    assert_webp_magic(&fs::read(&logo_path).expect("read cached logo"));
+    assert_eq!(image_hits.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
@@ -545,8 +579,8 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
         movie.tagline.as_deref(),
         Some("Mankind was born on Earth. It was never meant to die here.")
     );
-    // Only backdrop was downloaded from TMDB (local poster had priority).
-    assert_eq!(image_hits.load(Ordering::SeqCst), 1);
+    // Only backdrop and logo were downloaded from TMDB (local poster had priority).
+    assert_eq!(image_hits.load(Ordering::SeqCst), 2);
 
     let cached_poster_bytes = fs::read(movie.poster_path.expect("poster")).expect("read poster");
     assert_webp_magic(&cached_poster_bytes);

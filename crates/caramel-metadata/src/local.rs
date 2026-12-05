@@ -9,11 +9,15 @@ use std::path::{Path, PathBuf};
 /// Supported sidecar image file extensions (checked in priority order).
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 
-/// Local poster and backdrop files discovered next to a media item.
+/// Supported sidecar logo file extensions (transparent formats prioritized).
+const LOGO_EXTENSIONS: &[&str] = &["png", "webp", "jpg", "jpeg"];
+
+/// Local poster, backdrop, and title logo files discovered next to a media item.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalArtwork {
     pub poster: Option<PathBuf>,
     pub backdrop: Option<PathBuf>,
+    pub logo: Option<PathBuf>,
 }
 
 /// Discover local poster and backdrop/fanart sidecar images for a media file or directory.
@@ -47,19 +51,24 @@ pub fn discover_local_artwork(media_path: &Path) -> LocalArtwork {
 
     let mut poster_bases: Vec<String> = Vec::with_capacity(4);
     let mut backdrop_bases: Vec<String> = Vec::with_capacity(4);
+    let mut logo_bases: Vec<String> = Vec::with_capacity(4);
 
     if let Some(stem) = stem {
         poster_bases.push(format!("{stem}-poster"));
         backdrop_bases.push(format!("{stem}-fanart"));
         backdrop_bases.push(format!("{stem}-backdrop"));
+        logo_bases.push(format!("{stem}-clearlogo"));
+        logo_bases.push(format!("{stem}-logo"));
     }
 
     poster_bases.extend(["poster".to_owned(), "folder".to_owned(), "cover".to_owned()]);
     backdrop_bases.extend(["fanart".to_owned(), "backdrop".to_owned()]);
+    logo_bases.extend(["clearlogo".to_owned(), "logo".to_owned()]);
 
     LocalArtwork {
-        poster: find_first_matching(&entries, &poster_bases),
-        backdrop: find_first_matching(&entries, &backdrop_bases),
+        poster: find_first_matching(&entries, &poster_bases, IMAGE_EXTENSIONS),
+        backdrop: find_first_matching(&entries, &backdrop_bases, IMAGE_EXTENSIONS),
+        logo: find_first_matching(&entries, &logo_bases, LOGO_EXTENSIONS),
     }
 }
 
@@ -81,9 +90,13 @@ fn index_directory_files(dir: &Path) -> HashMap<String, PathBuf> {
     map
 }
 
-fn find_first_matching(entries: &HashMap<String, PathBuf>, bases: &[String]) -> Option<PathBuf> {
+fn find_first_matching(
+    entries: &HashMap<String, PathBuf>,
+    bases: &[String],
+    extensions: &[&str],
+) -> Option<PathBuf> {
     for base in bases {
-        for ext in IMAGE_EXTENSIONS {
+        for ext in extensions {
             let candidate = format!("{base}.{ext}");
             if let Some(path) = entries.get(&candidate) {
                 return Some(path.clone());

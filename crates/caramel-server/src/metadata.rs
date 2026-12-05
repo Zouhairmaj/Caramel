@@ -163,7 +163,10 @@ fn has_existing_metadata(item: &MediaItem, tmdb_configured: bool) -> bool {
     if tmdb_configured {
         has_textual_or_external
     } else {
-        has_textual_or_external || item.poster_path.is_some() || item.backdrop_path.is_some()
+        has_textual_or_external
+            || item.poster_path.is_some()
+            || item.backdrop_path.is_some()
+            || item.logo_path.is_some()
     }
 }
 
@@ -216,6 +219,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         if matches!(meta.source, MetadataSource::Fallback)
             && meta.poster_path.is_none()
             && meta.backdrop_path.is_none()
+            && meta.logo_path.is_none()
             && meta.credits.is_empty()
             && meta.collection.is_none()
         {
@@ -385,6 +389,9 @@ async fn persist_resolved_metadata(
     {
         item.backdrop_path = Some(backdrop_url);
     }
+    if let Some(logo_url) = resolved.logo_path.as_deref().and_then(artwork_path_to_url) {
+        item.logo_path = Some(logo_url);
+    }
     item.updated_at = Utc::now();
 
     db.upsert_media_item(&item).await?;
@@ -443,6 +450,7 @@ mod tests {
             imdb_id: None,
             poster_path: Some("/api/v1/artwork/abc_poster.webp".to_owned()),
             backdrop_path: None,
+            logo_path: None,
             added_at: now,
             updated_at: now,
         };

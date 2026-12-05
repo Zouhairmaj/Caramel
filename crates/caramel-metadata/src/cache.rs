@@ -19,11 +19,15 @@ pub const POSTER_MAX_WIDTH: u32 = 600;
 /// Maximum width in pixels for cached backdrop/fanart WebP files.
 pub const BACKDROP_MAX_WIDTH: u32 = 1920;
 
+/// Maximum width in pixels for cached title logo WebP files (transparent RGBA8 preserved).
+pub const LOGO_MAX_WIDTH: u32 = 800;
+
 /// Artwork slot managed by [`ArtworkCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArtworkKind {
     Poster,
     Backdrop,
+    Logo,
 }
 
 impl ArtworkKind {
@@ -33,6 +37,7 @@ impl ArtworkKind {
         match self {
             Self::Poster => "poster",
             Self::Backdrop => "backdrop",
+            Self::Logo => "logo",
         }
     }
 
@@ -42,6 +47,7 @@ impl ArtworkKind {
         match self {
             Self::Poster => POSTER_MAX_WIDTH,
             Self::Backdrop => BACKDROP_MAX_WIDTH,
+            Self::Logo => LOGO_MAX_WIDTH,
         }
     }
 }

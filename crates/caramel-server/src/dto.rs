@@ -320,6 +320,8 @@ pub struct MediaSummaryDto {
     pub poster_url: Option<String>,
     #[serde(rename = "backdropUrl", skip_serializing_if = "Option::is_none")]
     pub backdrop_url: Option<String>,
+    #[serde(rename = "logoUrl", skip_serializing_if = "Option::is_none")]
+    pub logo_url: Option<String>,
     #[serde(rename = "streamUrl")]
     pub stream_url: String,
     #[serde(rename = "hlsUrl", skip_serializing_if = "Option::is_none")]
@@ -543,6 +545,10 @@ pub fn build_media_summary(
         .backdrop_path
         .as_deref()
         .and_then(crate::metadata::normalize_artwork_url);
+    let logo_url = item
+        .logo_path
+        .as_deref()
+        .and_then(crate::metadata::normalize_artwork_url);
 
     MediaSummaryDto {
         id: item.id,
@@ -565,6 +571,7 @@ pub fn build_media_summary(
         collection_ids,
         poster_url,
         backdrop_url,
+        logo_url,
         stream_url: format!("/api/v1/stream/{}", item.id),
         hls_url,
         art: ArtPaletteDto::for_uuid(item.id),

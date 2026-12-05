@@ -28,12 +28,14 @@ import {
   FormatStrip,
   RatingsStrip,
 } from '@/components/FormatLogos';
+import { HeroTitle } from '@/components/HeroTitle';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
 import {
   getDirectorOrCreator,
   getMediaBackdropUrl,
+  getMediaLogoUrl,
   getOrderedCast,
   getProgressRatio,
   getRatings,
@@ -139,8 +141,8 @@ export function MediaDetailPage() {
       }}
     >
       {/* Full-bleed Backdrop Hero (exact Kite 3.1 Movie / 3.2 Series) */}
-      <section className="relative h-[780px] w-full overflow-hidden">
-        <div className="absolute inset-0">
+      <section className="relative z-20 h-[780px] w-full">
+        <div className="pointer-events-none absolute inset-0 overflow-hidden">
           <MediaArtwork
             src={getMediaBackdropUrl(media)}
             alt={media.title}
@@ -148,15 +150,13 @@ export function MediaDetailPage() {
             variant="backdrop"
             objectPosition="center 20%"
           />
+          <div className="kite-veil-left absolute inset-0" />
+          <div className="kite-veil-bottom absolute inset-0" />
         </div>
-        <div className="kite-veil-left pointer-events-none absolute inset-0" />
-        <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
 
-        <div className="relative mx-auto h-full w-full max-w-[1440px] px-6 md:px-12">
+        <div className="relative h-full w-full px-6 md:px-12">
           <div className="flex max-w-[640px] flex-col items-start pt-[132px]">
-            <h1 className="text-[52px] leading-[1.03] font-extrabold tracking-[-0.04em] text-white sm:text-[62px]">
-              {media.title}
-            </h1>
+            <HeroTitle title={media.title} logoUrl={getMediaLogoUrl(media)} size="detail" />
 
             <p className="mt-3.5 text-[14px] text-white/65">{metaLine}</p>
 
@@ -375,7 +375,7 @@ export function MediaDetailPage() {
       </section>
 
       {/* Main Content Sections */}
-      <div className="relative z-10 mx-auto -mt-[48px] w-full max-w-[1440px] space-y-14 px-6 md:px-12">
+      <div className="relative z-10 -mt-[48px] w-full space-y-14 px-6 md:px-12">
         {/* Episodes Section (Series only — exact Kite 3.2 & 3.3 Episode Menu) */}
         {media.type === 'show' && seasonEpisodes.length > 0 && (
           <section>
@@ -412,7 +412,7 @@ export function MediaDetailPage() {
               </button>
             </div>
 
-            <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
+            <div className="no-scrollbar -mx-6 flex gap-4 overflow-x-auto px-6 pb-2 md:-mx-12 md:px-12">
               {seasonEpisodes.map((ep) => {
                 const epRatio = ep.progressSeconds
                   ? Math.min(1, ep.progressSeconds / ep.durationSeconds)

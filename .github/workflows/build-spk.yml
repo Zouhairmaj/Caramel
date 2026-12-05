@@ -103,18 +103,22 @@ jobs:
             "target/${{ matrix.target }}/release/caramel" \
             "dist/spk"
           SPK_FILE="dist/spk/caramel-${VERSION}-${{ matrix.arch }}.spk"
-          ls -lh "$SPK_FILE"
+          md5sum "$SPK_FILE" | awk '{print $1}' > "${SPK_FILE}.md5"
+          ls -lh "$SPK_FILE" "${SPK_FILE}.md5"
           echo "spk_file=$SPK_FILE" >> "$GITHUB_OUTPUT"
+          echo "md5_file=${SPK_FILE}.md5" >> "$GITHUB_OUTPUT"
 
       - name: Upload SPK artifact
         uses: actions/upload-artifact@v4
         with:
           name: caramel-synology-${{ matrix.arch }}
-          path: ${{ steps.spk.outputs.spk_file }}
+          path: |
+            ${{ steps.spk.outputs.spk_file }}
+            ${{ steps.spk.outputs.md5_file }}
           retention-days: 14
 
       - name: Attach SPK to GitHub Release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "${{ steps.spk.outputs.spk_file }}" --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" "${{ steps.spk.outputs.spk_file }}" "${{ steps.spk.outputs.md5_file }}" --clobber
