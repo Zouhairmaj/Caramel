@@ -50,8 +50,11 @@ export function useLogout() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => caramelApi.logout(),
-    onSettled: () => {
+    // Only once the server cleared the cookie: otherwise the next visitor would still be signed in.
+    onSuccess: () => {
       queryClient.setQueryData(queryKeys.session, null);
+      // Drop the previous user's progress and settings so they never flash for the next one.
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
     },
   });
 }

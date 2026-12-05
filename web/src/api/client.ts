@@ -208,6 +208,25 @@ function previewSessionUser(): SessionUser {
   };
 }
 
+/**
+ * The offline preview (no Caramel API mounted) is always signed in. A real server that is
+ * momentarily unreachable (502 behind a proxy, timeout) must not fall back to that fake session:
+ * only treat auth as preview when the status endpoint is unreachable too.
+ */
+let realServerSeen = false;
+
+async function isOfflinePreview(): Promise<boolean> {
+  // Once a real server answered in this tab, a failure means it is down, not a preview.
+  if (realServerSeen) return false;
+  try {
+    await fetchJson<ServerStatus>('/system/status');
+    realServerSeen = true;
+    return false;
+  } catch (err) {
+    return isUnavailableError(err);
+  }
+}
+
 export const caramelApi = {
   /** Current session user, `null` when signed out. The offline preview is always signed in. */
   async getSessionUser(): Promise<SessionUser | null> {
@@ -216,8 +235,8 @@ export const caramelApi = {
       return data?.user ?? null;
     } catch (err) {
       if (err instanceof ApiHttpError && err.status === 401) return null;
-      if (!isUnavailableError(err)) throw err;
-      return previewSessionUser();
+      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      throw err;
     }
   },
 
@@ -229,22 +248,25 @@ export const caramelApi = {
       });
       return data.user;
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
-      return previewSessionUser();
+      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      throw err;
     }
   },
 
+  /** Throws unless the server cleared the session cookie (it is HttpOnly and lasts 30 days). */
   async logout(): Promise<void> {
     try {
       await fetchJson<void>('/auth/logout', { method: 'POST' });
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
+      if (isUnavailableError(err) && (await isOfflinePreview())) return;
+      throw err;
     }
   },
 
   async getServerStatus(): Promise<ServerStatus> {
     try {
       const data = await fetchJson<ServerStatus>('/system/status');
+      realServerSeen = true;
       return { ...data, apiConnected: true };
     } catch (err) {
       if (!isUnavailableError(err)) throw err;

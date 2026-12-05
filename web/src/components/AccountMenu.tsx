@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { LogOut, Settings } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLogout, useServerStatus, useSession } from '@/api/queries';
 
 /** Kite 6.1 Account Menu — v0.1 (DRAFT page): account header, Settings, Sign Out. */
@@ -11,7 +11,10 @@ export function AccountMenu() {
   const { data: user } = useSession();
   const logout = useLogout();
   const [open, setOpen] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
 
   const isSettings = pathname.startsWith('/settings');
   const username = user?.username ?? status?.account.username ?? '';
@@ -24,12 +27,19 @@ export function AccountMenu() {
   }, [pathname]);
 
   useEffect(() => {
+    if (!open) setSignOutError(null);
+  }, [open]);
+
+  useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -40,23 +50,33 @@ export function AccountMenu() {
   }, [open]);
 
   const handleSignOut = async () => {
+    setSignOutError(null);
     try {
       await logout.mutateAsync();
     } catch {
-      // The local session is cleared either way; the server cookie expires on its own.
+      // The session cookie is still valid: say so rather than pretend the user is signed out.
+      setSignOutError('Could not sign out. Check that Caramel is reachable and try again.');
+      return;
     }
     setOpen(false);
     void navigate({ to: '/login', replace: true });
   };
 
   return (
-    <div ref={containerRef} className="relative">
+    <div
+      ref={containerRef}
+      className="relative"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-label="Account menu"
-        aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={panelId}
         className={`flex h-10 w-10 items-center justify-center rounded-full text-[14px] font-semibold transition ${
           open || isSettings
             ? 'border-[1.5px] border-[#F0A04B] bg-[#F0A04B]/[0.12] text-white'
@@ -68,8 +88,7 @@ export function AccountMenu() {
 
       {open && (
         <div
-          role="menu"
-          aria-label="Account"
+          id={panelId}
           className="absolute top-[56px] right-0 flex w-[260px] flex-col rounded-[18px] border border-white/10 bg-[#18181A]/[0.96] p-2 shadow-[0_28px_70px_rgba(0,0,0,0.7)] backdrop-blur-[30px]"
         >
           <div className="flex items-center gap-3 px-2.5 pt-2.5 pb-3">
@@ -88,7 +107,6 @@ export function AccountMenu() {
 
           <Link
             to="/settings"
-            role="menuitem"
             className="flex h-[38px] items-center gap-3 rounded-[10px] px-2.5 text-[14px] font-medium text-white/85 transition hover:bg-white/[0.08] hover:text-white"
           >
             <Settings className="h-[17px] w-[17px] text-white/60" strokeWidth={2} />
@@ -99,7 +117,6 @@ export function AccountMenu() {
 
           <button
             type="button"
-            role="menuitem"
             onClick={() => void handleSignOut()}
             disabled={logout.isPending}
             className="flex h-[38px] items-center gap-3 rounded-[10px] px-2.5 text-left text-[14px] font-medium text-[#E5735C] transition hover:bg-[#E5735C]/[0.1] disabled:opacity-60"
@@ -107,6 +124,11 @@ export function AccountMenu() {
             <LogOut className="h-[17px] w-[17px]" strokeWidth={2} />
             <span>{logout.isPending ? 'Signing Out…' : 'Sign Out'}</span>
           </button>
+          {signOutError && (
+            <p role="alert" className="px-2.5 pt-1 pb-1.5 text-[12px] leading-[17px] text-[#FF6B5E]">
+              {signOutError}
+            </p>
+          )}
         </div>
       )}
     </div>

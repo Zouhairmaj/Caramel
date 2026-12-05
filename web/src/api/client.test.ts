@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiHttpError, caramelApi, setUnauthorizedHandler } from './client';
+import type * as ClientModule from './client';
+
+// The client remembers whether a real server answered: load a fresh copy per test.
+let caramelApi: typeof ClientModule.caramelApi;
+let ApiHttpError: typeof ClientModule.ApiHttpError;
 
 type Route = (init?: RequestInit) => Response;
 
@@ -38,10 +42,14 @@ describe('caramelApi auth', () => {
   let onUnauthorized: ReturnType<typeof vi.fn<() => void>>;
   let unregister: () => void;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.stubGlobal('window', globalThis);
+    vi.resetModules();
+    const client = await import('./client');
+    caramelApi = client.caramelApi;
+    ApiHttpError = client.ApiHttpError;
     onUnauthorized = vi.fn<() => void>();
-    unregister = setUnauthorizedHandler(onUnauthorized);
+    unregister = client.setUnauthorizedHandler(onUnauthorized);
   });
 
   afterEach(() => {
@@ -114,5 +122,47 @@ describe('caramelApi auth', () => {
     const meCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/auth/me'));
     expect(meCalls).toHaveLength(1);
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('never fakes a session when the real server is up but sign-in is unreachable', async () => {
+    mockServer({
+      'POST /api/v1/auth/login': () => json(502, { error: 'bad gateway' }),
+      'GET /api/v1/auth/me': () => json(502, { error: 'bad gateway' }),
+      'GET /api/v1/system/status': () => json(200, { version: '0.1.0', onboardingCompleted: true }),
+    });
+
+    await expect(caramelApi.login('zouhair', 'anything')).rejects.toThrow();
+    await expect(caramelApi.getSessionUser()).rejects.toThrow();
+  });
+
+  it('signs in to the offline preview when no Caramel API is mounted', async () => {
+    mockServer({
+      'POST /api/v1/auth/login': () => new Response('<html></html>', { status: 404 }),
+      'GET /api/v1/system/status': () => new Response('<html></html>', { status: 404 }),
+    });
+
+    expect((await caramelApi.login('zouhair', 'pw')).id).toBe('preview');
+  });
+
+  it('reports a failed sign-out instead of pretending the cookie was cleared', async () => {
+    mockServer({
+      'POST /api/v1/auth/logout': () => json(503, { error: 'unavailable' }),
+      'GET /api/v1/system/status': () => json(200, { version: '0.1.0', onboardingCompleted: true }),
+    });
+
+    await expect(caramelApi.logout()).rejects.toThrow();
+  });
+
+  it('keeps treating a server that answered once as real when it goes down', async () => {
+    mockServer({
+      'GET /api/v1/system/status': () => json(200, { version: '0.1.0', onboardingCompleted: true }),
+    });
+    await caramelApi.getServerStatus();
+
+    const down = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    mockServer({ 'POST /api/v1/auth/logout': down, 'GET /api/v1/system/status': down });
+    await expect(caramelApi.logout()).rejects.toThrow();
   });
 });
