@@ -51,6 +51,10 @@ interface GitHubRelease {
   assets: GitHubAsset[];
 }
 
+// Never add a `beta` key: DSM 7.2 Package Center silently drops any
+// third-party entry with `"beta": true` (no Community listing, no update
+// offer), even when the user opted into beta versions. Verified on DS223j /
+// DSM 7.2.1-69057 Update 14 with A/B feeds. SynoCommunity omits it as well.
 interface SynologyPackage {
   package: string;
   version: string;
@@ -72,7 +76,6 @@ interface SynologyPackage {
   qinst: boolean;
   qstart: boolean;
   qupgrade: boolean;
-  beta: boolean;
   download_count: number;
   recent_download_count: number;
   changelog: string;
@@ -339,7 +342,6 @@ export async function handleSynologyFeed(
     qinst: true,
     qstart: true,
     qupgrade: true,
-    beta: Boolean(release.prerelease),
     download_count: downloads,
     recent_download_count: downloads,
     changelog: formatChangelog(release),
