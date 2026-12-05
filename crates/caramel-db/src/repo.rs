@@ -1180,4 +1180,184 @@ impl Database {
 
         Ok(results)
     }
+
+    /// List all top-level media items (`movie` and `series`) belonging to a specific library.
+    pub async fn list_library_top_level_items(
+        &self,
+        library_id: Uuid,
+    ) -> CaramelResult<Vec<MediaItem>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, added_at, updated_at
+            FROM media_items
+            WHERE library_id = ?1 AND kind IN ('movie', 'series')
+            ORDER BY sort_title COLLATE NOCASE ASC
+            "#,
+        )
+        .bind(library_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
+    /// Create or update a collection matched case-insensitively by `name`.
+    pub async fn upsert_collection(
+        &self,
+        name: &str,
+        overview: Option<&str>,
+        poster_path: Option<&str>,
+    ) -> CaramelResult<Collection> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(CaramelError::Validation(
+                "collection name must not be empty".to_owned(),
+            ));
+        }
+
+        let existing = sqlx::query(
+            r#"
+            SELECT id, name, overview, poster_path, created_at, updated_at
+            FROM collections
+            WHERE name = ?1 COLLATE NOCASE
+            LIMIT 1
+            "#,
+        )
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let now = Utc::now();
+        if let Some(row) = existing {
+            let mut col = row_to_collection(&row)?;
+            let next_overview = overview.map(str::to_owned).or(col.overview);
+            let next_poster = poster_path.map(str::to_owned).or(col.poster_path);
+
+            sqlx::query(
+                r#"
+                UPDATE collections
+                SET overview = ?1, poster_path = ?2, updated_at = ?3
+                WHERE id = ?4
+                "#,
+            )
+            .bind(&next_overview)
+            .bind(&next_poster)
+            .bind(fmt_ts(now))
+            .bind(col.id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+
+            col.overview = next_overview;
+            col.poster_path = next_poster;
+            col.updated_at = now;
+            return Ok(col);
+        }
+
+        let col = Collection {
+            id: Uuid::new_v4(),
+            name: trimmed.to_owned(),
+            overview: overview.map(str::to_owned),
+            poster_path: poster_path.map(str::to_owned),
+            created_at: now,
+            updated_at: now,
+        };
+
+        sqlx::query(
+            r#"
+            INSERT INTO collections (id, name, overview, poster_path, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "#,
+        )
+        .bind(col.id.to_string())
+        .bind(&col.name)
+        .bind(&col.overview)
+        .bind(&col.poster_path)
+        .bind(fmt_ts(col.created_at))
+        .bind(fmt_ts(col.updated_at))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(col)
+    }
+
+    /// Link a media item into a collection (idempotent; preserves existing link).
+    pub async fn add_item_to_collection(
+        &self,
+        collection_id: Uuid,
+        media_item_id: Uuid,
+        position: i32,
+    ) -> CaramelResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO collection_items (collection_id, media_item_id, position, added_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(collection_id, media_item_id) DO NOTHING
+            "#,
+        )
+        .bind(collection_id.to_string())
+        .bind(media_item_id.to_string())
+        .bind(position)
+        .bind(fmt_ts(Utc::now()))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        Ok(())
+    }
+
+    /// List ordered media item IDs belonging to a collection.
+    pub async fn list_collection_items(&self, collection_id: Uuid) -> CaramelResult<Vec<Uuid>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT media_item_id
+            FROM collection_items
+            WHERE collection_id = ?1
+            ORDER BY position ASC, added_at ASC
+            "#,
+        )
+        .bind(collection_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+            ids.push(parse_uuid(&id_str, "collection_items.media_item_id")?);
+        }
+        Ok(ids)
+    }
+
+    /// List collection IDs that contain the given media item.
+    pub async fn list_collection_ids_for_item(
+        &self,
+        media_item_id: Uuid,
+    ) -> CaramelResult<Vec<Uuid>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT collection_id
+            FROM collection_items
+            WHERE media_item_id = ?1
+            ORDER BY added_at ASC
+            "#,
+        )
+        .bind(media_item_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id_str: String = row.try_get("collection_id").map_err(map_sqlx_err)?;
+            ids.push(parse_uuid(&id_str, "collection_items.collection_id")?);
+        }
+        Ok(ids)
+    }
 }

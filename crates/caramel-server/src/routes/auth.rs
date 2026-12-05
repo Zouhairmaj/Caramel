@@ -145,6 +145,7 @@ pub async fn onboarding(
 
         if payload.scan_now.unwrap_or(false) && Path::new(&lib.root_path).is_dir() {
             let report = scan_library(&state.db, &lib).await?;
+            crate::metadata::enrich_library_metadata(&state.db, &lib, &state.data_dir).await;
             scan_report = Some(report);
         }
 

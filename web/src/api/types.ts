@@ -101,6 +101,7 @@ export interface MediaItem {
   backdropUrl?: string;
   posterUrl?: string;
   streamUrl?: string;
+  hlsUrl?: string;
   art: ArtPalette;
   specs: TechnicalSpecs;
   audioTracks: AudioTrack[];
@@ -158,6 +159,10 @@ export interface CreateLibraryPayload {
   name: string;
   type: MediaType;
   path: string;
+}
+
+export interface MetadataSettings {
+  tmdbConfigured: boolean;
 }
 
 /**

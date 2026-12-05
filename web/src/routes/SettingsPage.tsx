@@ -17,14 +17,16 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   useAddLibrary,
   useLibraries,
   useMediaList,
+  useMetadataSettings,
   useRemoveLibrary,
   useScanLibrary,
   useServerStatus,
+  useUpdateMetadataSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 
@@ -36,8 +38,6 @@ type SettingsTab =
   | 'appearance'
   | 'account'
   | 'about';
-
-const STORAGE_KEY_TMDB = 'caramel.settings.tmdb_key.v1';
 
 function ToggleSwitch({
   checked,
@@ -72,10 +72,12 @@ export function SettingsPage() {
   const { data: libraries = [] } = useLibraries();
   const { data: media = [] } = useMediaList();
   const { data: status } = useServerStatus();
+  const { data: metadataSettings } = useMetadataSettings();
 
   const addLibrary = useAddLibrary();
   const scanLibrary = useScanLibrary();
   const removeLibrary = useRemoveLibrary();
+  const updateMetadataSettings = useUpdateMetadataSettings();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('library');
   const [scanningId, setScanningId] = useState<string | null>(null);
@@ -94,6 +96,7 @@ export function SettingsPage() {
   const [tmdbKey, setTmdbKey] = useState('');
   const [showTmdbKey, setShowTmdbKey] = useState(false);
   const [tmdbSaved, setTmdbSaved] = useState(false);
+  const [tmdbError, setTmdbError] = useState<string | null>(null);
   const [metaLang, setMetaLang] = useState('English');
   const [ageRating, setAgeRating] = useState('United States');
   const [showOriginalTitles, setShowOriginalTitles] = useState(false);
@@ -107,24 +110,20 @@ export function SettingsPage() {
   const [preferOriginalAudio, setPreferOriginalAudio] = useState(true);
   const [autoSubtitles, setAutoSubtitles] = useState(true);
 
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY_TMDB);
-      if (saved) setTmdbKey(saved);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const tmdbConfigured = metadataSettings?.tmdbConfigured ?? false;
 
-  const handleSaveTmdb = (e: React.FormEvent) => {
+  const handleSaveTmdb = async (e: React.FormEvent) => {
     e.preventDefault();
+    setTmdbError(null);
+    setTmdbSaved(false);
     try {
-      window.localStorage.setItem(STORAGE_KEY_TMDB, tmdbKey.trim());
-    } catch {
-      // ignore
+      await updateMetadataSettings.mutateAsync(tmdbKey);
+      setTmdbKey('');
+      setTmdbSaved(true);
+      window.setTimeout(() => setTmdbSaved(false), 2400);
+    } catch (err) {
+      setTmdbError(err instanceof Error ? err.message : 'Failed to save TMDB API key');
     }
-    setTmdbSaved(true);
-    window.setTimeout(() => setTmdbSaved(false), 2400);
   };
 
   const handleAddFolder = async (e: React.FormEvent) => {
@@ -421,12 +420,12 @@ export function SettingsPage() {
                   </div>
                   <span
                     className={`rounded-full px-3 py-1 text-[12px] font-semibold ${
-                      tmdbKey.trim()
+                      tmdbConfigured
                         ? 'bg-[#5BC883]/15 text-[#5BC883]'
                         : 'bg-[#F0A04B] text-[#0A0A0B]'
                     }`}
                   >
-                    {tmdbKey.trim() ? 'Key Configured' : 'Needs Key'}
+                    {tmdbConfigured ? 'Key Configured' : 'Needs Key'}
                   </span>
                 </div>
 
@@ -458,7 +457,11 @@ export function SettingsPage() {
                             type={showTmdbKey ? 'text' : 'password'}
                             value={tmdbKey}
                             onChange={(e) => setTmdbKey(e.target.value)}
-                            placeholder="eyJhbGciOiJIUzI1NiJ9… or v3 API key"
+                            placeholder={
+                              tmdbConfigured
+                                ? 'Key configured — enter new key to replace or leave blank to clear'
+                                : 'eyJhbGciOiJIUzI1NiJ9… or v3 API key'
+                            }
                             className="w-full bg-transparent pr-8 font-mono text-[12.5px] text-white placeholder:text-white/28"
                           />
                           <button
@@ -476,11 +479,15 @@ export function SettingsPage() {
                         </div>
                         <button
                           type="submit"
-                          className="h-10 rounded-[20px] bg-white px-5 text-[13px] font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+                          disabled={updateMetadataSettings.isPending}
+                          className="h-10 rounded-[20px] bg-white px-5 text-[13px] font-semibold text-[#0A0A0B] transition hover:bg-white/90 disabled:opacity-60"
                         >
-                          Save Key
+                          {updateMetadataSettings.isPending ? 'Saving…' : 'Save Key'}
                         </button>
                       </div>
+                      {tmdbError && (
+                        <p className="mt-2 text-[12px] text-[#FF6B5E]">{tmdbError}</p>
+                      )}
                     </form>
 
                     <div className="flex items-center justify-between gap-4 px-5 py-4">

@@ -1,7 +1,7 @@
 //! Caramel Media Server CLI & HTTP server entrypoint.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -9,6 +9,7 @@ use caramel_core::CaramelConfig;
 use caramel_db::Database;
 use caramel_scanner::{DEFAULT_DEBOUNCE, LibraryWatcher, scan_library};
 use caramel_server::cli::{CliArgs, USAGE, format_version};
+use caramel_server::metadata::enrich_library_metadata;
 use caramel_server::tray::{TrayRuntimeConfig, is_tray_supported, run_tray_loop};
 use caramel_server::{AppState, auth::load_or_create_secret, build_router};
 use tokio::net::TcpListener;
@@ -87,7 +88,7 @@ async fn bootstrap_server(
     let watcher_handle = if std::env::var("CARAMEL_DISABLE_WATCHER").ok().as_deref() == Some("1") {
         None
     } else {
-        match start_library_watcher(db.clone()).await {
+        match start_library_watcher(db.clone(), config.data_dir.clone()).await {
             Ok(w) => Some(w),
             Err(err) => {
                 warn!(error = %err, "continuing without filesystem library watcher");
@@ -97,7 +98,7 @@ async fn bootstrap_server(
     };
 
     let initial_media_count = db.count_media_items().await.unwrap_or(0);
-    let state = AppState::new(db.clone(), secret, watcher_handle);
+    let state = AppState::new(db.clone(), secret, config.data_dir.clone(), watcher_handle);
     let app = build_router(state);
 
     let listener = TcpListener::bind(config.listen_addr).await?;
@@ -194,6 +195,7 @@ fn init_tracing(default_level: &str) {
 
 async fn start_library_watcher(
     db: Database,
+    data_dir: PathBuf,
 ) -> Result<Arc<Mutex<LibraryWatcher>>, caramel_core::CaramelError> {
     let (mut watcher, mut rx) = LibraryWatcher::new(DEFAULT_DEBOUNCE)?;
     let libraries = db.list_libraries().await?;
@@ -215,6 +217,7 @@ async fn start_library_watcher(
                     info!(library = %lib.name, "filesystem change detected, running incremental scan");
                     match scan_library(&db_bg, &lib).await {
                         Ok(report) => {
+                            enrich_library_metadata(&db_bg, &lib, &data_dir).await;
                             info!(
                                 library = %lib.name,
                                 added = report.added,
