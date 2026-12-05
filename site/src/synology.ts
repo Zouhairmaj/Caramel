@@ -152,7 +152,7 @@ async function fetchAssetMd5(
   try {
     const init: CloudflareRequestInit = {
       headers: { "User-Agent": "caramel-synology-feed" },
-      cf: { cacheTtl: 3600, cacheEverything: true },
+      cf: { cacheTtl: 300, cacheEverything: true },
     };
     const resp = await fetch(md5Asset.browser_download_url, init);
     if (!resp.ok) {
@@ -232,7 +232,7 @@ function jsonResponse(payload: SynologyFeedResponse, status = 200): Response {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "public, max-age=300",
+      "Cache-Control": "no-cache",
     },
   });
 }
