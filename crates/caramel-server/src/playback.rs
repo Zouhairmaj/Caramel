@@ -1,0 +1,146 @@
+//! Playback capability rules shared by the HLS endpoints and the media DTOs.
+//!
+//! The HLS remuxer (`caramel-streamer`) copies streams into CMAF/fMP4 without
+//! transcoding, so a file only plays with sound when it carries an audio codec that
+//! fMP4 can hold (AAC, AC-3, E-AC-3). Lossless Blu-ray tracks (DTS-HD MA, TrueHD) cannot
+//! be remuxed and need a server-side transcode, which Caramel does not do yet.
+
+use caramel_core::{MediaFile, MediaTrack, TrackKind};
+use uuid::Uuid;
+
+/// Returns `true` if `codec` (canonical probe name) can be remuxed into HLS/fMP4 video.
+#[must_use]
+pub fn is_hls_video_codec(codec: &str) -> bool {
+    matches!(
+        codec.to_ascii_lowercase().as_str(),
+        "h264" | "avc" | "avc1" | "hevc" | "h265"
+    )
+}
+
+/// Returns `true` if `codec` (canonical probe name) can be remuxed into HLS/fMP4 audio.
+#[must_use]
+pub fn is_hls_audio_codec(codec: &str) -> bool {
+    matches!(
+        codec.to_ascii_lowercase().as_str(),
+        "aac" | "ac3" | "eac3" | "ec3"
+    )
+}
+
+/// Ranks how well a file plays through HLS: playable video and audio beats video alone,
+/// which beats nothing playable.
+fn hls_rank(file_id: Uuid, tracks: &[MediaTrack]) -> u8 {
+    let mut video = false;
+    let mut audio = false;
+    for track in tracks.iter().filter(|t| t.media_file_id == file_id) {
+        match track.kind {
+            TrackKind::Video => video |= is_hls_video_codec(&track.codec),
+            TrackKind::Audio => audio |= is_hls_audio_codec(&track.codec),
+            TrackKind::Subtitle => {}
+        }
+    }
+    u8::from(video) * 2 + u8::from(audio)
+}
+
+/// Picks the file to play for a media item that has several versions: the first file
+/// (in scan order) with the best HLS rank, so a version with a remuxable audio track
+/// wins over one that only carries DTS-HD MA or TrueHD.
+#[must_use]
+pub fn preferred_playback_file<'a>(
+    files: &'a [MediaFile],
+    tracks: &[MediaTrack],
+) -> Option<&'a MediaFile> {
+    let mut best: Option<(&MediaFile, u8)> = None;
+    for file in files {
+        let rank = hls_rank(file.id, tracks);
+        if best.is_none_or(|(_, best_rank)| rank > best_rank) {
+            best = Some((file, rank));
+        }
+    }
+    best.map(|(file, _)| file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn file(path: &str) -> MediaFile {
+        MediaFile {
+            id: Uuid::new_v4(),
+            media_item_id: Uuid::nil(),
+            path: path.to_owned(),
+            size_bytes: 1,
+            container: "mkv".to_owned(),
+            duration_seconds: None,
+            bitrate_bps: None,
+            modified_at: Utc::now(),
+            created_at: Utc::now(),
+        }
+    }
+
+    fn track(file: &MediaFile, kind: TrackKind, codec: &str) -> MediaTrack {
+        MediaTrack {
+            id: Uuid::new_v4(),
+            media_file_id: file.id,
+            stream_index: 0,
+            kind,
+            codec: codec.to_owned(),
+            language: None,
+            title: None,
+            is_default: true,
+            is_forced: false,
+            width: None,
+            height: None,
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+        }
+    }
+
+    #[test]
+    fn prefers_the_version_with_remuxable_audio() {
+        let dts_only = file("/m/dts.mkv");
+        let with_ac3 = file("/m/multi.mkv");
+        let tracks = vec![
+            track(&dts_only, TrackKind::Video, "hevc"),
+            track(&dts_only, TrackKind::Audio, "dts"),
+            track(&with_ac3, TrackKind::Video, "hevc"),
+            track(&with_ac3, TrackKind::Audio, "dts"),
+            track(&with_ac3, TrackKind::Audio, "ac3"),
+        ];
+        let files = [dts_only, with_ac3];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/multi.mkv")
+        );
+    }
+
+    #[test]
+    fn keeps_scan_order_when_versions_rank_equally() {
+        let first = file("/m/a.mkv");
+        let second = file("/m/b.mkv");
+        let tracks = vec![
+            track(&first, TrackKind::Video, "h264"),
+            track(&first, TrackKind::Audio, "aac"),
+            track(&second, TrackKind::Video, "hevc"),
+            track(&second, TrackKind::Audio, "eac3"),
+        ];
+        let files = [first, second];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/a.mkv")
+        );
+        assert!(preferred_playback_file(&[], &tracks).is_none());
+    }
+
+    #[test]
+    fn classifies_codecs() {
+        assert!(is_hls_audio_codec("AC3"));
+        assert!(is_hls_audio_codec("eac3"));
+        assert!(!is_hls_audio_codec("dts"));
+        assert!(!is_hls_audio_codec("truehd"));
+        assert!(is_hls_video_codec("hevc"));
+        assert!(!is_hls_video_codec("av1"));
+    }
+}

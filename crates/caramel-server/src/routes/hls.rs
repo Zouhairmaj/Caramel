@@ -20,6 +20,7 @@ use caramel_streamer::resolve_safe_media_path;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::playback::preferred_playback_file;
 use crate::state::{AppState, HlsSessionKey};
 
 /// `GET /api/v1/hls/{id}/master.m3u8`
@@ -75,14 +76,23 @@ fn parse_segment_index(segment: &str) -> ApiResult<u32> {
 
 async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<HlsSession>> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
-    let file = match state.db.get_media_file(id).await? {
-        Some(f) => f,
+    // For an item with several versions, play the one whose audio HLS can carry.
+    let (file, tracks) = match state.db.get_media_file(id).await? {
+        Some(f) => {
+            let tracks = state.db.list_media_tracks(f.id).await?;
+            (f, tracks)
+        }
         None => {
             let files = state.db.list_media_files_for_item(id).await?;
-            files
-                .into_iter()
-                .next()
-                .ok_or_else(|| ApiError::not_found("media file not found"))?
+            let mut all_tracks = Vec::new();
+            for f in &files {
+                all_tracks.extend(state.db.list_media_tracks(f.id).await?);
+            }
+            let file = preferred_playback_file(&files, &all_tracks)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("media file not found"))?;
+            all_tracks.retain(|t| t.media_file_id == file.id);
+            (file, all_tracks)
         }
     };
 
@@ -114,7 +124,6 @@ async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<Hl
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
 
-    let tracks = state.db.list_media_tracks(file.id).await?;
     let convert_dv_p7_to_81 = tracks
         .iter()
         .any(|t| t.kind == TrackKind::Video && t.dv_profile == Some(7));

@@ -389,3 +389,131 @@ async fn axum_hls_handlers_serve_playlists_segments_and_enforce_path_safety() {
         CaramelError::Validation(_) | CaramelError::NotFound(_)
     ));
 }
+
+/// Generates an HEVC (open-GOP, B-frames) MKV whose *default* audio track is DTS (not
+/// fMP4/browser compatible) followed by a non-default AC-3 track, mirroring UHD Blu-ray remuxes.
+fn generate_hevc_open_gop_dts_mkv(out_path: &Path, duration_secs: u32) {
+    let output = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc2=size=320x240:rate=24:duration={duration_secs}"),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("sine=frequency=440:sample_rate=48000:duration={duration_secs}"),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx265",
+            "-pix_fmt",
+            "yuv420p",
+            "-x265-params",
+            "log-level=error:keyint=24:min-keyint=24:scenecut=0:open-gop=1:bframes=4:b-pyramid=1",
+            "-c:a:0",
+            "dca",
+            "-strict",
+            "-2",
+            "-ac:a:0",
+            "2",
+            "-c:a:1",
+            "ac3",
+            "-ac:a:1",
+            "2",
+            "-disposition:a:0",
+            "default",
+            "-disposition:a:1",
+            "0",
+        ])
+        .arg(out_path)
+        .output()
+        .expect("ffmpeg must be installed for tests");
+    assert!(
+        output.status.success(),
+        "ffmpeg failed to generate HEVC/DTS test MKV: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn count_video_frames(path: &Path) -> u64 {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-count_frames",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .expect("ffprobe must be installed for tests");
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .expect("ffprobe must report a frame count")
+}
+
+#[test]
+fn hevc_open_gop_segments_decode_continuously_and_skip_dts_default_audio() {
+    let dir = tempdir().unwrap();
+    let mkv_path = dir.path().join("hevc_open_gop_dts.mkv");
+    generate_hevc_open_gop_dts_mkv(&mkv_path, 8);
+
+    let session = HlsSession::open_with_config(
+        &mkv_path,
+        HlsConfig {
+            target_segment_duration_secs: 2.0,
+            ..HlsConfig::default()
+        },
+    )
+    .expect("HlsSession::open must succeed");
+    assert!(
+        session.segments().len() >= 3,
+        "expected >= 3 segments, got {}",
+        session.segments().len()
+    );
+
+    // The DTS default track is not playable in fMP4/browsers: the AC-3 track must be used.
+    let master = session.build_master_playlist("media.m3u8");
+    assert!(
+        master.contains("ac-3"),
+        "expected AC-3 fallback audio in CODECS: {master}"
+    );
+
+    let mut joined = session.generate_init_segment().unwrap();
+    for i in 0..session.segments().len() {
+        joined.extend_from_slice(&session.generate_media_segment(i as u32).unwrap());
+    }
+    let joined_path = dir.path().join("joined.mp4");
+    fs::write(&joined_path, &joined).unwrap();
+
+    let probe = ffprobe_json(&joined_path);
+    let streams = probe["streams"].as_array().unwrap();
+    assert!(
+        streams
+            .iter()
+            .any(|s| s["codec_type"] == "audio" && s["codec_name"] == "ac3"),
+        "expected an AC-3 audio stream, got {streams:?}"
+    );
+
+    // Every source frame must appear exactly once, and the whole stream must decode cleanly
+    // across segment boundaries (no missing references / duplicate POCs).
+    assert_eq!(
+        count_video_frames(&joined_path),
+        count_video_frames(&mkv_path)
+    );
+    verify_decodable_with_ffmpeg(&joined_path);
+}

@@ -299,8 +299,8 @@ async fn hydrate_summary(
 ) -> ApiResult<MediaSummaryDto> {
     let files = state.db.list_media_files_for_item(item.id).await?;
     let mut tracks = Vec::new();
-    if let Some(first_file) = files.first() {
-        tracks = state.db.list_media_tracks(first_file.id).await?;
+    for file in &files {
+        tracks.extend(state.db.list_media_tracks(file.id).await?);
     }
     let credits = state.db.list_media_credits(item.id).await?;
     let collection_ids = state.db.list_collection_ids_for_item(item.id).await?;

@@ -7,6 +7,7 @@ pub mod cli;
 pub mod dto;
 pub mod error;
 pub mod metadata;
+pub mod playback;
 pub mod routes;
 pub mod state;
 pub mod tray;

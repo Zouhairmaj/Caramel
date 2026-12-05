@@ -470,7 +470,14 @@ impl MkvIndex {
         self.read_frames_from_offset(reader, start_offset, start_ms, end_ms, track_numbers)
     }
 
-    /// Extracts frames starting from a specific `cluster_offset` within `[start_ms, end_ms)`.
+    /// Extracts frames starting from a specific `cluster_offset` for the window
+    /// `[start_ms, end_ms)`.
+    ///
+    /// Video is cut in *decode* order: it starts at the first keyframe at or after
+    /// `start_ms` and stops right before the first keyframe at or after `end_ms`. Cutting
+    /// by presentation time instead would move reordered B-frames (including HEVC open-GOP
+    /// leading pictures) into the wrong segment, leaving each segment with dangling
+    /// references. Other tracks are cut by presentation time.
     pub fn read_frames_from_offset<R: Read + Seek>(
         &self,
         reader: &mut R,
@@ -481,9 +488,13 @@ impl MkvIndex {
     ) -> CaramelResult<Vec<MkvFrame>> {
         reader.seek(SeekFrom::Start(cluster_offset))?;
 
-        let start_ns = start_ms.saturating_mul(1_000_000);
-        let end_ns = end_ms.saturating_mul(1_000_000);
-        // Allow small B-frame reorder lookahead past end_ms before stopping cluster iteration.
+        let mut window = FrameWindow::new(start_ms, end_ms);
+        let wants_video = self
+            .tracks
+            .iter()
+            .any(|t| t.kind == TrackKind::Video && track_numbers.contains(&t.track_number));
+        // Non-video tracks are cut by timestamp: keep scanning a little past `end_ms` so
+        // interleaving jitter cannot drop their last frames.
         let stop_cluster_ms = end_ms.saturating_add(500);
 
         let mut frames = Vec::new();
@@ -543,7 +554,12 @@ impl MkvIndex {
                         cluster_ts_ticks = read_uint(reader, len)?;
                         let cluster_ms =
                             cluster_ts_ticks.saturating_mul(self.timestamp_scale) / 1_000_000;
-                        if cluster_ms >= stop_cluster_ms {
+                        // Video is cut in decode order at the next keyframe, which may sit
+                        // past the lookahead (e.g. Cluster-scan fallback): keep reading until
+                        // it has been seen.
+                        if cluster_ms >= stop_cluster_ms
+                            && (!wants_video || window.video == VideoCut::Closed)
+                        {
                             cluster_exceeded = true;
                             break;
                         }
@@ -556,8 +572,7 @@ impl MkvIndex {
                             cluster_ts_ticks,
                             None,
                             None,
-                            start_ns,
-                            end_ns,
+                            &mut window,
                             track_numbers,
                             &mut frames,
                         )?;
@@ -567,8 +582,7 @@ impl MkvIndex {
                             reader,
                             sub_end,
                             cluster_ts_ticks,
-                            start_ns,
-                            end_ns,
+                            &mut window,
                             track_numbers,
                             &mut frames,
                         )?;
@@ -599,8 +613,7 @@ impl MkvIndex {
         reader: &mut R,
         end: u64,
         cluster_ts_ticks: u64,
-        start_ns: u64,
-        end_ns: u64,
+        window: &mut FrameWindow,
         track_numbers: &[u64],
         frames: &mut Vec<MkvFrame>,
     ) -> CaramelResult<()> {
@@ -644,8 +657,7 @@ impl MkvIndex {
                 cluster_ts_ticks,
                 block_duration_ns,
                 Some(!has_reference),
-                start_ns,
-                end_ns,
+                window,
                 track_numbers,
                 frames,
             )?;
@@ -661,8 +673,7 @@ impl MkvIndex {
         cluster_ts_ticks: u64,
         block_duration_ns: Option<u64>,
         block_group_keyframe: Option<bool>,
-        start_ns: u64,
-        end_ns: u64,
+        window: &mut FrameWindow,
         track_numbers: &[u64],
         out: &mut Vec<MkvFrame>,
     ) -> CaramelResult<()> {
@@ -708,7 +719,7 @@ impl MkvIndex {
         for (i, frame_slice) in slices.into_iter().enumerate() {
             let pts_ns =
                 base_pts_ns.saturating_add(per_frame_dur_ns.unwrap_or(0).saturating_mul(i as u64));
-            if pts_ns < start_ns || pts_ns >= end_ns {
+            if !window.accepts(track.kind, pts_ns, is_keyframe && i == 0) {
                 continue;
             }
 
@@ -729,6 +740,72 @@ impl MkvIndex {
         }
 
         Ok(())
+    }
+}
+
+/// Tolerance when matching a keyframe against a segment boundary: Cue times are rounded
+/// down to whole milliseconds, so a keyframe may sit just after its boundary.
+const BOUNDARY_TOLERANCE_NS: u64 = 1_000_000;
+
+/// Decode-order state of the video cut for one segment window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VideoCut {
+    /// Waiting for the keyframe that opens the segment.
+    Waiting,
+    /// Collecting every video frame in decode order.
+    Open,
+    /// The keyframe that opens the next segment was reached.
+    Closed,
+}
+
+/// Selects which frames belong to a segment `[start_ns, end_ns)`.
+#[derive(Debug)]
+struct FrameWindow {
+    start_ns: u64,
+    end_ns: u64,
+    video: VideoCut,
+}
+
+impl FrameWindow {
+    fn new(start_ms: u64, end_ms: u64) -> Self {
+        Self {
+            start_ns: start_ms.saturating_mul(1_000_000),
+            end_ns: end_ms.saturating_mul(1_000_000),
+            video: VideoCut::Waiting,
+        }
+    }
+
+    fn reaches(pts_ns: u64, boundary_ns: u64) -> bool {
+        pts_ns.saturating_add(BOUNDARY_TOLERANCE_NS) > boundary_ns
+    }
+
+    /// Returns `true` if a frame of `kind` at `pts_ns` belongs to this window.
+    fn accepts(&mut self, kind: TrackKind, pts_ns: u64, is_keyframe: bool) -> bool {
+        if kind != TrackKind::Video {
+            return pts_ns >= self.start_ns && pts_ns < self.end_ns;
+        }
+        match self.video {
+            VideoCut::Waiting => {
+                if is_keyframe
+                    && Self::reaches(pts_ns, self.start_ns)
+                    && !Self::reaches(pts_ns, self.end_ns)
+                {
+                    self.video = VideoCut::Open;
+                    true
+                } else {
+                    false
+                }
+            }
+            VideoCut::Open => {
+                if is_keyframe && Self::reaches(pts_ns, self.end_ns) {
+                    self.video = VideoCut::Closed;
+                    false
+                } else {
+                    true
+                }
+            }
+            VideoCut::Closed => false,
+        }
     }
 }
 

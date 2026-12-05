@@ -398,12 +398,29 @@ pub fn build_media_summary(
     collection_ids: Vec<Uuid>,
     progress: Option<&WatchProgress>,
 ) -> MediaSummaryDto {
-    let primary_file = files.first();
-    let video_track = tracks.iter().find(|t| t.kind == TrackKind::Video);
+    // With several versions of a title, describe the one the player will actually get.
+    let primary_file = crate::playback::preferred_playback_file(files, tracks);
+    let tracks: Vec<&MediaTrack> = match primary_file {
+        Some(file) if tracks.iter().any(|t| t.media_file_id == file.id) => tracks
+            .iter()
+            .filter(|t| t.media_file_id == file.id)
+            .collect(),
+        _ => tracks.iter().collect(),
+    };
+    let video_track = tracks.iter().copied().find(|t| t.kind == TrackKind::Video);
     let audio_track = tracks
         .iter()
+        .copied()
         .find(|t| t.kind == TrackKind::Audio && t.is_default)
-        .or_else(|| tracks.iter().find(|t| t.kind == TrackKind::Audio));
+        .or_else(|| tracks.iter().copied().find(|t| t.kind == TrackKind::Audio));
+    // Direct play means the HLS remuxer can serve the file without transcoding: playable
+    // video plus, when the file has audio, at least one remuxable audio track.
+    let has_audio = tracks.iter().any(|t| t.kind == TrackKind::Audio);
+    let direct_play = video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
+        && (!has_audio
+            || tracks.iter().any(|t| {
+                t.kind == TrackKind::Audio && crate::playback::is_hls_audio_codec(&t.codec)
+            }));
 
     let duration_seconds = item
         .runtime_seconds
@@ -475,7 +492,7 @@ pub fn build_media_summary(
                     .unwrap_or_else(|| "2.0".to_owned()),
                 title: t.title.clone().unwrap_or_else(|| t.codec.clone()),
                 is_default: t.is_default,
-                direct_play: true,
+                direct_play: crate::playback::is_hls_audio_codec(&t.codec),
             }
         })
         .collect();
@@ -586,7 +603,7 @@ pub fn build_media_summary(
             container,
             bitrate_mbps,
             file_size_gb,
-            direct_play: true,
+            direct_play,
             file_path,
         },
         audio_tracks,
