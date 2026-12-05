@@ -3,6 +3,18 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 4 — 2026-12-05 — Caramel 0.1.0 bêta 4
+
+Version 0.1.0 bêta 4 de Caramel.
+
+### Nouveautés
+
+- Wire TMDB title logos end-to-end and polish Web UI (#24)
+
+### Corrections
+
+- Match Synology DSM 7 Package Center schema with real SPK md5 (#23)
+
 ## 0.1.0 bêta 3 — 2026-12-05 — Caramel 0.1.0 bêta 3
 
 Version 0.1.0 bêta 3 de Caramel.
