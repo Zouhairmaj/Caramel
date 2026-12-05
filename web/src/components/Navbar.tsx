@@ -27,7 +27,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-6 z-40">
-      <div className="mx-auto flex h-[44px] w-full max-w-[1440px] items-center justify-between px-6 md:px-12">
+      <div className="flex h-[44px] w-full items-center justify-between px-6 md:px-12">
         {/* Left: Caramel brand or Detail Back button */}
         <div className="pointer-events-auto flex items-center">
           {isDetail ? (

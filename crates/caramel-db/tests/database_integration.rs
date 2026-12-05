@@ -29,6 +29,7 @@ fn sample_movie(library_id: Uuid, title: &str, year: i32, overview: &str) -> Med
         imdb_id: None,
         poster_path: None,
         backdrop_path: None,
+        logo_path: None,
         added_at: now,
         updated_at: now,
     }

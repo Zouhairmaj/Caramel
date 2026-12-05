@@ -3,6 +3,8 @@ import type { Collection, LibraryFolder, MediaItem, ServerStatus } from './types
 export const MOCK_MEDIA: MediaItem[] = [
   {
     id: 'dune-part-two',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/xOMo8BRK7PfcJv9JCnx7s5hj0PX.jpg',
     type: 'movie',
     title: 'Dune: Part Two',
     tagline: 'Long live the fighters.',
@@ -16,7 +18,6 @@ export const MOCK_MEDIA: MediaItem[] = [
     synopsis:
       'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family. Facing a choice between the love of his life and the fate of the universe, he endeavors to prevent a terrible future.',
     addedAt: '2026-12-03T18:30:00Z',
-    featured: true,
     collectionIds: ['dune-saga', 'denis-villeneuve', 'sci-fi-essentials'],
     art: {
       base: '#120D09',
@@ -142,6 +143,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'blade-runner-2049',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/gajva2L0rPYkEWjzgFlBXCAVBE5.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/ilRyazdMJwN05exqhwK4tMKBYZs.jpg',
     type: 'movie',
     title: 'Blade Runner 2049',
     tagline: 'The key to the future is finally unearthed.',
@@ -248,6 +251,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'severance',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/pPHpeI2X1qEd1CS1SeyrdhZ4qnT.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/ixgFmf1X59PUZam2qbAfskx2gQr.jpg',
     type: 'show',
     title: 'Severance',
     tagline: 'We’re all different people at work.',
@@ -392,6 +397,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'interstellar',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/xJHokMbljvjADYdit5fK5VQsXEG.jpg',
     type: 'movie',
     title: 'Interstellar',
     tagline: 'Mankind was born on Earth. It was never meant to die here.',
@@ -489,6 +496,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'dune-2021',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/d5NXSklXo0qyIYkgV94XAgMIckC.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/jYEW5xZkZk2WTrdbMGAPFuBqbDc.jpg',
     type: 'movie',
     title: 'Dune',
     tagline: 'Beyond fear, destiny awaits.',
@@ -576,6 +585,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'arrival',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/x2FJsf1ElAgr63Y3PNPtJrcmpoe.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w500/x2FJsf1ElAgr63Y3PNPtJrcmpoe.jpg',
     type: 'movie',
     title: 'Arrival',
     tagline: 'Why are they here.',
@@ -663,6 +674,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'oppenheimer',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/fm6KqXpk3M2HVveHwCrBSSBaO0V.jpg',
     type: 'movie',
     title: 'Oppenheimer',
     tagline: 'The world forever changes.',
@@ -750,6 +763,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'silo',
+    posterUrl: 'https://image.tmdb.org/t/p/w1280/n5FPNMJ0eRoiQrKGfUQQRAZeaxg.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/n5FPNMJ0eRoiQrKGfUQQRAZeaxg.jpg',
     type: 'show',
     title: 'Silo',
     tagline: 'The truth will surface.',
@@ -865,6 +880,9 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'andor',
+    featured: true,
+    posterUrl: 'https://image.tmdb.org/t/p/w500/59SVNwLfoMnZPPB6ukW6dlPxAdI.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w500/59SVNwLfoMnZPPB6ukW6dlPxAdI.jpg',
     type: 'show',
     title: 'Andor',
     tagline: 'The rebellion begins.',
@@ -972,6 +990,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'sicario',
+    posterUrl: 'https://image.tmdb.org/t/p/w1280/2oZklIzUbvZXXzIFzv7Hi68d6xf.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/2oZklIzUbvZXXzIFzv7Hi68d6xf.jpg',
     type: 'movie',
     title: 'Sicario',
     tagline: 'The border is just another line to cross.',
@@ -1059,6 +1079,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'past-lives',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/k3waqVXSnvCZWfJYNtdamTgTtTA.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w500/k3waqVXSnvCZWfJYNtdamTgTtTA.jpg',
     type: 'movie',
     title: 'Past Lives',
     tagline: 'Love and destiny across continents.',
@@ -1146,6 +1168,8 @@ export const MOCK_MEDIA: MediaItem[] = [
   },
   {
     id: 'the-bear',
+    posterUrl: 'https://image.tmdb.org/t/p/w500/sHFlbKS3WLqMnp9t2ghADIJFnuQ.jpg',
+    backdropUrl: 'https://image.tmdb.org/t/p/w1280/z59kJfcElR9eHO9rJbWp4qWMuee.jpg',
     type: 'show',
     title: 'The Bear',
     tagline: 'Every second counts.',

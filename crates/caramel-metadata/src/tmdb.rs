@@ -30,6 +30,9 @@ pub const TMDB_POSTER_SIZE: &str = "w780";
 /// Default TMDB backdrop size requested before local WebP conversion.
 pub const TMDB_BACKDROP_SIZE: &str = "w1280";
 
+/// Default TMDB title logo size requested before local transparent WebP conversion.
+pub const TMDB_LOGO_SIZE: &str = "w500";
+
 /// Configuration for [`TmdbClient`].
 #[derive(Debug, Clone)]
 pub struct TmdbConfig {
@@ -129,6 +132,7 @@ pub struct TmdbMovieDetails {
     pub rating: Option<f64>,
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
+    pub logo_path: Option<String>,
     pub collection: Option<TmdbCollectionInfo>,
     pub credits: Vec<MetadataCredit>,
 }
@@ -147,6 +151,7 @@ pub struct TmdbTvDetails {
     pub rating: Option<f64>,
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
+    pub logo_path: Option<String>,
     pub credits: Vec<MetadataCredit>,
 }
 
@@ -220,13 +225,17 @@ impl TmdbClient {
         Ok(response.results.into_iter().next())
     }
 
-    /// Fetch full movie details including credits and collection/saga info.
+    /// Fetch full movie details including credits, external IDs, images (logos), and collection/saga info.
     pub async fn get_movie(&self, tmdb_id: i64) -> CaramelResult<TmdbMovieDetails> {
         let url = format!("{}/movie/{tmdb_id}", self.config.base_url);
         let params = vec![
             ("api_key", self.config.api_key.clone()),
             ("language", self.config.language.clone()),
-            ("append_to_response", "credits,external_ids".to_owned()),
+            ("append_to_response", "credits,external_ids,images".to_owned()),
+            (
+                "include_image_language",
+                include_image_language(&self.config.language),
+            ),
         ];
 
         let raw: RawTmdbMovie = self.get_json(&url, &params).await?;
@@ -275,6 +284,7 @@ impl TmdbClient {
             rating: raw.vote_average.filter(|&r| r > 0.0),
             poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
+            logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
             collection: raw.belongs_to_collection,
             credits: normalize_credits(credits),
         })
@@ -300,14 +310,18 @@ impl TmdbClient {
         Ok(response.results.into_iter().next())
     }
 
-    /// Fetch full TV series details including `created_by` (mapped to [`CreditRole::Creator`] first!)
-    /// and cast/crew credits.
+    /// Fetch full TV series details including `created_by` (mapped to [`CreditRole::Creator`] first!),
+    /// images (logos), and cast/crew credits.
     pub async fn get_tv(&self, tmdb_id: i64) -> CaramelResult<TmdbTvDetails> {
         let url = format!("{}/tv/{tmdb_id}", self.config.base_url);
         let params = vec![
             ("api_key", self.config.api_key.clone()),
             ("language", self.config.language.clone()),
-            ("append_to_response", "credits,external_ids".to_owned()),
+            ("append_to_response", "credits,external_ids,images".to_owned()),
+            (
+                "include_image_language",
+                include_image_language(&self.config.language),
+            ),
         ];
 
         let raw: RawTmdbTv = self.get_json(&url, &params).await?;
@@ -371,6 +385,7 @@ impl TmdbClient {
             rating: raw.vote_average.filter(|&r| r > 0.0),
             poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
+            logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
             credits: normalize_credits(credits),
         })
     }
@@ -488,6 +503,59 @@ fn parse_iso_year(date: &str) -> Option<i32> {
     }
 }
 
+fn language_prefix(language: &str) -> &str {
+    language
+        .split(['-', '_'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("en")
+}
+
+fn include_image_language(language: &str) -> String {
+    let prefix = language_prefix(language);
+    if prefix.eq_ignore_ascii_case("en") {
+        "en,null".to_owned()
+    } else {
+        format!("{prefix},en,null")
+    }
+}
+
+fn is_supported_raster_logo(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    !lower.ends_with(".svg")
+}
+
+/// Select the best transparent title logo from TMDB `images.logos`:
+/// prefers the configured language, then English (`en`), then language-neutral (`null`),
+/// skipping `.svg` files (raster PNG/WebP only) and breaking ties by `vote_average` / `vote_count`.
+fn select_best_logo(images: Option<&RawImages>, language: &str) -> Option<String> {
+    let logos = &images?.logos;
+    let preferred = language_prefix(language);
+
+    logos
+        .iter()
+        .filter(|img| is_supported_raster_logo(&img.file_path))
+        .max_by(|a, b| {
+            let rank = |iso: Option<&str>| -> u8 {
+                match iso {
+                    Some(code) if code.eq_ignore_ascii_case(preferred) => 3,
+                    Some(code) if code.eq_ignore_ascii_case("en") => 2,
+                    None | Some("") => 1,
+                    _ => 0,
+                }
+            };
+            rank(a.iso_639_1.as_deref())
+                .cmp(&rank(b.iso_639_1.as_deref()))
+                .then_with(|| a.vote_average.unwrap_or(0.0).total_cmp(&b.vote_average.unwrap_or(0.0)))
+                .then_with(|| a.vote_count.unwrap_or(0).cmp(&b.vote_count.unwrap_or(0)))
+        })
+        .map(|img| img.file_path.trim().to_owned())
+}
+
 #[derive(Debug, Deserialize)]
 struct TmdbSearchResponse<T> {
     #[serde(default = "Vec::new")]
@@ -529,6 +597,20 @@ struct RawCreator {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawImageEntry {
+    file_path: String,
+    iso_639_1: Option<String>,
+    vote_average: Option<f64>,
+    vote_count: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawImages {
+    #[serde(default)]
+    logos: Vec<RawImageEntry>,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawTmdbMovie {
     id: i64,
     title: String,
@@ -544,6 +626,7 @@ struct RawTmdbMovie {
     belongs_to_collection: Option<TmdbCollectionInfo>,
     credits: Option<RawCredits>,
     external_ids: Option<RawExternalIds>,
+    images: Option<RawImages>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -563,4 +646,5 @@ struct RawTmdbTv {
     created_by: Vec<RawCreator>,
     credits: Option<RawCredits>,
     external_ids: Option<RawExternalIds>,
+    images: Option<RawImages>,
 }
