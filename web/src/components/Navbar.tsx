@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { ChevronLeft, Search } from 'lucide-react';
-import { useServerStatus } from '@/api/queries';
+import { AccountMenu } from '@/components/AccountMenu';
 
 interface NavbarProps {
   onOpenSearch: () => void;
@@ -16,14 +16,10 @@ const NAV_ITEMS = [
 export function Navbar({ onOpenSearch }: NavbarProps) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const navigate = useNavigate();
-  const { data: status } = useServerStatus();
 
   const isDetail = pathname.startsWith('/media/') || pathname.startsWith('/collections/');
-  const isSettings = pathname.startsWith('/settings');
   const backLabel = pathname.startsWith('/collections/') ? 'Collections' : 'Movies';
   const backTo = pathname.startsWith('/collections/') ? '/collections' : '/movies';
-
-  const initial = (status?.account.username?.trim().charAt(0) || 'Z').toUpperCase();
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-6 z-40">
@@ -88,7 +84,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
           })}
         </nav>
 
-        {/* Right: Search circle + Profile / Settings avatar */}
+        {/* Right: Search circle + Account menu */}
         <div className="pointer-events-auto flex items-center gap-[10px]">
           <button
             type="button"
@@ -100,18 +96,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
             <Search className="h-[18px] w-[18px]" strokeWidth={1.9} />
           </button>
 
-          <Link
-            to="/settings"
-            aria-label="Settings & Account"
-            title="Settings"
-            className={`flex h-10 w-10 items-center justify-center rounded-full text-[14px] font-semibold transition ${
-              isSettings
-                ? 'border-[1.5px] border-[#F0A04B] bg-[#F0A04B]/[0.12] text-white'
-                : 'kite-glass-nav text-white/90 hover:bg-white/[0.14] hover:text-white'
-            }`}
-          >
-            {initial}
-          </Link>
+          <AccountMenu />
         </div>
       </div>
     </header>

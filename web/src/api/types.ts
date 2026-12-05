@@ -148,6 +148,16 @@ export interface ServerStatus {
   account: AdminAccount;
 }
 
+/** Signed-in user as returned by `GET /api/v1/auth/me` and `POST /api/v1/auth/login`. */
+export interface SessionUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: 'admin' | 'member';
+  created_at: string;
+  updated_at: string;
+}
+
 export interface OnboardingPayload {
   username: string;
   password: string;
