@@ -1,0 +1,35 @@
+import type { ServerStatus, SessionUser } from './types';
+
+/** Routes reachable without a session. */
+const PUBLIC_PATHS = ['/login', '/onboarding'];
+
+export function isPublicPath(pathname: string): boolean {
+  return PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
+}
+
+/**
+ * Keep a post-login redirect target on this origin and away from the public pages,
+ * so `/login?redirect=…` can never bounce the user to another site or loop back to itself.
+ */
+export function sanitizeRedirect(raw: unknown): string {
+  if (typeof raw !== 'string') return '/';
+  const target = raw.trim();
+  if (!target.startsWith('/') || target.startsWith('//') || target.startsWith('/\\')) return '/';
+  const pathname = target.split(/[?#]/, 1)[0] ?? '';
+  if (isPublicPath(pathname)) return '/';
+  return target;
+}
+
+/**
+ * Decide whether the current location must go through `/login`.
+ * Only a real server (not the offline preview) with a finished onboarding and no session redirects.
+ */
+export function needsSignIn(
+  pathname: string,
+  status: Pick<ServerStatus, 'apiConnected' | 'onboardingCompleted'> | undefined,
+  user: SessionUser | null | undefined,
+): boolean {
+  if (isPublicPath(pathname)) return false;
+  if (!status?.apiConnected || !status.onboardingCompleted) return false;
+  return user === null;
+}

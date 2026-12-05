@@ -13,6 +13,7 @@ import type {
   MetadataSettings,
   OnboardingPayload,
   ServerStatus,
+  SessionUser,
 } from './types';
 
 const API_BASE = '/api/v1';
@@ -30,7 +31,7 @@ class ApiUnavailableError extends Error {
   }
 }
 
-class ApiHttpError extends Error {
+export class ApiHttpError extends Error {
   readonly status: number;
 
   constructor(status: number, message: string) {
@@ -42,6 +43,48 @@ class ApiHttpError extends Error {
 
 function isUnavailableError(err: unknown): boolean {
   return err instanceof ApiUnavailableError;
+}
+
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+let sessionCheck: Promise<void> | null = null;
+
+/**
+ * Register what happens when a write is rejected because the session is gone
+ * (the router sends the user to `/login`). Returns an unregister function.
+ */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler): () => void {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null;
+  };
+}
+
+/**
+ * A 401 on a write can also mean "wrong current password" while the session is fine,
+ * so confirm with `GET /auth/me` before treating it as a lost session.
+ * Concurrent 401s share one check.
+ */
+function confirmSessionLost(): Promise<void> {
+  sessionCheck ??= (async () => {
+    try {
+      const user = await caramelApi.getSessionUser();
+      if (user === null) unauthorizedHandler?.();
+    } catch {
+      // Server unreachable or erroring: keep the user where they are.
+    } finally {
+      sessionCheck = null;
+    }
+  })();
+  return sessionCheck;
+}
+
+function isSessionLostCandidate(path: string, init: RequestInit | undefined, status: number): boolean {
+  if (status !== 401) return false;
+  if (path.startsWith('/auth/')) return false;
+  return WRITE_METHODS.has((init?.method ?? 'GET').toUpperCase());
 }
 
 async function fetchJson<T>(
@@ -86,6 +129,9 @@ async function fetchJson<T>(
         if (errText.trim()) detail = errText.trim();
       } catch {
         // Ignore body read failure.
+      }
+      if (isSessionLostCandidate(path, init, response.status)) {
+        await confirmSessionLost();
       }
       throw new ApiHttpError(response.status, `API ${response.status}: ${detail}`);
     }
@@ -150,7 +196,52 @@ function applyPreviewProgress(items: MediaItem[]): MediaItem[] {
   });
 }
 
+function previewSessionUser(): SessionUser {
+  const status = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
+  return {
+    id: 'preview',
+    username: status.account.username,
+    display_name: status.account.username,
+    role: 'admin',
+    created_at: status.account.createdAt,
+    updated_at: status.account.createdAt,
+  };
+}
+
 export const caramelApi = {
+  /** Current session user, `null` when signed out. The offline preview is always signed in. */
+  async getSessionUser(): Promise<SessionUser | null> {
+    try {
+      const data = await fetchJson<{ user: SessionUser }>('/auth/me');
+      return data?.user ?? null;
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 401) return null;
+      if (!isUnavailableError(err)) throw err;
+      return previewSessionUser();
+    }
+  },
+
+  async login(username: string, password: string): Promise<SessionUser> {
+    try {
+      const data = await fetchJson<{ user: SessionUser }>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      return data.user;
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      return previewSessionUser();
+    }
+  },
+
+  async logout(): Promise<void> {
+    try {
+      await fetchJson<void>('/auth/logout', { method: 'POST' });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+    }
+  },
+
   async getServerStatus(): Promise<ServerStatus> {
     try {
       const data = await fetchJson<ServerStatus>('/system/status');

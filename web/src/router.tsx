@@ -1,19 +1,27 @@
+import type { QueryClient } from '@tanstack/react-query';
 import {
   Link,
   Outlet,
-  createRootRoute,
+  createRootRouteWithContext,
   createRoute,
   createRouter,
+  redirect,
   useRouterState,
 } from '@tanstack/react-router';
 import { Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { isPublicPath, needsSignIn, sanitizeRedirect } from '@/api/auth';
+import { setUnauthorizedHandler } from '@/api/client';
+import { queryKeys, sessionQueryOptions, statusQueryOptions } from '@/api/queries';
+import { queryClient } from '@/api/queryClient';
+import type { ServerStatus, SessionUser } from '@/api/types';
 import { Navbar } from '@/components/Navbar';
 import { SearchModal } from '@/components/SearchModal';
 import { CatalogPage } from '@/routes/CatalogPage';
 import { CollectionDetailPage } from '@/routes/CollectionDetailPage';
 import { CollectionsPage } from '@/routes/CollectionsPage';
 import { HomePage } from '@/routes/HomePage';
+import { LoginPage } from '@/routes/LoginPage';
 import { MediaDetailPage } from '@/routes/MediaDetailPage';
 import { OnboardingPage } from '@/routes/OnboardingPage';
 import { PlayerPage } from '@/routes/PlayerPage';
@@ -23,7 +31,7 @@ function RootLayout() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const [searchOpen, setSearchOpen] = useState(false);
 
-  const hideChrome = pathname.startsWith('/play/') || pathname.startsWith('/onboarding');
+  const hideChrome = pathname.startsWith('/play/') || isPublicPath(pathname);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -92,7 +100,32 @@ function NotFoundView() {
   );
 }
 
-const rootRoute = createRootRoute({
+interface RouterContext {
+  queryClient: QueryClient;
+}
+
+/** Server status and session, or `undefined` when the server can't answer (never blocks navigation). */
+async function loadAuthState(
+  client: QueryClient,
+): Promise<{ status: ServerStatus; user: SessionUser | null } | undefined> {
+  try {
+    const status = await client.ensureQueryData(statusQueryOptions);
+    if (!status.apiConnected || !status.onboardingCompleted) return { status, user: null };
+    const user = await client.ensureQueryData(sessionQueryOptions);
+    return { status, user };
+  } catch {
+    return undefined;
+  }
+}
+
+const rootRoute = createRootRouteWithContext<RouterContext>()({
+  beforeLoad: async ({ context, location }) => {
+    if (isPublicPath(location.pathname)) return;
+    const auth = await loadAuthState(context.queryClient);
+    if (auth && needsSignIn(location.pathname, auth.status, auth.user)) {
+      throw redirect({ to: '/login', search: { redirect: location.href } });
+    }
+  },
   component: RootLayout,
   notFoundComponent: NotFoundView,
 });
@@ -148,6 +181,31 @@ const playerRoute = createRoute({
   component: PlayerPage,
 });
 
+export interface LoginSearch {
+  redirect?: string;
+  reason?: 'expired';
+}
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/login',
+  validateSearch: (search: Record<string, unknown>): LoginSearch => ({
+    redirect: typeof search.redirect === 'string' ? search.redirect : undefined,
+    reason: search.reason === 'expired' ? 'expired' : undefined,
+  }),
+  beforeLoad: async ({ context, search }) => {
+    // Already signed in (or nothing to sign in to yet): go where the user was heading.
+    const auth = await loadAuthState(context.queryClient);
+    if (auth?.status.apiConnected && !auth.status.onboardingCompleted) {
+      throw redirect({ to: '/onboarding' });
+    }
+    if (auth?.status.apiConnected && auth.user) {
+      throw redirect({ href: sanitizeRedirect(search.redirect) });
+    }
+  },
+  component: LoginPage,
+});
+
 const onboardingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/onboarding',
@@ -168,14 +226,24 @@ const routeTree = rootRoute.addChildren([
   collectionDetailRoute,
   mediaDetailRoute,
   playerRoute,
+  loginRoute,
   onboardingRoute,
   settingsRoute,
 ]);
 
 export const router = createRouter({
   routeTree,
+  context: { queryClient },
   defaultPreload: 'intent',
   scrollRestoration: true,
+});
+
+// A write rejected because the session is gone sends the user to sign in, then back here.
+setUnauthorizedHandler(() => {
+  queryClient.setQueryData(queryKeys.session, null);
+  const { pathname, href } = router.state.location;
+  if (isPublicPath(pathname)) return;
+  void router.navigate({ to: '/login', search: { redirect: href, reason: 'expired' } });
 });
 
 declare module '@tanstack/react-router' {

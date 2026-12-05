@@ -1,8 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { caramelApi } from './client';
 import type { CreateLibraryPayload, MediaType, OnboardingPayload } from './types';
 
 export const queryKeys = {
+  session: ['auth', 'session'] as const,
   status: ['system', 'status'] as const,
   mediaAll: ['media'] as const,
   mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
@@ -12,11 +13,46 @@ export const queryKeys = {
   metadataSettings: ['settings', 'metadata'] as const,
 };
 
+export const statusQueryOptions = queryOptions({
+  queryKey: queryKeys.status,
+  queryFn: () => caramelApi.getServerStatus(),
+  staleTime: 30_000,
+});
+
+export const sessionQueryOptions = queryOptions({
+  queryKey: queryKeys.session,
+  queryFn: () => caramelApi.getSessionUser(),
+  staleTime: 60_000,
+});
+
 export function useServerStatus() {
-  return useQuery({
-    queryKey: queryKeys.status,
-    queryFn: () => caramelApi.getServerStatus(),
-    staleTime: 30_000,
+  return useQuery(statusQueryOptions);
+}
+
+export function useSession() {
+  return useQuery(sessionQueryOptions);
+}
+
+export function useLogin() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ username, password }: { username: string; password: string }) =>
+      caramelApi.login(username, password),
+    onSuccess: (user) => {
+      queryClient.setQueryData(queryKeys.session, user);
+      // Per-user data (progress, settings) was fetched anonymously: refresh it.
+      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+    },
+  });
+}
+
+export function useLogout() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => caramelApi.logout(),
+    onSettled: () => {
+      queryClient.setQueryData(queryKeys.session, null);
+    },
   });
 }
 
