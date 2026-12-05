@@ -67,6 +67,8 @@ export function AccountMenu() {
       ref={containerRef}
       className="relative"
       onBlur={(event) => {
+        // Disabling the focused Sign Out button can blur it: keep the menu (and its error) open.
+        if (logout.isPending) return;
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
       }}
     >
