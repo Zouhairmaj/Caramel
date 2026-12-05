@@ -7,14 +7,16 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::response::Response;
 use caramel_core::{CaramelError, TrackKind};
 use caramel_streamer::remux::hls::{
-    HlsOptions, HlsSession, open_hls_session, serve_hls_init_session, serve_hls_master_session,
+    HlsOptions, HlsSession, serve_hls_init_session, serve_hls_master_session,
     serve_hls_media_session, serve_hls_segment_session,
 };
+use caramel_streamer::resolve_safe_media_path;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
@@ -96,6 +98,22 @@ async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<Hl
         .await?
         .ok_or_else(|| ApiError::not_found("library not found"))?;
 
+    let safe_path = resolve_safe_media_path(Path::new(&library.root_path), Path::new(&file.path))
+        .map_err(map_hls_error)?;
+
+    let metadata = tokio::fs::metadata(&safe_path).await.map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            ApiError::not_found("media file not found on disk")
+        } else {
+            ApiError::internal(format!("failed to stat media file: {err}"))
+        }
+    })?;
+    let modified_nanos = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+
     let tracks = state.db.list_media_tracks(file.id).await?;
     let convert_dv_p7_to_81 = tracks
         .iter()
@@ -103,7 +121,8 @@ async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<Hl
 
     let cache_key = HlsSessionKey {
         file_id: file.id,
-        size_bytes: file.size_bytes,
+        size_bytes: metadata.len(),
+        modified_nanos,
         convert_dv_p7_to_81,
     };
 
@@ -118,13 +137,11 @@ async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<Hl
         convert_dv_p7_to_81,
         ..HlsOptions::default()
     };
-    let opened = open_hls_session(
-        Path::new(&library.root_path),
-        Path::new(&file.path),
-        options,
-    )
-    .await
-    .map_err(map_hls_error)?;
+    let opened =
+        tokio::task::spawn_blocking(move || HlsSession::open_with_options(&safe_path, options))
+            .await
+            .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
+            .map_err(map_hls_error)?;
     let session = Arc::new(opened);
 
     {

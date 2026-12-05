@@ -119,16 +119,15 @@ static RE_GARBAGE_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 static RE_HEX_OR_DIGITS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:[0-9]{5,}|0[0-9]+|[0-9a-f]{8,})$").expect("valid regex"));
 
-static RE_HARD_SAMPLE_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[.\s_\-\[\(])(?:sample|ncop\d*|nced\d*|rarbg|etrg)(?:$|[.\s_\-\]\)])")
-        .expect("valid regex")
-});
-
-static RE_EXTRA_OR_TRAILER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+static RE_SAMPLE_OR_TRAILER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[.\s_\-\[\(])(?:trailer\d*|teaser\d*|featurette\d*|proof)(?:$|[.\s_\-\]\)])",
+        r"(?i)(?:^|[.\s_\-\[\(])(?:sample|trailer\d*|teaser\d*|ncop\d*|nced\d*|featurette\d*|rarbg|etrg)(?:$|[.\s_\-\]\)])",
     )
     .expect("valid regex")
+});
+
+static RE_PROOF_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[.\s_\-\[\(])proof(?:$|[.\s_\-\]\)])").expect("valid regex")
 });
 
 static EDITION_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
@@ -332,14 +331,11 @@ fn is_unrecognized_stem(stem: &str) -> bool {
         return true;
     }
 
-    if RE_HARD_SAMPLE_TOKEN.is_match(stem) {
+    if RE_SAMPLE_OR_TRAILER_TOKEN.is_match(stem) {
         return true;
     }
 
-    if RE_EXTRA_OR_TRAILER_TOKEN.is_match(stem)
-        && !RE_SXXEXX.is_match(stem)
-        && !RE_NXNN.is_match(stem)
-    {
+    if RE_PROOF_TOKEN.is_match(stem) && !RE_SXXEXX.is_match(stem) && !RE_NXNN.is_match(stem) {
         return true;
     }
 
@@ -1257,9 +1253,10 @@ mod tests {
             Some("1080p"),
         );
 
-        // Proof directory and sample files with SxxExx must still be rejected.
+        // Proof directory, sample files, and trailers with SxxExx must still be rejected.
         assert_unrecognized("Silicon Valley/Proof/Silicon.Valley.S01E07.proof.mkv");
         assert_unrecognized("Silicon Valley/Sample/Silicon.Valley.S01E07.sample.mkv");
         assert_unrecognized("Silicon.Valley.S01E07.sample.mkv");
+        assert_unrecognized("Show.S01E01.Trailer.1080p.mkv");
     }
 }

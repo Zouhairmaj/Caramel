@@ -161,6 +161,10 @@ export interface CreateLibraryPayload {
   path: string;
 }
 
+export interface MetadataSettings {
+  tmdbConfigured: boolean;
+}
+
 /**
  * Guarantees Director / Creator always appears first in any cast row.
  */

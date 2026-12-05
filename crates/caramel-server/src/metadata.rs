@@ -1,6 +1,7 @@
 //! Metadata enrichment integration (`caramel-metadata`) and TMDB API key persistence.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use caramel_core::{CaramelResult, Library, MediaItem, MediaKind};
@@ -59,12 +60,25 @@ pub fn save_tmdb_api_key(data_dir: &Path, raw_key: &str) -> CaramelResult<bool> 
     }
 
     fs::create_dir_all(data_dir)?;
-    fs::write(&key_path, trimmed)?;
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&key_path)?;
+        file.write_all(trimmed.as_bytes())?;
+        // Ensure pre-existing files also tighten to 0600.
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut file = fs::File::create(&key_path)?;
+        file.write_all(trimmed.as_bytes())?;
     }
 
     Ok(true)
@@ -118,15 +132,39 @@ pub fn is_valid_artwork_filename(filename: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Returns `true` when `item` already carries resolved metadata (overview, external IDs, or cached artwork),
-/// allowing incremental library scans to skip unchanged items without redundant disk or TMDB lookups.
+/// Redact any `api_key=...` query parameters from error messages before logging so TMDB keys never leak.
 #[must_use]
-fn has_existing_metadata(item: &MediaItem) -> bool {
-    item.overview.is_some()
-        || item.tmdb_id.is_some()
-        || item.imdb_id.is_some()
-        || item.poster_path.is_some()
-        || item.backdrop_path.is_some()
+fn redact_secrets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.to_ascii_lowercase().find("api_key=") {
+        let value_start = idx + "api_key=".len();
+        out.push_str(&rest[..value_start]);
+        out.push_str("[REDACTED]");
+        let after = &rest[value_start..];
+        let value_end = after
+            .find(['&', ' ', '\t', '\r', '\n', '"', '\'', ')', ']'])
+            .unwrap_or(after.len());
+        rest = &after[value_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Returns `true` when `item` already carries resolved metadata, allowing incremental
+/// library scans to skip unchanged items without redundant disk or TMDB lookups.
+///
+/// When TMDB is configured, items that only have local artwork (no `overview`, `tmdb_id`,
+/// or `imdb_id` yet) are still eligible for TMDB enrichment.
+#[must_use]
+fn has_existing_metadata(item: &MediaItem, tmdb_configured: bool) -> bool {
+    let has_textual_or_external =
+        item.overview.is_some() || item.tmdb_id.is_some() || item.imdb_id.is_some();
+    if tmdb_configured {
+        has_textual_or_external
+    } else {
+        has_textual_or_external || item.poster_path.is_some() || item.backdrop_path.is_some()
+    }
 }
 
 /// Run `caramel-metadata` enrichment over all movies and series in `library`.
@@ -136,10 +174,15 @@ fn has_existing_metadata(item: &MediaItem) -> bool {
 /// repeat scans stay fast. Errors on individual items are logged and skipped so a single
 /// malformed `.nfo` or corrupt image never breaks a library scan.
 pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir: &Path) {
+    let tmdb_configured = is_tmdb_configured(data_dir);
     let resolver = match build_metadata_resolver(data_dir) {
         Ok(r) => r,
         Err(err) => {
-            warn!(library = %library.name, error = %err, "failed to initialize MetadataResolver; skipping enrichment");
+            warn!(
+                library = %library.name,
+                error = %redact_secrets(&err.to_string()),
+                "failed to initialize MetadataResolver; skipping enrichment"
+            );
             return;
         }
     };
@@ -155,7 +198,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
     let mut enriched_count = 0usize;
     let mut skipped_count = 0usize;
     for item in items {
-        if has_existing_metadata(&item) {
+        if has_existing_metadata(&item, tmdb_configured) {
             skipped_count += 1;
             continue;
         }
@@ -224,7 +267,7 @@ async fn resolve_movie_item(
             warn!(
                 media_id = %item.id,
                 title = %item.title,
-                error = %err,
+                error = %redact_secrets(&err.to_string()),
                 "movie metadata resolution failed"
             );
             None
@@ -249,7 +292,7 @@ async fn resolve_series_item(
             warn!(
                 media_id = %item.id,
                 title = %item.title,
-                error = %err,
+                error = %redact_secrets(&err.to_string()),
                 "series metadata resolution failed"
             );
             None
@@ -363,4 +406,47 @@ async fn persist_resolved_metadata(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn redacts_tmdb_api_key_from_error_urls() {
+        let raw = "error sending request for url (https://api.themoviedb.org/3/search/movie?api_key=super_secret_123&query=Dune)";
+        let redacted = redact_secrets(raw);
+        assert!(!redacted.contains("super_secret_123"));
+        assert!(redacted.contains("api_key=[REDACTED]&query=Dune"));
+    }
+
+    #[test]
+    fn has_existing_metadata_allows_tmdb_enrichment_for_artwork_only_items() {
+        let now = Utc::now();
+        let artwork_only = MediaItem {
+            id: Uuid::new_v4(),
+            library_id: Uuid::new_v4(),
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: "Dune".to_owned(),
+            sort_title: "Dune".to_owned(),
+            original_title: None,
+            year: Some(2021),
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: Some("/api/v1/artwork/abc_poster.webp".to_owned()),
+            backdrop_path: None,
+            added_at: now,
+            updated_at: now,
+        };
+        assert!(has_existing_metadata(&artwork_only, false));
+        assert!(!has_existing_metadata(&artwork_only, true));
+    }
 }

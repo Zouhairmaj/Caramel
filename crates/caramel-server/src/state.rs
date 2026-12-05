@@ -20,7 +20,8 @@ const HLS_SESSION_CACHE_CAPACITY: usize = 4;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HlsSessionKey {
     pub file_id: Uuid,
-    pub size_bytes: i64,
+    pub size_bytes: u64,
+    pub modified_nanos: u128,
     pub convert_dv_p7_to_81: bool,
 }
 

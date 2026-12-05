@@ -9,6 +9,7 @@ export const queryKeys = {
   mediaItem: (id: string) => ['media', 'item', id] as const,
   collections: ['collections'] as const,
   libraries: ['libraries'] as const,
+  metadataSettings: ['settings', 'metadata'] as const,
 };
 
 export function useServerStatus() {
@@ -107,6 +108,24 @@ export function useUpdateProgress() {
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.mediaAll });
       void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(variables.mediaId) });
+    },
+  });
+}
+
+export function useMetadataSettings() {
+  return useQuery({
+    queryKey: queryKeys.metadataSettings,
+    queryFn: () => caramelApi.getMetadataSettings(),
+    staleTime: 30_000,
+  });
+}
+
+export function useUpdateMetadataSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (tmdbApiKey: string) => caramelApi.updateMetadataSettings(tmdbApiKey),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
     },
   });
 }

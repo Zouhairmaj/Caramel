@@ -632,6 +632,13 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     let library_id = onboard_json["library"]["id"].as_str().unwrap().to_owned();
 
     // Verify GET/PUT /api/v1/settings/metadata persists TMDB key cleanly without leaking it.
+    // Account for host env vars (CARAMEL_TMDB_API_KEY / TMDB_API_KEY) so the test stays isolated.
+    let env_has_tmdb = ["CARAMEL_TMDB_API_KEY", "TMDB_API_KEY"]
+        .iter()
+        .any(|var| std::env::var(var).is_ok_and(|val| !val.trim().is_empty()));
+    let key_file = data_dir.path().join(".tmdb_api_key");
+    assert!(!key_file.exists());
+
     let res = app
         .clone()
         .oneshot(
@@ -645,7 +652,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let meta_settings = read_json(res.into_body()).await;
-    assert_eq!(meta_settings["tmdbConfigured"], json!(false));
+    assert_eq!(meta_settings["tmdbConfigured"], json!(env_has_tmdb));
 
     let res = app
         .clone()
@@ -668,8 +675,9 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     assert!(!saved_body.contains("test-secret-tmdb-key-123"));
     let saved_json: Value = serde_json::from_str(&saved_body).unwrap();
     assert_eq!(saved_json["tmdbConfigured"], json!(true));
+    assert!(key_file.is_file());
 
-    // Clear the test TMDB key before scanning so the scan runs 100% offline from local .nfo + poster.png.
+    // Clear the test TMDB key before scanning so the scan runs offline from local .nfo + poster.png.
     let res = app
         .clone()
         .oneshot(
@@ -684,6 +692,9 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    let cleared_json = read_json(res.into_body()).await;
+    assert_eq!(cleared_json["tmdbConfigured"], json!(env_has_tmdb));
+    assert!(!key_file.exists());
 
     // Scan library -> automatically enriches from local .nfo + poster.png.
     let res = app

@@ -10,6 +10,7 @@ import type {
   LibraryFolder,
   MediaItem,
   MediaType,
+  MetadataSettings,
   OnboardingPayload,
   ServerStatus,
 } from './types';
@@ -20,6 +21,7 @@ const LONG_REQUEST_TIMEOUT_MS = 300_000;
 const STORAGE_KEY_LIBRARIES = 'caramel.preview.libraries.v1';
 const STORAGE_KEY_STATUS = 'caramel.preview.status.v1';
 const STORAGE_KEY_PROGRESS = 'caramel.preview.progress.v1';
+const STORAGE_KEY_TMDB = 'caramel.settings.tmdb_key.v1';
 
 class ApiUnavailableError extends Error {
   constructor(message: string) {
@@ -337,5 +339,42 @@ export const caramelApi = {
       method: 'POST',
       body: JSON.stringify({ currentPassword, nextPassword }),
     });
+  },
+
+  async getMetadataSettings(): Promise<MetadataSettings> {
+    try {
+      return await fetchJson<MetadataSettings>('/settings/metadata');
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      let saved = '';
+      try {
+        saved = window.localStorage.getItem(STORAGE_KEY_TMDB) ?? '';
+      } catch {
+        // Ignore storage errors in private browsing.
+      }
+      return { tmdbConfigured: saved.trim().length > 0 };
+    }
+  },
+
+  async updateMetadataSettings(tmdbApiKey: string): Promise<MetadataSettings> {
+    const trimmed = tmdbApiKey.trim();
+    try {
+      return await fetchJson<MetadataSettings>('/settings/metadata', {
+        method: 'PUT',
+        body: JSON.stringify({ tmdbApiKey: trimmed }),
+      });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      try {
+        if (trimmed) {
+          window.localStorage.setItem(STORAGE_KEY_TMDB, trimmed);
+        } else {
+          window.localStorage.removeItem(STORAGE_KEY_TMDB);
+        }
+      } catch {
+        // Ignore storage errors in private browsing.
+      }
+      return { tmdbConfigured: trimmed.length > 0 };
+    }
   },
 };
