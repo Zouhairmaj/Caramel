@@ -1,178 +1,144 @@
 import { Link } from '@tanstack/react-router';
-import { Layers, Play } from 'lucide-react';
-import { formatRemaining, type Collection, type MediaItem } from '@/api/types';
+import { Check } from 'lucide-react';
+import { formatRemaining, type MediaItem } from '@/api/types';
+import {
+  getMediaBackdropUrl,
+  getMediaPosterUrl,
+  getProgressRatio,
+  isItemWatched,
+} from '@/lib/viewModel';
 import { MediaArtwork } from './MediaArtwork';
 
-interface PosterCardProps {
+interface MediaCardProps {
   item: MediaItem;
-  className?: string;
+  variant?: 'poster' | 'landscape';
+  showTypeBadge?: boolean;
+  fluid?: boolean;
 }
 
-export function PosterCard({ item, className = '' }: PosterCardProps) {
+export function MediaCard({
+  item,
+  variant = 'poster',
+  showTypeBadge = false,
+  fluid = false,
+}: MediaCardProps) {
+  const ratio = getProgressRatio(item);
+  const watched = isItemWatched(item);
+  const inProgress = ratio > 0.02 && !watched;
+
+  if (variant === 'landscape') {
+    const activeEp = item.episodes?.find(
+      (ep) => ep.progressSeconds && ep.progressSeconds < ep.durationSeconds * 0.92,
+    );
+    const epRatio =
+      activeEp && activeEp.progressSeconds
+        ? Math.min(1, activeEp.progressSeconds / activeEp.durationSeconds)
+        : ratio;
+
+    const subtitle = activeEp
+      ? `S${activeEp.seasonNumber} · E${activeEp.episodeNumber} · ${formatRemaining(
+          activeEp.durationSeconds,
+          activeEp.progressSeconds ?? 0,
+        )}`
+      : item.progressSeconds
+        ? formatRemaining(item.durationSeconds, item.progressSeconds)
+        : `${item.year}`;
+
+    return (
+      <Link
+        to="/play/$id"
+        params={{ id: item.id }}
+        search={activeEp ? { episode: activeEp.id } : {}}
+        className="group block w-[300px] shrink-0"
+      >
+        <div className="relative h-[169px] w-[300px] overflow-hidden rounded-[11px] bg-[#141416] transition-transform duration-300 group-hover:scale-[1.02]">
+          <MediaArtwork
+            src={getMediaBackdropUrl(item)}
+            alt={item.title}
+            art={item.art}
+            variant="landscape"
+          />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[60px] bg-gradient-to-t from-black/75 to-transparent" />
+          <div className="absolute inset-x-3 bottom-2.5 h-[3px] overflow-hidden rounded-[2px] bg-white/22">
+            <div
+              className="h-full rounded-[2px] bg-[#F0A04B]"
+              style={{ width: `${Math.max(4, Math.round(epRatio * 100))}%` }}
+            />
+          </div>
+        </div>
+
+        <div className="mt-2.5">
+          <p className="truncate text-[14px] leading-[1.3] font-semibold text-white group-hover:text-white">
+            {item.title}
+          </p>
+          <p className="mt-0.5 truncate text-[12px] text-white/48">{subtitle}</p>
+        </div>
+      </Link>
+    );
+  }
+
+  const unwatchedCount =
+    item.type === 'show' && item.episodeCount && !watched ? item.episodeCount : undefined;
+
+  const metaLine =
+    item.type === 'show'
+      ? `Series · ${item.seasonCount ?? 1} ${(item.seasonCount ?? 1) === 1 ? 'season' : 'seasons'}`
+      : `Movie · ${item.year}`;
+
   return (
     <Link
       to="/media/$id"
       params={{ id: item.id }}
-      className={`group block shrink-0 transition-transform duration-300 ease-out hover:-translate-y-1 ${className}`}
+      className={`group block ${fluid ? 'w-full' : 'w-[168px] shrink-0'}`}
     >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#141416] shadow-[0_14px_36px_rgba(0,0,0,0.45)] transition-all duration-300 group-hover:border-white/25 group-hover:shadow-[0_20px_48px_rgba(0,0,0,0.65)]">
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[10px] bg-[#141416] transition-transform duration-300 group-hover:scale-[1.02]">
         <MediaArtwork
-          src={item.posterUrl}
+          src={getMediaPosterUrl(item)}
           alt={item.title}
           art={item.art}
           variant="poster"
           title={item.title}
-          subtitle={`${item.year} · ${item.specs.resolution}`}
-          className="transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+          subtitle={String(item.year)}
         />
 
-        {/* Top subtle technical indicator */}
-        <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
-          {item.specs.hdr !== 'SDR' && (
-            <span className="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/90 backdrop-blur-md">
-              {item.specs.hdr === 'Dolby Vision' ? 'DV' : item.specs.hdr}
-            </span>
-          )}
-          <span className="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/90 backdrop-blur-md">
-            {item.specs.resolution}
+        {showTypeBadge && item.type === 'show' && (
+          <span className="absolute top-2 left-2 rounded-[5px] bg-black/65 px-1.5 py-0.5 text-[10px] font-bold tracking-[0.06em] text-white/90 uppercase backdrop-blur-md">
+            Series
           </span>
-        </div>
+        )}
 
-        {/* Subtle Direct Play dot */}
-        {item.specs.directPlay && (
-          <div
-            title="Direct Play Ready"
-            className="absolute top-3 left-3 h-2 w-2 rounded-full bg-[#5BC883] ring-4 ring-black/40"
-          />
+        {watched && (
+          <span
+            title="Watched"
+            className="absolute top-2 right-2 flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#F0A04B] text-[#0A0A0B] shadow-md"
+          >
+            <Check className="h-3 w-3" strokeWidth={3} />
+          </span>
+        )}
+
+        {!watched && unwatchedCount && unwatchedCount > 0 && item.type === 'show' && (
+          <span className="absolute top-2 right-2 flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-[#141416]/85 px-1.5 text-[11px] font-semibold text-white backdrop-blur-md">
+            {unwatchedCount}
+          </span>
+        )}
+
+        {inProgress && (
+          <>
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[56px] bg-gradient-to-t from-black/75 to-transparent" />
+            <div className="absolute inset-x-2.5 bottom-2.5 h-[3px] overflow-hidden rounded-[2px] bg-white/22">
+              <div
+                className="h-full rounded-[2px] bg-[#F0A04B]"
+                style={{ width: `${Math.max(5, Math.round(ratio * 100))}%` }}
+              />
+            </div>
+          </>
         )}
       </div>
 
-      <div className="mt-2.5 px-0.5">
-        <h3 className="truncate text-sm font-medium text-white/95 transition-colors group-hover:text-white">
-          {item.title}
-        </h3>
-        <p className="mt-0.5 truncate text-xs text-white/50">
-          {item.year}
-          {item.type === 'show' && item.seasonCount
-            ? ` · ${item.seasonCount} ${item.seasonCount === 1 ? 'Season' : 'Seasons'}`
-            : ` · ${item.genres[0] ?? 'Cinema'}`}
-        </p>
+      <div className="mt-2.5">
+        <p className="truncate text-[14px] leading-[1.3] font-semibold text-white">{item.title}</p>
+        <p className="mt-0.5 truncate text-[12px] text-white/48">{metaLine}</p>
       </div>
     </Link>
-  );
-}
-
-interface ContinueWatchingCardProps {
-  item: MediaItem;
-}
-
-export function ContinueWatchingCard({ item }: ContinueWatchingCardProps) {
-  const activeEpisode =
-    item.type === 'show' && item.episodes && item.episodes.length > 0
-      ? item.episodes.find(
-          (ep) =>
-            typeof ep.progressSeconds === 'number' &&
-            ep.progressSeconds > 0 &&
-            ep.progressSeconds < ep.durationSeconds - 60,
-        ) ?? item.episodes[0]
-      : undefined;
-
-  const duration = activeEpisode?.durationSeconds ?? item.durationSeconds;
-  const progress = activeEpisode?.progressSeconds ?? item.progressSeconds ?? 0;
-  const pct = Math.min(98, Math.max(4, Math.round((progress / Math.max(1, duration)) * 100)));
-
-  const episodeLabel = activeEpisode
-    ? `S${activeEpisode.seasonNumber} · E${activeEpisode.episodeNumber}`
-    : item.specs.resolution;
-
-  return (
-    <Link
-      to="/play/$id"
-      params={{ id: item.id }}
-      search={activeEpisode ? { episode: activeEpisode.id } : undefined}
-      className="group block w-[300px] shrink-0 sm:w-[340px]"
-    >
-      <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#141416] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition-all duration-300 group-hover:border-white/25">
-        <MediaArtwork
-          src={item.backdropUrl}
-          alt={item.title}
-          art={item.art}
-          variant="landscape"
-          className="transition-transform duration-500 ease-out group-hover:scale-[1.04]"
-        />
-
-        {/* Subtle bottom gradient for legibility */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
-
-        {/* Play badge on hover */}
-        <div className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/90 text-[#0A0A0B] shadow-lg backdrop-blur-md transition-transform duration-200 group-hover:scale-105">
-            <Play className="ml-0.5 h-5 w-5 fill-current" />
-          </div>
-        </div>
-
-        {/* Bottom metadata + subtle #F0A04B progress bar */}
-        <div className="absolute inset-x-0 bottom-0 p-3.5">
-          <div className="flex items-end justify-between gap-2">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-white">{item.title}</p>
-              <p className="mt-0.5 text-xs text-white/60">
-                {episodeLabel} · {formatRemaining(duration, progress)}
-              </p>
-            </div>
-            {item.specs.directPlay && (
-              <span className="shrink-0 rounded bg-[#5BC883]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#5BC883]">
-                Direct Play
-              </span>
-            )}
-          </div>
-
-          <div className="mt-2.5 h-1 w-full overflow-hidden rounded-full bg-white/20">
-            <div
-              className="h-full rounded-full bg-[#F0A04B] transition-all duration-300"
-              style={{ width: `${pct}%` }}
-            />
-          </div>
-        </div>
-      </div>
-    </Link>
-  );
-}
-
-interface CollectionCardProps {
-  collection: Collection;
-  onSelect: (collection: Collection) => void;
-}
-
-export function CollectionCard({ collection, onSelect }: CollectionCardProps) {
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect(collection)}
-      className="group relative block w-[290px] shrink-0 text-left sm:w-[330px]"
-    >
-      <div className="relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#141416] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition-all duration-300 group-hover:-translate-y-0.5 group-hover:border-white/25">
-        <MediaArtwork
-          src={collection.backdropUrl}
-          alt={collection.title}
-          art={collection.art}
-          variant="landscape"
-          className="transition-transform duration-500 ease-out group-hover:scale-[1.04]"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-black/10" />
-
-        <div className="absolute top-3 left-3 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-2.5 py-1 text-[11px] font-medium text-white/85 backdrop-blur-md">
-          <Layers className="h-3 w-3 text-[#F0A04B]" />
-          Collection
-        </div>
-
-        <div className="absolute inset-x-0 bottom-0 p-4">
-          <h3 className="text-base font-semibold tracking-tight text-white">
-            {collection.title}
-          </h3>
-          <p className="mt-0.5 text-xs text-white/65">{collection.subtitle}</p>
-        </div>
-      </div>
-    </button>
   );
 }

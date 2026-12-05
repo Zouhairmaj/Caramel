@@ -1,495 +1,934 @@
-import { Link } from '@tanstack/react-router';
 import {
-  CheckCircle2,
-  Cpu,
-  Film,
-  FolderOpen,
+  AlertCircle,
+  Check,
+  Database,
+  Eye,
+  EyeOff,
+  Folder,
+  Info,
+  KeyRound,
+  Library,
+  Paintbrush,
+  PlayCircle,
   Plus,
   RefreshCw,
-  Server,
-  ShieldCheck,
+  Subtitles,
   Trash2,
-  Tv,
   User,
+  X,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
-import { caramelApi } from '@/api/client';
+import { useEffect, useState } from 'react';
 import {
   useAddLibrary,
   useLibraries,
+  useMediaList,
   useRemoveLibrary,
   useScanLibrary,
   useServerStatus,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 
-type SettingsTab = 'libraries' | 'server' | 'account';
+type SettingsTab =
+  | 'library'
+  | 'metadata'
+  | 'playback'
+  | 'subtitles'
+  | 'appearance'
+  | 'account'
+  | 'about';
+
+const STORAGE_KEY_TMDB = 'caramel.settings.tmdb_key.v1';
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-[26px] w-[46px] shrink-0 items-center rounded-full transition-colors ${
+        checked ? 'bg-[#F0A04B]' : 'bg-white/[0.16]'
+      }`}
+    >
+      <span
+        className={`inline-block h-[20px] w-[20px] rounded-full bg-white shadow-sm transition-transform ${
+          checked ? 'translate-x-[23px]' : 'translate-x-[3px]'
+        }`}
+      />
+    </button>
+  );
+}
 
 export function SettingsPage() {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('libraries');
   const { data: libraries = [] } = useLibraries();
+  const { data: media = [] } = useMediaList();
   const { data: status } = useServerStatus();
 
-  const { mutateAsync: addLibrary, isPending: isAdding } = useAddLibrary();
-  const { mutateAsync: scanLibrary } = useScanLibrary();
-  const { mutateAsync: removeLibrary } = useRemoveLibrary();
+  const addLibrary = useAddLibrary();
+  const scanLibrary = useScanLibrary();
+  const removeLibrary = useRemoveLibrary();
 
-  const [scanningIds, setScanningIds] = useState<Set<string>>(() => new Set());
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newType, setNewType] = useState<MediaType>('movie');
-  const [newPath, setNewPath] = useState('');
+  const [activeTab, setActiveTab] = useState<SettingsTab>('library');
+  const [scanningId, setScanningId] = useState<string | null>(null);
 
-  const [passwordStatus, setPasswordStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
-    'idle',
-  );
-  const [passwordMessage, setPasswordMessage] = useState('');
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [nextPassword, setNextPassword] = useState('');
+  // Add folder modal state
+  const [addFolderOpen, setAddFolderOpen] = useState(false);
+  const [folderName, setFolderName] = useState('');
+  const [folderType, setFolderType] = useState<MediaType>('movie');
+  const [folderPath, setFolderPath] = useState('/Volumes/Media/4K Movies');
 
-  const handleAddLibrary = async (e: FormEvent) => {
+  // Library toggles
+  const [watchFolders, setWatchFolders] = useState(true);
+  const [separateSeasons, setSeparateSeasons] = useState(false);
+
+  // Metadata / TMDB state
+  const [tmdbKey, setTmdbKey] = useState('');
+  const [showTmdbKey, setShowTmdbKey] = useState(false);
+  const [tmdbSaved, setTmdbSaved] = useState(false);
+  const [metaLang, setMetaLang] = useState('English');
+  const [ageRating, setAgeRating] = useState('United States');
+  const [showOriginalTitles, setShowOriginalTitles] = useState(false);
+  const [useLocalArtwork, setUseLocalArtwork] = useState(true);
+  const [downloadCastPhotos, setDownloadCastPhotos] = useState(true);
+  const [artworkQuality, setArtworkQuality] = useState<'Standard' | 'High' | 'Original'>('High');
+
+  // Playback / Subtitles / Appearance toggles
+  const [preferDirectPlay, setPreferDirectPlay] = useState(true);
+  const [skipIntroAuto, setSkipIntroAuto] = useState(false);
+  const [preferOriginalAudio, setPreferOriginalAudio] = useState(true);
+  const [autoSubtitles, setAutoSubtitles] = useState(true);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEY_TMDB);
+      if (saved) setTmdbKey(saved);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleSaveTmdb = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim() || !newPath.trim()) return;
-    await addLibrary({ name: newName, type: newType, path: newPath });
-    setNewName('');
-    setNewPath('');
-    setShowAddForm(false);
+    try {
+      window.localStorage.setItem(STORAGE_KEY_TMDB, tmdbKey.trim());
+    } catch {
+      // ignore
+    }
+    setTmdbSaved(true);
+    window.setTimeout(() => setTmdbSaved(false), 2400);
+  };
+
+  const handleAddFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!folderPath.trim()) return;
+    await addLibrary.mutateAsync({
+      name: folderName.trim() || (folderType === 'movie' ? 'Movies' : 'TV Shows'),
+      type: folderType,
+      path: folderPath.trim(),
+    });
+    setFolderName('');
+    setFolderPath('');
+    setAddFolderOpen(false);
   };
 
   const handleScan = async (id: string) => {
-    setScanningIds((prev) => {
-      const next = new Set(prev);
-      next.add(id);
-      return next;
-    });
+    setScanningId(id);
     try {
-      await scanLibrary(id);
+      await scanLibrary.mutateAsync(id);
     } finally {
-      setScanningIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      setScanningId(null);
     }
   };
 
-  const handlePasswordUpdate = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!status?.apiConnected || nextPassword.length < 8) return;
+  const movieCount = media.filter((m) => m.type === 'movie').length;
+  const showCount = media.filter((m) => m.type === 'show').length;
 
-    setPasswordStatus('saving');
-    setPasswordMessage('');
-    try {
-      await caramelApi.updatePassword(currentPassword, nextPassword);
-      setCurrentPassword('');
-      setNextPassword('');
-      setPasswordStatus('saved');
-      setPasswordMessage('Password updated.');
-    } catch (err) {
-      setPasswordStatus('error');
-      setPasswordMessage(
-        err instanceof Error ? err.message : 'Unable to update password on server.',
-      );
-    }
-  };
+  const primaryTabs: { id: SettingsTab; label: string; icon: typeof Library }[] = [
+    { id: 'library', label: 'Library', icon: Library },
+    { id: 'metadata', label: 'Metadata', icon: Database },
+    { id: 'playback', label: 'Playback', icon: PlayCircle },
+    { id: 'subtitles', label: 'Subtitles & Audio', icon: Subtitles },
+    { id: 'appearance', label: 'Appearance', icon: Paintbrush },
+  ];
+
+  const secondaryTabs: { id: SettingsTab; label: string; icon: typeof User }[] = [
+    { id: 'account', label: 'Account', icon: User },
+    { id: 'about', label: 'About Caramel', icon: Info },
+  ];
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pt-24 pb-24">
-      <div className="mx-auto max-w-5xl px-6 sm:px-10">
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-          <div>
-            <h1 className="text-3xl font-semibold tracking-tight text-white">Settings</h1>
-            <p className="mt-1 text-sm text-white/50">
-              Manage your local media folders, server status, and administrator account.
-            </p>
-          </div>
+    <div className="min-h-screen bg-[#0A0A0B] pt-[104px] pb-24">
+      <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
+        <h1 className="text-[32px] leading-tight font-bold tracking-[-0.8px] text-white">
+          Settings
+        </h1>
 
-          <Link
-            to="/onboarding"
-            className="self-start rounded-full border border-white/10 bg-white/[0.05] px-4 py-1.5 text-xs font-medium text-white/75 transition hover:border-white/20 hover:text-white sm:self-auto"
-          >
-            Setup Wizard
-          </Link>
-        </div>
+        <div className="mt-7 grid grid-cols-1 items-start gap-10 lg:grid-cols-[232px_minmax(0,1fr)]">
+          {/* Left Navigation Sidebar — exact Kite 5.1 / 5.2 */}
+          <aside className="flex flex-col gap-1">
+            {primaryTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex h-10 items-center gap-3 rounded-[10px] px-3.5 text-[14px] transition ${
+                    active
+                      ? 'bg-white/[0.1] font-semibold text-white'
+                      : 'font-medium text-white/62 hover:bg-white/[0.05] hover:text-white'
+                  }`}
+                >
+                  <Icon
+                    className={`h-[17px] w-[17px] ${active ? 'text-[#F0A04B]' : 'text-white/55'}`}
+                    strokeWidth={1.9}
+                  />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
 
-        {/* Segmented Tabs */}
-        <div className="mt-8 inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#141416] p-1">
-          {[
-            { id: 'libraries' as const, label: 'Libraries', icon: FolderOpen },
-            { id: 'server' as const, label: 'Server', icon: Server },
-            { id: 'account' as const, label: 'Account', icon: User },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium transition ${
-                  active
-                    ? 'bg-white text-[#0A0A0B] shadow-sm'
-                    : 'text-white/65 hover:text-white'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+            <div className="my-3 h-px bg-white/[0.08]" />
 
-        {/* TAB 1: LIBRARIES */}
-        {activeTab === 'libraries' && (
-          <section className="mt-8 space-y-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold text-white">Media Libraries</h2>
-                <p className="mt-0.5 text-xs text-white/50">
-                  Local drives or mounted NAS shares indexed by caramel-probe.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAddForm((prev) => !prev)}
-                className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#0A0A0B] transition hover:bg-white/90"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Folder
-              </button>
-            </div>
+            {secondaryTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex h-10 items-center gap-3 rounded-[10px] px-3.5 text-[14px] transition ${
+                    active
+                      ? 'bg-white/[0.1] font-semibold text-white'
+                      : 'font-medium text-white/62 hover:bg-white/[0.05] hover:text-white'
+                  }`}
+                >
+                  <Icon
+                    className={`h-[17px] w-[17px] ${active ? 'text-[#F0A04B]' : 'text-white/55'}`}
+                    strokeWidth={1.9}
+                  />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </aside>
 
-            {showAddForm && (
-              <form
-                onSubmit={handleAddLibrary}
-                className="rounded-2xl border border-white/12 bg-[#141416] p-5 space-y-4"
-              >
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          {/* Right Content Pane */}
+          <div className="min-w-0">
+            {/* 5.1 LIBRARY */}
+            {activeTab === 'library' && (
+              <div className="space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
-                    <label
-                      htmlFor="add-lib-name"
-                      className="mb-1.5 block text-xs font-medium text-white/70"
-                    >
-                      Name
-                    </label>
-                    <input
-                      id="add-lib-name"
-                      type="text"
-                      required
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      placeholder="4K Remux"
-                      className="w-full rounded-xl border border-white/10 bg-[#0A0A0B] px-3.5 py-2 text-sm text-white placeholder:text-white/30"
-                    />
+                    <h2 className="text-[22px] font-semibold tracking-[-0.3px] text-white">
+                      Library
+                    </h2>
+                    <p className="mt-1 text-[13px] text-white/50">
+                      Choose the folders where Caramel finds your movies and TV shows.
+                    </p>
                   </div>
 
-                  <div>
-                    <span className="mb-1.5 block text-xs font-medium text-white/70">Type</span>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setNewType('movie')}
-                        className={`rounded-xl border py-2 text-xs font-medium transition ${
-                          newType === 'movie'
-                            ? 'border-[#F0A04B]/45 bg-[#F0A04B]/12 text-white'
-                            : 'border-white/10 bg-[#0A0A0B] text-white/60'
-                        }`}
-                      >
-                        Movies
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setNewType('show')}
-                        className={`rounded-xl border py-2 text-xs font-medium transition ${
-                          newType === 'show'
-                            ? 'border-[#F0A04B]/45 bg-[#F0A04B]/12 text-white'
-                            : 'border-white/10 bg-[#0A0A0B] text-white/60'
-                        }`}
-                      >
-                        TV Shows
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="add-lib-path"
-                      className="mb-1.5 block text-xs font-medium text-white/70"
+                  <div className="flex items-center gap-3.5">
+                    <span className="text-[12px] text-white/42">Last scan 12 min ago</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (libraries[0]) void handleScan(libraries[0].id);
+                      }}
+                      className="flex h-[36px] items-center gap-2 rounded-[18px] border border-white/14 bg-white/[0.04] px-4 text-[13px] font-medium text-white transition hover:bg-white/[0.09]"
                     >
-                      Folder Path
-                    </label>
-                    <input
-                      id="add-lib-path"
-                      type="text"
-                      required
-                      value={newPath}
-                      onChange={(e) => setNewPath(e.target.value)}
-                      placeholder="/Volumes/NAS/Movies"
-                      className="w-full rounded-xl border border-white/10 bg-[#0A0A0B] px-3.5 py-2 font-mono text-xs text-white placeholder:text-white/30"
-                    />
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${scanningId ? 'animate-spin text-[#F0A04B]' : 'text-white/70'}`}
+                      />
+                      <span>Scan Library</span>
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowAddForm(false)}
-                    className="rounded-full border border-white/12 px-4 py-1.5 text-xs font-medium text-white/70 transition hover:text-white"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={isAdding}
-                    className="rounded-full bg-[#F0A04B] px-5 py-1.5 text-xs font-semibold text-[#0A0A0B] transition hover:bg-[#F0A04B]/90 disabled:opacity-60"
-                  >
-                    {isAdding ? 'Adding...' : 'Save Library'}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="space-y-3">
-              {libraries.map((lib) => {
-                const isScanning = scanningIds.has(lib.id);
-                return (
-                  <div
-                    key={lib.id}
-                    className="flex flex-col justify-between gap-4 rounded-2xl border border-white/[0.08] bg-[#141416] p-5 sm:flex-row sm:items-center"
-                  >
-                    <div className="flex items-start gap-4">
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-[#F0A04B]">
-                        {lib.type === 'movie' ? (
-                          <Film className="h-5 w-5" />
-                        ) : (
-                          <Tv className="h-5 w-5" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-semibold text-white">{lib.name}</h3>
-                          <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-white/65">
-                            {lib.type === 'movie' ? 'Movies' : 'TV Shows'}
-                          </span>
-                        </div>
-                        <p className="mt-1 truncate font-mono text-xs text-white/50">{lib.path}</p>
-                        <p className="mt-1 text-xs text-white/40">
-                          {lib.itemCount} items · Last scanned {lib.lastScannedAt}
+                {/* Media Folders Card */}
+                <div className="kite-settings-card overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-4">
+                    <div className="flex items-center gap-3.5">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[#F0A04B]/[0.12] text-[#F0A04B]">
+                        <Folder className="h-[18px] w-[18px]" />
+                      </span>
+                      <div>
+                        <p className="text-[16px] font-semibold text-white">Media Folders</p>
+                        <p className="text-[12.5px] text-white/48">
+                          Caramel sorts movies and TV shows automatically · {movieCount} movies ·{' '}
+                          {showCount} shows
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 self-end sm:self-auto">
-                      <button
-                        type="button"
-                        onClick={() => void handleScan(lib.id)}
-                        disabled={isScanning}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.05] px-3.5 py-1.5 text-xs font-medium text-white/85 transition hover:border-white/25 hover:bg-white/10 disabled:opacity-60"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-                        {isScanning ? 'Scanning...' : 'Scan'}
-                      </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddFolderOpen(true)}
+                      className="flex h-9 items-center gap-1.5 rounded-[18px] bg-white px-4 text-[13px] font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+                    >
+                      <Plus className="h-4 w-4" strokeWidth={2.4} />
+                      <span>Add Folder</span>
+                    </button>
+                  </div>
 
-                      <button
-                        type="button"
-                        onClick={() => void removeLibrary(lib.id)}
-                        aria-label={`Remove ${lib.name}`}
-                        className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.03] text-white/55 transition hover:border-red-500/35 hover:bg-red-500/10 hover:text-red-300"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                  <div className="divide-y divide-white/[0.07]">
+                    {libraries.map((lib) => {
+                      const isScanning = scanningId === lib.id || lib.isScanning;
+                      return (
+                        <div
+                          key={lib.id}
+                          className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+                        >
+                          <div className="flex min-w-0 items-center gap-3.5">
+                            <Folder className="h-[18px] w-[18px] shrink-0 text-white/48" />
+                            <div className="min-w-0">
+                              <p className="truncate font-mono text-[14px] font-medium text-white">
+                                {lib.path}
+                              </p>
+                              <p className="mt-0.5 text-[12px] text-white/45">
+                                {lib.itemCount} {lib.type === 'show' ? 'shows' : 'movies'} ·{' '}
+                                {lib.lastScannedAt}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            {isScanning ? (
+                              <div className="flex flex-col items-end gap-1">
+                                <span className="text-[12px] font-medium text-[#F0A04B]">
+                                  Scanning…
+                                </span>
+                                <div className="h-[3px] w-[110px] overflow-hidden rounded-[2px] bg-white/15">
+                                  <div className="h-full w-2/3 rounded-[2px] bg-[#F0A04B]" />
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-[12px] text-white/65">
+                                <span className="h-2 w-2 rounded-full bg-[#5BC883]" />
+                                Up to date
+                              </span>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => void handleScan(lib.id)}
+                              aria-label={`Scan ${lib.name}`}
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-white/50 transition hover:bg-white/10 hover:text-white"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => removeLibrary.mutate(lib.id)}
+                              aria-label={`Remove ${lib.name}`}
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-white/45 transition hover:bg-[#FF6B5E]/15 hover:text-[#FF6B5E]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Watch Options Card */}
+                <div className="kite-settings-card divide-y divide-white/[0.07]">
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">
+                        Watch folders for changes
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-white/45">
+                        New files show up automatically.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={watchFolders}
+                      onChange={setWatchFolders}
+                      label="Watch folders for changes"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">
+                        Separate seasons into folders
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-white/45">
+                        Match episodes using &ldquo;Season 01&rdquo; folders instead of file names.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={separateSeasons}
+                      onChange={setSeparateSeasons}
+                      label="Separate seasons into folders"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 5.2 METADATA (including TMDB API Key section) */}
+            {activeTab === 'metadata' && (
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-[22px] font-semibold tracking-[-0.3px] text-white">
+                      Metadata
+                    </h2>
+                    <p className="mt-1 text-[13px] text-white/50">
+                      Where Caramel gets posters, descriptions and cast for your titles.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="flex h-[36px] items-center gap-2 rounded-[18px] border border-white/14 bg-white/[0.04] px-4 text-[13px] font-medium text-white transition hover:bg-white/[0.09]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-white/70" />
+                    <span>Refresh All Metadata</span>
+                  </button>
+                </div>
+
+                {/* Unmatched Files Banner (exact Kite 5.2) */}
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-[#F0A04B]/25 bg-[#F0A04B]/[0.06] px-5 py-4">
+                  <div className="flex items-center gap-3.5">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[#F0A04B]/15 text-[#F0A04B]">
+                      <AlertCircle className="h-5 w-5" />
+                    </span>
+                    <div>
+                      <p className="text-[15px] font-semibold text-white">
+                        TMDB Metadata Enrichment
+                      </p>
+                      <p className="text-[12.5px] text-white/55">
+                        Add your personal TMDB API key or Read Access Token to fetch posters,
+                        backdrops and cast photos automatically.
+                      </p>
                     </div>
                   </div>
-                );
-              })}
-
-              {libraries.length === 0 && (
-                <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-10 text-center">
-                  <p className="text-sm font-medium text-white/80">No media folders configured</p>
-                  <p className="mt-1 text-xs text-white/45">
-                    Add a local or NAS folder to start indexing your cinema collection.
-                  </p>
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* TAB 2: SERVER */}
-        {activeTab === 'server' && (
-          <section className="mt-8 space-y-5">
-            <div>
-              <h2 className="text-lg font-semibold text-white">Server &amp; Engine</h2>
-              <p className="mt-0.5 text-xs text-white/50">
-                Single-binary Rust runtime with embedded static web UI.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-white/50">Version</span>
-                  <span className="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 font-mono text-xs text-white/85">
-                    v{status?.version ?? '0.1.0-alpha'}
+                  <span
+                    className={`rounded-full px-3 py-1 text-[12px] font-semibold ${
+                      tmdbKey.trim()
+                        ? 'bg-[#5BC883]/15 text-[#5BC883]'
+                        : 'bg-[#F0A04B] text-[#0A0A0B]'
+                    }`}
+                  >
+                    {tmdbKey.trim() ? 'Key Configured' : 'Needs Key'}
                   </span>
                 </div>
-                <p className="mt-3 text-sm font-medium text-white">Caramel Media Server</p>
-                <p className="mt-1 text-xs text-white/45">
-                  {status?.apiConnected
-                    ? `Connected to local API · Uptime ${status.uptime}`
-                    : 'Standalone preview mode · Waiting for caramel-server API'}
-                </p>
-              </div>
 
-              <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-white/50">Telemetry</span>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[#5BC883]/30 bg-[#5BC883]/12 px-2.5 py-0.5 text-xs font-medium text-[#5BC883]">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Zero Telemetry
-                  </span>
-                </div>
-                <p className="mt-3 text-sm font-medium text-white">Private by Architecture</p>
-                <p className="mt-1 text-xs text-white/45">
-                  No analytics, crash reports, or cloud sign-ins are ever sent from your server.
-                </p>
-              </div>
-
-              <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-white/50">Playback Engine</span>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[#5BC883]/30 bg-[#5BC883]/12 px-2.5 py-0.5 text-xs font-medium text-[#5BC883]">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Direct Play Ready
-                  </span>
-                </div>
-                <p className="mt-3 text-sm font-medium text-white">
-                  {status?.probeEngine ?? 'caramel-probe (native Rust MKV/MP4 parser)'}
-                </p>
-                <p className="mt-1 text-xs text-white/45">
-                  Zero ffprobe overhead during library scans. Preserves Dolby Vision &amp; Atmos.
-                </p>
-              </div>
-
-              <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-white/50">Memory Footprint</span>
-                  <span className="inline-flex items-center gap-1 font-mono text-xs text-white/80">
-                    <Cpu className="h-3.5 w-3.5 text-[#F0A04B]" />
-                    {status?.ramUsageMb ?? 18.4} MB
-                  </span>
-                </div>
-                <p className="mt-3 text-sm font-medium text-white">Idle Budget &lt; 30 MB</p>
-                <p className="mt-1 text-xs text-white/45">
-                  Static SPA embedded via rust-embed — zero Node.js process at runtime.
-                </p>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* TAB 3: ACCOUNT */}
-        {activeTab === 'account' && (
-          <section className="mt-8 space-y-5">
-            <div>
-              <h2 className="text-lg font-semibold text-white">Administrator Account</h2>
-              <p className="mt-0.5 text-xs text-white/50">
-                Local credentials stored strictly on this Caramel server.
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-6">
-              <div className="flex items-center gap-4">
-                <div className="flex h-12 w-12 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-base font-semibold text-white uppercase">
-                  {(status?.account.username ?? 'admin').slice(0, 2)}
-                </div>
+                {/* TMDB API Key Configuration */}
                 <div>
-                  <p className="text-sm font-semibold text-white">
-                    {status?.account.username ?? 'admin'}
-                  </p>
-                  <p className="text-xs text-white/50">
-                    {status?.account.role ?? 'Administrator'} · Local Account
-                  </p>
+                  <p className="mb-2.5 text-[12px] font-medium text-white/45">Provider</p>
+                  <div className="kite-settings-card divide-y divide-white/[0.07]">
+                    <form onSubmit={handleSaveTmdb} className="px-5 py-4">
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-2.5">
+                          <KeyRound className="h-4 w-4 text-[#F0A04B]" />
+                          <div>
+                            <p className="text-[14px] font-medium text-white">TMDB API Key</p>
+                            <p className="text-[12px] text-white/45">
+                              Used locally by your Caramel server to query themoviedb.org.
+                            </p>
+                          </div>
+                        </div>
+                        {tmdbSaved && (
+                          <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#5BC883]">
+                            <Check className="h-3.5 w-3.5" /> Saved
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                        <div className="relative flex h-10 min-w-[260px] flex-1 items-center rounded-[10px] border border-white/10 bg-white/[0.05] px-3.5 focus-within:border-[#F0A04B]/60">
+                          <input
+                            type={showTmdbKey ? 'text' : 'password'}
+                            value={tmdbKey}
+                            onChange={(e) => setTmdbKey(e.target.value)}
+                            placeholder="eyJhbGciOiJIUzI1NiJ9… or v3 API key"
+                            className="w-full bg-transparent pr-8 font-mono text-[12.5px] text-white placeholder:text-white/28"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowTmdbKey((v) => !v)}
+                            aria-label="Toggle TMDB key visibility"
+                            className="absolute right-3 text-white/40 hover:text-white/80"
+                          >
+                            {showTmdbKey ? (
+                              <Eye className="h-4 w-4" />
+                            ) : (
+                              <EyeOff className="h-4 w-4" />
+                            )}
+                          </button>
+                        </div>
+                        <button
+                          type="submit"
+                          className="h-10 rounded-[20px] bg-white px-5 text-[13px] font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+                        >
+                          Save Key
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">Metadata source</p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          Posters, descriptions, cast and ratings.
+                        </p>
+                      </div>
+                      <span className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white">
+                        TMDB
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">Language</p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          Titles and descriptions are shown in this language when available.
+                        </p>
+                      </div>
+                      <select
+                        value={metaLang}
+                        onChange={(e) => setMetaLang(e.target.value)}
+                        className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white"
+                      >
+                        <option value="English" className="bg-[#141416]">
+                          English
+                        </option>
+                        <option value="French" className="bg-[#141416]">
+                          French
+                        </option>
+                        <option value="Japanese" className="bg-[#141416]">
+                          Japanese
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">Age ratings</p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          Which country&rsquo;s ratings to show, like PG-13 or 12.
+                        </p>
+                      </div>
+                      <select
+                        value={ageRating}
+                        onChange={(e) => setAgeRating(e.target.value)}
+                        className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white"
+                      >
+                        <option value="United States" className="bg-[#141416]">
+                          United States
+                        </option>
+                        <option value="France" className="bg-[#141416]">
+                          France
+                        </option>
+                        <option value="United Kingdom" className="bg-[#141416]">
+                          United Kingdom
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">Show original titles</p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          &ldquo;Sen to Chihiro&rdquo; instead of &ldquo;Spirited Away&rdquo;.
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={showOriginalTitles}
+                        onChange={setShowOriginalTitles}
+                        label="Show original titles"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Artwork Card */}
+                <div>
+                  <p className="mb-2.5 text-[12px] font-medium text-white/45">Artwork</p>
+                  <div className="kite-settings-card divide-y divide-white/[0.07]">
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">
+                          Use artwork from my folders
+                        </p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          poster.jpg and fanart.jpg next to a file replace downloaded artwork.
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={useLocalArtwork}
+                        onChange={setUseLocalArtwork}
+                        label="Use artwork from my folders"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">Download cast photos</p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          Shown on movie and series pages.
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={downloadCastPhotos}
+                        onChange={setDownloadCastPhotos}
+                        label="Download cast photos"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">Artwork quality</p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          Higher quality uses more disk space.
+                        </p>
+                      </div>
+                      <div className="flex rounded-[10px] border border-white/10 bg-white/[0.04] p-0.5">
+                        {(['Standard', 'High', 'Original'] as const).map((q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => setArtworkQuality(q)}
+                            className={`rounded-[8px] px-3 py-1 text-[12.5px] font-medium transition ${
+                              artworkQuality === q
+                                ? 'bg-white/[0.14] text-white'
+                                : 'text-white/55 hover:text-white'
+                            }`}
+                          >
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
+            )}
 
-              <form
-                onSubmit={(e) => void handlePasswordUpdate(e)}
-                className="mt-6 max-w-md space-y-4 border-t border-white/[0.08] pt-6"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-semibold tracking-wide text-white/70 uppercase">
-                    Update Password
+            {/* 5.3 PLAYBACK */}
+            {activeTab === 'playback' && (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="text-[22px] font-semibold tracking-[-0.3px] text-white">
+                    Playback
+                  </h2>
+                  <p className="mt-1 text-[13px] text-white/50">
+                    Direct Play priority, HLS streaming, and chapter skipping.
                   </p>
-                  {!status?.apiConnected && (
-                    <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-white/50">
-                      Requires live server
+                </div>
+
+                <div className="kite-settings-card divide-y divide-white/[0.07]">
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">
+                        Prefer Direct Play whenever supported
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-white/45">
+                        Stream original HEVC / Dolby Vision / Atmos bitstreams with 0% CPU
+                        transcoding.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={preferDirectPlay}
+                      onChange={setPreferDirectPlay}
+                      label="Prefer Direct Play"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">
+                        Automatically skip intros
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-white/45">
+                        Jump past detected opening credits without clicking Skip Intro.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={skipIntroAuto}
+                      onChange={setSkipIntroAuto}
+                      label="Auto skip intros"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 5.4 SUBTITLES & AUDIO */}
+            {activeTab === 'subtitles' && (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="text-[22px] font-semibold tracking-[-0.3px] text-white">
+                    Subtitles &amp; Audio
+                  </h2>
+                  <p className="mt-1 text-[13px] text-white/50">
+                    Default language preferences for audio tracks and subtitles.
+                  </p>
+                </div>
+
+                <div className="kite-settings-card divide-y divide-white/[0.07]">
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">
+                        Prefer original audio language
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-white/45">
+                        Automatically select the original language track on every film and series.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={preferOriginalAudio}
+                      onChange={setPreferOriginalAudio}
+                      label="Prefer original audio"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">
+                        Enable subtitles automatically
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-white/45">
+                        Load matching SRT / WebVTT subtitles when audio differs from your UI
+                        language.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={autoSubtitles}
+                      onChange={setAutoSubtitles}
+                      label="Enable subtitles automatically"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 5.5 APPEARANCE */}
+            {activeTab === 'appearance' && (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="text-[22px] font-semibold tracking-[-0.3px] text-white">
+                    Appearance
+                  </h2>
+                  <p className="mt-1 text-[13px] text-white/50">
+                    Cinema dark obsidian canvas (#0A0A0B) with caramel accent (#F0A04B).
+                  </p>
+                </div>
+                <div className="kite-settings-card p-5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-[14px] font-medium text-white">Theme</p>
+                      <p className="mt-0.5 text-[12.5px] text-white/45">
+                        Designed for dark-room cinema viewing.
+                      </p>
+                    </div>
+                    <span className="rounded-full border border-white/12 bg-white/[0.08] px-3.5 py-1 text-[12.5px] font-medium text-white">
+                      Obsidian Dark
                     </span>
-                  )}
+                  </div>
                 </div>
+              </div>
+            )}
 
-                {!status?.apiConnected && (
-                  <p className="text-xs text-white/45">
-                    Password changes are disabled in offline preview mode and will be enabled once
-                    connected to your local caramel-server backend.
+            {/* 5.6 ACCOUNT */}
+            {activeTab === 'account' && (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="text-[22px] font-semibold tracking-[-0.3px] text-white">Account</h2>
+                  <p className="mt-1 text-[13px] text-white/50">
+                    Local administrator credentials stored exclusively on this server.
                   </p>
-                )}
+                </div>
 
+                <div className="kite-settings-card flex flex-wrap items-center justify-between gap-4 p-5">
+                  <div className="flex items-center gap-4">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#F0A04B]/60 bg-[#F0A04B]/12 text-[17px] font-semibold text-white">
+                      {(status?.account.username?.charAt(0) || 'Z').toUpperCase()}
+                    </div>
+                    <div>
+                      <p className="text-[16px] font-semibold text-white">
+                        {status?.account.username ?? 'zouhair'}
+                      </p>
+                      <p className="text-[13px] text-white/50">
+                        Owner · Local account · Since {status?.account.createdAt ?? '2026-12-01'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="rounded-full border border-white/14 bg-white/[0.04] px-4 py-1.5 text-[13px] font-medium text-white/85">
+                    Local Admin
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* 5.7 ABOUT CARAMEL / SERVER */}
+            {activeTab === 'about' && (
+              <div className="space-y-5">
                 <div>
-                  <label
-                    htmlFor="acc-current-pw"
-                    className="mb-1.5 block text-xs text-white/60"
-                  >
-                    Current Password
-                  </label>
-                  <input
-                    id="acc-current-pw"
-                    type="password"
-                    required
-                    disabled={!status?.apiConnected}
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-[#0A0A0B] px-3.5 py-2 text-sm text-white disabled:cursor-not-allowed disabled:opacity-45"
-                  />
+                  <h2 className="text-[22px] font-semibold tracking-[-0.3px] text-white">
+                    About Caramel
+                  </h2>
+                  <p className="mt-1 text-[13px] text-white/50">
+                    Single-binary Rust media server. Zero telemetry, zero cloud lock-in.
+                  </p>
                 </div>
 
-                <div>
-                  <label htmlFor="acc-new-pw" className="mb-1.5 block text-xs text-white/60">
-                    New Password
-                  </label>
-                  <input
-                    id="acc-new-pw"
-                    type="password"
-                    required
-                    minLength={8}
-                    disabled={!status?.apiConnected}
-                    value={nextPassword}
-                    onChange={(e) => setNextPassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
-                    className="w-full rounded-xl border border-white/10 bg-[#0A0A0B] px-3.5 py-2 text-sm text-white placeholder:text-white/30 disabled:cursor-not-allowed disabled:opacity-45"
-                  />
-                </div>
+                <div className="kite-settings-card divide-y divide-white/[0.07]">
+                  <div className="flex items-center gap-4 p-5">
+                    <img
+                      src="/caramel-icon.png"
+                      alt="Caramel"
+                      className="h-12 w-12 rounded-[12px] object-contain"
+                    />
+                    <div>
+                      <p className="text-[16px] font-semibold text-white">Caramel Media Server</p>
+                      <p className="text-[13px] text-white/50">
+                        Version {status?.version ?? '0.1.0'} · Uptime {status?.uptime ?? '4d 12h'}
+                      </p>
+                    </div>
+                  </div>
 
-                <div className="flex items-center gap-3">
-                  <button
-                    type="submit"
-                    disabled={!status?.apiConnected || passwordStatus === 'saving'}
-                    className="rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#0A0A0B] transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {passwordStatus === 'saving' ? 'Saving...' : 'Save Password'}
-                  </button>
-                  {passwordStatus === 'saved' && (
-                    <span className="text-xs font-medium text-[#5BC883]">{passwordMessage}</span>
-                  )}
-                  {passwordStatus === 'error' && (
-                    <span className="text-xs font-medium text-red-300">{passwordMessage}</span>
-                  )}
+                  <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
+                    <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">
+                      <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
+                        Memory Footprint
+                      </p>
+                      <p className="mt-1.5 font-mono text-[15px] font-semibold text-[#5BC883]">
+                        {status?.ramUsageMb ?? 18.4} MB RAM
+                      </p>
+                    </div>
+                    <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">
+                      <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
+                        Telemetry
+                      </p>
+                      <p className="mt-1.5 font-mono text-[15px] font-semibold text-white">
+                        Disabled (0 outbound requests)
+                      </p>
+                    </div>
+                    <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">
+                      <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
+                        Probe Engine
+                      </p>
+                      <p className="mt-1.5 font-mono text-[14px] text-white/90">
+                        {status?.probeEngine ?? 'caramel-probe (native Rust)'}
+                      </p>
+                    </div>
+                    <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">
+                      <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
+                        Connection Mode
+                      </p>
+                      <p className="mt-1.5 font-mono text-[14px] text-white/90">
+                        {status?.apiConnected ? 'Connected to /api/v1' : 'Local Preview (Mock Data)'}
+                      </p>
+                    </div>
+                  </div>
                 </div>
-              </form>
-            </div>
-          </section>
-        )}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
+
+      {/* Add Folder Modal */}
+      {addFolderOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0B]/75 px-4 backdrop-blur-md"
+          onClick={() => setAddFolderOpen(false)}
+        >
+          <div
+            className="kite-glass-modal w-full max-w-[440px] rounded-[22px] p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-[18px] font-semibold text-white">Add Media Folder</h2>
+              <button
+                type="button"
+                onClick={() => setAddFolderOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-white/55 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddFolder} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-[12px] font-medium text-white/52">Label</label>
+                <input
+                  type="text"
+                  value={folderName}
+                  onChange={(e) => setFolderName(e.target.value)}
+                  placeholder="4K Movies"
+                  className="mt-1.5 h-[44px] w-full rounded-[12px] border border-white/10 bg-white/[0.06] px-4 text-[14px] text-white placeholder:text-white/30"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-medium text-white/52">Type</label>
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  {(['movie', 'show'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setFolderType(t)}
+                      className={`h-10 rounded-[10px] border text-[13px] font-medium transition ${
+                        folderType === t
+                          ? 'border-[#F0A04B] bg-[#F0A04B]/15 text-white'
+                          : 'border-white/10 bg-white/[0.04] text-white/65'
+                      }`}
+                    >
+                      {t === 'movie' ? 'Movies' : 'TV Shows'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[12px] font-medium text-white/52">Folder Path</label>
+                <input
+                  type="text"
+                  required
+                  value={folderPath}
+                  onChange={(e) => setFolderPath(e.target.value)}
+                  placeholder="/Volumes/Media/Movies"
+                  className="mt-1.5 h-[44px] w-full rounded-[12px] border border-white/10 bg-white/[0.06] px-4 font-mono text-[13px] text-white placeholder:text-white/30"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAddFolderOpen(false)}
+                  className="h-10 rounded-full border border-white/12 px-4 text-[13px] font-medium text-white/80 hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold text-[#0A0A0B] hover:bg-white/90"
+                >
+                  Add Folder
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

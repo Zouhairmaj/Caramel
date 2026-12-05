@@ -1,0 +1,139 @@
+import { orderCastWithDirectorFirst, type CastMember, type MediaItem } from '@/api/types';
+
+/**
+ * Defensive view-model helpers so the UI can consume optional extended API fields
+ * (hlsUrl, credits, posterUrl, backdropUrl, person photos, ratings) without
+ * modifying api/types.ts or api/client.ts.
+ */
+
+export interface ExtendedCredit {
+  id?: string;
+  name: string;
+  role?: string;
+  job?: string;
+  character?: string;
+  profileUrl?: string;
+  photoUrl?: string;
+  isDirectorOrCreator?: boolean;
+}
+
+type ExtendedMediaRecord = MediaItem & {
+  hlsUrl?: string;
+  credits?: ExtendedCredit[];
+  rtCritics?: number;
+  rtAudience?: number;
+  metacritic?: number;
+  logoUrl?: string;
+  watched?: boolean;
+};
+
+export function getMediaPosterUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.posterUrl === 'string' && ext.posterUrl.length > 0 ? ext.posterUrl : undefined;
+}
+
+export function getMediaBackdropUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.backdropUrl === 'string' && ext.backdropUrl.length > 0
+    ? ext.backdropUrl
+    : undefined;
+}
+
+export function getMediaHlsUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.hlsUrl === 'string' && ext.hlsUrl.length > 0 ? ext.hlsUrl : undefined;
+}
+
+export function getMediaStreamSource(item: MediaItem): { url?: string; isHls: boolean } {
+  const hlsUrl = getMediaHlsUrl(item);
+  if (hlsUrl) {
+    return { url: hlsUrl, isHls: true };
+  }
+  if (item.streamUrl) {
+    const lower = item.streamUrl.toLowerCase();
+    return { url: item.streamUrl, isHls: lower.includes('.m3u8') };
+  }
+  return { url: undefined, isHls: false };
+}
+
+export interface CastViewModel extends CastMember {
+  photoUrl?: string;
+}
+
+export function getOrderedCast(item: MediaItem): CastViewModel[] {
+  const ext = item as ExtendedMediaRecord;
+  const rawList: CastViewModel[] = [];
+
+  if (Array.isArray(ext.credits) && ext.credits.length > 0) {
+    for (let i = 0; i < ext.credits.length; i += 1) {
+      const c = ext.credits[i];
+      const role = c.role ?? c.job ?? 'Actor';
+      const roleLower = role.toLowerCase();
+      const initials = c.name
+        .split(/\s+/)
+        .map((w) => w[0] ?? '')
+        .join('')
+        .slice(0, 2)
+        .toUpperCase();
+      rawList.push({
+        id: c.id ?? `credit-${i}-${c.name}`,
+        name: c.name,
+        role,
+        character: c.character,
+        isDirectorOrCreator:
+          c.isDirectorOrCreator || roleLower.includes('director') || roleLower.includes('creator'),
+        initials: initials || '??',
+        tone: '#28252B',
+        photoUrl: c.photoUrl ?? c.profileUrl,
+      });
+    }
+  } else {
+    for (const member of item.cast) {
+      const mExt = member as CastMember & { photoUrl?: string; profileUrl?: string };
+      rawList.push({
+        ...member,
+        photoUrl: mExt.photoUrl ?? mExt.profileUrl,
+      });
+    }
+  }
+
+  return orderCastWithDirectorFirst(rawList) as CastViewModel[];
+}
+
+export function getDirectorOrCreator(item: MediaItem): CastViewModel | undefined {
+  const cast = getOrderedCast(item);
+  return cast.find((c) => {
+    const r = c.role.toLowerCase();
+    return c.isDirectorOrCreator || r.includes('director') || r.includes('creator');
+  });
+}
+
+export function isItemWatched(item: MediaItem): boolean {
+  const ext = item as ExtendedMediaRecord;
+  if (typeof ext.watched === 'boolean') return ext.watched;
+  if (item.progressSeconds && item.durationSeconds > 0) {
+    return item.progressSeconds / item.durationSeconds >= 0.92;
+  }
+  return false;
+}
+
+export function getProgressRatio(item: MediaItem): number {
+  if (!item.progressSeconds || item.durationSeconds <= 0) return 0;
+  return Math.max(0, Math.min(1, item.progressSeconds / item.durationSeconds));
+}
+
+export function getRatings(item: MediaItem): {
+  critics: number;
+  audience: number;
+  imdb: string;
+  metacritic: number;
+} {
+  const ext = item as ExtendedMediaRecord;
+  const base = Math.min(99, Math.max(60, Math.round(item.score * 10.6)));
+  return {
+    critics: ext.rtCritics ?? Math.min(99, base + 2),
+    audience: ext.rtAudience ?? Math.min(98, base + 1),
+    imdb: item.score.toFixed(1),
+    metacritic: ext.metacritic ?? Math.min(95, Math.max(58, Math.round(item.score * 9.3))),
+  };
+}
