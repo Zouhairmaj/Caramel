@@ -125,6 +125,7 @@ pub struct MediaItem {
     pub imdb_id: Option<String>,
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
+    pub logo_path: Option<String>,
     pub added_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

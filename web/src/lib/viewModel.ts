@@ -39,6 +39,11 @@ export function getMediaBackdropUrl(item: MediaItem): string | undefined {
     : undefined;
 }
 
+export function getMediaLogoUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.logoUrl === 'string' && ext.logoUrl.length > 0 ? ext.logoUrl : undefined;
+}
+
 export function getMediaHlsUrl(item: MediaItem): string | undefined {
   const ext = item as ExtendedMediaRecord;
   return typeof ext.hlsUrl === 'string' && ext.hlsUrl.length > 0 ? ext.hlsUrl : undefined;

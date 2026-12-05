@@ -16,16 +16,16 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 use uuid::Uuid;
 
-pub use cache::{ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, POSTER_MAX_WIDTH};
+pub use cache::{ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH};
 pub use local::{LocalArtwork, discover_local_artwork};
 pub use nfo::{
     MetadataCredit, NfoKind, NfoMetadata, find_episode_nfo, find_movie_nfo, find_series_nfo,
     normalize_credits, parse_nfo_file, parse_nfo_str,
 };
 pub use tmdb::{
-    DEFAULT_TMDB_BASE_URL, DEFAULT_TMDB_IMAGE_BASE_URL, TMDB_BACKDROP_SIZE, TMDB_POSTER_SIZE,
-    TmdbClient, TmdbCollectionInfo, TmdbConfig, TmdbMovieDetails, TmdbSearchMovie, TmdbSearchTv,
-    TmdbTvDetails,
+    DEFAULT_TMDB_BASE_URL, DEFAULT_TMDB_IMAGE_BASE_URL, TMDB_BACKDROP_SIZE, TMDB_LOGO_SIZE,
+    TMDB_POSTER_SIZE, TmdbClient, TmdbCollectionInfo, TmdbConfig, TmdbMovieDetails,
+    TmdbSearchMovie, TmdbSearchTv, TmdbTvDetails,
 };
 
 /// Provenance of the fields in a [`ResolvedMetadata`] record.
@@ -70,6 +70,8 @@ pub struct ResolvedMetadata {
     pub poster_path: Option<PathBuf>,
     /// Local cached WebP backdrop path (`<cache_dir>/artwork/<media_id>_backdrop.webp`).
     pub backdrop_path: Option<PathBuf>,
+    /// Local cached transparent WebP title logo path (`<cache_dir>/artwork/<media_id>_logo.webp`).
+    pub logo_path: Option<PathBuf>,
     pub collection: Option<ResolvedCollection>,
     /// Cast and crew credits, ALWAYS ordered with Director / Creator first, then Actors.
     pub credits: Vec<MetadataCredit>,
@@ -168,7 +170,10 @@ impl MetadataResolver {
             (Some(_), None) => MetadataSource::LocalOnly,
             (None, Some(_)) => MetadataSource::TmdbOnly,
             (None, None) => {
-                if local_art.poster.is_some() || local_art.backdrop.is_some() {
+                if local_art.poster.is_some()
+                    || local_art.backdrop.is_some()
+                    || local_art.logo.is_some()
+                {
                     MetadataSource::LocalOnly
                 } else {
                     MetadataSource::Fallback
@@ -258,6 +263,16 @@ impl MetadataResolver {
             )
             .await;
 
+        let logo_path = self
+            .resolve_artwork_slot(
+                media_id,
+                ArtworkKind::Logo,
+                local_art.logo.as_deref(),
+                tmdb_movie.as_ref().and_then(|t| t.logo_path.as_deref()),
+                TMDB_LOGO_SIZE,
+            )
+            .await;
+
         Ok(ResolvedMetadata {
             title,
             sort_title,
@@ -273,6 +288,7 @@ impl MetadataResolver {
             imdb_id,
             poster_path,
             backdrop_path,
+            logo_path,
             collection,
             credits,
             source,
@@ -321,7 +337,10 @@ impl MetadataResolver {
             (Some(_), None) => MetadataSource::LocalOnly,
             (None, Some(_)) => MetadataSource::TmdbOnly,
             (None, None) => {
-                if local_art.poster.is_some() || local_art.backdrop.is_some() {
+                if local_art.poster.is_some()
+                    || local_art.backdrop.is_some()
+                    || local_art.logo.is_some()
+                {
                     MetadataSource::LocalOnly
                 } else {
                     MetadataSource::Fallback
@@ -406,6 +425,16 @@ impl MetadataResolver {
             )
             .await;
 
+        let logo_path = self
+            .resolve_artwork_slot(
+                media_id,
+                ArtworkKind::Logo,
+                local_art.logo.as_deref(),
+                tmdb_tv.as_ref().and_then(|t| t.logo_path.as_deref()),
+                TMDB_LOGO_SIZE,
+            )
+            .await;
+
         Ok(ResolvedMetadata {
             title,
             sort_title,
@@ -421,6 +450,7 @@ impl MetadataResolver {
             imdb_id,
             poster_path,
             backdrop_path,
+            logo_path,
             collection: None,
             credits,
             source,

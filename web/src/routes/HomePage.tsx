@@ -5,10 +5,16 @@ import { useCollections, useMediaList } from '@/api/queries';
 import { formatRemaining, formatRuntime } from '@/api/types';
 import { CollectionCard } from '@/components/CollectionCard';
 import { FormatStrip, RatingsStrip } from '@/components/FormatLogos';
+import { HeroTitle } from '@/components/HeroTitle';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
-import { getMediaBackdropUrl, getProgressRatio, getRatings } from '@/lib/viewModel';
+import {
+  getMediaBackdropUrl,
+  getMediaLogoUrl,
+  getProgressRatio,
+  getRatings,
+} from '@/lib/viewModel';
 
 export function HomePage() {
   const { data: media = [], isLoading } = useMediaList();
@@ -115,15 +121,13 @@ export function HomePage() {
         <div className="kite-veil-left pointer-events-none absolute inset-0" />
         <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
 
-        <div className="relative mx-auto h-full w-full max-w-[1440px] px-6 md:px-12">
+        <div className="relative h-full w-full px-6 md:px-12">
           <div className="flex max-w-[600px] flex-col items-start pt-[150px]">
             <p className="text-[12px] font-semibold tracking-[0.12em] text-white/70 uppercase">
               {heroEyebrow}
             </p>
 
-            <h1 className="mt-[18px] text-[52px] leading-[1.03] font-extrabold tracking-[-0.04em] text-white sm:text-[64px]">
-              {hero.title}
-            </h1>
+            <HeroTitle title={hero.title} logoUrl={getMediaLogoUrl(hero)} size="home" />
 
             <div className="mt-[26px]">
               <RatingsStrip {...heroRatings} />
@@ -193,8 +197,8 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* Main Content Rails — Exact Kite 1.2 Home Order */}
-      <div className="relative z-10 mx-auto -mt-[40px] w-full max-w-[1440px] space-y-12 px-6 md:px-12">
+      {/* Main Content Rails — Exact Kite 1.2 Home Order (full-bleed edge-to-edge scroll) */}
+      <div className="relative z-10 -mt-[40px] w-full space-y-12 px-6 md:px-12">
         {/* 1. Continue Watching */}
         {continueWatching.length > 0 && (
           <MediaRail title="Continue Watching" seeAllTo="/movies">

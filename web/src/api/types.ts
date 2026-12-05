@@ -100,6 +100,7 @@ export interface MediaItem {
   collectionIds: string[];
   backdropUrl?: string;
   posterUrl?: string;
+  logoUrl?: string;
   streamUrl?: string;
   hlsUrl?: string;
   art: ArtPalette;
