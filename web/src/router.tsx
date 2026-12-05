@@ -108,13 +108,18 @@ interface RouterContext {
 async function loadAuthState(
   client: QueryClient,
 ): Promise<{ status: ServerStatus; user: SessionUser | null } | undefined> {
+  // 'always': never pause while the browser reports offline (a LAN NAS can still answer, and
+  // otherwise the request timeout and the catch below release navigation).
+  const networkMode = 'always' as const;
   try {
-    const status = await client.ensureQueryData(statusQueryOptions);
+    const status = await client.ensureQueryData({ ...statusQueryOptions, networkMode });
     if (!status.apiConnected || !status.onboardingCompleted) return { status, user: null };
     // fetchQuery honours the 60 s staleTime (ensureQueryData would keep a stale user forever).
-    let user = await client.fetchQuery(sessionQueryOptions);
+    let user = await client.fetchQuery({ ...sessionQueryOptions, networkMode });
     // A cached "signed out" may be stale (signed in from another tab): confirm before redirecting.
-    if (user === null) user = await client.fetchQuery({ ...sessionQueryOptions, staleTime: 0 });
+    if (user === null) {
+      user = await client.fetchQuery({ ...sessionQueryOptions, networkMode, staleTime: 0 });
+    }
     return { status, user };
   } catch {
     return undefined;
