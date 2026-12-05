@@ -119,9 +119,14 @@ static RE_GARBAGE_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 static RE_HEX_OR_DIGITS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:[0-9]{5,}|0[0-9]+|[0-9a-f]{8,})$").expect("valid regex"));
 
-static RE_SAMPLE_OR_TRAILER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+static RE_HARD_SAMPLE_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[.\s_\-\[\(])(?:sample|ncop\d*|nced\d*|rarbg|etrg)(?:$|[.\s_\-\]\)])")
+        .expect("valid regex")
+});
+
+static RE_EXTRA_OR_TRAILER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[.\s_\-\[\(])(?:sample|trailer\d*|teaser\d*|ncop\d*|nced\d*|featurette\d*|rarbg|etrg|proof)(?:$|[.\s_\-\]\)])",
+        r"(?i)(?:^|[.\s_\-\[\(])(?:trailer\d*|teaser\d*|featurette\d*|proof)(?:$|[.\s_\-\]\)])",
     )
     .expect("valid regex")
 });
@@ -211,6 +216,7 @@ const IGNORED_DIRS: &[&str] = &[
     "interviews",
     "shorts",
     "bonus",
+    "proof",
     "bdmv",
     "certificate",
     "@eadir",
@@ -326,7 +332,14 @@ fn is_unrecognized_stem(stem: &str) -> bool {
         return true;
     }
 
-    if RE_SAMPLE_OR_TRAILER_TOKEN.is_match(stem) {
+    if RE_HARD_SAMPLE_TOKEN.is_match(stem) {
+        return true;
+    }
+
+    if RE_EXTRA_OR_TRAILER_TOKEN.is_match(stem)
+        && !RE_SXXEXX.is_match(stem)
+        && !RE_NXNN.is_match(stem)
+    {
         return true;
     }
 
@@ -1229,5 +1242,24 @@ mod tests {
             compute_sort_title("There Will Be Blood"),
             "There Will Be Blood"
         );
+    }
+
+    #[test]
+    fn episode_with_proof_in_title_is_recognized() {
+        assert_episode(
+            "Silicon Valley (2014) - S01E07 - Proof of Concept (1080p BluRay x265 Silence).mkv",
+            "Silicon Valley",
+            "Silicon Valley",
+            Some(2014),
+            1,
+            &[7],
+            Some("Proof of Concept"),
+            Some("1080p"),
+        );
+
+        // Proof directory and sample files with SxxExx must still be rejected.
+        assert_unrecognized("Silicon Valley/Proof/Silicon.Valley.S01E07.proof.mkv");
+        assert_unrecognized("Silicon Valley/Sample/Silicon.Valley.S01E07.sample.mkv");
+        assert_unrecognized("Silicon.Valley.S01E07.sample.mkv");
     }
 }

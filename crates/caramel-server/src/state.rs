@@ -1,49 +1,116 @@
 //! Shared application state passed into all Axum route handlers.
 
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use caramel_db::Database;
 use caramel_scanner::LibraryWatcher;
+use caramel_streamer::HlsSession;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 use crate::auth::generate_secret;
+
+/// Maximum number of parsed MKV [`HlsSession`] instances kept warm in memory.
+const HLS_SESSION_CACHE_CAPACITY: usize = 4;
+
+/// Cache key identifying an opened [`HlsSession`] for a specific media file and remux mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HlsSessionKey {
+    pub file_id: Uuid,
+    pub size_bytes: i64,
+    pub convert_dv_p7_to_81: bool,
+}
+
+/// Small bounded LRU cache of opened [`HlsSession`] instances so consecutive segment
+/// requests do not re-parse the MKV container.
+#[derive(Default)]
+pub struct HlsSessionCache {
+    entries: VecDeque<(HlsSessionKey, Arc<HlsSession>)>,
+}
+
+impl HlsSessionCache {
+    /// Look up a cached session and promote it to most-recently-used.
+    pub fn get(&mut self, key: &HlsSessionKey) -> Option<Arc<HlsSession>> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos)?;
+        let session = Arc::clone(&entry.1);
+        self.entries.push_back(entry);
+        Some(session)
+    }
+
+    /// Insert or refresh a session, evicting the least-recently-used entry when full.
+    pub fn insert(&mut self, key: HlsSessionKey, session: Arc<HlsSession>) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        } else if self.entries.len() >= HLS_SESSION_CACHE_CAPACITY {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, session));
+    }
+}
 
 /// Shared state for Caramel's HTTP server.
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database,
     pub secret: Arc<[u8; 32]>,
+    pub data_dir: PathBuf,
     pub started_at: Instant,
     pub watcher: Option<Arc<Mutex<LibraryWatcher>>>,
+    pub hls_sessions: Arc<Mutex<HlsSessionCache>>,
 }
 
 impl AppState {
-    /// Construct a new [`AppState`] with an explicit HMAC signing secret and optional watcher.
+    /// Construct a new [`AppState`] with an explicit HMAC signing secret, data directory, and optional watcher.
     #[must_use]
     pub fn new(
         db: Database,
         secret: [u8; 32],
+        data_dir: PathBuf,
         watcher: Option<Arc<Mutex<LibraryWatcher>>>,
     ) -> Self {
         Self {
             db,
             secret: Arc::new(secret),
+            data_dir,
             started_at: Instant::now(),
             watcher,
+            hls_sessions: Arc::new(Mutex::new(HlsSessionCache::default())),
         }
     }
 
-    /// Construct a lightweight [`AppState`] with an ephemeral random secret (ideal for tests).
+    /// Construct a lightweight [`AppState`] with an ephemeral random secret and temporary data dir (ideal for tests).
     #[must_use]
     pub fn for_tests(db: Database) -> Self {
+        let data_dir = std::env::temp_dir().join(format!("caramel-test-{}", Uuid::new_v4()));
+        Self::for_tests_with_data_dir(db, data_dir)
+    }
+
+    /// Construct a lightweight [`AppState`] for tests with a caller-managed data directory.
+    #[must_use]
+    pub fn for_tests_with_data_dir(db: Database, data_dir: PathBuf) -> Self {
         let secret = generate_secret().expect("system CSPRNG must be available");
-        Self::new(db, secret, None)
+        Self::new(db, secret, data_dir, None)
     }
 
     /// Server uptime in whole seconds.
     #[must_use]
     pub fn uptime_seconds(&self) -> u64 {
         self.started_at.elapsed().as_secs()
+    }
+
+    /// Directory used for metadata and WebP artwork caches (`<data_dir>/cache`).
+    #[must_use]
+    pub fn cache_dir(&self) -> PathBuf {
+        self.data_dir.join("cache")
+    }
+
+    /// Directory containing cached WebP artwork files (`<data_dir>/cache/artwork`).
+    #[must_use]
+    pub fn artwork_dir(&self) -> PathBuf {
+        self.cache_dir().join("artwork")
     }
 }

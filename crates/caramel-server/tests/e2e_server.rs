@@ -28,8 +28,10 @@ const ID_TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
 const ID_DURATION: u32 = 0x4489;
 const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_TRACK_ENTRY: u32 = 0xAE;
+const ID_TRACK_NUMBER: u32 = 0xD7;
 const ID_TRACK_TYPE: u32 = 0x83;
 const ID_CODEC_ID: u32 = 0x86;
+const ID_CODEC_PRIVATE: u32 = 0x63A2;
 const ID_LANGUAGE: u32 = 0x22_B59C;
 const ID_NAME: u32 = 0x536E;
 const ID_FLAG_DEFAULT: u32 = 0x88;
@@ -100,12 +102,21 @@ fn build_synthetic_mkv(duration_ms: f64, width: u64, height: u64) -> Vec<u8> {
     video_payload.extend_from_slice(&elem(ID_COLOUR, &colour));
 
     let mut vtrack = Vec::new();
+    vtrack.extend_from_slice(&elem_uint(ID_TRACK_NUMBER, 1));
     vtrack.extend_from_slice(&elem_uint(ID_TRACK_TYPE, 1));
     vtrack.extend_from_slice(&elem(ID_CODEC_ID, b"V_MPEGH/ISO/HEVC"));
+    // Minimal 23-byte valid HEVC hvcC configuration (Main 10, level 5.0, 4-byte NAL length)
+    let mut hvcc = [0u8; 23];
+    hvcc[0] = 1;
+    hvcc[1] = 2; // Main 10 profile_idc
+    hvcc[12] = 150; // Level 5.0
+    hvcc[21] = 0xFF; // lengthSizeMinusOne = 3 (4-byte NAL length)
+    vtrack.extend_from_slice(&elem(ID_CODEC_PRIVATE, &hvcc));
     vtrack.extend_from_slice(&elem_uint(ID_FLAG_DEFAULT, 1));
     vtrack.extend_from_slice(&elem(ID_VIDEO, &video_payload));
 
     let mut atrack = Vec::new();
+    atrack.extend_from_slice(&elem_uint(ID_TRACK_NUMBER, 2));
     atrack.extend_from_slice(&elem_uint(ID_TRACK_TYPE, 2));
     atrack.extend_from_slice(&elem(ID_CODEC_ID, b"A_EAC3"));
     atrack.extend_from_slice(&elem(ID_LANGUAGE, b"eng"));
@@ -531,5 +542,326 @@ async fn full_server_e2e_flow() {
             .to_str()
             .unwrap()
             .contains("Max-Age=0")
+    );
+}
+
+/// Minimal valid 1x1 RGBA PNG (70 bytes, pure static constant).
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, // IHDR length + type
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1x1
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, // 8-bit RGBA + CRC
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, // IDAT length + type
+    0x78, 0x9C, 0x63, 0x38, 0xD9, 0xED, 0xFD, 0x1F, 0x00, 0x06, 0x5F, 0x02,
+    0x9F, // zlib 1x1 RGBA
+    0x3E, 0x92, 0xEA, 0xF8, // IDAT CRC
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, // IEND
+    0xAE, 0x42, 0x60, 0x82, // IEND CRC
+];
+
+#[tokio::test]
+async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    let data_dir = TempDir::new().expect("temp data_dir");
+    let state = AppState::for_tests_with_data_dir(db, data_dir.path().to_path_buf());
+    let app = build_router(state);
+
+    let tmp_lib = TempDir::new().expect("create temp library dir");
+    let mkv_bytes = build_synthetic_mkv(9_960_000.0, 3840, 2160);
+    let movie_path = tmp_lib
+        .path()
+        .join("Dune.Part.Two.2024.2160p.WEB-DL.HEVC.mkv");
+    fs::write(&movie_path, &mkv_bytes).expect("write synthetic MKV");
+
+    // Local Kodi/Jellyfin .nfo + local poster.png sidecar next to the MKV.
+    let nfo_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<movie>
+  <title>Dune: Part Two</title>
+  <tagline>Long live the fighters.</tagline>
+  <plot>Follow the mythic journey of Paul Atreides as he unites with Chani and the Fremen.</plot>
+  <year>2024</year>
+  <rating>8.4</rating>
+  <uniqueid type="tmdb" default="true">693134</uniqueid>
+  <uniqueid type="imdb">tt15239678</uniqueid>
+  <set>
+    <name>Dune Collection</name>
+    <overview>Denis Villeneuve's epic adaptation of Frank Herbert's Dune.</overview>
+  </set>
+  <actor>
+    <name>Timothee Chalamet</name>
+    <role>Paul Atreides</role>
+    <order>0</order>
+  </actor>
+  <director>Denis Villeneuve</director>
+</movie>
+"#;
+    fs::write(
+        tmp_lib
+            .path()
+            .join("Dune.Part.Two.2024.2160p.WEB-DL.HEVC.nfo"),
+        nfo_xml,
+    )
+    .expect("write local .nfo");
+    fs::write(tmp_lib.path().join("poster.png"), TINY_PNG).expect("write local poster.png");
+
+    // Onboard admin + library.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/onboarding")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "username": "zouhair",
+                        "password": "super-secret-password",
+                        "libraryName": "Cinema 4K",
+                        "libraryType": "movie",
+                        "libraryPath": tmp_lib.path().to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let onboard_json = read_json(res.into_body()).await;
+    let token = onboard_json["token"].as_str().unwrap().to_owned();
+    let library_id = onboard_json["library"]["id"].as_str().unwrap().to_owned();
+
+    // Verify GET/PUT /api/v1/settings/metadata persists TMDB key cleanly without leaking it.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/settings/metadata")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let meta_settings = read_json(res.into_body()).await;
+    assert_eq!(meta_settings["tmdbConfigured"], json!(false));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/settings/metadata")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "tmdbApiKey": "test-secret-tmdb-key-123" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let saved_body =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(!saved_body.contains("test-secret-tmdb-key-123"));
+    let saved_json: Value = serde_json::from_str(&saved_body).unwrap();
+    assert_eq!(saved_json["tmdbConfigured"], json!(true));
+
+    // Clear the test TMDB key before scanning so the scan runs 100% offline from local .nfo + poster.png.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/settings/metadata")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "tmdbApiKey": "" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Scan library -> automatically enriches from local .nfo + poster.png.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/libraries/{library_id}/scan"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Inspect media list & detail.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/media")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let media_list = read_json(res.into_body()).await;
+    let items = media_list.as_array().unwrap();
+    assert_eq!(items.len(), 1);
+
+    let item = &items[0];
+    let media_id = item["id"].as_str().unwrap();
+    assert_eq!(item["title"], json!("Dune: Part Two"));
+    assert_eq!(item["tagline"], json!("Long live the fighters."));
+    assert_eq!(
+        item["hlsUrl"],
+        json!(format!("/api/v1/hls/{media_id}/master.m3u8"))
+    );
+
+    let poster_url = item["posterUrl"]
+        .as_str()
+        .expect("posterUrl should be populated from local poster.png");
+    assert!(poster_url.starts_with("/api/v1/artwork/"));
+    assert!(poster_url.ends_with(".webp"));
+
+    // Director-first credits populated from .nfo.
+    assert_eq!(item["cast"][0]["name"], json!("Denis Villeneuve"));
+    assert_eq!(item["cast"][0]["role"], json!("Director"));
+    assert_eq!(item["cast"][1]["name"], json!("Timothee Chalamet"));
+    assert_eq!(item["cast"][1]["role"], json!("Actor"));
+
+    // Cached WebP artwork served with 200 OK and image/webp.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(poster_url)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/webp"
+    );
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    let webp_bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(webp_bytes.len() >= 12);
+    assert_eq!(&webp_bytes[0..4], b"RIFF");
+    assert_eq!(&webp_bytes[8..12], b"WEBP");
+
+    // Path traversal / non-webp artwork filename must be rejected.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/artwork/..%2F.session_secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Collections populated from .nfo <set> and returned by /collections and /home.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/collections")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let collections_json = read_json(res.into_body()).await;
+    let collections = collections_json.as_array().unwrap();
+    assert_eq!(collections.len(), 1);
+    assert_eq!(collections[0]["title"], json!("Dune Collection"));
+    assert_eq!(collections[0]["itemIds"], json!([media_id]));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/home")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let home_json = read_json(res.into_body()).await;
+    assert_eq!(
+        home_json["collections"][0]["title"],
+        json!("Dune Collection")
+    );
+
+    // Pure-Rust MKV -> fMP4/HLS master & media playlists + init.mp4 return 200 OK.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/hls/{media_id}/master.m3u8"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/vnd.apple.mpegurl"
+    );
+    let master_m3u8 =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(master_m3u8.starts_with("#EXTM3U"));
+    assert!(master_m3u8.contains("media.m3u8"));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/hls/{media_id}/media.m3u8"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let media_m3u8 =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(media_m3u8.starts_with("#EXTM3U"));
+    assert!(media_m3u8.contains("init.mp4"));
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/hls/{media_id}/init.mp4"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get(header::CONTENT_TYPE).unwrap(),
+        "video/mp4"
     );
 }

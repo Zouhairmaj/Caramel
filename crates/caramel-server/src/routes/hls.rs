@@ -1,0 +1,145 @@
+//! Pure-Rust MKV → CMAF fMP4/HLS v7 remuxing endpoints (`/api/v1/hls/{id}/...`).
+//!
+//! Automatically enables on-the-fly Dolby Vision Profile 7 → 8.1 RPU conversion when
+//! the media file's primary video track reports `dv_profile == Some(7)`, and caches
+//! opened [`HlsSession`] instances in a small LRU so consecutive segment requests do
+//! not re-parse the MKV container.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::extract::{Path as AxumPath, State};
+use axum::response::Response;
+use caramel_core::{CaramelError, TrackKind};
+use caramel_streamer::remux::hls::{
+    HlsOptions, HlsSession, open_hls_session, serve_hls_init_session, serve_hls_master_session,
+    serve_hls_media_session, serve_hls_segment_session,
+};
+use uuid::Uuid;
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::{AppState, HlsSessionKey};
+
+/// `GET /api/v1/hls/{id}/master.m3u8`
+pub async fn hls_master(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<Uuid>,
+) -> ApiResult<Response> {
+    let session = resolve_or_open_session(&state, id).await?;
+    Ok(serve_hls_master_session(&session))
+}
+
+/// `GET /api/v1/hls/{id}/media.m3u8`
+pub async fn hls_media(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<Uuid>,
+) -> ApiResult<Response> {
+    let session = resolve_or_open_session(&state, id).await?;
+    Ok(serve_hls_media_session(&session))
+}
+
+/// `GET /api/v1/hls/{id}/init.mp4`
+pub async fn hls_init(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<Uuid>,
+) -> ApiResult<Response> {
+    let session = resolve_or_open_session(&state, id).await?;
+    serve_hls_init_session(session).await.map_err(map_hls_error)
+}
+
+/// `GET /api/v1/hls/{id}/{segment}` — Serves `seg_0.m4s`, `seg_1.m4s`, etc.
+pub async fn hls_segment(
+    State(state): State<AppState>,
+    AxumPath((id, segment)): AxumPath<(Uuid, String)>,
+) -> ApiResult<Response> {
+    let segment_index = parse_segment_index(&segment)?;
+    let session = resolve_or_open_session(&state, id).await?;
+    serve_hls_segment_session(session, segment_index)
+        .await
+        .map_err(map_hls_error)
+}
+
+fn parse_segment_index(segment: &str) -> ApiResult<u32> {
+    let Some(rest) = segment.strip_prefix("seg_") else {
+        return Err(ApiError::not_found("unknown HLS segment path"));
+    };
+    let Some(index_str) = rest.strip_suffix(".m4s") else {
+        return Err(ApiError::not_found("unknown HLS segment path"));
+    };
+    index_str
+        .parse::<u32>()
+        .map_err(|_| ApiError::bad_request(format!("invalid HLS segment index '{segment}'")))
+}
+
+async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<HlsSession>> {
+    // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
+    let file = match state.db.get_media_file(id).await? {
+        Some(f) => f,
+        None => {
+            let files = state.db.list_media_files_for_item(id).await?;
+            files
+                .into_iter()
+                .next()
+                .ok_or_else(|| ApiError::not_found("media file not found"))?
+        }
+    };
+
+    let item = state
+        .db
+        .get_media_item(file.media_item_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("media item not found"))?;
+
+    let library = state
+        .db
+        .get_library(item.library_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("library not found"))?;
+
+    let tracks = state.db.list_media_tracks(file.id).await?;
+    let convert_dv_p7_to_81 = tracks
+        .iter()
+        .any(|t| t.kind == TrackKind::Video && t.dv_profile == Some(7));
+
+    let cache_key = HlsSessionKey {
+        file_id: file.id,
+        size_bytes: file.size_bytes,
+        convert_dv_p7_to_81,
+    };
+
+    {
+        let mut cache = state.hls_sessions.lock().await;
+        if let Some(session) = cache.get(&cache_key) {
+            return Ok(session);
+        }
+    }
+
+    let options = HlsOptions {
+        convert_dv_p7_to_81,
+        ..HlsOptions::default()
+    };
+    let opened = open_hls_session(
+        Path::new(&library.root_path),
+        Path::new(&file.path),
+        options,
+    )
+    .await
+    .map_err(map_hls_error)?;
+    let session = Arc::new(opened);
+
+    {
+        let mut cache = state.hls_sessions.lock().await;
+        cache.insert(cache_key, Arc::clone(&session));
+    }
+
+    Ok(session)
+}
+
+fn map_hls_error(err: CaramelError) -> ApiError {
+    match err {
+        CaramelError::Validation(msg) if msg.contains("escapes library root") => {
+            ApiError::forbidden(msg)
+        }
+        other => ApiError::from(other),
+    }
+}

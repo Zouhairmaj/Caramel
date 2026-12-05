@@ -377,55 +377,104 @@ fn estimate_bandwidth_bps(file_size: u64, duration_ms: u64) -> u64 {
     (bps as u64).max(128_000)
 }
 
-/// Axum helper: serves `master.m3u8` for a media file safely resolved inside `library_root`.
-pub async fn serve_hls_master(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
+/// Opens an [`HlsSession`] for a media file safely resolved inside `library_root`.
+pub async fn open_hls_session(
+    library_root: &Path,
+    media_path: &Path,
+    options: HlsOptions,
+) -> CaramelResult<HlsSession> {
     let safe_path = resolve_safe_media_path(library_root, media_path)?;
-    let playlist = tokio::task::spawn_blocking(move || -> CaramelResult<String> {
-        let session = HlsSession::open(&safe_path)?;
-        Ok(session.build_master_playlist("media.m3u8"))
-    })
-    .await
-    .map_err(|err| CaramelError::Internal(format!("HLS master task panicked: {err}")))??;
-
-    Ok(build_bytes_response(
-        playlist.into_bytes(),
-        MIME_HLS_PLAYLIST,
-        "no-cache",
-    ))
+    tokio::task::spawn_blocking(move || HlsSession::open_with_options(&safe_path, options))
+        .await
+        .map_err(|err| CaramelError::Internal(format!("HLS open task panicked: {err}")))?
 }
 
-/// Axum helper: serves `media.m3u8` for a media file safely resolved inside `library_root`.
-pub async fn serve_hls_media(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
-    let safe_path = resolve_safe_media_path(library_root, media_path)?;
-    let playlist = tokio::task::spawn_blocking(move || -> CaramelResult<String> {
-        let session = HlsSession::open(&safe_path)?;
-        Ok(session.build_media_playlist("init.mp4", ""))
-    })
-    .await
-    .map_err(|err| CaramelError::Internal(format!("HLS media task panicked: {err}")))??;
-
-    Ok(build_bytes_response(
-        playlist.into_bytes(),
-        MIME_HLS_PLAYLIST,
-        "no-cache",
-    ))
+/// Axum helper: serves `master.m3u8` from an already-opened [`HlsSession`].
+#[must_use]
+pub fn serve_hls_master_session(session: &HlsSession) -> Response {
+    let playlist = session.build_master_playlist("media.m3u8");
+    build_bytes_response(playlist.into_bytes(), MIME_HLS_PLAYLIST, "no-cache")
 }
 
-/// Axum helper: serves `init.mp4` for a media file safely resolved inside `library_root`.
-pub async fn serve_hls_init(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
-    let safe_path = resolve_safe_media_path(library_root, media_path)?;
-    let bytes = tokio::task::spawn_blocking(move || -> CaramelResult<Vec<u8>> {
-        let session = HlsSession::open(&safe_path)?;
-        session.generate_init_segment()
-    })
-    .await
-    .map_err(|err| CaramelError::Internal(format!("HLS init task panicked: {err}")))??;
+/// Axum helper: serves `media.m3u8` from an already-opened [`HlsSession`].
+#[must_use]
+pub fn serve_hls_media_session(session: &HlsSession) -> Response {
+    let playlist = session.build_media_playlist("init.mp4", "");
+    build_bytes_response(playlist.into_bytes(), MIME_HLS_PLAYLIST, "no-cache")
+}
+
+/// Axum helper: serves `init.mp4` from an already-opened [`HlsSession`].
+pub async fn serve_hls_init_session(session: Arc<HlsSession>) -> CaramelResult<Response> {
+    let bytes = tokio::task::spawn_blocking(move || session.generate_init_segment())
+        .await
+        .map_err(|err| CaramelError::Internal(format!("HLS init task panicked: {err}")))??;
 
     Ok(build_bytes_response(
         bytes,
         MIME_FMP4_SEGMENT,
         "public, max-age=3600",
     ))
+}
+
+/// Axum helper: serves `seg_{segment_index}.m4s` from an already-opened [`HlsSession`].
+pub async fn serve_hls_segment_session(
+    session: Arc<HlsSession>,
+    segment_index: u32,
+) -> CaramelResult<Response> {
+    let bytes = tokio::task::spawn_blocking(move || session.generate_media_segment(segment_index))
+        .await
+        .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))??;
+
+    Ok(build_bytes_response(
+        bytes,
+        MIME_FMP4_SEGMENT,
+        "public, max-age=3600",
+    ))
+}
+
+/// Axum helper: serves `master.m3u8` for a media file safely resolved inside `library_root`.
+pub async fn serve_hls_master(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
+    serve_hls_master_with_options(library_root, media_path, HlsOptions::default()).await
+}
+
+/// Axum helper: serves `master.m3u8` with explicit [`HlsOptions`] (e.g. DV Profile 7 → 8.1).
+pub async fn serve_hls_master_with_options(
+    library_root: &Path,
+    media_path: &Path,
+    options: HlsOptions,
+) -> CaramelResult<Response> {
+    let session = open_hls_session(library_root, media_path, options).await?;
+    Ok(serve_hls_master_session(&session))
+}
+
+/// Axum helper: serves `media.m3u8` for a media file safely resolved inside `library_root`.
+pub async fn serve_hls_media(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
+    serve_hls_media_with_options(library_root, media_path, HlsOptions::default()).await
+}
+
+/// Axum helper: serves `media.m3u8` with explicit [`HlsOptions`].
+pub async fn serve_hls_media_with_options(
+    library_root: &Path,
+    media_path: &Path,
+    options: HlsOptions,
+) -> CaramelResult<Response> {
+    let session = open_hls_session(library_root, media_path, options).await?;
+    Ok(serve_hls_media_session(&session))
+}
+
+/// Axum helper: serves `init.mp4` for a media file safely resolved inside `library_root`.
+pub async fn serve_hls_init(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
+    serve_hls_init_with_options(library_root, media_path, HlsOptions::default()).await
+}
+
+/// Axum helper: serves `init.mp4` with explicit [`HlsOptions`] (e.g. DV Profile 7 → 8.1 `dvcC` rewrite).
+pub async fn serve_hls_init_with_options(
+    library_root: &Path,
+    media_path: &Path,
+    options: HlsOptions,
+) -> CaramelResult<Response> {
+    let session = Arc::new(open_hls_session(library_root, media_path, options).await?);
+    serve_hls_init_session(session).await
 }
 
 /// Axum helper: serves `seg_{segment_index}.m4s` for a media file safely resolved inside `library_root`.
@@ -434,19 +483,24 @@ pub async fn serve_hls_segment(
     media_path: &Path,
     segment_index: u32,
 ) -> CaramelResult<Response> {
-    let safe_path = resolve_safe_media_path(library_root, media_path)?;
-    let bytes = tokio::task::spawn_blocking(move || -> CaramelResult<Vec<u8>> {
-        let session = HlsSession::open(&safe_path)?;
-        session.generate_media_segment(segment_index)
-    })
+    serve_hls_segment_with_options(
+        library_root,
+        media_path,
+        segment_index,
+        HlsOptions::default(),
+    )
     .await
-    .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))??;
+}
 
-    Ok(build_bytes_response(
-        bytes,
-        MIME_FMP4_SEGMENT,
-        "public, max-age=3600",
-    ))
+/// Axum helper: serves `seg_{segment_index}.m4s` with explicit [`HlsOptions`] (e.g. DV Profile 7 → 8.1).
+pub async fn serve_hls_segment_with_options(
+    library_root: &Path,
+    media_path: &Path,
+    segment_index: u32,
+    options: HlsOptions,
+) -> CaramelResult<Response> {
+    let session = Arc::new(open_hls_session(library_root, media_path, options).await?);
+    serve_hls_segment_session(session, segment_index).await
 }
 
 fn build_bytes_response(

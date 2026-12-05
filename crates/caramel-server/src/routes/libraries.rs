@@ -103,6 +103,7 @@ pub async fn scan_library_handler(
         .ok_or_else(|| ApiError::not_found("library not found"))?;
 
     let report = scan_library(&state.db, &lib).await?;
+    crate::metadata::enrich_library_metadata(&state.db, &lib, &state.data_dir).await;
     let count = state.db.count_library_media_items(lib.id).await?;
 
     Ok(Json(ScanLibraryResponse {

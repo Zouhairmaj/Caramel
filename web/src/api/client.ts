@@ -16,6 +16,7 @@ import type {
 
 const API_BASE = '/api/v1';
 const REQUEST_TIMEOUT_MS = 8000;
+const LONG_REQUEST_TIMEOUT_MS = 300_000;
 const STORAGE_KEY_LIBRARIES = 'caramel.preview.libraries.v1';
 const STORAGE_KEY_STATUS = 'caramel.preview.status.v1';
 const STORAGE_KEY_PROGRESS = 'caramel.preview.progress.v1';
@@ -41,9 +42,13 @@ function isUnavailableError(err: unknown): boolean {
   return err instanceof ApiUnavailableError;
 }
 
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function fetchJson<T>(
+  path: string,
+  init?: RequestInit,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<T> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     let response: Response;
@@ -217,9 +222,13 @@ export const caramelApi = {
 
   async scanLibrary(id: string): Promise<LibraryFolder> {
     try {
-      return await fetchJson<LibraryFolder>(`/libraries/${encodeURIComponent(id)}/scan`, {
-        method: 'POST',
-      });
+      return await fetchJson<LibraryFolder>(
+        `/libraries/${encodeURIComponent(id)}/scan`,
+        {
+          method: 'POST',
+        },
+        LONG_REQUEST_TIMEOUT_MS,
+      );
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
       await new Promise((resolve) => window.setTimeout(resolve, 750));
@@ -259,10 +268,14 @@ export const caramelApi = {
 
   async completeOnboarding(payload: OnboardingPayload): Promise<ServerStatus> {
     try {
-      return await fetchJson<ServerStatus>('/onboarding/complete', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      return await fetchJson<ServerStatus>(
+        '/onboarding/complete',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        LONG_REQUEST_TIMEOUT_MS,
+      );
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
       const currentStatus = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
