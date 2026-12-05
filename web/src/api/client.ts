@@ -142,12 +142,15 @@ async function fetchJson<T>(
     }
 
     // Handle 204 No Content or empty bodies cleanly without JSON parse error.
+    // The SPA fallback always answers with HTML, so an empty success is a real server too.
     if (response.status === 204 || response.headers.get('content-length') === '0') {
+      realServerSeen = true;
       return undefined as T;
     }
 
     const text = await response.text();
     if (!text.trim()) {
+      realServerSeen = true;
       return undefined as T;
     }
 

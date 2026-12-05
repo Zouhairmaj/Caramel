@@ -25,6 +25,8 @@ export function sanitizeRedirect(raw: unknown): string {
     return '/';
   }
   if (url.origin !== REDIRECT_BASE) return '/';
+  // `/.//host` normalizes to `//host`, which a browser would read as another origin.
+  if (url.pathname.startsWith('//')) return '/';
   if (isPublicPath(url.pathname)) return '/';
   return `${url.pathname}${url.search}${url.hash}`;
 }

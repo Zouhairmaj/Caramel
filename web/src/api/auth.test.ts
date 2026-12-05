@@ -48,6 +48,8 @@ describe('sanitizeRedirect', () => {
     expect(sanitizeRedirect('/movies/%2e%2e/login')).toBe('/');
     expect(sanitizeRedirect('/\t/evil.example')).toBe('/');
     expect(sanitizeRedirect('/media/./42')).toBe('/media/42');
+    expect(sanitizeRedirect('/.//evil.example')).toBe('/');
+    expect(sanitizeRedirect('/x/..//evil.example/path')).toBe('/');
   });
 });
 
