@@ -389,11 +389,7 @@ async fn persist_resolved_metadata(
     {
         item.backdrop_path = Some(backdrop_url);
     }
-    if let Some(logo_url) = resolved
-        .logo_path
-        .as_deref()
-        .and_then(artwork_path_to_url)
-    {
+    if let Some(logo_url) = resolved.logo_path.as_deref().and_then(artwork_path_to_url) {
         item.logo_path = Some(logo_url);
     }
     item.updated_at = Utc::now();

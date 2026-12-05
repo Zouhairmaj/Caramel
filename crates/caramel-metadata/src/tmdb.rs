@@ -231,7 +231,10 @@ impl TmdbClient {
         let params = vec![
             ("api_key", self.config.api_key.clone()),
             ("language", self.config.language.clone()),
-            ("append_to_response", "credits,external_ids,images".to_owned()),
+            (
+                "append_to_response",
+                "credits,external_ids,images".to_owned(),
+            ),
             (
                 "include_image_language",
                 include_image_language(&self.config.language),
@@ -317,7 +320,10 @@ impl TmdbClient {
         let params = vec![
             ("api_key", self.config.api_key.clone()),
             ("language", self.config.language.clone()),
-            ("append_to_response", "credits,external_ids,images".to_owned()),
+            (
+                "append_to_response",
+                "credits,external_ids,images".to_owned(),
+            ),
             (
                 "include_image_language",
                 include_image_language(&self.config.language),
@@ -550,7 +556,11 @@ fn select_best_logo(images: Option<&RawImages>, language: &str) -> Option<String
             };
             rank(a.iso_639_1.as_deref())
                 .cmp(&rank(b.iso_639_1.as_deref()))
-                .then_with(|| a.vote_average.unwrap_or(0.0).total_cmp(&b.vote_average.unwrap_or(0.0)))
+                .then_with(|| {
+                    a.vote_average
+                        .unwrap_or(0.0)
+                        .total_cmp(&b.vote_average.unwrap_or(0.0))
+                })
                 .then_with(|| a.vote_count.unwrap_or(0).cmp(&b.vote_count.unwrap_or(0)))
         })
         .map(|img| img.file_path.trim().to_owned())
