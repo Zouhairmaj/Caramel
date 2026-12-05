@@ -165,4 +165,15 @@ describe('caramelApi auth', () => {
     mockServer({ 'POST /api/v1/auth/logout': down, 'GET /api/v1/system/status': down });
     await expect(caramelApi.logout()).rejects.toThrow();
   });
+
+  it('counts a successful sign-in as a real server, even if status was never loaded', async () => {
+    mockServer({ 'POST /api/v1/auth/login': () => json(200, { token: 't', ...ME }) });
+    await caramelApi.login('zouhair', 'pw');
+
+    const down = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    mockServer({ 'POST /api/v1/auth/logout': down, 'GET /api/v1/system/status': down });
+    await expect(caramelApi.logout()).rejects.toThrow();
+  });
 });

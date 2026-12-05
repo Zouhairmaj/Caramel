@@ -111,7 +111,8 @@ async function loadAuthState(
   try {
     const status = await client.ensureQueryData(statusQueryOptions);
     if (!status.apiConnected || !status.onboardingCompleted) return { status, user: null };
-    let user = await client.ensureQueryData(sessionQueryOptions);
+    // fetchQuery honours the 60 s staleTime (ensureQueryData would keep a stale user forever).
+    let user = await client.fetchQuery(sessionQueryOptions);
     // A cached "signed out" may be stale (signed in from another tab): confirm before redirecting.
     if (user === null) user = await client.fetchQuery({ ...sessionQueryOptions, staleTime: 0 });
     return { status, user };

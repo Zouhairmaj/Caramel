@@ -42,6 +42,13 @@ describe('sanitizeRedirect', () => {
     expect(sanitizeRedirect('/login?redirect=/settings')).toBe('/');
     expect(sanitizeRedirect('/onboarding')).toBe('/');
   });
+
+  it('normalizes the path before checking it', () => {
+    expect(sanitizeRedirect('/settings/../onboarding')).toBe('/');
+    expect(sanitizeRedirect('/movies/%2e%2e/login')).toBe('/');
+    expect(sanitizeRedirect('/\t/evil.example')).toBe('/');
+    expect(sanitizeRedirect('/media/./42')).toBe('/media/42');
+  });
 });
 
 describe('needsSignIn', () => {

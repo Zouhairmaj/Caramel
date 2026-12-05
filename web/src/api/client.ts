@@ -47,6 +47,9 @@ function isUnavailableError(err: unknown): boolean {
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+/** Set once any real Caramel API response arrives; the offline preview never sets it. */
+let realServerSeen = false;
+
 type UnauthorizedHandler = () => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 let sessionCheck: Promise<void> | null = null;
@@ -130,6 +133,8 @@ async function fetchJson<T>(
       } catch {
         // Ignore body read failure.
       }
+      // Any HTTP error that is not "API missing" still came from a real Caramel server.
+      realServerSeen = true;
       if (isSessionLostCandidate(path, init, response.status)) {
         await confirmSessionLost();
       }
@@ -150,6 +155,7 @@ async function fetchJson<T>(
     if (!contentType.includes('application/json')) {
       throw new ApiUnavailableError('Non-JSON response from API (likely SPA fallback)');
     }
+    realServerSeen = true;
 
     return JSON.parse(text) as T;
   } finally {
@@ -213,17 +219,15 @@ function previewSessionUser(): SessionUser {
  * momentarily unreachable (502 behind a proxy, timeout) must not fall back to that fake session:
  * only treat auth as preview when the status endpoint is unreachable too.
  */
-let realServerSeen = false;
-
 async function isOfflinePreview(): Promise<boolean> {
   // Once a real server answered in this tab, a failure means it is down, not a preview.
   if (realServerSeen) return false;
   try {
     await fetchJson<ServerStatus>('/system/status');
-    realServerSeen = true;
     return false;
   } catch (err) {
-    return isUnavailableError(err);
+    // A concurrent request may have reached the real server while this probe failed.
+    return isUnavailableError(err) && !realServerSeen;
   }
 }
 
@@ -266,7 +270,6 @@ export const caramelApi = {
   async getServerStatus(): Promise<ServerStatus> {
     try {
       const data = await fetchJson<ServerStatus>('/system/status');
-      realServerSeen = true;
       return { ...data, apiConnected: true };
     } catch (err) {
       if (!isUnavailableError(err)) throw err;

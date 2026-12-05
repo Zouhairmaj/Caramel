@@ -51,7 +51,9 @@ export function useLogout() {
   return useMutation({
     mutationFn: () => caramelApi.logout(),
     // Only once the server cleared the cookie: otherwise the next visitor would still be signed in.
-    onSuccess: () => {
+    onSuccess: async () => {
+      // A /auth/me started before sign-out must not restore the previous user.
+      await queryClient.cancelQueries({ queryKey: queryKeys.session });
       queryClient.setQueryData(queryKeys.session, null);
       // Drop the previous user's progress and settings so they never flash for the next one.
       queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
