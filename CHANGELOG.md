@@ -3,6 +3,17 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 3 — 2026-12-05 — Caramel 0.1.0 bêta 3
+
+Version 0.1.0 bêta 3 de Caramel.
+
+### Nouveautés
+
+- Add Synology DSM 7 Package Center feed at /synology (#21)
+- Wire metadata enrichment, artwork, TMDB settings and MKV HLS remux (#19)
+- Rebuild UI pixel-perfect from Kite "Refonte — App Web" (#20)
+- Add native Synology DSM 7.spk packager and cross-compile CI (CAR-19) (#18)
+
 ## 0.1.0 bêta 2 — 2026-12-04 — MKV en direct, Dolby Vision, métadonnées, barre de menus
 
 Cette bêta permet de lire vos fichiers MKV directement dans le navigateur et sur les appareils Apple sans réencodage, rend lisibles les fichiers Dolby Vision Profil 7, enrichit votre bibliothèque d'affiches et de fiches détaillées, et ajoute un mode barre de menus sur macOS.
