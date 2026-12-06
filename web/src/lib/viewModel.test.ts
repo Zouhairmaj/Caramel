@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediaItem } from '@/api/types';
-import { getOrderedCast } from './viewModel';
+import {
+  browserNeedsOpusAudio,
+  getMediaStreamSource,
+  getOrderedCast,
+  withOpusAudio,
+} from './viewModel';
 
 const base = { cast: [] } as unknown as MediaItem;
 
@@ -36,5 +41,50 @@ describe('getOrderedCast', () => {
       credits: [{ id: 'x', role: 'actor' }],
     } as unknown as MediaItem;
     expect(getOrderedCast(item).map((c) => c.name)).toEqual(['Jane Doe']);
+  });
+});
+
+function stubMediaSource(supported: string[]) {
+  vi.stubGlobal('MediaSource', {
+    isTypeSupported: (type: string) => supported.some((codec) => type.includes(`"${codec}"`)),
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('browserNeedsOpusAudio', () => {
+  it('asks for Opus in a Chrome-like browser without Dolby audio', () => {
+    stubMediaSource(['opus', 'mp4a.40.2']);
+    expect(browserNeedsOpusAudio()).toBe(true);
+  });
+
+  it('keeps Dolby audio when the browser decodes AC-3 and E-AC-3 (Safari, Edge)', () => {
+    stubMediaSource(['opus', 'ac-3', 'ec-3']);
+    expect(browserNeedsOpusAudio()).toBe(false);
+  });
+
+  it('does nothing without Media Source Extensions or Opus', () => {
+    vi.stubGlobal('MediaSource', undefined);
+    expect(browserNeedsOpusAudio()).toBe(false);
+    stubMediaSource(['mp4a.40.2']);
+    expect(browserNeedsOpusAudio()).toBe(false);
+  });
+});
+
+describe('getMediaStreamSource', () => {
+  const item = { hlsUrl: '/api/v1/hls/abc/master.m3u8' } as unknown as MediaItem;
+
+  it('adds audio=opus to the HLS URL when needed', () => {
+    expect(getMediaStreamSource(item, true)).toEqual({
+      url: '/api/v1/hls/abc/master.m3u8?audio=opus',
+      isHls: true,
+    });
+    expect(getMediaStreamSource(item, false).url).toBe('/api/v1/hls/abc/master.m3u8');
+  });
+
+  it('keeps an existing query string', () => {
+    expect(withOpusAudio('/m.m3u8?t=1')).toBe('/m.m3u8?t=1&audio=opus');
   });
 });
