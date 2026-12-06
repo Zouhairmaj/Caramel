@@ -3,6 +3,19 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 11 — 2026-12-06 — Infuse passe la connexion, et le journal se lit depuis Caramel
+
+Infuse sur Apple TV ne s'arrête plus sur « An error occurred » juste après la connexion. Les administrateurs peuvent aussi lire le journal de Caramel sans ouvrir DSM.
+
+### Nouveautés
+
+- Les administrateurs peuvent lire la fin du journal de Caramel depuis Caramel, sans se connecter à DSM. (#64)
+
+### Corrections
+
+- Infuse n'affiche plus « An error occurred » après la connexion : Caramel répond maintenant à sa demande d'options de regroupement des bibliothèques, comme un vrai serveur Jellyfin. (#64)
+- Les applications Jellyfin reçoivent une réponse vide au lieu d'un « introuvable » pour les pages que Caramel ne remplit pas encore, comme la TV en direct, les bandes-annonces ou les années, vérifié contre un vrai serveur Jellyfin 10.11. (#64)
+
 ## 0.1.0 bêta 10 — 2026-12-06 — Sous-titres dans le lecteur web, réponses plus proches de Jellyfin, journal sur le NAS
 
 Les sous-titres texte s'affichent maintenant dans le lecteur web. Caramel répond aux applications Jellyfin comme un vrai serveur Jellyfin, et sur un Synology il tient un journal à consulter quand quelque chose ne va pas.
