@@ -323,9 +323,9 @@ pub fn router() -> Router<AppState> {
             "/items/{id}/file",
             get(playback::download).head(playback::download_head),
         )
-        .route("/sessions/playing", post(playback::playing))
+        .route("/sessions/playing", post(playback::playing_started))
         .route("/sessions/playing/progress", post(playback::playing))
-        .route("/sessions/playing/stopped", post(playback::playing))
+        .route("/sessions/playing/stopped", post(playback::playing_stopped))
         .route("/sessions/playing/ping", post(system::no_content))
         .route(
             "/users/{user_id}/playeditems/{id}",

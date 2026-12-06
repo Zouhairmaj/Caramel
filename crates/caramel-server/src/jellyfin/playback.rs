@@ -18,8 +18,11 @@ use crate::error::{ApiError, ApiResult};
 use crate::routes::stream::stream_impl;
 use crate::state::AppState;
 
-/// Jellyfin marks an item played past 90 % and forgets positions under 5 %.
+/// Like Jellyfin, an item is marked played once a report is past 90 % of its duration.
 const PLAYED_PERCENT: i64 = 90;
+
+/// Like Jellyfin's default (`MinResumePct`), a position under 5 % of the duration is
+/// not worth resuming: it is stored as 0 and the title stays out of "Continue watching".
 const MIN_RESUME_PERCENT: i64 = 5;
 
 /// Value of a query parameter, matched case-insensitively.
@@ -166,21 +169,46 @@ async fn item_duration(state: &AppState, item: &MediaItem) -> ApiResult<i64> {
         .map_or(0, |d| d.round() as i64))
 }
 
-async fn save_position(state: &AppState, user_id: Uuid, body: &Value) -> ApiResult<()> {
+/// What a progress report did, for the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Saved {
+    /// Stored: position in seconds (0 once played) and whether the item is now played.
+    Position { seconds: i64, played: bool },
+    /// The item was already played and the report was near its start: left as is.
+    KeptPlayed,
+    /// A playback start at 0 did not erase the position stored for the item.
+    KeptPosition,
+    /// Nothing usable in the report (no item, no position, unknown or unplayable item).
+    Ignored,
+}
+
+/// Which report a position comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Report {
+    Start,
+    Progress,
+}
+
+async fn save_position(
+    state: &AppState,
+    user_id: Uuid,
+    body: &Value,
+    report: Report,
+) -> ApiResult<Saved> {
     let Some(item_id) = body_field(body, "ItemId")
         .and_then(Value::as_str)
         .and_then(|raw| Uuid::parse_str(raw).ok())
     else {
-        return Ok(());
+        return Ok(Saved::Ignored);
     };
     let Some(ticks) = body_field(body, "PositionTicks").and_then(Value::as_i64) else {
-        return Ok(());
+        return Ok(Saved::Ignored);
     };
     let Some(item) = state.db.get_media_item(item_id).await? else {
-        return Ok(());
+        return Ok(Saved::Ignored);
     };
     if !matches!(item.kind, MediaKind::Movie | MediaKind::Episode) {
-        return Ok(());
+        return Ok(Saved::Ignored);
     }
 
     // Judge completion against the version being played: versions of one title can
@@ -205,6 +233,7 @@ async fn save_position(state: &AppState, user_id: Uuid, body: &Value) -> ApiResu
     };
     let mut position = (ticks / TICKS_PER_SECOND).max(0);
     let mut completed = false;
+    let reported_zero = position == 0;
     if duration > 0 {
         let pct = position.saturating_mul(100) / duration;
         if pct >= PLAYED_PERCENT {
@@ -223,7 +252,12 @@ async fn save_position(state: &AppState, user_id: Uuid, body: &Value) -> ApiResu
             .await?
             .is_some_and(|p| p.completed)
     {
-        return Ok(());
+        return Ok(Saved::KeptPlayed);
+    }
+    // Clients announce a playback at position 0 and only then seek to the resume
+    // point: that announcement must not erase where the user was.
+    if report == Report::Start && reported_zero && !completed {
+        return Ok(Saved::KeptPosition);
     }
 
     state
@@ -237,17 +271,49 @@ async fn save_position(state: &AppState, user_id: Uuid, body: &Value) -> ApiResu
             last_watched_at: Utc::now(),
         })
         .await?;
-    Ok(())
+    Ok(Saved::Position {
+        seconds: position,
+        played: completed,
+    })
 }
 
-/// `POST /Sessions/Playing`, `/Sessions/Playing/Progress` and `/Sessions/Playing/Stopped`
+/// `POST /Sessions/Playing` — a playback starts.
+pub async fn playing_started(
+    State(state): State<AppState>,
+    JellyfinUser(user): JellyfinUser,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    save_position(&state, user.id, &body, Report::Start).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /Sessions/Playing/Progress`
 pub async fn playing(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    save_position(&state, user.id, &body).await?;
+    save_position(&state, user.id, &body, Report::Progress).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /Sessions/Playing/Stopped` — saves the position and writes what was done with
+/// it to the log, so "why is it not in Continue watching" can be answered from the log.
+pub async fn playing_stopped(
+    State(state): State<AppState>,
+    JellyfinUser(user): JellyfinUser,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let saved = save_position(&state, user.id, &body, Report::Progress).await?;
+    // Only a parsed id reaches the log, never the raw string of the request.
+    let item = body_field(&body, "ItemId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+        .map_or_else(|| "invalid".to_owned(), jf_id);
+    tracing::info!(%item, user = %jf_id(user.id), result = ?saved, "playback stopped");
     Ok(StatusCode::NO_CONTENT)
 }
 
