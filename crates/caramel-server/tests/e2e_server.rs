@@ -958,6 +958,41 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         "a film already watched must not be in the hero"
     );
 
+    // Home « Discover »: whole library, best rated first, without titles already watched.
+    let top = caramel_core::MediaItem {
+        rating: Some(9.1),
+        ..hero_film("Zz Top Rated")
+    };
+    db_handle
+        .upsert_media_item(&top)
+        .await
+        .expect("insert top rated film");
+    let seen_top = caramel_core::MediaItem {
+        id: seen.id,
+        rating: Some(9.9),
+        ..seen.clone()
+    };
+    db_handle
+        .upsert_media_item(&seen_top)
+        .await
+        .expect("rate the watched film");
+    let discover_json = get_json(&app, "/api/v1/home/discover", &token).await;
+    let discover_ids: Vec<String> = discover_json
+        .as_array()
+        .expect("discover array")
+        .iter()
+        .map(|item| item["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        discover_ids.first(),
+        Some(&top.id.to_string()),
+        "best rated unwatched title comes first"
+    );
+    assert!(
+        !discover_ids.contains(&seen.id.to_string()),
+        "a film already watched must not be in Discover"
+    );
+
     // Pure-Rust MKV -> fMP4/HLS master & media playlists + init.mp4 return 200 OK.
     let res = app
         .clone()

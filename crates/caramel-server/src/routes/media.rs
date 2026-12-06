@@ -313,6 +313,33 @@ pub async fn home_featured(
     Ok(Json(out))
 }
 
+/// Number of titles in the home « Discover » rail.
+const DISCOVER_ITEMS: usize = 30;
+/// How many best-rated titles are looked at to find unwatched ones for « Discover ».
+const DISCOVER_WINDOW: u32 = 300;
+
+/// `GET /api/v1/home/discover` — The home « Discover » rail: movies and series from the
+/// whole library, best rated first, without the titles the user has already finished.
+pub async fn home_discover(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
+    let user_id = user.map(|u| u.id);
+    let mut out = Vec::with_capacity(DISCOVER_ITEMS);
+    for item in state.db.list_top_rated(DISCOVER_WINDOW).await? {
+        if out.len() >= DISCOVER_ITEMS {
+            break;
+        }
+        if let Some(uid) = user_id
+            && is_watched(&state, uid, &item).await?
+        {
+            continue;
+        }
+        out.push(hydrate_summary(&state, &item, user_id).await?);
+    }
+    Ok(Json(out))
+}
+
 /// Walk an episode (or season) up to its series.
 async fn top_level_parent(state: &AppState, item: &MediaItem) -> ApiResult<Option<MediaItem>> {
     let mut current = item.clone();

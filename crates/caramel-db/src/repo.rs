@@ -447,6 +447,32 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// List movies and series from the whole library, best rated first (unrated last),
+    /// then newest release (home « Discover » rail).
+    pub async fn list_top_rated(&self, limit: u32) -> CaramelResult<Vec<MediaItem>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+            FROM media_items
+            WHERE kind IN ('movie', 'series')
+            ORDER BY
+                COALESCE(rating, 0) DESC,
+                COALESCE(release_date, printf('%04d', COALESCE(year, 0))) DESC,
+                sort_title COLLATE NOCASE ASC
+            LIMIT ?1
+            "#,
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
     /// Instant full-text search across media titles, original titles, taglines, and overviews via FTS5.
     pub async fn search_media_fts(&self, query: &str, limit: u32) -> CaramelResult<Vec<MediaItem>> {
         let Some(fts_query) = build_fts5_query(query) else {

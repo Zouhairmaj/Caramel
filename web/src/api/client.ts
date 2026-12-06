@@ -4,6 +4,7 @@ import {
   MOCK_MEDIA,
   MOCK_SERVER_STATUS,
 } from './mockData';
+import { pickDiscoverItems } from '@/lib/discover';
 import { pickPreviewHeroItems } from '@/lib/heroSelection';
 import type {
   Collection,
@@ -300,6 +301,16 @@ export const caramelApi = {
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       return pickPreviewHeroItems(applyPreviewProgress(MOCK_MEDIA));
+    }
+  },
+
+  /** The home « Discover » rail: best rated titles of the whole library, not watched yet. */
+  async getHomeDiscover(): Promise<MediaItem[]> {
+    try {
+      return await fetchJson<MediaItem[]>('/home/discover');
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return pickDiscoverItems(applyPreviewProgress(MOCK_MEDIA));
     }
   },
 

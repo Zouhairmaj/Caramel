@@ -10,6 +10,7 @@ export const queryKeys = {
   mediaItem: (id: string) => ['media', 'item', id] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
+  homeDiscover: ['media', 'home-discover'] as const,
   libraries: ['libraries'] as const,
   metadataSettings: ['settings', 'metadata'] as const,
 };
@@ -78,6 +79,14 @@ export function useHomeFeatured() {
   return useQuery({
     queryKey: queryKeys.homeFeatured,
     queryFn: () => caramelApi.getHomeFeatured(),
+    staleTime: 30_000,
+  });
+}
+
+export function useHomeDiscover() {
+  return useQuery({
+    queryKey: queryKeys.homeDiscover,
+    queryFn: () => caramelApi.getHomeDiscover(),
     staleTime: 30_000,
   });
 }
