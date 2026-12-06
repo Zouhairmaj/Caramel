@@ -3,6 +3,26 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 9 — 2026-12-06 — Reprise au bon endroit, son des MP4 Dolby dans Chrome, connexion d'Infuse
+
+« Reprendre » relance maintenant le film là où vous l'aviez laissé. Les fichiers MP4 au son Dolby se lisent avec le son dans Chrome, et Infuse peut de nouveau se connecter à Caramel.
+
+### Nouveautés
+
+- Les films et séries peuvent être triés par date de sortie, du plus récent au plus ancien, avec le vrai jour de sortie et pas seulement l'année. (#51)
+
+### Améliorations
+
+- Les pistes de sous-titres portent le nom de leur langue, comme « English » ou « Français », avec « Forced » quand c'est le cas, au lieu d'un nom technique de codec. (#52)
+- Les collections automatiques n'apparaissent que lorsque votre bibliothèque contient au moins deux de leurs films. (#53)
+
+### Corrections
+
+- « Reprendre » démarre à la position enregistrée, et votre position est enregistrée toutes les 15 secondes, à la pause et en quittant le lecteur. (#52)
+- Les fichiers MP4 au son Dolby Digital ou Dolby Digital Plus se lisent maintenant avec le son dans Chrome. (#52)
+- Le bouton « Skip Intro » n'apparaît plus au mauvais moment. (#52)
+- Infuse n'indique plus un nom d'utilisateur ou un mot de passe incorrect en se connectant à Caramel. (#54)
+
 ## 0.1.0 bêta 8 — 2026-12-06 — La timeline remarche, et « Marquer comme vu » est enregistré
 
 Un clic sur la timeline va maintenant au bon moment au lieu de relancer le film. « Marquer comme vu » et « Marquer comme non vu » sont maintenant enregistrés sur votre serveur.
