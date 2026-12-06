@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::dto::{
-    CollectionDto, ContinueWatchingItemDto, EpisodeDto, HomeResponse, MediaDetailDto,
-    MediaSummaryDto, build_media_summary, parse_media_kind,
+    CollectionDto, ContinueWatchingItemDto, EpisodeDto, HeroItemDto, HeroResumeDto, HomeResponse,
+    MediaDetailDto, MediaSummaryDto, build_media_summary, parse_media_kind,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -227,6 +227,128 @@ pub async fn home(
     }))
 }
 
+/// Number of slides in the home hero carousel.
+const HERO_SLIDES: usize = 5;
+/// At most this many slides go to titles being watched, so new additions always show.
+const HERO_MAX_RESUME: usize = 3;
+
+/// `GET /api/v1/home/featured` — The home hero carousel: titles the user is watching
+/// (most recent first), then the latest additions, up to five, all with a backdrop image.
+pub async fn home_featured(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+) -> ApiResult<Json<Vec<HeroItemDto>>> {
+    let user_id = user.map(|u| u.id);
+
+    let mut watching = Vec::new();
+    if let Some(uid) = user_id {
+        for progress in state.db.list_continue_watching(uid, 30).await? {
+            // Enough titles to fill the resume slides (duplicates and art are checked later,
+            // so keep a small margin instead of resolving every row).
+            if watching.len() >= HERO_MAX_RESUME * 2 {
+                break;
+            }
+            // Same window as the Continue Watching rail: barely started or nearly done is skipped.
+            if !is_resumable(progress.position_seconds, progress.duration_seconds) {
+                continue;
+            }
+            let Some(item) = state.db.get_media_item(progress.media_item_id).await? else {
+                continue;
+            };
+            let resume = |episode: Option<&MediaItem>| HeroResumeDto {
+                episode_id: episode.map(|e| e.id),
+                season_number: episode.and_then(|e| e.season_number),
+                episode_number: episode.and_then(|e| e.episode_number),
+                episode_title: episode.map(|e| e.title.clone()),
+                position_seconds: progress.position_seconds,
+                duration_seconds: progress.duration_seconds,
+            };
+            match item.kind {
+                MediaKind::Movie | MediaKind::Series => watching.push((item, resume(None))),
+                MediaKind::Episode => {
+                    if let Some(series) = top_level_parent(&state, &item).await? {
+                        watching.push((series, resume(Some(&item))));
+                    }
+                }
+                MediaKind::Season => {}
+            }
+        }
+    }
+
+    let recent = state
+        .db
+        .list_recent_with_backdrop(HERO_SLIDES as u32 * 2)
+        .await?;
+
+    let mut out = Vec::with_capacity(HERO_SLIDES);
+    for (item, resume) in pick_hero_items(watching, recent) {
+        out.push(HeroItemDto {
+            item: hydrate_summary(&state, &item, user_id).await?,
+            resume,
+        });
+    }
+    Ok(Json(out))
+}
+
+/// Walk an episode (or season) up to its series.
+async fn top_level_parent(state: &AppState, item: &MediaItem) -> ApiResult<Option<MediaItem>> {
+    let mut current = item.clone();
+    for _ in 0..3 {
+        if matches!(current.kind, MediaKind::Movie | MediaKind::Series) {
+            return Ok(Some(current));
+        }
+        let Some(parent_id) = current.parent_id else {
+            return Ok(None);
+        };
+        let Some(parent) = state.db.get_media_item(parent_id).await? else {
+            return Ok(None);
+        };
+        current = parent;
+    }
+    Ok(None)
+}
+
+/// A title counts as being watched between 2 % and 94 % of a known duration.
+fn is_resumable(position_seconds: i64, duration_seconds: i64) -> bool {
+    if duration_seconds <= 0 || position_seconds <= 0 {
+        return false;
+    }
+    let ratio = position_seconds as f64 / duration_seconds as f64;
+    ratio > 0.02 && ratio < 0.94
+}
+
+fn has_backdrop(item: &MediaItem) -> bool {
+    item.backdrop_path
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty())
+}
+
+/// Pick the hero slides: titles being watched first (in the given order, at most
+/// [`HERO_MAX_RESUME`]), then recent additions, without duplicates, only titles with a backdrop.
+fn pick_hero_items(
+    watching: Vec<(MediaItem, HeroResumeDto)>,
+    recent: Vec<MediaItem>,
+) -> Vec<(MediaItem, Option<HeroResumeDto>)> {
+    let mut out: Vec<(MediaItem, Option<HeroResumeDto>)> = Vec::with_capacity(HERO_SLIDES);
+    for (item, resume) in watching {
+        if out.len() >= HERO_MAX_RESUME {
+            break;
+        }
+        if has_backdrop(&item) && !out.iter().any(|(i, _)| i.id == item.id) {
+            out.push((item, Some(resume)));
+        }
+    }
+    for item in recent {
+        if out.len() >= HERO_SLIDES {
+            break;
+        }
+        if has_backdrop(&item) && !out.iter().any(|(i, _)| i.id == item.id) {
+            out.push((item, None));
+        }
+    }
+    out
+}
+
 /// `GET /api/v1/collections` — List all curated collections.
 pub async fn list_collections(
     State(state): State<AppState>,
@@ -317,4 +439,99 @@ async fn hydrate_summary(
         collection_ids,
         progress.as_ref(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn item(name: &str, backdrop: bool) -> MediaItem {
+        MediaItem {
+            id: Uuid::new_v4(),
+            library_id: Uuid::nil(),
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: name.into(),
+            sort_title: name.into(),
+            original_title: None,
+            year: None,
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: backdrop.then(|| format!("{name}.webp")),
+            logo_path: None,
+            added_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn resume() -> HeroResumeDto {
+        HeroResumeDto {
+            episode_id: None,
+            season_number: None,
+            episode_number: None,
+            episode_title: None,
+            position_seconds: 60,
+            duration_seconds: 600,
+        }
+    }
+
+    fn titles(picked: &[(MediaItem, Option<HeroResumeDto>)]) -> Vec<&str> {
+        picked.iter().map(|(i, _)| i.title.as_str()).collect()
+    }
+
+    #[test]
+    fn watching_first_then_recent_up_to_five() {
+        let w = item("W", true);
+        let recent = vec![
+            item("R1", true),
+            item("R2", true),
+            item("R3", true),
+            item("R4", true),
+            item("R5", true),
+        ];
+        let picked = pick_hero_items(vec![(w, resume())], recent);
+        assert_eq!(titles(&picked), ["W", "R1", "R2", "R3", "R4"]);
+        assert!(picked[0].1.is_some());
+        assert!(picked[1..].iter().all(|(_, r)| r.is_none()));
+    }
+
+    #[test]
+    fn skips_duplicates_and_titles_without_backdrop() {
+        let w = item("W", true);
+        let recent = vec![w.clone(), item("NoArt", false), item("R1", true)];
+        let picked = pick_hero_items(vec![(w, resume()), (item("W2", false), resume())], recent);
+        assert_eq!(titles(&picked), ["W", "R1"]);
+    }
+
+    #[test]
+    fn caps_titles_being_watched_so_new_additions_show() {
+        let watching = (0..5)
+            .map(|n| (item(&format!("W{n}"), true), resume()))
+            .collect();
+        let picked = pick_hero_items(watching, vec![item("R1", true), item("R2", true)]);
+        assert_eq!(titles(&picked), ["W0", "W1", "W2", "R1", "R2"]);
+    }
+
+    #[test]
+    fn resumable_window_matches_continue_watching_rail() {
+        assert!(!is_resumable(5, 6000));
+        assert!(is_resumable(3000, 6000));
+        assert!(!is_resumable(5700, 6000));
+        assert!(!is_resumable(300, 0));
+    }
+
+    #[test]
+    fn same_series_watched_twice_appears_once() {
+        let series = item("S", true);
+        let picked = pick_hero_items(vec![(series.clone(), resume()), (series, resume())], vec![]);
+        assert_eq!(titles(&picked), ["S"]);
+    }
 }
