@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { useMediaItem, useMediaList } from '@/api/queries';
+import { useMediaItem, useMediaList, useSetWatched, type WatchedTarget } from '@/api/queries';
 import { formatRemaining, formatRuntime, type Episode } from '@/api/types';
 import {
   DolbyAtmosLogo,
@@ -51,7 +51,28 @@ export function MediaDetailPage() {
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [episodeMenuId, setEpisodeMenuId] = useState<string | null>(null);
   const [fileInfoOpen, setFileInfoOpen] = useState(false);
-  const [watchedOverride, setWatchedOverride] = useState<boolean | null>(null);
+  const [watchedNotice, setWatchedNotice] = useState<string | null>(null);
+  const setWatched = useSetWatched();
+
+  const markWatched = (watched: boolean, targets: WatchedTarget[], notice: string) => {
+    if (!media || targets.length === 0) return;
+    setWatchedNotice(null);
+    setWatched.mutate(
+      { mediaId: media.id, watched, targets },
+      {
+        onSuccess: () => setWatchedNotice(notice),
+        onError: () => setWatchedNotice('Could not update watched status'),
+      },
+    );
+  };
+
+  /** The whole title: every episode of a series, or the movie itself. */
+  const titleTargets = (): WatchedTarget[] =>
+    media?.type === 'show' && media.episodes?.length
+      ? media.episodes.map((ep) => ({ episodeId: ep.id, durationSeconds: ep.durationSeconds }))
+      : media
+        ? [{ durationSeconds: media.durationSeconds }]
+        : [];
 
   const seasons = useMemo(() => {
     if (!media?.episodes) return [];
@@ -260,7 +281,7 @@ export function MediaDetailPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setWatchedOverride(true);
+                        markWatched(true, titleTargets(), 'Marked as watched');
                         setActionsMenuOpen(false);
                       }}
                       className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
@@ -273,7 +294,7 @@ export function MediaDetailPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setWatchedOverride(false);
+                        markWatched(false, titleTargets(), 'Marked as unwatched');
                         setActionsMenuOpen(false);
                       }}
                       className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
@@ -369,10 +390,8 @@ export function MediaDetailPage() {
                 )}
               </div>
 
-              {watchedOverride !== null && (
-                <span className="ml-2 text-[12px] text-[#F0A04B]">
-                  {watchedOverride ? 'Marked as watched' : 'Marked as unwatched'}
-                </span>
+              {watchedNotice !== null && (
+                <span className="ml-2 text-[12px] text-[#F0A04B]">{watchedNotice}</span>
               )}
             </div>
           </div>
@@ -410,6 +429,16 @@ export function MediaDetailPage() {
 
               <button
                 type="button"
+                onClick={() =>
+                  markWatched(
+                    true,
+                    seasonEpisodes.map((ep) => ({
+                      episodeId: ep.id,
+                      durationSeconds: ep.durationSeconds,
+                    })),
+                    `Season ${selectedSeason} marked as watched`,
+                  )
+                }
                 className="flex items-center gap-1.5 text-[13px] font-medium text-white/60 transition hover:text-white"
               >
                 <CheckCheck className="h-4 w-4" />
@@ -501,7 +530,14 @@ export function MediaDetailPage() {
                         </Link>
                         <button
                           type="button"
-                          onClick={() => setEpisodeMenuId(null)}
+                          onClick={() => {
+                            markWatched(
+                              true,
+                              [{ episodeId: ep.id, durationSeconds: ep.durationSeconds }],
+                              `S${ep.seasonNumber} · E${ep.episodeNumber} marked as watched`,
+                            );
+                            setEpisodeMenuId(null);
+                          }}
                           className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
                         >
                           <Check className="h-3.5 w-3.5 text-white/70" />

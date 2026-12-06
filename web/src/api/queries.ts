@@ -166,6 +166,35 @@ export function useUpdateProgress() {
   });
 }
 
+/** One title or episode to mark as watched or unwatched. */
+export interface WatchedTarget {
+  episodeId?: string;
+  durationSeconds: number;
+}
+
+export function useSetWatched() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      mediaId,
+      watched,
+      targets,
+    }: {
+      mediaId: string;
+      watched: boolean;
+      targets: WatchedTarget[];
+    }) => {
+      for (const target of targets) {
+        await caramelApi.setWatched(mediaId, watched, target.durationSeconds, target.episodeId);
+      }
+    },
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaAll });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(variables.mediaId) });
+    },
+  });
+}
+
 export function useMetadataSettings() {
   return useQuery({
     queryKey: queryKeys.metadataSettings,

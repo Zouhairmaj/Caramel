@@ -465,6 +465,30 @@ export const caramelApi = {
     }
   },
 
+  /**
+   * Mark a title (or one episode) as watched or unwatched on the server.
+   * Watched stores the full duration as progress; unwatched resets it to zero.
+   */
+  async setWatched(
+    mediaId: string,
+    watched: boolean,
+    durationSeconds: number,
+    episodeId?: string,
+  ): Promise<void> {
+    const progressSeconds = watched ? Math.max(0, Math.floor(durationSeconds)) : 0;
+    try {
+      await fetchJson<void>(`/media/${encodeURIComponent(mediaId)}/progress`, {
+        method: 'PUT',
+        body: JSON.stringify({ progressSeconds, completed: watched, episodeId }),
+      });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      const progressMap = getPreviewProgressMap();
+      progressMap[episodeId ? `${mediaId}:${episodeId}` : mediaId] = progressSeconds;
+      writeStored(STORAGE_KEY_PROGRESS, progressMap);
+    }
+  },
+
   async updatePassword(currentPassword: string, nextPassword: string): Promise<void> {
     await fetchJson<void>('/account/password', {
       method: 'POST',

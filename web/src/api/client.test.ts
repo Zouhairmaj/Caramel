@@ -253,3 +253,41 @@ describe('caramelApi collections', () => {
     await expect(caramelApi.getMediaList()).rejects.toThrow();
   });
 });
+
+describe('caramelApi.setWatched', () => {
+  beforeEach(async () => {
+    vi.stubGlobal('window', globalThis);
+    vi.resetModules();
+    caramelApi = (await import('./client')).caramelApi;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('resets progress to zero when marking as unwatched', async () => {
+    const bodies: unknown[] = [];
+    mockServer({
+      'PUT /api/v1/media/m1/progress': (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return json(200, {});
+      },
+    });
+
+    await caramelApi.setWatched('m1', false, 6780);
+    expect(bodies).toEqual([{ progressSeconds: 0, completed: false }]);
+  });
+
+  it('stores the full duration when marking an episode as watched', async () => {
+    const bodies: unknown[] = [];
+    mockServer({
+      'PUT /api/v1/media/s1/progress': (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return json(200, {});
+      },
+    });
+
+    await caramelApi.setWatched('s1', true, 2700.6, 'e1');
+    expect(bodies).toEqual([{ progressSeconds: 2700, completed: true, episodeId: 'e1' }]);
+  });
+});
