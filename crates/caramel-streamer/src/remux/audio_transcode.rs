@@ -120,10 +120,17 @@ fn push_interleaved(
                 out.push(chans[0][i]);
                 out.push(chans[1][i]);
             }
+            // Any other combination, including a layout change in the middle of the stream
+            // (a 2.0 trailer before a 5.1 film): fold to stereo, then place it in the output
+            // layout so the interleaving always has `layout.channels` samples per frame.
             _ => {
                 let (l, r) = downmix_stereo(chans, src_layout, i);
-                out.push(l);
-                out.push(r);
+                match layout.channels {
+                    1 => out.push(0.5 * (l + r)),
+                    2 => out.extend_from_slice(&[l, r]),
+                    5 => out.extend_from_slice(&[l, 0.0, r, 0.0, 0.0]),
+                    _ => out.extend_from_slice(&[l, 0.0, r, 0.0, 0.0, 0.0]),
+                }
             }
         }
     }
@@ -352,6 +359,19 @@ mod tests {
         let dops = OpusLayout::for_source(2, false).dops();
         assert_eq!(dops.len(), 11);
         assert_eq!(dops[10], 0);
+    }
+
+    #[test]
+    fn layout_change_keeps_the_interleaving_width() {
+        let layout = OpusLayout::for_source(7, true);
+        let stereo = SourceLayout {
+            acmod: 2,
+            lfeon: false,
+        };
+        let mut out = Vec::new();
+        push_interleaved(&mut out, &[vec![0.5; 4], vec![-0.5; 4]], stereo, &layout);
+        assert_eq!(out.len(), 4 * 6);
+        assert!(out[0] > 0.0 && out[2] < 0.0 && out[1] == 0.0);
     }
 
     #[test]
