@@ -178,11 +178,16 @@ def call_claude_cli(prompt):
         return None
     try:
         # GitHub Actions exports unset secrets as empty strings; an empty
-        # ANTHROPIC_API_KEY overrides local claude.ai Keychain auth and fails.
+        # ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN overrides other auth
+        # and fails. CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) is how
+        # the launchd runner logs in: it cannot read the Keychain login.
         env = {
             k: v
             for k, v in os.environ.items()
-            if not (k == "ANTHROPIC_API_KEY" and not v.strip())
+            if not (
+                k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+                and not v.strip()
+            )
         }
         # Minimal run: the runner's user config (plugins, MCP servers, skills)
         # costs ~500k tokens of context per call and is useless here. The

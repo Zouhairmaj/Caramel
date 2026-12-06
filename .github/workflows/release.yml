@@ -51,6 +51,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CARAMEL_RELEASE_NOTES_MODEL: ${{ vars.CARAMEL_RELEASE_NOTES_MODEL }}
         run: ./tools/release/node_modules/.bin/semantic-release
 
