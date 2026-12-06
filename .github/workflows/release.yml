@@ -54,7 +54,9 @@ jobs:
           CARAMEL_RELEASE_NOTES_MODEL: ${{ vars.CARAMEL_RELEASE_NOTES_MODEL }}
         run: ./tools/release/node_modules/.bin/semantic-release
 
-      - name: Find the tag semantic-release just created
+      # The tag on HEAD: the one semantic-release just created, or (manual re-run with
+      # nothing to release) the latest release, whose .spk is then rebuilt and re-attached.
+      - name: Find the release tag on HEAD
         id: tag
         run: |
           TAG="$(git tag --points-at HEAD --list 'v*' | head -n 1)"
@@ -70,4 +72,3 @@ jobs:
     uses: ./.github/workflows/build-spk.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
-    secrets: inherit
