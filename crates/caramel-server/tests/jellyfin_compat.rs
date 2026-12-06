@@ -360,7 +360,8 @@ async fn browse_libraries_and_shows() {
     assert_eq!(movie["Id"], jf(fx.movie));
     assert_eq!(movie["Type"], "Movie");
     assert_eq!(movie["RunTimeTicks"], 1_000i64 * 10_000_000);
-    assert_eq!(movie["ImageTags"]["Primary"], "dune_poster");
+    let poster_tag = movie["ImageTags"]["Primary"].as_str().unwrap().to_owned();
+    assert!(poster_tag.starts_with("dune_poster-"), "{poster_tag}");
     assert_eq!(movie["UserData"]["Played"], false);
 
     // Series of the TV library, then seasons and episodes.
@@ -386,7 +387,12 @@ async fn browse_libraries_and_shows() {
     assert_eq!(seasons["Items"][0]["Id"], jf(fx.season));
     assert_eq!(seasons["Items"][0]["IndexNumber"], 1);
     // Season without its own poster shows the series one.
-    assert_eq!(seasons["Items"][0]["ImageTags"]["Primary"], "show_poster");
+    assert!(
+        seasons["Items"][0]["ImageTags"]["Primary"]
+            .as_str()
+            .unwrap()
+            .starts_with("show_poster-")
+    );
 
     let episodes = get_json(
         &fx.app,
@@ -405,7 +411,12 @@ async fn browse_libraries_and_shows() {
     assert_eq!(ep["SeasonId"], jf(fx.season));
     assert_eq!(ep["ParentIndexNumber"], 1);
     assert_eq!(ep["IndexNumber"], 1);
-    assert_eq!(ep["SeriesPrimaryImageTag"], "show_poster");
+    assert!(
+        ep["SeriesPrimaryImageTag"]
+            .as_str()
+            .unwrap()
+            .starts_with("show_poster-")
+    );
     assert_eq!(ep["MediaSources"][0]["SupportsDirectPlay"], true);
 
     // Item detail with sources, streams and people.
@@ -421,6 +432,7 @@ async fn browse_libraries_and_shows() {
     assert_eq!(source["SupportsTranscoding"], false);
     let streams = source["MediaStreams"].as_array().unwrap();
     assert_eq!(streams[0]["Type"], "Video");
+    assert_eq!(streams[0]["VideoRange"], "HDR");
     assert_eq!(streams[0]["VideoRangeType"], "DOVI");
     assert_eq!(streams[1]["Type"], "Audio");
     assert_eq!(streams[1]["Codec"], "eac3");
@@ -431,6 +443,23 @@ async fn browse_libraries_and_shows() {
     // Search.
     let found = get_json(&fx.app, "/Items?SearchTerm=Dune&Recursive=true", &token).await;
     assert_eq!(found["Items"][0]["Id"], jf(fx.movie));
+    let scoped = get_json(
+        &fx.app,
+        &format!(
+            "/Items?SearchTerm=Dune&Recursive=true&ParentId={}",
+            jf(fx.shows_library)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(scoped["TotalRecordCount"], 0);
+    let typed = get_json(
+        &fx.app,
+        "/Items?SearchTerm=Hope&Recursive=true&IncludeItemTypes=Series",
+        &token,
+    )
+    .await;
+    assert_eq!(typed["Items"][0]["Id"], jf(fx.series));
 
     // Latest is a plain array.
     let latest = get_json(
@@ -449,19 +478,42 @@ async fn browse_libraries_and_shows() {
     assert_eq!(favs["TotalRecordCount"], 0);
 
     // Images: own poster, series fallback for an episode, 404 when none.
-    let (status, body) = send(
-        &fx.app,
-        Request::builder()
-            .uri(format!(
-                "/Items/{}/Images/Primary?fillWidth=300&tag=dune_poster",
-                jf(fx.movie)
-            ))
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let res = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/Items/{}/Images/Primary?fillWidth=300&tag={poster_tag}",
+                    jf(fx.movie)
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        res.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    let body = res.into_body().collect().await.unwrap().to_bytes();
     assert!(body.starts_with(b"RIFF0000"));
+    // Without the current tag the image must be revalidated.
+    let res = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/Items/{}/Images/Primary?tag=stale", jf(fx.movie)))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
     let (status, body) = send(
         &fx.app,
         Request::builder()
@@ -600,18 +652,58 @@ async fn playback_stream_and_progress() {
     let series = get_json(&fx.app, &format!("/Items/{}", jf(fx.series)), &token).await;
     assert_eq!(series["UserData"]["UnplayedItemCount"], 0);
     assert_eq!(series["UserData"]["Played"], true);
-
-    let (status, _) = send(
+    // Filters agree with the derived played state of a series.
+    let played = get_json(
         &fx.app,
+        "/Items?IncludeItemTypes=Series&Recursive=true&IsPlayed=true",
+        &token,
+    )
+    .await;
+    assert_eq!(played["Items"][0]["Id"], jf(fx.series));
+    let unplayed = get_json(
+        &fx.app,
+        "/Items?IncludeItemTypes=Series&Recursive=true&IsPlayed=false",
+        &token,
+    )
+    .await;
+    assert_eq!(unplayed["TotalRecordCount"], 0);
+    let played_eps = get_json(
+        &fx.app,
+        &format!("/Shows/{}/Episodes?IsPlayed=true", jf(fx.series)),
+        &token,
+    )
+    .await;
+    assert_eq!(played_eps["TotalRecordCount"], 2);
+
+    // Unplay one episode, then the whole series.
+    let unplay = |uri: String| {
         Request::builder()
             .method(Method::DELETE)
-            .uri(format!("/UserPlayedItems/{}", jf(fx.episodes[1])))
+            .uri(uri)
             .header("X-Emby-Token", &token)
             .body(Body::empty())
-            .unwrap(),
+            .unwrap()
+    };
+    let (status, _) = send(
+        &fx.app,
+        unplay(format!("/UserPlayedItems/{}", jf(fx.episodes[1]))),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let episode = get_json(&fx.app, &format!("/Items/{}", jf(fx.episodes[1])), &token).await;
     assert_eq!(episode["UserData"]["Played"], false);
+
+    let (status, _) = send(
+        &fx.app,
+        unplay(format!("/Users/{user_id}/PlayedItems/{}", jf(fx.series))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for ep in fx.episodes {
+        let episode = get_json(&fx.app, &format!("/Items/{}", jf(ep)), &token).await;
+        assert_eq!(episode["UserData"]["Played"], false);
+    }
+    let series = get_json(&fx.app, &format!("/Items/{}", jf(fx.series)), &token).await;
+    assert_eq!(series["UserData"]["Played"], false);
+    assert_eq!(series["UserData"]["UnplayedItemCount"], 2);
 }

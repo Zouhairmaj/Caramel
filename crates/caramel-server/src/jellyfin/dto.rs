@@ -36,10 +36,13 @@ pub fn artwork_filename(raw: Option<&str>) -> Option<String> {
     url.strip_prefix("/api/v1/artwork/").map(str::to_owned)
 }
 
-/// Image tag sent to clients: the artwork filename stem, which changes whenever the art does.
+/// Image tag sent to clients: the artwork filename stem plus the item's last update
+/// time. The cache file keeps its name when the art is refreshed, but the item's
+/// `updated_at` moves, so the tag (and the URLs built from it) changes with the image.
 #[must_use]
-pub fn image_tag(raw: Option<&str>) -> Option<String> {
-    artwork_filename(raw).map(|f| f.trim_end_matches(".webp").to_owned())
+pub fn image_tag(raw: Option<&str>, updated_at: DateTime<Utc>) -> Option<String> {
+    artwork_filename(raw)
+        .map(|f| format!("{}-{}", f.trim_end_matches(".webp"), updated_at.timestamp()))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -193,7 +196,7 @@ impl MediaStreamDto {
             }
         };
         let (video_range, video_range_type) = match (track.kind, track.hdr_format) {
-            (TrackKind::Video, Some(HdrFormat::DolbyVision)) => (Some("DOVI"), Some("DOVI")),
+            (TrackKind::Video, Some(HdrFormat::DolbyVision)) => (Some("HDR"), Some("DOVI")),
             (TrackKind::Video, Some(HdrFormat::Hdr10Plus)) => (Some("HDR"), Some("HDR10Plus")),
             (TrackKind::Video, Some(HdrFormat::Hdr10)) => (Some("HDR"), Some("HDR10")),
             (TrackKind::Video, Some(HdrFormat::Hlg)) => (Some("HDR"), Some("HLG")),
@@ -503,25 +506,25 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
         dto.provider_ids.insert("Imdb", imdb.to_owned());
     }
 
-    if let Some(tag) = image_tag(item.poster_path.as_deref()) {
+    if let Some(tag) = image_tag(item.poster_path.as_deref(), item.updated_at) {
         dto.image_tags.insert("Primary", tag);
     }
-    if let Some(tag) = image_tag(item.logo_path.as_deref()) {
+    if let Some(tag) = image_tag(item.logo_path.as_deref(), item.updated_at) {
         dto.image_tags.insert("Logo", tag);
     }
-    if let Some(tag) = image_tag(item.backdrop_path.as_deref()) {
+    if let Some(tag) = image_tag(item.backdrop_path.as_deref(), item.updated_at) {
         dto.backdrop_image_tags.push(tag);
     }
 
     if let Some(series) = ctx.series {
         dto.series_id = Some(jf_id(series.id));
         dto.series_name = Some(series.title.clone());
-        dto.series_primary_image_tag = image_tag(series.poster_path.as_deref());
-        if let Some(tag) = image_tag(series.backdrop_path.as_deref()) {
+        dto.series_primary_image_tag = image_tag(series.poster_path.as_deref(), series.updated_at);
+        if let Some(tag) = image_tag(series.backdrop_path.as_deref(), series.updated_at) {
             dto.parent_backdrop_item_id = Some(jf_id(series.id));
             dto.parent_backdrop_image_tags.push(tag);
         }
-        if let Some(tag) = image_tag(series.logo_path.as_deref()) {
+        if let Some(tag) = image_tag(series.logo_path.as_deref(), series.updated_at) {
             dto.parent_logo_item_id = Some(jf_id(series.id));
             dto.parent_logo_image_tag = Some(tag);
         }

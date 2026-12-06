@@ -92,7 +92,18 @@ pub fn build_router(state: AppState) -> Router {
         .fallback_service(app)
         .layer(map_request(jellyfin_path_layer))
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(path_only_span))
+}
+
+/// Request span without the query string: Jellyfin clients may pass their session
+/// token as `?api_key=…`, which must never reach the logs.
+fn path_only_span(request: &Request) -> tracing::Span {
+    tracing::debug_span!(
+        "request",
+        method = %request.method(),
+        path = %request.uri().path(),
+        version = ?request.version(),
+    )
 }
 
 async fn jellyfin_path_layer(request: Request) -> Request {

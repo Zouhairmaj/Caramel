@@ -442,6 +442,55 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// Full-text search restricted to some item kinds and, optionally, one library.
+    ///
+    /// The kind and library filters apply before `LIMIT`, so relevant rows of the
+    /// requested kinds are never crowded out by better-ranked rows of other kinds.
+    pub async fn search_media_fts_filtered(
+        &self,
+        query: &str,
+        kinds: &[MediaKind],
+        library_id: Option<Uuid>,
+        limit: u32,
+    ) -> CaramelResult<Vec<MediaItem>> {
+        let Some(fts_query) = build_fts5_query(query) else {
+            return Ok(Vec::new());
+        };
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..kinds.len())
+            .map(|i| format!("?{}", i + 4))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            r#"
+            SELECT
+                m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
+                m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
+                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.added_at, m.updated_at
+            FROM media_items_fts
+            JOIN media_items m ON m.id = media_items_fts.media_item_id
+            WHERE media_items_fts MATCH ?1
+              AND (?2 IS NULL OR m.library_id = ?2)
+              AND m.kind IN ({placeholders})
+            ORDER BY bm25(media_items_fts) ASC
+            LIMIT ?3
+            "#
+        );
+        // Only generated `?N` placeholders are interpolated; every value is bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(fts_query)
+            .bind(library_id.map(|id| id.to_string()))
+            .bind(i64::from(limit));
+        for kind in kinds {
+            query = query.bind(kind.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
     /// List all media items belonging to a library.
     pub async fn list_library_media_items(
         &self,

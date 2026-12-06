@@ -1,7 +1,7 @@
 //! Jellyfin library browsing: views, item queries, resume, latest, next up, shows and images.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use axum::Json;
 use axum::body::Body;
@@ -93,13 +93,59 @@ fn requested_kinds(q: &JfQuery) -> Option<Vec<MediaKind>> {
     None
 }
 
+/// Series, seasons and episodes of every library, indexed by id and by parent.
+struct Tv {
+    items: HashMap<Uuid, MediaItem>,
+    /// Children ids of each parent, in viewing order (season / episode number).
+    children: HashMap<Uuid, Vec<Uuid>>,
+}
+
+impl Tv {
+    fn new(list: Vec<MediaItem>) -> Self {
+        let items: HashMap<Uuid, MediaItem> = list.into_iter().map(|i| (i.id, i)).collect();
+        let mut children: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for item in items.values() {
+            if let Some(parent) = item.parent_id {
+                children.entry(parent).or_default().push(item.id);
+            }
+        }
+        for ids in children.values_mut() {
+            ids.sort_by(|a, b| episode_order(&items[a], &items[b]));
+        }
+        Self { items, children }
+    }
+
+    fn children(&self, parent: Uuid) -> &[Uuid] {
+        self.children.get(&parent).map_or(&[], Vec::as_slice)
+    }
+
+    /// Episode ids below a series or a season, in viewing order. Episodes may hang
+    /// directly off a series or off one of its seasons.
+    fn episode_ids_under(&self, root: Uuid) -> Vec<Uuid> {
+        let mut out = Vec::new();
+        for id in self.children(root) {
+            match self.items[id].kind {
+                MediaKind::Episode => out.push(*id),
+                MediaKind::Season => out.extend(
+                    self.children(*id)
+                        .iter()
+                        .filter(|e| self.items[*e].kind == MediaKind::Episode),
+                ),
+                _ => {}
+            }
+        }
+        out.sort_by(|a, b| episode_order(&self.items[a], &self.items[b]));
+        out
+    }
+}
+
 /// Per-request snapshot of the catalog and the user's progress, loaded on demand.
 struct Catalog<'s> {
     state: &'s AppState,
     server_id: String,
     progress: ProgressMap,
-    /// Series, seasons and episodes indexed by id (loaded once when needed).
-    tv: Option<HashMap<Uuid, MediaItem>>,
+    /// TV hierarchy, loaded once per request when needed.
+    tv: Option<Tv>,
 }
 
 impl<'s> Catalog<'s> {
@@ -119,7 +165,7 @@ impl<'s> Catalog<'s> {
         })
     }
 
-    async fn tv(&mut self) -> ApiResult<&HashMap<Uuid, MediaItem>> {
+    async fn ensure_tv(&mut self) -> ApiResult<&Tv> {
         if self.tv.is_none() {
             let items = self
                 .state
@@ -129,47 +175,68 @@ impl<'s> Catalog<'s> {
                     &[MediaKind::Series, MediaKind::Season, MediaKind::Episode],
                 )
                 .await?;
-            self.tv = Some(items.into_iter().map(|i| (i.id, i)).collect());
+            self.tv = Some(Tv::new(items));
         }
         Ok(self.tv.as_ref().expect("loaded above"))
     }
 
     /// Direct children of `parent_id`, sorted by season / episode number.
     async fn children(&mut self, parent_id: Uuid) -> ApiResult<Vec<MediaItem>> {
-        let mut out: Vec<MediaItem> = self
-            .tv()
-            .await?
-            .values()
-            .filter(|i| i.parent_id == Some(parent_id))
-            .cloned()
-            .collect();
-        out.sort_by(episode_order);
-        Ok(out)
+        let tv = self.ensure_tv().await?;
+        Ok(tv
+            .children(parent_id)
+            .iter()
+            .map(|id| tv.items[id].clone())
+            .collect())
     }
 
     /// Episodes below a series or a season, in viewing order.
     async fn episodes_under(&mut self, root: Uuid) -> ApiResult<Vec<MediaItem>> {
-        let tv = self.tv().await?;
-        let seasons: HashSet<Uuid> = tv
-            .values()
-            .filter(|i| i.kind == MediaKind::Season && i.parent_id == Some(root))
-            .map(|i| i.id)
-            .collect();
-        let mut out: Vec<MediaItem> = tv
-            .values()
-            .filter(|i| {
-                i.kind == MediaKind::Episode
-                    && i.parent_id
-                        .is_some_and(|p| p == root || seasons.contains(&p))
-            })
-            .cloned()
-            .collect();
-        out.sort_by(episode_order);
-        Ok(out)
+        let tv = self.ensure_tv().await?;
+        Ok(tv
+            .episode_ids_under(root)
+            .iter()
+            .map(|id| tv.items[id].clone())
+            .collect())
     }
 
     fn is_played(&self, id: Uuid) -> bool {
         self.progress.get(&id).is_some_and(|p| p.completed)
+    }
+
+    /// Unplayed and total episode counts below a series or season (TV must be loaded).
+    fn episode_counts(&self, root: Uuid) -> (usize, usize) {
+        let Some(tv) = self.tv.as_ref() else {
+            return (0, 0);
+        };
+        let episodes = tv.episode_ids_under(root);
+        let unplayed = episodes.iter().filter(|id| !self.is_played(**id)).count();
+        (unplayed, episodes.len())
+    }
+
+    /// Played state as clients see it: stored for movies and episodes, derived from the
+    /// episodes for series and seasons (all played, and at least one).
+    async fn is_item_played(&mut self, item: &MediaItem) -> ApiResult<bool> {
+        match item.kind {
+            MediaKind::Movie | MediaKind::Episode => Ok(self.is_played(item.id)),
+            MediaKind::Series | MediaKind::Season => {
+                self.ensure_tv().await?;
+                let (unplayed, total) = self.episode_counts(item.id);
+                Ok(total > 0 && unplayed == 0)
+            }
+        }
+    }
+
+    /// Keep only items whose played state matches `played`.
+    async fn retain_played(&mut self, items: &mut Vec<MediaItem>, played: bool) -> ApiResult<()> {
+        let mut keep = Vec::with_capacity(items.len());
+        for item in items.drain(..) {
+            if self.is_item_played(&item).await? == played {
+                keep.push(item);
+            }
+        }
+        *items = keep;
+        Ok(())
     }
 
     /// Build the Jellyfin DTO for `item`, with series/season context and user data.
@@ -179,36 +246,39 @@ impl<'s> Catalog<'s> {
         detail: bool,
         sources: bool,
     ) -> ApiResult<BaseItemDto> {
-        let (season, series) = match item.kind {
-            MediaKind::Episode => {
-                let tv = self.tv().await?;
-                let season = item.parent_id.and_then(|id| tv.get(&id)).cloned();
-                let series = season
-                    .as_ref()
-                    .and_then(|s| s.parent_id)
-                    .and_then(|id| tv.get(&id))
-                    .cloned();
-                (season, series)
+        let mut season = None;
+        let mut series = None;
+        let mut child_count = None;
+        let mut unplayed_count = None;
+        if item.kind != MediaKind::Movie {
+            let tv = self.ensure_tv().await?;
+            match item.kind {
+                MediaKind::Episode => {
+                    season = item.parent_id.and_then(|id| tv.items.get(&id)).cloned();
+                    // An episode may sit directly under its series.
+                    let series_id = match &season {
+                        Some(s) if s.kind == MediaKind::Season => s.parent_id,
+                        Some(s) => {
+                            let id = s.id;
+                            season = None;
+                            Some(id)
+                        }
+                        None => None,
+                    };
+                    series = series_id.and_then(|id| tv.items.get(&id)).cloned();
+                }
+                MediaKind::Season => {
+                    series = item.parent_id.and_then(|id| tv.items.get(&id)).cloned();
+                }
+                _ => {}
             }
-            MediaKind::Season => {
-                let tv = self.tv().await?;
-                (None, item.parent_id.and_then(|id| tv.get(&id)).cloned())
+            if matches!(item.kind, MediaKind::Series | MediaKind::Season) {
+                let children = tv.children(item.id).len();
+                child_count = Some(i32::try_from(children).unwrap_or(i32::MAX));
+                let (unplayed, _) = self.episode_counts(item.id);
+                unplayed_count = Some(i32::try_from(unplayed).unwrap_or(i32::MAX));
             }
-            _ => (None, None),
-        };
-
-        let (child_count, unplayed_count) = match item.kind {
-            MediaKind::Series | MediaKind::Season => {
-                let children = self.children(item.id).await?;
-                let episodes = self.episodes_under(item.id).await?;
-                let unplayed = episodes.iter().filter(|e| !self.is_played(e.id)).count();
-                (
-                    Some(i32::try_from(children.len()).unwrap_or(i32::MAX)),
-                    Some(i32::try_from(unplayed).unwrap_or(i32::MAX)),
-                )
-            }
-            _ => (None, None),
-        };
+        }
 
         let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
         let (files, tracks) = if playable && (detail || sources) {
@@ -359,12 +429,27 @@ async fn query_items(
         }
         out
     } else if let Some(term) = q.get("searchterm") {
-        let mut found = state.db.search_media_fts(term, 200).await?;
         let wanted = kinds
             .clone()
             .unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series, MediaKind::Episode]);
-        found.retain(|i| wanted.contains(&i.kind));
-        found
+        // Search inside the requested library only; global search without a parent.
+        let library = match q.get("parentid") {
+            Some(raw) => {
+                let id = parse_id(raw)?;
+                match state.db.get_library(id).await? {
+                    Some(library) => Some(library.id),
+                    None => match state.db.get_media_item(id).await? {
+                        Some(parent) => Some(parent.library_id),
+                        None => return Ok(paginate(Vec::new(), q)),
+                    },
+                }
+            }
+            None => None,
+        };
+        state
+            .db
+            .search_media_fts_filtered(term, &wanted, library, 200)
+            .await?
     } else if let Some(parent) = q.get("parentid") {
         let parent_id = parse_id(parent)?;
         if state.db.get_library(parent_id).await?.is_some() {
@@ -408,15 +493,17 @@ async fn query_items(
     let only_played = filters.iter().any(|f| f == "isplayed") || q.bool("isplayed") == Some(true);
     let only_unplayed =
         filters.iter().any(|f| f == "isunplayed") || q.bool("isplayed") == Some(false);
-    let only_resumable = filters.iter().any(|f| f == "isresumable");
-    if only_played || only_unplayed || only_resumable {
+    if only_played && only_unplayed {
+        items.clear();
+    } else if only_played || only_unplayed {
+        catalog.retain_played(&mut items, only_played).await?;
+    }
+    if filters.iter().any(|f| f == "isresumable") {
         items.retain(|i| {
-            let p = catalog.progress.get(&i.id);
-            let played = p.is_some_and(|p| p.completed);
-            let resumable = p.is_some_and(|p| !p.completed && p.position_seconds > 0);
-            (!only_played || played)
-                && (!only_unplayed || !played)
-                && (!only_resumable || resumable)
+            catalog
+                .progress
+                .get(&i.id)
+                .is_some_and(|p| !p.completed && p.position_seconds > 0)
         });
     }
 
@@ -538,6 +625,8 @@ async fn resume_impl(
         if let Some(item) = state.db.get_media_item(progress.media_item_id).await?
             && kinds.contains(&item.kind)
         {
+            // Describe the item with the same progress row that selected it.
+            catalog.progress.insert(item.id, progress);
             items.push(item);
         }
     }
@@ -579,8 +668,8 @@ async fn latest_impl(state: &AppState, user_id: Uuid, q: &JfQuery) -> ApiResult<
     };
     let kinds = requested_kinds(q).unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series]);
     let mut items = state.db.list_media_items_of_kinds(library, &kinds).await?;
-    if q.bool("isplayed") == Some(false) {
-        items.retain(|i| !catalog.is_played(i.id));
+    if let Some(played) = q.bool("isplayed") {
+        catalog.retain_played(&mut items, played).await?;
     }
     items.sort_by_key(|a| std::cmp::Reverse(a.added_at));
     items.truncate(q.usize("limit").unwrap_or(20).min(100));
@@ -620,40 +709,41 @@ pub async fn next_up(
         Some(raw) => Some(parse_id(raw)?),
         None => None,
     };
-    let series: Vec<MediaItem> = catalog
-        .tv()
-        .await?
+    catalog.ensure_tv().await?;
+    let tv = catalog.tv.as_ref().expect("loaded above");
+    let mut picks = Vec::new();
+    for show in tv
+        .items
         .values()
         .filter(|i| i.kind == MediaKind::Series && only_series.is_none_or(|s| s == i.id))
-        .cloned()
-        .collect();
-
-    let mut picks = Vec::new();
-    for show in series {
-        let episodes = catalog.episodes_under(show.id).await?;
-        let regular: Vec<&MediaItem> = episodes
-            .iter()
-            .filter(|e| e.season_number != Some(0))
+    {
+        let regular: Vec<Uuid> = tv
+            .episode_ids_under(show.id)
+            .into_iter()
+            .filter(|id| tv.items[id].season_number != Some(0))
             .collect();
         let last_played = regular
             .iter()
             .enumerate()
-            .filter_map(|(idx, e)| {
+            .filter_map(|(idx, id)| {
                 catalog
                     .progress
-                    .get(&e.id)
+                    .get(id)
                     .filter(|p| p.completed)
-                    .map(|p| (idx, p.last_watched_at))
+                    .map(|p| (p.last_watched_at, idx))
             })
-            .max_by_key(|(_, at)| *at);
-        let Some((idx, at)) = last_played else {
+            .max();
+        let Some((at, idx)) = last_played else {
             continue;
         };
-        if let Some(next) = regular[idx + 1..].iter().find(|e| !catalog.is_played(e.id)) {
-            picks.push(((*next).clone(), at));
+        if let Some(next) = regular[idx + 1..]
+            .iter()
+            .find(|id| !catalog.is_played(**id))
+        {
+            picks.push((tv.items[next].clone(), at));
         }
     }
-    picks.sort_by_key(|a| std::cmp::Reverse(a.1));
+    picks.sort_by_key(|(item, at)| (std::cmp::Reverse(*at), item.id));
     let items: Vec<MediaItem> = picks.into_iter().map(|(i, _)| i).collect();
     let page = paginate(items, &q);
     let dtos = catalog.dtos(&page.items, q.wants_media_sources()).await?;
@@ -704,8 +794,8 @@ pub async fn episodes(
     if let Some(season) = q.get("season").and_then(|s| s.parse::<i32>().ok()) {
         episodes.retain(|e| e.season_number == Some(season));
     }
-    if q.bool("isplayed") == Some(false) {
-        episodes.retain(|e| !catalog.is_played(e.id));
+    if let Some(played) = q.bool("isplayed") {
+        episodes.retain(|e| catalog.is_played(e.id) == played);
     }
     if let Some(start) = q
         .get("startitemid")
@@ -748,13 +838,24 @@ fn image_path(item: &MediaItem, image_type: &str) -> Option<String> {
     artwork_filename(raw)
 }
 
-async fn image_impl(state: &AppState, id: &str, image_type: &str) -> ApiResult<Response> {
+async fn image_impl(
+    state: &AppState,
+    id: &str,
+    image_type: &str,
+    requested_tag: Option<&str>,
+) -> ApiResult<Response> {
     let image_type = image_type.to_ascii_lowercase();
     let mut current = state.db.get_media_item(parse_id(id)?).await?;
     let mut filename = None;
+    let mut current_tag = None;
     // Fall back to the season / series art when an item has none of its own.
     while let Some(item) = current {
         if let Some(found) = image_path(&item, &image_type) {
+            current_tag = Some(format!(
+                "{}-{}",
+                found.trim_end_matches(".webp"),
+                item.updated_at.timestamp()
+            ));
             filename = Some(found);
             break;
         }
@@ -780,9 +881,16 @@ async fn image_impl(state: &AppState, id: &str, image_type: &str) -> ApiResult<R
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+    // The artwork file keeps its name when refreshed: only a URL carrying the current
+    // tag is tied to this exact image and may be cached for long.
+    let versioned = requested_tag.is_some() && requested_tag == current_tag.as_deref();
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000"),
+        HeaderValue::from_static(if versioned {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }),
     );
     if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
         headers.insert(header::CONTENT_LENGTH, v);
@@ -794,17 +902,21 @@ async fn image_impl(state: &AppState, id: &str, image_type: &str) -> ApiResult<R
 pub async fn image(
     State(state): State<AppState>,
     AxumPath((id, image_type)): AxumPath<(String, String)>,
+    Query(params): Params,
 ) -> ApiResult<Response> {
-    image_impl(&state, &id, &image_type).await
+    let q = JfQuery::from_pairs(params);
+    image_impl(&state, &id, &image_type, q.get("tag")).await
 }
 
 /// `GET /Items/{id}/Images/{type}/{index}` — Caramel keeps a single image per type.
 pub async fn image_indexed(
     State(state): State<AppState>,
     AxumPath((id, image_type, index)): AxumPath<(String, String, u32)>,
+    Query(params): Params,
 ) -> ApiResult<Response> {
     if index > 0 {
         return Err(ApiError::not_found("image not found"));
     }
-    image_impl(&state, &id, &image_type).await
+    let q = JfQuery::from_pairs(params);
+    image_impl(&state, &id, &image_type, q.get("tag")).await
 }

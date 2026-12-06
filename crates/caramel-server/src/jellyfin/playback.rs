@@ -10,7 +10,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::auth::JellyfinUser;
+use super::auth::{JellyfinUser, percent_decode};
 use super::dto::{MediaSourceDto, TICKS_PER_SECOND, UserItemDataDto, jf_id, order_files};
 use super::items::load_media;
 use super::parse_id;
@@ -26,7 +26,7 @@ const MIN_RESUME_PERCENT: i64 = 5;
 fn query_value(uri: &Uri, name: &str) -> Option<String> {
     uri.query()?.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
-        (k.eq_ignore_ascii_case(name) && !v.is_empty()).then(|| v.to_owned())
+        (k.eq_ignore_ascii_case(name) && !v.is_empty()).then(|| percent_decode(v))
     })
 }
 
@@ -183,7 +183,26 @@ async fn save_position(state: &AppState, user_id: Uuid, body: &Value) -> ApiResu
         return Ok(());
     }
 
-    let duration = item_duration(state, &item).await?;
+    // Judge completion against the version being played: versions of one title can
+    // have different lengths (theatrical vs extended cut).
+    let source = body_field(body, "MediaSourceId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let source_duration = match source {
+        Some(id) => state
+            .db
+            .get_media_file(id)
+            .await?
+            .filter(|f| f.media_item_id == item.id)
+            .and_then(|f| f.duration_seconds)
+            .map(|d| d.round() as i64)
+            .filter(|d| *d > 0),
+        None => None,
+    };
+    let duration = match source_duration {
+        Some(d) => d,
+        None => item_duration(state, &item).await?,
+    };
     let mut position = (ticks / TICKS_PER_SECOND).max(0);
     let mut completed = false;
     if duration > 0 {

@@ -72,7 +72,7 @@ pub fn extract_jellyfin_token(headers: &HeaderMap, query: Option<&str>) -> Optio
 }
 
 /// Minimal `%XX` / `+` decoder for token query values (tokens are URL-safe base64 anyway).
-fn percent_decode(raw: &str) -> String {
+pub(crate) fn percent_decode(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
