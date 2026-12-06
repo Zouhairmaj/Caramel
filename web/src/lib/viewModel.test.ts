@@ -6,6 +6,7 @@ import {
   getMediaStreamSource,
   getOrderedCast,
   withOpusAudio,
+  subtitleTrackLabel,
 } from './viewModel';
 
 const base = { cast: [] } as unknown as MediaItem;
@@ -122,5 +123,24 @@ describe('compareByReleaseDateDesc', () => {
       'Heat',
       'No Date',
     ]);
+  });
+});
+
+describe('subtitleTrackLabel', () => {
+  it('names the language instead of the codec', () => {
+    expect(subtitleTrackLabel({ languageCode: 'fre', title: 'mov_text' })).toBe('Français');
+    expect(subtitleTrackLabel({ languageCode: 'eng', title: 'mov_text' })).toBe('English');
+  });
+
+  it('keeps a real title and flags forced tracks', () => {
+    expect(subtitleTrackLabel({ languageCode: 'eng', title: 'SDH' })).toBe('English · SDH');
+    expect(subtitleTrackLabel({ languageCode: 'fra', title: 'mov_text', isForced: true })).toBe(
+      'Français · Forced',
+    );
+  });
+
+  it('falls back when the language is unknown', () => {
+    expect(subtitleTrackLabel({ languageCode: 'und', title: 'mov_text' })).toBe('Unknown language');
+    expect(subtitleTrackLabel({ languageCode: 'und', title: 'Commentary' })).toBe('Commentary');
   });
 });
