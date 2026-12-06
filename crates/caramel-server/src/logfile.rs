@@ -24,6 +24,26 @@ pub const DEFAULT_KEEP: usize = 2;
 /// Log lines that may wait for the writer thread before new ones are dropped.
 const QUEUE_CAPACITY: usize = 8_192;
 
+/// Longest record kept, in bytes; longer ones are cut. With [`QUEUE_CAPACITY`] this
+/// bounds the queue to about 32 MiB even if the disk stops completely.
+const MAX_RECORD_BYTES: usize = 4_096;
+
+/// Copy a record, cutting it to [`MAX_RECORD_BYTES`] (on a UTF-8 boundary) if needed.
+fn bounded_record(buf: &[u8]) -> Vec<u8> {
+    if buf.len() <= MAX_RECORD_BYTES {
+        return buf.to_vec();
+    }
+    const MARK: &[u8] = "… [cut]\n".as_bytes();
+    let mut end = MAX_RECORD_BYTES - MARK.len();
+    while end > 0 && (buf[end] & 0b1100_0000) == 0b1000_0000 {
+        end -= 1;
+    }
+    let mut out = Vec::with_capacity(end + MARK.len());
+    out.extend_from_slice(&buf[..end]);
+    out.extend_from_slice(MARK);
+    out
+}
+
 /// A log file that rotates itself by size. Single-threaded: used by the writer thread.
 pub struct RotatingFile {
     path: PathBuf,
@@ -135,7 +155,7 @@ pub struct QueuedLogWriter {
 
 impl Write for QueuedLogWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self.tx.try_send(buf.to_vec()) {
+        match self.tx.try_send(bounded_record(buf)) {
             Ok(()) => {}
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -312,6 +332,18 @@ mod tests {
         assert!(live.contains("log rotation failed"), "{live}");
         assert!(live.ends_with("second 123\n"), "{live}");
         assert!(!logs.join("caramel.log.1").exists());
+    }
+
+    #[test]
+    fn long_records_are_cut_on_a_char_boundary() {
+        let short = b"short line\n";
+        assert_eq!(bounded_record(short), short.to_vec());
+
+        let long = "é".repeat(MAX_RECORD_BYTES);
+        let cut = bounded_record(long.as_bytes());
+        assert!(cut.len() <= MAX_RECORD_BYTES);
+        let text = String::from_utf8(cut).expect("valid UTF-8");
+        assert!(text.ends_with("… [cut]\n"));
     }
 
     #[test]

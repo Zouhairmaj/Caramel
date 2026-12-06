@@ -16,6 +16,9 @@ use axum::response::Response;
 /// Longest client description kept in a log line.
 const MAX_CLIENT_LEN: usize = 120;
 
+/// Longest request path kept in a log line.
+const MAX_PATH_LEN: usize = 512;
+
 /// Axum middleware that logs every request once its response headers are ready.
 ///
 /// `duration_ms` is the time until the response headers are sent; for a video stream
@@ -23,7 +26,7 @@ const MAX_CLIENT_LEN: usize = 120;
 pub async fn log_request(request: Request, next: Next) -> Response {
     let start = Instant::now();
     let method = request.method().clone();
-    let path = request.uri().path().to_owned();
+    let path = truncate(request.uri().path(), MAX_PATH_LEN);
     let client = describe_client(request.headers());
     let ip = request
         .extensions()
