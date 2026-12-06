@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediaItem } from '@/api/types';
 import {
   browserNeedsOpusAudio,
+  compareByReleaseDateDesc,
   getMediaStreamSource,
   getOrderedCast,
   withOpusAudio,
@@ -86,5 +87,40 @@ describe('getMediaStreamSource', () => {
 
   it('keeps an existing query string', () => {
     expect(withOpusAudio('/m.m3u8?t=1')).toBe('/m.m3u8?t=1&audio=opus');
+  });
+});
+
+describe('compareByReleaseDateDesc', () => {
+  const item = (title: string, year: number, releaseDate?: string) =>
+    ({ ...base, title, year, releaseDate }) as unknown as MediaItem;
+
+  it('orders same-year titles by their real release date, newest first', () => {
+    const items = [
+      item('Avatar', 2009, '2009-12-15'),
+      item('Up', 2009, '2009-05-28'),
+      item('District 9', 2009, '2009-08-13'),
+      item('Dune: Part Two', 2024, '2024-02-27'),
+    ];
+    expect(items.sort(compareByReleaseDateDesc).map((i) => i.title)).toEqual([
+      'Dune: Part Two',
+      'Avatar',
+      'District 9',
+      'Up',
+    ]);
+  });
+
+  it('keeps year-only titles with their year and puts undated titles last', () => {
+    const items = [
+      item('No Date', 0),
+      item('Old Scan', 2009),
+      item('Avatar', 2009, '2009-12-15'),
+      item('Heat', 1995, '1995-12-15'),
+    ];
+    expect(items.sort(compareByReleaseDateDesc).map((i) => i.title)).toEqual([
+      'Avatar',
+      'Old Scan',
+      'Heat',
+      'No Date',
+    ]);
   });
 });

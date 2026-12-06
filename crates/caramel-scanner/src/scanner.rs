@@ -416,6 +416,7 @@ impl CatalogIndex {
             poster_path: None,
             backdrop_path: None,
             logo_path: None,
+            release_date: None,
             added_at: now,
             updated_at: now,
         };
@@ -459,6 +460,7 @@ impl CatalogIndex {
                 poster_path: None,
                 backdrop_path: None,
                 logo_path: None,
+                release_date: None,
                 added_at: now,
                 updated_at: now,
             };
@@ -499,6 +501,7 @@ impl CatalogIndex {
                 poster_path: None,
                 backdrop_path: None,
                 logo_path: None,
+                release_date: None,
                 added_at: now,
                 updated_at: now,
             };
@@ -552,6 +555,7 @@ impl CatalogIndex {
             poster_path: None,
             backdrop_path: None,
             logo_path: None,
+            release_date: None,
             added_at: now,
             updated_at: now,
         };

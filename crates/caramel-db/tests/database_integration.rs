@@ -30,6 +30,7 @@ fn sample_movie(library_id: Uuid, title: &str, year: i32, overview: &str) -> Med
         poster_path: None,
         backdrop_path: None,
         logo_path: None,
+        release_date: None,
         added_at: now,
         updated_at: now,
     }
@@ -135,6 +136,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
 
     // Upsert update
     dune.tagline = Some("Long live the fighters.".to_owned());
+    dune.release_date = Some("2024-02-27".to_owned());
     dune.updated_at = Utc::now();
     db.upsert_media_item(&dune).await.expect("update dune");
 
@@ -144,6 +146,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
         .expect("get dune")
         .expect("dune exists");
     assert_eq!(fetched.tagline.as_deref(), Some("Long live the fighters."));
+    assert_eq!(fetched.release_date.as_deref(), Some("2024-02-27"));
 
     // Recent ordering (blade added later -> first)
     let recent = db.list_recent_media(10).await.expect("list recent");

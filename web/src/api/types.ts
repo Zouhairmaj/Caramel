@@ -98,6 +98,8 @@ export interface MediaItem {
   title: string;
   tagline: string;
   year: number;
+  /** Full release / first-air date, ISO `YYYY-MM-DD`, when the server knows it. */
+  releaseDate?: string;
   runtimeMinutes: number;
   durationSeconds: number;
   progressSeconds?: number;

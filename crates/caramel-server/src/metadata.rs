@@ -8,7 +8,7 @@ use caramel_core::{CaramelResult, Library, MediaItem, MediaKind};
 use caramel_db::Database;
 use caramel_metadata::{
     ArtworkKind, MetadataResolver, MetadataSource, ResolvedMetadata, TmdbClient, TmdbConfig,
-    discover_episode_thumb,
+    discover_episode_thumb, find_movie_nfo, find_series_nfo, parse_nfo_file,
 };
 use chrono::Utc;
 use tracing::{info, warn};
@@ -253,9 +253,16 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
 
     let mut enriched_count = 0usize;
     let mut skipped_count = 0usize;
+    let mut dated_count = 0usize;
     for item in items {
         if has_existing_metadata(&item, tmdb_configured) {
             skipped_count += 1;
+            // Items enriched before release dates were stored get theirs on the next scan.
+            if item.release_date.is_none()
+                && backfill_release_date(db, &resolver, library, item).await
+            {
+                dated_count += 1;
+            }
             continue;
         }
 
@@ -300,9 +307,70 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             library = %library.name,
             enriched = enriched_count,
             skipped = skipped_count,
+            release_dates_added = dated_count,
             episode_images = stills_count,
             "metadata enrichment complete"
         );
+    }
+}
+
+/// Fill the missing full release date of an already-enriched movie or series, without
+/// re-running the whole resolution (no artwork or credits work). Local `.nfo` wins, then
+/// TMDB by the stored `tmdb_id`. Returns `true` when a date was saved.
+async fn backfill_release_date(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+    mut item: MediaItem,
+) -> bool {
+    let nfo_path = match item.kind {
+        MediaKind::Movie => db
+            .list_media_files_for_item(item.id)
+            .await
+            .ok()
+            .and_then(|files| {
+                files
+                    .first()
+                    .and_then(|f| find_movie_nfo(Path::new(&f.path)))
+            }),
+        MediaKind::Series => locate_series_dir(db, library, &item)
+            .await
+            .and_then(|dir| find_series_nfo(&dir)),
+        MediaKind::Season | MediaKind::Episode => return false,
+    };
+    let mut date = nfo_path
+        .and_then(|p| parse_nfo_file(&p).ok())
+        .and_then(|nfo| nfo.release_date);
+
+    if date.is_none()
+        && let (Some(client), Some(tmdb_id)) = (resolver.tmdb(), item.tmdb_id)
+    {
+        date = match item.kind {
+            MediaKind::Movie => client.get_movie(tmdb_id).await.map(|d| d.release_date),
+            _ => client.get_tv(tmdb_id).await.map(|d| d.release_date),
+        }
+        .unwrap_or_else(|err| {
+            warn!(
+                media_id = %item.id,
+                tmdb_id,
+                error = %redact_secrets(&err.to_string()),
+                "TMDB release date lookup failed"
+            );
+            None
+        });
+    }
+
+    let Some(date) = date else {
+        return false;
+    };
+    item.release_date = Some(date);
+    item.updated_at = Utc::now();
+    match db.upsert_media_item(&item).await {
+        Ok(()) => true,
+        Err(err) => {
+            warn!(media_id = %item.id, error = %err, "failed to save release date");
+            false
+        }
     }
 }
 
@@ -515,6 +583,9 @@ async fn persist_resolved_metadata(
     if resolved.year.is_some() {
         item.year = resolved.year;
     }
+    if resolved.release_date.is_some() {
+        item.release_date = resolved.release_date.clone();
+    }
     if resolved.overview.is_some() {
         item.overview = resolved.overview.clone();
     }
@@ -662,6 +733,7 @@ mod tests {
             poster_path: Some("/api/v1/artwork/abc_poster.webp".to_owned()),
             backdrop_path: None,
             logo_path: None,
+            release_date: None,
             added_at: now,
             updated_at: now,
         };

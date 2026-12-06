@@ -175,3 +175,28 @@ export function getRatings(item: MediaItem): {
     metacritic: ext.metacritic ?? Math.min(95, Math.max(58, Math.round(item.score * 9.3))),
   };
 }
+
+/**
+ * Sort key for "Release Date": the full date when known, else just the year, so titles
+ * from the same year follow their real release order instead of falling back to A–Z.
+ */
+function releaseSortKey(item: MediaItem): string {
+  if (item.releaseDate) return item.releaseDate;
+  return item.year > 0 ? String(item.year).padStart(4, '0') : '';
+}
+
+/** Newest release first; titles without any date go last, ties fall back to the title. */
+export function compareByReleaseDateDesc(a: MediaItem, b: MediaItem): number {
+  const ka = releaseSortKey(a);
+  const kb = releaseSortKey(b);
+  if (ka !== kb) {
+    if (!ka) return 1;
+    if (!kb) return -1;
+    // Compare the year first so a year-only item stays with its year.
+    const ya = ka.slice(0, 4);
+    const yb = kb.slice(0, 4);
+    if (ya !== yb) return ya < yb ? 1 : -1;
+    return ka < kb ? 1 : -1;
+  }
+  return a.title.localeCompare(b.title);
+}
