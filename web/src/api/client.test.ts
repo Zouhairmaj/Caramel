@@ -157,7 +157,7 @@ describe('caramelApi auth', () => {
     const down = () => {
       throw new TypeError('Failed to fetch');
     };
-    mockServer({ 'POST /api/v1/auth/logout': down, 'GET /api/v1/system/status': down });
+    mockServer({ 'POST /api/v1/auth/logout': down });
     await expect(caramelApi.logout()).rejects.toThrow();
   });
 

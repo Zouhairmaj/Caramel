@@ -50,8 +50,9 @@ fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
 }
 
 /// Picks the file to play for a media item that has several versions: the first file
-/// (in scan order) with the best HLS rank, so a version with a remuxable audio track wins
-/// over one that only carries DTS-HD MA or TrueHD, and Matroska wins between equals. Used by the HLS, Direct
+/// (in scan order) with the best HLS rank, so a version with a remuxable audio track
+/// wins over one that only carries DTS-HD MA or TrueHD, and Matroska wins between
+/// equals. Used by the HLS, Direct
 /// Play and DTO paths so they all describe and serve the same file.
 #[must_use]
 pub fn preferred_playback_file<'a>(

@@ -407,8 +407,8 @@ pub fn build_media_summary(
             .collect(),
         None => tracks.iter().collect(),
     };
-    // Describe the video track the HLS remuxer will pick: the default remuxable track, else
-    // the first remuxable one, else (metadata only) the first video track.
+    // Describe the video track the player gets (the HLS remuxer's pick for a Matroska file):
+    // the default remuxable track, else the first remuxable one, else the first video track.
     let video_tracks_iter = || {
         tracks
             .iter()
@@ -674,4 +674,99 @@ fn initials_for_name(name: &str) -> String {
         }
     }
     if out.is_empty() { "?".to_owned() } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item() -> MediaItem {
+        MediaItem {
+            id: Uuid::new_v4(),
+            library_id: Uuid::nil(),
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: "Film".to_owned(),
+            sort_title: "film".to_owned(),
+            original_title: None,
+            year: None,
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            added_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn file(item: &MediaItem, path: &str) -> MediaFile {
+        MediaFile {
+            id: Uuid::new_v4(),
+            media_item_id: item.id,
+            path: path.to_owned(),
+            size_bytes: 1,
+            container: path.rsplit('.').next().unwrap_or_default().to_owned(),
+            duration_seconds: None,
+            bitrate_bps: None,
+            modified_at: Utc::now(),
+            created_at: Utc::now(),
+        }
+    }
+
+    fn track(file: &MediaFile, kind: TrackKind, codec: &str, is_default: bool) -> MediaTrack {
+        MediaTrack {
+            id: Uuid::new_v4(),
+            media_file_id: file.id,
+            stream_index: 0,
+            kind,
+            codec: codec.to_owned(),
+            language: None,
+            title: None,
+            is_default,
+            is_forced: false,
+            width: None,
+            height: None,
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+        }
+    }
+
+    #[test]
+    fn describes_the_mp4_chosen_over_a_silent_mkv() {
+        let item = item();
+        let mkv = file(&item, "/m/film.mkv");
+        let mp4 = file(&item, "/m/film.mp4");
+        let tracks = vec![
+            track(&mkv, TrackKind::Video, "hevc", true),
+            track(&mkv, TrackKind::Audio, "dts", true),
+            track(&mp4, TrackKind::Video, "h264", true),
+            track(&mp4, TrackKind::Audio, "aac", true),
+        ];
+        let summary = build_media_summary(&item, &[mkv, mp4], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_none());
+        assert_eq!(summary.specs.video_codec, "H.264");
+    }
+
+    #[test]
+    fn describes_the_video_track_the_remuxer_picks() {
+        let item = item();
+        let mkv = file(&item, "/m/film.mkv");
+        let tracks = vec![
+            track(&mkv, TrackKind::Video, "av1", true),
+            track(&mkv, TrackKind::Video, "hevc", false),
+            track(&mkv, TrackKind::Audio, "aac", true),
+        ];
+        let summary = build_media_summary(&item, &[mkv], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_some());
+        assert_eq!(summary.specs.video_codec, "HEVC");
+    }
 }

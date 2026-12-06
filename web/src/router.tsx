@@ -249,11 +249,18 @@ export const router = createRouter({
 // A write rejected because the session is gone sends the user to sign in, then back here.
 setUnauthorizedHandler(() => {
   queryClient.setQueryData(queryKeys.session, null);
-  // Drop the previous user's progress and settings before another user signs in.
-  queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+  // Drop the previous user's progress and settings, but only once the page that shows them
+  // is gone: removing them first would blank it (and refetch) during the redirect.
+  const dropUserData = () =>
+    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
   const { pathname, href } = router.state.location;
-  if (isPublicPath(pathname)) return;
-  void router.navigate({ to: '/login', search: { redirect: href, reason: 'expired' } });
+  if (isPublicPath(pathname)) {
+    dropUserData();
+    return;
+  }
+  void router
+    .navigate({ to: '/login', search: { redirect: href, reason: 'expired' } })
+    .then(dropUserData);
 });
 
 declare module '@tanstack/react-router' {
