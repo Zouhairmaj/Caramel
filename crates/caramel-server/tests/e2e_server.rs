@@ -582,6 +582,7 @@ const TINY_PNG: &[u8] = &[
 async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     let data_dir = TempDir::new().expect("temp data_dir");
+    let db_handle = db.clone();
     let state = AppState::for_tests_with_data_dir(db, data_dir.path().to_path_buf());
     let app = build_router(state);
 
@@ -806,42 +807,66 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 
-    // Collections populated from .nfo <set> and returned by /collections and /home.
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/collections")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
+    // Collections populated from .nfo <set>. With a single film the collection
+    // stays hidden from /collections and /home.
+    let collections = get_json(&app, "/api/v1/collections", &token).await;
+    assert_eq!(collections, json!([]));
+    let home_json = get_json(&app, "/api/v1/home", &token).await;
+    assert_eq!(home_json["collections"], json!([]));
+
+    // A second film in the same saga makes it appear, with no rescan needed.
+    let now = chrono::Utc::now();
+    let part_one = caramel_core::MediaItem {
+        id: Uuid::new_v4(),
+        library_id: Uuid::parse_str(&library_id).unwrap(),
+        parent_id: None,
+        kind: caramel_core::MediaKind::Movie,
+        title: "Dune".to_owned(),
+        sort_title: "dune".to_owned(),
+        original_title: None,
+        year: Some(2021),
+        season_number: None,
+        episode_number: None,
+        overview: None,
+        tagline: None,
+        runtime_seconds: None,
+        rating: None,
+        tmdb_id: None,
+        imdb_id: None,
+        poster_path: None,
+        backdrop_path: None,
+        logo_path: None,
+        release_date: None,
+        added_at: now,
+        updated_at: now,
+    };
+    db_handle
+        .upsert_media_item(&part_one)
         .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let collections_json = read_json(res.into_body()).await;
+        .expect("insert second film");
+    let saga = db_handle
+        .upsert_collection("Dune Collection", None, None)
+        .await
+        .expect("find existing collection");
+    db_handle
+        .add_item_to_collection(saga.id, part_one.id, 0)
+        .await
+        .expect("link second film");
+
+    let collections_json = get_json(&app, "/api/v1/collections", &token).await;
     let collections = collections_json.as_array().unwrap();
     assert_eq!(collections.len(), 1);
     assert_eq!(collections[0]["title"], json!("Dune Collection"));
-    assert_eq!(collections[0]["itemIds"], json!([media_id]));
+    let item_ids = collections[0]["itemIds"].as_array().unwrap();
+    assert_eq!(item_ids.len(), 2);
+    assert!(item_ids.contains(&json!(media_id)));
+    assert!(item_ids.contains(&json!(part_one.id.to_string())));
     assert!(
         collections[0]["updatedAt"].is_string(),
         "collections expose updatedAt for the Recently Updated sort"
     );
 
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/home")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let home_json = read_json(res.into_body()).await;
+    let home_json = get_json(&app, "/api/v1/home", &token).await;
     assert_eq!(
         home_json["collections"][0]["title"],
         json!("Dune Collection")
@@ -898,4 +923,21 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         res.headers().get(header::CONTENT_TYPE).unwrap(),
         "video/mp4"
     );
+}
+
+/// `GET` an authenticated JSON endpoint and assert a 200 OK.
+async fn get_json(app: &axum::Router, uri: &str, token: &str) -> Value {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "GET {uri}");
+    read_json(res.into_body()).await
 }

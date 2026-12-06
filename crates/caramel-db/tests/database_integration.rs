@@ -581,3 +581,56 @@ async fn watch_progress_and_continue_watching() {
     assert_eq!(cw_after.len(), 1);
     assert_eq!(cw_after[0].media_item_id, m2.id);
 }
+
+#[tokio::test]
+async fn single_film_collections_stay_hidden_until_a_second_film_joins() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/movies")
+        .await
+        .expect("create library");
+
+    let first = sample_movie(lib.id, "Dune", 2021, "Part one");
+    let second = sample_movie(lib.id, "Dune: Part Two", 2024, "Part two");
+    for m in [&first, &second] {
+        db.upsert_media_item(m).await.expect("insert movie");
+    }
+
+    let saga = db
+        .upsert_collection("Dune Collection", None, None)
+        .await
+        .expect("create collection");
+    db.add_item_to_collection(saga.id, first.id, 0)
+        .await
+        .expect("link first film");
+
+    // One film: the collection is kept in the database but not shown.
+    assert!(db.list_collections().await.expect("list").is_empty());
+    assert!(
+        db.list_collection_ids_for_item(first.id)
+            .await
+            .expect("ids for item")
+            .is_empty()
+    );
+    assert_eq!(
+        db.list_collection_items(saga.id).await.expect("items"),
+        vec![first.id]
+    );
+
+    // A second film makes it appear, without rebuilding anything.
+    db.add_item_to_collection(saga.id, second.id, 1)
+        .await
+        .expect("link second film");
+    let visible = db.list_collections().await.expect("list");
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].0.id, saga.id);
+    assert_eq!(visible[0].1, vec![first.id, second.id]);
+    for m in [&first, &second] {
+        assert_eq!(
+            db.list_collection_ids_for_item(m.id)
+                .await
+                .expect("ids for item"),
+            vec![saga.id]
+        );
+    }
+}

@@ -13,6 +13,12 @@ use caramel_core::{
 use crate::Database;
 use crate::auth::{hash_password, verify_password};
 
+/// Smallest number of items a collection needs before users see it.
+///
+/// Automatic collections come from TMDB `belongs_to_collection`: with a single
+/// film in the library, the collection adds nothing.
+pub const MIN_VISIBLE_COLLECTION_ITEMS: usize = 2;
+
 fn fmt_ts(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
@@ -1296,7 +1302,11 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
-    /// List all collections together with their ordered member media item IDs.
+    /// List the collections shown to users, with their ordered member media item IDs.
+    ///
+    /// Collections holding fewer than [`MIN_VISIBLE_COLLECTION_ITEMS`] items are
+    /// left out (a "saga" of one film is noise). They stay in the database, so a
+    /// collection shows up as soon as a second film joins it.
     pub async fn list_collections(&self) -> CaramelResult<Vec<(Collection, Vec<Uuid>)>> {
         let rows = sqlx::query(
             r#"
@@ -1329,6 +1339,9 @@ impl Database {
             for item_row in &item_rows {
                 let id_str: String = item_row.try_get("media_item_id").map_err(map_sqlx_err)?;
                 item_ids.push(parse_uuid(&id_str, "collection_items.media_item_id")?);
+            }
+            if item_ids.len() < MIN_VISIBLE_COLLECTION_ITEMS {
+                continue;
             }
             results.push((collection, item_ids));
         }
@@ -1490,7 +1503,10 @@ impl Database {
         Ok(ids)
     }
 
-    /// List collection IDs that contain the given media item.
+    /// List the visible collection IDs that contain the given media item.
+    ///
+    /// Like [`Self::list_collections`], collections with fewer than
+    /// [`MIN_VISIBLE_COLLECTION_ITEMS`] items are left out.
     pub async fn list_collection_ids_for_item(
         &self,
         media_item_id: Uuid,
@@ -1500,10 +1516,17 @@ impl Database {
             SELECT collection_id
             FROM collection_items
             WHERE media_item_id = ?1
+              AND collection_id IN (
+                  SELECT collection_id
+                  FROM collection_items
+                  GROUP BY collection_id
+                  HAVING COUNT(*) >= ?2
+              )
             ORDER BY added_at ASC
             "#,
         )
         .bind(media_item_id.to_string())
+        .bind(MIN_VISIBLE_COLLECTION_ITEMS as i64)
         .fetch_all(&self.pool)
         .await
         .map_err(map_sqlx_err)?;
