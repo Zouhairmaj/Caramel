@@ -4,8 +4,10 @@ import {
   MOCK_MEDIA,
   MOCK_SERVER_STATUS,
 } from './mockData';
+import { pickPreviewHeroItems } from '@/lib/heroSelection';
 import type {
   Collection,
+  HeroItem,
   CreateLibraryPayload,
   LibraryFolder,
   MediaItem,
@@ -287,6 +289,16 @@ export const caramelApi = {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       const items = applyPreviewProgress(MOCK_MEDIA);
       return type ? items.filter((item) => item.type === type) : items;
+    }
+  },
+
+  /** Titles for the home hero carousel: in-progress first, then the latest additions. */
+  async getHomeFeatured(): Promise<HeroItem[]> {
+    try {
+      return await fetchJson<HeroItem[]>('/home/featured');
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return pickPreviewHeroItems(applyPreviewProgress(MOCK_MEDIA));
     }
   },
 

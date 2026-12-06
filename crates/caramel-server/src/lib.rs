@@ -57,6 +57,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/media/{id}/progress", put(routes::media::update_progress))
         .route("/progress/{id}", post(routes::media::update_progress))
         .route("/home", get(routes::media::home))
+        .route("/home/featured", get(routes::media::home_featured))
         .route("/search", get(routes::media::search_media))
         .route("/collections", get(routes::media::list_collections))
         // Cached WebP artwork
