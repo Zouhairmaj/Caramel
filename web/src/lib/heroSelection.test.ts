@@ -34,4 +34,12 @@ describe('pickPreviewHeroItems', () => {
     expect(new Set(picked.map((i) => i.id)).size).toBe(HERO_SLIDES);
     expect(picked.filter((i) => i.resume)).toHaveLength(3);
   });
+
+  it('never shows a title already watched', () => {
+    const items = [
+      { ...movie('seen', '2026-12-05'), watched: true },
+      movie('new', '2026-12-01'),
+    ];
+    expect(pickPreviewHeroItems(items).map((i) => i.id)).toEqual(['new']);
+  });
 });

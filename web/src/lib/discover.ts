@@ -1,0 +1,14 @@
+import type { MediaItem } from '@/api/types';
+import { compareByReleaseDateDesc } from '@/lib/viewModel';
+
+/**
+ * The home « Discover » rail: movies and series mixed, best rated first (the score shown
+ * next to « IMDb »), without titles already watched (a series only once every episode
+ * is watched). Equal scores: newest release first. The « New Movies » / « New TV Shows »
+ * rails stay sorted by date added.
+ */
+export function pickDiscoverItems(items: MediaItem[]): MediaItem[] {
+  return items
+    .filter((item) => !item.watched)
+    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || compareByReleaseDateDesc(a, b));
+}
