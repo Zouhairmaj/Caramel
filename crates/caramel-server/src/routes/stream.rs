@@ -31,7 +31,7 @@ pub async fn stream_head(
     stream_impl(&state, id, &headers, true).await
 }
 
-async fn stream_impl(
+pub(crate) async fn stream_impl(
     state: &AppState,
     id: Uuid,
     headers: &HeaderMap,

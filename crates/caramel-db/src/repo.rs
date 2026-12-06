@@ -442,6 +442,55 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// Full-text search restricted to some item kinds and, optionally, one library.
+    ///
+    /// The kind and library filters apply before `LIMIT`, so relevant rows of the
+    /// requested kinds are never crowded out by better-ranked rows of other kinds.
+    pub async fn search_media_fts_filtered(
+        &self,
+        query: &str,
+        kinds: &[MediaKind],
+        library_id: Option<Uuid>,
+        limit: u32,
+    ) -> CaramelResult<Vec<MediaItem>> {
+        let Some(fts_query) = build_fts5_query(query) else {
+            return Ok(Vec::new());
+        };
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..kinds.len())
+            .map(|i| format!("?{}", i + 4))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            r#"
+            SELECT
+                m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
+                m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
+                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.added_at, m.updated_at
+            FROM media_items_fts
+            JOIN media_items m ON m.id = media_items_fts.media_item_id
+            WHERE media_items_fts MATCH ?1
+              AND (?2 IS NULL OR m.library_id = ?2)
+              AND m.kind IN ({placeholders})
+            ORDER BY bm25(media_items_fts) ASC
+            LIMIT ?3
+            "#
+        );
+        // Only generated `?N` placeholders are interpolated; every value is bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(fts_query)
+            .bind(library_id.map(|id| id.to_string()))
+            .bind(i64::from(limit));
+        for kind in kinds {
+            query = query.bind(kind.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
     /// List all media items belonging to a library.
     pub async fn list_library_media_items(
         &self,
@@ -909,6 +958,61 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         row.as_ref().map(row_to_watch_progress).transpose()
+    }
+
+    /// List every watch progress row of a user (used to fill per-item user data in bulk).
+    pub async fn list_user_watch_progress(
+        &self,
+        user_id: Uuid,
+    ) -> CaramelResult<Vec<WatchProgress>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at
+            FROM watch_progress
+            WHERE user_id = ?1
+            "#,
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_watch_progress).collect()
+    }
+
+    /// List media items of the given kinds, optionally restricted to one library, sorted by title.
+    pub async fn list_media_items_of_kinds(
+        &self,
+        library_id: Option<Uuid>,
+        kinds: &[MediaKind],
+    ) -> CaramelResult<Vec<MediaItem>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..kinds.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+            FROM media_items
+            WHERE (?1 IS NULL OR library_id = ?1) AND kind IN ({placeholders})
+            ORDER BY sort_title COLLATE NOCASE ASC
+            "#
+        );
+        // Only generated `?N` placeholders are interpolated; every value is bound.
+        let mut query =
+            sqlx::query(sqlx::AssertSqlSafe(sql)).bind(library_id.map(|id| id.to_string()));
+        for kind in kinds {
+            query = query.bind(kind.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
     }
 
     /// List in-progress (not completed, `position_seconds > 0`) items for a user, most recent first.
