@@ -66,6 +66,17 @@ export interface Episode {
   progressSeconds?: number;
 }
 
+/** Where to pick up a title shown in the home hero carousel. */
+export interface HeroResume {
+  /** The episode to resume, when the title is a series. */
+  episodeId?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  episodeTitle?: string;
+  positionSeconds: number;
+  durationSeconds: number;
+}
+
 export interface ArtPalette {
   /** Base deep cinema color */
   base: string;
@@ -231,4 +242,9 @@ export function formatRemaining(durationSeconds: number, progressSeconds: number
     return m > 0 ? `${h}h ${m}m left` : `${h}h left`;
   }
   return `${remainingMinutes}m left`;
+}
+
+/** One slide of the home hero carousel (`GET /home/featured`). */
+export interface HeroItem extends MediaItem {
+  resume?: HeroResume;
 }

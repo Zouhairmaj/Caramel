@@ -354,6 +354,32 @@ pub struct ContinueWatchingItemDto {
     pub watch_progress: WatchProgress,
 }
 
+/// Where to pick up an in-progress title shown in the home hero carousel.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeroResumeDto {
+    /// The episode to resume, when the title is a series.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season_number: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_number: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_title: Option<String>,
+    pub position_seconds: i64,
+    pub duration_seconds: i64,
+}
+
+/// One slide of the home hero carousel (`GET /api/v1/home/featured`).
+#[derive(Debug, Clone, Serialize)]
+pub struct HeroItemDto {
+    #[serde(flatten)]
+    pub item: MediaSummaryDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<HeroResumeDto>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CollectionDto {
     pub id: Uuid,

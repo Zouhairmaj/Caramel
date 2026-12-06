@@ -9,6 +9,7 @@ export const queryKeys = {
   mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
   mediaItem: (id: string) => ['media', 'item', id] as const,
   collections: ['collections'] as const,
+  homeFeatured: ['media', 'home-featured'] as const,
   libraries: ['libraries'] as const,
   metadataSettings: ['settings', 'metadata'] as const,
 };
@@ -69,6 +70,14 @@ export function useMediaList(type?: MediaType) {
   return useQuery({
     queryKey: queryKeys.mediaList(type),
     queryFn: () => caramelApi.getMediaList(type),
+    staleTime: 30_000,
+  });
+}
+
+export function useHomeFeatured() {
+  return useQuery({
+    queryKey: queryKeys.homeFeatured,
+    queryFn: () => caramelApi.getHomeFeatured(),
     staleTime: 30_000,
   });
 }

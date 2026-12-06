@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod cli;
 pub mod dto;
 pub mod error;
+pub mod jellyfin;
 pub mod metadata;
 pub mod playback;
 pub mod routes;
@@ -13,6 +14,8 @@ pub mod state;
 pub mod tray;
 
 use axum::Router;
+use axum::extract::Request;
+use axum::middleware::map_request;
 use axum::routing::{delete, get, post, put};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -57,6 +60,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/media/{id}/progress", put(routes::media::update_progress))
         .route("/progress/{id}", post(routes::media::update_progress))
         .route("/home", get(routes::media::home))
+        .route("/home/featured", get(routes::media::home_featured))
         .route("/search", get(routes::media::search_media))
         .route("/collections", get(routes::media::list_collections))
         // Cached WebP artwork
@@ -72,14 +76,37 @@ pub fn build_router(state: AppState) -> Router {
         .route("/hls/{id}/init.mp4", get(routes::hls::hls_init))
         .route("/hls/{id}/{segment}", get(routes::hls::hls_segment));
 
-    Router::new()
+    let app = Router::new()
         .nest("/api/v1", api_v1)
         .route(
             "/api/stream/{id}",
             get(routes::stream::stream_get).head(routes::stream::stream_head),
         )
+        // Jellyfin-compatible API at the server root (Infuse, Swiftfin, Findroid…)
+        .merge(jellyfin::router())
         .fallback(routes::spa::serve_spa)
+        .with_state(state);
+
+    // Jellyfin paths are case-insensitive: lowercase them *before* routing, which a
+    // layer on `app` itself could not do (router layers run after route matching).
+    Router::new()
+        .fallback_service(app)
+        .layer(map_request(jellyfin_path_layer))
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
+        .layer(TraceLayer::new_for_http().make_span_with(path_only_span))
+}
+
+/// Request span without the query string: Jellyfin clients may pass their session
+/// token as `?api_key=…`, which must never reach the logs.
+fn path_only_span(request: &Request) -> tracing::Span {
+    tracing::debug_span!(
+        "request",
+        method = %request.method(),
+        path = %request.uri().path(),
+        version = ?request.version(),
+    )
+}
+
+async fn jellyfin_path_layer(request: Request) -> Request {
+    jellyfin::normalize_jellyfin_path(request)
 }

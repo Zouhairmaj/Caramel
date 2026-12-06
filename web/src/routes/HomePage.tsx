@@ -1,30 +1,26 @@
 import { Link } from '@tanstack/react-router';
-import { Check, Info, Play, Plus } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { useCollections, useMediaList } from '@/api/queries';
-import { formatRemaining, formatRuntime } from '@/api/types';
+import { Play } from 'lucide-react';
+import { useMemo } from 'react';
+import { useCollections, useHomeFeatured, useMediaList } from '@/api/queries';
+import type { HeroItem } from '@/api/types';
 import { CollectionCard } from '@/components/CollectionCard';
-import { FormatStrip, RatingsStrip } from '@/components/FormatLogos';
-import { HeroTitle } from '@/components/HeroTitle';
-import { MediaArtwork } from '@/components/MediaArtwork';
+import { HeroCarousel } from '@/components/HeroCarousel';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
-import {
-  getMediaBackdropUrl,
-  getMediaLogoUrl,
-  getProgressRatio,
-  getRatings,
-} from '@/lib/viewModel';
+import { getProgressRatio } from '@/lib/viewModel';
 
 export function HomePage() {
   const { data: media = [], isLoading } = useMediaList();
   const { data: collections = [] } = useCollections();
-  const [inMyList, setInMyList] = useState(false);
+  const { data: featured = [], isPending: featuredPending } = useHomeFeatured();
 
-  const hero = useMemo(() => {
-    if (media.length === 0) return undefined;
-    return media.find((item) => item.featured) ?? media[0];
-  }, [media]);
+  // If the carousel request fails or finds nothing, keep a single slide from the catalog.
+  const heroItems: HeroItem[] = useMemo(() => {
+    if (featured.length > 0) return featured;
+    const first = media.find((item) => item.featured) ?? media[0];
+    return first ? [first] : [];
+  }, [featured, media]);
+  const hero = heroItems[0];
 
   const continueWatching = useMemo(
     () =>
@@ -84,118 +80,14 @@ export function HomePage() {
     );
   }
 
-  const heroRatings = getRatings(hero);
-  const heroRatio = getProgressRatio(hero);
-  const heroHasProgress = heroRatio > 0.02 && heroRatio < 0.94;
-  const heroActiveEp = hero.episodes?.find(
-    (ep) => ep.progressSeconds && ep.progressSeconds < ep.durationSeconds * 0.92,
-  );
-
-  const heroEyebrow =
-    hero.type === 'show'
-      ? `Series · ${hero.seasonCount ?? 1} ${(hero.seasonCount ?? 1) === 1 ? 'season' : 'seasons'} · ${hero.year}`
-      : `Movie · ${hero.year} · ${formatRuntime(hero.runtimeMinutes)}`;
-
-  const heroProgressLabel = heroActiveEp
-    ? `S${heroActiveEp.seasonNumber} · E${heroActiveEp.episodeNumber} — ${heroActiveEp.title} · ${formatRemaining(
-        heroActiveEp.durationSeconds,
-        heroActiveEp.progressSeconds ?? 0,
-      )}`
-    : hero.progressSeconds
-      ? formatRemaining(hero.durationSeconds, hero.progressSeconds)
-      : undefined;
-
   return (
     <div className="min-h-screen bg-[#0A0A0B] pb-24">
-      {/* Full-bleed Hero (760px — exact Kite 1.2 Home spec) */}
-      <section className="relative h-[760px] w-full overflow-hidden">
-        <div className="absolute inset-0">
-          <MediaArtwork
-            src={getMediaBackdropUrl(hero)}
-            alt={hero.title}
-            art={hero.art}
-            variant="backdrop"
-            objectPosition="center 25%"
-          />
-        </div>
-        <div className="kite-veil-left pointer-events-none absolute inset-0" />
-        <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
-
-        <div className="relative h-full w-full px-6 md:px-12">
-          <div className="flex max-w-[600px] flex-col items-start pt-[150px]">
-            <p className="text-[12px] font-semibold tracking-[0.12em] text-white/70 uppercase">
-              {heroEyebrow}
-            </p>
-
-            <HeroTitle title={hero.title} logoUrl={getMediaLogoUrl(hero)} size="home" />
-
-            <div className="mt-[26px]">
-              <RatingsStrip {...heroRatings} />
-            </div>
-
-            <div className="mt-4">
-              <FormatStrip
-                resolution={hero.specs.resolution}
-                hdr={hero.specs.hdr}
-                audio={hero.specs.audioFormat}
-                extraText={
-                  hero.audioTracks[0]?.language
-                    ? `${hero.audioTracks[0].language} · CC`
-                    : 'English · CC'
-                }
-              />
-            </div>
-
-            <p className="mt-[18px] line-clamp-3 max-w-[520px] text-[16px] leading-[1.55] text-white/78">
-              {hero.synopsis}
-            </p>
-
-            {heroHasProgress && heroProgressLabel && (
-              <div className="mt-[22px] flex items-center gap-3">
-                <div className="h-1 w-[180px] overflow-hidden rounded-[2px] bg-white/22">
-                  <div
-                    className="h-full rounded-[2px] bg-[#F0A04B]"
-                    style={{ width: `${Math.max(5, Math.round(heroRatio * 100))}%` }}
-                  />
-                </div>
-                <span className="text-[13px] text-white/60">{heroProgressLabel}</span>
-              </div>
-            )}
-
-            <div className="mt-6 flex items-center gap-3">
-              <Link
-                to="/play/$id"
-                params={{ id: hero.id }}
-                search={heroActiveEp ? { episode: heroActiveEp.id } : {}}
-                className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[15px] font-semibold text-[#0A0A0B] transition hover:bg-white/92"
-              >
-                <Play className="h-[17px] w-[17px] fill-current" />
-                <span>{heroHasProgress ? 'Resume' : 'Play'}</span>
-              </Link>
-
-              <Link
-                to="/media/$id"
-                params={{ id: hero.id }}
-                className="kite-glass-btn flex h-[46px] items-center gap-2 rounded-[23px] px-5 text-[15px] font-semibold text-white transition"
-              >
-                <Info className="h-[17px] w-[17px]" strokeWidth={1.9} />
-                <span>More Info</span>
-              </Link>
-
-              <button
-                type="button"
-                onClick={() => setInMyList((v) => !v)}
-                aria-label={inMyList ? 'Remove from My List' : 'Add to My List'}
-                className={`kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full transition ${
-                  inMyList ? 'border-[#F0A04B]/60 text-[#F0A04B]' : 'text-white'
-                }`}
-              >
-                {inMyList ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
+      {/* Full-bleed hero carousel (760px — Kite 1.2 Home spec) */}
+      {featuredPending ? (
+        <div className="h-[760px] w-full animate-pulse bg-[#141416]" />
+      ) : (
+        <HeroCarousel items={heroItems} />
+      )}
 
       {/* Main Content Rails — Exact Kite 1.2 Home Order (full-bleed edge-to-edge scroll) */}
       <div className="relative z-10 -mt-[40px] w-full space-y-12 px-6 md:px-12">
