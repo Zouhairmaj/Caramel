@@ -1,7 +1,7 @@
 //! Embedded static SPA (`web/dist`) served directly from the binary via `rust-embed`.
 
 use axum::body::Body;
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::Embed;
 
@@ -12,13 +12,21 @@ use crate::error::ApiError;
 struct WebAssets;
 
 /// Fallback handler that serves embedded static files from `web/dist` and falls back
-/// to `index.html` for client-side SPA routes (while returning 404 JSON for unknown `/api/*` paths).
-pub async fn serve_spa(uri: Uri) -> Response {
+/// to `index.html` for client-side SPA routes.
+///
+/// The web page is only ever sent to a browser opening a page (a `GET` that accepts
+/// `text/html`). Everything else that matched no route — an unknown `/api/*` path, a
+/// Jellyfin call Caramel does not implement, a `POST` — gets a JSON `404`, so an API
+/// client never has to parse HTML.
+pub async fn serve_spa(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     let raw_path = uri.path();
+    let not_found = || ApiError::not_found("endpoint not found").into_response();
 
-    // Never serve SPA HTML for unknown `/api/*` endpoints.
     if raw_path == "/api" || raw_path.starts_with("/api/") {
-        return ApiError::not_found("API endpoint not found").into_response();
+        return not_found();
+    }
+    if method != Method::GET && method != Method::HEAD {
+        return not_found();
     }
 
     let trimmed = raw_path.trim_start_matches('/');
@@ -32,8 +40,15 @@ pub async fn serve_spa(uri: Uri) -> Response {
         return build_asset_response(asset_path, file.data.into_owned());
     }
 
-    // For client-side SPA navigation routes (e.g. `/movies`, `/shows`, `/settings`),
-    // return `index.html` unless the path explicitly looks like a missing static asset.
+    let accepts_html = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|accept| accept.to_ascii_lowercase().contains("text/html"));
+    if !accepts_html {
+        return not_found();
+    }
+
+    // Client-side SPA navigation routes (e.g. `/movies`, `/shows`, `/settings`).
     if let Some(index) = WebAssets::get("index.html") {
         return build_asset_response("index.html", index.data.into_owned());
     }

@@ -251,3 +251,20 @@ export function subtitleTrackLabel(track: {
   }
   return parts.join(' · ');
 }
+
+/** Subtitle formats the server can turn into text cues (image formats like PGS cannot). */
+const TEXT_SUBTITLE_FORMATS = new Set([
+  'MOV_TEXT',
+  'TX3G',
+  'SRT',
+  'SUBRIP',
+  'ASS',
+  'SSA',
+  'WEBVTT',
+  'TEXT',
+]);
+
+/** True when the web player can show this subtitle track (text, not image). */
+export function isTextSubtitle(format: string | undefined): boolean {
+  return TEXT_SUBTITLE_FORMATS.has((format ?? '').toUpperCase());
+}

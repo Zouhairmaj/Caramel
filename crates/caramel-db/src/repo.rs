@@ -724,6 +724,26 @@ impl Database {
         Ok(())
     }
 
+    /// Fetch one elementary stream by its ID.
+    pub async fn get_media_track(&self, id: Uuid) -> CaramelResult<Option<MediaTrack>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                id, media_file_id, stream_index, kind, codec, language, title,
+                is_default, is_forced, width, height, hdr_format, dv_profile,
+                channels, bitrate_bps
+            FROM media_tracks
+            WHERE id = ?1
+            "#,
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.as_ref().map(row_to_media_track).transpose()
+    }
+
     /// List all elementary streams for a media file ordered by `stream_index`.
     pub async fn list_media_tracks(&self, media_file_id: Uuid) -> CaramelResult<Vec<MediaTrack>> {
         let rows = sqlx::query(

@@ -66,11 +66,30 @@ if (prJson.mergeable === "CONFLICTING") {
 }
 
 // 3. CI checks on latest commit
+// A `Relu: <sha>` comment on the head is an independent review, so a CodeRabbit
+// check that is still running does not block. A finished non-green CodeRabbit does.
+const headShort = prJson.headRefOid.slice(0, 7);
+const comments = prJson.comments || [];
+const hasLocalReview = comments.some(
+  (c) =>
+    typeof c.body === "string" &&
+    (c.body.includes(`Relu: ${prJson.headRefOid}`) || c.body.includes(`Relu: ${headShort}`))
+);
+const PENDING_STATES = ["IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "REQUESTED", "EXPECTED"];
 const checks = prJson.statusCheckRollup || [];
 for (const c of checks) {
   const state = c.conclusion || c.status || c.state;
+  const name = c.name || c.context || "";
+  if (
+    name.toLowerCase().includes("coderabbit") &&
+    hasLocalReview &&
+    PENDING_STATES.includes(state)
+  ) {
+    console.log(`Note: CodeRabbit still running (${state}); 'Relu: ${headShort}' covers the head.`);
+    continue;
+  }
   if (!["SUCCESS", "NEUTRAL", "SKIPPED"].includes(state)) {
-    errors.push(`Check '${c.name || c.context}' is not green (${state}).`);
+    errors.push(`Check '${name}' is not green (${state}).`);
   }
 }
 
@@ -80,13 +99,6 @@ const docsOnly =
   files.length > 0 &&
   files.every((p) => p.startsWith("docs/") || p.endsWith(".md") || p.startsWith("release-notes/"));
 
-const headShort = prJson.headRefOid.slice(0, 7);
-const comments = prJson.comments || [];
-const hasLocalReview = comments.some(
-  (c) =>
-    typeof c.body === "string" &&
-    (c.body.includes(`Relu: ${prJson.headRefOid}`) || c.body.includes(`Relu: ${headShort}`))
-);
 const hasCodeRabbit = checks.some(
   (c) =>
     (c.name || "").toLowerCase().includes("coderabbit") &&

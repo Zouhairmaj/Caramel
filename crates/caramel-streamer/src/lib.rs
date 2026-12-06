@@ -5,6 +5,7 @@ pub mod path;
 pub mod range;
 pub mod remux;
 pub mod stream;
+pub mod subtitles;
 
 pub use headers::{
     compute_etag, compute_etag_from_parts, content_type_for_path, if_none_match_matches,
@@ -22,6 +23,7 @@ pub use remux::{
     serve_hls_segment_session, serve_hls_segment_with_options,
 };
 pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
+pub use subtitles::{SubtitleCue, read_text_subtitle_cues};
 
 /// Playback strategy selected for a given client + media pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

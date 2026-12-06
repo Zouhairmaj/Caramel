@@ -820,3 +820,88 @@ fn parse_sample_table(stbl: &[u8]) -> Option<Vec<Sample>> {
 
     Some(samples)
 }
+
+/// Samples of the `ordinal`-th subtitle track (handler `subt`, `text` or `sbtl`, counted in
+/// file order from 0) whose start lies in `[start_ms, end_ms)`, as
+/// `(sample entry fourcc, [(start_ns, duration_ns, payload)])`. `None` when there is no such
+/// track.
+pub fn read_subtitle_samples(
+    path: &Path,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<SparseSamples>> {
+    let file = File::open(path)?;
+    let file_size = file.metadata()?.len();
+    let mut reader = BufReader::with_capacity(8 * 1024, file);
+    let moov = read_moov(&mut reader, file_size)?;
+    let movie_timescale = child(&moov, b"mvhd")
+        .and_then(parse_mvhd)
+        .map_or(1000, |(ts, _)| ts.max(1));
+
+    let Some(trak) = iter_boxes(&moov)
+        .filter(|(k, _)| k == b"trak")
+        .map(|(_, b)| b)
+        .filter(|trak| {
+            let handler = child(trak, b"mdia")
+                .and_then(|m| child(m, b"hdlr"))
+                .and_then(|h| h.get(8..12));
+            matches!(handler, Some(b"subt" | b"text" | b"sbtl"))
+        })
+        .nth(ordinal)
+    else {
+        return Ok(None);
+    };
+
+    let bad = || CaramelError::Validation("invalid MP4 subtitle track".into());
+    let mdia = child(trak, b"mdia").ok_or_else(bad)?;
+    let mdhd = child(mdia, b"mdhd").ok_or_else(bad)?;
+    let timescale = if mdhd.first() == Some(&1) {
+        be32(mdhd, 20)
+    } else {
+        be32(mdhd, 12)
+    }
+    .ok_or_else(bad)?
+    .max(1);
+    let stbl = child(mdia, b"minf")
+        .and_then(|m| child(m, b"stbl"))
+        .ok_or_else(bad)?;
+    let fourcc = child(stbl, b"stsd")
+        .and_then(first_sample_entry)
+        .map(|(k, _)| k)
+        .ok_or_else(bad)?;
+    let samples = parse_sample_table(stbl).ok_or_else(bad)?;
+    let (media_time, delay_movie) = child(trak, b"edts")
+        .and_then(|e| child(e, b"elst"))
+        .and_then(parse_elst)
+        .unwrap_or((0, 0));
+    let track = TrackSamples {
+        track_number: 0,
+        kind: TrackKind::Subtitle,
+        timescale,
+        media_time,
+        delay_ns: delay_movie.saturating_mul(1_000_000_000) / u64::from(movie_timescale),
+        samples,
+    };
+
+    let (from, to) = timed_range(&track, start_ms, end_ms);
+    let mut out = Vec::with_capacity(to - from);
+    for i in from..to {
+        let s = track.samples[i];
+        if s.size == 0
+            || s.offset
+                .checked_add(u64::from(s.size))
+                .is_none_or(|end| end > file_size)
+        {
+            continue;
+        }
+        reader.seek(SeekFrom::Start(s.offset))?;
+        let mut data = vec![0u8; s.size as usize];
+        reader.read_exact(&mut data)?;
+        out.push((track.pts_ns(&s), track.duration_ns(i), data));
+    }
+    Ok(Some((fourcc, out)))
+}
+
+/// A sparse track's samples: sample entry fourcc, then `(start_ns, duration_ns, payload)`.
+pub type SparseSamples = ([u8; 4], Vec<(u64, Option<u64>, Vec<u8>)>);

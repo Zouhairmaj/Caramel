@@ -5,12 +5,14 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
+use caramel_core::User;
 use chrono::Utc;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::auth::JellyfinUser;
-use super::dto::{UserDto, jf_id};
+use super::dto::{UserDto, jf_date, jf_id};
 use super::{JELLYFIN_COMPAT_VERSION, server_id};
 use crate::auth::sign_session_token;
 use crate::error::{ApiError, ApiResult};
@@ -58,6 +60,14 @@ pub async fn info(
             "OperatingSystemDisplayName".into(),
             json!(std::env::consts::OS),
         );
+        let architecture = match std::env::consts::ARCH {
+            "x86_64" => "X64",
+            "aarch64" => "Arm64",
+            "arm" => "Arm",
+            "x86" => "X86",
+            _ => "X64",
+        };
+        obj.insert("SystemArchitecture".into(), json!(architecture));
         obj.insert("HasPendingRestart".into(), json!(false));
         obj.insert("IsShuttingDown".into(), json!(false));
         obj.insert("SupportsLibraryMonitor".into(), json!(true));
@@ -175,32 +185,79 @@ pub async fn authenticate_by_name(
     let token = sign_session_token(&user, &state.secret)?;
     let sid = server_id(&state);
 
-    let client = client_field(&headers, "Client").unwrap_or_else(|| "Unknown".to_owned());
-    let device = client_field(&headers, "Device").unwrap_or_else(|| "Unknown".to_owned());
-    let device_id = client_field(&headers, "DeviceId").unwrap_or_default();
-    let version = client_field(&headers, "Version").unwrap_or_default();
-
     Ok(Json(json!({
         "User": UserDto::from_user(&sid, &user),
-        "SessionInfo": {
-            "Id": jf_id(Uuid::new_v4()),
-            "UserId": jf_id(user.id),
-            "UserName": user.display_name,
-            "Client": client,
-            "DeviceName": device,
-            "DeviceId": device_id,
-            "ApplicationVersion": version,
-            "LastActivityDate": Utc::now().to_rfc3339(),
-            "ServerId": sid,
-            "IsActive": true,
-            "SupportsMediaControl": false,
-            "SupportsRemoteControl": false,
-            "PlayableMediaTypes": ["Video"],
-            "SupportedCommands": [],
-        },
+        "SessionInfo": session_info(&sid, &user, &headers),
         "AccessToken": token,
         "ServerId": sid,
     })))
+}
+
+/// The caller's session, described from its `MediaBrowser` authorization header.
+/// Caramel keeps no session list: the id is derived from the user and the device.
+fn session_info(server_id: &str, user: &User, headers: &HeaderMap) -> Value {
+    let client = client_field(headers, "Client").unwrap_or_else(|| "Unknown".to_owned());
+    let device = client_field(headers, "Device").unwrap_or_else(|| "Unknown".to_owned());
+    let device_id = client_field(headers, "DeviceId").unwrap_or_default();
+    let version = client_field(headers, "Version").unwrap_or_default();
+    let digest = Sha256::new()
+        .chain_update(user.id.as_bytes())
+        .chain_update(device_id.as_bytes())
+        .finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    let id = Uuid::from_bytes(bytes);
+    json!({
+        "Id": jf_id(id),
+        "UserId": jf_id(user.id),
+        "UserName": user.display_name,
+        "Client": client,
+        "DeviceName": device,
+        "DeviceId": device_id,
+        "ApplicationVersion": version,
+        "LastActivityDate": jf_date(Utc::now()),
+        "ServerId": server_id,
+        "IsActive": true,
+        "SupportsMediaControl": false,
+        "SupportsRemoteControl": false,
+        "PlayableMediaTypes": ["Video"],
+        "SupportedCommands": [],
+        "PlayState": {
+            "CanSeek": false,
+            "IsPaused": false,
+            "IsMuted": false,
+            "RepeatMode": "RepeatNone",
+            "PlaybackOrder": "Default",
+        },
+        "AdditionalUsers": [],
+        "Capabilities": {
+            "PlayableMediaTypes": ["Video"],
+            "SupportedCommands": [],
+            "SupportsMediaControl": false,
+            "SupportsPersistentIdentifier": true,
+        },
+        "LastPlaybackCheckIn": "0001-01-01T00:00:00.0000000Z",
+        "NowPlayingQueue": [],
+        "NowPlayingQueueFullItems": [],
+        "HasCustomDeviceName": false,
+    })
+}
+
+/// `GET /Sessions` — only the caller's own session.
+pub async fn sessions(
+    State(state): State<AppState>,
+    JellyfinUser(user): JellyfinUser,
+    headers: HeaderMap,
+) -> Json<Vec<Value>> {
+    Json(vec![session_info(&server_id(&state), &user, &headers)])
+}
+
+/// `GET /Users` — only the signed-in user is listed.
+pub async fn users(
+    State(state): State<AppState>,
+    JellyfinUser(user): JellyfinUser,
+) -> Json<Vec<UserDto>> {
+    Json(vec![UserDto::from_user(&server_id(&state), &user)])
 }
 
 /// Read a field (`Client`, `Device`…) from the `MediaBrowser` authorization header.
