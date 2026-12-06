@@ -25,13 +25,30 @@ pub fn is_hls_audio_codec(codec: &str) -> bool {
     )
 }
 
-/// Returns `true` if the HLS remuxer can open `file` (it only reads Matroska).
+/// Returns `true` for a Matroska file, which always plays through the HLS remuxer (MP4 files
+/// play directly, and go through HLS only to convert Dolby audio, see `dto`).
 #[must_use]
 pub fn is_hls_container(file: &MediaFile) -> bool {
     matches!(
         file.container.trim().to_ascii_lowercase().as_str(),
         "mkv" | "matroska"
     )
+}
+
+/// Returns `true` for an MP4-family file (`.mp4`, `.m4v`, `.mov`).
+#[must_use]
+pub fn is_mp4_container(file: &MediaFile) -> bool {
+    matches!(
+        file.container.trim().to_ascii_lowercase().as_str(),
+        "mp4" | "m4v" | "mov"
+    )
+}
+
+/// Returns `true` for Dolby Digital (AC-3) or Dolby Digital Plus (E-AC-3), which most
+/// browsers cannot decode: the HLS remuxer converts them to Opus for those browsers.
+#[must_use]
+pub fn is_dolby_audio_codec(codec: &str) -> bool {
+    matches!(codec.to_ascii_lowercase().as_str(), "ac3" | "eac3" | "ec3")
 }
 
 /// Ranks how well a file plays through HLS: playable video counts most, then playable

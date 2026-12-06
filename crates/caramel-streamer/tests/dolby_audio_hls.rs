@@ -1,4 +1,4 @@
-//! Differential tests for AC-3 / E-AC-3 audio in the HLS remux (`CAR-32`, `CAR-33`).
+//! Differential tests for AC-3 / E-AC-3 audio in the HLS remux (`CAR-32`, `CAR-33`, `CAR-56`).
 //!
 //! `ffmpeg` (test-only) builds H.264 + AC-3 / E-AC-3 5.1 MKV fixtures; `ffprobe` and
 //! `ffmpeg -f null -` check the generated fMP4:
@@ -171,9 +171,92 @@ fn eac3_51_converts_to_seamless_opus_51() {
     let dir = tempdir().unwrap();
     let mkv = dir.path().join("eac3.mkv");
     generate_dolby_mkv(&mkv, "eac3", "640k", 10);
+    assert_seamless_opus_51(&mkv, dir.path());
+}
+
+/// Copies `mkv`'s streams into an MP4 (`-c copy`), optionally with `moov` first.
+fn remux_to_mp4(mkv: &Path, out: &Path, faststart: bool) {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]);
+    cmd.arg(mkv).args(["-c", "copy"]);
+    if faststart {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    let output = cmd.arg(out).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Number of packets ffprobe counts in the first video stream.
+fn video_packets(path: &Path) -> u64 {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-count_packets",
+            "-show_entries",
+            "stream=nb_read_packets",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn mp4_eac3_converts_to_seamless_opus_51() {
+    // An MP4 with its `moov` at the end, as ffmpeg writes by default (CAR-56).
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 10);
+    let mp4 = dir.path().join("eac3.mp4");
+    remux_to_mp4(&mkv, &mp4, false);
+    assert!(HlsSession::open(&mp4).unwrap().mkv_index().is_none());
+    assert_seamless_opus_51(&mp4, dir.path());
+}
+
+#[test]
+fn mp4_passthrough_keeps_every_frame() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("ac3.mkv");
+    generate_dolby_mkv(&mkv, "ac3", "448k", 6);
+    let mp4 = dir.path().join("ac3.mp4");
+    remux_to_mp4(&mkv, &mp4, true);
 
     let session = HlsSession::open_with_options(
-        &mkv,
+        &mp4,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(session.segments().len() >= 3);
+    let out = dir.path().join("joined.mp4");
+    write_joined_stream(&session, &out);
+
+    assert_eq!(video_packets(&out), video_packets(&mp4));
+    let remuxed = audio_stream(&out);
+    assert_eq!(remuxed["codec_name"], "ac3");
+    assert_eq!(remuxed["channels"], 6, "ffprobe: {remuxed}");
+    assert_decodes_cleanly(&out);
+}
+
+/// Converts `source` (MKV or MP4 with E-AC-3 5.1 tones) to Opus through HLS and checks the
+/// result against the source: 5.1, same length, and no gap or click at segment joins.
+fn assert_seamless_opus_51(source: &Path, dir: &Path) {
+    let session = HlsSession::open_with_options(
+        source,
         HlsOptions {
             target_segment_duration_secs: 2.0,
             audio_to_opus: true,
@@ -194,7 +277,7 @@ fn eac3_51_converts_to_seamless_opus_51() {
             .contains("seg_1.m4s?audio=opus")
     );
 
-    let out = dir.path().join("joined.mp4");
+    let out = dir.join("joined.mp4");
     write_joined_stream(&session, &out);
 
     let remuxed = audio_stream(&out);
@@ -204,7 +287,7 @@ fn eac3_51_converts_to_seamless_opus_51() {
 
     // Compare with the source decode: same length, same content per channel, and no
     // broken joins. Opus is lossy, so we compare energy-normalised error per 20 ms window.
-    let reference = decode_pcm(&mkv);
+    let reference = decode_pcm(source);
     let converted = decode_pcm(&out);
     let ch = 6;
     let ref_len = reference.len() / ch;
