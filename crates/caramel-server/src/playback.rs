@@ -34,8 +34,8 @@ pub fn is_hls_container(file: &MediaFile) -> bool {
     )
 }
 
-/// Ranks how well a file plays through HLS: a Matroska file comes first (only those are
-/// remuxed), then playable video and audio beats video alone, which beats nothing playable.
+/// Ranks how well a file plays through HLS: playable video counts most, then playable
+/// audio, and a Matroska file (the only container the remuxer reads) breaks ties.
 fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     let mut video = false;
     let mut audio = false;
@@ -46,12 +46,12 @@ fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
             TrackKind::Subtitle => {}
         }
     }
-    u8::from(is_hls_container(file)) * 4 + u8::from(video) * 2 + u8::from(audio)
+    u8::from(video) * 4 + u8::from(audio) * 2 + u8::from(is_hls_container(file))
 }
 
 /// Picks the file to play for a media item that has several versions: the first file
-/// (in scan order) with the best HLS rank, so a Matroska version with a remuxable audio
-/// track wins over one that only carries DTS-HD MA or TrueHD. Used by the HLS, Direct
+/// (in scan order) with the best HLS rank, so a version with a remuxable audio track wins
+/// over one that only carries DTS-HD MA or TrueHD, and Matroska wins between equals. Used by the HLS, Direct
 /// Play and DTO paths so they all describe and serve the same file.
 #[must_use]
 pub fn preferred_playback_file<'a>(
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_matroska_version_over_a_non_remuxable_container() {
+    fn prefers_complete_playback_over_the_container() {
         let mkv = file("/m/a.mkv");
         let mp4 = file("/m/b.mp4");
         let tracks = vec![
@@ -158,7 +158,41 @@ mod tests {
         let files = [mkv, mp4];
         assert_eq!(
             preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
-            Some("/m/a.mkv")
+            Some("/m/b.mp4")
+        );
+    }
+
+    #[test]
+    fn prefers_playable_video_over_the_container() {
+        let mkv = file("/m/a.mkv");
+        let mp4 = file("/m/b.mp4");
+        let tracks = vec![
+            track(&mkv, TrackKind::Video, "av1"),
+            track(&mkv, TrackKind::Audio, "aac"),
+            track(&mp4, TrackKind::Video, "h264"),
+            track(&mp4, TrackKind::Audio, "aac"),
+        ];
+        let files = [mkv, mp4];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/b.mp4")
+        );
+    }
+
+    #[test]
+    fn keeps_a_matroska_version_when_both_play_equally() {
+        let mp4 = file("/m/a.mp4");
+        let mkv = file("/m/b.mkv");
+        let tracks = vec![
+            track(&mp4, TrackKind::Video, "h264"),
+            track(&mp4, TrackKind::Audio, "aac"),
+            track(&mkv, TrackKind::Video, "hevc"),
+            track(&mkv, TrackKind::Audio, "ac3"),
+        ];
+        let files = [mp4, mkv];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/b.mkv")
         );
     }
 

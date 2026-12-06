@@ -401,13 +401,25 @@ pub fn build_media_summary(
     // With several versions of a title, describe the one the player will actually get.
     let primary_file = crate::playback::preferred_playback_file(files, tracks);
     let tracks: Vec<&MediaTrack> = match primary_file {
-        Some(file) if tracks.iter().any(|t| t.media_file_id == file.id) => tracks
+        Some(file) => tracks
             .iter()
             .filter(|t| t.media_file_id == file.id)
             .collect(),
-        _ => tracks.iter().collect(),
+        None => tracks.iter().collect(),
     };
-    let video_track = tracks.iter().copied().find(|t| t.kind == TrackKind::Video);
+    // Describe the video track the HLS remuxer will pick: the default remuxable track, else
+    // the first remuxable one, else (metadata only) the first video track.
+    let video_tracks_iter = || {
+        tracks
+            .iter()
+            .copied()
+            .filter(|t| t.kind == TrackKind::Video)
+    };
+    let remuxable_video = |t: &&MediaTrack| crate::playback::is_hls_video_codec(&t.codec);
+    let video_track = video_tracks_iter()
+        .find(|t| t.is_default && remuxable_video(t))
+        .or_else(|| video_tracks_iter().find(remuxable_video))
+        .or_else(|| video_tracks_iter().next());
     // Describe the audio track the HLS remuxer will play: the default remuxable track,
     // else the first remuxable one, else the default / first track.
     let audio_tracks_iter = || {
