@@ -695,6 +695,17 @@ pub fn jf_kind(kind: MediaKind) -> &'static str {
     }
 }
 
+/// Jellyfin `PremiereDate`: the full release date when known, else January 1st of the year.
+/// `SortBy=PremiereDate` sorts on this same value so the order matches what clients see.
+#[must_use]
+pub fn premiere_date(item: &MediaItem) -> Option<String> {
+    item.release_date
+        .as_deref()
+        .filter(|d| !d.is_empty())
+        .map(|d| format!("{d}T00:00:00.000Z"))
+        .or_else(|| item.year.map(|y| format!("{y:04}-01-01T00:00:00.000Z")))
+}
+
 #[must_use]
 pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
     let item = ctx.item;
@@ -722,11 +733,7 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
         overview: item.overview.clone(),
         taglines: item.tagline.iter().cloned().collect(),
         production_year: item.year,
-        premiere_date: item
-            .release_date
-            .as_deref()
-            .map(|d| format!("{d}T00:00:00.000Z"))
-            .or_else(|| item.year.map(|y| format!("{y:04}-01-01T00:00:00.000Z"))),
+        premiere_date: premiere_date(item),
         date_created: Some(jf_date(item.added_at)),
         community_rating: item.rating,
         run_time_ticks: item.runtime_seconds.map(|s| s * TICKS_PER_SECOND),

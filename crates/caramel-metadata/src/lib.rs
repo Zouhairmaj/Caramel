@@ -924,7 +924,7 @@ pub fn parse_iso_date(raw: &str) -> Option<String> {
         }
     };
     let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    if !(1880..=2200).contains(&year) || !(1..=12).contains(&month) {
+    if !(1800..=2200).contains(&year) || !(1..=12).contains(&month) {
         return None;
     }
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
@@ -966,7 +966,7 @@ mod release_date_tests {
             "21-10-2021",
             "2021/10/22",
             "2021-10-22x",
-            "1700-01-01",
+            "1799-12-31",
         ] {
             assert_eq!(parse_iso_date(raw), None, "{raw}");
         }
