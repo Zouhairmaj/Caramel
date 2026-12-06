@@ -3,6 +3,20 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 7 — 2026-12-06 — Caramel 0.1.0 bêta 7
+
+Version 0.1.0 bêta 7 de Caramel.
+
+### Nouveautés
+
+- Show each episode's own image instead of the series backdrop (#42)
+- Centred movie page title, scrolling cast row with actor photos (#40)
+- Bigger title logos in the home carousel (#41)
+
+### Corrections
+
+- Play Dolby audio in Chrome and keep 5.1 in HLS (#39)
+
 ## 0.1.0 bêta 6 — 2026-12-06 — Infuse et Swiftfin, nouveau carrousel d'accueil
 
 Vous pouvez maintenant parcourir et lire votre bibliothèque Caramel depuis des applications Jellyfin comme Infuse et Swiftfin. L'accueil affiche un carrousel de cinq titres, et les fiches de films s'ouvrent de nouveau.
