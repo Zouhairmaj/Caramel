@@ -7,18 +7,19 @@ pub mod cli;
 pub mod dto;
 pub mod error;
 pub mod jellyfin;
+pub mod logfile;
 pub mod metadata;
 pub mod playback;
+pub mod request_log;
 pub mod routes;
 pub mod state;
 pub mod tray;
 
 use axum::Router;
 use axum::extract::Request;
-use axum::middleware::map_request;
+use axum::middleware::{from_fn, map_request};
 use axum::routing::{delete, get, post, put};
 use tower_http::cors::CorsLayer;
-use tower_http::trace::TraceLayer;
 
 pub use state::AppState;
 
@@ -98,18 +99,8 @@ pub fn build_router(state: AppState) -> Router {
         .fallback_service(app)
         .layer(map_request(jellyfin_path_layer))
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http().make_span_with(path_only_span))
-}
-
-/// Request span without the query string: Jellyfin clients may pass their session
-/// token as `?api_key=…`, which must never reach the logs.
-fn path_only_span(request: &Request) -> tracing::Span {
-    tracing::debug_span!(
-        "request",
-        method = %request.method(),
-        path = %request.uri().path(),
-        version = ?request.version(),
-    )
+        // Outermost: one log line per request (path only, never the query string).
+        .layer(from_fn(request_log::log_request))
 }
 
 async fn jellyfin_path_layer(request: Request) -> Request {

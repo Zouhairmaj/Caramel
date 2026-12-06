@@ -16,6 +16,9 @@ pub const DEFAULT_DB_FILENAME: &str = "caramel.db";
 /// Default log level filter.
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 
+/// Default size (in MiB) at which the log file is rotated.
+pub const DEFAULT_LOG_MAX_SIZE_MB: u64 = 10;
+
 /// Runtime configuration for Caramel Media Server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaramelConfig {
@@ -27,6 +30,10 @@ pub struct CaramelConfig {
     pub database_url: String,
     /// Tracing log level filter (default `info`).
     pub log_level: String,
+    /// Optional log file. When set, logs go to this file (rotated by size) instead of stdout.
+    pub log_file: Option<PathBuf>,
+    /// Size in MiB at which the log file is rotated (default 10).
+    pub log_max_size_mb: u64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -35,6 +42,8 @@ struct PartialConfig {
     data_dir: Option<PathBuf>,
     database_url: Option<String>,
     log_level: Option<String>,
+    log_file: Option<PathBuf>,
+    log_max_size_mb: Option<u64>,
 }
 
 impl Default for CaramelConfig {
@@ -46,6 +55,8 @@ impl Default for CaramelConfig {
             data_dir,
             database_url,
             log_level: DEFAULT_LOG_LEVEL.to_owned(),
+            log_file: None,
+            log_max_size_mb: DEFAULT_LOG_MAX_SIZE_MB,
         }
     }
 }
@@ -96,6 +107,12 @@ impl CaramelConfig {
             if let Some(level) = partial.log_level {
                 config.log_level = level;
             }
+            if let Some(file) = partial.log_file {
+                config.log_file = Some(file);
+            }
+            if let Some(size) = partial.log_max_size_mb {
+                config.log_max_size_mb = size;
+            }
         }
 
         if let Some(raw_addr) = get_env("CARAMEL_LISTEN_ADDR").filter(|v| !v.trim().is_empty()) {
@@ -115,6 +132,19 @@ impl CaramelConfig {
 
         if let Some(raw_level) = get_env("CARAMEL_LOG_LEVEL").filter(|v| !v.trim().is_empty()) {
             config.log_level = raw_level;
+        }
+
+        if let Some(raw_file) = get_env("CARAMEL_LOG_FILE").filter(|v| !v.trim().is_empty()) {
+            config.log_file = Some(PathBuf::from(raw_file));
+        }
+
+        if let Some(raw_size) = get_env("CARAMEL_LOG_MAX_SIZE_MB").filter(|v| !v.trim().is_empty())
+        {
+            config.log_max_size_mb = raw_size.trim().parse::<u64>().map_err(|err| {
+                CaramelError::Config(format!(
+                    "invalid CARAMEL_LOG_MAX_SIZE_MB '{raw_size}': {err}"
+                ))
+            })?;
         }
 
         if !explicit_database_url {
@@ -146,6 +176,33 @@ mod tests {
         assert_eq!(cfg.data_dir, PathBuf::from("./data"));
         assert_eq!(cfg.database_url, "sqlite://./data/caramel.db");
         assert_eq!(cfg.log_level, "info");
+        assert_eq!(cfg.log_file, None);
+        assert_eq!(cfg.log_max_size_mb, DEFAULT_LOG_MAX_SIZE_MB);
+    }
+
+    #[test]
+    fn log_file_from_env() {
+        let env = HashMap::from([
+            (
+                "CARAMEL_LOG_FILE",
+                "/var/packages/Caramel/var/caramel.log".to_owned(),
+            ),
+            ("CARAMEL_LOG_MAX_SIZE_MB", "5".to_owned()),
+        ]);
+        let cfg = CaramelConfig::load_with_env(None, |k| env.get(k).cloned()).expect("load config");
+        assert_eq!(
+            cfg.log_file,
+            Some(PathBuf::from("/var/packages/Caramel/var/caramel.log"))
+        );
+        assert_eq!(cfg.log_max_size_mb, 5);
+    }
+
+    #[test]
+    fn rejects_invalid_log_size_env() {
+        let env = HashMap::from([("CARAMEL_LOG_MAX_SIZE_MB", "ten".to_owned())]);
+        let err = CaramelConfig::load_with_env(None, |k| env.get(k).cloned())
+            .expect_err("should fail on invalid log size");
+        assert!(matches!(err, CaramelError::Config(_)));
     }
 
     #[test]
