@@ -92,6 +92,8 @@ pub enum MkvCodec {
     Aac,
     Ac3,
     Eac3,
+    /// Opus produced by the server-side audio conversion (never read from an MKV track).
+    Opus,
     Other(String),
 }
 
@@ -715,12 +717,15 @@ impl MkvIndex {
             .map(|d| d / count)
             .or(track.default_duration_ns)
             .or_else(|| {
-                if track.kind == TrackKind::Audio && track.codec == MkvCodec::Aac {
-                    let sr = u64::from(track.sample_rate.unwrap_or(48_000).max(1));
-                    Some(1024 * 1_000_000_000 / sr)
-                } else {
-                    None
-                }
+                // Laced audio without BlockDuration/DefaultDuration: fall back to the codec's
+                // frame length so laced frames do not all share the block timestamp.
+                let samples = match (track.kind, &track.codec) {
+                    (TrackKind::Audio, MkvCodec::Aac) => 1024,
+                    (TrackKind::Audio, MkvCodec::Ac3 | MkvCodec::Eac3) => 1536,
+                    _ => return None,
+                };
+                let sr = u64::from(track.sample_rate.unwrap_or(48_000).max(1));
+                Some(samples * 1_000_000_000 / sr)
             });
 
         for (i, frame_slice) in slices.into_iter().enumerate() {

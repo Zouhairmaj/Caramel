@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::response::Response;
 use caramel_core::{CaramelError, TrackKind};
 use caramel_streamer::remux::hls::{
@@ -17,18 +17,35 @@ use caramel_streamer::remux::hls::{
     serve_hls_media_session, serve_hls_segment_session,
 };
 use caramel_streamer::resolve_safe_media_path;
+use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::playback::preferred_playback_file;
 use crate::state::{AppState, HlsSessionKey};
 
+/// Query parameters shared by every HLS endpoint.
+#[derive(Debug, Default, Deserialize)]
+pub struct HlsQuery {
+    /// `opus`: convert AC-3 / E-AC-3 audio to Opus for clients that cannot decode Dolby audio
+    /// (Chrome, Firefox). The video is never re-encoded.
+    #[serde(default)]
+    audio: Option<String>,
+}
+
+impl HlsQuery {
+    fn audio_to_opus(&self) -> bool {
+        self.audio.as_deref() == Some("opus")
+    }
+}
+
 /// `GET /api/v1/hls/{id}/master.m3u8`
 pub async fn hls_master(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<Uuid>,
+    Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id).await?;
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
     Ok(serve_hls_master_session(&session))
 }
 
@@ -36,8 +53,9 @@ pub async fn hls_master(
 pub async fn hls_media(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<Uuid>,
+    Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id).await?;
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
     Ok(serve_hls_media_session(&session))
 }
 
@@ -45,8 +63,9 @@ pub async fn hls_media(
 pub async fn hls_init(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<Uuid>,
+    Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id).await?;
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
     serve_hls_init_session(session).await.map_err(map_hls_error)
 }
 
@@ -54,9 +73,10 @@ pub async fn hls_init(
 pub async fn hls_segment(
     State(state): State<AppState>,
     AxumPath((id, segment)): AxumPath<(Uuid, String)>,
+    Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let segment_index = parse_segment_index(&segment)?;
-    let session = resolve_or_open_session(&state, id).await?;
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
     serve_hls_segment_session(session, segment_index)
         .await
         .map_err(map_hls_error)
@@ -74,7 +94,11 @@ fn parse_segment_index(segment: &str) -> ApiResult<u32> {
         .map_err(|_| ApiError::bad_request(format!("invalid HLS segment index '{segment}'")))
 }
 
-async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<HlsSession>> {
+async fn resolve_or_open_session(
+    state: &AppState,
+    id: Uuid,
+    audio_to_opus: bool,
+) -> ApiResult<Arc<HlsSession>> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
     // For an item with several versions, play the one whose audio HLS can carry.
     let (file, tracks) = match state.db.get_media_file(id).await? {
@@ -133,6 +157,7 @@ async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<Hl
         size_bytes: metadata.len(),
         modified_nanos,
         convert_dv_p7_to_81,
+        audio_to_opus,
     };
 
     {
@@ -144,6 +169,7 @@ async fn resolve_or_open_session(state: &AppState, id: Uuid) -> ApiResult<Arc<Hl
 
     let options = HlsOptions {
         convert_dv_p7_to_81,
+        audio_to_opus,
         ..HlsOptions::default()
     };
     let opened =

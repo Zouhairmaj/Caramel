@@ -12,11 +12,19 @@ use axum::response::Response;
 use caramel_core::{CaramelError, CaramelResult};
 
 use crate::path::resolve_safe_media_path;
+use crate::remux::ac3::{Ac3Config, parse_access_unit};
+use crate::remux::audio_transcode::{
+    OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, source_window_ms, transcode_segment,
+};
 use crate::remux::dolby_vision::DvProfile7To81Transform;
 use crate::remux::fmp4::{
     Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment, build_media_segment,
 };
-use crate::remux::mkv_reader::{CueEntry, MkvIndex};
+use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvIndex};
+
+/// Query string added to every playlist URI of a session that converts its audio to Opus, so
+/// players that resolve `media.m3u8`, `init.mp4` and `seg_N.m4s` relatively stay in that mode.
+pub const OPUS_AUDIO_QUERY: &str = "?audio=opus";
 
 /// Default target HLS segment duration in seconds (aligned to MKV Cue keyframe boundaries).
 pub const DEFAULT_TARGET_SEGMENT_DURATION_SECS: f64 = 4.0;
@@ -69,6 +77,9 @@ pub struct HlsOptions {
     /// When `true`, enables on-the-fly Dolby Vision Profile 7 → 8.1 RPU rewriting & EL stripping,
     /// automatically detecting the HEVC NAL length prefix size from the track's `hvcC`.
     pub convert_dv_p7_to_81: bool,
+    /// When `true`, an AC-3 / E-AC-3 primary audio track is converted to Opus on the fly
+    /// (for browsers that cannot decode Dolby audio). The video is never re-encoded.
+    pub audio_to_opus: bool,
 }
 
 impl Default for HlsOptions {
@@ -76,6 +87,7 @@ impl Default for HlsOptions {
         Self {
             target_segment_duration_secs: DEFAULT_TARGET_SEGMENT_DURATION_SECS,
             convert_dv_p7_to_81: false,
+            audio_to_opus: false,
         }
     }
 }
@@ -106,6 +118,8 @@ pub struct HlsSession {
     tracks: Vec<Fmp4TrackConfig>,
     segments: Vec<HlsSegmentInfo>,
     transform: Arc<dyn FrameTransform>,
+    /// Set when the primary audio track is converted to Opus: its MKV track number and layout.
+    opus_audio: Option<(u64, OpusLayout)>,
 }
 
 impl HlsSession {
@@ -135,7 +149,13 @@ impl HlsSession {
         } else {
             Arc::new(IdentityTransform)
         };
-        Self::from_index(path, index, options.target_segment_duration_secs, transform)
+        Self::from_index(
+            path,
+            index,
+            options.target_segment_duration_secs,
+            transform,
+            options.audio_to_opus,
+        )
     }
 
     /// Opens an MKV file with on-the-fly Dolby Vision Profile 7 → 8.1 conversion enabled.
@@ -157,6 +177,7 @@ impl HlsSession {
             index,
             config.target_segment_duration_secs,
             config.transform,
+            false,
         )
     }
 
@@ -165,6 +186,7 @@ impl HlsSession {
         index: MkvIndex,
         target_segment_duration_secs: f64,
         transform: Arc<dyn FrameTransform>,
+        audio_to_opus: bool,
     ) -> CaramelResult<Self> {
         let mut tracks = Vec::new();
         let mut next_track_id = 1u32;
@@ -191,12 +213,38 @@ impl HlsSession {
             target_ms,
         )?;
 
+        let mut opus_audio = None;
+        if let Some(audio) = tracks
+            .iter_mut()
+            .find(|t| matches!(t.codec, MkvCodec::Ac3 | MkvCodec::Eac3))
+        {
+            // Matroska carries no `dac3`/`dec3`: describe the real layout from the first
+            // syncframe, otherwise players assume stereo (5.1 shown as 2.0).
+            if let Some(ac3) = probe_first_ac3_access_unit(path, &index, &segments, audio) {
+                if audio.codec_private.is_empty() {
+                    audio.codec_private.clone_from(&ac3.specific_box);
+                }
+                audio.channels = ac3.channels;
+                if audio_to_opus && ac3.sample_rate == OPUS_SAMPLE_RATE {
+                    let layout = OpusLayout::for_source(ac3.acmod, ac3.lfeon);
+                    audio.codec = MkvCodec::Opus;
+                    audio.codec_private = layout.dops();
+                    audio.channels = u16::from(layout.channels);
+                    audio.sample_rate = OPUS_SAMPLE_RATE;
+                    audio.timescale = OPUS_SAMPLE_RATE;
+                    audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
+                    opus_audio = Some((audio.mkv_track_number, layout));
+                }
+            }
+        }
+
         Ok(Self {
             path: path.to_path_buf(),
             index,
             tracks,
             segments,
             transform,
+            opus_audio,
         })
     }
 
@@ -241,8 +289,24 @@ impl HlsSession {
             "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{resolution_attr},CODECS=\"{codecs}\""
         );
         out.push_str(media_playlist_uri);
+        out.push_str(self.uri_query());
         out.push('\n');
         out
+    }
+
+    /// Returns `true` when this session converts its primary audio track to Opus.
+    #[must_use]
+    pub fn converts_audio_to_opus(&self) -> bool {
+        self.opus_audio.is_some()
+    }
+
+    /// Query string to append to playlist URIs so relative requests keep this session's mode.
+    fn uri_query(&self) -> &'static str {
+        if self.opus_audio.is_some() {
+            OPUS_AUDIO_QUERY
+        } else {
+            ""
+        }
     }
 
     /// Builds an HLS v7 VOD media playlist (`media.m3u8`) referencing `init_uri` and `seg_{i}.m4s`.
@@ -261,11 +325,12 @@ impl HlsSession {
         out.push_str("#EXT-X-MEDIA-SEQUENCE:0\n");
         out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
         out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
-        let _ = writeln!(out, "#EXT-X-MAP:URI=\"{init_uri}\"");
+        let query = self.uri_query();
+        let _ = writeln!(out, "#EXT-X-MAP:URI=\"{init_uri}{query}\"");
 
         for seg in &self.segments {
             let _ = writeln!(out, "#EXTINF:{:.3},", seg.duration_secs);
-            let _ = writeln!(out, "{segment_uri_prefix}seg_{}.m4s", seg.index);
+            let _ = writeln!(out, "{segment_uri_prefix}seg_{}.m4s{query}", seg.index);
         }
 
         out.push_str("#EXT-X-ENDLIST\n");
@@ -292,11 +357,17 @@ impl HlsSession {
         // For the final segment, allow trailing frames slightly past header duration_ms.
         let read_end_ms = if is_last { u64::MAX } else { seg.end_ms };
 
-        let track_numbers: Vec<u64> = self.tracks.iter().map(|t| t.mkv_track_number).collect();
+        let opus_track = self.opus_audio.as_ref().map(|(number, _)| *number);
+        let track_numbers: Vec<u64> = self
+            .tracks
+            .iter()
+            .map(|t| t.mkv_track_number)
+            .filter(|n| Some(*n) != opus_track)
+            .collect();
         let file = File::open(&self.path)?;
         let mut reader = BufReader::with_capacity(64 * 1024, file);
 
-        let frames = self.index.read_frames_from_offset(
+        let mut frames = self.index.read_frames_from_offset(
             &mut reader,
             seg.cluster_offset,
             seg.start_ms,
@@ -304,8 +375,59 @@ impl HlsSession {
             &track_numbers,
         )?;
 
+        if let Some((audio_number, layout)) = &self.opus_audio {
+            // Decode a little audio before the segment too, to warm the encoder up.
+            let (src_start, src_end) = source_window_ms(seg.start_ms, read_end_ms);
+            let offset = self
+                .index
+                .seek_offset_for_ms(src_start)
+                .unwrap_or(seg.cluster_offset);
+            let source = self.index.read_frames_from_offset(
+                &mut reader,
+                offset,
+                src_start,
+                src_end,
+                &[*audio_number],
+            )?;
+            frames.extend(transcode_segment(
+                &source,
+                *audio_number,
+                layout,
+                seg.start_ms,
+                read_end_ms,
+            )?);
+        }
+
         build_media_segment(&self.tracks, frames, segment_index, self.transform.as_ref())
     }
+}
+
+/// Reads the first access unit of an AC-3 / E-AC-3 track and parses its syncframe header.
+/// Returns `None` (keeping the container's values) if it cannot be read or parsed.
+fn probe_first_ac3_access_unit(
+    path: &Path,
+    index: &MkvIndex,
+    segments: &[HlsSegmentInfo],
+    track: &Fmp4TrackConfig,
+) -> Option<Ac3Config> {
+    let first = segments.first()?;
+    let offset = index.first_cluster_offset.unwrap_or(first.cluster_offset);
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let frames = index
+        .read_frames_from_offset(
+            &mut reader,
+            offset,
+            0,
+            first.start_ms.saturating_add(2_000),
+            &[track.mkv_track_number],
+        )
+        .ok()?;
+    let eac3 = track.codec == MkvCodec::Eac3;
+    frames
+        .iter()
+        .take(8)
+        .find_map(|f| parse_access_unit(&f.data, eac3))
 }
 
 /// Builds a keyframe-aligned segment table from MKV Cues (or fallback Cluster index).

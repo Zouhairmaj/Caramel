@@ -23,6 +23,7 @@ pub struct HlsSessionKey {
     pub size_bytes: u64,
     pub modified_nanos: u128,
     pub convert_dv_p7_to_81: bool,
+    pub audio_to_opus: bool,
 }
 
 /// Small bounded LRU cache of opened [`HlsSession`] instances so consecutive segment

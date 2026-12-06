@@ -102,6 +102,7 @@ impl Fmp4TrackConfig {
                 let default_dur = match track.codec {
                     MkvCodec::Aac => 1024,
                     MkvCodec::Ac3 | MkvCodec::Eac3 => 1536,
+                    MkvCodec::Opus => 960,
                     _ => track
                         .default_duration_ns
                         .map(|ns| ns_to_ticks(ns, sr).max(1) as u32)
@@ -166,6 +167,7 @@ impl Fmp4TrackConfig {
             }
             MkvCodec::Ac3 => "ac-3".to_string(),
             MkvCodec::Eac3 => "ec-3".to_string(),
+            MkvCodec::Opus => "opus".to_string(),
             MkvCodec::Other(ref s) => s.clone(),
         }
     }
@@ -680,6 +682,13 @@ fn write_stsd_box(
             write_box(&mut entry, *b"ec-3", |buf| {
                 write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
                 write_raw_box(buf, *b"dec3", &dec3);
+            });
+        }
+        MkvCodec::Opus => {
+            // `codec_config` is the `dOps` payload (Opus in ISOBMFF §4.3.2).
+            write_box(&mut entry, *b"Opus", |buf| {
+                write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
+                write_raw_box(buf, *b"dOps", codec_config);
             });
         }
         MkvCodec::Other(ref other) => {

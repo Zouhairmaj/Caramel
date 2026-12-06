@@ -2,6 +2,8 @@
 //!
 //! Zero external process spawning, `#![forbid(unsafe_code)]`, 100% static musl-compatible.
 
+pub mod ac3;
+pub mod audio_transcode;
 pub mod dolby_vision;
 pub mod fmp4;
 pub mod hls;
@@ -17,10 +19,10 @@ pub use fmp4::{
 };
 pub use hls::{
     DEFAULT_TARGET_SEGMENT_DURATION_SECS, HlsConfig, HlsOptions, HlsSegmentInfo, HlsSession,
-    MIME_FMP4_SEGMENT, MIME_HLS_PLAYLIST, open_hls_session, serve_hls_init, serve_hls_init_session,
-    serve_hls_init_with_options, serve_hls_master, serve_hls_master_session,
-    serve_hls_master_with_options, serve_hls_media, serve_hls_media_session,
-    serve_hls_media_with_options, serve_hls_segment, serve_hls_segment_session,
-    serve_hls_segment_with_options,
+    MIME_FMP4_SEGMENT, MIME_HLS_PLAYLIST, OPUS_AUDIO_QUERY, open_hls_session, serve_hls_init,
+    serve_hls_init_session, serve_hls_init_with_options, serve_hls_master,
+    serve_hls_master_session, serve_hls_master_with_options, serve_hls_media,
+    serve_hls_media_session, serve_hls_media_with_options, serve_hls_segment,
+    serve_hls_segment_session, serve_hls_segment_with_options,
 };
 pub use mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
