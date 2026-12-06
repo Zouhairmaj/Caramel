@@ -1,19 +1,20 @@
 import { Link } from '@tanstack/react-router';
 import { Play } from 'lucide-react';
 import { useMemo } from 'react';
-import { useCollections, useHomeFeatured, useMediaList } from '@/api/queries';
+import { useCollections, useHomeDiscover, useHomeFeatured, useMediaList } from '@/api/queries';
 import type { HeroItem } from '@/api/types';
 import { CollectionCard } from '@/components/CollectionCard';
 import { HeroCarousel } from '@/components/HeroCarousel';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
-import { pickDiscoverItems } from '@/lib/discover';
 import { getProgressRatio } from '@/lib/viewModel';
 
 export function HomePage() {
   const { data: media = [], isLoading } = useMediaList();
   const { data: collections = [] } = useCollections();
   const { data: featured = [], isPending: featuredPending } = useHomeFeatured();
+  // Best rated titles of the whole library (not only the first page of `media`).
+  const { data: discover = [] } = useHomeDiscover();
 
   // If the carousel request fails or finds nothing, keep a single slide from the catalog.
   const heroItems: HeroItem[] = useMemo(() => {
@@ -41,8 +42,6 @@ export function HomePage() {
     () => [...media].sort((a, b) => b.addedAt.localeCompare(a.addedAt)),
     [media],
   );
-
-  const discover = useMemo(() => pickDiscoverItems(media), [media]);
 
   const newMovies = useMemo(
     () => recentlyAdded.filter((item) => item.type === 'movie'),
