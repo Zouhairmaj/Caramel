@@ -1,5 +1,5 @@
 const GITHUB_RELEASES_URL =
-  "https://api.github.com/repos/Zouhairmaj/caramel/releases?per_page=10";
+  "https://api.github.com/repos/Zouhairmaj/caramel/releases?per_page=30";
 
 const PACKAGE_DESCRIPTION =
   "Fast, lightweight open-source media server in Rust (< 15 MB idle RAM, Direct Play, native MKV/MP4 probe, zero telemetry).";
@@ -111,6 +111,28 @@ export function toDsmVersion(tagName: string): string {
     return `${baseVer}-0000`;
   }
   return `${baseVer}-1000`;
+}
+
+/**
+ * Orders two releases newest first by their DSM version (`0.1.0-0010` before
+ * `0.1.0-0009`). GitHub's release list is not in version order: it put
+ * v0.1.0-beta.10 after v0.1.0-beta.5, so the feed kept serving beta.9.
+ */
+export function compareDsmVersionsDesc(a: string, b: string): number {
+  const parse = (v: string) => {
+    const [base, build] = v.split("-");
+    const parts = (base ?? "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+    return [...parts, Number.parseInt(build ?? "0", 10) || 0];
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  return 0;
 }
 
 function resolveTargetArch(archParam: string): SpkArch | "any" | null {
@@ -291,7 +313,11 @@ export async function handleSynologyFeed(
     return jsonResponse({ packages: [] }, 502);
   }
 
-  const published = releases.filter((release) => !release.draft);
+  const published = releases
+    .filter((release) => !release.draft)
+    .sort((a, b) =>
+      compareDsmVersionsDesc(toDsmVersion(a.tag_name), toDsmVersion(b.tag_name)),
+    );
 
   const candidates = published
     .map((release) => ({
