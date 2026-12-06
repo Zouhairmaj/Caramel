@@ -16,6 +16,7 @@ import type {
   OnboardingPayload,
   ServerStatus,
   SessionUser,
+  SubtitleCue,
 } from './types';
 
 const API_BASE = '/api/v1';
@@ -441,6 +442,17 @@ export const caramelApi = {
 
       return nextStatus;
     }
+  },
+
+  /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
+  async getSubtitleCues(trackId: string, startMs: number, endMs: number): Promise<SubtitleCue[]> {
+    const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
+    const body = await fetchJson<{ cues: SubtitleCue[] }>(
+      `/subtitles/${encodeURIComponent(trackId)}?${query}`,
+      undefined,
+      60_000,
+    );
+    return body.cues;
   },
 
   async updatePlaybackProgress(

@@ -31,6 +31,13 @@ export interface SubtitleTrack {
   isDefault?: boolean;
 }
 
+/** One text subtitle cue from `GET /api/v1/subtitles/{trackId}` (times in milliseconds). */
+export interface SubtitleCue {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
 export interface CastMember {
   id: string;
   name: string;

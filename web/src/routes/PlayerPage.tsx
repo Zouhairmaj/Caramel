@@ -20,7 +20,17 @@ import { useMediaItem, useServerStatus, useUpdateProgress } from '@/api/queries'
 import { formatDuration } from '@/api/types';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
-import { getMediaBackdropUrl, getMediaStreamSource, subtitleTrackLabel } from '@/lib/viewModel';
+import { caramelApi } from '@/api/client';
+import type { SubtitleCue } from '@/api/types';
+import {
+  getMediaBackdropUrl,
+  getMediaStreamSource,
+  isTextSubtitle,
+  subtitleTrackLabel,
+} from '@/lib/viewModel';
+
+/** Subtitles are fetched in windows of this length as playback advances. */
+const SUBTITLE_WINDOW_MS = 120_000;
 
 export function PlayerPage() {
   const { id } = useParams({ strict: false }) as { id: string };
@@ -196,6 +206,75 @@ export function PlayerPage() {
       save();
     };
   }, [streamSource.url]);
+
+  // Text subtitles: one browser text track, filled window by window from the server.
+  const textTrackRef = useRef<TextTrack | null>(null);
+  const [subtitleLines, setSubtitleLines] = useState<string[]>([]);
+  const subtitleCacheRef = useRef(new Map<string, { windows: Set<number>; cues: SubtitleCue[] }>());
+  const subtitleTrack = media?.subtitleTracks.find((s) => s.id === selectedSubId);
+  const textSubtitleId =
+    subtitleTrack && subtitleTrack.id !== 'off' && isTextSubtitle(subtitleTrack.format)
+      ? subtitleTrack.id
+      : undefined;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamSource.url) return;
+    const track = (textTrackRef.current ??= video.addTextTrack('subtitles'));
+    const clear = () => {
+      for (const cue of Array.from(track.cues ?? [])) track.removeCue(cue);
+    };
+    clear();
+    setSubtitleLines([]);
+    // Hidden: the browser keeps cue timing, the Kite subtitle pill draws the text (above the
+    // player scrims, which would dim cues drawn on the <video> itself).
+    track.mode = textSubtitleId ? 'hidden' : 'disabled';
+    if (!textSubtitleId) return;
+    const onCueChange = () => {
+      const active = Array.from(track.activeCues ?? []) as VTTCue[];
+      setSubtitleLines(active.map((c) => c.text));
+    };
+    track.addEventListener('cuechange', onCueChange);
+
+    let entry = subtitleCacheRef.current.get(textSubtitleId);
+    if (!entry) {
+      entry = { windows: new Set(), cues: [] };
+      subtitleCacheRef.current.set(textSubtitleId, entry);
+    }
+    const cache = entry;
+    let cancelled = false;
+    const show = (cues: SubtitleCue[]) => {
+      for (const c of cues) {
+        const start = c.startMs / 1000 + subOffset;
+        const end = c.endMs / 1000 + subOffset;
+        if (end > 0) track.addCue(new VTTCue(Math.max(0, start), end, c.text));
+      }
+    };
+    show(cache.cues);
+    const ensureLoaded = () => {
+      const current = Math.floor((video.currentTime * 1000) / SUBTITLE_WINDOW_MS);
+      for (const w of [current, current + 1]) {
+        if (cache.windows.has(w)) continue;
+        cache.windows.add(w); // kept on failure too: no request storm on every timeupdate
+        void caramelApi
+          .getSubtitleCues(textSubtitleId, w * SUBTITLE_WINDOW_MS, (w + 1) * SUBTITLE_WINDOW_MS)
+          .then((cues) => {
+            cache.cues.push(...cues);
+            if (!cancelled) show(cues);
+          })
+          .catch(() => undefined);
+      }
+    };
+    ensureLoaded();
+    video.addEventListener('timeupdate', ensureLoaded);
+    video.addEventListener('seeked', ensureLoaded);
+    return () => {
+      cancelled = true;
+      track.removeEventListener('cuechange', onCueChange);
+      video.removeEventListener('timeupdate', ensureLoaded);
+      video.removeEventListener('seeked', ensureLoaded);
+      clear();
+    };
+  }, [streamSource.url, textSubtitleId, subOffset]);
 
   const bumpHud = useCallback(() => {
     setControlsVisible(true);
@@ -409,7 +488,17 @@ export function PlayerPage() {
       {/* BOTTOM AREA: Subtitles, Skip Intro, Audio/Sub Popover, Scrubber & Controls */}
       <div className="relative z-10 flex flex-col gap-5">
         <div className="relative flex min-h-[220px] items-end justify-center">
-          {/* Subtitles are not rendered yet: no placeholder text over the real video. */}
+          {/* Subtitle Pill (exact Kite 3.4 Player): the active cues of the chosen text track */}
+          {streamSource.url && subtitleLines.length > 0 && (
+            <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] md:text-[24px]">
+              {subtitleLines.map((line, i) => (
+                <div key={i}>
+                  <CueText text={line} />
+                </div>
+              ))}
+            </div>
+          )}
+          {/* Offline preview only: the mock-up's sample subtitle. */}
           {subtitlesEnabled && !showStats && !streamSource.url && (
             <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
               {media.tagline || 'May thy knife chip and shatter.'}
@@ -479,6 +568,12 @@ export function PlayerPage() {
                     >
                       <span className="truncate">
                         {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
+                        {track.id !== 'off' && !isTextSubtitle(track.format) && (
+                          <span className="text-white/40">
+                            {' '}
+                            · {track.format}, not shown in the browser
+                          </span>
+                        )}
                       </span>
                       {selected && <Check className="h-4 w-4 shrink-0 text-[#F0A04B]" />}
                     </button>
@@ -660,4 +755,31 @@ export function PlayerPage() {
       </div>
     </div>
   );
+}
+
+const CUE_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+
+/** Renders cue text from the server: only <i>, <b>, <u> markup and &amp; &lt; &gt; entities. */
+function CueText({ text }: { text: string }) {
+  const parts = text.split(/(<\/?[ibu]>)/);
+  const nodes: React.ReactNode[] = [];
+  const open = { i: false, b: false, u: false };
+  parts.forEach((part, index) => {
+    const tag = /^<(\/?)([ibu])>$/.exec(part);
+    if (tag) {
+      open[tag[2] as 'i' | 'b' | 'u'] = tag[1] !== '/';
+      return;
+    }
+    if (!part) return;
+    const content = part.replace(/&(amp|lt|gt);/g, (m) => CUE_ENTITIES[m] ?? m);
+    nodes.push(
+      <span
+        key={index}
+        className={`${open.i ? 'italic' : ''} ${open.b ? 'font-bold' : ''} ${open.u ? 'underline' : ''}`}
+      >
+        {content}
+      </span>,
+    );
+  });
+  return <>{nodes}</>;
 }
