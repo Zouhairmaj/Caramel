@@ -3,6 +3,19 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 10 — 2026-12-06 — Sous-titres dans le lecteur web, réponses plus proches de Jellyfin, journal sur le NAS
+
+Les sous-titres texte s'affichent maintenant dans le lecteur web. Caramel répond aux applications Jellyfin comme un vrai serveur Jellyfin, et sur un Synology il tient un journal à consulter quand quelque chose ne va pas.
+
+### Nouveautés
+
+- Les sous-titres texte (SRT, ASS/SSA, WebVTT et sous-titres MP4) s'affichent dans le lecteur web, et les boutons de synchro les décalent. Les sous-titres image (PGS, VobSub) sont signalés comme non affichés dans le navigateur. (#56)
+- Sur un NAS Synology, Caramel écrit son propre journal, limité à 10 Mo avec deux anciennes copies gardées. Il note chaque requête et chaque début de lecture, pour voir ce qu'une application a demandé. (#59)
+
+### Améliorations
+
+- Les applications Jellyfin reçoivent les mêmes réponses que d'un vrai serveur Jellyfin 10.11, vérifiées appel par appel : davantage de pages sont disponibles, et une demande inconnue reçoit un « introuvable » clair au lieu d'une page web. (#60)
+
 ## 0.1.0 bêta 9 — 2026-12-06 — Reprise au bon endroit, son des MP4 Dolby dans Chrome, connexion d'Infuse
 
 « Reprendre » relance maintenant le film là où vous l'aviez laissé. Les fichiers MP4 au son Dolby se lisent avec le son dans Chrome, et Infuse peut de nouveau se connecter à Caramel.
