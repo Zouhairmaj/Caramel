@@ -307,6 +307,9 @@ pub struct MediaSummaryDto {
     pub sort_title: String,
     pub tagline: String,
     pub year: i32,
+    /// Full release / first-air date (`YYYY-MM-DD`) when known.
+    #[serde(rename = "releaseDate", skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
     #[serde(rename = "runtimeMinutes")]
     pub runtime_minutes: i64,
     #[serde(rename = "durationSeconds")]
@@ -629,6 +632,7 @@ pub fn build_media_summary(
         sort_title: item.sort_title.clone(),
         tagline: item.tagline.clone().unwrap_or_default(),
         year: item.year.unwrap_or(0),
+        release_date: item.release_date.clone(),
         runtime_minutes,
         duration_seconds,
         progress_seconds: progress.map(|p| p.position_seconds),
@@ -738,6 +742,7 @@ mod tests {
             poster_path: None,
             backdrop_path: None,
             logo_path: None,
+            release_date: None,
             added_at: Utc::now(),
             updated_at: Utc::now(),
         }

@@ -488,7 +488,11 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
         overview: item.overview.clone(),
         taglines: item.tagline.iter().cloned().collect(),
         production_year: item.year,
-        premiere_date: item.year.map(|y| format!("{y:04}-01-01T00:00:00.000Z")),
+        premiere_date: item
+            .release_date
+            .as_deref()
+            .map(|d| format!("{d}T00:00:00.000Z"))
+            .or_else(|| item.year.map(|y| format!("{y:04}-01-01T00:00:00.000Z"))),
         date_created: Some(jf_date(item.added_at)),
         community_rating: item.rating,
         run_time_ticks: item.runtime_seconds.map(|s| s * TICKS_PER_SECOND),

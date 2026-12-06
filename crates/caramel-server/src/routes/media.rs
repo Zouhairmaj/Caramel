@@ -471,6 +471,7 @@ mod tests {
             poster_path: None,
             backdrop_path: backdrop.then(|| format!("{name}.webp")),
             logo_path: None,
+            release_date: None,
             added_at: Utc::now(),
             updated_at: Utc::now(),
         }

@@ -126,6 +126,8 @@ pub struct MediaItem {
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
+    /// Full release date, ISO `YYYY-MM-DD` (movie release / series first air date).
+    pub release_date: Option<String>,
     pub added_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

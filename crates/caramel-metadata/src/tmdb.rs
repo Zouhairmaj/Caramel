@@ -132,6 +132,8 @@ pub struct TmdbMovieDetails {
     pub title: String,
     pub original_title: Option<String>,
     pub year: Option<i32>,
+    /// Full release / first-air date, ISO `YYYY-MM-DD`.
+    pub release_date: Option<String>,
     pub overview: Option<String>,
     pub tagline: Option<String>,
     pub runtime_seconds: Option<i64>,
@@ -151,6 +153,8 @@ pub struct TmdbTvDetails {
     pub title: String,
     pub original_title: Option<String>,
     pub year: Option<i32>,
+    /// Full release / first-air date, ISO `YYYY-MM-DD`.
+    pub release_date: Option<String>,
     pub overview: Option<String>,
     pub tagline: Option<String>,
     pub runtime_seconds: Option<i64>,
@@ -296,6 +300,7 @@ impl TmdbClient {
             title: raw.title,
             original_title: raw.original_title.filter(|s| !s.trim().is_empty()),
             year: raw.release_date.as_deref().and_then(parse_iso_year),
+            release_date: raw.release_date.as_deref().and_then(crate::parse_iso_date),
             overview: raw.overview.filter(|s| !s.trim().is_empty()),
             tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
             runtime_seconds: raw.runtime.filter(|&m| m > 0).map(|m| m * 60),
@@ -400,6 +405,10 @@ impl TmdbClient {
             title: raw.name,
             original_title: raw.original_name.filter(|s| !s.trim().is_empty()),
             year: raw.first_air_date.as_deref().and_then(parse_iso_year),
+            release_date: raw
+                .first_air_date
+                .as_deref()
+                .and_then(crate::parse_iso_date),
             overview: raw.overview.filter(|s| !s.trim().is_empty()),
             tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
             runtime_seconds,

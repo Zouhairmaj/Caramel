@@ -58,6 +58,7 @@ fn item(library_id: Uuid, parent_id: Option<Uuid>, kind: MediaKind, title: &str)
         poster_path: None,
         backdrop_path: None,
         logo_path: None,
+        release_date: None,
         added_at: now,
         updated_at: now,
     }

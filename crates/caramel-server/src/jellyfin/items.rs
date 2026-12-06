@@ -368,7 +368,10 @@ fn sort_items(items: &mut [MediaItem], q: &JfQuery, catalog: &Catalog<'_>) {
     let last_played = |i: &MediaItem| catalog.progress.get(&i.id).map(|p| p.last_watched_at);
     match key {
         "datecreated" => items.sort_by_key(|a| a.added_at),
-        "productionyear" | "premieredate" => items.sort_by_key(|a| a.year),
+        "productionyear" => items.sort_by_key(|a| a.year),
+        "premieredate" => items.sort_by(|a, b| {
+            (a.year, a.release_date.as_deref()).cmp(&(b.year, b.release_date.as_deref()))
+        }),
         "communityrating" | "criticrating" => items.sort_by(|a, b| {
             a.rating
                 .unwrap_or(0.0)

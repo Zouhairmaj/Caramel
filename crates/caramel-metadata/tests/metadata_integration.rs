@@ -154,6 +154,7 @@ fn parses_tvshow_and_episode_nfo_with_creator_first() {
     assert_eq!(show.kind, Some(NfoKind::TvShow));
     assert_eq!(show.title.as_deref(), Some("Severance"));
     assert_eq!(show.year, Some(2022));
+    assert_eq!(show.release_date.as_deref(), Some("2022-02-18"));
     assert_eq!(show.tmdb_id, Some(95_396));
     assert_eq!(show.imdb_id.as_deref(), Some("tt11280740"));
     assert_eq!(show.rating, Some(8.7));
@@ -522,6 +523,7 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
     assert_eq!(resolved.source, MetadataSource::TmdbOnly);
     assert_eq!(resolved.title, "Interstellar");
     assert_eq!(resolved.year, Some(2014));
+    assert_eq!(resolved.release_date.as_deref(), Some("2014-11-05"));
     assert_eq!(resolved.tmdb_id, Some(157_336));
     assert_eq!(resolved.imdb_id.as_deref(), Some("tt0816692"));
     assert_eq!(resolved.runtime_seconds, Some(169 * 60));

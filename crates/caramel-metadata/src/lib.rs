@@ -61,6 +61,8 @@ pub struct ResolvedMetadata {
     pub sort_title: String,
     pub original_title: Option<String>,
     pub year: Option<i32>,
+    /// Full release / first-air date, ISO `YYYY-MM-DD` (local `.nfo` first, then TMDB).
+    pub release_date: Option<String>,
     pub season_number: Option<i32>,
     pub episode_number: Option<i32>,
     pub overview: Option<String>,
@@ -206,6 +208,11 @@ impl MetadataResolver {
             .or_else(|| tmdb_movie.as_ref().and_then(|t| t.year))
             .or(fallback_year);
 
+        let release_date = local_nfo
+            .as_ref()
+            .and_then(|n| n.release_date.clone())
+            .or_else(|| tmdb_movie.as_ref().and_then(|t| t.release_date.clone()));
+
         let overview = local_nfo
             .as_ref()
             .and_then(|n| n.overview.clone())
@@ -281,6 +288,7 @@ impl MetadataResolver {
             sort_title,
             original_title,
             year,
+            release_date,
             season_number: None,
             episode_number: None,
             overview,
@@ -373,6 +381,11 @@ impl MetadataResolver {
             .or_else(|| tmdb_tv.as_ref().and_then(|t| t.year))
             .or(fallback_year);
 
+        let release_date = local_nfo
+            .as_ref()
+            .and_then(|n| n.release_date.clone())
+            .or_else(|| tmdb_tv.as_ref().and_then(|t| t.release_date.clone()));
+
         let overview = local_nfo
             .as_ref()
             .and_then(|n| n.overview.clone())
@@ -443,6 +456,7 @@ impl MetadataResolver {
             sort_title,
             original_title,
             year,
+            release_date,
             season_number: None,
             episode_number: None,
             overview,
@@ -659,4 +673,78 @@ fn merge_credits(
         return normalize_credits(remote.to_vec());
     }
     Vec::new()
+}
+
+/// Normalize a release date (`YYYY-MM-DD`, optionally followed by a time such as
+/// `T00:00:00Z` or ` 00:00:00`) to ISO `YYYY-MM-DD`.
+///
+/// Returns `None` for partial dates (`2021`, `2021-10`), out-of-range years and impossible
+/// days, so only real calendar dates reach the database.
+#[must_use]
+pub fn parse_iso_date(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let date = s.get(..10)?;
+    if s.len() > 10 && !matches!(s.as_bytes()[10], b'T' | b' ') {
+        return None;
+    }
+    let b = date.as_bytes();
+    if b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<u32> {
+        let part = date.get(r)?;
+        if part.bytes().all(|c| c.is_ascii_digit()) {
+            part.parse().ok()
+        } else {
+            None
+        }
+    };
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    if !(1880..=2200).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=days_in_month).contains(&day).then(|| date.to_owned())
+}
+
+#[cfg(test)]
+mod release_date_tests {
+    use super::parse_iso_date;
+
+    #[test]
+    fn keeps_full_dates_and_strips_time() {
+        assert_eq!(parse_iso_date("2024-02-27").as_deref(), Some("2024-02-27"));
+        assert_eq!(
+            parse_iso_date(" 2021-10-22T00:00:00Z ").as_deref(),
+            Some("2021-10-22")
+        );
+        assert_eq!(
+            parse_iso_date("2000-02-29 00:00:00").as_deref(),
+            Some("2000-02-29")
+        );
+    }
+
+    #[test]
+    fn rejects_partial_or_impossible_dates() {
+        for raw in [
+            "",
+            "2021",
+            "2021-10",
+            "2021-13-01",
+            "2023-02-29",
+            "1900-02-29",
+            "21-10-2021",
+            "2021/10/22",
+            "2021-10-22x",
+            "1700-01-01",
+        ] {
+            assert_eq!(parse_iso_date(raw), None, "{raw}");
+        }
+    }
 }
