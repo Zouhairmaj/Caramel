@@ -528,6 +528,9 @@ pub async fn search_hints(
 
 /// `GET /Artists/InstantMix?id=…` and `/MusicGenres/InstantMix?id=…` — `400` without
 /// an id, `404` for an unknown one, otherwise an empty mix.
+///
+/// Known limit: the ids of by-name items (`/Artists/{name}`, `/Genres/{name}`…) are
+/// not stored, so id-based routes answer `404` for them. Caramel has no music.
 pub async fn instant_mix_by_query(
     State(state): State<AppState>,
     JellyfinUser(_user): JellyfinUser,
@@ -541,13 +544,21 @@ pub async fn instant_mix_by_query(
     Ok(Json(empty_query_result()))
 }
 
-/// `GET /Items/Root` — the folder above the libraries.
-pub async fn root_folder(
-    State(state): State<AppState>,
-    JellyfinUser(_user): JellyfinUser,
-) -> ApiResult<Json<Value>> {
+/// Id of the folder above the libraries, as `/Items/Root` hands it out.
+fn root_id() -> String {
+    name_id("UserRootFolder", "Media Folders")
+}
+
+/// Whether `raw` is the root folder's id (with or without dashes, any case).
+pub(crate) fn is_root_id(raw: &str) -> bool {
+    parse_id(raw).is_ok_and(|id| jf_id(id) == root_id())
+}
+
+/// The folder above the libraries. Its id is accepted by `/Items/{id}` and as a
+/// `ParentId` of `/Items`, where it lists the libraries.
+pub(crate) async fn root_folder_item(state: &AppState) -> ApiResult<Value> {
     let libraries = state.db.list_libraries().await?.len();
-    let mut root = by_name_item(&state, "UserRootFolder", "Media Folders");
+    let mut root = by_name_item(state, "UserRootFolder", "Media Folders");
     if let Some(fields) = root.as_object_mut() {
         fields.insert("IsFolder".into(), json!(true));
         fields.insert("ChildCount".into(), json!(libraries));
@@ -558,7 +569,15 @@ pub async fn root_folder(
             data.insert("Key".into(), id);
         }
     }
-    Ok(Json(root))
+    Ok(root)
+}
+
+/// `GET /Items/Root` — the folder above the libraries.
+pub async fn root_folder(
+    State(state): State<AppState>,
+    JellyfinUser(_user): JellyfinUser,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(root_folder_item(&state).await?))
 }
 
 const BY_NAME_COUNTERS: [&str; 9] = [

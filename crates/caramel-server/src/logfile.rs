@@ -270,18 +270,27 @@ fn writer_loop(mut file: RotatingFile, rx: &Receiver<Vec<u8>>, dropped: &AtomicU
 /// than asked (it has just been rotated), the missing ones are taken from the end of
 /// `<path>.1`. A rotation between the two reads can repeat a few lines.
 pub fn read_tail(path: &Path, max_lines: usize, max_bytes: u64) -> io::Result<Vec<String>> {
-    let (mut lines, reached_start) = tail_of_file(path, max_lines, max_bytes)?;
+    let (mut lines, reached_start) = match tail_of_file(path, max_lines, max_bytes) {
+        Ok(tail) => tail,
+        // Mid-rotation the live file is briefly missing: everything is in `.1`.
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (Vec::new(), true),
+        Err(err) => return Err(err),
+    };
     if reached_start && lines.len() < max_lines {
         let used: u64 = lines.iter().map(|line| line.len() as u64 + 1).sum();
         let mut previous = path.as_os_str().to_owned();
         previous.push(".1");
         let budget = max_bytes.saturating_sub(used);
-        if budget > 0
-            && let Ok((mut older, _)) =
-                tail_of_file(Path::new(&previous), max_lines - lines.len(), budget)
-        {
-            older.append(&mut lines);
-            lines = older;
+        if budget > 0 {
+            match tail_of_file(Path::new(&previous), max_lines - lines.len(), budget) {
+                Ok((mut older, _)) => {
+                    older.append(&mut lines);
+                    lines = older;
+                }
+                // Neither file exists: report it, do not pretend the log is empty.
+                Err(err) if lines.is_empty() && !path.exists() => return Err(err),
+                Err(_) => {}
+            }
         }
     }
     Ok(lines)
@@ -503,5 +512,8 @@ mod tests {
         std::fs::write(dir.path().join("caramel.log.1"), "old\n").unwrap();
         assert_eq!(read_tail(&path, 100, 12).unwrap(), ["bbbb", "cccc"]);
         assert!(read_tail(&dir.path().join("missing.log"), 10, 1024).is_err());
+        // Mid-rotation: the live file is gone for an instant, its content is in `.1`.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read_tail(&path, 100, 1024).unwrap(), ["old"]);
     }
 }

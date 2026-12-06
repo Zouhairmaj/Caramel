@@ -1052,6 +1052,30 @@ async fn reading_routes_without_content_answer_empty_not_404() {
     assert_eq!(data["ItemId"], jf(fx.movie));
     assert_eq!(data["Played"], false);
 
+    // The root's id works where an item id does: it lists the libraries.
+    let root_id = root["Id"].as_str().expect("root id");
+    let again = get_json(&fx.app, &format!("/Items/{root_id}"), &token).await;
+    assert_eq!(again["Type"], "UserRootFolder");
+    let below = get_json(&fx.app, &format!("/Items?ParentId={root_id}"), &token).await;
+    assert_eq!(below["TotalRecordCount"], 2);
+    assert_eq!(below["Items"][0]["Type"], "CollectionFolder");
+
+    let hints = get_json(&fx.app, "/Search/Hints?searchTerm=Dune", &token).await;
+    assert_eq!(hints["TotalRecordCount"], 1);
+    assert_eq!(hints["SearchHints"][0]["Id"], jf(fx.movie));
+    assert_eq!(hints["SearchHints"][0]["Type"], "Movie");
+    let hints = get_json(
+        &fx.app,
+        "/Search/Hints?searchTerm=Episode&IncludeItemTypes=Episode",
+        &token,
+    )
+    .await;
+    assert_eq!(hints["TotalRecordCount"], 2);
+    let hint = &hints["SearchHints"][0];
+    assert_eq!(hint["Type"], "Episode");
+    assert_eq!(hint["ParentIndexNumber"], 1);
+    assert!(hint["Series"].is_string(), "{hint}");
+
     let hints = get_json(&fx.app, "/Search/Hints?searchTerm=zzzzzz", &token).await;
     assert_eq!(hints, json!({"SearchHints": [], "TotalRecordCount": 0}));
 

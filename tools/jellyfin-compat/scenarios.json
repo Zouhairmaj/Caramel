@@ -157,6 +157,21 @@
  },
  {
   "method": "GET",
+  "path": "/Items/{root}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={root}",
+  "sameItems": false,
+  "why": "Jellyfin also lists its Playlists folder"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={root}&Recursive=true&IncludeItemTypes=Movie",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
   "path": "/Artists/InstantMix"
  },
  {
