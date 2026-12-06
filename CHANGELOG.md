@@ -3,19 +3,24 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
-## 0.1.0 bêta 7 — 2026-12-06 — Caramel 0.1.0 bêta 7
+## 0.1.0 bêta 7 — 2026-12-06 — Son Dolby dans Chrome, photos des acteurs et images des épisodes
 
-Version 0.1.0 bêta 7 de Caramel.
+Les films au son Dolby Digital se lisent maintenant avec le son dans Chrome, et les pistes 5.1 restent en 5.1. Les fiches de films affichent les acteurs avec leur photo, et chaque épisode a sa propre image.
 
 ### Nouveautés
 
-- Show each episode's own image instead of the series backdrop (#42)
-- Centred movie page title, scrolling cast row with actor photos (#40)
-- Bigger title logos in the home carousel (#41)
+- Les fiches de films affichent les acteurs dans une rangée qui défile, avec la photo de chacun. (#40)
+- Chaque épisode affiche sa propre image, prise d'une vignette locale à côté du fichier ou de TMDB, au lieu de l'image de la série. (#42)
+
+### Améliorations
+
+- Le titre de la fiche film est centré dans l'en-tête. (#40)
+- Les logos des titres du carrousel de l'accueil sont plus grands. (#41)
 
 ### Corrections
 
-- Play Dolby audio in Chrome and keep 5.1 in HLS (#39)
+- Les films au son Dolby Digital (AC-3) ou Dolby Digital Plus (E-AC-3) se lisent maintenant avec le son dans Chrome. (#39)
+- Les pistes Dolby 5.1 ne sont plus présentées en stéréo pendant la lecture en streaming. (#39)
 
 ## 0.1.0 bêta 6 — 2026-12-06 — Infuse et Swiftfin, nouveau carrousel d'accueil
 
