@@ -57,6 +57,11 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     // Dropped when `run` returns: every queued log line is written before exit.
     let _log_guard = init_tracing(&config);
+    if _log_guard.is_none() {
+        // No file is being written (none asked for, or it could not be opened):
+        // `/api/v1/system/logs` must not serve a stale file from an earlier run.
+        config.log_file = None;
+    }
 
     let result = run_server(cli, config, boot_start);
     if let Err(err) = &result {

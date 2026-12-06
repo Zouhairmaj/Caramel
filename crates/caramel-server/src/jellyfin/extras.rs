@@ -5,6 +5,8 @@
 //! `tools/jellyfin-compat` (same status, same fields): clients get a valid, empty
 //! answer instead of an error.
 
+use std::collections::HashMap;
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
+use uuid::Uuid;
 
 use super::auth::JellyfinUser;
 use super::dto::{TICKS_PER_SECOND, UserItemDataDto, jf_id, jf_kind};
@@ -426,19 +429,33 @@ pub async fn artist_by_name(
 }
 
 /// Name of the series an episode belongs to (its parent, or its season's parent).
-async fn series_title(state: &AppState, episode: &MediaItem) -> ApiResult<Option<String>> {
-    let mut parent = episode.parent_id;
+/// `seen` remembers every parent already looked up during the request.
+async fn series_title(
+    state: &AppState,
+    episode: &MediaItem,
+    seen: &mut HashMap<Uuid, Option<String>>,
+) -> ApiResult<Option<String>> {
+    let Some(first) = episode.parent_id else {
+        return Ok(None);
+    };
+    if let Some(known) = seen.get(&first) {
+        return Ok(known.clone());
+    }
+    let mut title = None;
+    let mut parent = Some(first);
     for _ in 0..2 {
         let Some(id) = parent else { break };
         let Some(item) = state.db.get_media_item(id).await? else {
             break;
         };
         if item.kind == MediaKind::Series {
-            return Ok(Some(item.title));
+            title = Some(item.title);
+            break;
         }
         parent = item.parent_id;
     }
-    Ok(None)
+    seen.insert(first, title.clone());
+    Ok(title)
 }
 
 /// `GET /Search/Hints?searchTerm=…` — the search some clients use instead of `/Items`.
@@ -467,20 +484,22 @@ pub async fn search_hints(
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(total);
 
+    let mut series_titles = HashMap::new();
     let mut hints = Vec::new();
     for item in found.into_iter().skip(start).take(limit) {
         let id = jf_id(item.id);
         let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
-        let mut hint = json!({
-            "ItemId": id,
-            "Id": id,
-            "Name": item.title,
-            "Type": jf_kind(item.kind),
-            "MediaType": if playable { "Video" } else { "Unknown" },
-            "Artists": [],
-            "ChannelId": null,
-        });
-        let fields = hint.as_object_mut().expect("hint is an object");
+        let mut fields = serde_json::Map::new();
+        fields.insert("ItemId".into(), json!(id));
+        fields.insert("Id".into(), json!(id));
+        fields.insert("Name".into(), json!(item.title));
+        fields.insert("Type".into(), json!(jf_kind(item.kind)));
+        fields.insert(
+            "MediaType".into(),
+            json!(if playable { "Video" } else { "Unknown" }),
+        );
+        fields.insert("Artists".into(), json!([]));
+        fields.insert("ChannelId".into(), Value::Null);
         if let Some(seconds) = item.runtime_seconds.filter(|_| playable) {
             fields.insert("RunTimeTicks".into(), json!(seconds * TICKS_PER_SECOND));
         }
@@ -494,13 +513,13 @@ pub async fn search_hints(
             if let Some(season) = item.season_number {
                 fields.insert("ParentIndexNumber".into(), json!(season));
             }
-            if let Some(series) = series_title(&state, &item).await? {
+            if let Some(series) = series_title(&state, &item, &mut series_titles).await? {
                 fields.insert("Series".into(), json!(series));
             }
         } else if let Some(year) = item.year {
             fields.insert("ProductionYear".into(), json!(year));
         }
-        hints.push(hint);
+        hints.push(Value::Object(fields));
     }
     Ok(Json(
         json!({ "SearchHints": hints, "TotalRecordCount": total }),
@@ -534,8 +553,10 @@ pub async fn root_folder(
         fields.insert("ChildCount".into(), json!(libraries));
         // Only by-name items carry these counters.
         fields.retain(|key, _| !BY_NAME_COUNTERS.contains(&key.as_str()));
-        let id = fields["Id"].clone();
-        fields["UserData"]["Key"] = id;
+        let id = fields.get("Id").cloned().unwrap_or_default();
+        if let Some(data) = fields.get_mut("UserData").and_then(Value::as_object_mut) {
+            data.insert("Key".into(), id);
+        }
     }
     Ok(Json(root))
 }

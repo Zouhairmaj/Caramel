@@ -266,17 +266,18 @@ fn writer_loop(mut file: RotatingFile, rx: &Receiver<Vec<u8>>, dropped: &AtomicU
 /// Read the last `max_lines` lines of the log at `path`, oldest first.
 ///
 /// Only the end of the file is read (at most `max_bytes` in total), never the whole
-/// log. When the live file holds fewer lines than asked (it has just been rotated),
-/// the missing ones are taken from the end of `<path>.1`.
+/// log. When the live file was read from its very start and still holds fewer lines
+/// than asked (it has just been rotated), the missing ones are taken from the end of
+/// `<path>.1`. A rotation between the two reads can repeat a few lines.
 pub fn read_tail(path: &Path, max_lines: usize, max_bytes: u64) -> io::Result<Vec<String>> {
-    let mut lines = tail_of_file(path, max_lines, max_bytes)?;
-    if lines.len() < max_lines {
+    let (mut lines, reached_start) = tail_of_file(path, max_lines, max_bytes)?;
+    if reached_start && lines.len() < max_lines {
         let used: u64 = lines.iter().map(|line| line.len() as u64 + 1).sum();
         let mut previous = path.as_os_str().to_owned();
         previous.push(".1");
         let budget = max_bytes.saturating_sub(used);
         if budget > 0
-            && let Ok(mut older) =
+            && let Ok((mut older, _)) =
                 tail_of_file(Path::new(&previous), max_lines - lines.len(), budget)
         {
             older.append(&mut lines);
@@ -286,27 +287,41 @@ pub fn read_tail(path: &Path, max_lines: usize, max_bytes: u64) -> io::Result<Ve
     Ok(lines)
 }
 
-fn tail_of_file(path: &Path, max_lines: usize, max_bytes: u64) -> io::Result<Vec<String>> {
+/// Last lines of one file, and whether the read went back to the start of the file.
+fn tail_of_file(path: &Path, max_lines: usize, max_bytes: u64) -> io::Result<(Vec<String>, bool)> {
     use std::io::{Read, Seek, SeekFrom};
 
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let start = len.saturating_sub(max_bytes);
-    file.seek(SeekFrom::Start(start))?;
+    // Read one byte earlier to know whether `start` falls on a line boundary.
+    let from = start.saturating_sub(1);
+    file.seek(SeekFrom::Start(from))?;
     let mut bytes = Vec::new();
-    file.take(max_bytes).read_to_end(&mut bytes)?;
+    file.take(max_bytes + (start - from))
+        .read_to_end(&mut bytes)?;
 
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<&str> = text.lines().collect();
-    // Starting in the middle of the file: the first line is very likely cut, drop it.
-    if start > 0 && !lines.is_empty() {
-        lines.remove(0);
+    let mut window = bytes.as_slice();
+    if start > 0 {
+        let on_boundary = window.first() == Some(&b'\n');
+        window = &window[1..];
+        if !on_boundary {
+            // Starting inside a line: drop what is left of it.
+            let next = window.iter().position(|b| *b == b'\n');
+            window = next.map_or(&[][..], |at| &window[at + 1..]);
+        }
     }
+    let text = String::from_utf8_lossy(window);
+    let lines: Vec<&str> = text.lines().collect();
     let skip = lines.len().saturating_sub(max_lines);
-    Ok(lines[skip..]
-        .iter()
-        .map(|line| (*line).to_owned())
-        .collect())
+    let reached_start = start == 0 && skip == 0;
+    Ok((
+        lines[skip..]
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect(),
+        reached_start,
+    ))
 }
 
 #[cfg(test)]
@@ -480,6 +495,12 @@ mod tests {
         std::fs::write(&path, "aaaaaaaaaa\nbbbb\ncccc\n").unwrap();
 
         // 12 bytes from the end start inside "aaaaaaaaaa": that partial line is dropped.
+        assert_eq!(read_tail(&path, 100, 12).unwrap(), ["bbbb", "cccc"]);
+        // 10 bytes from the end start exactly on "bbbb": the whole line is kept.
+        assert_eq!(read_tail(&path, 100, 10).unwrap(), ["bbbb", "cccc"]);
+        // The live file was not read from its start: never jump to the rotated copy,
+        // that would leave a hole in the middle.
+        std::fs::write(dir.path().join("caramel.log.1"), "old\n").unwrap();
         assert_eq!(read_tail(&path, 100, 12).unwrap(), ["bbbb", "cccc"]);
         assert!(read_tail(&dir.path().join("missing.log"), 10, 1024).is_err());
     }
