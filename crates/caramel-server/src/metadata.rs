@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use caramel_core::{CaramelResult, Library, MediaItem, MediaKind};
 use caramel_db::Database;
 use caramel_metadata::{
-    MetadataResolver, MetadataSource, ResolvedMetadata, TmdbClient, TmdbConfig,
+    ArtworkKind, MetadataResolver, MetadataSource, ResolvedMetadata, TmdbClient, TmdbConfig,
+    discover_episode_thumb,
 };
 use chrono::Utc;
 use tracing::{info, warn};
@@ -270,10 +271,15 @@ async fn enrich_episode_stills(
         let Ok(episodes) = db.list_child_media_items(season.id).await else {
             continue;
         };
-        let pending: Vec<MediaItem> = episodes
-            .into_iter()
-            .filter(|ep| ep.kind == MediaKind::Episode && ep.backdrop_path.is_none())
-            .collect();
+        let mut pending: Vec<MediaItem> = Vec::new();
+        for ep in episodes {
+            if ep.kind != MediaKind::Episode {
+                continue;
+            }
+            if ep.backdrop_path.is_none() || has_newer_local_thumb(db, resolver, &ep).await {
+                pending.push(ep);
+            }
+        }
         if pending.is_empty() {
             continue;
         }
@@ -319,6 +325,28 @@ async fn enrich_episode_stills(
         }
     }
     updated
+}
+
+/// `true` when a local `<episode>-thumb.*` is newer than the episode's cached image, so a
+/// thumbnail added after a TMDB still was fetched still wins (local always has priority).
+async fn has_newer_local_thumb(db: &Database, resolver: &MetadataResolver, ep: &MediaItem) -> bool {
+    let Ok(files) = db.list_media_files_for_item(ep.id).await else {
+        return false;
+    };
+    let Some(thumb) = files
+        .first()
+        .and_then(|f| discover_episode_thumb(Path::new(&f.path)))
+    else {
+        return false;
+    };
+    let cached = resolver
+        .artwork_cache()
+        .artwork_path(ep.id, ArtworkKind::Still);
+    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (modified(&thumb), modified(&cached)) {
+        (Some(local), Some(cached)) => local > cached,
+        _ => true,
+    }
 }
 
 async fn resolve_movie_item(
