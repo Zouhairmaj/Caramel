@@ -15,8 +15,18 @@ describe('getOrderedCast', () => {
     } as unknown as MediaItem;
     const cast = getOrderedCast(item);
     expect(cast.map((c) => c.name)).toEqual(['Robert Zemeckis', 'Tom Hanks']);
-    expect(cast[1]).toMatchObject({ initials: 'TH', character: 'Forrest' });
+    expect(cast[1]).toMatchObject({ initials: 'TH', character: 'Forrest', role: 'Actor' });
+    expect(cast[0].role).toBe('Director');
     expect(cast[0].character).toBeUndefined();
+  });
+
+  it('prefers the server cast over raw credits', () => {
+    const item = {
+      ...base,
+      cast: [{ id: 'c', name: 'Jane Doe', role: 'Actor', initials: 'JD', tone: '#123' }],
+      credits: [{ id: 'a', person_name: 'Tom Hanks', role: 'actor' }],
+    } as unknown as MediaItem;
+    expect(getOrderedCast(item).map((c) => c.name)).toEqual(['Jane Doe']);
   });
 
   it('skips credits without a name and falls back to cast', () => {

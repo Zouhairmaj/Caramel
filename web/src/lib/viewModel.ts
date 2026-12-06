@@ -72,14 +72,18 @@ export function getOrderedCast(item: MediaItem): CastViewModel[] {
   const ext = item as ExtendedMediaRecord;
   const rawList: CastViewModel[] = [];
 
-  if (Array.isArray(ext.credits)) {
+  // The server's `cast` is already shaped for display (capitalised role, tone, initials).
+  // Raw `credits` are only a fallback for payloads that don't send `cast`.
+  const serverCast = Array.isArray(item.cast) ? item.cast : [];
+  if (serverCast.length === 0 && Array.isArray(ext.credits)) {
     for (let i = 0; i < ext.credits.length; i += 1) {
       const c = ext.credits[i];
       const rawName = c?.name ?? c?.person_name;
       const name = typeof rawName === 'string' ? rawName.trim() : '';
       // A credit without a usable name can't be shown; skip it instead of crashing the page.
       if (!name) continue;
-      const role = c.role ?? c.job ?? 'Actor';
+      const rawRole = c.role ?? c.job ?? 'Actor';
+      const role = rawRole.charAt(0).toUpperCase() + rawRole.slice(1);
       const roleLower = role.toLowerCase();
       const initials = name
         .split(/\s+/)
@@ -101,7 +105,7 @@ export function getOrderedCast(item: MediaItem): CastViewModel[] {
     }
   }
   if (rawList.length === 0) {
-    for (const member of item.cast ?? []) {
+    for (const member of serverCast) {
       const mExt = member as CastMember & { photoUrl?: string; profileUrl?: string };
       rawList.push({
         ...member,
