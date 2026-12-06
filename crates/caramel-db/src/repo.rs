@@ -911,6 +911,61 @@ impl Database {
         row.as_ref().map(row_to_watch_progress).transpose()
     }
 
+    /// List every watch progress row of a user (used to fill per-item user data in bulk).
+    pub async fn list_user_watch_progress(
+        &self,
+        user_id: Uuid,
+    ) -> CaramelResult<Vec<WatchProgress>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at
+            FROM watch_progress
+            WHERE user_id = ?1
+            "#,
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_watch_progress).collect()
+    }
+
+    /// List media items of the given kinds, optionally restricted to one library, sorted by title.
+    pub async fn list_media_items_of_kinds(
+        &self,
+        library_id: Option<Uuid>,
+        kinds: &[MediaKind],
+    ) -> CaramelResult<Vec<MediaItem>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..kinds.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+            FROM media_items
+            WHERE (?1 IS NULL OR library_id = ?1) AND kind IN ({placeholders})
+            ORDER BY sort_title COLLATE NOCASE ASC
+            "#
+        );
+        // Only generated `?N` placeholders are interpolated; every value is bound.
+        let mut query =
+            sqlx::query(sqlx::AssertSqlSafe(sql)).bind(library_id.map(|id| id.to_string()));
+        for kind in kinds {
+            query = query.bind(kind.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
     /// List in-progress (not completed, `position_seconds > 0`) items for a user, most recent first.
     pub async fn list_continue_watching(
         &self,
