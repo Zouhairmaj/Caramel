@@ -16,16 +16,19 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 use uuid::Uuid;
 
-pub use cache::{ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH};
-pub use local::{LocalArtwork, discover_local_artwork};
+pub use cache::{
+    ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH,
+    STILL_MAX_WIDTH,
+};
+pub use local::{LocalArtwork, discover_episode_thumb, discover_local_artwork};
 pub use nfo::{
     MetadataCredit, NfoKind, NfoMetadata, find_episode_nfo, find_movie_nfo, find_series_nfo,
     normalize_credits, parse_nfo_file, parse_nfo_str,
 };
 pub use tmdb::{
     DEFAULT_TMDB_BASE_URL, DEFAULT_TMDB_IMAGE_BASE_URL, TMDB_BACKDROP_SIZE, TMDB_LOGO_SIZE,
-    TMDB_POSTER_SIZE, TmdbClient, TmdbCollectionInfo, TmdbConfig, TmdbMovieDetails,
-    TmdbSearchMovie, TmdbSearchTv, TmdbTvDetails,
+    TMDB_POSTER_SIZE, TMDB_STILL_SIZE, TmdbClient, TmdbCollectionInfo, TmdbConfig, TmdbEpisode,
+    TmdbMovieDetails, TmdbSearchMovie, TmdbSearchTv, TmdbTvDetails,
 };
 
 /// Provenance of the fields in a [`ResolvedMetadata`] record.
@@ -455,6 +458,67 @@ impl MetadataResolver {
             credits,
             source,
         })
+    }
+
+    /// Resolve the image of each episode of one season.
+    ///
+    /// `episodes` lists `(episode media id, episode number, episode file)`. A local
+    /// `<episode>-thumb.*` always wins; otherwise the official TMDB still of that episode is
+    /// used (one TMDB request for the whole season, and only if some episode needs it).
+    /// Episodes with neither are left out, so callers keep showing the series image for them.
+    pub async fn resolve_episode_stills(
+        &self,
+        series_tmdb_id: Option<i64>,
+        season_number: i32,
+        episodes: &[(Uuid, i32, PathBuf)],
+    ) -> Vec<(Uuid, PathBuf)> {
+        let mut resolved = Vec::with_capacity(episodes.len());
+        let mut missing = Vec::new();
+
+        for (media_id, episode_number, file) in episodes {
+            let local = discover_episode_thumb(file).and_then(|src| {
+                self.artwork_cache
+                    .cache_from_file(*media_id, ArtworkKind::Still, &src)
+                    .map_err(|err| {
+                        warn!(path = %src.display(), error = %err, "failed to convert local episode thumbnail to WebP");
+                    })
+                    .ok()
+            });
+            match local {
+                Some(path) => resolved.push((*media_id, path)),
+                None => missing.push((*media_id, *episode_number)),
+            }
+        }
+
+        let (Some(client), Some(tv_id)) = (self.tmdb.as_ref(), series_tmdb_id) else {
+            return resolved;
+        };
+        if missing.is_empty() {
+            return resolved;
+        }
+
+        let season = match client.get_tv_season(tv_id, season_number).await {
+            Ok(eps) => eps,
+            Err(err) => {
+                warn!(tmdb_id = tv_id, season_number, error = %err, "TMDB season fetch failed; keeping the series image for its episodes");
+                return resolved;
+            }
+        };
+
+        for (media_id, episode_number) in missing {
+            let still = season
+                .iter()
+                .find(|ep| ep.episode_number == episode_number)
+                .and_then(|ep| ep.still_path.as_deref());
+            if let Some(path) = self
+                .resolve_artwork_slot(media_id, ArtworkKind::Still, None, still, TMDB_STILL_SIZE)
+                .await
+            {
+                resolved.push((media_id, path));
+            }
+        }
+
+        resolved
     }
 
     async fn fetch_tmdb_movie(

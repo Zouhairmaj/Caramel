@@ -275,6 +275,9 @@ pub struct CastMemberDto {
     pub is_director_or_creator: bool,
     pub initials: String,
     pub tone: &'static str,
+    /// Cached photo URL (`/api/v1/artwork/person_….webp`), fetched from TMDB on first view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photo_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -288,6 +291,9 @@ pub struct EpisodeDto {
     pub duration_seconds: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress_seconds: Option<i64>,
+    /// The episode's own image; absent when there is none (the UI then shows the series image).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -590,6 +596,7 @@ pub fn build_media_summary(
                 CreditRole::Director | CreditRole::Creator => "#c98b4b",
                 CreditRole::Actor => "#6b7280",
             },
+            photo_url: crate::metadata::person_photo_url(c.profile_path.as_deref()),
         })
         .collect();
 

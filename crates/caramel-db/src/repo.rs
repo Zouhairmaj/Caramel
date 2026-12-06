@@ -808,6 +808,27 @@ impl Database {
         rows.iter().map(row_to_credit).collect()
     }
 
+    /// Whether any credit references the TMDB image `file_name` (e.g. `abc123.jpg`), either as a
+    /// bare TMDB path (`/abc123.jpg`) or as a full CDN URL ending in `/abc123.jpg`.
+    ///
+    /// Used to only fetch person photos that belong to the library. `file_name` must be
+    /// validated by the caller (alphanumeric stem and extension) so it holds no `LIKE` wildcards.
+    pub async fn credit_profile_file_exists(&self, file_name: &str) -> CaramelResult<bool> {
+        let found: Option<i64> = sqlx::query_scalar(
+            r#"
+            SELECT 1 FROM media_credits
+            WHERE profile_path = ?1 OR profile_path LIKE ?2
+            LIMIT 1
+            "#,
+        )
+        .bind(format!("/{file_name}"))
+        .bind(format!("%/{file_name}"))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(found.is_some())
+    }
+
     // -------------------------------------------------------------------------
     // Users & Argon2id authentication
     // -------------------------------------------------------------------------

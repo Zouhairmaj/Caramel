@@ -52,10 +52,31 @@ export function getMediaHlsUrl(item: MediaItem): string | undefined {
   return typeof ext.hlsUrl === 'string' && ext.hlsUrl.length > 0 ? ext.hlsUrl : undefined;
 }
 
-export function getMediaStreamSource(item: MediaItem): { url?: string; isHls: boolean } {
+/**
+ * True when this browser can play Opus in fMP4 but not Dolby Digital (AC-3) or Dolby Digital
+ * Plus (E-AC-3), as in Chrome and Firefox. The server then converts AC-3 / E-AC-3 audio to Opus
+ * during the HLS remux (the video is untouched); other audio codecs are unaffected.
+ */
+export function browserNeedsOpusAudio(): boolean {
+  const ms = (globalThis as { MediaSource?: { isTypeSupported?: (type: string) => boolean } })
+    .MediaSource;
+  if (typeof ms?.isTypeSupported !== 'function') return false;
+  const plays = (codec: string) => ms.isTypeSupported?.(`audio/mp4; codecs="${codec}"`) === true;
+  return plays('opus') && !(plays('ec-3') && plays('ac-3'));
+}
+
+/** Adds `audio=opus` to an HLS URL (keeping any existing query string). */
+export function withOpusAudio(hlsUrl: string): string {
+  return `${hlsUrl}${hlsUrl.includes('?') ? '&' : '?'}audio=opus`;
+}
+
+export function getMediaStreamSource(
+  item: MediaItem,
+  needsOpusAudio: boolean = browserNeedsOpusAudio(),
+): { url?: string; isHls: boolean } {
   const hlsUrl = getMediaHlsUrl(item);
   if (hlsUrl) {
-    return { url: hlsUrl, isHls: true };
+    return { url: needsOpusAudio ? withOpusAudio(hlsUrl) : hlsUrl, isHls: true };
   }
   if (item.streamUrl) {
     const lower = item.streamUrl.toLowerCase();

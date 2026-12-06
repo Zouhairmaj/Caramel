@@ -520,7 +520,16 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
         dto.image_tags.insert("Logo", tag);
     }
     if let Some(tag) = image_tag(item.backdrop_path.as_deref(), item.updated_at) {
-        dto.backdrop_image_tags.push(tag);
+        if item.kind == MediaKind::Episode {
+            // An episode's own image (its still) is its Primary and Thumb image, as in
+            // Jellyfin; its backdrop stays the full-size series one (ParentBackdrop).
+            if !dto.image_tags.contains_key("Primary") {
+                dto.image_tags.insert("Primary", tag.clone());
+            }
+            dto.image_tags.insert("Thumb", tag);
+        } else {
+            dto.backdrop_image_tags.push(tag);
+        }
     }
 
     if let Some(series) = ctx.series {

@@ -72,6 +72,16 @@ pub fn discover_local_artwork(media_path: &Path) -> LocalArtwork {
     }
 }
 
+/// Find a Kodi-style episode thumbnail next to an episode file:
+/// `S01E01.mkv` → `S01E01-thumb.{jpg,jpeg,png,webp}` (case-insensitive).
+#[must_use]
+pub fn discover_episode_thumb(episode_file: &Path) -> Option<PathBuf> {
+    let parent = episode_file.parent()?;
+    let stem = episode_file.file_stem()?.to_str()?.to_lowercase();
+    let entries = index_directory_files(parent);
+    find_first_matching(&entries, &[format!("{stem}-thumb")], IMAGE_EXTENSIONS)
+}
+
 fn index_directory_files(dir: &Path) -> HashMap<String, PathBuf> {
     let Ok(read_dir) = fs::read_dir(dir) else {
         return HashMap::new();

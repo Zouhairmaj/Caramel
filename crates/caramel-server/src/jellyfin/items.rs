@@ -854,6 +854,13 @@ pub async fn empty_list() -> Json<Vec<BaseItemDto>> {
 /// Persisted artwork path of `item` for a Jellyfin image type.
 fn image_path(item: &MediaItem, image_type: &str) -> Option<String> {
     let raw = match image_type {
+        // Episodes keep their still in `backdrop_path`: like in Jellyfin, it is their Primary
+        // (and Thumb) image, while their backdrop stays the series one (found via the parents).
+        "primary" | "thumb" if item.kind == MediaKind::Episode => item
+            .poster_path
+            .as_deref()
+            .or(item.backdrop_path.as_deref()),
+        "backdrop" | "art" | "banner" if item.kind == MediaKind::Episode => None,
         "primary" => item.poster_path.as_deref(),
         "backdrop" | "thumb" | "art" | "banner" => item.backdrop_path.as_deref(),
         "logo" => item.logo_path.as_deref(),

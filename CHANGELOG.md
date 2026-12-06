@@ -3,56 +3,64 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
-## 0.1.0 bêta 6 — 2026-12-06 — Caramel 0.1.0 bêta 6
+## 0.1.0 bêta 6 — 2026-12-06 — Infuse et Swiftfin, nouveau carrousel d'accueil
 
-Version 0.1.0 bêta 6 de Caramel.
+Vous pouvez maintenant parcourir et lire votre bibliothèque Caramel depuis des applications Jellyfin comme Infuse et Swiftfin. L'accueil affiche un carrousel de cinq titres, et les fiches de films s'ouvrent de nouveau.
 
 ### Nouveautés
 
-- Rotate five titles in the home hero (#33)
-- Let Jellyfin clients (Infuse, Swiftfin) browse and play Caramel (#32)
+- Les applications Jellyfin comme Infuse et Swiftfin peuvent se connecter à Caramel, parcourir votre bibliothèque et lire vos fichiers directement. (#32)
+- Le haut de l'accueil fait défiler cinq titres : d'abord ceux que vous êtes en train de regarder, puis vos derniers ajouts. (#33)
 
 ### Corrections
 
-- Open a movie page even when its credits come from the server (#34)
+- Ouvrir la fiche d'un film qui a des informations sur les acteurs n'affiche plus d'erreur. (#34)
 
-## 0.1.0 bêta 5 — 2026-12-06 — Caramel 0.1.0 bêta 5
+## 0.1.0 bêta 5 — 2026-12-06 — Écran de connexion et lecture HEVC plus fluide
 
-Version 0.1.0 bêta 5 de Caramel.
+Cette bêta ajoute un écran de connexion à l'application web, lit les flux HEVC sans défauts d'image et choisit la version d'un film que vous pouvez vraiment entendre. Caramel apparaît aussi désormais dans le Centre de paquets Synology.
 
 ### Nouveautés
 
-- Add sign-in screen and sign out to the web UI (#28)
+- L'application web a maintenant un écran de connexion et un bouton de déconnexion, et l'enregistrement de votre clé TMDB n'échoue plus. (#28)
 
 ### Corrections
 
-- Play the version with sound and keep accounts apart after sign-in changes (#31)
-- Show only the server's collections on the Collections screen (#30)
-- Play HEVC HLS without glitches and pick the version with playable audio (#27)
-- Show Caramel in DSM Package Center by dropping the beta flag (#26)
+- Les films HEVC lus en HLS n'ont plus de défauts d'image entre les segments. (#27)
+- Quand un film existe en plusieurs versions, Caramel lit celle dont l'image et le son peuvent être lus en streaming, par exemple un MP4 avec un son AAC plutôt qu'un MKV en DTS qui se lirait sans son. (#27, #31)
+- Après l'expiration de votre session ou une connexion avec un autre compte, les données du compte précédent ne s'affichent plus. (#31)
+- L'écran Collections n'affiche que les collections de votre serveur, et un lien vers une collection inconnue le signale. (#30)
+- Caramel apparaît désormais dans le Centre de paquets de Synology DSM. (#26)
 
-## 0.1.0 bêta 4 — 2026-12-05 — Caramel 0.1.0 bêta 4
+## 0.1.0 bêta 4 — 2026-12-05 — Logos de titres TMDB et interface Web peaufinée
 
-Version 0.1.0 bêta 4 de Caramel.
+Films et séries peuvent désormais afficher leur logo officiel, récupéré sur TMDB, et l'interface Web a été peaufinée. L'installation sur Synology depuis le Centre de paquets est aussi plus fiable.
 
 ### Nouveautés
 
-- Wire TMDB title logos end-to-end and polish Web UI (#24)
+- Les films et séries affichent désormais leur logo officiel issu de TMDB dans l'interface Web.
+
+### Améliorations
+
+- L'interface Web a été peaufinée visuellement.
 
 ### Corrections
 
-- Match Synology DSM 7 Package Center schema with real SPK md5 (#23)
+- Caramel s'affiche et s'installe désormais correctement depuis le Centre de paquets de Synology DSM 7.
 
-## 0.1.0 bêta 3 — 2026-12-05 — Caramel 0.1.0 bêta 3
+## 0.1.0 bêta 3 — 2026-12-05 — Paquet Synology, métadonnées TMDB et app web repensée
 
-Version 0.1.0 bêta 3 de Caramel.
+Caramel s'installe désormais nativement sur Synology DSM 7 via le Centre de paquets, remplit votre bibliothèque avec les affiches et fiches TMDB, et lit les fichiers MKV directement dans le navigateur. L'app web a aussi été entièrement repensée.
 
 ### Nouveautés
 
-- Add Synology DSM 7 Package Center feed at /synology (#21)
-- Wire metadata enrichment, artwork, TMDB settings and MKV HLS remux (#19)
-- Rebuild UI pixel-perfect from Kite "Refonte — App Web" (#20)
-- Add native Synology DSM 7.spk packager and cross-compile CI (CAR-19) (#18)
+- Installez Caramel comme paquet natif Synology DSM 7, et recevez les mises à jour dans le Centre de paquets en ajoutant caramel.video/synology comme source de paquets.
+- La bibliothèque récupère maintenant titres, résumés, affiches et visuels depuis TMDB, et TMDB se configure dans les réglages.
+- Les fichiers MKV se lisent désormais dans le navigateur en HLS, sans transcodage complet.
+
+### Améliorations
+
+- L'app web a été entièrement repensée, avec une interface plus claire et cohérente sur tous les écrans.
 
 ## 0.1.0 bêta 2 — 2026-12-04 — MKV en direct, Dolby Vision, métadonnées, barre de menus
 
