@@ -126,11 +126,7 @@ pub async fn get_media_detail(
             let eps = state.db.list_child_media_items(season.id).await?;
             for ep in eps {
                 let ep_progress = match user_id {
-                    Some(uid) => state
-                        .db
-                        .get_watch_progress(uid, ep.id)
-                        .await?
-                        .map(|p| p.position_seconds),
+                    Some(uid) => state.db.get_watch_progress(uid, ep.id).await?,
                     None => None,
                 };
                 episodes.push(EpisodeDto {
@@ -142,7 +138,8 @@ pub async fn get_media_detail(
                     title: ep.title.clone(),
                     synopsis: ep.overview.clone().unwrap_or_default(),
                     duration_seconds: ep.runtime_seconds.unwrap_or(0),
-                    progress_seconds: ep_progress,
+                    progress_seconds: ep_progress.as_ref().map(|p| p.position_seconds),
+                    watched: ep_progress.as_ref().is_some_and(|p| p.completed),
                     still_url: ep
                         .backdrop_path
                         .as_deref()
@@ -150,6 +147,11 @@ pub async fn get_media_detail(
                 });
             }
         }
+    }
+
+    let mut summary = summary;
+    if item.kind == MediaKind::Series {
+        summary.watched = !episodes.is_empty() && episodes.iter().all(|ep| ep.watched);
     }
 
     Ok(Json(MediaDetailDto {
@@ -435,14 +437,20 @@ async fn hydrate_summary(
         None => None,
     };
 
-    Ok(build_media_summary(
+    let mut summary = build_media_summary(
         item,
         &files,
         &tracks,
         &credits,
         collection_ids,
         progress.as_ref(),
-    ))
+    );
+    if item.kind == MediaKind::Series
+        && let Some(uid) = user_id
+    {
+        summary.watched = state.db.is_series_watched(uid, item.id).await?;
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]

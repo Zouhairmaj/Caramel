@@ -1,4 +1,9 @@
-import { orderCastWithDirectorFirst, type CastMember, type MediaItem } from '@/api/types';
+import {
+  orderCastWithDirectorFirst,
+  type CastMember,
+  type Episode,
+  type MediaItem,
+} from '@/api/types';
 
 /**
  * Defensive view-model helpers so the UI can consume optional extended API fields
@@ -157,6 +162,15 @@ export function isItemWatched(item: MediaItem): boolean {
   if (typeof ext.watched === 'boolean') return ext.watched;
   if (item.progressSeconds && item.durationSeconds > 0) {
     return item.progressSeconds / item.durationSeconds >= 0.92;
+  }
+  return false;
+}
+
+/** An episode is watched when the server says so; otherwise (offline preview) from its progress. */
+export function isEpisodeWatched(ep: Episode): boolean {
+  if (typeof ep.watched === 'boolean') return ep.watched;
+  if (ep.progressSeconds && ep.durationSeconds > 0) {
+    return ep.progressSeconds / ep.durationSeconds >= 0.9;
   }
   return false;
 }

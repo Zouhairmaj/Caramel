@@ -1034,6 +1034,31 @@ impl Database {
         row.as_ref().map(row_to_watch_progress).transpose()
     }
 
+    /// Whether a user has watched every episode of a series (and the series has at least one).
+    pub async fn is_series_watched(&self, user_id: Uuid, series_id: Uuid) -> CaramelResult<bool> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN wp.completed != 0 THEN 1 ELSE 0 END), 0) AS watched
+            FROM media_items ep
+            JOIN media_items season ON season.id = ep.parent_id
+            LEFT JOIN watch_progress wp
+                ON wp.media_item_id = ep.id AND wp.user_id = ?1
+            WHERE season.parent_id = ?2 AND ep.kind = 'episode'
+            "#,
+        )
+        .bind(user_id.to_string())
+        .bind(series_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let total: i64 = row.try_get("total").map_err(map_sqlx_err)?;
+        let watched: i64 = row.try_get("watched").map_err(map_sqlx_err)?;
+        Ok(total > 0 && watched == total)
+    }
+
     /// List every watch progress row of a user (used to fill per-item user data in bulk).
     pub async fn list_user_watch_progress(
         &self,

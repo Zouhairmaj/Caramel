@@ -665,6 +665,21 @@ async fn playback_stream_and_progress() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    // Like Jellyfin's default (MinResumePct), a film stopped under 5 % of its length
+    // is not offered for resuming: 20 s of 1000 s stays out of Resume.
+    let status = post_json(
+        &fx.app,
+        "/Sessions/Playing/Stopped",
+        &token,
+        json!({"ItemId": jf(fx.movie), "PositionTicks": 20i64 * 10_000_000}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let resume = get_json(&fx.app, "/UserItems/Resume?MediaTypes=Video", &token).await;
+    assert_eq!(resume["TotalRecordCount"], 0);
+    let detail = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    assert_eq!(detail["UserData"]["PlaybackPositionTicks"], 0);
+
     // Progress at 40 % shows up in Resume.
     let status = post_json(
         &fx.app,
@@ -686,6 +701,34 @@ async fn playback_stream_and_progress() {
         400i64 * 10_000_000
     );
 
+    // Starting again announces position 0 before the client seeks: the 40 % stays.
+    let status = post_json(
+        &fx.app,
+        "/Sessions/Playing",
+        &token,
+        json!({"ItemId": jf(fx.movie), "PositionTicks": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    assert_eq!(
+        detail["UserData"]["PlaybackPositionTicks"],
+        400i64 * 10_000_000
+    );
+    // The web home row reads the same progress.
+    let (status, home) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/api/v1/home")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let home: Value = serde_json::from_slice(&home).unwrap();
+    assert_eq!(home["continue_watching"].as_array().map(Vec::len), Some(1));
+
     // Stopping past 90 % marks it played and removes it from Resume.
     let status = post_json(
         &fx.app,
@@ -699,6 +742,17 @@ async fn playback_stream_and_progress() {
     assert_eq!(detail["UserData"]["Played"], true);
     let resume = get_json(&fx.app, "/UserItems/Resume", &token).await;
     assert_eq!(resume["TotalRecordCount"], 0);
+
+    // A quick look at the start of a played film leaves it played.
+    post_json(
+        &fx.app,
+        "/Sessions/Playing/Stopped",
+        &token,
+        json!({"ItemId": jf(fx.movie), "PositionTicks": 20i64 * 10_000_000}),
+    )
+    .await;
+    let detail = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    assert_eq!(detail["UserData"]["Played"], true);
 
     // Marking episode 1 played puts episode 2 in Next Up.
     let status = post_json(

@@ -401,6 +401,45 @@ async fn full_server_e2e_flow() {
     assert_eq!(cw.len(), 1);
     assert_eq!(cw[0]["id"], json!(media_id_str));
     assert_eq!(cw[0]["watch_progress"]["position_seconds"], json!(1800));
+    assert_eq!(cw[0]["watched"], json!(false));
+
+    // 6b. Marking the movie as watched shows up as `watched: true` in the media list.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/v1/media/{media_id}/progress"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "progressSeconds": 9960, "completed": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/media")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list_json = read_json(res.into_body()).await;
+    let listed = list_json
+        .as_array()
+        .expect("media array")
+        .iter()
+        .find(|m| m["id"] == json!(media_id_str))
+        .expect("movie listed");
+    assert_eq!(listed["watched"], json!(true));
 
     // 7. GET /api/v1/stream/{id} with Range: bytes=0-63 -> 206 Partial Content with exact bytes
     let res = app
