@@ -3,6 +3,20 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 8 — 2026-12-06 — La timeline remarche, et « Marquer comme vu » est enregistré
+
+Un clic sur la timeline va maintenant au bon moment au lieu de relancer le film. « Marquer comme vu » et « Marquer comme non vu » sont maintenant enregistrés sur votre serveur.
+
+### Améliorations
+
+- Quand le son Dolby est converti pour votre navigateur, le lecteur affiche « Audio → Opus » au lieu de « Direct Play ». (#48)
+
+### Corrections
+
+- Un clic sur la timeline ne relance plus le film depuis le début. (#48)
+- Le slogan du film ne s'affiche plus sur la vidéo comme un sous-titre figé. (#48)
+- « Marquer comme vu » et « Marquer comme non vu » sont maintenant enregistrés sur le serveur, pour un film, une série entière, une saison ou un épisode, et restent après un rechargement. (#47)
+
 ## 0.1.0 bêta 7 — 2026-12-06 — Son Dolby dans Chrome, photos des acteurs et images des épisodes
 
 Les films au son Dolby Digital se lisent maintenant avec le son dans Chrome, et les pistes 5.1 restent en 5.1. Les fiches de films affichent les acteurs avec leur photo, et chaque épisode a sa propre image.
