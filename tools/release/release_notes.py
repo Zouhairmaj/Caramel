@@ -158,6 +158,21 @@ def extract_json(text):
     return json.loads(text)
 
 
+def cli_error_hint(res):
+    """The CLI prints its error in the JSON on stdout, stderr is often empty."""
+    hint = ""
+    try:
+        envelope = json.loads(res.stdout)
+        if isinstance(envelope, dict):
+            hint = str(envelope.get("result") or envelope.get("subtype") or "")
+    except Exception:
+        hint = (res.stdout or "").strip()
+    if not hint:
+        hint = (res.stderr or "").strip()
+    hint = " ".join(hint.split())
+    return hint[:300] or "aucun message"
+
+
 def call_claude_cli(prompt):
     if not shutil.which("claude"):
         return None
@@ -169,8 +184,24 @@ def call_claude_cli(prompt):
             for k, v in os.environ.items()
             if not (k == "ANTHROPIC_API_KEY" and not v.strip())
         }
+        # Minimal run: the runner's user config (plugins, MCP servers, skills)
+        # costs ~500k tokens of context per call and is useless here. The
+        # claude.ai login stays available (--bare would skip the Keychain).
         res = subprocess.run(
-            ["claude", "-p", "--output-format", "json", "--tools", ""],
+            [
+                "claude",
+                "-p",
+                "--output-format",
+                "json",
+                "--tools",
+                "",
+                "--setting-sources",
+                "project",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--max-budget-usd",
+                "1",
+            ],
             input=prompt,
             capture_output=True,
             text=True,
@@ -179,8 +210,7 @@ def call_claude_cli(prompt):
             env=env,
         )
         if res.returncode != 0 or not res.stdout.strip():
-            err_hint = (res.stderr or "").strip().splitlines()[:1]
-            log(f"claude CLI a échoué (code {res.returncode}){': ' + err_hint[0] if err_hint else ''}")
+            log(f"claude CLI a échoué (code {res.returncode}) : {cli_error_hint(res)}")
             return None
         envelope = json.loads(res.stdout)
         content = envelope.get("result", "") if isinstance(envelope, dict) else ""
@@ -194,11 +224,11 @@ def call_anthropic_api(prompt):
     api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
         return None
-    model = (os.environ.get("CARAMEL_RELEASE_NOTES_MODEL") or "").strip() or "claude-sonnet-4-20250514"
+    model = (os.environ.get("CARAMEL_RELEASE_NOTES_MODEL") or "").strip() or "claude-sonnet-5-5"
     payload = json.dumps(
         {
             "model": model,
-            "max_tokens": 2048,
+            "max_tokens": 16000,
             "messages": [{"role": "user", "content": prompt}],
         }
     ).encode("utf-8")
