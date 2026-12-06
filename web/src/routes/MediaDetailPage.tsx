@@ -33,6 +33,7 @@ import { HeroTitle } from '@/components/HeroTitle';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
+import { WatchedBadge } from '@/components/WatchedBadge';
 import {
   getDirectorOrCreator,
   getMediaBackdropUrl,
@@ -40,6 +41,7 @@ import {
   getOrderedCast,
   getProgressRatio,
   getRatings,
+  isEpisodeWatched,
 } from '@/lib/viewModel';
 
 export function MediaDetailPage() {
@@ -155,9 +157,7 @@ export function MediaDetailPage() {
   const seasonTotalMinutes = Math.round(
     seasonEpisodes.reduce((acc, ep) => acc + ep.durationSeconds, 0) / 60,
   );
-  const seasonWatchedCount = seasonEpisodes.filter(
-    (ep) => ep.progressSeconds && ep.progressSeconds / ep.durationSeconds >= 0.9,
-  ).length;
+  const seasonWatchedCount = seasonEpisodes.filter(isEpisodeWatched).length;
 
   return (
     <div
@@ -459,7 +459,7 @@ export function MediaDetailPage() {
                 const epRatio = ep.progressSeconds
                   ? Math.min(1, ep.progressSeconds / ep.durationSeconds)
                   : 0;
-                const epWatched = epRatio >= 0.9;
+                const epWatched = isEpisodeWatched(ep);
                 const epInProgress = epRatio > 0.02 && !epWatched;
                 const menuOpen = episodeMenuId === ep.id;
 
@@ -489,9 +489,7 @@ export function MediaDetailPage() {
                       </Link>
 
                       {epWatched && (
-                        <span className="pointer-events-none absolute top-2.5 right-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#141416]/80 text-white backdrop-blur-md group-hover:opacity-0">
-                          <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
-                        </span>
+                        <WatchedBadge className="top-2.5 right-2.5 group-hover:opacity-0" />
                       )}
 
                       {/* Episode ••• Menu trigger (exact Kite 3.3 Episode Menu) */}

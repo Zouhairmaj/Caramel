@@ -1,5 +1,4 @@
 import { Link } from '@tanstack/react-router';
-import { Check } from 'lucide-react';
 import { formatRemaining, type MediaItem } from '@/api/types';
 import {
   getMediaBackdropUrl,
@@ -8,6 +7,7 @@ import {
   isItemWatched,
 } from '@/lib/viewModel';
 import { MediaArtwork } from './MediaArtwork';
+import { WatchedBadge } from './WatchedBadge';
 
 interface MediaCardProps {
   item: MediaItem;
@@ -107,14 +107,7 @@ export function MediaCard({
           </span>
         )}
 
-        {watched && (
-          <span
-            title="Watched"
-            className="absolute top-2 right-2 flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#F0A04B] text-[#0A0A0B] shadow-md"
-          >
-            <Check className="h-3 w-3" strokeWidth={3} />
-          </span>
-        )}
+        {watched && <WatchedBadge />}
 
         {!watched && unwatchedCount && unwatchedCount > 0 && item.type === 'show' && (
           <span className="absolute top-2 right-2 flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-[#141416]/85 px-1.5 text-[11px] font-semibold text-white backdrop-blur-md">

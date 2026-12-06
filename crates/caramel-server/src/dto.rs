@@ -291,6 +291,8 @@ pub struct EpisodeDto {
     pub duration_seconds: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress_seconds: Option<i64>,
+    /// Whether the user has finished this episode (or marked it as watched).
+    pub watched: bool,
     /// The episode's own image; absent when there is none (the UI then shows the series image).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub still_url: Option<String>,
@@ -316,6 +318,9 @@ pub struct MediaSummaryDto {
     pub duration_seconds: i64,
     #[serde(rename = "progressSeconds", skip_serializing_if = "Option::is_none")]
     pub progress_seconds: Option<i64>,
+    /// Whether the user has finished this title (or marked it as watched). For a series:
+    /// every episode is watched, and there is at least one.
+    pub watched: bool,
     pub rating: String,
     pub score: f64,
     pub genres: Vec<String>,
@@ -643,6 +648,7 @@ pub fn build_media_summary(
         runtime_minutes,
         duration_seconds,
         progress_seconds: progress.map(|p| p.position_seconds),
+        watched: progress.is_some_and(|p| p.completed),
         rating: "NR".to_owned(),
         score: item.rating.unwrap_or(0.0),
         genres: Vec::new(),

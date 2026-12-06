@@ -634,3 +634,92 @@ async fn single_film_collections_stay_hidden_until_a_second_film_joins() {
         );
     }
 }
+
+#[tokio::test]
+async fn series_counts_as_watched_only_when_every_episode_is() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let lib = db
+        .create_library("Shows", LibraryKind::Shows, "/media/shows")
+        .await
+        .expect("create library");
+    let user = db
+        .create_user("bob", "Bob", "secret-pass", UserRole::Member)
+        .await
+        .expect("create user");
+
+    let mut series = sample_movie(lib.id, "Show", 2024, "A show");
+    series.kind = MediaKind::Series;
+    let mut season = sample_movie(lib.id, "Season 1", 2024, "");
+    season.kind = MediaKind::Season;
+    season.parent_id = Some(series.id);
+    season.season_number = Some(1);
+    let mut episodes = Vec::new();
+    for n in 1..=2 {
+        let mut ep = sample_movie(lib.id, &format!("Episode {n}"), 2024, "");
+        ep.kind = MediaKind::Episode;
+        ep.parent_id = Some(season.id);
+        ep.season_number = Some(1);
+        ep.episode_number = Some(n);
+        episodes.push(ep);
+    }
+    db.upsert_media_item(&series).await.expect("insert series");
+    db.upsert_media_item(&season).await.expect("insert season");
+    for ep in &episodes {
+        db.upsert_media_item(ep).await.expect("insert episode");
+    }
+
+    let mark = |id: Uuid, completed: bool| WatchProgress {
+        user_id: user.id,
+        media_item_id: id,
+        position_seconds: if completed { 2700 } else { 0 },
+        duration_seconds: 2700,
+        completed,
+        last_watched_at: Utc::now(),
+    };
+
+    assert!(
+        !db.is_series_watched(user.id, series.id)
+            .await
+            .expect("none watched")
+    );
+
+    db.upsert_watch_progress(&mark(episodes[0].id, true))
+        .await
+        .expect("ep1");
+    assert!(
+        !db.is_series_watched(user.id, series.id)
+            .await
+            .expect("one watched")
+    );
+
+    db.upsert_watch_progress(&mark(episodes[1].id, true))
+        .await
+        .expect("ep2");
+    assert!(
+        db.is_series_watched(user.id, series.id)
+            .await
+            .expect("all watched")
+    );
+
+    // Marking one episode as unwatched again clears the series badge.
+    db.upsert_watch_progress(&mark(episodes[1].id, false))
+        .await
+        .expect("ep2 unwatched");
+    assert!(
+        !db.is_series_watched(user.id, series.id)
+            .await
+            .expect("back to one")
+    );
+
+    // A series without any episode is never "watched".
+    let mut empty = sample_movie(lib.id, "Empty", 2024, "");
+    empty.kind = MediaKind::Series;
+    db.upsert_media_item(&empty)
+        .await
+        .expect("insert empty series");
+    assert!(
+        !db.is_series_watched(user.id, empty.id)
+            .await
+            .expect("empty")
+    );
+}

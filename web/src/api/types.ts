@@ -71,6 +71,8 @@ export interface Episode {
   synopsis: string;
   durationSeconds: number;
   progressSeconds?: number;
+  /** Set by the server: finished or marked as watched. */
+  watched?: boolean;
   /** The episode's own image (TMDB still or local thumbnail); falls back to the series image. */
   stillUrl?: string;
 }
@@ -110,6 +112,8 @@ export interface MediaItem {
   runtimeMinutes: number;
   durationSeconds: number;
   progressSeconds?: number;
+  /** Set by the server: finished or marked as watched (a series: every episode). */
+  watched?: boolean;
   rating: string;
   score: number;
   genres: string[];
