@@ -3,6 +3,19 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 6 — 2026-12-06 — Caramel 0.1.0 bêta 6
+
+Version 0.1.0 bêta 6 de Caramel.
+
+### Nouveautés
+
+- Rotate five titles in the home hero (#33)
+- Let Jellyfin clients (Infuse, Swiftfin) browse and play Caramel (#32)
+
+### Corrections
+
+- Open a movie page even when its credits come from the server (#34)
+
 ## 0.1.0 bêta 5 — 2026-12-06 — Caramel 0.1.0 bêta 5
 
 Version 0.1.0 bêta 5 de Caramel.
