@@ -291,6 +291,9 @@ pub struct EpisodeDto {
     pub duration_seconds: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress_seconds: Option<i64>,
+    /// The episode's own image; absent when there is none (the UI then shows the series image).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
