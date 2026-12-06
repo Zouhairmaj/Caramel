@@ -3,6 +3,21 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 5 — 2026-12-06 — Caramel 0.1.0 bêta 5
+
+Version 0.1.0 bêta 5 de Caramel.
+
+### Nouveautés
+
+- Add sign-in screen and sign out to the web UI (#28)
+
+### Corrections
+
+- Play the version with sound and keep accounts apart after sign-in changes (#31)
+- Show only the server's collections on the Collections screen (#30)
+- Play HEVC HLS without glitches and pick the version with playable audio (#27)
+- Show Caramel in DSM Package Center by dropping the beta flag (#26)
+
 ## 0.1.0 bêta 4 — 2026-12-05 — Caramel 0.1.0 bêta 4
 
 Version 0.1.0 bêta 4 de Caramel.
