@@ -247,20 +247,30 @@ export const router = createRouter({
 });
 
 // A write rejected because the session is gone sends the user to sign in, then back here.
+// The previous user's progress and settings are dropped only once the page that shows them
+// is gone: removing them first would blank it (and refetch) during the redirect.
+let expiryRedirect: Promise<void> | null = null;
 setUnauthorizedHandler(() => {
   queryClient.setQueryData(queryKeys.session, null);
-  // Drop the previous user's progress and settings, but only once the page that shows them
-  // is gone: removing them first would blank it (and refetch) during the redirect.
+  // A second rejected write during the redirect must not drop the data early.
+  if (expiryRedirect) return;
   const dropUserData = () =>
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
-  const { pathname, href } = router.state.location;
-  if (isPublicPath(pathname)) {
+  // The page on screen, not the one the router is already loading.
+  const shown = router.state.resolvedLocation ?? router.state.location;
+  if (isPublicPath(shown.pathname)) {
     dropUserData();
     return;
   }
-  void router
-    .navigate({ to: '/login', search: { redirect: href, reason: 'expired' } })
-    .then(dropUserData);
+  expiryRedirect = router
+    .navigate({ to: '/login', search: { redirect: shown.href, reason: 'expired' } })
+    .then(() => {
+      // If sign-in sent the user straight back (session restored elsewhere), keep the page.
+      if (isPublicPath(router.state.location.pathname)) dropUserData();
+    })
+    .finally(() => {
+      expiryRedirect = null;
+    });
 });
 
 declare module '@tanstack/react-router' {
