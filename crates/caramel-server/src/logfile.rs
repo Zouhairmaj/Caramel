@@ -51,6 +51,11 @@ pub struct RotatingFile {
     size: u64,
     max_bytes: u64,
     keep: usize,
+    /// Opens the live file after a rotation (replaceable in tests to inject failures).
+    reopen: fn(&Path) -> io::Result<File>,
+    /// Set when a failed rotation left the handle on a renamed file: further rotations
+    /// would move or delete the file being written, so they stop until restart.
+    rotation_disabled: bool,
 }
 
 impl RotatingFile {
@@ -69,6 +74,8 @@ impl RotatingFile {
             size,
             max_bytes: max_bytes.max(1),
             keep,
+            reopen: open_append,
+            rotation_disabled: false,
         };
         if log.size >= log.max_bytes {
             log.rotate()?;
@@ -101,7 +108,7 @@ impl RotatingFile {
         }
         let first = self.rotated_path(1);
         std::fs::rename(&self.path, &first)?;
-        match open_append(&self.path) {
+        match (self.reopen)(&self.path) {
             Ok(file) => {
                 self.file = file;
                 self.size = 0;
@@ -110,7 +117,17 @@ impl RotatingFile {
             Err(err) => {
                 // Put the live file back so the current handle keeps writing to
                 // `caramel.log` and the next rotation does not shift it away.
-                std::fs::rename(&first, &self.path)?;
+                if let Err(restore_err) = std::fs::rename(&first, &self.path) {
+                    // The handle now points at `.1`: never rotate again, or that file
+                    // would be moved and then deleted while it is being written.
+                    self.rotation_disabled = true;
+                    return Err(io::Error::new(
+                        restore_err.kind(),
+                        format!(
+                            "{err}; restoring the live file also failed: {restore_err}; rotation stopped until restart"
+                        ),
+                    ));
+                }
                 Err(err)
             }
         }
@@ -118,7 +135,8 @@ impl RotatingFile {
 
     /// Append one formatted log record, rotating first if it would exceed the limit.
     pub fn write_record(&mut self, buf: &[u8]) -> io::Result<()> {
-        if self.size > 0 && self.size + buf.len() as u64 > self.max_bytes {
+        if !self.rotation_disabled && self.size > 0 && self.size + buf.len() as u64 > self.max_bytes
+        {
             // A failed rotation must never stop logging: keep appending to the live file.
             if let Err(err) = self.rotate() {
                 let _ = writeln!(self.file, "caramel: log rotation failed: {err}");
@@ -296,42 +314,74 @@ mod tests {
         assert_eq!(read(&path), "old\nnew\n");
     }
 
-    #[cfg(unix)]
+    fn failing_open(_: &Path) -> io::Result<File> {
+        Err(io::Error::other("injected reopen failure"))
+    }
+
     #[test]
     fn failed_reopen_after_rename_restores_the_live_file() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().expect("tempdir");
-        let logs = dir.path().join("logs");
-        std::fs::create_dir(&logs).expect("mkdir");
-        let path = logs.join("caramel.log");
+        let path = dir.path().join("caramel.log");
+        std::fs::write(dir.path().join("caramel.log.1"), "older\n").expect("seed");
         let mut log = RotatingFile::open(&path, 10, 2).expect("open");
+        log.reopen = failing_open;
         log.write_record(b"first 1234\n").expect("write");
 
-        // Renames inside the directory still work, but creating a new file fails.
-        let mut perms = std::fs::metadata(&logs).expect("meta").permissions();
-        perms.set_mode(0o555);
-        std::fs::set_permissions(&logs, perms.clone()).expect("chmod");
-        let creation_blocked = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(logs.join("probe"))
-            .is_err();
-
+        // Rotation: `.1` shifts to `.2`, the live file is renamed to `.1`, the reopen
+        // fails, and the live file is renamed back.
         log.write_record(b"second 123\n").expect("write");
+        log.write_record(b"third 1234\n").expect("write");
 
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&logs, perms).expect("chmod back");
-
-        if !creation_blocked {
-            // Running as root: permissions do not apply, nothing to check.
-            return;
-        }
-        let live = read(&path);
+        let live = std::fs::read_to_string(&path).expect("live file exists");
         assert!(live.starts_with("first 1234\n"), "{live}");
-        assert!(live.contains("log rotation failed"), "{live}");
-        assert!(live.ends_with("second 123\n"), "{live}");
-        assert!(!logs.join("caramel.log.1").exists());
+        assert!(live.contains("injected reopen failure"), "{live}");
+        assert!(live.ends_with("third 1234\n"), "{live}");
+        assert!(!rotation_target_holds(&dir, "first"));
+        assert!(!log.rotation_disabled);
+
+        // Once reopening works again, rotation resumes normally.
+        log.reopen = open_append;
+        log.write_record(b"fourth 123\n").expect("write");
+        assert_eq!(read(&path), "fourth 123\n");
+        assert!(read(&dir.path().join("caramel.log.1")).ends_with("third 1234\n"));
+    }
+
+    fn rotation_target_holds(dir: &tempfile::TempDir, needle: &str) -> bool {
+        ["caramel.log.1", "caramel.log.2"]
+            .iter()
+            .any(|name| read(&dir.path().join(name)).contains(needle))
+    }
+
+    #[test]
+    fn failed_restore_stops_rotation_and_keeps_writing() {
+        fn remove_dir_then_fail(path: &Path) -> io::Result<File> {
+            // Make the restoring rename fail: its target directory disappears.
+            let dir = path.parent().expect("parent");
+            let moved = dir.with_extension("moved");
+            std::fs::rename(dir, &moved)?;
+            Err(io::Error::other("injected reopen failure"))
+        }
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("logs");
+        std::fs::create_dir(&dir).expect("mkdir");
+        let path = dir.join("caramel.log");
+        let mut log = RotatingFile::open(&path, 10, 2).expect("open");
+        log.reopen = remove_dir_then_fail;
+        log.write_record(b"first 1234\n").expect("write");
+        log.write_record(b"second 123\n").expect("write");
+        assert!(log.rotation_disabled);
+
+        // No more rotation: later records keep going to the same handle (now `.1`).
+        log.write_record(b"third 1234\n").expect("write");
+        let handle_file = root.path().join("logs.moved").join("caramel.log.1");
+        let content = read(&handle_file);
+        assert!(content.starts_with("first 1234\n"), "{content}");
+        assert!(
+            content.contains("rotation stopped until restart"),
+            "{content}"
+        );
+        assert!(content.ends_with("third 1234\n"), "{content}");
     }
 
     #[test]
