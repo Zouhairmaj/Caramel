@@ -8,10 +8,13 @@ import { orderCastWithDirectorFirst, type CastMember, type MediaItem } from '@/a
 
 export interface ExtendedCredit {
   id?: string;
-  name: string;
+  /** Older/extended payloads use `name`; the server's raw credits use `person_name`. */
+  name?: string;
+  person_name?: string;
   role?: string;
   job?: string;
-  character?: string;
+  character?: string | null;
+  character_name?: string | null;
   profileUrl?: string;
   photoUrl?: string;
   isDirectorOrCreator?: boolean;
@@ -69,22 +72,26 @@ export function getOrderedCast(item: MediaItem): CastViewModel[] {
   const ext = item as ExtendedMediaRecord;
   const rawList: CastViewModel[] = [];
 
-  if (Array.isArray(ext.credits) && ext.credits.length > 0) {
+  if (Array.isArray(ext.credits)) {
     for (let i = 0; i < ext.credits.length; i += 1) {
       const c = ext.credits[i];
+      const rawName = c?.name ?? c?.person_name;
+      const name = typeof rawName === 'string' ? rawName.trim() : '';
+      // A credit without a usable name can't be shown; skip it instead of crashing the page.
+      if (!name) continue;
       const role = c.role ?? c.job ?? 'Actor';
       const roleLower = role.toLowerCase();
-      const initials = c.name
+      const initials = name
         .split(/\s+/)
         .map((w) => w[0] ?? '')
         .join('')
         .slice(0, 2)
         .toUpperCase();
       rawList.push({
-        id: c.id ?? `credit-${i}-${c.name}`,
-        name: c.name,
+        id: c.id ?? `credit-${i}-${name}`,
+        name,
         role,
-        character: c.character,
+        character: c.character ?? c.character_name ?? undefined,
         isDirectorOrCreator:
           c.isDirectorOrCreator || roleLower.includes('director') || roleLower.includes('creator'),
         initials: initials || '??',
@@ -92,8 +99,9 @@ export function getOrderedCast(item: MediaItem): CastViewModel[] {
         photoUrl: c.photoUrl ?? c.profileUrl,
       });
     }
-  } else {
-    for (const member of item.cast) {
+  }
+  if (rawList.length === 0) {
+    for (const member of item.cast ?? []) {
       const mExt = member as CastMember & { photoUrl?: string; profileUrl?: string };
       rawList.push({
         ...member,
