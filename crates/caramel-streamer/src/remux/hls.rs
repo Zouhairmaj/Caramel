@@ -220,7 +220,14 @@ impl HlsSession {
         {
             // Matroska carries no `dac3`/`dec3`: describe the real layout from the first
             // syncframe, otherwise players assume stereo (5.1 shown as 2.0).
-            if let Some(ac3) = probe_first_ac3_access_unit(path, &index, &segments, audio) {
+            // If no syncframe is found early in the file, fall back to the container's
+            // channel count so the conversion still happens (decoding is per segment anyway).
+            let eac3 = audio.codec == MkvCodec::Eac3;
+            let ac3 =
+                probe_first_ac3_access_unit(path, &index, &segments, audio).unwrap_or_else(|| {
+                    Ac3Config::from_container(audio.channels, audio.sample_rate, eac3)
+                });
+            {
                 if audio.codec_private.is_empty() {
                     audio.codec_private.clone_from(&ac3.specific_box);
                 }

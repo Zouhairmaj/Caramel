@@ -111,7 +111,7 @@ fn push_interleaved(
                     out.push(chans[idx][i]);
                 }
             }
-            (1, _) => out.push(chans[0][i]),
+            (1, (1, _, _)) => out.push(chans[0][i]),
             (2, (_, _, 1)) => {
                 out.push(chans[0][i]);
                 out.push(chans[0][i]);
@@ -372,6 +372,28 @@ mod tests {
         push_interleaved(&mut out, &[vec![0.5; 4], vec![-0.5; 4]], stereo, &layout);
         assert_eq!(out.len(), 4 * 6);
         assert!(out[0] > 0.0 && out[2] < 0.0 && out[1] == 0.0);
+    }
+
+    #[test]
+    fn mono_output_mixes_a_later_51_section_including_centre() {
+        let layout = OpusLayout::for_source(1, false);
+        let surround = SourceLayout {
+            acmod: 7,
+            lfeon: true,
+        };
+        // WAV order L R C LFE Ls Rs: only the centre (dialogue) carries signal.
+        let chans = vec![
+            vec![0.0],
+            vec![0.0],
+            vec![0.8],
+            vec![0.0],
+            vec![0.0],
+            vec![0.0],
+        ];
+        let mut out = Vec::new();
+        push_interleaved(&mut out, &chans, surround, &layout);
+        assert_eq!(out.len(), 1);
+        assert!(out[0] > 0.1, "centre lost in mono mix: {}", out[0]);
     }
 
     #[test]

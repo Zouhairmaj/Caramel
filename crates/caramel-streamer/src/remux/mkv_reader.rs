@@ -713,24 +713,36 @@ impl MkvIndex {
             return Ok(());
         }
 
-        let per_frame_dur_ns = block_duration_ns
+        let explicit_dur_ns = block_duration_ns
             .map(|d| d / count)
-            .or(track.default_duration_ns)
-            .or_else(|| {
-                // Laced audio without BlockDuration/DefaultDuration: fall back to the codec's
-                // frame length so laced frames do not all share the block timestamp.
+            .or(track.default_duration_ns);
+        let sample_rate = u64::from(track.sample_rate.unwrap_or(48_000).max(1));
+
+        let mut offset_ns = 0u64;
+        for (i, frame_slice) in slices.into_iter().enumerate() {
+            // Laced audio without BlockDuration/DefaultDuration: use the codec's frame length so
+            // laced frames do not all share the block timestamp. E-AC-3 syncframes carry 1, 2,
+            // 3 or 6 blocks of 256 samples, read from each frame's header.
+            let frame_dur_ns = explicit_dur_ns.or_else(|| {
                 let samples = match (track.kind, &track.codec) {
                     (TrackKind::Audio, MkvCodec::Aac) => 1024,
-                    (TrackKind::Audio, MkvCodec::Ac3 | MkvCodec::Eac3) => 1536,
+                    (TrackKind::Audio, MkvCodec::Ac3) => 1536,
+                    (TrackKind::Audio, MkvCodec::Eac3) => {
+                        let mut head = [0u8; 5];
+                        let prefix = &track.header_strip_bytes;
+                        for (dst, src) in
+                            head.iter_mut().zip(prefix.iter().chain(frame_slice.iter()))
+                        {
+                            *dst = *src;
+                        }
+                        u64::from(crate::remux::ac3::eac3_frame_samples(&head).unwrap_or(1536))
+                    }
                     _ => return None,
                 };
-                let sr = u64::from(track.sample_rate.unwrap_or(48_000).max(1));
-                Some(samples * 1_000_000_000 / sr)
+                Some(samples * 1_000_000_000 / sample_rate)
             });
-
-        for (i, frame_slice) in slices.into_iter().enumerate() {
-            let pts_ns =
-                base_pts_ns.saturating_add(per_frame_dur_ns.unwrap_or(0).saturating_mul(i as u64));
+            let pts_ns = base_pts_ns.saturating_add(offset_ns);
+            offset_ns = offset_ns.saturating_add(frame_dur_ns.unwrap_or(0));
             if !window.accepts(track.kind, pts_ns, is_keyframe && i == 0) {
                 continue;
             }
@@ -745,7 +757,7 @@ impl MkvIndex {
                 track_number: track_num,
                 kind: track.kind,
                 pts_ns,
-                duration_ns: per_frame_dur_ns,
+                duration_ns: frame_dur_ns,
                 is_keyframe: is_keyframe && i == 0,
                 data,
             });

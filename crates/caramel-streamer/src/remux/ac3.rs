@@ -34,6 +34,50 @@ pub struct Ac3Config {
     pub lfeon: bool,
 }
 
+impl Ac3Config {
+    /// Fallback built from the Matroska track header when no syncframe could be read early
+    /// enough: the layout follows the container's channel count (6 = 3/2 + LFE, 5 = 3/2,
+    /// 1 = mono, anything else stereo).
+    #[must_use]
+    pub fn from_container(channels: u16, sample_rate: u32, eac3: bool) -> Self {
+        let (acmod, lfeon) = match channels {
+            1 => (1u8, false),
+            5 => (7, false),
+            6.. => (7, true),
+            _ => (2, false),
+        };
+        let fscod: u8 = match sample_rate {
+            44_100 => 1,
+            32_000 => 2,
+            _ => 0,
+        };
+        let specific_box = if eac3 {
+            // data_rate unknown (0), one independent substream, bsid 16, no dependents.
+            vec![
+                0,
+                0,
+                (fscod << 6) | (16 << 1),
+                (acmod << 1) | u8::from(lfeon),
+                0,
+            ]
+        } else {
+            let packed: u32 = (u32::from(fscod) << 22)
+                | (8 << 17)
+                | (u32::from(acmod) << 11)
+                | (u32::from(lfeon) << 10);
+            vec![(packed >> 16) as u8, (packed >> 8) as u8, packed as u8]
+        };
+        Self {
+            specific_box,
+            channels: ACMOD_CHANNELS[usize::from(acmod)] + u16::from(lfeon),
+            sample_rate,
+            samples_per_block: 1536,
+            acmod,
+            lfeon,
+        }
+    }
+}
+
 /// Minimal MSB-first bit reader over a byte slice.
 struct Bits<'a> {
     data: &'a [u8],
@@ -189,9 +233,42 @@ fn parse_eac3_frame(data: &[u8]) -> Option<Eac3Frame> {
     })
 }
 
-/// Channels carried by each `chan_loc` bit, most significant first (TS 102 366 Table F.6.1):
+/// Channels carried by `chan_loc` bit `i`, least significant first (TS 102 366 Table F.6.1):
 /// Lc/Rc, Lrs/Rrs, Cs, Ts, Lsd/Rsd, Lw/Rw, Lvh/Rvh, Cvh, LFE2.
 const CHAN_LOC_CHANNELS: [u16; 9] = [2, 2, 1, 1, 2, 2, 2, 1, 1];
+
+/// Translates a dependent substream's `chanmap` (Annex E Table E.1.4, flag `k` at bit `15 - k`)
+/// into `chan_loc` bits (Table F.6.1). Flags 5 to 12 (Lc/Rc .. Cvh) map to bits 0 to 7, flag 14
+/// (LFE2) to bit 8; flag 13 (Lts/Rts) has no `chan_loc` bit. Same translation as FFmpeg's
+/// `movenc`.
+fn chanmap_to_chan_loc(chanmap: u16) -> u16 {
+    let mut loc = 0u16;
+    for j in 0..8 {
+        if (chanmap >> (10 - j)) & 1 == 1 {
+            loc |= 1 << j;
+        }
+    }
+    if (chanmap >> 1) & 1 == 1 {
+        loc |= 1 << 8;
+    }
+    loc
+}
+
+/// PCM samples per channel in an E-AC-3 syncframe, from its first 5 bytes (`numblkscod`).
+/// Returns `None` if `head` is not an E-AC-3 syncframe.
+#[must_use]
+pub fn eac3_frame_samples(head: &[u8]) -> Option<u32> {
+    if head.len() < 5 || head[0] != 0x0B || head[1] != 0x77 {
+        return None;
+    }
+    let fscod = head[4] >> 6;
+    let blocks = if fscod == 3 {
+        6
+    } else {
+        EAC3_BLOCKS[usize::from((head[4] >> 4) & 0x03)]
+    };
+    Some(u32::from(blocks) * 256)
+}
 
 fn parse_eac3(data: &[u8]) -> Option<Ac3Config> {
     let mut offset = 0usize;
@@ -214,7 +291,7 @@ fn parse_eac3(data: &[u8]) -> Option<Ac3Config> {
             (Some(_), false) => {
                 num_dep_sub = num_dep_sub.saturating_add(1);
                 if let Some(map) = frame.chanmap {
-                    chan_loc |= (map >> 5) & 0x1FF;
+                    chan_loc |= chanmap_to_chan_loc(map);
                 }
             }
         }
@@ -248,7 +325,7 @@ fn parse_eac3(data: &[u8]) -> Option<Ac3Config> {
     }
 
     let dep_channels: u16 = (0..9)
-        .filter(|i| chan_loc & (0x100 >> i) != 0)
+        .filter(|i| chan_loc & (1 << i) != 0)
         .map(|i| CHAN_LOC_CHANNELS[i])
         .sum();
 
@@ -343,6 +420,39 @@ mod tests {
         assert_eq!(cfg.channels, 8);
         assert_eq!(cfg.specific_box.len(), 6);
         assert_eq!(cfg.specific_box[4] >> 1, 1); // num_dep_sub
+        // chan_loc = Lrs/Rrs = bit 1 (0x002), split over the last 9 bits of the box.
+        let chan_loc = (u16::from(cfg.specific_box[4] & 1) << 8) | u16::from(cfg.specific_box[5]);
+        assert_eq!(chan_loc, 0x002);
+    }
+
+    #[test]
+    fn chanmap_translation_matches_table_f61() {
+        assert_eq!(chanmap_to_chan_loc(1 << (15 - 5)), 0x001); // Lc/Rc
+        assert_eq!(chanmap_to_chan_loc(1 << (15 - 6)), 0x002); // Lrs/Rrs
+        assert_eq!(chanmap_to_chan_loc(1 << (15 - 12)), 0x080); // Cvh
+        assert_eq!(chanmap_to_chan_loc(1 << (15 - 13)), 0x000); // Lts/Rts: no bit
+        assert_eq!(chanmap_to_chan_loc(1 << (15 - 14)), 0x100); // LFE2
+        // L C R Ls Rs LFE never reach chan_loc.
+        assert_eq!(chanmap_to_chan_loc(0xF801), 0);
+    }
+
+    #[test]
+    fn lc_rc_dependent_pair_counts_two_channels() {
+        let mut au = eac3_frame(0, 7, 1, None, 1024);
+        au.extend(eac3_frame(1, 2, 0, Some(1 << (15 - 5)), 512));
+        assert_eq!(parse_access_unit(&au, true).unwrap().channels, 8);
+    }
+
+    #[test]
+    fn eac3_frame_samples_reads_block_count() {
+        assert_eq!(
+            eac3_frame_samples(&eac3_frame(0, 7, 1, None, 64)[..5]),
+            Some(1536)
+        );
+        let mut one_block = eac3_frame(0, 7, 1, None, 64);
+        one_block[4] &= !0x30; // numblkscod = 0
+        assert_eq!(eac3_frame_samples(&one_block[..5]), Some(256));
+        assert_eq!(eac3_frame_samples(&[0u8; 5]), None);
     }
 
     #[test]
