@@ -260,14 +260,13 @@ export const caramelApi = {
     }
   },
 
-  /** Throws unless the server cleared the session cookie (it is HttpOnly and lasts 30 days). */
+  /**
+   * Throws unless the server cleared the session cookie (it is HttpOnly and lasts 30 days).
+   * No preview fallback: after a reload with the NAS down, the tab cannot tell an outage from
+   * the offline preview, and pretending the sign-out worked would bring the user back later.
+   */
   async logout(): Promise<void> {
-    try {
-      await fetchJson<void>('/auth/logout', { method: 'POST' });
-    } catch (err) {
-      if (isUnavailableError(err) && (await isOfflinePreview())) return;
-      throw err;
-    }
+    await fetchJson<void>('/auth/logout', { method: 'POST' });
   },
 
   async getServerStatus(): Promise<ServerStatus> {

@@ -153,6 +153,14 @@ describe('caramelApi auth', () => {
     await expect(caramelApi.logout()).rejects.toThrow();
   });
 
+  it('reports a failed sign-out when the server is down from the first request', async () => {
+    const down = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    mockServer({ 'POST /api/v1/auth/logout': down });
+    await expect(caramelApi.logout()).rejects.toThrow();
+  });
+
   it('keeps treating a server that answered once as real when it goes down', async () => {
     mockServer({
       'GET /api/v1/system/status': () => json(200, { version: '0.1.0', onboardingCompleted: true }),

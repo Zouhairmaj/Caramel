@@ -36,12 +36,15 @@ export function useSession() {
 export function useLogin() {
   const queryClient = useQueryClient();
   return useMutation({
+    // The NAS is on the LAN: a browser that reports offline must not pause sign-in.
+    networkMode: 'always',
     mutationFn: ({ username, password }: { username: string; password: string }) =>
       caramelApi.login(username, password),
     onSuccess: (user) => {
+      // Drop data cached for a previous account (progress, settings) before the new
+      // user's views mount, so it never flashes; it refetches for this user.
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
       queryClient.setQueryData(queryKeys.session, user);
-      // Per-user data (progress, settings) was fetched anonymously: refresh it.
-      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
     },
   });
 }
@@ -49,6 +52,7 @@ export function useLogin() {
 export function useLogout() {
   const queryClient = useQueryClient();
   return useMutation({
+    networkMode: 'always',
     mutationFn: () => caramelApi.logout(),
     // Only once the server cleared the cookie: otherwise the next visitor would still be signed in.
     onSuccess: async () => {
