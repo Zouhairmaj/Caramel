@@ -27,7 +27,7 @@ const MAX_LIMIT: usize = 2_000;
 pub struct JfQuery(HashMap<String, String>);
 
 impl JfQuery {
-    fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+    pub(crate) fn from_pairs(pairs: Vec<(String, String)>) -> Self {
         Self(
             pairs
                 .into_iter()
@@ -36,7 +36,7 @@ impl JfQuery {
         )
     }
 
-    fn get(&self, key: &str) -> Option<&str> {
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
         self.0.get(key).map(|s| s.trim()).filter(|s| !s.is_empty())
     }
 
@@ -64,10 +64,10 @@ impl JfQuery {
     }
 }
 
-type Params = Query<Vec<(String, String)>>;
+pub(crate) type Params = Query<Vec<(String, String)>>;
 
 /// Item kinds requested by `IncludeItemTypes` / `MediaTypes` (only the ones Caramel has).
-fn requested_kinds(q: &JfQuery) -> Option<Vec<MediaKind>> {
+pub(crate) fn requested_kinds(q: &JfQuery) -> Option<Vec<MediaKind>> {
     let types = q.list("includeitemtypes");
     if !types.is_empty() {
         let kinds = types
@@ -297,6 +297,7 @@ impl<'s> Catalog<'s> {
         } else {
             (Vec::new(), Vec::new())
         };
+        // Cast only on item details: in lists it would cost one query per item.
         let credits: Vec<PersonCredit> = if detail {
             self.state.db.list_media_credits(item.id).await?
         } else {
@@ -432,6 +433,15 @@ async fn query_items(
     }
     let kinds = requested_kinds(q);
     let recursive = q.bool("recursive").unwrap_or(false);
+    // Like Jellyfin, `/Items` without a parent lists the top of the tree: the libraries.
+    // Jellyfin 10.11.11 ignores type filters and paging there, so does Caramel.
+    if !recursive
+        && ["ids", "searchterm", "parentid"]
+            .iter()
+            .all(|k| q.get(k).is_none())
+    {
+        return views_impl(state).await;
+    }
 
     // Collection-type views first: an id that is a library returns its view.
     let mut items: Vec<MediaItem> = if let Some(ids) = q.get("ids") {
@@ -487,6 +497,9 @@ async fn query_items(
                 .db
                 .list_media_items_of_kinds(Some(parent_id), &wanted)
                 .await?
+        } else if state.db.get_media_item(parent_id).await?.is_none() {
+            // Jellyfin refuses a parent it does not know (checked on 10.11.11).
+            return Err(ApiError::bad_request("unknown ParentId"));
         } else if recursive {
             let mut out = catalog.episodes_under(parent_id).await?;
             if kinds
@@ -594,6 +607,33 @@ pub async fn views(
     JellyfinUser(_user): JellyfinUser,
 ) -> ApiResult<Json<QueryResult<BaseItemDto>>> {
     Ok(Json(views_impl(&state).await?))
+}
+
+/// `GET /Library/VirtualFolders` — the libraries with their folders on disk (admins only).
+pub async fn virtual_folders(
+    State(state): State<AppState>,
+    JellyfinUser(user): JellyfinUser,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    if user.role != caramel_core::UserRole::Admin {
+        return Err(ApiError::forbidden("administrator access required"));
+    }
+    let folders = state
+        .db
+        .list_libraries()
+        .await?
+        .into_iter()
+        .map(|library| {
+            let view = build_view("", &library, 0);
+            serde_json::json!({
+                "Name": library.name,
+                "Locations": [library.root_path],
+                "CollectionType": view.collection_type,
+                "ItemId": view.id,
+                "RefreshStatus": "Idle",
+            })
+        })
+        .collect();
+    Ok(Json(folders))
 }
 
 /// `GET /Users/{userId}/Views`
@@ -761,6 +801,16 @@ pub async fn next_up(
             })
             .max();
         let Some((at, idx)) = last_played else {
+            // Nothing watched yet: Jellyfin offers the first episode, but only when
+            // asked about this very series.
+            if only_series.is_some()
+                && let Some(first) = regular.iter().find(|id| !catalog.is_played(**id))
+            {
+                picks.push((
+                    tv.items[first].clone(),
+                    chrono::DateTime::<chrono::Utc>::MIN_UTC,
+                ));
+            }
             continue;
         };
         if let Some(next) = regular[idx + 1..]
@@ -781,13 +831,22 @@ pub async fn next_up(
     }))
 }
 
+/// Id of an existing item, for `/Shows/{id}/…`: `404` when it is unknown, like Jellyfin.
+async fn require_series(state: &AppState, raw_id: &str) -> ApiResult<Uuid> {
+    let id = parse_id(raw_id)?;
+    if state.db.get_media_item(id).await?.is_none() {
+        return Err(ApiError::not_found("series not found"));
+    }
+    Ok(id)
+}
+
 /// `GET /Shows/{id}/Seasons`
 pub async fn seasons(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Json<QueryResult<BaseItemDto>>> {
-    let series_id = parse_id(&id)?;
+    let series_id = require_series(&state, &id).await?;
     let mut catalog = Catalog::load(&state, user.id).await?;
     let seasons: Vec<MediaItem> = catalog
         .children(series_id)
@@ -812,7 +871,7 @@ pub async fn episodes(
     Query(params): Params,
 ) -> ApiResult<Json<QueryResult<BaseItemDto>>> {
     let q = JfQuery::from_pairs(params);
-    let series_id = parse_id(&id)?;
+    let series_id = require_series(&state, &id).await?;
     let mut catalog = Catalog::load(&state, user.id).await?;
     let mut episodes = match q.get("seasonid") {
         Some(raw) => catalog.episodes_under(parse_id(raw)?).await?,
@@ -820,9 +879,6 @@ pub async fn episodes(
     };
     if let Some(season) = q.get("season").and_then(|s| s.parse::<i32>().ok()) {
         episodes.retain(|e| e.season_number == Some(season));
-    }
-    if let Some(played) = q.bool("isplayed") {
-        episodes.retain(|e| catalog.is_played(e.id) == played);
     }
     if let Some(start) = q
         .get("startitemid")

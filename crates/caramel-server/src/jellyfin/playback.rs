@@ -300,6 +300,17 @@ async fn set_played(
     let mut data = UserItemDataDto::from_progress(item.id, progress.as_ref());
     data.played = played;
     data.play_count = i32::from(played);
+    if matches!(item.kind, MediaKind::Series | MediaKind::Season) {
+        let episodes = targets
+            .iter()
+            .filter(|t| t.kind == MediaKind::Episode)
+            .count();
+        data.unplayed_item_count = Some(if played {
+            0
+        } else {
+            i32::try_from(episodes).unwrap_or(i32::MAX)
+        });
+    }
     Ok(Json(data))
 }
 
