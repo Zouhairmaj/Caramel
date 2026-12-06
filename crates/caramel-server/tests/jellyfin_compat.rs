@@ -632,8 +632,14 @@ async fn playback_stream_and_progress() {
     let info: Value = serde_json::from_slice(&body).unwrap();
     let source = &info["MediaSources"][0];
     assert_eq!(source["Id"], jf(fx.movie_file));
-    let stream_url = source["DirectStreamUrl"].as_str().unwrap().to_owned();
-    assert!(stream_url.starts_with(&format!("/Videos/{}/stream.mkv", jf(fx.movie))));
+    // Jellyfin 10.11 no longer sends `DirectStreamUrl`: clients build the URL themselves.
+    assert!(source.get("DirectStreamUrl").is_none());
+    assert_eq!(source["Container"], "mkv");
+    let stream_url = format!(
+        "/Videos/{}/stream.mkv?Static=true&MediaSourceId={}",
+        jf(fx.movie),
+        jf(fx.movie_file)
+    );
 
     // Direct Play with a Range request and the token in the query string.
     let (status, body) = send(
@@ -836,4 +842,147 @@ async fn empty_seasons_and_tied_episodes() {
         assert_eq!(eps["Items"][0]["Id"], jf(tied[0]));
         assert_eq!(eps["Items"][1]["Id"], jf(tied[1]));
     }
+}
+
+/// A call that matches no route gets a JSON 404, never the web page: only a browser
+/// opening a page (`Accept: text/html`) is served `index.html`.
+#[tokio::test]
+async fn unknown_routes_answer_json_not_the_web_page() {
+    let fx = fixture().await;
+    let (token, _) = sign_in(&fx.app).await;
+
+    let request = |method: Method, uri: &str, accept: Option<&str>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("X-Emby-Token", &token);
+        if let Some(accept) = accept {
+            builder = builder.header(header::ACCEPT, accept);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+
+    for (method, uri) in [
+        (Method::GET, "/Unknown/Route"),
+        (Method::GET, "/Items/Unknown/Deeper/Path"),
+        (Method::GET, "/LiveTv/Timers"),
+        (Method::GET, "/Playlists/abc"),
+        (Method::POST, "/UserFavoriteItems/abc"),
+        (Method::POST, "/movies"),
+        (Method::GET, "/socket"),
+        (Method::GET, "/emby/Unknown"),
+    ] {
+        for accept in [None, Some("application/json"), Some("*/*")] {
+            let res = fx
+                .app
+                .clone()
+                .oneshot(request(method.clone(), uri, accept))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+            let content_type = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            assert!(
+                content_type.starts_with("application/json"),
+                "{method} {uri}: {content_type}"
+            );
+        }
+    }
+
+    // A browser opening a page of the web app still gets it.
+    for uri in ["/movies", "/shows", "/media/abc", "/settings"] {
+        let res = fx
+            .app
+            .clone()
+            .oneshot(request(Method::GET, uri, Some("text/html,*/*;q=0.8")))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        let content_type = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(
+            content_type.starts_with("text/html"),
+            "{uri}: {content_type}"
+        );
+    }
+}
+
+/// Old clients prefix every call with `/emby` (or `/mediabrowser`); Jellyfin accepts it.
+#[tokio::test]
+async fn legacy_base_paths_and_extra_endpoints() {
+    let fx = fixture().await;
+    let (token, _) = sign_in(&fx.app).await;
+
+    let public = get_json(&fx.app, "/emby/System/Info/Public", "").await;
+    assert_eq!(public["ProductName"], "Jellyfin Server");
+    let views = get_json(&fx.app, "/mediabrowser/UserViews", &token).await;
+    assert_eq!(views["TotalRecordCount"], 2);
+
+    // A plain `/Items` lists the libraries, like `/UserViews`.
+    let root = get_json(&fx.app, "/Items", &token).await;
+    assert_eq!(root["TotalRecordCount"], 2);
+    assert_eq!(root["Items"][0]["Type"], "CollectionFolder");
+
+    // Called by every open-source client around playback.
+    let segments = get_json(&fx.app, &format!("/MediaSegments/{}", jf(fx.movie)), &token).await;
+    assert_eq!(
+        segments,
+        json!({"Items": [], "TotalRecordCount": 0, "StartIndex": 0})
+    );
+
+    let filters = get_json(&fx.app, "/Items/Filters?IncludeItemTypes=Movie", &token).await;
+    assert_eq!(filters["Years"], json!([2024]));
+    let counts = get_json(&fx.app, "/Items/Counts", &token).await;
+    assert_eq!(counts["MovieCount"], 1);
+    assert_eq!(counts["EpisodeCount"], 2);
+
+    // Malformed ids are a 400, unknown ones a 404, as on Jellyfin.
+    for (uri, expected) in [
+        ("/Items/not-an-id", StatusCode::BAD_REQUEST),
+        (
+            "/Items/11111111222233334444555555555555",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/Shows/11111111222233334444555555555555/Seasons",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/Items?ParentId=11111111222233334444555555555555",
+            StatusCode::BAD_REQUEST,
+        ),
+        ("/Playback/BitrateTest?size=0", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _) = send(
+            &fx.app,
+            Request::builder()
+                .uri(uri)
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, expected, "{uri}");
+    }
+
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/Playback/BitrateTest?size=70000")
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.len(), 70_000);
+
+    // Nothing watched: Next Up for one series starts at its first episode.
+    let next = get_json(
+        &fx.app,
+        &format!("/Shows/NextUp?SeriesId={}", jf(fx.series)),
+        &token,
+    )
+    .await;
+    assert_eq!(next["Items"][0]["Id"], jf(fx.episodes[0]));
+    let next = get_json(&fx.app, "/Shows/NextUp", &token).await;
+    assert_eq!(next["TotalRecordCount"], 0);
 }

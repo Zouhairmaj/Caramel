@@ -450,6 +450,7 @@ async fn full_server_e2e_flow() {
             .oneshot(
                 Request::builder()
                     .uri(spa_path)
+                    .header(header::ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
                     .body(Body::empty())
                     .unwrap(),
             )
