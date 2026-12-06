@@ -140,11 +140,11 @@ pub fn person_photo_filename(profile_path: &str) -> Option<String> {
         trimmed.strip_prefix('/')?
     };
     let (stem, ext) = tmdb_path.rsplit_once('.')?;
-    let ext = ext.to_ascii_lowercase();
+    // TMDB paths are case-sensitive and always lowercase-extension; keep them exact.
     if stem.is_empty()
         || stem.len() > 64
         || !stem.bytes().all(|b| b.is_ascii_alphanumeric())
-        || !matches!(ext.as_str(), "jpg" | "jpeg" | "png")
+        || !matches!(ext, "jpg" | "jpeg" | "png")
     {
         return None;
     }
@@ -500,6 +500,7 @@ mod tests {
             "/a/b.jpg",
             "/abc.gif",
             "/abc-def.jpg",
+            "/abc.JPG",
             "https://example.com/t/p/w185/abc.jpg",
             "/home/me/actor.jpg",
             "actor.jpg",

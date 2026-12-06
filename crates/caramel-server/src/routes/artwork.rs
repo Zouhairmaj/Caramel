@@ -7,6 +7,11 @@ use axum::response::Response;
 
 use caramel_metadata::cache::encode_resized_webp;
 use caramel_metadata::{TmdbClient, TmdbConfig};
+use std::collections::VecDeque;
+use std::sync::Mutex as StdMutex;
+use std::time::{Duration, Instant};
+
+use tokio::sync::{Mutex, Semaphore};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -58,6 +63,63 @@ pub async fn serve_artwork(
     Ok(response)
 }
 
+/// At most this many person photo downloads run at once.
+static PERSON_PHOTO_DOWNLOADS: Semaphore = Semaphore::const_new(3);
+
+/// One TMDB client reused across photo downloads (one TLS pool, shared request pacing),
+/// rebuilt only when the configured API key changes.
+static TMDB_CLIENT: Mutex<Option<(String, TmdbClient)>> = Mutex::const_new(None);
+
+/// Photos that recently failed to download are not retried for this long.
+const PERSON_PHOTO_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+/// Bound on remembered failures (oldest are dropped first).
+const PERSON_PHOTO_FAILURES_MAX: usize = 512;
+
+/// Recently failed person photo filenames, so a missing image doesn't hit TMDB on every view.
+static PERSON_PHOTO_FAILURES: StdMutex<VecDeque<(String, Instant)>> =
+    StdMutex::new(VecDeque::new());
+
+fn recently_failed(filename: &str) -> bool {
+    let Ok(mut failures) = PERSON_PHOTO_FAILURES.lock() else {
+        return false;
+    };
+    while failures
+        .front()
+        .is_some_and(|(_, at)| at.elapsed() >= PERSON_PHOTO_RETRY_AFTER)
+    {
+        failures.pop_front();
+    }
+    failures.iter().any(|(name, _)| name == filename)
+}
+
+fn remember_failure(filename: &str) {
+    if let Ok(mut failures) = PERSON_PHOTO_FAILURES.lock() {
+        if failures.len() >= PERSON_PHOTO_FAILURES_MAX {
+            failures.pop_front();
+        }
+        failures.push_back((filename.to_owned(), Instant::now()));
+    }
+}
+
+async fn shared_tmdb_client(api_key: String) -> Option<TmdbClient> {
+    let mut slot = TMDB_CLIENT.lock().await;
+    if let Some((key, client)) = slot.as_ref()
+        && *key == api_key
+    {
+        return Some(client.clone());
+    }
+    match TmdbClient::new(TmdbConfig::new(api_key.clone())) {
+        Ok(client) => {
+            *slot = Some((api_key, client.clone()));
+            Some(client)
+        }
+        Err(err) => {
+            warn!(error = %err, "failed to build TMDB client for person photo");
+            None
+        }
+    }
+}
+
 /// Person photos are downloaded lazily: the first time a cast photo is requested, fetch it
 /// from TMDB, convert it to WebP and keep it in the artwork cache. This also fills photos for
 /// libraries scanned before photos existed, without a rescan. Returns `None` (→ 404, the UI
@@ -66,13 +128,33 @@ pub async fn serve_artwork(
 async fn fetch_person_photo(state: &AppState, filename: &str) -> Option<Vec<u8>> {
     let tmdb_path = person_photo_tmdb_path(filename)?;
     let api_key = load_tmdb_api_key(&state.data_dir)?;
-    let client = match TmdbClient::new(TmdbConfig::new(api_key)) {
-        Ok(c) => c,
+    if recently_failed(filename) {
+        return None;
+    }
+
+    // Only fetch photos of people credited in this library: the name alone must not let
+    // anyone make the server download (and keep) arbitrary TMDB images.
+    match state
+        .db
+        .credit_profile_file_exists(tmdb_path.trim_start_matches('/'))
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return None,
         Err(err) => {
-            warn!(error = %err, "failed to build TMDB client for person photo");
+            warn!(error = %err, "failed to look up person photo credit");
             return None;
         }
-    };
+    }
+
+    // A handful of downloads at a time; a request that waited re-checks the cache first,
+    // so concurrent views of the same cast fetch each photo once.
+    let _permit = PERSON_PHOTO_DOWNLOADS.acquire().await.ok()?;
+    if let Ok(bytes) = tokio::fs::read(state.artwork_dir().join(filename)).await {
+        return Some(bytes);
+    }
+
+    let client = shared_tmdb_client(api_key).await?;
     let raw = match client
         .download_image(&tmdb_path, PERSON_PHOTO_TMDB_SIZE)
         .await
@@ -80,6 +162,7 @@ async fn fetch_person_photo(state: &AppState, filename: &str) -> Option<Vec<u8>>
         Ok(bytes) => bytes,
         Err(err) => {
             warn!(path = %tmdb_path, error = %err, "failed to download person photo");
+            remember_failure(filename);
             return None;
         }
     };
@@ -91,6 +174,7 @@ async fn fetch_person_photo(state: &AppState, filename: &str) -> Option<Vec<u8>>
         Ok(Ok(webp)) => webp,
         Ok(Err(err)) => {
             warn!(path = %tmdb_path, error = %err, "failed to convert person photo to WebP");
+            remember_failure(filename);
             return None;
         }
         Err(err) => {

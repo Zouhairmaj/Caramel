@@ -144,7 +144,7 @@ export function MediaDetailPage() {
       {/* Full-bleed Backdrop Hero (exact Kite 3.1 Movie / 3.2 Series) */}
       {/* No z-index here: the content below (cast heading) must paint over the faded
           backdrop, while the actions row keeps its own z-30 so its menu stays on top. */}
-      <section className="relative h-[780px] w-full">
+      <section className="relative flex min-h-[780px] w-full">
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
           <MediaArtwork
             src={getMediaBackdropUrl(media)}
@@ -157,9 +157,10 @@ export function MediaDetailPage() {
           <div className="kite-veil-bottom absolute inset-0" />
         </div>
 
-        <div className="relative h-full w-full px-6 md:px-12">
-          {/* Title block centred vertically between the navbar and the cast overlap. */}
-          <div className="flex h-full max-w-[640px] flex-col items-start justify-center pt-[96px] pb-[72px]">
+        <div className="relative flex w-full px-6 md:px-12">
+          {/* Title block centred vertically between the navbar and the cast overlap; the hero
+              grows instead of clipping when the content is taller (small screens). */}
+          <div className="flex max-w-[640px] flex-col items-start justify-center pt-[96px] pb-[72px]">
             <HeroTitle title={media.title} logoUrl={getMediaLogoUrl(media)} size="detail" />
 
             <p className="mt-3.5 text-[14px] text-white/65">{metaLine}</p>
@@ -599,7 +600,7 @@ export function MediaDetailPage() {
                     {member.photoUrl && (
                       <img
                         src={member.photoUrl}
-                        alt={member.name}
+                        alt=""
                         loading="lazy"
                         draggable={false}
                         // No photo on the server (404) → hide it and keep the initials underneath.

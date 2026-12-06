@@ -229,7 +229,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             person_name: "Zendaya".to_owned(),
             role: CreditRole::Actor,
             character_name: Some("Chani".to_owned()),
-            profile_path: None,
+            profile_path: Some("/zendaya123.jpg".to_owned()),
             display_order: 1,
         },
         PersonCredit {
@@ -238,7 +238,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             person_name: "Frank Herbert".to_owned(),
             role: CreditRole::Creator,
             character_name: None,
-            profile_path: None,
+            profile_path: Some("https://image.tmdb.org/t/p/original/herbert456.png".to_owned()),
             display_order: 5,
         },
         PersonCredit {
@@ -265,6 +265,28 @@ async fn media_items_files_tracks_and_credits_director_first() {
     assert_eq!(ordered[2].person_name, "Timothée Chalamet");
     assert_eq!(ordered[3].role, CreditRole::Actor);
     assert_eq!(ordered[3].person_name, "Zendaya");
+
+    // Person photo lookup: bare TMDB path and full CDN URL both match; unknown files don't.
+    assert!(
+        db.credit_profile_file_exists("zendaya123.jpg")
+            .await
+            .unwrap()
+    );
+    assert!(
+        db.credit_profile_file_exists("herbert456.png")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !db.credit_profile_file_exists("someone789.jpg")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !db.credit_profile_file_exists("zendaya123.png")
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]

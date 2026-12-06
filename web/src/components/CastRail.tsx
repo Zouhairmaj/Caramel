@@ -42,7 +42,7 @@ export function CastRail({ children }: CastRailProps) {
   };
 
   const arrowClass =
-    'kite-glass-btn absolute top-[60px] z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-white opacity-0 transition-opacity group-hover:opacity-100 md:flex';
+    'kite-glass-btn absolute top-[60px] z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-white opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 md:flex';
 
   return (
     <div className="group relative -mx-6 md:-mx-12">
