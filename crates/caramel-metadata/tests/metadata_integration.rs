@@ -12,8 +12,8 @@ use axum::routing::get;
 use caramel_core::CreditRole;
 use caramel_metadata::{
     ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, MetadataResolver, MetadataSource, NfoKind,
-    POSTER_MAX_WIDTH, TmdbClient, TmdbConfig, discover_local_artwork, find_episode_nfo,
-    find_movie_nfo, find_series_nfo, parse_nfo_str,
+    POSTER_MAX_WIDTH, STILL_MAX_WIDTH, TmdbClient, TmdbConfig, discover_local_artwork,
+    find_episode_nfo, find_movie_nfo, find_series_nfo, parse_nfo_str,
 };
 use image::{ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 use serde::Deserialize;
@@ -442,6 +442,29 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
             }),
         )
         .route(
+            "/3/tv/{id}/season/{season}",
+            get(
+                |AxumPath((id, season)): AxumPath<(i64, i32)>| async move {
+                    if id == 83_867 && season == 1 {
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "season_number": 1,
+                                "episodes": [
+                                    { "episode_number": 1, "name": "Kassa", "still_path": "/andor_s01e01.png" },
+                                    { "episode_number": 2, "name": "That Would Be Me", "still_path": "/andor_s01e02.jpg" },
+                                    { "episode_number": 3, "name": "Reckoning", "still_path": null }
+                                ]
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                },
+            ),
+        )
+        .route(
             "/t/p/{size}/{file}",
             get(
                 |State(state): State<MockTmdbState>,
@@ -665,4 +688,72 @@ async fn works_gracefully_offline_without_tmdb_api_key() {
     assert_eq!(fallback.source, MetadataSource::Fallback);
     assert_eq!(fallback.title, "Home Video");
     assert_eq!(fallback.year, Some(2025));
+}
+
+#[tokio::test]
+async fn episode_stills_prefer_local_thumb_then_tmdb_and_skip_missing() {
+    let (base, image_hits) = start_mock_tmdb().await;
+    let dir = TempDir::new().expect("temp dir");
+    let season_dir = dir.path().join("Andor").join("Season 01");
+    fs::create_dir_all(&season_dir).expect("create season dir");
+
+    let ep1 = season_dir.join("Andor S01E01.mkv");
+    let ep2 = season_dir.join("Andor S01E02.mkv");
+    let ep3 = season_dir.join("Andor S01E03.mkv");
+    for ep in [&ep1, &ep2, &ep3] {
+        fs::write(ep, b"").expect("write episode");
+    }
+    // Episode 2 has a local Kodi-style thumbnail: it must win over TMDB.
+    fs::write(
+        season_dir.join("andor s01e02-THUMB.jpg"),
+        make_jpeg_bytes(1280, 720),
+    )
+    .expect("write local thumb");
+
+    let tmdb = TmdbClient::new(
+        TmdbConfig::new("test-key")
+            .with_base_url(format!("{base}/3"))
+            .with_image_base_url(format!("{base}/t/p"))
+            .with_min_request_interval(Duration::ZERO),
+    )
+    .expect("tmdb client");
+    let resolver = MetadataResolver::new(dir.path().join("cache"), Some(tmdb));
+
+    let (id1, id2, id3) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let stills = resolver
+        .resolve_episode_stills(
+            Some(83_867),
+            1,
+            &[
+                (id1, 1, ep1.clone()),
+                (id2, 2, ep2.clone()),
+                (id3, 3, ep3.clone()),
+            ],
+        )
+        .await;
+
+    let ids: Vec<Uuid> = stills.iter().map(|(id, _)| *id).collect();
+    assert!(ids.contains(&id1), "episode 1 should get its TMDB still");
+    assert!(ids.contains(&id2), "episode 2 should get its local thumb");
+    assert!(
+        !ids.contains(&id3),
+        "episode 3 has no still and must fall back"
+    );
+    // Only episode 1 downloads from TMDB; episode 2 used the local file.
+    assert_eq!(image_hits.load(Ordering::SeqCst), 1);
+
+    for (id, path) in &stills {
+        assert!(path.ends_with(format!("{id}_still.webp")));
+        let bytes = fs::read(path).expect("read cached still");
+        assert_webp_magic(&bytes);
+        let img = image::load_from_memory(&bytes).expect("decode still");
+        assert!(img.width() <= STILL_MAX_WIDTH);
+    }
+
+    // Without a series TMDB id, only local thumbs are used.
+    let local_only = resolver
+        .resolve_episode_stills(None, 1, &[(id1, 1, ep1), (id2, 2, ep2)])
+        .await;
+    assert_eq!(local_only.len(), 1);
+    assert_eq!(local_only[0].0, id2);
 }

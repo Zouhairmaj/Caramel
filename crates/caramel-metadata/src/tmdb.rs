@@ -33,6 +33,12 @@ pub const TMDB_BACKDROP_SIZE: &str = "w1280";
 /// Default TMDB title logo size requested before local transparent WebP conversion.
 pub const TMDB_LOGO_SIZE: &str = "w500";
 
+/// TMDB episode still size requested before local WebP conversion.
+///
+/// TMDB only serves stills at `w92`, `w185`, `w300` or `original`; `w300` is too soft for a
+/// 320 px card on a Retina screen, so the original is fetched once and downscaled locally.
+pub const TMDB_STILL_SIZE: &str = "original";
+
 /// Configuration for [`TmdbClient`].
 #[derive(Debug, Clone)]
 pub struct TmdbConfig {
@@ -153,6 +159,15 @@ pub struct TmdbTvDetails {
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
     pub credits: Vec<MetadataCredit>,
+}
+
+/// One episode of a TMDB season (`/tv/{id}/season/{n}`), reduced to what Caramel shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TmdbEpisode {
+    pub episode_number: i32,
+    pub name: Option<String>,
+    /// Official episode image (`still_path`), when TMDB has one.
+    pub still_path: Option<String>,
 }
 
 /// Async TMDB API v3 client using `reqwest` with `rustls` (zero OpenSSL).
@@ -394,6 +409,31 @@ impl TmdbClient {
             logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
             credits: normalize_credits(credits),
         })
+    }
+
+    /// Fetch the episodes of one season (`/tv/{tv_id}/season/{season_number}`), mainly for
+    /// their official image (`still_path`).
+    pub async fn get_tv_season(
+        &self,
+        tv_id: i64,
+        season_number: i32,
+    ) -> CaramelResult<Vec<TmdbEpisode>> {
+        let url = format!("{}/tv/{tv_id}/season/{season_number}", self.config.base_url);
+        let params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", self.config.language.clone()),
+        ];
+
+        let raw: RawTmdbSeason = self.get_json(&url, &params).await?;
+        Ok(raw
+            .episodes
+            .into_iter()
+            .map(|ep| TmdbEpisode {
+                episode_number: ep.episode_number,
+                name: ep.name.filter(|s| !s.trim().is_empty()),
+                still_path: ep.still_path.filter(|s| !s.trim().is_empty()),
+            })
+            .collect())
     }
 
     /// Download an artwork image from TMDB CDN (e.g. `image_path = "/abc.jpg"`, `size = "w780"`).
@@ -657,4 +697,17 @@ struct RawTmdbTv {
     credits: Option<RawCredits>,
     external_ids: Option<RawExternalIds>,
     images: Option<RawImages>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTmdbEpisode {
+    episode_number: i32,
+    name: Option<String>,
+    still_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTmdbSeason {
+    #[serde(default)]
+    episodes: Vec<RawTmdbEpisode>,
 }

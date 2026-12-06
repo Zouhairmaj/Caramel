@@ -139,10 +139,14 @@ pub async fn get_media_detail(
                         .season_number
                         .unwrap_or(season.season_number.unwrap_or(1)),
                     episode_number: ep.episode_number.unwrap_or(1),
-                    title: ep.title,
-                    synopsis: ep.overview.unwrap_or_default(),
+                    title: ep.title.clone(),
+                    synopsis: ep.overview.clone().unwrap_or_default(),
                     duration_seconds: ep.runtime_seconds.unwrap_or(0),
                     progress_seconds: ep_progress,
+                    still_url: ep
+                        .backdrop_path
+                        .as_deref()
+                        .and_then(crate::metadata::normalize_artwork_url),
                 });
             }
         }

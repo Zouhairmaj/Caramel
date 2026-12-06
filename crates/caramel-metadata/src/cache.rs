@@ -22,12 +22,17 @@ pub const BACKDROP_MAX_WIDTH: u32 = 1920;
 /// Maximum width in pixels for cached title logo WebP files (transparent RGBA8 preserved).
 pub const LOGO_MAX_WIDTH: u32 = 800;
 
+/// Maximum width in pixels for cached episode stills (16:9 cards, sharp on Retina).
+pub const STILL_MAX_WIDTH: u32 = 800;
+
 /// Artwork slot managed by [`ArtworkCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArtworkKind {
     Poster,
     Backdrop,
     Logo,
+    /// Per-episode image (TMDB `still_path` or a local `<episode>-thumb.*`).
+    Still,
 }
 
 impl ArtworkKind {
@@ -38,6 +43,7 @@ impl ArtworkKind {
             Self::Poster => "poster",
             Self::Backdrop => "backdrop",
             Self::Logo => "logo",
+            Self::Still => "still",
         }
     }
 
@@ -48,6 +54,7 @@ impl ArtworkKind {
             Self::Poster => POSTER_MAX_WIDTH,
             Self::Backdrop => BACKDROP_MAX_WIDTH,
             Self::Logo => LOGO_MAX_WIDTH,
+            Self::Still => STILL_MAX_WIDTH,
         }
     }
 }

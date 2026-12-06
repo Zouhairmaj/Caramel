@@ -64,6 +64,8 @@ export interface Episode {
   synopsis: string;
   durationSeconds: number;
   progressSeconds?: number;
+  /** The episode's own image (TMDB still or local thumbnail); falls back to the series image. */
+  stillUrl?: string;
 }
 
 /** Where to pick up a title shown in the home hero carousel. */

@@ -520,6 +520,10 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
         dto.image_tags.insert("Logo", tag);
     }
     if let Some(tag) = image_tag(item.backdrop_path.as_deref(), item.updated_at) {
+        // An episode's own image (its still) is its Primary image for Jellyfin clients.
+        if item.kind == MediaKind::Episode && !dto.image_tags.contains_key("Primary") {
+            dto.image_tags.insert("Primary", tag.clone());
+        }
         dto.backdrop_image_tags.push(tag);
     }
 

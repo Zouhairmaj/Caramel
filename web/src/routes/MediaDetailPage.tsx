@@ -435,7 +435,7 @@ export function MediaDetailPage() {
                         className="block h-full w-full"
                       >
                         <MediaArtwork
-                          src={getMediaBackdropUrl(media)}
+                          src={ep.stillUrl ?? getMediaBackdropUrl(media)}
                           alt={ep.title}
                           art={media.art}
                           variant="landscape"

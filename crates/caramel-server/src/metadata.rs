@@ -233,14 +233,92 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         }
     }
 
-    if enriched_count > 0 || skipped_count > 0 {
+    // Episode images: a second pass over every series, including those skipped above,
+    // so libraries enriched before episode images existed get them on their next scan.
+    let mut stills_count = 0usize;
+    if let Ok(items) = db.list_library_top_level_items(library.id).await {
+        for series in items.iter().filter(|i| i.kind == MediaKind::Series) {
+            stills_count += enrich_episode_stills(db, &resolver, series).await;
+        }
+    }
+
+    if enriched_count > 0 || skipped_count > 0 || stills_count > 0 {
         info!(
             library = %library.name,
             enriched = enriched_count,
             skipped = skipped_count,
+            episode_images = stills_count,
             "metadata enrichment complete"
         );
     }
+}
+
+/// Give each episode of `series` its own image (local `<episode>-thumb.*`, else the TMDB
+/// still). Only episodes without an image are looked at, so repeat scans stay cheap.
+/// Returns how many episodes received an image.
+async fn enrich_episode_stills(
+    db: &Database,
+    resolver: &MetadataResolver,
+    series: &MediaItem,
+) -> usize {
+    let Ok(seasons) = db.list_child_media_items(series.id).await else {
+        return 0;
+    };
+
+    let mut updated = 0usize;
+    for season in seasons {
+        let Ok(episodes) = db.list_child_media_items(season.id).await else {
+            continue;
+        };
+        let pending: Vec<MediaItem> = episodes
+            .into_iter()
+            .filter(|ep| ep.kind == MediaKind::Episode && ep.backdrop_path.is_none())
+            .collect();
+        if pending.is_empty() {
+            continue;
+        }
+
+        let mut wanted = Vec::with_capacity(pending.len());
+        for ep in &pending {
+            let (Some(number), Ok(files)) =
+                (ep.episode_number, db.list_media_files_for_item(ep.id).await)
+            else {
+                continue;
+            };
+            if let Some(file) = files.first() {
+                wanted.push((ep.id, number, PathBuf::from(&file.path)));
+            }
+        }
+        if wanted.is_empty() {
+            continue;
+        }
+
+        let season_number = season
+            .season_number
+            .or_else(|| pending.first().and_then(|ep| ep.season_number))
+            .unwrap_or(1);
+        let stills = resolver
+            .resolve_episode_stills(series.tmdb_id, season_number, &wanted)
+            .await;
+
+        for (media_id, path) in stills {
+            let Some(url) = artwork_path_to_url(&path) else {
+                continue;
+            };
+            let Some(mut ep) = pending.iter().find(|ep| ep.id == media_id).cloned() else {
+                continue;
+            };
+            ep.backdrop_path = Some(url);
+            ep.updated_at = Utc::now();
+            match db.upsert_media_item(&ep).await {
+                Ok(()) => updated += 1,
+                Err(err) => {
+                    warn!(media_id = %ep.id, error = %err, "failed to save episode image");
+                }
+            }
+        }
+    }
+    updated
 }
 
 async fn resolve_movie_item(
