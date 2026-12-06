@@ -9,7 +9,7 @@ use caramel_core::CaramelConfig;
 use caramel_db::Database;
 use caramel_scanner::{DEFAULT_DEBOUNCE, LibraryWatcher, scan_library};
 use caramel_server::cli::{CliArgs, USAGE, format_version};
-use caramel_server::logfile::{DEFAULT_KEEP, RotatingFile};
+use caramel_server::logfile::{DEFAULT_KEEP, LogFileGuard, spawn_log_file};
 use caramel_server::metadata::enrich_library_metadata;
 use caramel_server::tray::{TrayRuntimeConfig, is_tray_supported, run_tray_loop};
 use caramel_server::{AppState, auth::load_or_create_secret, build_router};
@@ -45,7 +45,6 @@ fn main() {
     }
 
     if let Err(err) = run(cli) {
-        error!(error = %err, "fatal error, Caramel is stopping");
         eprintln!("caramel-server fatal error: {err}");
         std::process::exit(1);
     }
@@ -56,8 +55,21 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     let mut config = CaramelConfig::load(cli.config.as_deref())?;
     cli.apply_to_config(&mut config);
 
-    init_tracing(&config);
+    // Dropped when `run` returns: every queued log line is written before exit.
+    let _log_guard = init_tracing(&config);
 
+    let result = run_server(cli, config, boot_start);
+    if let Err(err) = &result {
+        error!(error = %err, "fatal error, Caramel is stopping");
+    }
+    result
+}
+
+fn run_server(
+    cli: CliArgs,
+    config: CaramelConfig,
+    boot_start: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
     if cli.tray {
         run_with_tray(cli, config, boot_start)
     } else {
@@ -190,7 +202,7 @@ fn run_with_tray(
     Ok(())
 }
 
-fn init_tracing(config: &CaramelConfig) {
+fn init_tracing(config: &CaramelConfig) -> Option<LogFileGuard> {
     let default_level = &config.log_level;
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(format!("caramel={default_level},tower_http=info")));
@@ -203,9 +215,9 @@ fn init_tracing(config: &CaramelConfig) {
     let mut file_error = None;
     if let Some(path) = &config.log_file {
         let max_bytes = config.log_max_size_mb.max(1).saturating_mul(1024 * 1024);
-        match RotatingFile::open(path, max_bytes, DEFAULT_KEEP) {
-            Ok(file) => {
-                builder.with_ansi(false).with_writer(file).init();
+        match spawn_log_file(path, max_bytes, DEFAULT_KEEP) {
+            Ok((writer, guard)) => {
+                builder.with_ansi(false).with_writer(writer).init();
                 install_panic_logger();
                 info!(
                     path = %path.display(),
@@ -214,7 +226,7 @@ fn init_tracing(config: &CaramelConfig) {
                     level = %default_level,
                     "writing logs to file"
                 );
-                return;
+                return Some(guard);
             }
             Err(err) => file_error = Some((path.clone(), err)),
         }
@@ -225,6 +237,7 @@ fn init_tracing(config: &CaramelConfig) {
     if let Some((path, err)) = file_error {
         warn!(path = %path.display(), error = %err, "cannot open log file, logging to the console instead");
     }
+    None
 }
 
 /// Send panics to the log (file included) as well as to stderr.
@@ -276,6 +289,7 @@ async fn start_library_watcher(
                                 added = report.added,
                                 updated = report.updated,
                                 removed = report.removed,
+                                errors = report.errors.len(),
                                 duration_ms = report.duration_ms,
                                 "incremental scan complete"
                             );

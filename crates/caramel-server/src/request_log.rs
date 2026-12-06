@@ -73,8 +73,9 @@ fn parse_mediabrowser_client(value: &str) -> Option<String> {
     if !scheme.eq_ignore_ascii_case("mediabrowser") && !scheme.eq_ignore_ascii_case("emby") {
         return None;
     }
+    let pairs = split_unquoted_commas(params);
     let field = |wanted: &str| {
-        params.split(',').find_map(|pair| {
+        pairs.iter().find_map(|pair| {
             let (key, raw) = pair.split_once('=')?;
             if !key.trim().eq_ignore_ascii_case(wanted) {
                 return None;
@@ -96,6 +97,25 @@ fn parse_mediabrowser_client(value: &str) -> Option<String> {
         out.push(')');
     }
     Some(out)
+}
+
+/// Split `a="x, y", b="z"` at the commas that are outside double quotes.
+fn split_unquoted_commas(params: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_quotes = false;
+    let mut start = 0;
+    for (i, c) in params.char_indices() {
+        match c {
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                parts.push(&params[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&params[start..]);
+    parts
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -126,6 +146,18 @@ mod tests {
         let client = describe_client(&headers);
         assert_eq!(client, "Infuse/8.0 (Apple TV)");
         assert!(!client.contains("secret"));
+    }
+
+    #[test]
+    fn commas_inside_quotes_are_kept() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-emby-authorization",
+            HeaderValue::from_static(
+                r#"MediaBrowser Client="Infuse", Device="Living room, TV", Token="a,b""#,
+            ),
+        );
+        assert_eq!(describe_client(&headers), "Infuse (Living room, TV)");
     }
 
     #[test]

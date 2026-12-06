@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::HeaderMap;
+use axum::http::header::CONTENT_RANGE;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use caramel_core::CaramelError;
 use caramel_streamer::stream_media_file_in_library;
@@ -31,15 +32,18 @@ pub async fn stream_head(
     stream_impl(&state, id, &headers, true).await
 }
 
-/// A Direct Play request starts a playback when it reads from the first byte: no `Range`
-/// header, or `Range: bytes=0-…`. Later range requests (seeking, buffering) are not counted.
-fn is_playback_start(headers: &HeaderMap) -> bool {
-    match headers
-        .get(axum::http::header::RANGE)
-        .and_then(|v| v.to_str().ok())
-    {
-        None => true,
-        Some(range) => range.trim().starts_with("bytes=0-"),
+/// A Direct Play response starts a playback when it sends the file from its first byte:
+/// a full `200` response, or a `206` whose `Content-Range` begins at byte 0. Later range
+/// requests (seeking, buffering) and errors are not counted.
+fn is_playback_start(response: &Response) -> bool {
+    match response.status() {
+        StatusCode::OK => true,
+        StatusCode::PARTIAL_CONTENT => response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|range| range.trim().starts_with("bytes 0-")),
+        _ => false,
     }
 }
 
@@ -77,17 +81,7 @@ pub(crate) async fn stream_impl(
         .await?
         .ok_or_else(|| ApiError::not_found("library not found"))?;
 
-    if !is_head && is_playback_start(headers) {
-        tracing::info!(
-            media_id = %item.id,
-            title = %item.title,
-            file = %file.path,
-            mode = "direct",
-            "playback start"
-        );
-    }
-
-    stream_media_file_in_library(
+    let response = stream_media_file_in_library(
         Path::new(&library.root_path),
         Path::new(&file.path),
         headers,
@@ -97,23 +91,49 @@ pub(crate) async fn stream_impl(
     .map_err(|err| match err {
         CaramelError::Validation(msg) => ApiError::forbidden(msg),
         other => ApiError::from(other),
-    })
+    })?;
+
+    if !is_head && is_playback_start(&response) {
+        tracing::info!(
+            media_id = %item.id,
+            title = %item.title,
+            file = %file.path,
+            mode = "direct",
+            "playback start"
+        );
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
-    use axum::http::HeaderValue;
-    use axum::http::header::RANGE;
+    use axum::body::Body;
 
     use super::*;
 
+    fn response(status: StatusCode, range: Option<&'static str>) -> Response {
+        let mut builder = Response::builder().status(status);
+        if let Some(range) = range {
+            builder = builder.header(CONTENT_RANGE, range);
+        }
+        builder.body(Body::empty()).expect("response")
+    }
+
     #[test]
     fn playback_start_only_from_first_byte() {
-        let mut headers = HeaderMap::new();
-        assert!(is_playback_start(&headers));
-        headers.insert(RANGE, HeaderValue::from_static("bytes=0-"));
-        assert!(is_playback_start(&headers));
-        headers.insert(RANGE, HeaderValue::from_static("bytes=1048576-"));
-        assert!(!is_playback_start(&headers));
+        assert!(is_playback_start(&response(StatusCode::OK, None)));
+        assert!(is_playback_start(&response(
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 0-1023/4096")
+        )));
+        assert!(!is_playback_start(&response(
+            StatusCode::PARTIAL_CONTENT,
+            Some("bytes 1024-4095/4096")
+        )));
+        assert!(!is_playback_start(&response(
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            Some("bytes */0")
+        )));
+        assert!(!is_playback_start(&response(StatusCode::NOT_FOUND, None)));
     }
 }

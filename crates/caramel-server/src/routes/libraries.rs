@@ -116,9 +116,13 @@ pub async fn scan_library_handler(
         added = report.added,
         updated = report.updated,
         removed = report.removed,
+        errors = report.errors.len(),
         duration_ms = report.duration_ms,
         "manual scan complete"
     );
+    for err in report.errors.iter().take(20) {
+        tracing::warn!(library = %lib.name, error = %err, "scan error");
+    }
     let count = state.db.count_library_media_items(lib.id).await?;
 
     Ok(Json(ScanLibraryResponse {

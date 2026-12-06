@@ -1,20 +1,31 @@
-//! Size-rotated log file for `tracing` output.
+//! Size-rotated log file for `tracing` output, written by a dedicated thread.
 //!
 //! `caramel.log` is rotated to `caramel.log.1` once it reaches the configured size; older
 //! copies shift to `.2`, `.3`… and the oldest is deleted, so the total disk usage stays
 //! bounded at about `max_bytes × (keep + 1)`.
+//!
+//! Request handlers never touch the disk: each log line is handed to a bounded queue and
+//! a background thread writes it. If the disk stalls and the queue fills up, new lines are
+//! dropped (and counted) instead of blocking the server.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::thread::JoinHandle;
 
 use tracing_subscriber::fmt::MakeWriter;
 
 /// Number of rotated copies kept next to the live file (`.1` … `.KEEP`).
 pub const DEFAULT_KEEP: usize = 2;
 
-struct Inner {
+/// Log lines that may wait for the writer thread before new ones are dropped.
+const QUEUE_CAPACITY: usize = 8_192;
+
+/// A log file that rotates itself by size. Single-threaded: used by the writer thread.
+pub struct RotatingFile {
     path: PathBuf,
     file: File,
     size: u64,
@@ -22,7 +33,29 @@ struct Inner {
     keep: usize,
 }
 
-impl Inner {
+impl RotatingFile {
+    /// Open (or create) `path` for appending. If the existing file is already larger than
+    /// `max_bytes` (for instance a log left by an older version), it is rotated right away.
+    pub fn open(path: impl Into<PathBuf>, max_bytes: u64, keep: usize) -> io::Result<Self> {
+        let path = path.into();
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = open_append(&path)?;
+        let size = file.metadata()?.len();
+        let mut log = Self {
+            path,
+            file,
+            size,
+            max_bytes: max_bytes.max(1),
+            keep,
+        };
+        if log.size >= log.max_bytes {
+            log.rotate()?;
+        }
+        Ok(log)
+    }
+
     fn rotated_path(&self, index: usize) -> PathBuf {
         let mut name = self.path.as_os_str().to_owned();
         name.push(format!(".{index}"));
@@ -46,13 +79,25 @@ impl Inner {
                 std::fs::rename(&from, self.rotated_path(index + 1))?;
             }
         }
-        std::fs::rename(&self.path, self.rotated_path(1))?;
-        self.file = open_append(&self.path)?;
-        self.size = 0;
-        Ok(())
+        let first = self.rotated_path(1);
+        std::fs::rename(&self.path, &first)?;
+        match open_append(&self.path) {
+            Ok(file) => {
+                self.file = file;
+                self.size = 0;
+                Ok(())
+            }
+            Err(err) => {
+                // Put the live file back so the current handle keeps writing to
+                // `caramel.log` and the next rotation does not shift it away.
+                std::fs::rename(&first, &self.path)?;
+                Err(err)
+            }
+        }
     }
 
-    fn write_line(&mut self, buf: &[u8]) -> io::Result<usize> {
+    /// Append one formatted log record, rotating first if it would exceed the limit.
+    pub fn write_record(&mut self, buf: &[u8]) -> io::Result<()> {
         if self.size > 0 && self.size + buf.len() as u64 > self.max_bytes {
             // A failed rotation must never stop logging: keep appending to the live file.
             if let Err(err) = self.rotate() {
@@ -61,7 +106,11 @@ impl Inner {
         }
         self.file.write_all(buf)?;
         self.size += buf.len() as u64;
-        Ok(buf.len())
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
     }
 }
 
@@ -77,61 +126,103 @@ fn open_truncate(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// A log file that rotates itself by size. Cheap to clone; all clones share one file.
+/// `MakeWriter` handed to `tracing`: queues each record for the writer thread.
 #[derive(Clone)]
-pub struct RotatingFile {
-    inner: Arc<Mutex<Inner>>,
+pub struct QueuedLogWriter {
+    tx: SyncSender<Vec<u8>>,
+    dropped: Arc<AtomicU64>,
 }
 
-impl RotatingFile {
-    /// Open (or create) `path` for appending. If the existing file is already larger than
-    /// `max_bytes` (for instance a log left by an older version), it is rotated right away.
-    pub fn open(path: impl Into<PathBuf>, max_bytes: u64, keep: usize) -> io::Result<Self> {
-        let path = path.into();
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = open_append(&path)?;
-        let size = file.metadata()?.len();
-        let mut inner = Inner {
-            path,
-            file,
-            size,
-            max_bytes: max_bytes.max(1),
-            keep,
-        };
-        if inner.size >= inner.max_bytes {
-            inner.rotate()?;
-        }
-        Ok(Self {
-            inner: Arc::new(Mutex::new(inner)),
-        })
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        // A panic while holding the lock leaves the file usable: recover the guard.
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-impl Write for RotatingFile {
+impl Write for QueuedLogWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.lock().write_line(buf)
+        match self.tx.try_send(buf.to_vec()) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.lock().file.flush()
+        Ok(())
     }
 }
 
-impl<'a> MakeWriter<'a> for RotatingFile {
-    type Writer = RotatingFile;
+impl<'a> MakeWriter<'a> for QueuedLogWriter {
+    type Writer = QueuedLogWriter;
 
     fn make_writer(&'a self) -> Self::Writer {
         self.clone()
     }
+}
+
+/// Keeps the writer thread alive; dropping it writes every queued line and stops the thread.
+pub struct LogFileGuard {
+    tx: Option<SyncSender<Vec<u8>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for LogFileGuard {
+    fn drop(&mut self) {
+        // The thread exits once every sender is gone. `tracing` keeps a clone of the
+        // writer for the whole process, so ask it to stop with an empty record.
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Vec::new());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Open `path` and start the writer thread.
+pub fn spawn_log_file(
+    path: &Path,
+    max_bytes: u64,
+    keep: usize,
+) -> io::Result<(QueuedLogWriter, LogFileGuard)> {
+    let file = RotatingFile::open(path, max_bytes, keep)?;
+    let (tx, rx) = sync_channel::<Vec<u8>>(QUEUE_CAPACITY);
+    let dropped = Arc::new(AtomicU64::new(0));
+    let dropped_bg = Arc::clone(&dropped);
+    let thread = std::thread::Builder::new()
+        .name("caramel-log".to_owned())
+        .spawn(move || writer_loop(file, &rx, &dropped_bg))?;
+    Ok((
+        QueuedLogWriter {
+            tx: tx.clone(),
+            dropped,
+        },
+        LogFileGuard {
+            tx: Some(tx),
+            thread: Some(thread),
+        },
+    ))
+}
+
+fn writer_loop(mut file: RotatingFile, rx: &Receiver<Vec<u8>>, dropped: &AtomicU64) {
+    while let Ok(record) = rx.recv() {
+        if record.is_empty() {
+            break;
+        }
+        let lost = dropped.swap(0, Ordering::Relaxed);
+        if lost > 0 {
+            let note = format!("caramel: {lost} log lines dropped (disk too slow)\n");
+            let _ = file.write_record(note.as_bytes());
+        }
+        let _ = file.write_record(&record);
+        // Flush when the queue is drained so a crash loses as little as possible.
+        if let Ok(next) = rx.try_recv() {
+            if next.is_empty() {
+                break;
+            }
+            let _ = file.write_record(&next);
+        } else {
+            let _ = file.flush();
+        }
+    }
+    let _ = file.flush();
 }
 
 #[cfg(test)]
@@ -149,7 +240,7 @@ mod tests {
         let mut log = RotatingFile::open(&path, 20, 2).expect("open");
 
         for i in 0..6 {
-            log.write_all(format!("line {i} 123456\n").as_bytes())
+            log.write_record(format!("line {i} 123456\n").as_bytes())
                 .expect("write");
         }
 
@@ -167,7 +258,7 @@ mod tests {
         std::fs::write(&path, "x".repeat(100)).expect("seed");
 
         let mut log = RotatingFile::open(&path, 50, 1).expect("open");
-        log.write_all(b"fresh\n").expect("write");
+        log.write_record(b"fresh\n").expect("write");
 
         assert_eq!(read(&path), "fresh\n");
         assert_eq!(read(&dir.path().join("caramel.log.1")).len(), 100);
@@ -180,8 +271,62 @@ mod tests {
         std::fs::write(&path, "old\n").expect("seed");
 
         let mut log = RotatingFile::open(&path, 1024, 2).expect("open");
-        log.write_all(b"new\n").expect("write");
+        log.write_record(b"new\n").expect("write");
 
         assert_eq!(read(&path), "old\nnew\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_reopen_after_rename_restores_the_live_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let logs = dir.path().join("logs");
+        std::fs::create_dir(&logs).expect("mkdir");
+        let path = logs.join("caramel.log");
+        let mut log = RotatingFile::open(&path, 10, 2).expect("open");
+        log.write_record(b"first 1234\n").expect("write");
+
+        // Renames inside the directory still work, but creating a new file fails.
+        let mut perms = std::fs::metadata(&logs).expect("meta").permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&logs, perms.clone()).expect("chmod");
+        let creation_blocked = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs.join("probe"))
+            .is_err();
+
+        log.write_record(b"second 123\n").expect("write");
+
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&logs, perms).expect("chmod back");
+
+        if !creation_blocked {
+            // Running as root: permissions do not apply, nothing to check.
+            return;
+        }
+        let live = read(&path);
+        assert!(live.starts_with("first 1234\n"), "{live}");
+        assert!(live.contains("log rotation failed"), "{live}");
+        assert!(live.ends_with("second 123\n"), "{live}");
+        assert!(!logs.join("caramel.log.1").exists());
+    }
+
+    #[test]
+    fn queued_writer_writes_everything_before_guard_drop_returns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("caramel.log");
+        let (writer, guard) = spawn_log_file(&path, 1024 * 1024, 2).expect("spawn");
+        for i in 0..1000 {
+            let mut w = writer.make_writer();
+            w.write_all(format!("line {i}\n").as_bytes())
+                .expect("write");
+        }
+        drop(guard);
+        let content = read(&path);
+        assert_eq!(content.lines().count(), 1000);
+        assert!(content.ends_with("line 999\n"));
     }
 }
