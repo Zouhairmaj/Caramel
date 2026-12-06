@@ -24,6 +24,7 @@ const PASSWORD: &str = "super-secret-password";
 
 struct Fixture {
     app: Router,
+    db: Database,
     _data_dir: TempDir,
     _library_dir: TempDir,
     movies_library: Uuid,
@@ -162,9 +163,10 @@ async fn fixture() -> Fixture {
         *slot = ep.id;
     }
 
-    let state = AppState::for_tests_with_data_dir(db, data_dir.path().to_path_buf());
+    let state = AppState::for_tests_with_data_dir(db.clone(), data_dir.path().to_path_buf());
     Fixture {
         app: build_router(state),
+        db,
         _data_dir: data_dir,
         _library_dir: library_dir,
         movies_library: movies.id,
@@ -753,4 +755,63 @@ async fn playback_stream_and_progress() {
     let series = get_json(&fx.app, &format!("/Items/{}", jf(fx.series)), &token).await;
     assert_eq!(series["UserData"]["Played"], false);
     assert_eq!(series["UserData"]["UnplayedItemCount"], 2);
+}
+
+#[tokio::test]
+async fn empty_seasons_and_tied_episodes() {
+    let fx = fixture().await;
+    let (token, _) = sign_in(&fx.app).await;
+
+    // A show whose only season has no episode yet is not played.
+    let empty_show = item(fx.shows_library, None, MediaKind::Series, "Zebra");
+    fx.db.upsert_media_item(&empty_show).await.unwrap();
+    let mut empty_season = item(
+        fx.shows_library,
+        Some(empty_show.id),
+        MediaKind::Season,
+        "Season 1",
+    );
+    empty_season.season_number = Some(1);
+    fx.db.upsert_media_item(&empty_season).await.unwrap();
+    let dto = get_json(&fx.app, &format!("/Items/{}", jf(empty_show.id)), &token).await;
+    assert_eq!(dto["UserData"]["Played"], false);
+    let unplayed = get_json(
+        &fx.app,
+        "/Items?IncludeItemTypes=Series&Recursive=true&IsPlayed=false&SortBy=SortName",
+        &token,
+    )
+    .await;
+    let ids: Vec<&Value> = unplayed["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["Id"])
+        .collect();
+    assert!(ids.contains(&&json!(jf(empty_show.id))), "{unplayed}");
+
+    // Episodes with identical numbers and titles keep a stable order (by id).
+    let mut tied = Vec::new();
+    for _ in 0..2 {
+        let mut ep = item(
+            fx.shows_library,
+            Some(empty_season.id),
+            MediaKind::Episode,
+            "Same",
+        );
+        ep.season_number = Some(1);
+        ep.episode_number = Some(1);
+        fx.db.upsert_media_item(&ep).await.unwrap();
+        tied.push(ep.id);
+    }
+    tied.sort();
+    for _ in 0..3 {
+        let eps = get_json(
+            &fx.app,
+            &format!("/Shows/{}/Episodes", jf(empty_show.id)),
+            &token,
+        )
+        .await;
+        assert_eq!(eps["Items"][0]["Id"], jf(tied[0]));
+        assert_eq!(eps["Items"][1]["Id"], jf(tied[1]));
+    }
 }

@@ -41,8 +41,13 @@ pub fn artwork_filename(raw: Option<&str>) -> Option<String> {
 /// `updated_at` moves, so the tag (and the URLs built from it) changes with the image.
 #[must_use]
 pub fn image_tag(raw: Option<&str>, updated_at: DateTime<Utc>) -> Option<String> {
-    artwork_filename(raw)
-        .map(|f| format!("{}-{}", f.trim_end_matches(".webp"), updated_at.timestamp()))
+    artwork_filename(raw).map(|f| {
+        format!(
+            "{}-{}",
+            f.trim_end_matches(".webp"),
+            updated_at.timestamp_micros()
+        )
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -450,6 +455,8 @@ pub struct ItemContext<'a> {
     pub progress: Option<&'a WatchProgress>,
     pub child_count: Option<i32>,
     pub unplayed_count: Option<i32>,
+    /// Episodes below a series or season; a folder is played once all are.
+    pub episode_count: Option<i32>,
     /// Files and tracks, only when `MediaSources` should be included.
     pub media: Option<(&'a [MediaFile], &'a [MediaTrack])>,
     pub credits: Option<&'a [PersonCredit]>,
@@ -544,7 +551,7 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
     let mut user_data = UserItemDataDto::from_progress(item.id, ctx.progress);
     user_data.unplayed_item_count = ctx.unplayed_count;
     if is_folder && let Some(unplayed) = ctx.unplayed_count {
-        user_data.played = unplayed == 0 && ctx.child_count.unwrap_or(0) > 0;
+        user_data.played = unplayed == 0 && ctx.episode_count.unwrap_or(0) > 0;
     }
     dto.user_data = Some(user_data);
 

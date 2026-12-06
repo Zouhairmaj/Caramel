@@ -259,6 +259,7 @@ impl<'s> Catalog<'s> {
         let mut series = None;
         let mut child_count = None;
         let mut unplayed_count = None;
+        let mut episode_count = None;
         if item.kind != MediaKind::Movie {
             let tv = self.ensure_tv().await?;
             match item.kind {
@@ -284,8 +285,9 @@ impl<'s> Catalog<'s> {
             if matches!(item.kind, MediaKind::Series | MediaKind::Season) {
                 let children = tv.children(item.id).len();
                 child_count = Some(i32::try_from(children).unwrap_or(i32::MAX));
-                let (unplayed, _) = self.episode_counts(item.id);
+                let (unplayed, total) = self.episode_counts(item.id);
                 unplayed_count = Some(i32::try_from(unplayed).unwrap_or(i32::MAX));
+                episode_count = Some(i32::try_from(total).unwrap_or(i32::MAX));
             }
         }
 
@@ -309,6 +311,7 @@ impl<'s> Catalog<'s> {
             progress: self.progress.get(&item.id),
             child_count,
             unplayed_count,
+            episode_count,
             media: (playable && (detail || sources)).then_some((&files[..], &tracks[..])),
             credits: detail.then_some(&credits[..]),
         }))
@@ -336,10 +339,11 @@ pub(crate) async fn load_media(
 }
 
 fn episode_order(a: &MediaItem, b: &MediaItem) -> Ordering {
-    (a.season_number, a.episode_number, &a.sort_title).cmp(&(
+    (a.season_number, a.episode_number, &a.sort_title, a.id).cmp(&(
         b.season_number,
         b.episode_number,
         &b.sort_title,
+        b.id,
     ))
 }
 
@@ -875,7 +879,7 @@ async fn image_impl(
             current_tag = Some(format!(
                 "{}-{}",
                 found.trim_end_matches(".webp"),
-                item.updated_at.timestamp()
+                item.updated_at.timestamp_micros()
             ));
             filename = Some(found);
             break;
