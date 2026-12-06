@@ -453,6 +453,37 @@ async fn browse_libraries_and_shows() {
     )
     .await;
     assert_eq!(scoped["TotalRecordCount"], 0);
+    let in_movies = get_json(
+        &fx.app,
+        &format!(
+            "/Items?SearchTerm=Dune&Recursive=true&ParentId={}",
+            jf(fx.movies_library)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(in_movies["Items"][0]["Id"], jf(fx.movie));
+    // Under a series, only its own seasons and episodes match.
+    let in_series = get_json(
+        &fx.app,
+        &format!(
+            "/Items?SearchTerm=Episode&Recursive=true&IncludeItemTypes=Episode&ParentId={}",
+            jf(fx.series)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(in_series["TotalRecordCount"], 2);
+    let under_movie = get_json(
+        &fx.app,
+        &format!(
+            "/Items?SearchTerm=Episode&Recursive=true&ParentId={}",
+            jf(fx.movie)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(under_movie["TotalRecordCount"], 0);
     let typed = get_json(
         &fx.app,
         "/Items?SearchTerm=Hope&Recursive=true&IncludeItemTypes=Series",
@@ -514,6 +545,22 @@ async fn browse_libraries_and_shows() {
         .await
         .unwrap();
     assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+    // ...and the ETag lets the client revalidate without downloading it again.
+    let etag = res.headers()[header::ETAG].to_str().unwrap().to_owned();
+    assert_eq!(etag, format!("\"{poster_tag}\""));
+    let res = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/Items/{}/Images/Primary", jf(fx.movie)))
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
     let (status, body) = send(
         &fx.app,
         Request::builder()

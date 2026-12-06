@@ -200,6 +200,15 @@ impl<'s> Catalog<'s> {
             .collect())
     }
 
+    /// Ids of every season and episode below a series or season.
+    async fn ids_below(&mut self, root: Uuid) -> ApiResult<std::collections::HashSet<Uuid>> {
+        let tv = self.ensure_tv().await?;
+        let mut out: std::collections::HashSet<Uuid> =
+            tv.episode_ids_under(root).into_iter().collect();
+        out.extend(tv.children(root).iter().copied());
+        Ok(out)
+    }
+
     fn is_played(&self, id: Uuid) -> bool {
         self.progress.get(&id).is_some_and(|p| p.completed)
     }
@@ -432,24 +441,35 @@ async fn query_items(
         let wanted = kinds
             .clone()
             .unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series, MediaKind::Episode]);
-        // Search inside the requested library only; global search without a parent.
-        let library = match q.get("parentid") {
+        // Search inside the requested library or item; global search without a parent.
+        let (library, scope_item) = match q.get("parentid") {
             Some(raw) => {
                 let id = parse_id(raw)?;
                 match state.db.get_library(id).await? {
-                    Some(library) => Some(library.id),
+                    Some(library) => (Some(library.id), None),
                     None => match state.db.get_media_item(id).await? {
-                        Some(parent) => Some(parent.library_id),
+                        Some(parent) => (Some(parent.library_id), Some(parent.id)),
                         None => return Ok(paginate(Vec::new(), q)),
                     },
                 }
             }
-            None => None,
+            None => (None, None),
         };
-        state
+        let found = state
             .db
             .search_media_fts_filtered(term, &wanted, library, 200)
-            .await?
+            .await?;
+        match scope_item {
+            // Under a series or season: keep only its seasons and episodes.
+            Some(root) => {
+                let below = catalog.ids_below(root).await?;
+                found
+                    .into_iter()
+                    .filter(|item| below.contains(&item.id))
+                    .collect()
+            }
+            None => found,
+        }
     } else if let Some(parent) = q.get("parentid") {
         let parent_id = parse_id(parent)?;
         if state.db.get_library(parent_id).await?.is_some() {
@@ -843,6 +863,7 @@ async fn image_impl(
     id: &str,
     image_type: &str,
     requested_tag: Option<&str>,
+    if_none_match: Option<&str>,
 ) -> ApiResult<Response> {
     let image_type = image_type.to_ascii_lowercase();
     let mut current = state.db.get_media_item(parse_id(id)?).await?;
@@ -869,6 +890,31 @@ async fn image_impl(
         return Err(ApiError::not_found("image not found"));
     }
 
+    // The tag names this exact image, so it doubles as a strong ETag: a client
+    // without the tag in its URL can still revalidate instead of downloading again.
+    let etag = current_tag.as_deref().map(|tag| format!("\"{tag}\""));
+    let versioned = requested_tag.is_some() && requested_tag == current_tag.as_deref();
+    let cache_control = HeaderValue::from_static(if versioned {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    });
+    if let (Some(etag), Some(inm)) = (etag.as_deref(), if_none_match)
+        && inm.split(',').any(|v| {
+            let v = v.trim();
+            v == "*" || v.trim_start_matches("W/") == etag
+        })
+    {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        let headers = response.headers_mut();
+        if let Ok(v) = HeaderValue::from_str(etag) {
+            headers.insert(header::ETAG, v);
+        }
+        headers.insert(header::CACHE_CONTROL, cache_control);
+        return Ok(response);
+    }
+
     let bytes = match tokio::fs::read(state.artwork_dir().join(&filename)).await {
         Ok(b) => b,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -883,15 +929,10 @@ async fn image_impl(
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
     // The artwork file keeps its name when refreshed: only a URL carrying the current
     // tag is tied to this exact image and may be cached for long.
-    let versioned = requested_tag.is_some() && requested_tag == current_tag.as_deref();
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(if versioned {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        }),
-    );
+    headers.insert(header::CACHE_CONTROL, cache_control);
+    if let Some(v) = etag.as_deref().and_then(|e| HeaderValue::from_str(e).ok()) {
+        headers.insert(header::ETAG, v);
+    }
     if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
         headers.insert(header::CONTENT_LENGTH, v);
     }
@@ -903,9 +944,13 @@ pub async fn image(
     State(state): State<AppState>,
     AxumPath((id, image_type)): AxumPath<(String, String)>,
     Query(params): Params,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Response> {
     let q = JfQuery::from_pairs(params);
-    image_impl(&state, &id, &image_type, q.get("tag")).await
+    let inm = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    image_impl(&state, &id, &image_type, q.get("tag"), inm).await
 }
 
 /// `GET /Items/{id}/Images/{type}/{index}` — Caramel keeps a single image per type.
@@ -913,10 +958,14 @@ pub async fn image_indexed(
     State(state): State<AppState>,
     AxumPath((id, image_type, index)): AxumPath<(String, String, u32)>,
     Query(params): Params,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Response> {
     if index > 0 {
         return Err(ApiError::not_found("image not found"));
     }
     let q = JfQuery::from_pairs(params);
-    image_impl(&state, &id, &image_type, q.get("tag")).await
+    let inm = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    image_impl(&state, &id, &image_type, q.get("tag"), inm).await
 }
