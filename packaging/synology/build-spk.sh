@@ -132,7 +132,10 @@ PKG_DIR="${SYNOPKG_PKGDEST:-/var/packages/${PACKAGE}/target}"
 VAR_DIR="${SYNOPKG_PKGVAR:-/var/packages/${PACKAGE}/var}"
 BIN="${PKG_DIR}/bin/caramel"
 PID_FILE="${VAR_DIR}/caramel.pid"
+# Journal de Caramel (écrit par Caramel lui-même, rotation à 10 Mo, 2 copies .1/.2 gardées).
 LOG_FILE="${VAR_DIR}/caramel.log"
+# Sortie console : seulement les erreurs fatales avant l'ouverture du journal.
+CONSOLE_FILE="${VAR_DIR}/caramel-console.log"
 
 is_running() {
   if [ -f "${PID_FILE}" ]; then
@@ -149,11 +152,17 @@ start_daemon() {
   if is_running; then
     return 0
   fi
+  # Garde la sortie console petite : on repart de zéro au-delà de 1 Mo.
+  if [ -f "${CONSOLE_FILE}" ] && [ "$(wc -c < "${CONSOLE_FILE}")" -gt 1048576 ]; then
+    : > "${CONSOLE_FILE}"
+  fi
   CARAMEL_DATA_DIR="${VAR_DIR}" \
   CARAMEL_DATABASE_URL="sqlite://${VAR_DIR}/caramel.db" \
   CARAMEL_LISTEN_ADDR="0.0.0.0:8098" \
   CARAMEL_LOG_LEVEL="info" \
-  nohup "${BIN}" >> "${LOG_FILE}" 2>&1 &
+  CARAMEL_LOG_FILE="${LOG_FILE}" \
+  CARAMEL_LOG_MAX_SIZE_MB="10" \
+  nohup "${BIN}" >> "${CONSOLE_FILE}" 2>&1 &
   echo "$!" > "${PID_FILE}"
   sleep 1
   if is_running; then

@@ -102,8 +102,23 @@ pub async fn scan_library_handler(
         .await?
         .ok_or_else(|| ApiError::not_found("library not found"))?;
 
-    let report = scan_library(&state.db, &lib).await?;
+    tracing::info!(library = %lib.name, "manual scan started");
+    let report = match scan_library(&state.db, &lib).await {
+        Ok(report) => report,
+        Err(err) => {
+            tracing::error!(library = %lib.name, error = %err, "manual scan failed");
+            return Err(err.into());
+        }
+    };
     crate::metadata::enrich_library_metadata(&state.db, &lib, &state.data_dir).await;
+    tracing::info!(
+        library = %lib.name,
+        added = report.added,
+        updated = report.updated,
+        removed = report.removed,
+        duration_ms = report.duration_ms,
+        "manual scan complete"
+    );
     let count = state.db.count_library_media_items(lib.id).await?;
 
     Ok(Json(ScanLibraryResponse {

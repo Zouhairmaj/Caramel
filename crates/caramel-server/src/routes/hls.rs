@@ -46,6 +46,13 @@ pub async fn hls_master(
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
+    // The master playlist is fetched once per playback.
+    tracing::info!(
+        media_id = %id,
+        mode = "hls",
+        audio_opus = query.audio_to_opus(),
+        "playback start"
+    );
     Ok(serve_hls_master_session(&session))
 }
 

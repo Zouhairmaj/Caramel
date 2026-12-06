@@ -31,6 +31,18 @@ pub async fn stream_head(
     stream_impl(&state, id, &headers, true).await
 }
 
+/// A Direct Play request starts a playback when it reads from the first byte: no `Range`
+/// header, or `Range: bytes=0-…`. Later range requests (seeking, buffering) are not counted.
+fn is_playback_start(headers: &HeaderMap) -> bool {
+    match headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        None => true,
+        Some(range) => range.trim().starts_with("bytes=0-"),
+    }
+}
+
 pub(crate) async fn stream_impl(
     state: &AppState,
     id: Uuid,
@@ -65,6 +77,16 @@ pub(crate) async fn stream_impl(
         .await?
         .ok_or_else(|| ApiError::not_found("library not found"))?;
 
+    if !is_head && is_playback_start(headers) {
+        tracing::info!(
+            media_id = %item.id,
+            title = %item.title,
+            file = %file.path,
+            mode = "direct",
+            "playback start"
+        );
+    }
+
     stream_media_file_in_library(
         Path::new(&library.root_path),
         Path::new(&file.path),
@@ -76,4 +98,22 @@ pub(crate) async fn stream_impl(
         CaramelError::Validation(msg) => ApiError::forbidden(msg),
         other => ApiError::from(other),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::HeaderValue;
+    use axum::http::header::RANGE;
+
+    use super::*;
+
+    #[test]
+    fn playback_start_only_from_first_byte() {
+        let mut headers = HeaderMap::new();
+        assert!(is_playback_start(&headers));
+        headers.insert(RANGE, HeaderValue::from_static("bytes=0-"));
+        assert!(is_playback_start(&headers));
+        headers.insert(RANGE, HeaderValue::from_static("bytes=1048576-"));
+        assert!(!is_playback_start(&headers));
+    }
 }

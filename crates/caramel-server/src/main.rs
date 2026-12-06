@@ -9,6 +9,7 @@ use caramel_core::CaramelConfig;
 use caramel_db::Database;
 use caramel_scanner::{DEFAULT_DEBOUNCE, LibraryWatcher, scan_library};
 use caramel_server::cli::{CliArgs, USAGE, format_version};
+use caramel_server::logfile::{DEFAULT_KEEP, RotatingFile};
 use caramel_server::metadata::enrich_library_metadata;
 use caramel_server::tray::{TrayRuntimeConfig, is_tray_supported, run_tray_loop};
 use caramel_server::{AppState, auth::load_or_create_secret, build_router};
@@ -44,6 +45,7 @@ fn main() {
     }
 
     if let Err(err) = run(cli) {
+        error!(error = %err, "fatal error, Caramel is stopping");
         eprintln!("caramel-server fatal error: {err}");
         std::process::exit(1);
     }
@@ -54,7 +56,7 @@ fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     let mut config = CaramelConfig::load(cli.config.as_deref())?;
     cli.apply_to_config(&mut config);
 
-    init_tracing(&config.log_level);
+    init_tracing(&config);
 
     if cli.tray {
         run_with_tray(cli, config, boot_start)
@@ -124,9 +126,15 @@ async fn serve_until_shutdown(
     server: BootstrappedServer,
     external_shutdown: Option<oneshot::Receiver<()>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    axum::serve(server.listener, server.app)
-        .with_graceful_shutdown(shutdown_signal(external_shutdown))
-        .await?;
+    // Connect info gives the request log the client's IP address.
+    axum::serve(
+        server.listener,
+        server
+            .app
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal(external_shutdown))
+    .await?;
 
     info!("Caramel Media Server shut down cleanly");
     Ok(())
@@ -182,15 +190,60 @@ fn run_with_tray(
     Ok(())
 }
 
-fn init_tracing(default_level: &str) {
+fn init_tracing(config: &CaramelConfig) {
+    let default_level = &config.log_level;
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(format!("caramel={default_level},tower_http=info")));
 
-    tracing_subscriber::fmt()
+    let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
-        .compact()
-        .init();
+        .compact();
+
+    let mut file_error = None;
+    if let Some(path) = &config.log_file {
+        let max_bytes = config.log_max_size_mb.max(1).saturating_mul(1024 * 1024);
+        match RotatingFile::open(path, max_bytes, DEFAULT_KEEP) {
+            Ok(file) => {
+                builder.with_ansi(false).with_writer(file).init();
+                install_panic_logger();
+                info!(
+                    path = %path.display(),
+                    max_size_mb = config.log_max_size_mb,
+                    kept_copies = DEFAULT_KEEP,
+                    level = %default_level,
+                    "writing logs to file"
+                );
+                return;
+            }
+            Err(err) => file_error = Some((path.clone(), err)),
+        }
+    }
+
+    builder.init();
+    install_panic_logger();
+    if let Some((path, err)) = file_error {
+        warn!(path = %path.display(), error = %err, "cannot open log file, logging to the console instead");
+    }
+}
+
+/// Send panics to the log (file included) as well as to stderr.
+fn install_panic_logger() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let location = panic
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let message = panic
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| panic.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        error!(%location, %message, "panic");
+        default_hook(panic);
+    }));
 }
 
 async fn start_library_watcher(
