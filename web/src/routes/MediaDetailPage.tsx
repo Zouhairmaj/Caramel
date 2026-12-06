@@ -28,6 +28,7 @@ import {
   FormatStrip,
   RatingsStrip,
 } from '@/components/FormatLogos';
+import { CastRail } from '@/components/CastRail';
 import { HeroTitle } from '@/components/HeroTitle';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { MediaCard } from '@/components/MediaCard';
@@ -141,7 +142,9 @@ export function MediaDetailPage() {
       }}
     >
       {/* Full-bleed Backdrop Hero (exact Kite 3.1 Movie / 3.2 Series) */}
-      <section className="relative z-20 h-[780px] w-full">
+      {/* No z-index here: the content below (cast heading) must paint over the faded
+          backdrop, while the actions row keeps its own z-30 so its menu stays on top. */}
+      <section className="relative h-[780px] w-full">
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
           <MediaArtwork
             src={getMediaBackdropUrl(media)}
@@ -155,7 +158,8 @@ export function MediaDetailPage() {
         </div>
 
         <div className="relative h-full w-full px-6 md:px-12">
-          <div className="flex max-w-[640px] flex-col items-start pt-[132px]">
+          {/* Title block centred vertically between the navbar and the cast overlap. */}
+          <div className="flex h-full max-w-[640px] flex-col items-start justify-center pt-[96px] pb-[72px]">
             <HeroTitle title={media.title} logoUrl={getMediaLogoUrl(media)} size="detail" />
 
             <p className="mt-3.5 text-[14px] text-white/65">{metaLine}</p>
@@ -187,7 +191,7 @@ export function MediaDetailPage() {
             </p>
 
             {/* Primary Actions Row */}
-            <div className="relative mt-6 flex flex-wrap items-center gap-3">
+            <div className="relative z-30 mt-6 flex flex-wrap items-center gap-3">
               <Link
                 to="/play/$id"
                 params={{ id: media.id }}
@@ -573,7 +577,7 @@ export function MediaDetailPage() {
             <span className="text-[13px] text-white/45">{orderedCast.length} people</span>
           </div>
 
-          <div className="no-scrollbar flex gap-6 overflow-x-auto pb-2">
+          <CastRail>
             {orderedCast.map((member) => {
               const isLeadCrew =
                 member.isDirectorOrCreator ||
@@ -581,21 +585,29 @@ export function MediaDetailPage() {
                 member.role.toLowerCase().includes('creator');
 
               return (
-                <div key={member.id} className="flex w-[120px] shrink-0 flex-col items-center">
+                <div
+                  key={member.id}
+                  className="flex w-[120px] shrink-0 snap-start flex-col items-center"
+                >
                   <div
                     className="relative flex h-[120px] w-[120px] items-center justify-center overflow-hidden rounded-full border border-white/[0.08] text-[24px] font-semibold tracking-tight text-white/85"
                     style={{
                       background: `linear-gradient(155deg, ${member.tone} 0%, #141416 100%)`,
                     }}
                   >
-                    {member.photoUrl ? (
+                    <span>{member.initials}</span>
+                    {member.photoUrl && (
                       <img
                         src={member.photoUrl}
                         alt={member.name}
-                        className="h-full w-full object-cover"
+                        loading="lazy"
+                        draggable={false}
+                        // No photo on the server (404) → hide it and keep the initials underneath.
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                        className="absolute inset-0 h-full w-full object-cover"
                       />
-                    ) : (
-                      <span>{member.initials}</span>
                     )}
                   </div>
 
@@ -612,7 +624,7 @@ export function MediaDetailPage() {
                 </div>
               );
             })}
-          </div>
+          </CastRail>
         </section>
 
         {/* You Might Also Like */}

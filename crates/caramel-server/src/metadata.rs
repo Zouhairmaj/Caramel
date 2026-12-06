@@ -118,6 +118,58 @@ pub fn normalize_artwork_url(raw: &str) -> Option<String> {
     artwork_path_to_url(Path::new(trimmed))
 }
 
+/// Prefix of cached person photo files inside `<data_dir>/cache/artwork/`.
+const PERSON_PHOTO_PREFIX: &str = "person_";
+
+/// Map a credit's stored `profile_path` to the cached artwork filename of its photo.
+///
+/// Accepts a TMDB image path (`/abc123.jpg`) or a full TMDB CDN URL (as found in `.nfo`
+/// `<thumb>` tags, e.g. `https://image.tmdb.org/t/p/original/abc123.jpg`). Anything else
+/// (local files, other hosts) yields `None`, so the UI keeps the initials avatar.
+#[must_use]
+pub fn person_photo_filename(profile_path: &str) -> Option<String> {
+    let trimmed = profile_path.trim();
+    let tmdb_path = if let Some(rest) = trimmed
+        .strip_prefix("https://image.tmdb.org/t/p/")
+        .or_else(|| trimmed.strip_prefix("http://image.tmdb.org/t/p/"))
+    {
+        // `<size>/<file>`: keep only the file.
+        let (_size, file) = rest.split_once('/')?;
+        file
+    } else {
+        trimmed.strip_prefix('/')?
+    };
+    let (stem, ext) = tmdb_path.rsplit_once('.')?;
+    let ext = ext.to_ascii_lowercase();
+    if stem.is_empty()
+        || stem.len() > 64
+        || !stem.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !matches!(ext.as_str(), "jpg" | "jpeg" | "png")
+    {
+        return None;
+    }
+    Some(format!("{PERSON_PHOTO_PREFIX}{stem}_{ext}.webp"))
+}
+
+/// Public URL of a credit's photo, or `None` when it has no usable TMDB `profile_path`.
+#[must_use]
+pub fn person_photo_url(profile_path: Option<&str>) -> Option<String> {
+    person_photo_filename(profile_path?).map(|f| format!("/api/v1/artwork/{f}"))
+}
+
+/// Inverse of [`person_photo_filename`]: the TMDB image path to download for a cached
+/// person photo filename (`person_abc123_jpg.webp` → `/abc123.jpg`).
+#[must_use]
+pub fn person_photo_tmdb_path(filename: &str) -> Option<String> {
+    let inner = filename
+        .strip_prefix(PERSON_PHOTO_PREFIX)?
+        .strip_suffix(".webp")?;
+    let (stem, ext) = inner.rsplit_once('_')?;
+    let path = format!("/{stem}.{ext}");
+    // Round-trip check so only names we generate are accepted.
+    (person_photo_filename(&path).as_deref() == Some(filename)).then_some(path)
+}
+
 /// Strict single-segment `.webp` filename validator for `/api/v1/artwork/{filename}`.
 #[must_use]
 pub fn is_valid_artwork_filename(filename: &str) -> bool {
@@ -419,6 +471,58 @@ async fn persist_resolved_metadata(
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn person_photo_names_round_trip() {
+        let name = person_photo_filename("/kU3B75TyRiCgE270EyZnHjfivoq.jpg").unwrap();
+        assert_eq!(name, "person_kU3B75TyRiCgE270EyZnHjfivoq_jpg.webp");
+        assert!(is_valid_artwork_filename(&name));
+        assert_eq!(
+            person_photo_tmdb_path(&name).as_deref(),
+            Some("/kU3B75TyRiCgE270EyZnHjfivoq.jpg")
+        );
+        assert_eq!(
+            person_photo_filename("https://image.tmdb.org/t/p/original/abc123.png").as_deref(),
+            Some("person_abc123_png.webp")
+        );
+        assert_eq!(
+            person_photo_url(Some("/abc123.jpg")).as_deref(),
+            Some("/api/v1/artwork/person_abc123_jpg.webp")
+        );
+    }
+
+    #[test]
+    fn person_photo_rejects_foreign_or_unsafe_paths() {
+        for raw in [
+            "",
+            "/",
+            "/../etc/passwd.jpg",
+            "/a/b.jpg",
+            "/abc.gif",
+            "/abc-def.jpg",
+            "https://example.com/t/p/w185/abc.jpg",
+            "/home/me/actor.jpg",
+            "actor.jpg",
+        ] {
+            assert!(
+                person_photo_filename(raw).is_none(),
+                "{raw:?} should be rejected"
+            );
+        }
+        for name in [
+            "person_abc_gif.webp",
+            "person__jpg.webp",
+            "person_a-b_jpg.webp",
+            "dune_poster.webp",
+            "person_abc_jpg.png",
+        ] {
+            assert!(
+                person_photo_tmdb_path(name).is_none(),
+                "{name:?} should be rejected"
+            );
+        }
+        assert!(person_photo_url(None).is_none());
+    }
 
     #[test]
     fn redacts_tmdb_api_key_from_error_urls() {

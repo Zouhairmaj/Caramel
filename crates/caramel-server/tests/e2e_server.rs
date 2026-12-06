@@ -297,7 +297,7 @@ async fn full_server_e2e_flow() {
                 person_name: "Timothee Chalamet".to_owned(),
                 role: CreditRole::Actor,
                 character_name: Some("Paul Atreides".to_owned()),
-                profile_path: None,
+                profile_path: Some("/BE2sdjpgsa2rNTFa66f7upkaOP.jpg".to_owned()),
                 display_order: 0,
             },
             PersonCredit {
@@ -337,6 +337,25 @@ async fn full_server_e2e_flow() {
         json!("Denis Villeneuve")
     );
     assert_eq!(detail_json["cast"][0]["role"], json!("Director"));
+    // Credits with a TMDB profile path expose a cached photo URL; others don't.
+    assert!(detail_json["cast"][0].get("photoUrl").is_none());
+    assert_eq!(
+        detail_json["cast"][1]["photoUrl"],
+        json!("/api/v1/artwork/person_BE2sdjpgsa2rNTFa66f7upkaOP_jpg.webp")
+    );
+    // Without a TMDB key the photo can't be fetched: 404, so the UI falls back to initials.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/artwork/person_BE2sdjpgsa2rNTFa66f7upkaOP_jpg.webp")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
     // 6. PUT /api/v1/media/{id}/progress -> saves watch progress and appears in /api/v1/home
     let res = app
