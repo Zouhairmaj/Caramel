@@ -287,6 +287,27 @@ async fn discovery_and_sign_in() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    // Emby-style clients send the legacy SHA-1 `Password` next to `Pw`: `Pw` wins,
+    // and the username is matched without case.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/users/authenticatebyname")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "Username": "Zouhair",
+                    "Password": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+                    "Pw": PASSWORD,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
     let (token, user_id) = sign_in(&fx.app).await;
 
     // Authenticated calls without a token are refused.
