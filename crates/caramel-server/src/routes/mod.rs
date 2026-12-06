@@ -8,4 +8,5 @@ pub mod media;
 pub mod settings;
 pub mod spa;
 pub mod stream;
+pub mod subtitles;
 pub mod system;

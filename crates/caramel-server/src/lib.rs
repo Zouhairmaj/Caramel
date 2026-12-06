@@ -74,7 +74,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/hls/{id}/master.m3u8", get(routes::hls::hls_master))
         .route("/hls/{id}/media.m3u8", get(routes::hls::hls_media))
         .route("/hls/{id}/init.mp4", get(routes::hls::hls_init))
-        .route("/hls/{id}/{segment}", get(routes::hls::hls_segment));
+        .route("/hls/{id}/{segment}", get(routes::hls::hls_segment))
+        // Text subtitles (MP4 mov_text / WebVTT, MKV SRT / ASS) by time window
+        .route(
+            "/subtitles/{track_id}",
+            get(routes::subtitles::subtitle_cues),
+        );
 
     let app = Router::new()
         .nest("/api/v1", api_v1)

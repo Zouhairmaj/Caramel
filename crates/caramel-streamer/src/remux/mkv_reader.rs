@@ -156,6 +156,9 @@ pub struct CueEntry {
     pub track_number: u64,
 }
 
+/// A block of a sparse (subtitle) track: `(start_ns, duration_ns, payload)`.
+pub type SparseBlock = (u64, Option<u64>, Vec<u8>);
+
 /// Extracted media frame from a Matroska `SimpleBlock` or `BlockGroup`.
 #[derive(Debug, Clone)]
 pub struct MkvFrame {
@@ -614,6 +617,198 @@ impl MkvIndex {
         }
 
         Ok(frames)
+    }
+
+    /// Reads the blocks of one sparse track (subtitles) whose start lies in
+    /// `[start_ms, end_ms)`, as `(start_ns, duration_ns, payload)`.
+    ///
+    /// Unlike [`Self::read_frames_from_offset`], only the few header bytes of other tracks'
+    /// blocks are read before seeking past them, so scanning a window costs little I/O.
+    pub fn read_sparse_blocks<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        track_number: u64,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> CaramelResult<Vec<SparseBlock>> {
+        // Subtitles have no keyframe cue of their own: start one cue point early so a
+        // block at the very start of the window is not missed.
+        let Some(offset) = self.seek_offset_for_ms(start_ms.saturating_sub(1)) else {
+            return Ok(Vec::new());
+        };
+        let prefix = self
+            .tracks
+            .iter()
+            .find(|t| t.track_number == track_number)
+            .map(|t| t.header_strip_bytes.clone())
+            .unwrap_or_default();
+        reader.seek(SeekFrom::Start(offset))?;
+        let mut out = Vec::new();
+
+        for _ in 0..MAX_CLUSTERS_SCAN {
+            let pos = reader.stream_position()?;
+            if pos >= self.segment_end {
+                break;
+            }
+            let Ok(header) = read_element_header(reader, self.segment_end) else {
+                break;
+            };
+            if header.id != ID_CLUSTER {
+                if header.id == ID_CUES {
+                    break;
+                }
+                match header.data_end(self.segment_end) {
+                    Some(end) if end > pos => {
+                        reader.seek(SeekFrom::Start(end))?;
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+            let cluster_end = header
+                .data_end(self.segment_end)
+                .unwrap_or(self.segment_end);
+            let mut cluster_ts: u64 = 0;
+            let mut past_end = false;
+
+            while reader.stream_position()? < cluster_end {
+                let sub_pos = reader.stream_position()?;
+                let Ok(sub) = read_element_header(reader, cluster_end) else {
+                    break;
+                };
+                if header.size.is_none()
+                    && matches!(
+                        sub.id,
+                        ID_CLUSTER | ID_CUES | ID_INFO | ID_TRACKS | ID_SEEK_HEAD
+                    )
+                {
+                    reader.seek(SeekFrom::Start(sub_pos))?;
+                    break;
+                }
+                let sub_end = sub.data_end(cluster_end).unwrap_or(cluster_end);
+                let len = sub_end.saturating_sub(sub.data_start);
+                match sub.id {
+                    ID_CLUSTER_TIMESTAMP if len <= 8 => {
+                        cluster_ts = read_uint(reader, len)?;
+                        if cluster_ts.saturating_mul(self.timestamp_scale) / 1_000_000 >= end_ms {
+                            past_end = true;
+                            break;
+                        }
+                    }
+                    ID_SIMPLE_BLOCK => {
+                        if let Some(block) = self.read_block_if_track(reader, len, track_number)? {
+                            self.push_sparse(
+                                &block, cluster_ts, None, &prefix, start_ms, end_ms, &mut out,
+                            );
+                        }
+                    }
+                    ID_BLOCK_GROUP => {
+                        let mut block = None;
+                        let mut duration = None;
+                        while reader.stream_position()? < sub_end {
+                            let g_pos = reader.stream_position()?;
+                            let Ok(g) = read_element_header(reader, sub_end) else {
+                                break;
+                            };
+                            let g_end = g.data_end(sub_end).unwrap_or(sub_end);
+                            let g_len = g_end.saturating_sub(g.data_start);
+                            match g.id {
+                                ID_BLOCK => {
+                                    block =
+                                        self.read_block_if_track(reader, g_len, track_number)?;
+                                    if block.is_none() {
+                                        break;
+                                    }
+                                }
+                                ID_BLOCK_DURATION if g_len <= 8 => {
+                                    duration = Some(
+                                        read_uint(reader, g_len)?
+                                            .saturating_mul(self.timestamp_scale),
+                                    );
+                                }
+                                _ => {}
+                            }
+                            if g_end <= g_pos {
+                                break;
+                            }
+                            reader.seek(SeekFrom::Start(g_end))?;
+                        }
+                        if let Some(block) = block {
+                            self.push_sparse(
+                                &block, cluster_ts, duration, &prefix, start_ms, end_ms, &mut out,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+                if sub_end <= sub_pos {
+                    break;
+                }
+                reader.seek(SeekFrom::Start(sub_end))?;
+            }
+            if past_end {
+                break;
+            }
+            if header.size.is_some() {
+                reader.seek(SeekFrom::Start(cluster_end))?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads a (Simple)Block body of `len` bytes if it belongs to `track_number`; otherwise
+    /// reads only its track number and returns `None`.
+    fn read_block_if_track<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        len: u64,
+        track_number: u64,
+    ) -> CaramelResult<Option<Vec<u8>>> {
+        if len == 0 || len > MAX_BLOCK_BYTES {
+            return Ok(None);
+        }
+        let mut head = [0u8; 8];
+        let n = usize::try_from(len.min(8)).unwrap_or(8);
+        reader.read_exact(&mut head[..n])?;
+        let Ok((num, _)) = read_slice_vint(&head[..n]) else {
+            return Ok(None);
+        };
+        if num != track_number {
+            return Ok(None);
+        }
+        let mut buf = vec![0u8; len as usize];
+        buf[..n].copy_from_slice(&head[..n]);
+        reader.read_exact(&mut buf[n..])?;
+        Ok(Some(buf))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_sparse(
+        &self,
+        block: &[u8],
+        cluster_ts: u64,
+        duration_ns: Option<u64>,
+        prefix: &[u8],
+        start_ms: u64,
+        end_ms: u64,
+        out: &mut Vec<SparseBlock>,
+    ) {
+        let Ok((_, consumed)) = read_slice_vint(block) else {
+            return;
+        };
+        if block.len() < consumed + 3 {
+            return;
+        }
+        let rel = i16::from_be_bytes([block[consumed], block[consumed + 1]]);
+        let ticks = (cluster_ts as i64).saturating_add(i64::from(rel)).max(0) as u64;
+        let start_ns = ticks.saturating_mul(self.timestamp_scale);
+        let ms = start_ns / 1_000_000;
+        if ms < start_ms || ms >= end_ms {
+            return;
+        }
+        let mut data = prefix.to_vec();
+        data.extend_from_slice(&block[consumed + 3..]);
+        out.push((start_ns, duration_ns, data));
     }
 
     #[allow(clippy::too_many_arguments)]

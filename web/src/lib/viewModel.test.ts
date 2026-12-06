@@ -6,6 +6,7 @@ import {
   getMediaStreamSource,
   getOrderedCast,
   withOpusAudio,
+  isTextSubtitle,
   subtitleTrackLabel,
 } from './viewModel';
 
@@ -155,5 +156,14 @@ describe('subtitleTrackLabel', () => {
   it('falls back when the language is unknown', () => {
     expect(subtitleTrackLabel({ languageCode: 'und', title: 'mov_text' })).toBe('Unknown language');
     expect(subtitleTrackLabel({ languageCode: 'und', title: 'Commentary' })).toBe('Commentary');
+  });
+});
+
+describe('isTextSubtitle', () => {
+  it('accepts text formats and rejects image ones', () => {
+    for (const f of ['MOV_TEXT', 'SRT', 'ASS', 'WEBVTT', 'srt'])
+      expect(isTextSubtitle(f)).toBe(true);
+    for (const f of ['PGS', 'VOBSUB', 'DVD_SUBTITLE', '', undefined])
+      expect(isTextSubtitle(f)).toBe(false);
   });
 });
