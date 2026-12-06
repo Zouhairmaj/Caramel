@@ -3,6 +3,18 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 12 — 2026-12-06 — Un badge « déjà vu » sur les affiches, et « Continuer » garde votre position
+
+Les affiches portent une coche une fois le titre vu, et un film arrêté dans Infuse apparaît maintenant dans « Continuer ».
+
+### Nouveautés
+
+- Un cercle noir avec une coche blanche s'affiche sur l'affiche de chaque film ou épisode vu, et sur une série quand tous ses épisodes sont vus. Les titres marqués comme vus depuis Infuse comptent aussi. (#67)
+
+### Corrections
+
+- Lancer un film n'efface plus la position où vous l'aviez arrêté : un titre arrêté dans Infuse apparaît maintenant dans « Continuer ». Comme sur Jellyfin, un titre arrêté dans ses premiers 5 % n'est pas gardé. (#68)
+
 ## 0.1.0 bêta 11 — 2026-12-06 — Infuse passe la connexion, et le journal se lit depuis Caramel
 
 Infuse sur Apple TV ne s'arrête plus sur « An error occurred » juste après la connexion. Les administrateurs peuvent aussi lire le journal de Caramel sans ouvrir DSM.
