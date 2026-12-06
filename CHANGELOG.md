@@ -18,7 +18,7 @@ Vous pouvez maintenant parcourir et lire votre bibliothèque Caramel depuis des 
 
 ## 0.1.0 bêta 5 — 2026-12-06 — Écran de connexion et lecture HEVC plus fluide
 
-Cette bêta ajoute un écran de connexion à l'application web, lit les flux HEVC sans défauts d'image et choisit la version d'un film que vous pouvez vraiment entendre. Caramel réapparaît aussi dans le Centre de paquets Synology.
+Cette bêta ajoute un écran de connexion à l'application web, lit les flux HEVC sans défauts d'image et choisit la version d'un film que vous pouvez vraiment entendre. Caramel apparaît aussi désormais dans le Centre de paquets Synology.
 
 ### Nouveautés
 
@@ -27,10 +27,10 @@ Cette bêta ajoute un écran de connexion à l'application web, lit les flux HEV
 ### Corrections
 
 - Les films HEVC lus en HLS n'ont plus de défauts d'image entre les segments. (#27)
-- Quand un film existe en plusieurs versions, Caramel lit celle dont l'image et le son sont lisibles par votre appareil, par exemple un MP4 avec un son AAC plutôt qu'un MKV en DTS qui se lirait sans son. (#27, #31)
+- Quand un film existe en plusieurs versions, Caramel lit celle dont l'image et le son peuvent être lus en streaming, par exemple un MP4 avec un son AAC plutôt qu'un MKV en DTS qui se lirait sans son. (#27, #31)
 - Après l'expiration de votre session ou une connexion avec un autre compte, les données du compte précédent ne s'affichent plus. (#31)
 - L'écran Collections n'affiche que les collections de votre serveur, et un lien vers une collection inconnue le signale. (#30)
-- Caramel réapparaît dans le Centre de paquets de Synology DSM. (#26)
+- Caramel apparaît désormais dans le Centre de paquets de Synology DSM. (#26)
 
 ## 0.1.0 bêta 4 — 2026-12-05 — Logos de titres TMDB et interface Web peaufinée
 
