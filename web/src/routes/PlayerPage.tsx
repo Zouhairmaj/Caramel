@@ -89,10 +89,16 @@ export function PlayerPage() {
     );
   }, [media, activeEpisode, search.audio, search.sub]);
 
+  // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
+  // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
+  const resolvedSource = media ? getMediaStreamSource(media) : { url: undefined, isHls: false };
+  const streamUrl = resolvedSource.url;
+  const streamIsHls = resolvedSource.isHls;
   const streamSource = useMemo(
-    () => (media ? getMediaStreamSource(media) : { url: undefined, isHls: false }),
-    [media],
+    () => ({ url: streamUrl, isHls: streamIsHls }),
+    [streamUrl, streamIsHls],
   );
+  const audioConvertedToOpus = Boolean(streamUrl?.includes('audio=opus'));
 
   // Attach HLS (native Safari or hls.js) or direct stream when a real stream URL exists
   useEffect(() => {
@@ -117,7 +123,7 @@ export function PlayerPage() {
         hls.destroy();
       }
     };
-  }, [streamSource]);
+  }, [streamSource]); // stable while the URL is unchanged (see `streamSource`)
 
   // Simulated playback clock when previewing without a live video stream
   useEffect(() => {
@@ -285,7 +291,11 @@ export function PlayerPage() {
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-semibold text-white">Playback Stats</span>
                 <span className="font-mono text-[11px] font-semibold text-[#5BC883]">
-                  {media.specs.directPlay ? 'Direct Play · 0% GPU' : 'Hardware Transcode'}
+                  {audioConvertedToOpus
+                    ? 'Remux · Audio → Opus'
+                    : media.specs.directPlay
+                      ? 'Direct Play · 0% GPU'
+                      : 'Hardware Transcode'}
                 </span>
               </div>
               <div className="mt-2.5 space-y-1 font-mono text-[11.5px] leading-[1.6] text-white/75">
@@ -312,7 +322,13 @@ export function PlayerPage() {
         <div className="kite-glass-pill flex h-[38px] items-center gap-[14px] rounded-[19px] px-4">
           <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[#5BC883]">
             <span className="h-2 w-2 rounded-full bg-[#5BC883]" />
-            <span>{media.specs.directPlay ? 'Direct Play' : 'Transcoding'}</span>
+            <span>
+              {audioConvertedToOpus
+                ? 'Audio → Opus'
+                : media.specs.directPlay
+                  ? 'Direct Play'
+                  : 'Transcoding'}
+            </span>
           </span>
 
           {media.specs.hdr !== 'SDR' && (
@@ -340,8 +356,8 @@ export function PlayerPage() {
       {/* BOTTOM AREA: Subtitles, Skip Intro, Audio/Sub Popover, Scrubber & Controls */}
       <div className="relative z-10 flex flex-col gap-5">
         <div className="relative flex min-h-[220px] items-end justify-center">
-          {/* Subtitle Preview Pill (exact Kite 3.4 Player) */}
-          {subtitlesEnabled && !showStats && (
+          {/* Subtitles are not rendered yet: no placeholder text over the real video. */}
+          {subtitlesEnabled && !showStats && !streamSource.url && (
             <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
               {media.tagline || 'May thy knife chip and shatter.'}
             </div>
