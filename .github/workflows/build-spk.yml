@@ -7,6 +7,14 @@ on:
         description: "Version override (defaults to VERSION file)"
         required: false
         default: ""
+  # Called by the Release workflow: a release created with GITHUB_TOKEN does not fire
+  # the `release` event below, so semantic-release builds would otherwise ship no .spk.
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build and attach the .spk to (e.g. v0.1.0-beta.5)"
+        required: true
+        type: string
   release:
     types: [published]
   pull_request:
@@ -24,6 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -56,8 +66,13 @@ jobs:
             target: aarch64-unknown-linux-musl
           - arch: x86_64
             target: x86_64-unknown-linux-musl
+    env:
+      # Release tag to attach the .spk to: from the Release workflow or a published release.
+      RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'release' && github.event.release.tag_name) || '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Download web/dist
         uses: actions/download-artifact@v4
@@ -90,8 +105,8 @@ jobs:
         id: spk
         run: |
           VERSION="${{ inputs.version }}"
-          if [ -z "$VERSION" ] && [ "${{ github.event_name }}" = "release" ]; then
-            VERSION="${{ github.event.release.tag_name }}"
+          if [ -z "$VERSION" ]; then
+            VERSION="$RELEASE_TAG"
           fi
           if [ -z "$VERSION" ]; then
             VERSION="$(cat VERSION)"
@@ -118,7 +133,7 @@ jobs:
           retention-days: 14
 
       - name: Attach SPK to GitHub Release
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "${{ steps.spk.outputs.spk_file }}" "${{ steps.spk.outputs.md5_file }}" --clobber
+        run: gh release upload "$RELEASE_TAG" "${{ steps.spk.outputs.spk_file }}" "${{ steps.spk.outputs.md5_file }}" --clobber

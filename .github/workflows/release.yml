@@ -21,6 +21,8 @@ jobs:
       !contains(github.event.head_commit.message, '[skip release]')
     runs-on: [self-hosted, macOS, caramel]
     timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -51,3 +53,22 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CARAMEL_RELEASE_NOTES_MODEL: ${{ vars.CARAMEL_RELEASE_NOTES_MODEL }}
         run: ./tools/release/node_modules/.bin/semantic-release
+
+      # The tag on HEAD: the one semantic-release just created, or (manual re-run with
+      # nothing to release) the latest release, whose .spk is then rebuilt and re-attached.
+      - name: Find the release tag on HEAD
+        id: tag
+        run: |
+          TAG="$(git tag --points-at HEAD --list 'v*' | head -n 1)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "[release] tag on HEAD: ${TAG:-none}"
+
+  # Build the Synology .spk for every new release and attach it to the GitHub release.
+  spk:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-spk.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
