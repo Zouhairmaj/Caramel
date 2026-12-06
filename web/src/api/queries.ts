@@ -188,7 +188,8 @@ export function useSetWatched() {
         await caramelApi.setWatched(mediaId, watched, target.durationSeconds, target.episodeId);
       }
     },
-    onSuccess: (_data, variables) => {
+    // Also on failure: some targets may already be saved.
+    onSettled: (_data, _error, variables) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.mediaAll });
       void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(variables.mediaId) });
     },

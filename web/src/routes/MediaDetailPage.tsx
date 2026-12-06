@@ -55,7 +55,7 @@ export function MediaDetailPage() {
   const setWatched = useSetWatched();
 
   const markWatched = (watched: boolean, targets: WatchedTarget[], notice: string) => {
-    if (!media || targets.length === 0) return;
+    if (!media || targets.length === 0 || setWatched.isPending) return;
     setWatchedNotice(null);
     setWatched.mutate(
       { mediaId: media.id, watched, targets },
@@ -67,12 +67,17 @@ export function MediaDetailPage() {
   };
 
   /** The whole title: every episode of a series, or the movie itself. */
-  const titleTargets = (): WatchedTarget[] =>
-    media?.type === 'show' && media.episodes?.length
-      ? media.episodes.map((ep) => ({ episodeId: ep.id, durationSeconds: ep.durationSeconds }))
-      : media
-        ? [{ durationSeconds: media.durationSeconds }]
-        : [];
+  const titleTargets = (watched: boolean): WatchedTarget[] => {
+    if (!media) return [];
+    const self: WatchedTarget = { durationSeconds: media.durationSeconds };
+    if (media.type !== 'show' || !media.episodes?.length) return [self];
+    const episodes = media.episodes.map((ep) => ({
+      episodeId: ep.id,
+      durationSeconds: ep.durationSeconds,
+    }));
+    // Unwatched also clears any progress saved on the series itself.
+    return watched ? episodes : [...episodes, self];
+  };
 
   const seasons = useMemo(() => {
     if (!media?.episodes) return [];
@@ -280,8 +285,9 @@ export function MediaDetailPage() {
                   <div className="kite-glass-menu absolute top-[54px] left-0 z-40 w-[300px] rounded-[18px] p-1.5 text-[13px] text-white/90">
                     <button
                       type="button"
+                      disabled={setWatched.isPending}
                       onClick={() => {
-                        markWatched(true, titleTargets(), 'Marked as watched');
+                        markWatched(true, titleTargets(true), 'Marked as watched');
                         setActionsMenuOpen(false);
                       }}
                       className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
@@ -293,8 +299,9 @@ export function MediaDetailPage() {
                     </button>
                     <button
                       type="button"
+                      disabled={setWatched.isPending}
                       onClick={() => {
-                        markWatched(false, titleTargets(), 'Marked as unwatched');
+                        markWatched(false, titleTargets(false), 'Marked as unwatched');
                         setActionsMenuOpen(false);
                       }}
                       className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
@@ -429,6 +436,7 @@ export function MediaDetailPage() {
 
               <button
                 type="button"
+                disabled={setWatched.isPending}
                 onClick={() =>
                   markWatched(
                     true,
@@ -530,6 +538,7 @@ export function MediaDetailPage() {
                         </Link>
                         <button
                           type="button"
+                          disabled={setWatched.isPending}
                           onClick={() => {
                             markWatched(
                               true,

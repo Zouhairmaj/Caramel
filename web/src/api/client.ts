@@ -482,7 +482,7 @@ export const caramelApi = {
         body: JSON.stringify({ progressSeconds, completed: watched, episodeId }),
       });
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       const progressMap = getPreviewProgressMap();
       progressMap[episodeId ? `${mediaId}:${episodeId}` : mediaId] = progressSeconds;
       writeStored(STORAGE_KEY_PROGRESS, progressMap);

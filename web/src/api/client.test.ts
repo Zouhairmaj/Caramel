@@ -290,4 +290,13 @@ describe('caramelApi.setWatched', () => {
     await caramelApi.setWatched('s1', true, 2700.6, 'e1');
     expect(bodies).toEqual([{ progressSeconds: 2700, completed: true, episodeId: 'e1' }]);
   });
+
+  it('reports a failure instead of faking success when the real server is down', async () => {
+    mockServer({
+      'PUT /api/v1/media/m1/progress': () => json(503, { error: 'unavailable' }),
+      'GET /api/v1/system/status': () => json(200, {}),
+    });
+
+    await expect(caramelApi.setWatched('m1', false, 6780)).rejects.toBeDefined();
+  });
 });
