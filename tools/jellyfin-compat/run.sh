@@ -70,9 +70,10 @@ json=(-H 'Content-Type: application/json')
 # The startup wizard answers 503/404 for a moment after the port opens.
 for _ in $(seq 1 30); do
   curl -fs -o /dev/null -X POST "$JF/Startup/Configuration" "${json[@]}" \
-    -d '{"UICulture":"en-US","MetadataCountryCode":"US","PreferredMetadataLanguage":"en"}' && break
+    -d '{"UICulture":"en-US","MetadataCountryCode":"US","PreferredMetadataLanguage":"en"}' && wizard=ok && break
   sleep 1
 done
+[ "${wizard:-}" = ok ] || { echo "Jellyfin's startup wizard did not answer (is $WORK a fresh folder?)" >&2; exit 1; }
 curl -fsS -o /dev/null "$JF/Startup/User"
 curl -fsS -o /dev/null -X POST "$JF/Startup/User" "${json[@]}" -d "{\"Name\":\"$USER_NAME\",\"Password\":\"$PASSWORD\"}"
 curl -fsS -o /dev/null -X POST "$JF/Startup/Complete"

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Differential test: Caramel's Jellyfin-compatible API against a real Jellyfin server.
 //
-// Both servers must have scanned the same small library (see run-local.sh). The same
+// Both servers must have scanned the same small library (see run.sh). The same
 // client sequence (scenarios.json) is sent to both, then for every call we compare:
 //   1. the HTTP status,
 //   2. the kind of body (JSON or not),

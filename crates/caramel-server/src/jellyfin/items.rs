@@ -62,10 +62,6 @@ impl JfQuery {
     fn wants_media_sources(&self) -> bool {
         self.list("fields").iter().any(|f| f == "mediasources")
     }
-
-    fn wants_people(&self) -> bool {
-        self.list("fields").iter().any(|f| f == "people")
-    }
 }
 
 pub(crate) type Params = Query<Vec<(String, String)>>;
@@ -150,8 +146,6 @@ struct Catalog<'s> {
     progress: ProgressMap,
     /// TV hierarchy, loaded once per request when needed.
     tv: Option<Tv>,
-    /// `Fields=People`: list items carry their cast too.
-    with_people: bool,
 }
 
 impl<'s> Catalog<'s> {
@@ -168,7 +162,6 @@ impl<'s> Catalog<'s> {
             server_id: server_id(state),
             progress,
             tv: None,
-            with_people: false,
         })
     }
 
@@ -304,8 +297,8 @@ impl<'s> Catalog<'s> {
         } else {
             (Vec::new(), Vec::new())
         };
-        let with_people = detail || self.with_people;
-        let credits: Vec<PersonCredit> = if with_people {
+        // Cast only on item details: in lists it would cost one query per item.
+        let credits: Vec<PersonCredit> = if detail {
             self.state.db.list_media_credits(item.id).await?
         } else {
             Vec::new()
@@ -321,7 +314,7 @@ impl<'s> Catalog<'s> {
             unplayed_count,
             episode_count,
             media: (playable && (detail || sources)).then_some((&files[..], &tracks[..])),
-            credits: with_people.then_some(&credits[..]),
+            credits: detail.then_some(&credits[..]),
         }))
     }
 
@@ -435,13 +428,13 @@ async fn query_items(
     q: &JfQuery,
 ) -> ApiResult<QueryResult<BaseItemDto>> {
     let mut catalog = Catalog::load(state, user_id).await?;
-    catalog.with_people = q.wants_people();
     if has_unsupported_filter(q) {
         return Ok(paginate(Vec::new(), q));
     }
     let kinds = requested_kinds(q);
     let recursive = q.bool("recursive").unwrap_or(false);
-    // Like Jellyfin, a plain `/Items` lists the top of the tree: the libraries.
+    // Like Jellyfin, `/Items` without a parent lists the top of the tree: the libraries.
+    // Jellyfin 10.11.11 ignores type filters and paging there, so does Caramel.
     if !recursive
         && ["ids", "searchterm", "parentid"]
             .iter()

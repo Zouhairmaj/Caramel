@@ -69,6 +69,12 @@
   "why": "Jellyfin also lists its Playlists folder"
  },
  {
+  "method": "GET",
+  "path": "/Items?IncludeItemTypes=Movie&Limit=1",
+  "sameItems": false,
+  "why": "Jellyfin also lists its Playlists folder"
+ },
+ {
   "method": "POST",
   "path": "/Users/AuthenticateByName",
   "anonymous": true,
