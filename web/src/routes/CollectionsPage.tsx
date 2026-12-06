@@ -4,7 +4,7 @@ import { useCollections, useMediaList } from '@/api/queries';
 import { CollectionCard } from '@/components/CollectionCard';
 
 export function CollectionsPage() {
-  const { data: collections = [], isPending } = useCollections();
+  const { data: collections = [], isPending, isError, refetch } = useCollections();
   const { data: media = [] } = useMediaList();
   const [sortBy, setSortBy] = useState<'updated' | 'title'>('updated');
 
@@ -64,7 +64,18 @@ export function CollectionsPage() {
             </span>
           </div>
 
-          {sortedCollections.length > 0 ? (
+          {isError ? (
+            <div className="flex flex-col items-center gap-4 rounded-[14px] border border-dashed border-white/15 bg-white/[0.02] px-6 py-10 text-center">
+              <p className="text-[14px] text-white/55">Couldn&apos;t reach the Caramel server.</p>
+              <button
+                type="button"
+                onClick={() => void refetch()}
+                className="h-10 rounded-full border border-white/12 px-5 text-[13px] font-medium text-white/80 hover:bg-white/10"
+              >
+                Try again
+              </button>
+            </div>
+          ) : sortedCollections.length > 0 ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               {sortedCollections.map((collection) => {
                 const colItems = collection.itemIds

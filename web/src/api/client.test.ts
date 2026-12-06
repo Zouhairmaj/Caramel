@@ -236,4 +236,12 @@ describe('caramelApi collections', () => {
     });
     await expect(caramelApi.getCollections()).rejects.toThrow();
   });
+
+  it('never shows sample media when a real server is momentarily down', async () => {
+    mockServer({ 'GET /api/v1/auth/me': () => json(200, ME) });
+    await caramelApi.getSessionUser();
+
+    mockServer({ 'GET /api/v1/media': () => new Response('Bad Gateway', { status: 502 }) });
+    await expect(caramelApi.getMediaList()).rejects.toThrow();
+  });
 });

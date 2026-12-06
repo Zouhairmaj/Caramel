@@ -13,7 +13,7 @@ import {
 
 export function CollectionDetailPage() {
   const { id } = useParams({ strict: false }) as { id: string };
-  const { data: collections = [], isPending } = useCollections();
+  const { data: collections = [], isPending, isError } = useCollections();
   const { data: media = [] } = useMediaList();
 
   const collection = useMemo(
@@ -35,7 +35,9 @@ export function CollectionDetailPage() {
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#0A0A0B] px-6 text-center">
         {!isPending && (
           <>
-            <p className="text-[18px] font-semibold text-white">Collection not found</p>
+            <p className="text-[18px] font-semibold text-white">
+              {isError ? "Couldn't reach the Caramel server" : 'Collection not found'}
+            </p>
             <Link
               to="/collections"
               className="h-10 rounded-full border border-white/12 px-5 text-[13px] leading-10 font-medium text-white/80 hover:bg-white/10"
