@@ -32,6 +32,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(routes::system::health))
         .route("/status", get(routes::system::status))
         .route("/system/status", get(routes::system::status))
+        .route("/system/logs", get(routes::system::logs))
         // Settings
         .route(
             "/settings/metadata",

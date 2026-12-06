@@ -195,6 +195,51 @@ pub fn router() -> Router<AppState> {
         .route("/sessions/logout", post(system::no_content))
         // Libraries & items
         .route("/userviews", get(items::views))
+        .route("/userviews/groupingoptions", get(extras::grouping_options))
+        .route("/useritems/{id}/userdata", get(extras::user_item_data))
+        .route("/search/hints", get(extras::search_hints))
+        // Things Caramel has none of: a valid, empty answer rather than a 404.
+        .route("/genres/{name}", get(extras::genre_by_name))
+        .route("/studios/{name}", get(extras::studio_by_name))
+        .route("/artists/{id}", get(extras::artist_by_name))
+        .route("/artists/albumartists", get(extras::empty_result))
+        .route("/artists/instantmix", get(extras::instant_mix_by_query))
+        .route("/musicgenres/instantmix", get(extras::instant_mix_by_query))
+        .route("/items/root", get(extras::root_folder))
+        .route("/musicgenres", get(extras::empty_result))
+        .route("/musicgenres/{name}", get(extras::music_genre_by_name))
+        .route(
+            "/musicgenres/{name}/instantmix",
+            get(extras::empty_result_for_name),
+        )
+        .route("/years", get(extras::empty_result))
+        .route("/trailers", get(extras::empty_result))
+        .route("/channels/features", get(extras::empty_list))
+        .route("/channels/items/latest", get(extras::empty_result))
+        .route("/livetv/info", get(extras::live_tv_info))
+        .route("/livetv/guideinfo", get(extras::live_tv_guide_info))
+        .route("/livetv/programs", get(extras::empty_result))
+        .route("/livetv/recordings/folders", get(extras::empty_result))
+        .route("/livetv/recordings/groups", get(extras::empty_result))
+        .route("/livetv/recordings/series", get(extras::empty_result))
+        .route("/livetv/timers", get(extras::empty_result))
+        .route("/livetv/seriestimers", get(extras::empty_result))
+        .route("/syncplay/list", get(extras::empty_list))
+        .route("/fallbackfont/fonts", get(extras::empty_list))
+        .route("/items/{id}/criticreviews", get(extras::critic_reviews))
+        .route("/items/{id}/instantmix", get(extras::empty_result_for_item))
+        .route(
+            "/albums/{id}/instantmix",
+            get(extras::empty_result_for_item),
+        )
+        .route("/songs/{id}/instantmix", get(extras::empty_result_for_item))
+        .route(
+            "/artists/{id}/instantmix",
+            get(extras::empty_result_for_item),
+        )
+        .route("/albums/{id}/similar", get(extras::empty_result_for_item))
+        .route("/artists/{id}/similar", get(extras::empty_result_for_item))
+        .route("/trailers/{id}/similar", get(extras::empty_result_for_item))
         .route("/library/mediafolders", get(items::views))
         .route("/library/virtualfolders", get(items::virtual_folders))
         .route("/items/filters", get(extras::filters_legacy))
@@ -272,6 +317,10 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/items/{id}/download",
+            get(playback::download).head(playback::download_head),
+        )
+        .route(
+            "/items/{id}/file",
             get(playback::download).head(playback::download_head),
         )
         .route("/sessions/playing", post(playback::playing))

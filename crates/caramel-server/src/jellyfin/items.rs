@@ -7,7 +7,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use caramel_core::{MediaFile, MediaItem, MediaKind, MediaTrack, PersonCredit};
 use uuid::Uuid;
 
@@ -34,6 +34,13 @@ impl JfQuery {
                 .map(|(k, v)| (k.to_ascii_lowercase(), v))
                 .collect(),
         )
+    }
+
+    /// The same query with one parameter removed.
+    fn without(&self, key: &str) -> Self {
+        let mut pairs = self.0.clone();
+        pairs.remove(key);
+        Self(pairs)
     }
 
     pub(crate) fn get(&self, key: &str) -> Option<&str> {
@@ -427,6 +434,15 @@ async fn query_items(
     user_id: Uuid,
     q: &JfQuery,
 ) -> ApiResult<QueryResult<BaseItemDto>> {
+    // The root folder of `/Items/Root` is the parent of the libraries: asking for its
+    // children is the same as asking without a parent.
+    let below_root;
+    let q = if q.get("parentid").is_some_and(super::extras::is_root_id) {
+        below_root = q.without("parentid");
+        &below_root
+    } else {
+        q
+    };
     let mut catalog = Catalog::load(state, user_id).await?;
     if has_unsupported_filter(q) {
         return Ok(paginate(Vec::new(), q));
@@ -662,13 +678,21 @@ async fn item_impl(state: &AppState, user_id: Uuid, raw_id: &str) -> ApiResult<B
     Err(ApiError::not_found("item not found"))
 }
 
+/// One item, or the root folder when the id is the one `/Items/Root` hands out.
+async fn item_or_root(state: &AppState, user_id: Uuid, raw_id: &str) -> ApiResult<Response> {
+    if super::extras::is_root_id(raw_id) {
+        return Ok(Json(super::extras::root_folder_item(state).await?).into_response());
+    }
+    Ok(Json(item_impl(state, user_id, raw_id).await?).into_response())
+}
+
 /// `GET /Items/{id}`
 pub async fn item(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     AxumPath(id): AxumPath<String>,
-) -> ApiResult<Json<BaseItemDto>> {
-    Ok(Json(item_impl(&state, user.id, &id).await?))
+) -> ApiResult<Response> {
+    item_or_root(&state, user.id, &id).await
 }
 
 /// `GET /Users/{userId}/Items/{id}`
@@ -676,8 +700,8 @@ pub async fn user_item(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     AxumPath((_user_id, id)): AxumPath<(String, String)>,
-) -> ApiResult<Json<BaseItemDto>> {
-    Ok(Json(item_impl(&state, user.id, &id).await?))
+) -> ApiResult<Response> {
+    item_or_root(&state, user.id, &id).await
 }
 
 async fn resume_impl(
