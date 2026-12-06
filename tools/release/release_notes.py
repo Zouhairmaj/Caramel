@@ -228,7 +228,7 @@ def call_anthropic_api(prompt):
     payload = json.dumps(
         {
             "model": model,
-            "max_tokens": 2048,
+            "max_tokens": 16000,
             "messages": [{"role": "user", "content": prompt}],
         }
     ).encode("utf-8")
