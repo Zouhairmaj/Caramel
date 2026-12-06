@@ -13,6 +13,12 @@ use caramel_core::{
 use crate::Database;
 use crate::auth::{hash_password, verify_password};
 
+/// Smallest number of items a collection needs before users see it.
+///
+/// Automatic collections come from TMDB `belongs_to_collection`: with a single
+/// film in the library, the collection adds nothing.
+pub const MIN_VISIBLE_COLLECTION_ITEMS: usize = 2;
+
 fn fmt_ts(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
@@ -87,6 +93,7 @@ fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
         poster_path: row.try_get("poster_path").map_err(map_sqlx_err)?,
         backdrop_path: row.try_get("backdrop_path").map_err(map_sqlx_err)?,
         logo_path: row.try_get("logo_path").map_err(map_sqlx_err)?,
+        release_date: row.try_get("release_date").map_err(map_sqlx_err)?,
         added_at: parse_ts(&added_str, "media_items.added_at")?,
         updated_at: parse_ts(&updated_str, "media_items.updated_at")?,
     })
@@ -316,12 +323,12 @@ impl Database {
             INSERT INTO media_items (
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             )
             VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
             )
             ON CONFLICT(id) DO UPDATE SET
                 library_id = excluded.library_id,
@@ -342,6 +349,7 @@ impl Database {
                 poster_path = excluded.poster_path,
                 backdrop_path = excluded.backdrop_path,
                 logo_path = excluded.logo_path,
+                release_date = excluded.release_date,
                 updated_at = excluded.updated_at
             "#,
         )
@@ -364,6 +372,7 @@ impl Database {
         .bind(&item.poster_path)
         .bind(&item.backdrop_path)
         .bind(&item.logo_path)
+        .bind(&item.release_date)
         .bind(fmt_ts(item.added_at))
         .bind(fmt_ts(item.updated_at))
         .execute(&self.pool)
@@ -380,7 +389,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE id = ?1
             "#,
@@ -400,7 +409,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             ORDER BY added_at DESC
             LIMIT ?1
@@ -422,7 +431,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE kind IN ('movie', 'series')
               AND backdrop_path IS NOT NULL AND backdrop_path <> ''
@@ -449,7 +458,7 @@ impl Database {
             SELECT
                 m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.added_at, m.updated_at
+                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
             FROM media_items_fts
             JOIN media_items m ON m.id = media_items_fts.media_item_id
             WHERE media_items_fts MATCH ?1
@@ -492,7 +501,7 @@ impl Database {
             SELECT
                 m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.added_at, m.updated_at
+                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
             FROM media_items_fts
             JOIN media_items m ON m.id = media_items_fts.media_item_id
             WHERE media_items_fts MATCH ?1
@@ -525,7 +534,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE library_id = ?1
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -1043,7 +1052,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE (?1 IS NULL OR library_id = ?1) AND kind IN ({placeholders})
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -1128,7 +1137,7 @@ impl Database {
                 SELECT
                     id, library_id, parent_id, kind, title, sort_title, original_title,
                     year, season_number, episode_number, overview, tagline, runtime_seconds,
-                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
                 FROM media_items
                 WHERE kind = ?1
                 ORDER BY sort_title COLLATE NOCASE ASC
@@ -1146,7 +1155,7 @@ impl Database {
                 SELECT
                     id, library_id, parent_id, kind, title, sort_title, original_title,
                     year, season_number, episode_number, overview, tagline, runtime_seconds,
-                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
                 FROM media_items
                 WHERE kind IN ('movie', 'series')
                 ORDER BY sort_title COLLATE NOCASE ASC
@@ -1169,7 +1178,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE parent_id = ?1
             ORDER BY
@@ -1293,7 +1302,11 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
-    /// List all collections together with their ordered member media item IDs.
+    /// List the collections shown to users, with their ordered member media item IDs.
+    ///
+    /// Collections holding fewer than [`MIN_VISIBLE_COLLECTION_ITEMS`] items are
+    /// left out (a "saga" of one film is noise). They stay in the database, so a
+    /// collection shows up as soon as a second film joins it.
     pub async fn list_collections(&self) -> CaramelResult<Vec<(Collection, Vec<Uuid>)>> {
         let rows = sqlx::query(
             r#"
@@ -1327,6 +1340,9 @@ impl Database {
                 let id_str: String = item_row.try_get("media_item_id").map_err(map_sqlx_err)?;
                 item_ids.push(parse_uuid(&id_str, "collection_items.media_item_id")?);
             }
+            if item_ids.len() < MIN_VISIBLE_COLLECTION_ITEMS {
+                continue;
+            }
             results.push((collection, item_ids));
         }
 
@@ -1343,7 +1359,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, added_at, updated_at
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE library_id = ?1 AND kind IN ('movie', 'series')
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -1487,7 +1503,10 @@ impl Database {
         Ok(ids)
     }
 
-    /// List collection IDs that contain the given media item.
+    /// List the visible collection IDs that contain the given media item.
+    ///
+    /// Like [`Self::list_collections`], collections with fewer than
+    /// [`MIN_VISIBLE_COLLECTION_ITEMS`] items are left out.
     pub async fn list_collection_ids_for_item(
         &self,
         media_item_id: Uuid,
@@ -1497,10 +1516,17 @@ impl Database {
             SELECT collection_id
             FROM collection_items
             WHERE media_item_id = ?1
+              AND collection_id IN (
+                  SELECT collection_id
+                  FROM collection_items
+                  GROUP BY collection_id
+                  HAVING COUNT(*) >= ?2
+              )
             ORDER BY added_at ASC
             "#,
         )
         .bind(media_item_id.to_string())
+        .bind(MIN_VISIBLE_COLLECTION_ITEMS as i64)
         .fetch_all(&self.pool)
         .await
         .map_err(map_sqlx_err)?;

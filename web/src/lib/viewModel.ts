@@ -75,6 +75,12 @@ export function getMediaStreamSource(
   needsOpusAudio: boolean = browserNeedsOpusAudio(),
 ): { url?: string; isHls: boolean } {
   const hlsUrl = getMediaHlsUrl(item);
+  // An MP4 only offers HLS to convert its Dolby (AC-3 / E-AC-3) sound: play it directly when
+  // this browser decodes that sound itself (Safari, Edge), so the server does no work.
+  const isMatroska = item.specs?.container === 'MKV';
+  if (hlsUrl && !isMatroska && !needsOpusAudio && item.streamUrl) {
+    return { url: item.streamUrl, isHls: item.streamUrl.toLowerCase().includes('.m3u8') };
+  }
   if (hlsUrl) {
     return { url: needsOpusAudio ? withOpusAudio(hlsUrl) : hlsUrl, isHls: true };
   }
@@ -174,4 +180,74 @@ export function getRatings(item: MediaItem): {
     imdb: item.score.toFixed(1),
     metacritic: ext.metacritic ?? Math.min(95, Math.max(58, Math.round(item.score * 9.3))),
   };
+}
+
+/**
+ * Sort key for "Release Date": the full date when known, else just the year, so titles
+ * from the same year follow their real release order instead of falling back to A–Z.
+ */
+function releaseSortKey(item: MediaItem): string {
+  if (item.releaseDate) return item.releaseDate;
+  return item.year > 0 ? String(item.year).padStart(4, '0') : '';
+}
+
+/** Newest release first; titles without any date go last, ties fall back to the title. */
+export function compareByReleaseDateDesc(a: MediaItem, b: MediaItem): number {
+  const ka = releaseSortKey(a);
+  const kb = releaseSortKey(b);
+  if (ka !== kb) {
+    if (!ka) return 1;
+    if (!kb) return -1;
+    // Compare the year first so a year-only item stays with its year.
+    const ya = ka.slice(0, 4);
+    const yb = kb.slice(0, 4);
+    if (ya !== yb) return ya < yb ? 1 : -1;
+    return ka < kb ? 1 : -1;
+  }
+  return a.title.localeCompare(b.title);
+}
+
+/**
+ * A language's own name ("Français", "English") from the track's ISO 639 code ("fre", "fra",
+ * "eng"…), or undefined when the code is missing or unknown.
+ */
+export function languageDisplayName(code: string | undefined): string | undefined {
+  const lower = code?.trim().toLowerCase();
+  if (!lower || lower === 'und' || lower === 'off') return undefined;
+  try {
+    const name = new Intl.DisplayNames([lower], { type: 'language' }).of(lower);
+    if (!name || name.toLowerCase() === lower || name === 'root') return undefined;
+    return name.charAt(0).toLocaleUpperCase(lower) + name.slice(1);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Codec ids that are not a useful title ("mov_text", "subrip"…). */
+const CODEC_LIKE_TITLES =
+  /^(mov_text|tx3g|subrip|srt|ass|ssa|webvtt|hdmv_pgs_subtitle|pgs|dvd_subtitle|dvb_subtitle|text)$/i;
+
+/**
+ * Label for a subtitle track in the player: language name, then the track's own title when it adds
+ * something, then Forced / SDH. Falls back to "Unknown language".
+ */
+export function subtitleTrackLabel(track: {
+  languageCode?: string;
+  title?: string;
+  isForced?: boolean;
+}): string {
+  const language = languageDisplayName(track.languageCode);
+  const rawTitle = track.title?.trim() ?? '';
+  const title =
+    rawTitle &&
+    !CODEC_LIKE_TITLES.test(rawTitle) &&
+    rawTitle.toLowerCase() !== language?.toLowerCase()
+      ? rawTitle
+      : '';
+  const parts = [language ?? (title ? '' : 'Unknown language'), title].filter(Boolean);
+  const lowerTitle = title.toLowerCase();
+  if (track.isForced && !lowerTitle.includes('forced') && !lowerTitle.includes('forcé')) {
+    parts.push('Forced');
+  }
+  return parts.join(' · ');
 }

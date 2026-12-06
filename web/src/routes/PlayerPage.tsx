@@ -20,7 +20,7 @@ import { useMediaItem, useServerStatus, useUpdateProgress } from '@/api/queries'
 import { formatDuration } from '@/api/types';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
-import { getMediaBackdropUrl, getMediaStreamSource } from '@/lib/viewModel';
+import { getMediaBackdropUrl, getMediaStreamSource, subtitleTrackLabel } from '@/lib/viewModel';
 
 export function PlayerPage() {
   const { id } = useParams({ strict: false }) as { id: string };
@@ -51,6 +51,8 @@ export function PlayerPage() {
 
   const totalDuration = activeEpisode?.durationSeconds ?? media?.durationSeconds ?? 5400;
   const initialTime = activeEpisode?.progressSeconds ?? media?.progressSeconds ?? 102;
+  const totalDurationRef = useRef(totalDuration);
+  totalDurationRef.current = totalDuration;
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState<number>(initialTime);
@@ -61,7 +63,9 @@ export function PlayerPage() {
 
   const [showTracksPopover, setShowTracksPopover] = useState(search.panel === 'tracks');
   const [showStats, setShowStats] = useState(
-    search.stats === '1' || String(search.stats) === '1' || window.location.search.includes('stats=1'),
+    search.stats === '1' ||
+      String(search.stats) === '1' ||
+      window.location.search.includes('stats=1'),
   );
   const [subOffset, setSubOffset] = useState<number>(0);
 
@@ -79,7 +83,10 @@ export function PlayerPage() {
     if (!media) return;
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
     setSelectedAudioId(
-      search.audio ?? media.audioTracks.find((a) => a.isDefault)?.id ?? media.audioTracks[0]?.id ?? '',
+      search.audio ??
+        media.audioTracks.find((a) => a.isDefault)?.id ??
+        media.audioTracks[0]?.id ??
+        '',
     );
     setSelectedSubId(
       search.sub ??
@@ -100,25 +107,40 @@ export function PlayerPage() {
   );
   const audioConvertedToOpus = Boolean(streamUrl?.includes('audio=opus'));
 
+  // Where a real stream starts: the saved position ("Resume"), read when the stream is attached.
+  // Later refetches of `media` must not move playback, so this goes through a ref.
+  const savedPosition = activeEpisode?.progressSeconds ?? media?.progressSeconds ?? 0;
+  const resumeAtRef = useRef(savedPosition);
+  resumeAtRef.current = savedPosition;
+  const lastSavedRef = useRef<number | null>(null);
+
   // Attach HLS (native Safari or hls.js) or direct stream when a real stream URL exists
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamSource.url) return;
 
+    // Resume where the viewer stopped (a few seconds earlier, or from the start near the end).
+    const saved = resumeAtRef.current;
+    const startAt = saved > 5 && saved < totalDurationRef.current - 30 ? saved - 2 : 0;
+    lastSavedRef.current = Math.floor(saved);
+    const seekToStart = () => {
+      if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
+    };
+
     let hls: Hls | null = null;
-    if (streamSource.isHls) {
-      if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = streamSource.url;
-      } else if (Hls.isSupported()) {
-        hls = new Hls({ enableWorker: true });
+    if (streamSource.isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
+      if (Hls.isSupported()) {
+        hls = new Hls({ enableWorker: true, startPosition: startAt > 0 ? startAt : -1 });
         hls.loadSource(streamSource.url);
         hls.attachMedia(video);
       }
     } else {
+      video.addEventListener('loadedmetadata', seekToStart, { once: true });
       video.src = streamSource.url;
     }
 
     return () => {
+      video.removeEventListener('loadedmetadata', seekToStart);
       if (hls) {
         hls.destroy();
       }
@@ -146,6 +168,35 @@ export function PlayerPage() {
     }
   }, [isPlaying, volume, muted, streamSource.url]);
 
+  // Save the position while a real stream plays (every 15 s, and on pause or leaving the player),
+  // so "Resume" starts where the viewer stopped, not only where they last clicked the timeline.
+  const saveProgressRef = useRef<(seconds: number) => void>(() => undefined);
+  saveProgressRef.current = (seconds: number) => {
+    if (!media || !streamSource.url) return;
+    const rounded = Math.floor(seconds);
+    if (rounded <= 0 || rounded === lastSavedRef.current) return;
+    lastSavedRef.current = rounded;
+    updateProgress.mutate({
+      mediaId: media.id,
+      progressSeconds: rounded,
+      episodeId: activeEpisode?.id,
+    });
+  };
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamSource.url) return;
+    const save = () => saveProgressRef.current(video.currentTime);
+    const timer = window.setInterval(() => {
+      if (!video.paused) save();
+    }, 15000);
+    video.addEventListener('pause', save);
+    return () => {
+      window.clearInterval(timer);
+      video.removeEventListener('pause', save);
+      save();
+    };
+  }, [streamSource.url]);
+
   const bumpHud = useCallback(() => {
     setControlsVisible(true);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
@@ -164,6 +215,7 @@ export function PlayerPage() {
         videoRef.current.currentTime = clamped;
       }
       if (media) {
+        lastSavedRef.current = Math.floor(clamped);
         updateProgress.mutate({
           mediaId: media.id,
           progressSeconds: clamped,
@@ -222,7 +274,8 @@ export function PlayerPage() {
 
   const progressPct = totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0;
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
-  const inIntroWindow = currentTime >= 15 && currentTime <= 180;
+  // No intro detection yet: the Skip Intro pill only belongs to the offline preview (Kite mock-up).
+  const inIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
   const activeSub = media.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
@@ -364,7 +417,7 @@ export function PlayerPage() {
           )}
 
           {/* Skip Intro Pill — exact Kite 10.1 Player — Skip Intro & Stats */}
-          {(inIntroWindow || showStats) && !showTracksPopover && (
+          {(inIntroWindow || (showStats && !streamSource.url)) && !showTracksPopover && (
             <button
               type="button"
               onClick={() => seekTo(Math.max(currentTime + 85, 195))}
@@ -425,8 +478,7 @@ export function PlayerPage() {
                       }`}
                     >
                       <span className="truncate">
-                        {track.title}
-                        {track.id !== 'off' ? ` (${track.format})` : ''}
+                        {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
                       </span>
                       {selected && <Check className="h-4 w-4 shrink-0 text-[#F0A04B]" />}
                     </button>

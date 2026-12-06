@@ -107,6 +107,8 @@ pub struct NfoMetadata {
     pub original_title: Option<String>,
     pub sort_title: Option<String>,
     pub year: Option<i32>,
+    /// Full release date from `<premiered>` / `<releasedate>` / `<aired>`, ISO `YYYY-MM-DD`.
+    pub release_date: Option<String>,
     pub season_number: Option<i32>,
     pub episode_number: Option<i32>,
     pub overview: Option<String>,
@@ -323,6 +325,9 @@ pub fn parse_nfo_str(xml: &str) -> CaramelResult<NfoMetadata> {
                             "premiered" | "aired" | "releasedate" => {
                                 if fallback_year.is_none() {
                                     fallback_year = parse_year(&value);
+                                }
+                                if meta.release_date.is_none() {
+                                    meta.release_date = crate::parse_iso_date(&value);
                                 }
                             }
                             "season" => {

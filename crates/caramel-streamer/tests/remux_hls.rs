@@ -151,7 +151,7 @@ fn remuxes_h264_aac_mkv_to_valid_cmaf_hls_under_300ms() {
     );
 
     // Verify MKV Cues were used natively.
-    assert!(session.mkv_index().has_native_cues);
+    assert!(session.mkv_index().unwrap().has_native_cues);
     assert!(
         session.segments().len() >= 2,
         "expected >= 2 segments for 6s MKV with 2s target, got {}",
@@ -244,7 +244,7 @@ fn falls_back_to_cluster_scan_when_mkv_has_no_cues() {
     )
     .expect("HlsSession::open must fall back cleanly without Cues");
 
-    assert!(!session.mkv_index().has_native_cues);
+    assert!(!session.mkv_index().unwrap().has_native_cues);
     assert!(!session.segments().is_empty());
 
     let init_mp4 = session.generate_init_segment().unwrap();
@@ -567,7 +567,7 @@ fn long_gop_without_cues_keeps_every_frame_and_bounded_reads() {
         },
     )
     .unwrap();
-    assert!(!session.mkv_index().has_native_cues);
+    assert!(!session.mkv_index().unwrap().has_native_cues);
     assert!(
         session.segments().len() >= 6,
         "expected cluster-level segments, got {}",

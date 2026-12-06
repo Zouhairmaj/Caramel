@@ -138,16 +138,22 @@ pub async fn user_by_id(
     Ok(Json(UserDto::from_user(&server_id(&state), &user)))
 }
 
+/// First of `names` (in that priority order) present in `body`, keys compared without case.
 fn field<'a>(body: &'a Value, names: &[&str]) -> Option<&'a str> {
     let obj = body.as_object()?;
-    obj.iter()
-        .find(|(k, _)| names.iter().any(|n| k.eq_ignore_ascii_case(n)))
-        .and_then(|(_, v)| v.as_str())
+    names.iter().find_map(|name| {
+        obj.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .and_then(|(_, v)| v.as_str())
+    })
 }
 
 /// `POST /Users/AuthenticateByName` — `{"Username": "...", "Pw": "..."}`.
 ///
 /// Returns a regular Caramel session token as the Jellyfin `AccessToken`.
+///
+/// Older Emby-style clients also send the legacy Emby `Password` field, which
+/// holds a SHA-1 hash of the password. `Pw` holds the clear password and always wins.
 pub async fn authenticate_by_name(
     State(state): State<AppState>,
     headers: HeaderMap,

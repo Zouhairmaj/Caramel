@@ -3,13 +3,13 @@ import { useMemo, useState } from 'react';
 import { useMediaList } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 import { MediaCard } from '@/components/MediaCard';
-import { getProgressRatio, isItemWatched } from '@/lib/viewModel';
+import { compareByReleaseDateDesc, getProgressRatio, isItemWatched } from '@/lib/viewModel';
 
 interface CatalogPageProps {
   type: MediaType;
 }
 
-type SortKey = 'recent' | 'title' | 'year' | 'rating';
+type SortKey = 'recent' | 'title' | 'released' | 'rating';
 
 export function CatalogPage({ type }: CatalogPageProps) {
   const { data: items = [], isLoading } = useMediaList(type);
@@ -55,7 +55,7 @@ export function CatalogPage({ type }: CatalogPageProps) {
 
     return [...base].sort((a, b) => {
       if (sortBy === 'title') return a.title.localeCompare(b.title);
-      if (sortBy === 'year') return b.year - a.year;
+      if (sortBy === 'released') return compareByReleaseDateDesc(a, b);
       if (sortBy === 'rating') return b.score - a.score;
       return b.addedAt.localeCompare(a.addedAt);
     });
@@ -92,8 +92,8 @@ export function CatalogPage({ type }: CatalogPageProps) {
               <option value="title" className="bg-[#141416] text-white">
                 Title A–Z
               </option>
-              <option value="year" className="bg-[#141416] text-white">
-                Release Year
+              <option value="released" className="bg-[#141416] text-white">
+                Release Date
               </option>
               <option value="rating" className="bg-[#141416] text-white">
                 Top Rated

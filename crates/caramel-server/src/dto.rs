@@ -307,6 +307,9 @@ pub struct MediaSummaryDto {
     pub sort_title: String,
     pub tagline: String,
     pub year: i32,
+    /// Full release / first-air date (`YYYY-MM-DD`) when known.
+    #[serde(rename = "releaseDate", skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
     #[serde(rename = "runtimeMinutes")]
     pub runtime_minutes: i64,
     #[serde(rename = "durationSeconds")]
@@ -605,8 +608,15 @@ pub fn build_media_summary(
         MediaKind::Series | MediaKind::Season | MediaKind::Episode => "show",
     };
 
+    // Matroska always goes through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3
+    // sound needs the HLS remux (with Opus conversion) in browsers that can't decode it: the
+    // web player picks HLS for those only.
     let is_mkv = primary_file.is_some_and(crate::playback::is_hls_container);
-    let hls_url = is_mkv.then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
+    let mp4_with_dolby_audio = primary_file.is_some_and(crate::playback::is_mp4_container)
+        && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
+        && audio_track.is_some_and(|t| crate::playback::is_dolby_audio_codec(&t.codec));
+    let hls_url =
+        (is_mkv || mp4_with_dolby_audio).then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
     let poster_url = item
         .poster_path
         .as_deref()
@@ -629,6 +639,7 @@ pub fn build_media_summary(
         sort_title: item.sort_title.clone(),
         tagline: item.tagline.clone().unwrap_or_default(),
         year: item.year.unwrap_or(0),
+        release_date: item.release_date.clone(),
         runtime_minutes,
         duration_seconds,
         progress_seconds: progress.map(|p| p.position_seconds),
@@ -738,6 +749,7 @@ mod tests {
             poster_path: None,
             backdrop_path: None,
             logo_path: None,
+            release_date: None,
             added_at: Utc::now(),
             updated_at: Utc::now(),
         }
@@ -791,6 +803,26 @@ mod tests {
         let summary = build_media_summary(&item, &[mkv, mp4], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_none());
         assert_eq!(summary.specs.video_codec, "H.264");
+    }
+
+    #[test]
+    fn offers_hls_for_an_mp4_with_dolby_audio_only() {
+        let item = item();
+        let eac3 = file(&item, "/m/film.mp4");
+        let tracks = vec![
+            track(&eac3, TrackKind::Video, "hevc", true),
+            track(&eac3, TrackKind::Audio, "eac3", true),
+        ];
+        let summary = build_media_summary(&item, &[eac3], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_some());
+
+        let aac = file(&item, "/m/other.mp4");
+        let tracks = vec![
+            track(&aac, TrackKind::Video, "hevc", true),
+            track(&aac, TrackKind::Audio, "aac", true),
+        ];
+        let summary = build_media_summary(&item, &[aac], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_none());
     }
 
     #[test]
