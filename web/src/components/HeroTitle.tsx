@@ -8,7 +8,7 @@ interface HeroTitleProps {
 
 /**
  * Renders the official transparent title logo (from TMDB / local artwork) matching
- * Kite `1.2 Home` (`360x160`, object-contain, object-left, mt-4.5) and `3.1/3.2` detail
+ * Kite `1.2 Home` (enlarged 20% to `456x180`, object-contain, object-left, mt-4.5) and `3.1/3.2` detail
  * heroes, with graceful fallback to crisp typographic H1 when no logo is available.
  */
 export function HeroTitle({ title, logoUrl, size = 'home' }: HeroTitleProps) {
@@ -27,7 +27,7 @@ export function HeroTitle({ title, logoUrl, size = 'home' }: HeroTitleProps) {
           onError={() => setLogoFailed(true)}
           className={
             size === 'home'
-              ? 'max-h-[150px] max-w-[380px] object-contain object-left drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]'
+              ? 'max-h-[180px] max-w-[min(456px,100%)] object-contain object-left drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]'
               : 'max-h-[140px] max-w-[380px] object-contain object-left drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]'
           }
         />
