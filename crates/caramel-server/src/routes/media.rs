@@ -243,6 +243,15 @@ pub async fn home_featured(
     let mut watching = Vec::new();
     if let Some(uid) = user_id {
         for progress in state.db.list_continue_watching(uid, 30).await? {
+            // Enough titles to fill the resume slides (duplicates and art are checked later,
+            // so keep a small margin instead of resolving every row).
+            if watching.len() >= HERO_MAX_RESUME * 2 {
+                break;
+            }
+            // Same window as the Continue Watching rail: barely started or nearly done is skipped.
+            if !is_resumable(progress.position_seconds, progress.duration_seconds) {
+                continue;
+            }
             let Some(item) = state.db.get_media_item(progress.media_item_id).await? else {
                 continue;
             };
@@ -297,6 +306,15 @@ async fn top_level_parent(state: &AppState, item: &MediaItem) -> ApiResult<Optio
         current = parent;
     }
     Ok(None)
+}
+
+/// A title counts as being watched between 2 % and 94 % of a known duration.
+fn is_resumable(position_seconds: i64, duration_seconds: i64) -> bool {
+    if duration_seconds <= 0 || position_seconds <= 0 {
+        return false;
+    }
+    let ratio = position_seconds as f64 / duration_seconds as f64;
+    ratio > 0.02 && ratio < 0.94
 }
 
 fn has_backdrop(item: &MediaItem) -> bool {
@@ -500,6 +518,14 @@ mod tests {
             .collect();
         let picked = pick_hero_items(watching, vec![item("R1", true), item("R2", true)]);
         assert_eq!(titles(&picked), ["W0", "W1", "W2", "R1", "R2"]);
+    }
+
+    #[test]
+    fn resumable_window_matches_continue_watching_rail() {
+        assert!(!is_resumable(5, 6000));
+        assert!(is_resumable(3000, 6000));
+        assert!(!is_resumable(5700, 6000));
+        assert!(!is_resumable(300, 0));
     }
 
     #[test]

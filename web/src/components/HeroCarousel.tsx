@@ -17,7 +17,9 @@ interface HeroCarouselProps {
 
 export function HeroCarousel({ items }: HeroCarouselProps) {
   const [index, setIndex] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
   const count = items.length;
   const active = index < count ? index : 0;
 
@@ -37,11 +39,12 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
       className="relative h-[760px] w-full overflow-hidden"
       aria-roledescription="carousel"
       aria-label="Featured"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      // Only keyboard focus pauses: a mouse click on a dot must not freeze the carousel.
+      onFocus={(e) => setFocused(e.target.matches(':focus-visible'))}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPaused(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
       }}
     >
       {/* Every backdrop stays mounted so switching slides is a crossfade, not a reload. */}
@@ -70,13 +73,12 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
         <HeroSlide key={hero.id} hero={hero} />
 
         {count > 1 && (
-          <div className="mt-8 flex items-center gap-2" role="tablist" aria-label="Choose a title">
+          <div className="mt-8 flex items-center gap-2" role="group" aria-label="Choose a title">
             {items.map((item, i) => (
               <button
                 key={item.id}
                 type="button"
-                role="tab"
-                aria-selected={i === active}
+                aria-current={i === active ? 'true' : undefined}
                 aria-label={item.title}
                 onClick={() => goTo(i)}
                 className="group flex h-6 items-center"
@@ -98,9 +100,9 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
 function HeroSlide({ hero }: { hero: HeroItem }) {
   const [inMyList, setInMyList] = useState(false);
   const ratings = getRatings(hero);
-  const resume = hero.resume;
-  const ratio =
-    resume && resume.durationSeconds > 0 ? resume.positionSeconds / resume.durationSeconds : 0;
+  // Without a known duration there is no honest progress to show.
+  const resume = hero.resume && hero.resume.durationSeconds > 0 ? hero.resume : undefined;
+  const ratio = resume ? resume.positionSeconds / resume.durationSeconds : 0;
 
   const eyebrow =
     hero.type === 'show'

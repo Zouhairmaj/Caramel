@@ -50,7 +50,7 @@ export function HomePage() {
 
   const mediaById = useMemo(() => new Map(media.map((m) => [m.id, m])), [media]);
 
-  if ((isLoading && media.length === 0) || featuredPending) {
+  if (isLoading && media.length === 0) {
     return (
       <div className="min-h-screen bg-[#0A0A0B]">
         <div className="h-[760px] w-full animate-pulse bg-[#141416]" />
@@ -83,7 +83,11 @@ export function HomePage() {
   return (
     <div className="min-h-screen bg-[#0A0A0B] pb-24">
       {/* Full-bleed hero carousel (760px — Kite 1.2 Home spec) */}
-      <HeroCarousel items={heroItems} />
+      {featuredPending ? (
+        <div className="h-[760px] w-full animate-pulse bg-[#141416]" />
+      ) : (
+        <HeroCarousel items={heroItems} />
+      )}
 
       {/* Main Content Rails — Exact Kite 1.2 Home Order (full-bleed edge-to-edge scroll) */}
       <div className="relative z-10 -mt-[40px] w-full space-y-12 px-6 md:px-12">
