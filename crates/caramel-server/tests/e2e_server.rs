@@ -912,6 +912,52 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         json!("Dune Collection")
     );
 
+    // Home hero carousel: a film the user already finished never gets a slide.
+    let hero_film = |title: &str| caramel_core::MediaItem {
+        id: Uuid::new_v4(),
+        title: title.to_owned(),
+        sort_title: title.to_lowercase(),
+        backdrop_path: Some(format!("/art/{title}.jpg")),
+        ..part_one.clone()
+    };
+    let seen = hero_film("Seen");
+    let unseen = hero_film("Unseen");
+    for film in [&seen, &unseen] {
+        db_handle
+            .upsert_media_item(film)
+            .await
+            .expect("insert hero film");
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/v1/media/{}/progress", seen.id))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "progressSeconds": 7000, "durationSeconds": 7200, "completed": true })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let featured_json = get_json(&app, "/api/v1/home/featured", &token).await;
+    let featured_ids: Vec<String> = featured_json
+        .as_array()
+        .expect("featured array")
+        .iter()
+        .map(|slide| slide["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert!(featured_ids.contains(&unseen.id.to_string()));
+    assert!(
+        !featured_ids.contains(&seen.id.to_string()),
+        "a film already watched must not be in the hero"
+    );
+
     // Pure-Rust MKV -> fMP4/HLS master & media playlists + init.mp4 return 200 OK.
     let res = app
         .clone()
