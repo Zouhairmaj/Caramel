@@ -75,6 +75,12 @@ export function getMediaStreamSource(
   needsOpusAudio: boolean = browserNeedsOpusAudio(),
 ): { url?: string; isHls: boolean } {
   const hlsUrl = getMediaHlsUrl(item);
+  // An MP4 only offers HLS to convert its Dolby (AC-3 / E-AC-3) sound: play it directly when
+  // this browser decodes that sound itself (Safari, Edge), so the server does no work.
+  const isMatroska = item.specs?.container === 'MKV';
+  if (hlsUrl && !isMatroska && !needsOpusAudio && item.streamUrl) {
+    return { url: item.streamUrl, isHls: item.streamUrl.toLowerCase().includes('.m3u8') };
+  }
   if (hlsUrl) {
     return { url: needsOpusAudio ? withOpusAudio(hlsUrl) : hlsUrl, isHls: true };
   }

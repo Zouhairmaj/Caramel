@@ -20,7 +20,90 @@ use crate::remux::dolby_vision::DvProfile7To81Transform;
 use crate::remux::fmp4::{
     Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment, build_media_segment,
 };
-use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvIndex};
+use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
+use crate::remux::mp4_reader::{Mp4Index, looks_like_mp4};
+
+/// Container index behind an [`HlsSession`]: Matroska (Cues + clusters) or MP4 (sample tables).
+enum SourceIndex {
+    Mkv(MkvIndex),
+    Mp4(Mp4Index),
+}
+
+impl SourceIndex {
+    fn open(path: &Path) -> CaramelResult<Self> {
+        if looks_like_mp4(path) {
+            Ok(Self::Mp4(Mp4Index::open(path)?))
+        } else {
+            Ok(Self::Mkv(MkvIndex::open(path)?))
+        }
+    }
+
+    fn primary_video_track(&self) -> Option<&MkvTrack> {
+        match self {
+            Self::Mkv(i) => i.primary_video_track(),
+            Self::Mp4(i) => i.primary_video_track(),
+        }
+    }
+
+    fn primary_audio_track(&self) -> Option<&MkvTrack> {
+        match self {
+            Self::Mkv(i) => i.primary_audio_track(),
+            Self::Mp4(i) => i.primary_audio_track(),
+        }
+    }
+
+    fn cues(&self) -> &[CueEntry] {
+        match self {
+            Self::Mkv(i) => &i.cues,
+            Self::Mp4(i) => &i.cues,
+        }
+    }
+
+    /// Where reading starts for segment 0 (MKV: first Cluster; MP4: unused, sample index 0).
+    fn first_cluster_offset(&self) -> Option<u64> {
+        match self {
+            Self::Mkv(i) => i.first_cluster_offset,
+            Self::Mp4(_) => Some(0),
+        }
+    }
+
+    fn duration_ms(&self) -> u64 {
+        match self {
+            Self::Mkv(i) => i.duration_ms,
+            Self::Mp4(i) => i.duration_ms,
+        }
+    }
+
+    fn file_size(&self) -> u64 {
+        match self {
+            Self::Mkv(i) => i.file_size,
+            Self::Mp4(i) => i.file_size,
+        }
+    }
+
+    fn seek_offset_for_ms(&self, ms: u64) -> Option<u64> {
+        match self {
+            Self::Mkv(i) => i.seek_offset_for_ms(ms),
+            Self::Mp4(_) => Some(0),
+        }
+    }
+
+    /// Frames of `tracks` for `[start_ms, end_ms)`; `offset` is the MKV Cluster to start
+    /// from (ignored for MP4, which seeks each sample directly).
+    fn read_frames<R: std::io::Read + std::io::Seek>(
+        &self,
+        reader: &mut R,
+        offset: u64,
+        start_ms: u64,
+        end_ms: u64,
+        tracks: &[u64],
+    ) -> CaramelResult<Vec<MkvFrame>> {
+        match self {
+            Self::Mkv(i) => i.read_frames_from_offset(reader, offset, start_ms, end_ms, tracks),
+            Self::Mp4(i) => i.read_frames(reader, start_ms, end_ms, tracks),
+        }
+    }
+}
 
 /// Query string added to every playlist URI of a session that converts its audio to Opus, so
 /// players that resolve `media.m3u8`, `init.mp4` and `seg_N.m4s` relatively stay in that mode.
@@ -107,14 +190,15 @@ pub struct HlsSegmentInfo {
     pub cluster_offset: u64,
 }
 
-/// Pure-Rust on-the-fly MKV → fMP4/HLS remuxing session.
+/// Pure-Rust on-the-fly MKV / MP4 → fMP4/HLS remuxing session.
 ///
-/// Opens an MKV file, reads its `Info`, `Tracks`, and `Cues` in sub-millisecond time,
+/// Opens an MKV file (reading its `Info`, `Tracks`, and `Cues`) or an MP4 file (reading its
+/// `moov` sample tables) in sub-millisecond time,
 /// and generates HLS playlists, `init.mp4`, and any requested `seg_N.m4s` on demand
 /// in pure Rust without spawning external processes or scanning the full file.
 pub struct HlsSession {
     path: PathBuf,
-    index: MkvIndex,
+    index: SourceIndex,
     tracks: Vec<Fmp4TrackConfig>,
     segments: Vec<HlsSegmentInfo>,
     transform: Arc<dyn FrameTransform>,
@@ -139,7 +223,7 @@ impl HlsSession {
     /// Opens an MKV file with high-level [`HlsOptions`] (such as on-the-fly Dolby Vision
     /// Profile 7 → 8.1 conversion with automatic `hvcC` NAL length size detection).
     pub fn open_with_options(path: &Path, options: HlsOptions) -> CaramelResult<Self> {
-        let index = MkvIndex::open(path)?;
+        let index = SourceIndex::open(path)?;
         let transform: Arc<dyn FrameTransform> = if options.convert_dv_p7_to_81 {
             let dv_transform = index
                 .primary_video_track()
@@ -171,7 +255,7 @@ impl HlsSession {
 
     /// Opens an MKV file with a custom [`HlsConfig`] (e.g. custom target duration or [`FrameTransform`]).
     pub fn open_with_config(path: &Path, config: HlsConfig) -> CaramelResult<Self> {
-        let index = MkvIndex::open(path)?;
+        let index = SourceIndex::open(path)?;
         Self::from_index(
             path,
             index,
@@ -183,7 +267,7 @@ impl HlsSession {
 
     fn from_index(
         path: &Path,
-        index: MkvIndex,
+        index: SourceIndex,
         target_segment_duration_secs: f64,
         transform: Arc<dyn FrameTransform>,
         audio_to_opus: bool,
@@ -207,9 +291,9 @@ impl HlsSession {
 
         let target_ms = (target_segment_duration_secs.max(1.0) * 1000.0).round() as u64;
         let segments = build_segment_table(
-            &index.cues,
-            index.first_cluster_offset,
-            index.duration_ms,
+            index.cues(),
+            index.first_cluster_offset(),
+            index.duration_ms(),
             target_ms,
         )?;
 
@@ -255,9 +339,12 @@ impl HlsSession {
         })
     }
 
-    /// Returns the underlying parsed [`MkvIndex`].
-    pub fn mkv_index(&self) -> &MkvIndex {
-        &self.index
+    /// Returns the underlying parsed [`MkvIndex`] (`None` for an MP4 source).
+    pub fn mkv_index(&self) -> Option<&MkvIndex> {
+        match &self.index {
+            SourceIndex::Mkv(i) => Some(i),
+            SourceIndex::Mp4(_) => None,
+        }
     }
 
     /// Returns the resolved fMP4 track configurations.
@@ -279,7 +366,7 @@ impl HlsSession {
             .collect::<Vec<_>>()
             .join(",");
 
-        let bandwidth = estimate_bandwidth_bps(self.index.file_size, self.index.duration_ms);
+        let bandwidth = estimate_bandwidth_bps(self.index.file_size(), self.index.duration_ms());
         let resolution_attr = self
             .tracks
             .iter()
@@ -348,7 +435,7 @@ impl HlsSession {
     pub fn generate_init_segment(&self) -> CaramelResult<Vec<u8>> {
         build_init_segment(
             &self.tracks,
-            self.index.duration_ms,
+            self.index.duration_ms(),
             self.transform.as_ref(),
         )
     }
@@ -374,7 +461,7 @@ impl HlsSession {
         let file = File::open(&self.path)?;
         let mut reader = BufReader::with_capacity(64 * 1024, file);
 
-        let mut frames = self.index.read_frames_from_offset(
+        let mut frames = self.index.read_frames(
             &mut reader,
             seg.cluster_offset,
             seg.start_ms,
@@ -389,7 +476,7 @@ impl HlsSession {
                 .index
                 .seek_offset_for_ms(src_start)
                 .unwrap_or(seg.cluster_offset);
-            let source = self.index.read_frames_from_offset(
+            let source = self.index.read_frames(
                 &mut reader,
                 offset,
                 src_start,
@@ -413,16 +500,16 @@ impl HlsSession {
 /// Returns `None` (keeping the container's values) if it cannot be read or parsed.
 fn probe_first_ac3_access_unit(
     path: &Path,
-    index: &MkvIndex,
+    index: &SourceIndex,
     segments: &[HlsSegmentInfo],
     track: &Fmp4TrackConfig,
 ) -> Option<Ac3Config> {
     let first = segments.first()?;
-    let offset = index.first_cluster_offset.unwrap_or(first.cluster_offset);
+    let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
     let file = File::open(path).ok()?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let frames = index
-        .read_frames_from_offset(
+        .read_frames(
             &mut reader,
             offset,
             0,

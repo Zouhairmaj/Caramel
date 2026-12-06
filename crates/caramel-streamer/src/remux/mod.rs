@@ -8,6 +8,7 @@ pub mod dolby_vision;
 pub mod fmp4;
 pub mod hls;
 pub mod mkv_reader;
+pub mod mp4_reader;
 
 pub use dolby_vision::{
     DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, HEVC_NAL_UNSPEC62, HEVC_NAL_UNSPEC63,
@@ -26,3 +27,4 @@ pub use hls::{
     serve_hls_segment_session, serve_hls_segment_with_options,
 };
 pub use mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
+pub use mp4_reader::Mp4Index;

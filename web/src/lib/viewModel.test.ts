@@ -86,6 +86,19 @@ describe('getMediaStreamSource', () => {
     expect(getMediaStreamSource(item, false).url).toBe('/api/v1/hls/abc/master.m3u8');
   });
 
+  it('plays an MP4 directly unless its Dolby sound needs converting', () => {
+    const mp4 = {
+      hlsUrl: '/api/v1/hls/abc/master.m3u8',
+      streamUrl: '/api/v1/stream/abc',
+      specs: { container: 'MP4' },
+    } as unknown as MediaItem;
+    expect(getMediaStreamSource(mp4, false)).toEqual({ url: '/api/v1/stream/abc', isHls: false });
+    expect(getMediaStreamSource(mp4, true)).toEqual({
+      url: '/api/v1/hls/abc/master.m3u8?audio=opus',
+      isHls: true,
+    });
+  });
+
   it('keeps an existing query string', () => {
     expect(withOpusAudio('/m.m3u8?t=1')).toBe('/m.m3u8?t=1&audio=opus');
   });
