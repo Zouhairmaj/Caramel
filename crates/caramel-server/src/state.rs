@@ -63,6 +63,8 @@ pub struct AppState {
     pub started_at: Instant,
     pub watcher: Option<Arc<Mutex<LibraryWatcher>>>,
     pub hls_sessions: Arc<Mutex<HlsSessionCache>>,
+    /// Path of the rotating log file, when the server writes one (`CARAMEL_LOG_FILE`).
+    pub log_file: Option<PathBuf>,
 }
 
 impl AppState {
@@ -81,7 +83,15 @@ impl AppState {
             started_at: Instant::now(),
             watcher,
             hls_sessions: Arc::new(Mutex::new(HlsSessionCache::default())),
+            log_file: None,
         }
+    }
+
+    /// Tell the state where the log file lives, so admins can read it over HTTP.
+    #[must_use]
+    pub fn with_log_file(mut self, log_file: Option<PathBuf>) -> Self {
+        self.log_file = log_file;
+        self
     }
 
     /// Construct a lightweight [`AppState`] with an ephemeral random secret and temporary data dir (ideal for tests).

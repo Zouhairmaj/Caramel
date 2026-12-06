@@ -112,7 +112,8 @@ async fn bootstrap_server(
     };
 
     let initial_media_count = db.count_media_items().await.unwrap_or(0);
-    let state = AppState::new(db.clone(), secret, config.data_dir.clone(), watcher_handle);
+    let state = AppState::new(db.clone(), secret, config.data_dir.clone(), watcher_handle)
+        .with_log_file(config.log_file.clone());
     let app = build_router(state);
 
     let listener = TcpListener::bind(config.listen_addr).await?;

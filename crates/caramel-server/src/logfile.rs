@@ -263,6 +263,52 @@ fn writer_loop(mut file: RotatingFile, rx: &Receiver<Vec<u8>>, dropped: &AtomicU
     let _ = file.flush();
 }
 
+/// Read the last `max_lines` lines of the log at `path`, oldest first.
+///
+/// Only the end of the file is read (at most `max_bytes` in total), never the whole
+/// log. When the live file holds fewer lines than asked (it has just been rotated),
+/// the missing ones are taken from the end of `<path>.1`.
+pub fn read_tail(path: &Path, max_lines: usize, max_bytes: u64) -> io::Result<Vec<String>> {
+    let mut lines = tail_of_file(path, max_lines, max_bytes)?;
+    if lines.len() < max_lines {
+        let used: u64 = lines.iter().map(|line| line.len() as u64 + 1).sum();
+        let mut previous = path.as_os_str().to_owned();
+        previous.push(".1");
+        let budget = max_bytes.saturating_sub(used);
+        if budget > 0
+            && let Ok(mut older) =
+                tail_of_file(Path::new(&previous), max_lines - lines.len(), budget)
+        {
+            older.append(&mut lines);
+            lines = older;
+        }
+    }
+    Ok(lines)
+}
+
+fn tail_of_file(path: &Path, max_lines: usize, max_bytes: u64) -> io::Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(max_bytes);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes).read_to_end(&mut bytes)?;
+
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = text.lines().collect();
+    // Starting in the middle of the file: the first line is very likely cut, drop it.
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let skip = lines.len().saturating_sub(max_lines);
+    Ok(lines[skip..]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +456,31 @@ mod tests {
         let content = read(&path);
         assert_eq!(content.lines().count(), 1000);
         assert!(content.ends_with("line 999\n"));
+    }
+
+    #[test]
+    fn read_tail_returns_the_last_lines_and_reaches_into_the_rotated_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("caramel.log");
+        std::fs::write(dir.path().join("caramel.log.1"), "old 1\nold 2\nold 3\n").unwrap();
+        std::fs::write(&path, "new 1\nnew 2\n").unwrap();
+
+        assert_eq!(read_tail(&path, 1, 1024).unwrap(), ["new 2"]);
+        assert_eq!(
+            read_tail(&path, 4, 1024).unwrap(),
+            ["old 2", "old 3", "new 1", "new 2"]
+        );
+        assert_eq!(read_tail(&path, 100, 1024).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn read_tail_respects_the_byte_cap_and_drops_the_cut_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("caramel.log");
+        std::fs::write(&path, "aaaaaaaaaa\nbbbb\ncccc\n").unwrap();
+
+        // 12 bytes from the end start inside "aaaaaaaaaa": that partial line is dropped.
+        assert_eq!(read_tail(&path, 100, 12).unwrap(), ["bbbb", "cccc"]);
+        assert!(read_tail(&dir.path().join("missing.log"), 10, 1024).is_err());
     }
 }
