@@ -285,7 +285,7 @@ export const caramelApi = {
       const query = type ? `?type=${encodeURIComponent(type)}` : '';
       return await fetchJson<MediaItem[]>(`/media${query}`);
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       const items = applyPreviewProgress(MOCK_MEDIA);
       return type ? items.filter((item) => item.type === type) : items;
     }
@@ -305,7 +305,8 @@ export const caramelApi = {
     try {
       return await fetchJson<Collection[]>('/collections');
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
+      // Sample collections are for the offline preview only, never for a real server that is down.
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       return MOCK_COLLECTIONS;
     }
   },

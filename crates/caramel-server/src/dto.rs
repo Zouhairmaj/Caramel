@@ -363,6 +363,9 @@ pub struct CollectionDto {
     #[serde(rename = "itemIds")]
     pub item_ids: Vec<Uuid>,
     pub art: ArtPaletteDto,
+    /// Last time metadata created or refreshed the collection (drives "Recently Updated").
+    #[serde(rename = "updatedAt")]
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -384,6 +387,7 @@ impl CollectionDto {
             description: c.overview.clone().unwrap_or_default(),
             item_ids,
             art: ArtPaletteDto::for_uuid(c.id),
+            updated_at: c.updated_at,
         }
     }
 }
