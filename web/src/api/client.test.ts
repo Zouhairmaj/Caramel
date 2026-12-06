@@ -190,3 +190,50 @@ describe('caramelApi auth', () => {
     await expect(caramelApi.logout()).rejects.toThrow();
   });
 });
+
+describe('caramelApi collections', () => {
+  const down = () => {
+    throw new TypeError('Failed to fetch');
+  };
+
+  beforeEach(async () => {
+    vi.stubGlobal('window', globalThis);
+    vi.resetModules();
+    caramelApi = (await import('./client')).caramelApi;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns the collections served by the Caramel server', async () => {
+    const served = [
+      {
+        id: 'c1',
+        title: 'Dune Collection',
+        subtitle: '2 titles',
+        description: '',
+        itemIds: ['m1', 'm2'],
+        art: { base: '#000', mid: '#111', highlight: '#222', horizon: '#333', motif: 'horizon' },
+        updatedAt: '2026-12-06T10:00:00Z',
+      },
+    ];
+    mockServer({ 'GET /api/v1/collections': () => json(200, served) });
+    expect(await caramelApi.getCollections()).toEqual(served);
+  });
+
+  it('shows sample collections only in the offline preview', async () => {
+    mockServer({ 'GET /api/v1/collections': down, 'GET /api/v1/system/status': down });
+    expect((await caramelApi.getCollections()).length).toBeGreaterThan(0);
+  });
+
+  it('never shows sample collections when a real server is momentarily down', async () => {
+    mockServer({ 'GET /api/v1/auth/me': () => json(200, ME) });
+    await caramelApi.getSessionUser();
+
+    mockServer({
+      'GET /api/v1/collections': () => new Response('Bad Gateway', { status: 502 }),
+    });
+    await expect(caramelApi.getCollections()).rejects.toThrow();
+  });
+});

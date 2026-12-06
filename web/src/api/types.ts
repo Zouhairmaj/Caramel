@@ -118,6 +118,8 @@ export interface Collection {
   itemIds: string[];
   art: ArtPalette;
   backdropUrl?: string;
+  /** ISO 8601; absent in the offline preview. */
+  updatedAt?: string;
 }
 
 export interface LibraryFolder {
