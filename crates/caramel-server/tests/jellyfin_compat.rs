@@ -865,7 +865,7 @@ async fn unknown_routes_answer_json_not_the_web_page() {
     for (method, uri) in [
         (Method::GET, "/Unknown/Route"),
         (Method::GET, "/Items/Unknown/Deeper/Path"),
-        (Method::GET, "/LiveTv/Timers"),
+        (Method::GET, "/LiveTv/Unknown"),
         (Method::GET, "/Playlists/abc"),
         (Method::POST, "/UserFavoriteItems/abc"),
         (Method::POST, "/movies"),
@@ -985,4 +985,137 @@ async fn legacy_base_paths_and_extra_endpoints() {
     assert_eq!(next["Items"][0]["Id"], jf(fx.episodes[0]));
     let next = get_json(&fx.app, "/Shows/NextUp", &token).await;
     assert_eq!(next["TotalRecordCount"], 0);
+}
+
+/// Infuse 8.5.11 stops with "An error occurred" when `/UserViews/GroupingOptions` is a
+/// 404 (seen in the NAS request log, beta.10). Reading routes for things Caramel has
+/// none of answer a valid, empty body instead of a 404, as a real Jellyfin does.
+#[tokio::test]
+async fn reading_routes_without_content_answer_empty_not_404() {
+    let fx = fixture().await;
+    let (token, _) = sign_in(&fx.app).await;
+
+    let options = get_json(&fx.app, "/UserViews/GroupingOptions", &token).await;
+    let options = options.as_array().expect("array of libraries");
+    assert_eq!(options.len(), 2);
+    let ids: Vec<&str> = options.iter().filter_map(|o| o["Id"].as_str()).collect();
+    assert!(ids.contains(&jf(fx.movies_library).as_str()));
+    assert!(ids.contains(&jf(fx.shows_library).as_str()));
+    assert!(options.iter().all(|o| o["Name"].is_string()));
+
+    let empty = json!({"Items": [], "TotalRecordCount": 0, "StartIndex": 0});
+    for uri in [
+        "/Years",
+        "/Trailers",
+        "/MusicGenres",
+        "/Artists/AlbumArtists",
+        "/Channels/Items/Latest",
+        "/LiveTv/Programs",
+        "/LiveTv/Timers",
+        "/LiveTv/SeriesTimers",
+        "/LiveTv/Recordings/Series",
+        "/MusicGenres/rock/InstantMix",
+        "/Items/11111111222233334444555555555555/CriticReviews",
+    ] {
+        assert_eq!(get_json(&fx.app, uri, &token).await, empty, "{uri}");
+    }
+    let mix = get_json(
+        &fx.app,
+        &format!("/Items/{}/InstantMix", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    assert_eq!(mix, empty);
+    for uri in [
+        "/SyncPlay/List",
+        "/Channels/Features",
+        "/FallbackFont/Fonts",
+    ] {
+        assert_eq!(get_json(&fx.app, uri, &token).await, json!([]), "{uri}");
+    }
+
+    let live = get_json(&fx.app, "/LiveTv/Info", &token).await;
+    assert_eq!(live["IsEnabled"], false);
+    let genre = get_json(&fx.app, "/Genres/drama", &token).await;
+    assert_eq!(genre["Type"], "Genre");
+    assert_eq!(genre["ChildCount"], 0);
+    let root = get_json(&fx.app, "/Items/Root", &token).await;
+    assert_eq!(root["Type"], "UserRootFolder");
+    assert_eq!(root["ChildCount"], 2);
+
+    let data = get_json(
+        &fx.app,
+        &format!("/UserItems/{}/UserData", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    assert_eq!(data["ItemId"], jf(fx.movie));
+    assert_eq!(data["Played"], false);
+
+    // The root's id works where an item id does: it lists the libraries.
+    let root_id = root["Id"].as_str().expect("root id");
+    let again = get_json(&fx.app, &format!("/Items/{root_id}"), &token).await;
+    assert_eq!(again["Type"], "UserRootFolder");
+    let below = get_json(&fx.app, &format!("/Items?ParentId={root_id}"), &token).await;
+    assert_eq!(below["TotalRecordCount"], 2);
+    assert_eq!(below["Items"][0]["Type"], "CollectionFolder");
+
+    let hints = get_json(&fx.app, "/Search/Hints?searchTerm=Dune", &token).await;
+    assert_eq!(hints["TotalRecordCount"], 1);
+    assert_eq!(hints["SearchHints"][0]["Id"], jf(fx.movie));
+    assert_eq!(hints["SearchHints"][0]["Type"], "Movie");
+    let hints = get_json(
+        &fx.app,
+        "/Search/Hints?searchTerm=Episode&IncludeItemTypes=Episode",
+        &token,
+    )
+    .await;
+    assert_eq!(hints["TotalRecordCount"], 2);
+    let hint = &hints["SearchHints"][0];
+    assert_eq!(hint["Type"], "Episode");
+    assert_eq!(hint["ParentIndexNumber"], 1);
+    assert!(hint["Series"].is_string(), "{hint}");
+
+    let hints = get_json(&fx.app, "/Search/Hints?searchTerm=zzzzzz", &token).await;
+    assert_eq!(hints, json!({"SearchHints": [], "TotalRecordCount": 0}));
+
+    // Same statuses as Jellyfin on bad input.
+    for (uri, expected) in [
+        ("/Search/Hints", StatusCode::BAD_REQUEST),
+        ("/Artists/InstantMix", StatusCode::BAD_REQUEST),
+        (
+            "/UserItems/11111111222233334444555555555555/UserData",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/Items/11111111222233334444555555555555/InstantMix",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/Playlists/11111111222233334444555555555555/Items",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, _) = send(
+            &fx.app,
+            Request::builder()
+                .uri(uri)
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, expected, "{uri}");
+    }
+
+    // Still behind sign-in.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/UserViews/GroupingOptions")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

@@ -232,6 +232,7 @@ async function context(server) {
       season,
       episode: episodes[0].Id,
       episode2: episodes[1].Id,
+      root: (await get('/Items/Root')).Id,
       unknownId: '11111111222233334444555555555555',
     },
   };

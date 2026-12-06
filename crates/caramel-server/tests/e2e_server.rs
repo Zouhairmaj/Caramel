@@ -942,3 +942,80 @@ async fn get_json(app: &axum::Router, uri: &str, token: &str) -> Value {
     assert_eq!(res.status(), StatusCode::OK, "GET {uri}");
     read_json(res.into_body()).await
 }
+
+async fn get_status_and_text(
+    app: &axum::Router,
+    uri: &str,
+    token: Option<&str>,
+) -> (StatusCode, String) {
+    let mut request = Request::builder().uri(uri);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let res = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn system_logs_are_served_to_admins_only() {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    let admin = db
+        .create_user(
+            "admin",
+            "Admin",
+            "admin-password",
+            caramel_core::UserRole::Admin,
+        )
+        .await
+        .expect("admin");
+    let member = db
+        .create_user(
+            "kid",
+            "Kid",
+            "member-password",
+            caramel_core::UserRole::Member,
+        )
+        .await
+        .expect("member");
+
+    let dir = TempDir::new().expect("log dir");
+    let log_path = dir.path().join("caramel.log");
+    fs::write(&log_path, "line 1\nline 2\nline 3\n").expect("write log");
+
+    let state = AppState::for_tests(db.clone()).with_log_file(Some(log_path));
+    let admin_token =
+        caramel_server::auth::sign_session_token(&admin, &state.secret).expect("admin token");
+    let member_token =
+        caramel_server::auth::sign_session_token(&member, &state.secret).expect("member token");
+    let app = build_router(state);
+
+    let (status, _) = get_status_and_text(&app, "/api/v1/system/logs", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) =
+        get_status_and_text(&app, "/api/v1/system/logs", Some(&member_token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!body.contains("line 1"));
+
+    let (status, body) = get_status_and_text(&app, "/api/v1/system/logs", Some(&admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "line 1\nline 2\nline 3\n");
+    let (status, body) =
+        get_status_and_text(&app, "/api/v1/system/logs?lines=2", Some(&admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "line 2\nline 3\n");
+
+    // A server started without a log file says so instead of failing.
+    let state = AppState::for_tests(db);
+    let admin_token =
+        caramel_server::auth::sign_session_token(&admin, &state.secret).expect("admin token");
+    let app = build_router(state);
+    let (status, body) = get_status_and_text(&app, "/api/v1/system/logs", Some(&admin_token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("not_found"));
+}
