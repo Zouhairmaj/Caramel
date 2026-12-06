@@ -805,6 +805,10 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     assert_eq!(collections.len(), 1);
     assert_eq!(collections[0]["title"], json!("Dune Collection"));
     assert_eq!(collections[0]["itemIds"], json!([media_id]));
+    assert!(
+        collections[0]["updatedAt"].is_string(),
+        "collections expose updatedAt for the Recently Updated sort"
+    );
 
     let res = app
         .clone()

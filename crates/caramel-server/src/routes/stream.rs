@@ -10,6 +10,7 @@ use caramel_streamer::stream_media_file_in_library;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::playback::preferred_playback_file;
 use crate::state::AppState;
 
 /// `GET /api/v1/stream/{id}` and `GET /api/stream/{id}`
@@ -40,10 +41,14 @@ async fn stream_impl(
     let file = match state.db.get_media_file(id).await? {
         Some(f) => f,
         None => {
+            // Serve the same version the HLS endpoint and the media DTO pick.
             let files = state.db.list_media_files_for_item(id).await?;
-            files
-                .into_iter()
-                .next()
+            let mut tracks = Vec::new();
+            for f in &files {
+                tracks.extend(state.db.list_media_tracks(f.id).await?);
+            }
+            preferred_playback_file(&files, &tracks)
+                .cloned()
                 .ok_or_else(|| ApiError::not_found("media file not found"))?
         }
     };

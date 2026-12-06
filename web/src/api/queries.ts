@@ -1,8 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { caramelApi } from './client';
 import type { CreateLibraryPayload, MediaType, OnboardingPayload } from './types';
 
 export const queryKeys = {
+  session: ['auth', 'session'] as const,
   status: ['system', 'status'] as const,
   mediaAll: ['media'] as const,
   mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
@@ -12,11 +13,55 @@ export const queryKeys = {
   metadataSettings: ['settings', 'metadata'] as const,
 };
 
+export const statusQueryOptions = queryOptions({
+  queryKey: queryKeys.status,
+  queryFn: () => caramelApi.getServerStatus(),
+  staleTime: 30_000,
+});
+
+export const sessionQueryOptions = queryOptions({
+  queryKey: queryKeys.session,
+  queryFn: () => caramelApi.getSessionUser(),
+  staleTime: 60_000,
+});
+
 export function useServerStatus() {
-  return useQuery({
-    queryKey: queryKeys.status,
-    queryFn: () => caramelApi.getServerStatus(),
-    staleTime: 30_000,
+  return useQuery(statusQueryOptions);
+}
+
+export function useSession() {
+  return useQuery(sessionQueryOptions);
+}
+
+export function useLogin() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    // The NAS is on the LAN: a browser that reports offline must not pause sign-in.
+    networkMode: 'always',
+    mutationFn: ({ username, password }: { username: string; password: string }) =>
+      caramelApi.login(username, password),
+    onSuccess: (user) => {
+      // Drop data cached for a previous account (progress, settings) before the new
+      // user's views mount, so it never flashes; it refetches for this user.
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+      queryClient.setQueryData(queryKeys.session, user);
+    },
+  });
+}
+
+export function useLogout() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: () => caramelApi.logout(),
+    // Only once the server cleared the cookie: otherwise the next visitor would still be signed in.
+    onSuccess: async () => {
+      // A /auth/me started before sign-out must not restore the previous user.
+      await queryClient.cancelQueries({ queryKey: queryKeys.session });
+      queryClient.setQueryData(queryKeys.session, null);
+      // Drop the previous user's progress and settings so they never flash for the next one.
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+    },
   });
 }
 

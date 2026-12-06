@@ -660,7 +660,7 @@ export function MediaDetailPage() {
                   {media.specs.height}p · {media.specs.videoCodec} 10-bit
                 </p>
                 <p className="text-[12px] text-white/45">
-                  {media.specs.directPlay ? 'Direct Play ready' : 'Transcode fallback'}
+                  {media.specs.directPlay ? 'Direct Play ready' : 'Limited browser playback'}
                 </p>
               </div>
             </div>

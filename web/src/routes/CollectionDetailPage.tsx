@@ -13,11 +13,11 @@ import {
 
 export function CollectionDetailPage() {
   const { id } = useParams({ strict: false }) as { id: string };
-  const { data: collections = [] } = useCollections();
+  const { data: collections = [], isPending, isError } = useCollections();
   const { data: media = [] } = useMediaList();
 
   const collection = useMemo(
-    () => collections.find((c) => c.id === id) ?? collections[0],
+    () => collections.find((c) => c.id === id),
     [collections, id],
   );
 
@@ -31,7 +31,23 @@ export function CollectionDetailPage() {
   }, [collection, media]);
 
   if (!collection) {
-    return <div className="min-h-screen bg-[#0A0A0B]" />;
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#0A0A0B] px-6 text-center">
+        {!isPending && (
+          <>
+            <p className="text-[18px] font-semibold text-white">
+              {isError ? "Couldn't reach the Caramel server" : 'Collection not found'}
+            </p>
+            <Link
+              to="/collections"
+              className="h-10 rounded-full border border-white/12 px-5 text-[13px] leading-10 font-medium text-white/80 hover:bg-white/10"
+            >
+              Back to Collections
+            </Link>
+          </>
+        )}
+      </div>
+    );
   }
 
   const watchedCount = items.filter(isItemWatched).length;

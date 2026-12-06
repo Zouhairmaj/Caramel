@@ -13,6 +13,7 @@ import type {
   MetadataSettings,
   OnboardingPayload,
   ServerStatus,
+  SessionUser,
 } from './types';
 
 const API_BASE = '/api/v1';
@@ -30,7 +31,7 @@ class ApiUnavailableError extends Error {
   }
 }
 
-class ApiHttpError extends Error {
+export class ApiHttpError extends Error {
   readonly status: number;
 
   constructor(status: number, message: string) {
@@ -42,6 +43,51 @@ class ApiHttpError extends Error {
 
 function isUnavailableError(err: unknown): boolean {
   return err instanceof ApiUnavailableError;
+}
+
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/** Set once any real Caramel API response arrives; the offline preview never sets it. */
+let realServerSeen = false;
+
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+let sessionCheck: Promise<void> | null = null;
+
+/**
+ * Register what happens when a write is rejected because the session is gone
+ * (the router sends the user to `/login`). Returns an unregister function.
+ */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler): () => void {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null;
+  };
+}
+
+/**
+ * A 401 on a write can also mean "wrong current password" while the session is fine,
+ * so confirm with `GET /auth/me` before treating it as a lost session.
+ * Concurrent 401s share one check.
+ */
+function confirmSessionLost(): Promise<void> {
+  sessionCheck ??= (async () => {
+    try {
+      const user = await caramelApi.getSessionUser();
+      if (user === null) unauthorizedHandler?.();
+    } catch {
+      // Server unreachable or erroring: keep the user where they are.
+    } finally {
+      sessionCheck = null;
+    }
+  })();
+  return sessionCheck;
+}
+
+function isSessionLostCandidate(path: string, init: RequestInit | undefined, status: number): boolean {
+  if (status !== 401) return false;
+  if (path.startsWith('/auth/')) return false;
+  return WRITE_METHODS.has((init?.method ?? 'GET').toUpperCase());
 }
 
 async function fetchJson<T>(
@@ -87,16 +133,24 @@ async function fetchJson<T>(
       } catch {
         // Ignore body read failure.
       }
+      // Any HTTP error that is not "API missing" still came from a real Caramel server.
+      realServerSeen = true;
+      if (isSessionLostCandidate(path, init, response.status)) {
+        await confirmSessionLost();
+      }
       throw new ApiHttpError(response.status, `API ${response.status}: ${detail}`);
     }
 
     // Handle 204 No Content or empty bodies cleanly without JSON parse error.
+    // The SPA fallback always answers with HTML, so an empty success is a real server too.
     if (response.status === 204 || response.headers.get('content-length') === '0') {
+      realServerSeen = true;
       return undefined as T;
     }
 
     const text = await response.text();
     if (!text.trim()) {
+      realServerSeen = true;
       return undefined as T;
     }
 
@@ -104,6 +158,7 @@ async function fetchJson<T>(
     if (!contentType.includes('application/json')) {
       throw new ApiUnavailableError('Non-JSON response from API (likely SPA fallback)');
     }
+    realServerSeen = true;
 
     return JSON.parse(text) as T;
   } finally {
@@ -150,7 +205,70 @@ function applyPreviewProgress(items: MediaItem[]): MediaItem[] {
   });
 }
 
+function previewSessionUser(): SessionUser {
+  const status = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
+  return {
+    id: 'preview',
+    username: status.account.username,
+    display_name: status.account.username,
+    role: 'admin',
+    created_at: status.account.createdAt,
+    updated_at: status.account.createdAt,
+  };
+}
+
+/**
+ * The offline preview (no Caramel API mounted) is always signed in. A real server that is
+ * momentarily unreachable (502 behind a proxy, timeout) must not fall back to that fake session:
+ * only treat auth as preview when the status endpoint is unreachable too.
+ */
+async function isOfflinePreview(): Promise<boolean> {
+  // Once a real server answered in this tab, a failure means it is down, not a preview.
+  if (realServerSeen) return false;
+  try {
+    await fetchJson<ServerStatus>('/system/status');
+    return false;
+  } catch (err) {
+    // A concurrent request may have reached the real server while this probe failed.
+    return isUnavailableError(err) && !realServerSeen;
+  }
+}
+
 export const caramelApi = {
+  /** Current session user, `null` when signed out. The offline preview is always signed in. */
+  async getSessionUser(): Promise<SessionUser | null> {
+    try {
+      const data = await fetchJson<{ user: SessionUser }>('/auth/me');
+      return data?.user ?? null;
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 401) return null;
+      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      throw err;
+    }
+  },
+
+  async login(username: string, password: string): Promise<SessionUser> {
+    try {
+      const data = await fetchJson<{ user: SessionUser }>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      return data.user;
+    } catch (err) {
+      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      throw err;
+    }
+  },
+
+  /**
+   * Throws unless the server cleared the session cookie (it is HttpOnly and lasts 30 days).
+   * No preview fallback: after a reload with the NAS down, the tab cannot tell an outage from
+   * the offline preview, and pretending the sign-out worked would bring the user back later.
+   */
+  async logout(): Promise<void> {
+    await fetchJson<void>('/auth/logout', { method: 'POST' });
+  },
+
   async getServerStatus(): Promise<ServerStatus> {
     try {
       const data = await fetchJson<ServerStatus>('/system/status');
@@ -166,7 +284,7 @@ export const caramelApi = {
       const query = type ? `?type=${encodeURIComponent(type)}` : '';
       return await fetchJson<MediaItem[]>(`/media${query}`);
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       const items = applyPreviewProgress(MOCK_MEDIA);
       return type ? items.filter((item) => item.type === type) : items;
     }
@@ -186,7 +304,8 @@ export const caramelApi = {
     try {
       return await fetchJson<Collection[]>('/collections');
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
+      // Sample collections are for the offline preview only, never for a real server that is down.
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       return MOCK_COLLECTIONS;
     }
   },
