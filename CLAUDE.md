@@ -29,8 +29,8 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──▶ beta ──(« Passer en prod »)──▶ main
 ```
 
-- **`alpha`** : intégration quotidienne. Fusionnée **uniquement par l'orchestrateur** via `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>`. Ne publie rien.
-- **`beta`** : pré-releases. **Accord explicite de la personne obligatoire**, 1 PR par vague en *merge commit*, puis PR `beta → alpha`.
+- **`alpha`** : intégration quotidienne. Fusionnée **uniquement par l'orchestrateur** via `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>`. Seule exception (accord de Zouhair, 7/12/2026) : le workflow `Sync beta to alpha` fusionne `beta` dans `alpha` après chaque publication. Ne publie rien.
+- **`beta`** : pré-releases. **Accord explicite de la personne obligatoire**, 1 PR par vague en *merge commit*. Après chaque publication, le workflow `Sync beta to alpha` ramène `beta` dans `alpha` tout seul (merge commit) ; en cas de conflit il ouvre une PR `chore/sync-*`, que merge-guard fusionne en merge commit.
 - **`main`** : production stable. **Accord explicite de la personne obligatoire**.
 - **Interdiction absolue** de `gh pr merge` direct ou de fusionner via l'UI GitHub.
 - Les commits `feat:`, `fix:`, `perf:` sont **strictement réservés à ce que l'utilisateur final voit**. L'outillage, CI, build et scripts prennent `ci:`, `build:`, `chore:`, `test:` ou `docs:`.

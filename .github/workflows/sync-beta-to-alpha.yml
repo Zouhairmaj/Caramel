@@ -1,0 +1,95 @@
+name: Sync beta to alpha
+
+# After every beta release (and after main has been synced back into beta for a
+# stable release), bring beta back into alpha with a real merge commit.
+# A merge commit, not a squash: alpha then contains beta's history, so the next
+# `alpha → beta` promotion does not conflict on CHANGELOG.md / release-notes (CAR-50).
+
+# Called by release.yml after a beta release, and by sync.yml after main has been
+# merged back into beta. Not a `workflow_run` trigger: those only run from the
+# default branch (main), so they would stay inactive until the next stable.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-beta-to-alpha
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: vars.CARAMEL_RELEASES_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: alpha
+
+      - name: Merge beta into alpha (or open conflict PR)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          open_conflict_pr() {
+            # One conflict PR at a time: a later release reuses the one still open.
+            OPEN="$(gh pr list --base alpha --state open --json headRefName \
+              --jq '[.[] | select(.headRefName | startswith("chore/sync-beta-to-alpha-"))] | length')"
+            if [ "$OPEN" != "0" ]; then
+              echo "[sync] Conflit : une PR de synchro beta → alpha est déjà ouverte, rien de plus." >&2
+              exit 1
+            fi
+            # The `chore/sync-` prefix makes merge-guard use a merge commit, not a squash.
+            BRANCH="chore/sync-beta-to-alpha-${GITHUB_RUN_ID}"
+            git checkout -B "$BRANCH" origin/beta
+            git push -u origin "$BRANCH"
+            gh pr create \
+              --base alpha \
+              --head "$BRANCH" \
+              --title "chore(sync): merge beta into alpha (conflict)" \
+              --body "La synchronisation automatique \`beta → alpha\` a rencontré un conflit. Résoudre, puis fusionner via merge-guard (merge commit automatique pour les branches \`chore/sync-*\`)."
+            echo "[sync] Conflit détecté — PR ouverte sur ${BRANCH}."
+          }
+
+          for attempt in 1 2 3; do
+            git fetch origin alpha beta
+            git checkout -B alpha origin/alpha
+
+            if git merge-base --is-ancestor origin/beta origin/alpha; then
+              echo "[sync] alpha contient déjà beta, rien à faire."
+              exit 0
+            fi
+
+            if ! git merge --no-edit -m "chore(sync): merge beta into alpha" origin/beta; then
+              git merge --abort
+              open_conflict_pr
+              exit 0
+            fi
+
+            push_out=""
+            if push_out=$(git push origin alpha 2>&1); then
+              [ -n "$push_out" ] && echo "$push_out"
+              echo "[sync] beta synchronisée dans alpha."
+              exit 0
+            fi
+            echo "$push_out" >&2
+
+            if echo "$push_out" | grep -Eqi 'non-fast-forward|fetch first|\[rejected\]'; then
+              echo "[sync] Push refusé (fusion concurrente sur alpha), tentative ${attempt}/3..."
+              if [ "$attempt" -lt 3 ]; then
+                sleep 5
+                continue
+              fi
+            fi
+
+            echo "[sync] Échec du push sur alpha." >&2
+            exit 1
+          done
