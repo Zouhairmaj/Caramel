@@ -3,6 +3,21 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 3 — 2026-12-07 — Caramel 0.2.0 bêta 3
+
+Version 0.2.0 bêta 3 de Caramel.
+
+### Améliorations
+
+- Batch SQL hydration for REST and Jellyfin endpoints (CAR-78) (#89)
+- Code-split routes/hls.js/mockData and cache MKV text subtitles (CAR-80) (#88)
+- Offload WebP to spawn_blocking, O(E) episode thumbs, skip idle catalog load (CAR-79) (#87)
+- Indexed FTS5 triggers on text columns only and gzip compression (CAR-77) (#84)
+
+### Corrections
+
+- Keep player tracks on progress save, lazy FTS5 search, lift 100-item catalog cap (#85)
+
 ## 0.2.0 bêta 2 — 2026-12-07 — Une connexion plus sûre, prête pour ouvrir Caramel à vos amis
 
 La connexion est renforcée pour que Caramel puisse être joignable hors de chez vous sans mettre le NAS en danger.
