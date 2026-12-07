@@ -3,6 +3,18 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 2 — 2026-12-07 — Une connexion plus sûre, prête pour ouvrir Caramel à vos amis
+
+La connexion est renforcée pour que Caramel puisse être joignable hors de chez vous sans mettre le NAS en danger.
+
+### Corrections
+
+- Une rafale de tentatives de connexion avec des noms au hasard ne peut plus épuiser la mémoire du NAS : Caramel vérifie au plus 4 mots de passe à la fois et demande aux autres de réessayer un peu plus tard. (#82)
+- Changer un mot de passe pendant que quelqu'un se connecte avec l'ancien ne lui laisse plus de session valide. (#82)
+- Des identifiants très longs envoyés à la page de connexion n'occupent plus de mémoire. (#82)
+- La protection de connexion reconnaît bien les adresses du réseau local quand Caramel écoute aussi en IPv6. (#82)
+- Dans Réglages › Users & Family, les fenêtres d'ajout et de modification gardent le focus clavier, se ferment avec Échap et fonctionnent avec les lecteurs d'écran. (#82)
+
 ## 0.2.0 bêta 1 — 2026-12-07 — Des comptes pour les amis et la famille, et la connexion obligatoire partout
 
 Chaque personne peut avoir son propre compte, avec son propre historique, et Caramel se prépare à être joignable hors de chez vous.
