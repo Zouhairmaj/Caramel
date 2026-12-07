@@ -168,6 +168,8 @@ pub fn router() -> Router<AppState> {
         // System & discovery
         .route("/system/info/public", get(system::info_public))
         .route("/system/info", get(system::info))
+        .route("/system/configuration", get(extras::empty_object))
+        .route("/system/configuration/{key}", get(extras::empty_object))
         .route("/system/ping", get(system::ping).post(system::ping))
         .route("/system/endpoint", get(extras::endpoint))
         .route("/getutctime", get(extras::utc_time))
@@ -191,7 +193,15 @@ pub fn router() -> Router<AppState> {
         .route("/users", get(system::users))
         .route("/users/public", get(system::public_users))
         .route("/users/me", get(system::me))
+        .route("/users/configuration", post(system::no_content))
         .route("/users/{user_id}", get(system::user_by_id))
+        .route("/users/{user_id}/configuration", post(system::no_content))
+        .route("/users/{user_id}/items/root", get(extras::root_folder))
+        .route("/users/{user_id}/suggestions", get(extras::empty_result))
+        .route(
+            "/users/{user_id}/groupingoptions",
+            get(extras::grouping_options),
+        )
         .route("/sessions", get(system::sessions))
         .route("/sessions/capabilities", post(system::no_content))
         .route("/sessions/capabilities/full", post(system::no_content))
@@ -337,6 +347,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/userplayeditems/{id}",
             post(playback::mark_played).delete(playback::mark_unplayed),
+        )
+        .route(
+            "/userfavoriteitems/{id}",
+            post(extras::user_item_data).delete(extras::user_item_data),
+        )
+        .route(
+            "/users/{user_id}/favoriteitems/{id}",
+            post(extras::user_favorite_item).delete(extras::user_favorite_item),
         )
 }
 

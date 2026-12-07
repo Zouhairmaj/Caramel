@@ -921,7 +921,7 @@ async fn unknown_routes_answer_json_not_the_web_page() {
         (Method::GET, "/Items/Unknown/Deeper/Path"),
         (Method::GET, "/LiveTv/Unknown"),
         (Method::GET, "/Playlists/abc"),
-        (Method::POST, "/UserFavoriteItems/abc"),
+        (Method::POST, "/SyncPlay/New"),
         (Method::POST, "/movies"),
         (Method::GET, "/socket"),
         (Method::GET, "/emby/Unknown"),
@@ -1294,4 +1294,160 @@ async fn android_tv_and_wholphin_stream_via_playback_info_etag_and_display_prefs
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn multi_client_compat_filters_routes_direct_stream_and_https_proto() {
+    let fx = fixture().await;
+    let (token, user_id) = sign_in(&fx.app).await;
+
+    // 1. SupportsDirectStream is false (no TranscodingUrl -> prevents Android TV/Wholphin crash).
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
+    assert_eq!(info["MediaSources"][0]["SupportsDirectStream"], false);
+
+    // 2. X-Forwarded-Proto: https is honored in System/Info/Public LocalAddress.
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/System/Info/Public")
+            .header(header::HOST, "caramel.tailnet.ts.net")
+            .header("X-Forwarded-Proto", "https")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pub_info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(pub_info["LocalAddress"], "https://caramel.tailnet.ts.net");
+
+    // 3. Query filters: Years, NameStartsWith, NameStartsWithOrGreater, ExcludeItemIds.
+    let by_year = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&Years=2024",
+        &token,
+    )
+    .await;
+    assert_eq!(by_year["TotalRecordCount"], 1);
+    let wrong_year = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&Years=1999",
+        &token,
+    )
+    .await;
+    assert_eq!(wrong_year["TotalRecordCount"], 0);
+
+    let starts_d = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&NameStartsWith=d",
+        &token,
+    )
+    .await;
+    assert_eq!(starts_d["TotalRecordCount"], 1);
+    let starts_z = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&NameStartsWith=z",
+        &token,
+    )
+    .await;
+    assert_eq!(starts_z["TotalRecordCount"], 0);
+
+    let ge_d = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&NameStartsWithOrGreater=d",
+        &token,
+    )
+    .await;
+    assert_eq!(ge_d["TotalRecordCount"], 1);
+    let ge_e = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&NameStartsWithOrGreater=e",
+        &token,
+    )
+    .await;
+    assert_eq!(ge_e["TotalRecordCount"], 0);
+
+    let excluded = get_json(
+        &fx.app,
+        &format!(
+            "/Items?Recursive=true&IncludeItemTypes=Movie&ExcludeItemIds={}",
+            jf(fx.movie)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(excluded["TotalRecordCount"], 0);
+
+    // 4. Multi-client missing routes: Favorites, Users/Configuration, System/Configuration, Kodi user routes.
+    for (method, uri, expected) in [
+        (
+            Method::POST,
+            format!("/UserFavoriteItems/{}", jf(fx.movie)),
+            StatusCode::OK,
+        ),
+        (
+            Method::DELETE,
+            format!("/Users/{user_id}/FavoriteItems/{}", jf(fx.movie)),
+            StatusCode::OK,
+        ),
+        (
+            Method::POST,
+            "/Users/Configuration".to_owned(),
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            Method::POST,
+            format!("/Users/{user_id}/Configuration"),
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            Method::GET,
+            format!("/Users/{user_id}/Items/Root"),
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            format!("/Users/{user_id}/Suggestions"),
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            format!("/Users/{user_id}/GroupingOptions"),
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            "/System/Configuration".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            "/System/Configuration/encoding".to_owned(),
+            StatusCode::OK,
+        ),
+    ] {
+        let (status, _) = send(
+            &fx.app,
+            Request::builder()
+                .method(method)
+                .uri(&uri)
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, expected, "{uri}");
+    }
 }
