@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/readme/banner.png" alt="Caramel — Your private cinema. Engineered in Rust." width="100%">
+</p>
+
 # Caramel
 
 **Your private cinema. Engineered in Rust.**
