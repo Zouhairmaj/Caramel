@@ -142,6 +142,8 @@ pub struct TmdbMovieDetails {
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
     pub collection: Option<TmdbCollectionInfo>,
+    /// Genres under the names shared by movies and series (see [`crate::genres`]).
+    pub genres: Vec<String>,
     pub credits: Vec<MetadataCredit>,
 }
 
@@ -162,6 +164,8 @@ pub struct TmdbTvDetails {
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
+    /// Genres under the names shared by movies and series (see [`crate::genres`]).
+    pub genres: Vec<String>,
     pub credits: Vec<MetadataCredit>,
 }
 
@@ -309,6 +313,7 @@ impl TmdbClient {
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
             logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
             collection: raw.belongs_to_collection,
+            genres: genres_from_raw(raw.genres),
             credits: normalize_credits(credits),
         })
     }
@@ -416,6 +421,7 @@ impl TmdbClient {
             poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
             logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
+            genres: genres_from_raw(raw.genres),
             credits: normalize_credits(credits),
         })
     }
@@ -670,6 +676,17 @@ struct RawImages {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawGenre {
+    id: i64,
+    #[serde(default)]
+    name: String,
+}
+
+fn genres_from_raw(raw: Vec<RawGenre>) -> Vec<String> {
+    crate::genres::genres_from_tmdb(raw.into_iter().map(|g| (g.id, g.name)))
+}
+
+#[derive(Debug, Deserialize)]
 struct RawTmdbMovie {
     id: i64,
     title: String,
@@ -683,6 +700,8 @@ struct RawTmdbMovie {
     poster_path: Option<String>,
     backdrop_path: Option<String>,
     belongs_to_collection: Option<TmdbCollectionInfo>,
+    #[serde(default)]
+    genres: Vec<RawGenre>,
     credits: Option<RawCredits>,
     external_ids: Option<RawExternalIds>,
     images: Option<RawImages>,
@@ -703,6 +722,8 @@ struct RawTmdbTv {
     backdrop_path: Option<String>,
     #[serde(default)]
     created_by: Vec<RawCreator>,
+    #[serde(default)]
+    genres: Vec<RawGenre>,
     credits: Option<RawCredits>,
     external_ids: Option<RawExternalIds>,
     images: Option<RawImages>,

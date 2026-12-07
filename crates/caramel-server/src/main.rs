@@ -116,6 +116,15 @@ async fn bootstrap_server(
         }
     };
 
+    // Libraries enriched before genres were stored get them now, in the background.
+    {
+        let db = db.clone();
+        let data_dir = config.data_dir.clone();
+        tokio::spawn(async move {
+            caramel_server::metadata::backfill_genres_for_all_libraries(&db, &data_dir).await;
+        });
+    }
+
     let initial_media_count = db.count_media_items().await.unwrap_or(0);
     let state = AppState::new(db.clone(), secret, config.data_dir.clone(), watcher_handle)
         .with_log_file(config.log_file.clone());

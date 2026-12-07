@@ -14,7 +14,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     progressSeconds: 74 * 60 + 18,
     rating: 'PG-13',
     score: 8.6,
-    genres: ['Sci-Fi', 'Adventure', 'Drama'],
+    genres: ['Science Fiction', 'Adventure', 'Drama'],
     synopsis:
       'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family. Facing a choice between the love of his life and the fate of the universe, he endeavors to prevent a terrible future.',
     addedAt: '2026-12-03T18:30:00Z',
@@ -154,7 +154,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     progressSeconds: 112 * 60 + 40,
     rating: 'R',
     score: 8.0,
-    genres: ['Sci-Fi', 'Mystery', 'Thriller'],
+    genres: ['Science Fiction', 'Mystery', 'Thriller'],
     synopsis:
       'Young Blade Runner K’s discovery of a long-buried secret leads him to track down former Blade Runner Rick Deckard, who has been missing for thirty years.',
     addedAt: '2026-12-02T21:15:00Z',
@@ -262,7 +262,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     progressSeconds: 29 * 60 + 12,
     rating: 'TV-MA',
     score: 8.7,
-    genres: ['Sci-Fi', 'Thriller', 'Drama'],
+    genres: ['Science Fiction', 'Thriller', 'Drama'],
     synopsis:
       'Mark leads a team of office workers whose memories have been surgically divided between their work and personal lives. When a mysterious colleague appears outside of work, it begins a journey to discover the truth about their jobs.',
     addedAt: '2026-12-03T11:00:00Z',
@@ -408,7 +408,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     progressSeconds: 41 * 60 + 5,
     rating: 'PG-13',
     score: 8.7,
-    genres: ['Sci-Fi', 'Adventure', 'Drama'],
+    genres: ['Science Fiction', 'Adventure', 'Drama'],
     synopsis:
       'When Earth becomes uninhabitable in the future, a farmer and ex-NASA pilot is tasked to pilot a spacecraft, along with a team of researchers, to find a new planet for humans.',
     addedAt: '2026-12-01T19:45:00Z',
@@ -506,7 +506,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     durationSeconds: 155 * 60,
     rating: 'PG-13',
     score: 8.0,
-    genres: ['Sci-Fi', 'Adventure', 'Drama'],
+    genres: ['Science Fiction', 'Adventure', 'Drama'],
     synopsis:
       'A noble family becomes embroiled in a war for control over the galaxy’s most valuable asset while its heir becomes troubled by visions of a dark future.',
     addedAt: '2026-12-03T18:20:00Z',
@@ -595,7 +595,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     durationSeconds: 116 * 60,
     rating: 'PG-13',
     score: 7.9,
-    genres: ['Sci-Fi', 'Drama', 'Mystery'],
+    genres: ['Science Fiction', 'Drama', 'Mystery'],
     synopsis:
       'Linguist Louise Banks leads an elite team of investigators when gigantic spaceships touch down in twelve locations around the world. As nations teeter on the verge of global war, Banks and her crew must race against time to find a way to communicate with the extraterrestrial visitors.',
     addedAt: '2026-11-30T15:10:00Z',
@@ -773,7 +773,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     durationSeconds: 54 * 60,
     rating: 'TV-MA',
     score: 8.1,
-    genres: ['Sci-Fi', 'Drama', 'Mystery'],
+    genres: ['Science Fiction', 'Drama', 'Mystery'],
     synopsis:
       'In a ruined and toxic future, thousands live in a giant silo deep underground. After its sheriff breaks a cardinal rule and residents die mysteriously, engineer Juliette starts to uncover shocking secrets.',
     addedAt: '2026-12-02T09:30:00Z',
@@ -891,7 +891,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     durationSeconds: 48 * 60,
     rating: 'TV-14',
     score: 8.5,
-    genres: ['Sci-Fi', 'Action', 'Thriller'],
+    genres: ['Science Fiction', 'Action', 'Thriller'],
     synopsis:
       'In an era filled with danger, deception and intrigue, Cassian Andor embarks on a path that is destined to turn him into a rebel hero against the expanding Galactic Empire.',
     addedAt: '2026-11-28T20:00:00Z',

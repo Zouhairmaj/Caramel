@@ -259,7 +259,7 @@ pub fn router() -> Router<AppState> {
         .route("/items/filters2", get(extras::filters))
         .route("/items/counts", get(extras::item_counts))
         .route("/items/suggestions", get(extras::empty_result))
-        .route("/genres", get(extras::empty_result))
+        .route("/genres", get(extras::genres))
         .route("/studios", get(extras::empty_result))
         .route("/persons", get(extras::empty_result))
         .route("/artists", get(extras::empty_result))

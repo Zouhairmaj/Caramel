@@ -5,10 +5,12 @@ interface MediaRailProps {
   title: string;
   subtitle?: string;
   seeAllTo?: '/' | '/movies' | '/shows' | '/collections';
+  /** A custom "See All" link, for a target that needs search params. */
+  seeAll?: ReactNode;
   children: ReactNode;
 }
 
-export function MediaRail({ title, subtitle, seeAllTo, children }: MediaRailProps) {
+export function MediaRail({ title, subtitle, seeAllTo, seeAll, children }: MediaRailProps) {
   return (
     <section className="w-full">
       <div className="mb-4 flex items-baseline justify-between">
@@ -17,7 +19,8 @@ export function MediaRail({ title, subtitle, seeAllTo, children }: MediaRailProp
           {subtitle && <span className="text-[13px] text-white/45">{subtitle}</span>}
         </div>
 
-        {seeAllTo && (
+        {seeAll}
+        {!seeAll && seeAllTo && (
           <Link
             to={seeAllTo}
             className="text-[13px] font-medium text-white/50 transition hover:text-white"

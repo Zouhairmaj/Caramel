@@ -901,6 +901,142 @@ impl Database {
     }
 
     // -------------------------------------------------------------------------
+    // Genres
+    // -------------------------------------------------------------------------
+
+    /// Atomically replace the genres of a media item (in the given order) and remember that
+    /// they have been looked up, even when the list is empty.
+    pub async fn replace_media_genres(
+        &self,
+        media_item_id: Uuid,
+        genres: &[String],
+    ) -> CaramelResult<()> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+
+        sqlx::query("DELETE FROM media_genres WHERE media_item_id = ?1")
+            .bind(media_item_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+
+        let mut order: i64 = 0;
+        for genre in genres {
+            let name = genre.trim();
+            if name.is_empty() {
+                continue;
+            }
+            // The same name twice (any letter case) is stored once.
+            sqlx::query(
+                r#"
+                INSERT OR IGNORE INTO media_genres (media_item_id, name, display_order)
+                VALUES (?1, ?2, ?3)
+                "#,
+            )
+            .bind(media_item_id.to_string())
+            .bind(name)
+            .bind(order)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+            order += 1;
+        }
+
+        sqlx::query("UPDATE media_items SET genres_synced = 1 WHERE id = ?1")
+            .bind(media_item_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// Batch-load genres for multiple media items, grouped by `media_item_id`, in stored order.
+    pub async fn list_media_genres_for_items(
+        &self,
+        item_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<String>>> {
+        if item_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(item_ids);
+        let mut out: HashMap<Uuid, Vec<String>> = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 1);
+            let sql = format!(
+                r#"
+                SELECT media_item_id, name
+                FROM media_genres
+                WHERE media_item_id IN ({placeholders})
+                ORDER BY media_item_id, display_order ASC, name ASC
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+                let id = parse_uuid(&id_str, "media_genres.media_item_id")?;
+                out.entry(id)
+                    .or_default()
+                    .push(row.try_get("name").map_err(map_sqlx_err)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Genres of every media item that has some, grouped by `media_item_id`, in stored order.
+    pub async fn list_all_media_genres(&self) -> CaramelResult<HashMap<Uuid, Vec<String>>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT media_item_id, name
+            FROM media_genres
+            ORDER BY media_item_id, display_order ASC, name ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut out: HashMap<Uuid, Vec<String>> = HashMap::new();
+        for row in &rows {
+            let id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+            let id = parse_uuid(&id_str, "media_genres.media_item_id")?;
+            out.entry(id)
+                .or_default()
+                .push(row.try_get("name").map_err(map_sqlx_err)?);
+        }
+        Ok(out)
+    }
+
+    /// Movies and series of a library whose genres have never been looked up.
+    pub async fn list_library_items_without_genre_sync(
+        &self,
+        library_id: Uuid,
+    ) -> CaramelResult<Vec<MediaItem>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+            FROM media_items
+            WHERE library_id = ?1 AND kind IN ('movie', 'series') AND genres_synced = 0
+            ORDER BY sort_title COLLATE NOCASE ASC
+            "#,
+        )
+        .bind(library_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
+    // -------------------------------------------------------------------------
     // Credits (Director / Creator always first)
     // -------------------------------------------------------------------------
 

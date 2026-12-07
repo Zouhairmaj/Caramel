@@ -311,6 +311,11 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                             "overview": "A team of explorers travel through a wormhole in space.",
                             "tagline": "Mankind was born on Earth. It was never meant to die here.",
                             "runtime": 169,
+                            "genres": [
+                                { "id": 12, "name": "Aventure" },
+                                { "id": 18, "name": "Drame" },
+                                { "id": 878, "name": "Science-Fiction" }
+                            ],
                             "vote_average": 8.4,
                             "poster_path": "/interstellar_poster.jpg",
                             "backdrop_path": "/interstellar_backdrop.png",
@@ -411,6 +416,12 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                             "overview": "In an era filled with danger, Cassian Andor embarks on a path destined to turn him into a rebel hero.",
                             "tagline": "The rebellion begins.",
                             "episode_run_time": [45],
+                            "genres": [
+                                { "id": 10765, "name": "Sci-Fi & Fantasy" },
+                                { "id": 10759, "name": "Action & Adventure" },
+                                { "id": 10768, "name": "War & Politics" },
+                                { "id": 18, "name": "Drama" }
+                            ],
                             "vote_average": 8.3,
                             "poster_path": "/andor_poster.jpg",
                             "backdrop_path": "/andor_backdrop.png",
@@ -528,6 +539,9 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
     assert_eq!(resolved.imdb_id.as_deref(), Some("tt0816692"));
     assert_eq!(resolved.runtime_seconds, Some(169 * 60));
 
+    // Genres by TMDB id: the same English names whatever the answer's language.
+    assert_eq!(resolved.genres, ["Adventure", "Drama", "Science Fiction"]);
+
     let saga = resolved.collection.as_ref().expect("collection extracted");
     assert_eq!(saga.tmdb_id, Some(999_001));
     assert_eq!(saga.name, "Nolan Sci-Fi Saga");
@@ -624,6 +638,18 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
     assert_eq!(series.source, MetadataSource::TmdbOnly);
     assert_eq!(series.title, "Andor");
     assert_eq!(series.imdb_id.as_deref(), Some("tt9253284"));
+    // Combined series genres are split into the movie genres.
+    assert_eq!(
+        series.genres,
+        [
+            "Science Fiction",
+            "Fantasy",
+            "Action",
+            "Adventure",
+            "War",
+            "Drama"
+        ]
+    );
     assert_eq!(series.credits.len(), 2);
     assert_eq!(series.credits[0].role, CreditRole::Creator);
     assert_eq!(series.credits[0].person_name, "Tony Gilroy");
@@ -758,4 +784,22 @@ async fn episode_stills_prefer_local_thumb_then_tmdb_and_skip_missing() {
         .await;
     assert_eq!(local_only.len(), 1);
     assert_eq!(local_only[0].0, id2);
+}
+
+#[test]
+fn nfo_genres_are_read_from_the_root_only_and_normalized() {
+    let xml = r#"<tvshow>
+  <title>Fast &amp; Furious</title>
+  <genre>Sci-Fi &amp; Fantasy</genre>
+  <genre>Action &amp; Adventure</genre>
+  <genre>Drama</genre>
+  <actor><name>Diego Luna</name><genre>Ignored</genre></actor>
+</tvshow>"#;
+    let meta = parse_nfo_str(xml).expect("valid NFO");
+    // The spaces around an entity are kept.
+    assert_eq!(meta.title.as_deref(), Some("Fast & Furious"));
+    assert_eq!(
+        meta.genres,
+        ["Science Fiction", "Fantasy", "Action", "Adventure", "Drama"]
+    );
 }

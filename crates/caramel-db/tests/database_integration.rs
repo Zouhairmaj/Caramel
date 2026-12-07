@@ -1131,3 +1131,65 @@ async fn batch_queries_handle_empty_slices_and_multi_item_hydration() {
         .expect("all top years");
     assert_eq!(all_top_years, vec![2020, 2021, 2022, 2024]);
 }
+
+#[tokio::test]
+async fn genres_are_replaced_listed_in_order_and_marked_as_synced() {
+    let db = Database::connect_in_memory().await.unwrap();
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/genres")
+        .await
+        .unwrap();
+    let dune = sample_movie(lib.id, "Dune", 2021, "Spice.");
+    let heat = sample_movie(lib.id, "Heat", 1995, "Crew.");
+    db.upsert_media_item(&dune).await.unwrap();
+    db.upsert_media_item(&heat).await.unwrap();
+
+    // Nothing looked up yet: both titles are waiting for their genres.
+    let waiting = db
+        .list_library_items_without_genre_sync(lib.id)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 2);
+    assert!(db.list_all_media_genres().await.unwrap().is_empty());
+
+    let genres = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    db.replace_media_genres(
+        dune.id,
+        &genres(&["Science Fiction", "Adventure", "adventure", " "]),
+    )
+    .await
+    .unwrap();
+    // A title with no genre at all still counts as looked up.
+    db.replace_media_genres(heat.id, &[]).await.unwrap();
+
+    let by_item = db
+        .list_media_genres_for_items(&[dune.id, heat.id])
+        .await
+        .unwrap();
+    assert_eq!(by_item[&dune.id], ["Science Fiction", "Adventure"]);
+    assert!(!by_item.contains_key(&heat.id));
+    assert!(
+        db.list_library_items_without_genre_sync(lib.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Replacing drops the old list; saving the item again keeps genres and the marker.
+    db.replace_media_genres(dune.id, &genres(&["Drama"]))
+        .await
+        .unwrap();
+    db.upsert_media_item(&dune).await.unwrap();
+    let all = db.list_all_media_genres().await.unwrap();
+    assert_eq!(all[&dune.id], ["Drama"]);
+    assert!(
+        db.list_library_items_without_genre_sync(lib.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Genres go away with their title.
+    db.delete_library(lib.id).await.unwrap();
+    assert!(db.list_all_media_genres().await.unwrap().is_empty());
+}

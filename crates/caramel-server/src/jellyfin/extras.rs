@@ -163,8 +163,69 @@ pub async fn localization_options() -> Json<Value> {
     Json(json!([{ "Name": "English", "Value": "en-US" }]))
 }
 
+/// Genres of the movies and series of a library (or of all libraries), by name.
+async fn library_genres(state: &AppState, q: &JfQuery) -> ApiResult<Vec<String>> {
+    let library = match q.get("parentid") {
+        Some(raw) if !is_root_id(raw) => Some(parse_id(raw)?),
+        _ => None,
+    };
+    let mut kinds = requested_kinds(q).unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series]);
+    kinds.retain(|k| matches!(k, MediaKind::Movie | MediaKind::Series));
+    if kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let items = state.db.list_media_items_of_kinds(library, &kinds).await?;
+    let genres_by_item = state.db.list_all_media_genres().await?;
+    let mut names: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in &items {
+        for genre in genres_by_item.get(&item.id).into_iter().flatten() {
+            if seen.insert(genre.to_lowercase()) {
+                names.push(genre.clone());
+            }
+        }
+    }
+    names.sort_by_key(|name| name.to_lowercase());
+    Ok(names)
+}
+
+/// `GET /Genres` — genres of the movies and series of a library (`ParentId`,
+/// `IncludeItemTypes`, `SearchTerm`, `StartIndex`, `Limit`), sorted by name.
+pub async fn genres(
+    State(state): State<AppState>,
+    JellyfinUser(_user): JellyfinUser,
+    Query(params): Params,
+) -> ApiResult<Json<Value>> {
+    let q = JfQuery::from_pairs(params);
+    let mut names = library_genres(&state, &q).await?;
+    if let Some(term) = q.get("searchterm").filter(|t| !t.is_empty()) {
+        let term = term.to_lowercase();
+        names.retain(|name| name.to_lowercase().contains(&term));
+    }
+    let total = names.len();
+    let start = q
+        .get("startindex")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(total);
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|l| *l > 0)
+        .unwrap_or(total);
+    let items: Vec<Value> = names
+        .iter()
+        .skip(start)
+        .take(limit)
+        .map(|name| by_name_item(&state, "Genre", name))
+        .collect();
+    Ok(Json(
+        json!({ "Items": items, "TotalRecordCount": total, "StartIndex": start }),
+    ))
+}
+
 /// `GET /Items/Filters` — values the items of a library can be filtered by. Caramel has
-/// no genres, tags or ratings; only the years are real.
+/// no tags or ratings; the genres and the years are real.
 pub async fn filters_legacy(
     State(state): State<AppState>,
     JellyfinUser(_user): JellyfinUser,
@@ -177,14 +238,25 @@ pub async fn filters_legacy(
     };
     let kinds = requested_kinds(&q).unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series]);
     let years = state.db.list_distinct_years(library, &kinds).await?;
+    let genres = library_genres(&state, &q).await?;
     Ok(Json(
-        json!({ "Genres": [], "Tags": [], "OfficialRatings": [], "Years": years }),
+        json!({ "Genres": genres, "Tags": [], "OfficialRatings": [], "Years": years }),
     ))
 }
 
 /// `GET /Items/Filters2`
-pub async fn filters(JellyfinUser(_user): JellyfinUser) -> Json<Value> {
-    Json(json!({ "Genres": [], "Tags": [] }))
+pub async fn filters(
+    State(state): State<AppState>,
+    JellyfinUser(_user): JellyfinUser,
+    Query(params): Params,
+) -> ApiResult<Json<Value>> {
+    let q = JfQuery::from_pairs(params);
+    let genres: Vec<Value> = library_genres(&state, &q)
+        .await?
+        .iter()
+        .map(|name| json!({ "Name": name, "Id": genre_id(name) }))
+        .collect();
+    Ok(Json(json!({ "Genres": genres, "Tags": [] })))
 }
 
 /// `GET /Items/Counts`
@@ -317,7 +389,7 @@ pub async fn live_tv_guide_info(JellyfinUser(_user): JellyfinUser) -> Json<Value
 }
 
 /// 32 hex digits derived from a kind and a name, for items that exist only by name.
-fn name_id(kind: &str, name: &str) -> String {
+pub(crate) fn name_id(kind: &str, name: &str) -> String {
     let digest = Sha256::new()
         .chain_update(kind.as_bytes())
         .chain_update(b":")
@@ -326,10 +398,21 @@ fn name_id(kind: &str, name: &str) -> String {
     digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Id of the by-name item of a genre (`/Genres/{name}`), also used by the `GenreIds` filter.
+/// Letter case does not count: the Jellyfin router lowercases the path, so `/Genres/Adventure`
+/// arrives as `adventure` and must still give the id shown on the items.
+pub(crate) fn genre_id(name: &str) -> String {
+    name_id("Genre", &name.to_lowercase())
+}
+
 /// An item that exists only by its name (genre, studio, artist, music genre). Jellyfin
 /// answers such a call for any name with an item that has no children; so does Caramel.
 fn by_name_item(state: &AppState, kind: &str, name: &str) -> Value {
-    let id = name_id(kind, name);
+    let id = if kind == "Genre" {
+        genre_id(name)
+    } else {
+        name_id(kind, name)
+    };
     let mut item = json!({
         "Name": name,
         "ServerId": server_id(state),

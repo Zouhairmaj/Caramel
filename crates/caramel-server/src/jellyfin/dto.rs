@@ -418,6 +418,24 @@ impl PersonDto {
     }
 }
 
+/// Jellyfin `NameGuidPair`: a genre (or studio) of an item, with the id of its by-name item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct NameIdPair {
+    pub name: String,
+    pub id: String,
+}
+
+impl NameIdPair {
+    #[must_use]
+    pub fn genre(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            id: super::extras::genre_id(name),
+        }
+    }
+}
+
 /// Jellyfin `BaseItemDto`, restricted to the fields Caramel can fill.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -440,7 +458,7 @@ pub struct BaseItemDto {
     pub enable_media_source_display: bool,
     pub external_urls: Vec<String>,
     pub genres: Vec<String>,
-    pub genre_items: Vec<String>,
+    pub genre_items: Vec<NameIdPair>,
     pub studios: Vec<String>,
     pub tags: Vec<String>,
     pub remote_trailers: Vec<String>,
@@ -547,6 +565,8 @@ pub struct ItemContext<'a> {
     /// Files and tracks, only when `MediaSources` should be included.
     pub media: Option<(&'a [MediaFile], &'a [MediaTrack])>,
     pub credits: Option<&'a [PersonCredit]>,
+    /// Genres of the item itself (movies and series have some).
+    pub genres: &'a [String],
 }
 
 #[must_use]
@@ -575,6 +595,8 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
         play_access: "Full",
         display_preferences_id: jf_id(item.id),
         enable_media_source_display: true,
+        genres: ctx.genres.to_vec(),
+        genre_items: ctx.genres.iter().map(|g| NameIdPair::genre(g)).collect(),
         production_locations: (item.kind == MediaKind::Movie).then(Vec::new),
         air_days: (item.kind == MediaKind::Series).then(Vec::new),
         recursive_item_count: ctx.episode_count,

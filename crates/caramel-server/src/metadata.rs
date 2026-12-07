@@ -27,6 +27,7 @@ enum NegativeCacheKind {
     Metadata,
     ReleaseDate,
     EpisodeStill,
+    Genres,
 }
 
 type NegativeCacheMap = HashMap<(Uuid, NegativeCacheKind), DateTime<Utc>>;
@@ -377,15 +378,162 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         }
     }
 
-    if enriched_count > 0 || skipped_count > 0 || stills_count > 0 {
+    // Genres: titles enriched before genres were stored get theirs here.
+    let genres_count = backfill_missing_genres(db, &resolver, library).await;
+
+    if enriched_count > 0 || skipped_count > 0 || stills_count > 0 || genres_count > 0 {
         info!(
             library = %library.name,
             enriched = enriched_count,
             skipped = skipped_count,
             release_dates_added = dated_count,
             episode_images = stills_count,
+            genres_added = genres_count,
             "metadata enrichment complete"
         );
+    }
+}
+
+/// Give their genres to the titles of every library that were enriched before genres were
+/// stored, without a library scan: one TMDB lookup per title, once. Meant to run in the
+/// background when the server starts.
+pub async fn backfill_genres_for_all_libraries(db: &Database, data_dir: &Path) {
+    let libraries = match db.list_libraries().await {
+        Ok(list) => list,
+        Err(err) => {
+            warn!(error = %err, "failed to list libraries for the genre backfill");
+            return;
+        }
+    };
+    for library in libraries {
+        // Cheap check first, so an up-to-date library never waits on a running scan.
+        match db.list_library_items_without_genre_sync(library.id).await {
+            Ok(items) if items.is_empty() => continue,
+            Ok(_) => {}
+            Err(err) => {
+                warn!(library = %library.name, error = %err, "failed to list titles without genres");
+                continue;
+            }
+        }
+        let lock = caramel_scanner::library_scan_lock(library.id);
+        let _guard = lock.lock().await;
+        let resolver = match build_metadata_resolver(data_dir) {
+            Ok(r) => r,
+            Err(err) => {
+                warn!(
+                    error = %redact_secrets(&err.to_string()),
+                    "failed to initialize MetadataResolver; skipping the genre backfill"
+                );
+                return;
+            }
+        };
+        let added = backfill_missing_genres(db, &resolver, &library).await;
+        if added > 0 {
+            info!(library = %library.name, genres_added = added, "genre backfill complete");
+        }
+    }
+}
+
+/// Look up the genres of every movie and series of `library` that never had them looked up.
+/// Returns how many titles got at least one genre. The caller holds the library scan lock.
+async fn backfill_missing_genres(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+) -> usize {
+    let items = match db.list_library_items_without_genre_sync(library.id).await {
+        Ok(list) => list,
+        Err(err) => {
+            warn!(library = %library.name, error = %err, "failed to list titles without genres");
+            return 0;
+        }
+    };
+    let mut added = 0usize;
+    for item in items {
+        if is_negatively_cached(item.id, NegativeCacheKind::Genres) {
+            continue;
+        }
+        if backfill_genres(db, resolver, library, &item).await {
+            added += 1;
+        }
+    }
+    added
+}
+
+/// Fill the genres of an already-enriched movie or series, without re-running the whole
+/// resolution. Local `.nfo` wins, then TMDB by the stored `tmdb_id`. Returns `true` when at
+/// least one genre was saved.
+///
+/// The lookup is remembered for good once TMDB has answered (even with no genre). Without a
+/// TMDB answer (no key, no `tmdb_id`, network error) the title is retried on a later scan.
+async fn backfill_genres(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+    item: &MediaItem,
+) -> bool {
+    let local_target = match item.kind {
+        MediaKind::Movie => db
+            .list_media_files_for_item(item.id)
+            .await
+            .ok()
+            .and_then(|files| files.first().map(|f| (true, PathBuf::from(&f.path)))),
+        MediaKind::Series => locate_series_dir(db, library, item)
+            .await
+            .map(|dir| (false, dir)),
+        MediaKind::Season | MediaKind::Episode => return false,
+    };
+
+    let mut genres = if let Some((is_movie, target_path)) = local_target {
+        tokio::task::spawn_blocking(move || {
+            let nfo_path = if is_movie {
+                find_movie_nfo(&target_path)
+            } else {
+                find_series_nfo(&target_path)
+            };
+            nfo_path
+                .and_then(|p| parse_nfo_file(&p).ok())
+                .map(|nfo| nfo.genres)
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut tmdb_answered = false;
+    if genres.is_empty()
+        && let (Some(client), Some(tmdb_id)) = (resolver.tmdb(), item.tmdb_id)
+    {
+        let fetched = match item.kind {
+            MediaKind::Movie => client.get_movie(tmdb_id).await.map(|d| d.genres),
+            _ => client.get_tv(tmdb_id).await.map(|d| d.genres),
+        };
+        match fetched {
+            Ok(list) => {
+                tmdb_answered = true;
+                genres = list;
+            }
+            Err(err) => warn!(
+                media_id = %item.id,
+                tmdb_id,
+                error = %redact_secrets(&err.to_string()),
+                "TMDB genre lookup failed"
+            ),
+        }
+    }
+
+    if genres.is_empty() && !tmdb_answered {
+        record_negative_cache(item.id, NegativeCacheKind::Genres);
+        return false;
+    }
+    match db.replace_media_genres(item.id, &genres).await {
+        Ok(()) => !genres.is_empty(),
+        Err(err) => {
+            warn!(media_id = %item.id, error = %err, "failed to save genres");
+            false
+        }
     }
 }
 
@@ -777,6 +925,16 @@ async fn persist_resolved_metadata(
     item.updated_at = Utc::now();
 
     db.upsert_media_item(&item).await?;
+
+    // Genres are final once TMDB has answered; a local-only title is looked up again later
+    // (see `backfill_genres`), for instance after a TMDB key is added.
+    let tmdb_answered = matches!(
+        resolved.source,
+        MetadataSource::TmdbOnly | MetadataSource::Merged
+    );
+    if !resolved.genres.is_empty() || tmdb_answered {
+        db.replace_media_genres(item.id, &resolved.genres).await?;
+    }
 
     if !resolved.credits.is_empty() {
         let credits = resolved.to_person_credits(item.id);

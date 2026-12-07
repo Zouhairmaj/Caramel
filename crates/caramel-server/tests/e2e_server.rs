@@ -643,6 +643,8 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
   <plot>Follow the mythic journey of Paul Atreides as he unites with Chani and the Fremen.</plot>
   <year>2024</year>
   <rating>8.4</rating>
+  <genre>Sci-Fi</genre>
+  <genre>Adventure</genre>
   <uniqueid type="tmdb" default="true">693134</uniqueid>
   <uniqueid type="imdb">tt15239678</uniqueid>
   <set>
@@ -804,6 +806,9 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .expect("posterUrl should be populated from local poster.png");
     assert!(poster_url.starts_with("/api/v1/artwork/"));
     assert!(poster_url.ends_with(".webp"));
+
+    // Genres from the .nfo, under the names shared by movies and series.
+    assert_eq!(item["genres"], json!(["Science Fiction", "Adventure"]));
 
     // Director-first credits populated from .nfo.
     assert_eq!(item["cast"][0]["name"], json!("Denis Villeneuve"));
