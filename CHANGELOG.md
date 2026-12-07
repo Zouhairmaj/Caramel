@@ -3,6 +3,24 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 1 — 2026-12-07 — Des comptes pour les amis et la famille, et la connexion obligatoire partout
+
+Chaque personne peut avoir son propre compte, avec son propre historique, et Caramel se prépare à être joignable hors de chez vous.
+
+### Nouveautés
+
+- Les admins peuvent créer des comptes pour les amis et la famille dans Réglages › Users & Family : nom, identifiant, mot de passe et rôle (Membre ou Admin), puis changer un mot de passe ou supprimer un compte. (#78)
+- Chaque compte garde son propre « Continuer », ses positions de reprise et ses badges « déjà vu », dans l'app web comme dans Infuse et les autres apps Jellyfin. (#78)
+- Chacun peut changer son mot de passe dans Réglages › Account. Les membres ne voient que les réglages qui les concernent. (#78)
+
+### Améliorations
+
+- La bibliothèque, les flux et les images demandent maintenant toujours un compte connecté, et seuls les admins peuvent modifier les bibliothèques et les réglages de métadonnées. (#78)
+- Changer un mot de passe déconnecte les autres sessions de ce compte, et un compte supprimé est déconnecté aussitôt. (#78)
+- Après 5 mauvais mots de passe en 15 minutes, la connexion est mise en pause avec un message clair, dans l'app web et dans les apps Jellyfin. Chez vous, sur le réseau local, le propriétaire n'est jamais bloqué. (#78)
+- L'écran de connexion n'affiche plus le nom de l'admin. (#78)
+- Sur l'accueil, chaque bloc de la rangée Collections fait exactement la largeur de deux affiches et la rangée défile comme les autres, au lieu de s'étirer sur tout l'écran. (#79)
+
 ## 0.1.0 — 2026-12-07 — Caramel 0.1 : vos films et séries, du NAS à tous vos écrans
 
 La première version stable de Caramel : un serveur multimédia léger qui scanne votre bibliothèque, lit vos fichiers tels quels et fonctionne avec Infuse et les autres apps Jellyfin. Elle réunit tout ce qui a été testé pendant les treize bêtas.
