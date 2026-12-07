@@ -46,6 +46,7 @@ PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──�
 7. **Zéro télémétrie dans le serveur Caramel** : aucune donnée utilisateur ni crash report envoyé vers l'extérieur depuis le binaire serveur.
 8. **Kite avant le code** : tout nouvel écran UI est validé dans Kite (page `DRAFT`) avant l'implémentation.
 9. **In Review ≠ rework** : si un agent reprend une PR après relecture, la tâche repasse en `In Progress` dans Linear jusqu'au nouveau push.
+10. **Matrice produit (`docs/FEATURES.md`)** : à chaque nouvelle fonctionnalité Audio, Vidéo, Sous-titres ou Performance livrée, mettre à jour `docs/FEATURES.md` dans la même PR (basculer de la section Roadmap vers la section Livrées avec la preuve technique).
 
 ## 4. Architecture & Principes Non-Négociables
 
