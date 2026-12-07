@@ -70,6 +70,33 @@ describe('buildCategories', () => {
     ]);
     expect(cats[0].top.id).toBe('new-best');
   });
+
+  it('gives each card a different poster, in display order', () => {
+    const poster = { posterUrl: '/p.jpg' };
+    const cats = buildCategories([
+      title('harakiri', ['Drama', 'Action', 'Samurai'], { score: 9.3, ...poster }),
+      title('drama-2', ['Drama'], { score: 8, ...poster }),
+      title('action-2', ['Action'], { score: 7.5, ...poster }),
+      title('action-3', ['Action'], { score: 7, ...poster }),
+      title('drama-3', ['Drama'], { score: 6, ...poster }),
+    ]);
+    expect(cats.map((c) => [c.name, c.top.id])).toEqual([
+      ['Action', 'harakiri'],
+      ['Drama', 'drama-2'],
+      // Samurai has nothing left: it falls back to its best title.
+      ['Samurai', 'harakiri'],
+    ]);
+  });
+
+  it('skips titles without a poster', () => {
+    const cats = buildCategories([
+      title('no-art', ['War'], { score: 9, posterUrl: undefined }),
+      title('art', ['War'], { score: 6, posterUrl: '/p.jpg' }),
+    ]);
+    expect(cats[0].top.id).toBe('art');
+    // No poster at all: still the best rated.
+    expect(buildCategories([title('x', ['War'], { posterUrl: undefined })])[0].top.id).toBe('x');
+  });
 });
 
 describe('category helpers', () => {

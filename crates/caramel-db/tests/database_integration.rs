@@ -1458,3 +1458,74 @@ async fn media_segments_cache_roundtrips_checks_freshness_and_cascades() {
         None
     );
 }
+
+#[tokio::test]
+async fn watched_titles_group_episodes_under_their_series_newest_first() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let lib = db
+        .create_library("Mixed", LibraryKind::Movies, "/media/mixed")
+        .await
+        .expect("create library");
+    let user = db
+        .create_user("eve", "Eve", "secret-pass", UserRole::Member)
+        .await
+        .expect("create user");
+
+    let movie = sample_movie(lib.id, "Movie", 2024, "");
+    let untouched = sample_movie(lib.id, "Untouched", 2024, "");
+    let mut series = sample_movie(lib.id, "Show", 2024, "");
+    series.kind = MediaKind::Series;
+    let mut season = sample_movie(lib.id, "Season 1", 2024, "");
+    season.kind = MediaKind::Season;
+    season.parent_id = Some(series.id);
+    let mut episodes = Vec::new();
+    for n in 1..=2 {
+        let mut ep = sample_movie(lib.id, &format!("Episode {n}"), 2024, "");
+        ep.kind = MediaKind::Episode;
+        ep.parent_id = Some(season.id);
+        episodes.push(ep);
+    }
+    for item in [
+        &movie,
+        &untouched,
+        &series,
+        &season,
+        &episodes[0],
+        &episodes[1],
+    ] {
+        db.upsert_media_item(item).await.expect("insert");
+    }
+
+    let now = Utc::now();
+    let progress = |id: Uuid, position: i64, completed: bool, minutes: i64| WatchProgress {
+        user_id: user.id,
+        media_item_id: id,
+        position_seconds: position,
+        duration_seconds: 2700,
+        completed,
+        last_watched_at: now + Duration::minutes(minutes),
+    };
+    db.upsert_watch_progress(&progress(episodes[0].id, 2700, true, 1))
+        .await
+        .expect("ep1");
+    db.upsert_watch_progress(&progress(movie.id, 600, false, 5))
+        .await
+        .expect("movie");
+    db.upsert_watch_progress(&progress(episodes[1].id, 300, false, 10))
+        .await
+        .expect("ep2");
+    // Opened but never played: not part of the history.
+    db.upsert_watch_progress(&progress(untouched.id, 0, false, 20))
+        .await
+        .expect("untouched");
+
+    let titles = db
+        .list_watched_titles(user.id, 10)
+        .await
+        .expect("watched titles");
+    assert_eq!(titles, vec![series.id, movie.id]);
+    assert_eq!(
+        db.list_watched_titles(user.id, 1).await.expect("limit"),
+        vec![series.id]
+    );
+}
