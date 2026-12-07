@@ -10,10 +10,11 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::auth::{JellyfinUser, percent_decode};
+use super::auth::{JellyfinUser, extract_jellyfin_token, percent_decode};
 use super::dto::{MediaSourceDto, TICKS_PER_SECOND, UserItemDataDto, jf_id, order_files};
 use super::items::load_media;
 use super::parse_id;
+use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticket};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::stream::stream_impl;
 use crate::state::AppState;
@@ -43,7 +44,7 @@ fn body_field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
 /// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item, Direct Play only.
 pub async fn playback_info(
     State(state): State<AppState>,
-    JellyfinUser(_user): JellyfinUser,
+    JellyfinUser(user): JellyfinUser,
     AxumPath(id): AxumPath<String>,
     uri: Uri,
     body: Bytes,
@@ -65,10 +66,18 @@ pub async fn playback_info(
         })
         .and_then(|raw| Uuid::parse_str(&raw).ok());
 
+    let stream_ticket = issue_stream_ticket(&state, item.id, &user).await?;
+
     let sources: Vec<MediaSourceDto> = order_files(&files, &tracks)
         .into_iter()
         .filter(|f| wanted.is_none_or(|w| w == f.id))
-        .map(|f| MediaSourceDto::from_file(&item, f, &tracks))
+        .map(|f| {
+            let mut dto = MediaSourceDto::from_file(&item, f, &tracks);
+            // Jellyfin Android TV and Wholphin hand `getVideoStreamUrl(tag = source.eTag)` to
+            // ExoPlayer without auth headers; signing `ETag` authorizes that item stream safely.
+            dto.e_tag.clone_from(&stream_ticket);
+            dto
+        })
         .collect();
     if sources.is_empty() {
         return Err(ApiError::not_found("no playable file for this item"));
@@ -111,25 +120,48 @@ async fn video_impl(
     stream_impl(state, target, headers, is_head).await
 }
 
+/// Authorize a `/Videos/{id}/stream` request via either a regular Jellyfin session token
+/// (headers or `api_key` query param) OR a per-item signed stream ticket passed in `?tag=…`
+/// (issued in `PlaybackInfo` as `MediaSource.ETag` for Android TV / Wholphin ExoPlayer).
+async fn authorize_video_stream(
+    state: &AppState,
+    id: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> ApiResult<()> {
+    if let Some(token) = extract_jellyfin_token(headers, uri.query()) {
+        resolve_session_user(state, &token).await?;
+        return Ok(());
+    }
+
+    if let Some(tag) = query_value(uri, "tag") {
+        let item_id = parse_id(id)?;
+        verify_stream_ticket(state, &tag, item_id).await?;
+        return Ok(());
+    }
+
+    Err(ApiError::unauthorized("authentication required"))
+}
+
 /// `GET /Videos/{id}/stream[.{container}]?Static=true&MediaSourceId=…`
 pub async fn video_stream(
     State(state): State<AppState>,
-    JellyfinUser(_user): JellyfinUser,
     AxumPath((id, file)): AxumPath<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    authorize_video_stream(&state, &id, &uri, &headers).await?;
     video_impl(&state, &id, &file, &uri, &headers, false).await
 }
 
 /// `HEAD /Videos/{id}/stream[.{container}]`
 pub async fn video_stream_head(
     State(state): State<AppState>,
-    JellyfinUser(_user): JellyfinUser,
     AxumPath((id, file)): AxumPath<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    authorize_video_stream(&state, &id, &uri, &headers).await?;
     video_impl(&state, &id, &file, &uri, &headers, true).await
 }
 

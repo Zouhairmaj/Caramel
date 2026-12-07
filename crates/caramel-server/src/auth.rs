@@ -36,6 +36,14 @@ pub const SESSION_COOKIE_NAME: &str = "caramel_session";
 /// Default session token lifetime (30 days in seconds).
 pub const SESSION_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
 
+/// Short-lived Jellyfin stream ticket lifetime (12 hours in seconds).
+/// Returned as `MediaSource.ETag` in `PlaybackInfo` and echoed in `?tag=…` on
+/// `/Videos/{id}/stream` by Android TV / Wholphin ExoPlayer clients that omit auth headers.
+pub const STREAM_TICKET_TTL_SECONDS: i64 = 12 * 60 * 60;
+
+/// Domain-separation prefix so a stream ticket can never verify as a session token or vice versa.
+const STREAM_TICKET_DOMAIN: &[u8] = b"caramel-stream-v1:";
+
 const SECRET_FILENAME: &str = ".session_secret";
 
 /// Claims embedded in a signed Caramel session token.
@@ -89,6 +97,121 @@ pub fn load_or_create_secret(data_dir: &Path) -> CaramelResult<[u8; 32]> {
     }
 
     Ok(secret)
+}
+
+/// Signed claims embedded in a per-item Jellyfin stream ticket (`MediaSource.ETag` → `?tag=…`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamTicketClaims {
+    pub item: Uuid,
+    pub sub: Uuid,
+    pub exp: i64,
+    #[serde(default)]
+    pub ep: i64,
+}
+
+/// Sign a short-lived HMAC-SHA256 stream ticket bound to one `(item_id, user, session_epoch)`.
+pub async fn issue_stream_ticket(
+    state: &AppState,
+    item_id: Uuid,
+    user: &User,
+) -> ApiResult<String> {
+    let (_, epoch) = state
+        .db
+        .get_user_session(user.id)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("user account no longer exists"))?;
+    Ok(sign_stream_ticket(item_id, user.id, epoch, &state.secret)?)
+}
+
+/// Pure HMAC-SHA256 signer for per-item stream tickets (domain-separated from session tokens).
+pub fn sign_stream_ticket(
+    item_id: Uuid,
+    user_id: Uuid,
+    epoch: i64,
+    secret: &[u8; 32],
+) -> CaramelResult<String> {
+    let claims = StreamTicketClaims {
+        item: item_id,
+        sub: user_id,
+        exp: Utc::now().timestamp() + STREAM_TICKET_TTL_SECONDS,
+        ep: epoch,
+    };
+
+    let payload_json = serde_json::to_vec(&claims).map_err(|err| {
+        CaramelError::Internal(format!("failed to serialize stream ticket claims: {err}"))
+    })?;
+    let payload_b64 = URL_SAFE_NO_PAD.encode(payload_json);
+
+    let mut mac = HmacSha256::new_from_slice(secret)
+        .map_err(|err| CaramelError::Internal(format!("failed to initialize HMAC: {err}")))?;
+    mac.update(STREAM_TICKET_DOMAIN);
+    mac.update(payload_b64.as_bytes());
+    let signature = mac.finalize().into_bytes();
+    let sig_b64 = URL_SAFE_NO_PAD.encode(signature);
+
+    Ok(format!("{payload_b64}.{sig_b64}"))
+}
+
+/// Verify signature, expiration, and target item ID of a stream ticket.
+pub fn verify_stream_ticket_claims(
+    ticket: &str,
+    expected_item_id: Uuid,
+    secret: &[u8; 32],
+) -> CaramelResult<StreamTicketClaims> {
+    let Some((payload_b64, sig_b64)) = ticket.split_once('.') else {
+        return Err(CaramelError::Auth("malformed stream ticket".to_owned()));
+    };
+
+    if sig_b64.contains('.') {
+        return Err(CaramelError::Auth("malformed stream ticket".to_owned()));
+    }
+
+    let signature = URL_SAFE_NO_PAD
+        .decode(sig_b64)
+        .map_err(|_| CaramelError::Auth("invalid stream ticket signature".to_owned()))?;
+
+    let mut mac = HmacSha256::new_from_slice(secret)
+        .map_err(|err| CaramelError::Internal(format!("failed to initialize HMAC: {err}")))?;
+    mac.update(STREAM_TICKET_DOMAIN);
+    mac.update(payload_b64.as_bytes());
+    mac.verify_slice(&signature)
+        .map_err(|_| CaramelError::Auth("invalid stream ticket signature".to_owned()))?;
+
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .map_err(|_| CaramelError::Auth("invalid stream ticket payload".to_owned()))?;
+    let claims: StreamTicketClaims = serde_json::from_slice(&payload_bytes)
+        .map_err(|_| CaramelError::Auth("invalid stream ticket claims".to_owned()))?;
+
+    if claims.exp < Utc::now().timestamp() {
+        return Err(CaramelError::Auth("stream ticket expired".to_owned()));
+    }
+
+    if claims.item != expected_item_id {
+        return Err(CaramelError::Auth(
+            "stream ticket does not match requested item".to_owned(),
+        ));
+    }
+
+    Ok(claims)
+}
+
+/// Verify a stream ticket against the database (user still exists and `session_epoch` matches).
+pub async fn verify_stream_ticket(
+    state: &AppState,
+    ticket: &str,
+    expected_item_id: Uuid,
+) -> ApiResult<User> {
+    let claims = verify_stream_ticket_claims(ticket, expected_item_id, &state.secret)?;
+    let (user, current_epoch) = state
+        .db
+        .get_user_session(claims.sub)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("stream ticket user no longer exists"))?;
+    if claims.ep != current_epoch {
+        return Err(ApiError::unauthorized("stream ticket has been revoked"));
+    }
+    Ok(user)
 }
 
 /// Sign a new HMAC-SHA256 session token for `user` at their current session epoch.

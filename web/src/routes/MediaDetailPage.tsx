@@ -19,7 +19,8 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useMediaItem, useMediaList, useSetWatched, type WatchedTarget } from '@/api/queries';
 import { formatRemaining, formatRuntime, type Episode } from '@/api/types';
 import {
@@ -51,10 +52,32 @@ export function MediaDetailPage() {
 
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
-  const [episodeMenuId, setEpisodeMenuId] = useState<string | null>(null);
+  const [episodeMenu, setEpisodeMenu] = useState<{
+    episode: Episode;
+    top: number;
+    left: number;
+  } | null>(null);
   const [fileInfoOpen, setFileInfoOpen] = useState(false);
   const [watchedNotice, setWatchedNotice] = useState<string | null>(null);
   const setWatched = useSetWatched();
+
+  useEffect(() => {
+    if (!episodeMenu) return;
+    const close = () => setEpisodeMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('click', close);
+    return () => {
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('click', close);
+    };
+  }, [episodeMenu]);
 
   const markWatched = (watched: boolean, targets: WatchedTarget[], notice: string) => {
     if (!media || targets.length === 0 || setWatched.isPending) return;
@@ -166,7 +189,7 @@ export function MediaDetailPage() {
       className="min-h-screen bg-[#0A0A0B] pb-24"
       onClick={() => {
         if (actionsMenuOpen) setActionsMenuOpen(false);
-        if (episodeMenuId) setEpisodeMenuId(null);
+        if (episodeMenu) setEpisodeMenu(null);
       }}
     >
       {/* Full-bleed Backdrop Hero (exact Kite 3.1 Movie / 3.2 Series) */}
@@ -463,7 +486,7 @@ export function MediaDetailPage() {
                   : 0;
                 const epWatched = isEpisodeWatched(ep);
                 const epInProgress = epRatio > 0.02 && !epWatched;
-                const menuOpen = episodeMenuId === ep.id;
+                const menuOpen = episodeMenu?.episode.id === ep.id;
 
                 return (
                   <div key={ep.id} className="group relative w-[320px] shrink-0">
@@ -500,7 +523,23 @@ export function MediaDetailPage() {
                         aria-label={`Episode ${ep.episodeNumber} actions`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setEpisodeMenuId(menuOpen ? null : ep.id);
+                          if (menuOpen) {
+                            setEpisodeMenu(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const menuWidth = 264;
+                          const menuHeight = 260;
+                          const margin = 12;
+                          const left = Math.max(
+                            margin,
+                            Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - margin),
+                          );
+                          const fitsBelow = rect.bottom + 8 + menuHeight <= window.innerHeight - margin;
+                          const fitsAbove = rect.top - 8 - menuHeight >= margin;
+                          const top =
+                            !fitsBelow && fitsAbove ? rect.top - menuHeight - 8 : rect.bottom + 8;
+                          setEpisodeMenu({ episode: ep, top, left });
                         }}
                         className={`absolute top-2.5 right-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-md transition ${
                           menuOpen
@@ -520,77 +559,6 @@ export function MediaDetailPage() {
                         </div>
                       )}
                     </div>
-
-                    {/* Episode Actions Popover (3.3 Episode Menu) */}
-                    {menuOpen && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="kite-glass-menu absolute top-[40px] right-0 z-40 w-[264px] rounded-[16px] p-1.5 text-[13px] text-white/90"
-                      >
-                        <Link
-                          to="/play/$id"
-                          params={{ id: media.id }}
-                          search={{ episode: ep.id }}
-                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 transition hover:bg-white/10"
-                        >
-                          <Play className="h-3.5 w-3.5 text-white/70" />
-                          <span>Play from Beginning</span>
-                        </Link>
-                        <button
-                          type="button"
-                          disabled={setWatched.isPending}
-                          onClick={() => {
-                            markWatched(
-                              true,
-                              [{ episodeId: ep.id, durationSeconds: ep.durationSeconds }],
-                              `S${ep.seasonNumber} · E${ep.episodeNumber} marked as watched`,
-                            );
-                            setEpisodeMenuId(null);
-                          }}
-                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
-                        >
-                          <Check className="h-3.5 w-3.5 text-white/70" />
-                          <span>Mark as Watched</span>
-                        </button>
-                        <div className="my-1 h-px bg-white/[0.08]" />
-                        <button
-                          type="button"
-                          onClick={() => setEpisodeMenuId(null)}
-                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
-                        >
-                          <ListPlus className="h-3.5 w-3.5 text-white/70" />
-                          <span>Add to Playlist</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFileInfoOpen(true);
-                            setEpisodeMenuId(null);
-                          }}
-                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
-                        >
-                          <FileText className="h-3.5 w-3.5 text-white/70" />
-                          <span>File Info</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEpisodeMenuId(null)}
-                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5 text-white/70" />
-                          <span>Refresh Metadata</span>
-                        </button>
-                        <div className="my-1 h-px bg-white/[0.08]" />
-                        <button
-                          type="button"
-                          onClick={() => setEpisodeMenuId(null)}
-                          className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left text-[#FF6B5E] transition hover:bg-[#FF6B5E]/10"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Delete Episode…</span>
-                        </button>
-                      </div>
-                    )}
 
                     <div className="mt-2.5 flex items-baseline justify-between gap-2">
                       <p className="truncate text-[14px] font-semibold text-white">
@@ -615,6 +583,83 @@ export function MediaDetailPage() {
             </div>
           </section>
         )}
+
+        {/* Episode Actions Popover (3.3 Episode Menu) — portaled to body so horizontal rail overflow never clips it */}
+        {episodeMenu &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ top: episodeMenu.top, left: episodeMenu.left }}
+              className="kite-glass-menu fixed z-50 w-[264px] rounded-[16px] p-1.5 text-[13px] text-white/90"
+            >
+              <Link
+                to="/play/$id"
+                params={{ id: media.id }}
+                search={{ episode: episodeMenu.episode.id }}
+                onClick={() => setEpisodeMenu(null)}
+                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 transition hover:bg-white/10"
+              >
+                <Play className="h-3.5 w-3.5 text-white/70" />
+                <span>Play from Beginning</span>
+              </Link>
+              <button
+                type="button"
+                disabled={setWatched.isPending}
+                onClick={() => {
+                  const ep = episodeMenu.episode;
+                  markWatched(
+                    true,
+                    [{ episodeId: ep.id, durationSeconds: ep.durationSeconds }],
+                    `S${ep.seasonNumber} · E${ep.episodeNumber} marked as watched`,
+                  );
+                  setEpisodeMenu(null);
+                }}
+                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
+              >
+                <Check className="h-3.5 w-3.5 text-white/70" />
+                <span>Mark as Watched</span>
+              </button>
+              <div className="my-1 h-px bg-white/[0.08]" />
+              <button
+                type="button"
+                onClick={() => setEpisodeMenu(null)}
+                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
+              >
+                <ListPlus className="h-3.5 w-3.5 text-white/70" />
+                <span>Add to Playlist</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFileInfoOpen(true);
+                  setEpisodeMenu(null);
+                }}
+                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
+              >
+                <FileText className="h-3.5 w-3.5 text-white/70" />
+                <span>File Info</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setEpisodeMenu(null)}
+                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-white/70" />
+                <span>Refresh Metadata</span>
+              </button>
+              <div className="my-1 h-px bg-white/[0.08]" />
+              <button
+                type="button"
+                onClick={() => setEpisodeMenu(null)}
+                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left text-[#FF6B5E] transition hover:bg-[#FF6B5E]/10"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete Episode…</span>
+              </button>
+            </div>,
+            document.body,
+          )}
 
         {/* Cast Section — Round 120px Avatars, Director/Creator ALWAYS FIRST */}
         <section>
