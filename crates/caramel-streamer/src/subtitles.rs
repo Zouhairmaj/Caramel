@@ -22,7 +22,9 @@ use libpgs::pgs::{
 };
 use ttf_parser::{Face, name_id};
 
-use crate::remux::mkv_reader::{MkvAttachment, MkvIndex, read_mkv_attachments};
+use crate::remux::mkv_reader::{
+    MkvAttachment, MkvIndex, parse_mkv_attachments, read_attachment_data,
+};
 use crate::remux::mp4_reader::{looks_like_mp4, read_subtitle_samples};
 
 /// How long a cue stays up when the container gives no duration.
@@ -376,15 +378,15 @@ pub struct EmbeddedFontData {
 
 /// Lists all valid embedded fonts in an MKV file's `Attachments` without scanning Clusters.
 /// Returns an empty list for non-MKV files (e.g. MP4) or MKVs without font attachments.
+///
+/// Fonts are read and validated one at a time, so peak memory is the largest font, not the
+/// sum of all of them (anime releases can embed hundreds of MiB of fonts).
 pub fn list_embedded_fonts(path: &Path) -> CaramelResult<Vec<EmbeddedFont>> {
     if looks_like_mp4(path) {
         return Ok(Vec::new());
     }
-    let attachments = read_mkv_attachments(path)?;
-    Ok(extract_font_entries(attachments)
-        .into_iter()
-        .map(|f| f.meta)
-        .collect())
+    let (fonts, _) = scan_embedded_fonts(path, None)?;
+    Ok(fonts)
 }
 
 /// Reads a single embedded font by its `index` (matching [`list_embedded_fonts`]).
@@ -392,49 +394,80 @@ pub fn read_embedded_font(path: &Path, index: usize) -> CaramelResult<Option<Emb
     if looks_like_mp4(path) {
         return Ok(None);
     }
-    let attachments = read_mkv_attachments(path)?;
-    Ok(extract_font_entries(attachments).into_iter().nth(index))
+    let (mut fonts, bytes) = scan_embedded_fonts(path, Some(index))?;
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let Some(meta) = fonts.pop() else {
+        return Ok(None);
+    };
+    Ok(Some(EmbeddedFontData { meta, bytes }))
 }
 
-fn extract_font_entries(attachments: Vec<MkvAttachment>) -> Vec<EmbeddedFontData> {
+/// Walks the font attachments in order. With `want = Some(i)`, stops at the `i`-th valid
+/// font and returns its bytes too; otherwise returns every font's metadata only.
+fn scan_embedded_fonts(
+    path: &Path,
+    want: Option<usize>,
+) -> CaramelResult<(Vec<EmbeddedFont>, Option<Vec<u8>>)> {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let attachments = parse_mkv_attachments(&mut reader, size)?;
+
     let mut fonts = Vec::new();
     for att in attachments {
         let Some(kind) = classify_font_attachment(&att.filename, &att.mime_type) else {
             continue;
         };
-        let (family, subfamily, weight, is_italic) = match kind {
+        let index = fonts.len();
+        if want.is_some_and(|w| w != index) && kind == FontKind::Woff {
+            // WOFF needs no validation read: count it without touching its payload.
+            fonts.push(font_meta(index, &att, None));
+            continue;
+        }
+        let data = read_attachment_data(&mut reader, &att)?;
+        let face_info = match kind {
             FontKind::Sfnt => {
                 // Validate TTF/OTF/TTC binary with ttf-parser and extract metadata.
-                let Ok(face) = Face::parse(&att.data, 0) else {
+                let Ok(face) = Face::parse(&data, 0) else {
                     continue;
                 };
-                (
+                Some((
                     extract_face_name(&face, name_id::TYPOGRAPHIC_FAMILY)
                         .or_else(|| extract_face_name(&face, name_id::FAMILY)),
                     extract_face_name(&face, name_id::TYPOGRAPHIC_SUBFAMILY)
                         .or_else(|| extract_face_name(&face, name_id::SUBFAMILY)),
                     Some(face.weight().to_number()),
                     Some(face.is_italic()),
-                )
+                ))
             }
-            FontKind::Woff => (None, None, None, None),
+            FontKind::Woff => None,
         };
-        let mime_type = normalize_font_mime(&att.filename, &att.mime_type);
-        let index = fonts.len();
-        fonts.push(EmbeddedFontData {
-            meta: EmbeddedFont {
-                index,
-                filename: att.filename,
-                mime_type,
-                family,
-                subfamily,
-                weight,
-                is_italic,
-            },
-            bytes: att.data,
-        });
+        fonts.push(font_meta(index, &att, face_info));
+        if want == Some(index) {
+            return Ok((fonts, Some(data)));
+        }
     }
-    fonts
+    if want.is_some() {
+        return Ok((Vec::new(), None));
+    }
+    Ok((fonts, None))
+}
+
+type FaceInfo = (Option<String>, Option<String>, Option<u16>, Option<bool>);
+
+fn font_meta(index: usize, att: &MkvAttachment, face_info: Option<FaceInfo>) -> EmbeddedFont {
+    let (family, subfamily, weight, is_italic) = face_info.unwrap_or((None, None, None, None));
+    EmbeddedFont {
+        index,
+        filename: att.filename.clone(),
+        mime_type: normalize_font_mime(&att.filename, &att.mime_type),
+        family,
+        subfamily,
+        weight,
+        is_italic,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -535,7 +568,7 @@ pub struct PgsSubtitleCue {
 ///
 /// Returns `Ok(None)` when the file is not an MKV or the track is not `S_HDMV/PGS`.
 pub fn read_pgs_sup_stream(path: &Path, ordinal: usize) -> CaramelResult<Option<Vec<u8>>> {
-    let Some(segments) = read_pgs_segments(path, ordinal, u64::MAX)? else {
+    let Some(segments) = read_pgs_segments(path, ordinal, 0, u64::MAX)? else {
         return Ok(None);
     };
     let mut sup = Vec::with_capacity(segments.len() * 64);
@@ -555,7 +588,11 @@ pub fn read_pgs_subtitle_cues(
     start_ms: u64,
     end_ms: u64,
 ) -> CaramelResult<Option<Vec<PgsSubtitleCue>>> {
-    let Some(segments) = read_pgs_segments(path, ordinal, end_ms)? else {
+    // Blu-ray PGS refreshes its full state (palettes + objects) at every Epoch Start or
+    // Acquisition Point, i.e. at least once per subtitle in practice. Reading a short
+    // lookback before the window is enough, instead of every block since t=0.
+    let read_from = start_ms.saturating_sub(PGS_LOOKBACK_MS);
+    let Some(segments) = read_pgs_segments(path, ordinal, read_from, end_ms)? else {
         return Ok(None);
     };
     let mut assembler = DisplaySetAssembler::new();
@@ -565,16 +602,20 @@ pub fn read_pgs_subtitle_cues(
             display_sets.push(ds);
         }
     }
-    let cues = decode_pgs_display_sets(&display_sets)
-        .into_iter()
-        .filter(|c| c.end_ms > start_ms && c.start_ms < end_ms)
-        .collect();
-    Ok(Some(cues))
+    Ok(Some(decode_pgs_display_sets_in_window(
+        &display_sets,
+        start_ms,
+        end_ms,
+    )))
 }
+
+/// How far before a requested window PGS blocks are read to rebuild palettes and objects.
+const PGS_LOOKBACK_MS: u64 = 60_000;
 
 fn read_pgs_segments(
     path: &Path,
     ordinal: usize,
+    start_ms: u64,
     end_ms: u64,
 ) -> CaramelResult<Option<Vec<PgsSegment>>> {
     if looks_like_mp4(path) {
@@ -595,8 +636,7 @@ fn read_pgs_segments(
 
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
-    // Read from t=0 so epoch state (palettes & objects) is complete up to `end_ms`.
-    let blocks = index.read_sparse_blocks(&mut reader, track.track_number, 0, end_ms)?;
+    let blocks = index.read_sparse_blocks(&mut reader, track.track_number, start_ms, end_ms)?;
 
     let mut segments = Vec::with_capacity(blocks.len() * 4);
     for (start_ns, _duration_ns, data) in blocks {
@@ -622,6 +662,16 @@ struct PartialPgsObject {
 
 /// Decodes a sequence of assembled PGS [`DisplaySet`]s into timed RGBA PNG bitmap cues.
 pub fn decode_pgs_display_sets(display_sets: &[DisplaySet]) -> Vec<PgsSubtitleCue> {
+    decode_pgs_display_sets_in_window(display_sets, 0, u64::MAX)
+}
+
+/// Like [`decode_pgs_display_sets`], but only builds (PNG-encodes) the cues overlapping
+/// `[window_start_ms, window_end_ms)`. Earlier display sets still update palettes and objects.
+fn decode_pgs_display_sets_in_window(
+    display_sets: &[DisplaySet],
+    window_start_ms: u64,
+    window_end_ms: u64,
+) -> Vec<PgsSubtitleCue> {
     let mut palettes: HashMap<u8, [[u8; 4]; 256]> = HashMap::new();
     let mut objects: HashMap<u16, DecodedPgsObject> = HashMap::new();
     let mut partial_objects: HashMap<u16, PartialPgsObject> = HashMap::new();
@@ -629,8 +679,15 @@ pub fn decode_pgs_display_sets(display_sets: &[DisplaySet]) -> Vec<PgsSubtitleCu
     let mut cues: Vec<PgsSubtitleCue> = Vec::new();
     let mut open_indices: Vec<usize> = Vec::new();
 
-    for ds in display_sets {
+    for (ds_idx, ds) in display_sets.iter().enumerate() {
         let start_ms = ds.pts_ms.round().max(0.0) as u64;
+        // A cue stays up until the next display set (or DEFAULT_CUE_MS for the last one).
+        let visible_until = display_sets
+            .get(ds_idx + 1)
+            .map_or(start_ms.saturating_add(DEFAULT_CUE_MS), |next| {
+                (next.pts_ms.round().max(0.0) as u64).max(start_ms.saturating_add(1))
+            });
+        let in_window = visible_until > window_start_ms && start_ms < window_end_ms;
 
         // Every new display set closes the previous display set's visible cues.
         for idx in open_indices.drain(..) {
@@ -732,7 +789,7 @@ pub fn decode_pgs_display_sets(display_sets: &[DisplaySet]) -> Vec<PgsSubtitleCu
             }
         }
 
-        if pcs.objects.is_empty() {
+        if pcs.objects.is_empty() || !in_window {
             continue;
         }
         let Some(palette) = palettes.get(&pcs.palette_id) else {

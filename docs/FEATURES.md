@@ -35,7 +35,7 @@
 | :--- | :--- | :--- | :--- |
 | **Extraction instantanée des sous-titres texte embarqués MKV (SRT, ASS/SSA, WebVTT)** | Lecture directe MKV avec buffer 256 Ko + cache LRU 8 entrées en mémoire (`crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`) | Aucun `ffmpeg` lancé pour extraire les sous-titres, zéro écriture disque temporaire | `v0.2.0-beta.1` / opt. `beta.3` |
 | **Support des sous-titres externes (`.srt`, `.vtt`, `.ass`)** | Détection automatique au scan + service WebVTT direct sans re-scan | Affichage immédiat dans le lecteur web sans re-muxer la vidéo | `v0.2.0-beta.1` |
-| **Sous-titres Blu-ray PGS (`.sup` + cues RGBA PNG `<canvas>`) & extraction polices MKV + ASS brut (0 % transcodage vidéo)** | Extraction PGS `S_HDMV/PGS` (`.sup` + décodage RLE/YCbCr→RGBA PNG pur Rust via `libpgs`), extraction `Attachments` MKV sans scanner les Clusters validée par `ttf-parser`, et service ASS brut (`crates/caramel-streamer/src/subtitles.rs`, `remux/mkv_reader.rs`, `crates/caramel-server/src/routes/subtitles.rs` : `/api/v1/media/{id}/fonts`, `/subtitles/{track_id}.sup`, `/pgs`, `.ass`) | Plex/Jellyfin incrustent souvent les PGS/ASS par transcodage vidéo ; Caramel sert les bitmaps PGS et polices embarquées directement en pur Rust à 0 % transcodage vidéo | `v0.3.0` |
+| **API serveur sous-titres Blu-ray PGS (`.sup` + cues RGBA PNG) & extraction polices MKV + ASS brut (0 % transcodage vidéo)** — *le lecteur web ne les affiche pas encore* | Extraction PGS `S_HDMV/PGS` (`.sup` + décodage RLE/YCbCr→RGBA PNG pur Rust via `libpgs`), extraction `Attachments` MKV sans scanner les Clusters validée par `ttf-parser`, et service ASS brut (`crates/caramel-streamer/src/subtitles.rs`, `remux/mkv_reader.rs`, `crates/caramel-server/src/routes/subtitles.rs` : `/api/v1/media/{id}/fonts`, `/subtitles/{track_id}.sup`, `/pgs`, `.ass`) | Plex/Jellyfin incrustent souvent les PGS/ASS par transcodage vidéo ; Caramel sert les bitmaps PGS et polices embarquées directement en pur Rust à 0 % transcodage vidéo | `v0.3.0` |
 
 ### Performance, Empreinte & NAS *(taillé pour Synology ARM64 1 Go RAM)*
 
@@ -62,7 +62,7 @@
 ## 2. En cours & Roadmap *(NE PAS annoncer comme livré sur le site)*
 
 ### Planifié `0.3.0`
-- **`CAR-16` (suite) — Téléchargement de sous-titres par hash (OpenSubtitles / SubDL)** : remplace Bazarr (le moteur PGS/ASS + polices MKV est livré en Section 1).
+- **`CAR-16` (suite) — Affichage PGS (`<canvas>`) et ASS (`jassub`) dans le lecteur web + téléchargement de sous-titres par hash (OpenSubtitles / SubDL)** : remplace Bazarr (l'API serveur PGS/ASS + polices MKV est livrée en Section 1).
 - **`CAR-69` — Pont audio lossless pur Rust** : décodage DTS Core / TrueHD → Opus 5.1/7.1 (web) ou FLAC/LPCM (TV/Hi-Fi) sans FFmpeg.
 - **`CAR-71` — Vignettes de scrub WebCodecs zéro-CPU / zéro-disque** : extraction d'I-frames brutes via Cues + décodage client par le navigateur.
 - **`CAR-91` — Conversion Dolby Vision (L1) → HDR10+ (ST 2094-40) en direct** : miroir de `CAR-86` pour les TV Samsung.

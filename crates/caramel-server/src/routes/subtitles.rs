@@ -435,7 +435,11 @@ pub async fn pgs_cues(
     Query(query): Query<PgsQuery>,
 ) -> ApiResult<Json<Vec<PgsCueDto>>> {
     let start_ms = query.start_ms;
-    let end_ms = query.end_ms.unwrap_or(u64::MAX);
+    // Same 10-minute cap as text cues: each window costs one PNG per bitmap on the NAS.
+    let end_ms = query
+        .end_ms
+        .unwrap_or(start_ms.saturating_add(MAX_WINDOW_MS))
+        .min(start_ms.saturating_add(MAX_WINDOW_MS));
     if end_ms <= start_ms {
         return Err(ApiError::bad_request("end_ms must be after start_ms"));
     }

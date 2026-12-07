@@ -94,11 +94,31 @@ const MAX_ATTACHMENTS: usize = 512;
 const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A single Matroska `AttachedFile` entry (typically an embedded font for ASS/SSA).
+///
+/// Only the location of `FileData` is kept: anime releases often carry dozens of fonts
+/// (CJK fonts weigh 10-20 MiB each), so payloads are read one at a time with
+/// [`read_attachment_data`] instead of all at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MkvAttachment {
     pub filename: String,
     pub mime_type: String,
-    pub data: Vec<u8>,
+    /// Absolute file offset of the `FileData` payload.
+    pub data_offset: u64,
+    /// Length of the `FileData` payload in bytes (at most `MAX_ATTACHMENT_BYTES`).
+    pub data_len: u64,
+}
+
+/// Reads the `FileData` payload of one attachment found by [`parse_mkv_attachments`].
+pub fn read_attachment_data<R: Read + Seek>(
+    reader: &mut R,
+    attachment: &MkvAttachment,
+) -> CaramelResult<Vec<u8>> {
+    seek_to(reader, attachment.data_offset)?;
+    let len = usize::try_from(attachment.data_len.min(MAX_ATTACHMENT_BYTES))
+        .map_err(|_| CaramelError::Validation("attachment too large".into()))?;
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf)?;
+    Ok(buf)
 }
 
 /// Supported codec identifiers for fMP4 remuxing and pure-Rust Night Mode transcoding.
@@ -1746,15 +1766,6 @@ fn parse_content_encodings<R: Read + Seek>(
     Ok((header_strip, zlib_compressed))
 }
 
-/// Reads all `AttachedFile` entries from an MKV file's `Attachments` (`0x1941A469`) element
-/// without ever scanning video `Cluster` payloads (uses header scan + `SeekHead` pointers).
-pub fn read_mkv_attachments(path: &Path) -> CaramelResult<Vec<MkvAttachment>> {
-    let file = File::open(path)?;
-    let size = file.metadata()?.len();
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    parse_mkv_attachments(&mut reader, size)
-}
-
 /// Parses Matroska `Attachments` from a seekable stream without scanning `Cluster` elements.
 pub fn parse_mkv_attachments<R: Read + Seek>(
     reader: &mut R,
@@ -1921,7 +1932,7 @@ fn parse_attached_file<R: Read + Seek>(
 ) -> CaramelResult<Option<MkvAttachment>> {
     let mut filename: Option<String> = None;
     let mut mime_type: Option<String> = None;
-    let mut data: Option<Vec<u8>> = None;
+    let mut data: Option<(u64, u64)> = None;
 
     for _ in 0..64 {
         let pos = reader.stream_position()?;
@@ -1941,9 +1952,7 @@ fn parse_attached_file<R: Read + Seek>(
                 mime_type = Some(read_string(reader, len)?);
             }
             ID_FILE_DATA if len > 0 && len <= MAX_ATTACHMENT_BYTES => {
-                let mut buf = vec![0u8; len as usize];
-                reader.read_exact(&mut buf)?;
-                data = Some(buf);
+                data = Some((header.data_start, len));
             }
             _ => {}
         }
@@ -1953,13 +1962,14 @@ fn parse_attached_file<R: Read + Seek>(
         seek_to(reader, elem_end)?;
     }
 
-    let (Some(filename), Some(data)) = (filename, data) else {
+    let (Some(filename), Some((data_offset, data_len))) = (filename, data) else {
         return Ok(None);
     };
     Ok(Some(MkvAttachment {
         filename: filename.trim().to_string(),
         mime_type: mime_type.map(|m| m.trim().to_string()).unwrap_or_default(),
-        data,
+        data_offset,
+        data_len,
     }))
 }
 

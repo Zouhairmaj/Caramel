@@ -402,6 +402,29 @@ fn extracts_pgs_sup_and_decodes_rgba_png_cues() {
             .unwrap()
             .unwrap();
         assert_eq!(cues.len(), 1);
+
+        // A window after the cue ended, or before it starts, builds no bitmap.
+        assert!(
+            read_pgs_subtitle_cues(&path, 0, 5_000, 10_000)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            read_pgs_subtitle_cues(&path, 0, 0, 1_000)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        // A window starting mid-cue still returns it (lookback rebuilds the epoch).
+        assert_eq!(
+            read_pgs_subtitle_cues(&path, 0, 3_000, 10_000)
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+
         let cue = &cues[0];
         assert_eq!(cue.start_ms, 1500);
         assert_eq!(cue.end_ms, 4000);
