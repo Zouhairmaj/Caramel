@@ -16,6 +16,7 @@
 | **Conversion Dolby Vision Profil 7 (Blu-ray UHD) → Profil 8.1 à la volée** | Réécriture des NALUs RPU en pur Rust via `dolby_vision` (`crates/caramel-streamer/src/remux/dolby_vision.rs`), zéro ré-encodage vidéo | Sur la majorité des TV/box Android TV, un remux DV P7 affiche un écran vert/violet ou force un fallback SDR ; Plex/Jellyfin ne convertissent pas P7 → 8.1 à la volée | `v0.1.0` / auto `v0.2.0-beta.5` |
 | **Détection automatique du profil Dolby Vision du lecteur TV** | Inspection de `DeviceProfile.CodecProfiles` (`DOVIWithEL`) dans `PlaybackInfo` (`crates/caramel-server/src/jellyfin/playback.rs`) : bascule auto sur HLS DV 8.1 si le lecteur ne gère pas P7, Direct Play intact sur Infuse/box compatibles | Les autres serveurs laissent l'utilisateur diagnostiquer et changer manuellement de piste ou de lecteur | `v0.2.0-beta.5` |
 | **Conversion HDR10+ → Dolby Vision 8.1 en direct** | Lecture des métadonnées dynamiques ST 2094-40 et synthèse de RPU DV 8.1 image par image en pur Rust (`crates/caramel-streamer/src/remux/hdr10plus_dv.rs`) | Fonction quasi inexistante chez Plex/Jellyfin/Emby : sur les TV Dolby Vision sans HDR10+ (LG OLED, Sony, Apple TV), les films HDR10+ retombent en HDR10 statique | `v0.2.0-beta.6` |
+| **Nettoyeur Dolby Vision à la volée (crop L5, CMv4.0 → CMv2.9 & fallback HDR10 propre)** | Sanitizer RPU pur Rust (`crates/caramel-streamer/src/remux/dolby_vision.rs`, `hls.rs`) et détection auto des TV HDR10-only dans `PlaybackInfo` (`crates/caramel-server/src/jellyfin/playback.rs`, `routes/hls.rs`) : remise à zéro des offsets L5, downgrade CMv4.0 → CMv2.9 (`?dv=cm29`) et suppression propre des NALUs RPU/EL + `dvcC`/`dvvC` (`?dv=hdr10`) | Élimine les bandes noires grises (L5), les bugs CMv4.0 sur anciennes TV DV et les écrans vert/violet sur TV HDR10 sans jamais transcoder la vidéo | `v0.2.0` |
 | **Détection native HDR10, HDR10+, Dolby Vision (P5/P7/P8) & HLG au scan** | Parser binaire MKV/MP4 + bitstream HEVC/RPU pur Rust (`crates/caramel-probe/src/bitstream.rs`, `mkv.rs`, `mp4.rs`), validé par tests différentiels contre `ffprobe` | Zéro appel à `ffprobe` : scan instantané même sur NAS ARM 1 Go RAM, badges HDR10+ et DV exacts dès le premier scan | `v0.1.0` / HDR10+ `v0.2.0-beta.6` |
 
 ### Audio *(pur Rust, zéro FFmpeg)*
@@ -57,7 +58,6 @@
 ## 2. En cours & Roadmap *(NE PAS annoncer comme livré sur le site)*
 
 ### Prochaines livraisons `0.2.0`
-- **`CAR-87` — Nettoyeur Dolby Vision à la volée** : correction des offsets L5 (bandes noires grises), downgrade CMv4.0 → CMv2.9 pour TV anciennes, fallback HDR10 propre (strip RPU).
 - **`CAR-88` — Extraction Core DTS 5.1 à la volée (0 % CPU)** : découpage pur du substream `EXSS` depuis DTS-HD MA / DTS:X pour TV / barres de son ARC & optique.
 - **`CAR-89` — Mode Nuit / Voix claires par session** : piste audio virtuelle unifiée (Web + tous clients Jellyfin) avec boost du canal central et compression dynamique (DRC) à la volée, 0 octet disque.
 - **`CAR-90` — Mode Zéro-Spinup NAS** : pré-réveil HDD prédictif (`pread` 4 Ko à l'ouverture d'une fiche), cache d'index MKV `Cues` en SQLite (seek 4K < 5 ms), ring buffer de lissage 4K 150 Mbps.

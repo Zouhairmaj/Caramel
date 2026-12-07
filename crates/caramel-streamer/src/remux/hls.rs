@@ -17,7 +17,8 @@ use crate::remux::audio_transcode::{
     OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, source_window_ms, transcode_segment,
 };
 use crate::remux::dolby_vision::{
-    DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, parse_hvcc_nal_length_size,
+    DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, DvSanitizeConfig, DvSanitizeTransform,
+    parse_hvcc_nal_length_size,
 };
 use crate::remux::fmp4::{
     DolbyVisionHlsSignal, Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment,
@@ -167,6 +168,10 @@ pub struct HlsOptions {
     /// When `true`, enables on-the-fly Dolby Vision Profile 7 → 8.1 RPU rewriting & EL stripping,
     /// automatically detecting the HEVC NAL length prefix size from the track's `hvcC`.
     pub convert_dv_p7_to_81: bool,
+    /// Explicit Dolby Vision sanitizer configuration (`CAR-87`: P7 → 8.1, L5 crop fix,
+    /// CMv4.0 → CMv2.9 downgrade, or clean HDR10 RPU strip). Takes precedence over
+    /// `convert_dv_p7_to_81` when set.
+    pub dv_sanitize: Option<DvSanitizeConfig>,
     /// When `true`, an AC-3 / E-AC-3 primary audio track is converted to Opus on the fly
     /// (for browsers that cannot decode Dolby audio). The video is never re-encoded.
     pub audio_to_opus: bool,
@@ -182,6 +187,7 @@ impl Default for HlsOptions {
         Self {
             target_segment_duration_secs: DEFAULT_TARGET_SEGMENT_DURATION_SECS,
             convert_dv_p7_to_81: false,
+            dv_sanitize: None,
             audio_to_opus: false,
             hdr10plus_to_dv81: false,
         }
@@ -238,11 +244,14 @@ impl HlsSession {
     pub fn open_with_options(path: &Path, options: HlsOptions) -> CaramelResult<Self> {
         let index = SourceIndex::open(path)?;
         let mut generated_dv_config = None;
-        let transform: Arc<dyn FrameTransform> = if options.convert_dv_p7_to_81 {
+        let dv_sanitize = options
+            .dv_sanitize
+            .or_else(|| options.convert_dv_p7_to_81.then(DvSanitizeConfig::p7_to_81));
+        let transform: Arc<dyn FrameTransform> = if let Some(cfg) = dv_sanitize {
             let dv_transform = index
                 .primary_video_track()
-                .map(|v| DvProfile7To81Transform::from_hvcc(&v.codec_private))
-                .unwrap_or_default();
+                .map(|v| DvSanitizeTransform::from_hvcc(&v.codec_private, cfg))
+                .unwrap_or_else(|| DvSanitizeTransform::new(cfg));
             Arc::new(dv_transform)
         } else if options.hdr10plus_to_dv81
             && let Some((dv_transform, record)) = hdr10plus_to_dv_setup(path, &index)

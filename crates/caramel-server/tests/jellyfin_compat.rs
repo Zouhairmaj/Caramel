@@ -1853,3 +1853,173 @@ async fn hdr10plus_film_is_offered_as_dolby_vision_to_dolby_vision_only_screens(
         }
     }
 }
+
+/// Dolby Vision films with an HDR10 base layer (Profile 7 `DOVIWithEL` and Profile 8.1
+/// `DOVIWithHDR10`) automatically route to clean HDR10 HLS (`&dv=hdr10`) when the client's
+/// `DeviceProfile` declares HDR10 support without any `DOVI*` range (`CAR-87`).
+#[tokio::test]
+async fn dv_hdr10_fallback_routes_hdr10_only_clients_to_clean_hdr10_hls() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_dv_profile = |dv_profile: Option<i32>| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Video {
+                    t.codec = "hevc".to_owned();
+                    t.hdr_format = Some(HdrFormat::DolbyVision);
+                    t.dv_profile = dv_profile;
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+
+    let profile = |condition: &str, value: &str| {
+        json!({
+            "DeviceProfile": {
+                "CodecProfiles": [{
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": condition,
+                        "Property": "VideoRangeType",
+                        "Value": value
+                    }]
+                }]
+            }
+        })
+        .to_string()
+    };
+
+    // 1. Profile 8.1 (DOVIWithHDR10): HDR10-only clients get `&dv=hdr10`, DV-capable & Infuse keep Direct Play.
+    set_dv_profile(Some(8)).await;
+    for (client, body, expect_hdr10_hls) in [
+        ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+        (
+            "DV-capable allow-list",
+            profile("EqualsAny", "SDR|HDR10|HLG|DOVIWithHDR10"),
+            false,
+        ),
+        (
+            "Android TV with DV 8.1 (rejects only P7)",
+            profile("NotEquals", "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"),
+            false,
+        ),
+        ("SDR-only allow-list", profile("EqualsAny", "SDR"), false),
+        (
+            "HDR10-only allow-list (Samsung / HDR10 TV)",
+            profile("EqualsAny", "SDR|HDR10|HLG"),
+            true,
+        ),
+        (
+            "HDR10 + HDR10+ allow-list without DV",
+            profile("EqualsAny", "SDR|HDR10|HDR10Plus|HLG"),
+            true,
+        ),
+        (
+            "Android TV rejecting all Dolby Vision (HDR10 supported)",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10",
+            ),
+            true,
+        ),
+    ] {
+        let (status, bytes) = send(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                .header("X-Emby-Token", &token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{client}");
+        let info: Value = serde_json::from_slice(&bytes).unwrap();
+        let src = &info["MediaSources"][0];
+        if expect_hdr10_hls {
+            assert_eq!(src["SupportsDirectPlay"], false, "{client}");
+            assert_eq!(src["SupportsDirectStream"], false, "{client}");
+            assert_eq!(src["SupportsTranscoding"], true, "{client}");
+            assert_eq!(src["TranscodingSubProtocol"], "hls", "{client}");
+            let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+            assert!(
+                url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                    && url.ends_with("&dv=hdr10"),
+                "{client}: {url}"
+            );
+        } else {
+            assert_eq!(src["SupportsDirectPlay"], true, "{client}");
+            assert!(src.get("TranscodingUrl").is_none(), "{client}");
+        }
+    }
+
+    // 2. Profile 7 (DOVIWithEL): HDR10-only client gets `&dv=hdr10` (takes priority over P7->8.1),
+    //    while DV 8.1-capable client still gets P7->8.1 (without `&dv=hdr10`).
+    set_dv_profile(Some(7)).await;
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile("EqualsAny", "SDR|HDR10|HLG")))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    let url = info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(url.ends_with("&dv=hdr10"), "P7 on HDR10-only TV: {url}");
+
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile(
+                "EqualsAny",
+                "SDR|HDR10|HLG|DOVIWithHDR10",
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    let url = info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        !url.contains("&dv=hdr10"),
+        "P7 on DV 8.1 TV must stay P7->8.1: {url}"
+    );
+
+    // 3. Profile 5 (no HDR10 base layer): HDR10-only client must NOT strip to HDR10.
+    set_dv_profile(Some(5)).await;
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile("EqualsAny", "SDR|HDR10|HLG")))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
+    assert!(info["MediaSources"][0].get("TranscodingUrl").is_none());
+}

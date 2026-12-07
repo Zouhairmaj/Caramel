@@ -20,8 +20,9 @@ use super::parse_id;
 use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticket};
 use crate::error::{ApiError, ApiResult};
 use crate::playback::hls_audio_track;
+use crate::routes::hls::is_truthy_query;
 use crate::routes::stream::stream_impl;
-use crate::state::AppState;
+use crate::state::{AppState, DvHlsMode};
 
 /// Like Jellyfin, an item is marked played once a report is past 90 % of its duration.
 const PLAYED_PERCENT: i64 = 90;
@@ -129,6 +130,10 @@ pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
 /// Query added to the HLS `TranscodingUrl` of an HDR10+ film served as Dolby Vision 8.1.
 const HDR10PLUS_TO_DV_QUERY: &str = "&dv=hdr10plus";
 
+/// Query added to the HLS `TranscodingUrl` of a Dolby Vision film (P7 or P8.1) stripped to
+/// clean HDR10 for clients that support HDR10 but not Dolby Vision (`CAR-87`).
+const HDR10_FALLBACK_QUERY: &str = "&dv=hdr10";
+
 /// The HEVC `VideoRangeType` conditions of a `DeviceProfile`: `(operator, values)` pairs.
 fn hevc_video_range_conditions(body: &Value) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
@@ -210,6 +215,43 @@ pub(crate) fn device_profile_wants_hdr10plus_as_dv(body: &Value) -> bool {
     wanted
 }
 
+/// Whether the client's `DeviceProfile` explicitly declares HEVC `VideoRangeType` support for
+/// `HDR10` while rejecting/omitting all `DOVI*` ranges (`CAR-87`).
+///
+/// - Allow-list (`EqualsAny` / `Equals`, e.g. `"SDR|HDR10|HLG"`): `true` when `HDR10` is listed
+///   and no `DOVI*` range is listed.
+/// - Deny-list (`NotEquals`, e.g. Android TV without Dolby Vision): `true` when `DOVI` or
+///   `DOVIWithHDR10` is rejected and `HDR10` is not rejected.
+/// - Clients that send no `DeviceProfile` or no HEVC `VideoRangeType` condition (e.g. Infuse)
+///   return `false` and keep Direct Play.
+pub(crate) fn device_profile_wants_hdr10_fallback(body: &Value) -> bool {
+    let conditions = hevc_video_range_conditions(body);
+    let has = |tokens: &[String], name: &str| tokens.iter().any(|t| t == name);
+    let mut wanted = false;
+    for (op, tokens) in &conditions {
+        match op.as_str() {
+            "notequals" => {
+                if has(tokens, "hdr10") {
+                    return false;
+                }
+                if has(tokens, "dovi") || has(tokens, "doviwithhdr10") {
+                    wanted = true;
+                }
+            }
+            "equalsany" | "equals" => {
+                let supports_hdr10 = has(tokens, "hdr10");
+                let supports_any_dovi = tokens.iter().any(|t| t.starts_with("dovi"));
+                if !supports_hdr10 || supports_any_dovi {
+                    return false;
+                }
+                wanted = true;
+            }
+            _ => {}
+        }
+    }
+    wanted
+}
+
 /// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item: Direct Play, or the
 /// HLS remux for a Dolby Vision Profile 7 file the client cannot decode.
 pub async fn playback_info(
@@ -238,6 +280,7 @@ pub async fn playback_info(
 
     let stream_ticket = issue_stream_ticket(&state, item.id, &user).await?;
     let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
+    let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);
     let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
 
     let sources: Vec<MediaSourceDto> = order_files(&files, &tracks)
@@ -256,6 +299,14 @@ pub async fn playback_info(
             let is_dv_p7 = tracks.iter().any(|t| {
                 t.media_file_id == f.id && t.kind == TrackKind::Video && t.dv_profile == Some(7)
             });
+            // Dolby Vision profiles with an HDR10 base layer (Profile 7 `DOVIWithEL` and
+            // Profile 8.1 `DOVIWithHDR10`) can be cleanly stripped to pure HDR10 without
+            // re-encoding. Profile 5 uses IPTPQc2 and has no HDR10 base layer.
+            let has_dv_hdr10_base = tracks.iter().any(|t| {
+                t.media_file_id == f.id
+                    && t.kind == TrackKind::Video
+                    && matches!(t.dv_profile, Some(7 | 8))
+            });
             // The remux copies one audio track; a file whose only audio it cannot copy
             // (TrueHD, DTS) would play silent, so that one stays on Direct Play.
             let remux_audio = hls_audio_track(f.id, &tracks);
@@ -271,12 +322,15 @@ pub async fn playback_info(
                     && t.dv_profile.is_none()
                     && matches!(t.codec.to_ascii_lowercase().as_str(), "hevc" | "h265")
             });
-            let convert_p7 = rejects_dv_p7 && is_dv_p7;
+            let strip_to_hdr10 = wants_hdr10_fallback && has_dv_hdr10_base;
+            let convert_p7 = !strip_to_hdr10 && rejects_dv_p7 && is_dv_p7;
             let convert_hdr10plus = wants_hdr10plus_as_dv && is_hdr10plus;
-            if (convert_p7 || convert_hdr10plus) && is_mkv && (remux_audio.is_some() || !has_audio)
+            if (strip_to_hdr10 || convert_p7 || convert_hdr10plus)
+                && is_mkv
+                && (remux_audio.is_some() || !has_audio)
             {
-                // Client DeviceProfile rejects Dolby Vision Profile 7 (DOVIWithEL): serve our
-                // zero-transcode pure-Rust DV P7 -> 8.1 CMAF/HLS remux instead of raw MKV.
+                // Serve our zero-transcode pure-Rust CMAF/HLS remux (clean HDR10 RPU strip,
+                // DV P7 -> 8.1 + L5 sanitize, or HDR10+ -> DV 8.1) instead of raw MKV.
                 //
                 // Announced exactly as Jellyfin 10.11 announces an HLS stream
                 // (`MediaInfoHelper.SetDeviceSpecificData`): no Direct Play, no Direct Stream,
@@ -284,18 +338,20 @@ pub async fn playback_info(
                 // `SupportsDirectStream` with an HLS URL, and Jellyfin for Android TV cannot
                 // play that pair: it treats the stream as a file, fails to find the audio
                 // track it wants among the HLS tracks and restarts playback, forever.
+                let dv_query = if strip_to_hdr10 {
+                    HDR10_FALLBACK_QUERY
+                } else if convert_hdr10plus {
+                    HDR10PLUS_TO_DV_QUERY
+                } else {
+                    ""
+                };
                 dto.supports_direct_play = false;
                 dto.supports_direct_stream = false;
                 dto.supports_transcoding = true;
                 dto.transcoding_url = Some(format!(
-                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{}",
+                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{dv_query}",
                     jf_id(item.id),
                     jf_id(f.id),
-                    if convert_hdr10plus {
-                        HDR10PLUS_TO_DV_QUERY
-                    } else {
-                        ""
-                    },
                 ));
                 dto.transcoding_sub_protocol = "hls";
                 dto.transcoding_container = Some("mp4");
@@ -405,11 +461,15 @@ pub async fn video_hls(
 ) -> ApiResult<Response> {
     authorize_video_stream(&state, &id, &uri, &headers).await?;
     let target = stream_target(&state, &id, &uri).await?;
-    // `dv=hdr10plus` comes from the `TranscodingUrl` of `PlaybackInfo` and is carried by
-    // every playlist line below, so the whole playback stays in the same mode.
-    let hdr10plus_to_dv = query_value(&uri, "dv").as_deref() == Some("hdr10plus");
+    // `dv=p81|cm29|hdr10|hdr10plus` (and `dv_fix_l5=1` / `dv_cm29=1`) comes from the
+    // `TranscodingUrl` of `PlaybackInfo` or an explicit request and is carried by every
+    // playlist line below, so the whole playback stays in the same mode.
+    let dv_param = query_value(&uri, "dv");
+    let fix_l5 = is_truthy_query(query_value(&uri, "dv_fix_l5").as_deref());
+    let cm29 = is_truthy_query(query_value(&uri, "dv_cm29").as_deref());
+    let dv_mode = DvHlsMode::from_query(dv_param.as_deref(), fix_l5, cm29);
     let session =
-        crate::routes::hls::resolve_or_open_session(&state, target, false, hdr10plus_to_dv).await?;
+        crate::routes::hls::resolve_or_open_session(&state, target, false, dv_mode).await?;
     let suffix = uri
         .query()
         .filter(|q| !q.is_empty())

@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::response::Response;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use caramel_core::{CaramelError, HdrFormat, TrackKind};
+use caramel_streamer::remux::dolby_vision::DvSanitizeConfig;
 use caramel_streamer::remux::hls::{
-    HlsOptions, HlsSession, serve_hls_init_session, serve_hls_master_session,
+    HlsOptions, HlsSession, MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_master_session,
     serve_hls_media_session, serve_hls_segment_session,
 };
 use caramel_streamer::resolve_safe_media_path;
@@ -22,7 +24,7 @@ use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::playback::preferred_playback_file;
-use crate::state::{AppState, HlsSessionKey};
+use crate::state::{AppState, DvHlsMode, HlsSessionKey};
 
 /// Query parameters shared by every HLS endpoint.
 #[derive(Debug, Default, Deserialize)]
@@ -31,12 +33,75 @@ pub struct HlsQuery {
     /// (Chrome, Firefox). The video is never re-encoded.
     #[serde(default)]
     audio: Option<String>,
+    /// Dolby Vision transform mode: `p81`, `cm29`, `hdr10`, or `hdr10plus`.
+    #[serde(default)]
+    dv: Option<String>,
+    /// `1` / `true`: zero out L5 active area crop offsets to prevent grey/tinted letterbox bars.
+    #[serde(default)]
+    dv_fix_l5: Option<String>,
+    /// `1` / `true`: downgrade CMv4.0 extension metadata to CMv2.9 for older Dolby Vision TVs.
+    #[serde(default)]
+    dv_cm29: Option<String>,
+}
+
+pub(crate) fn is_truthy_query(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("true")
+    })
 }
 
 impl HlsQuery {
     fn audio_to_opus(&self) -> bool {
         self.audio.as_deref() == Some("opus")
     }
+
+    fn dv_mode(&self) -> DvHlsMode {
+        DvHlsMode::from_query(
+            self.dv.as_deref(),
+            is_truthy_query(self.dv_fix_l5.as_deref()),
+            is_truthy_query(self.dv_cm29.as_deref()),
+        )
+    }
+}
+
+fn playlist_response(playlist: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, MIME_HLS_PLAYLIST),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        playlist,
+    )
+        .into_response()
+}
+
+/// Appends an extra `key=value` query parameter to every playlist URI line (`media.m3u8`,
+/// `#EXT-X-MAP:URI="..."`, `seg_N.m4s`), respecting any existing `?audio=opus` query string.
+fn append_playlist_query_param(playlist: String, param: &str) -> String {
+    let mut out = String::with_capacity(playlist.len() + 64);
+    for line in playlist.lines() {
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:URI=\"")
+            && let Some(uri) = rest.strip_suffix('"')
+        {
+            let sep = if uri.contains('?') { '&' } else { '?' };
+            out.push_str("#EXT-X-MAP:URI=\"");
+            out.push_str(uri);
+            out.push(sep);
+            out.push_str(param);
+            out.push('"');
+        } else if !line.starts_with('#') && !line.is_empty() {
+            let sep = if line.contains('?') { '&' } else { '?' };
+            out.push_str(line);
+            out.push(sep);
+            out.push_str(param);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// `GET /api/v1/hls/{id}/master.m3u8`
@@ -46,17 +111,25 @@ pub async fn hls_master(
     Query(query): Query<HlsQuery>,
     method: axum::http::Method,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), false).await?;
+    let dv_mode = query.dv_mode();
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), dv_mode).await?;
     // The master playlist is fetched once per playback (a HEAD probe is not one).
     if method != axum::http::Method::HEAD {
         tracing::info!(
             media_id = %id,
             mode = "hls",
             audio_opus = query.audio_to_opus(),
+            dv_mode = ?dv_mode,
             "playback start"
         );
     }
-    Ok(serve_hls_master_session(&session))
+    if let Some(param) = dv_mode.query_param() {
+        let playlist =
+            append_playlist_query_param(session.build_master_playlist("media.m3u8"), param);
+        Ok(playlist_response(playlist))
+    } else {
+        Ok(serve_hls_master_session(&session))
+    }
 }
 
 /// `GET /api/v1/hls/{id}/media.m3u8`
@@ -65,8 +138,15 @@ pub async fn hls_media(
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), false).await?;
-    Ok(serve_hls_media_session(&session))
+    let dv_mode = query.dv_mode();
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), dv_mode).await?;
+    if let Some(param) = dv_mode.query_param() {
+        let playlist =
+            append_playlist_query_param(session.build_media_playlist("init.mp4", ""), param);
+        Ok(playlist_response(playlist))
+    } else {
+        Ok(serve_hls_media_session(&session))
+    }
 }
 
 /// `GET /api/v1/hls/{id}/init.mp4`
@@ -75,7 +155,8 @@ pub async fn hls_init(
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), false).await?;
+    let session =
+        resolve_or_open_session(&state, id, query.audio_to_opus(), query.dv_mode()).await?;
     serve_hls_init_session(session).await.map_err(map_hls_error)
 }
 
@@ -86,7 +167,8 @@ pub async fn hls_segment(
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let segment_index = parse_segment_index(&segment)?;
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), false).await?;
+    let session =
+        resolve_or_open_session(&state, id, query.audio_to_opus(), query.dv_mode()).await?;
     serve_hls_segment_session(session, segment_index)
         .await
         .map_err(map_hls_error)
@@ -108,7 +190,7 @@ pub(crate) async fn resolve_or_open_session(
     state: &AppState,
     id: Uuid,
     audio_to_opus: bool,
-    hdr10plus_to_dv: bool,
+    dv_mode: DvHlsMode,
 ) -> ApiResult<Arc<HlsSession>> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
     // For an item with several versions, play the one whose audio HLS can carry.
@@ -159,26 +241,56 @@ pub(crate) async fn resolve_or_open_session(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
 
-    let convert_dv_p7_to_81 = tracks
+    let is_dv_p7 = tracks
         .iter()
         .any(|t| t.kind == TrackKind::Video && t.dv_profile == Some(7));
 
-    // Only for a track the scan saw as HDR10+ without Dolby Vision; the session checks the
-    // frames again and stays a plain remux if they carry no HDR10+ statistics.
-    let hdr10plus_to_dv = hdr10plus_to_dv
-        && tracks.iter().any(|t| {
-            t.kind == TrackKind::Video
-                && t.hdr_format == Some(HdrFormat::Hdr10Plus)
-                && t.dv_profile.is_none()
-        });
+    let is_hdr10plus = tracks.iter().any(|t| {
+        t.kind == TrackKind::Video
+            && t.hdr_format == Some(HdrFormat::Hdr10Plus)
+            && t.dv_profile.is_none()
+    });
+
+    let (effective_dv_mode, dv_sanitize, hdr10plus_to_dv81) = match dv_mode {
+        DvHlsMode::Auto => {
+            if is_dv_p7 {
+                (
+                    DvHlsMode::Profile81,
+                    Some(DvSanitizeConfig::p7_to_81()),
+                    false,
+                )
+            } else {
+                (DvHlsMode::Auto, None, false)
+            }
+        }
+        DvHlsMode::Profile81 => (
+            DvHlsMode::Profile81,
+            Some(DvSanitizeConfig::p7_to_81()),
+            false,
+        ),
+        DvHlsMode::Cm29 => (DvHlsMode::Cm29, Some(DvSanitizeConfig::cmv29()), false),
+        DvHlsMode::StripToHdr10 => (
+            DvHlsMode::StripToHdr10,
+            Some(DvSanitizeConfig::strip_to_hdr10()),
+            false,
+        ),
+        DvHlsMode::Hdr10PlusToDv => {
+            // Only for a track the scan saw as HDR10+ without Dolby Vision; the session checks the
+            // frames again and stays a plain remux if they carry no HDR10+ statistics.
+            if is_hdr10plus {
+                (DvHlsMode::Hdr10PlusToDv, None, true)
+            } else {
+                (DvHlsMode::Auto, None, false)
+            }
+        }
+    };
 
     let cache_key = HlsSessionKey {
         file_id: file.id,
         size_bytes: metadata.len(),
         modified_nanos,
-        convert_dv_p7_to_81,
         audio_to_opus,
-        hdr10plus_to_dv,
+        dv_mode: effective_dv_mode,
     };
 
     {
@@ -189,9 +301,10 @@ pub(crate) async fn resolve_or_open_session(
     }
 
     let options = HlsOptions {
-        convert_dv_p7_to_81,
+        convert_dv_p7_to_81: false,
+        dv_sanitize,
         audio_to_opus,
-        hdr10plus_to_dv81: hdr10plus_to_dv,
+        hdr10plus_to_dv81,
         ..HlsOptions::default()
     };
     // Open in a task of its own: when a player gives up and closes the connection while a
