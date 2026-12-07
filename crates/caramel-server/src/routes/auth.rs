@@ -14,7 +14,7 @@ use tracing::warn;
 
 use crate::auth::{
     AuthUser, ClientIp, build_clear_session_cookie, build_session_cookie, forwarded_https,
-    issue_session_token, password_sign_in,
+    issue_session_token, password_sign_in, sign_session_token,
 };
 use crate::dto::{LibraryDto, ServerStatusDto, parse_library_kind};
 use crate::error::{ApiError, ApiResult};
@@ -190,8 +190,9 @@ pub async fn login(
     request_headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let user = password_sign_in(&state, &payload.username, &payload.password, client_ip).await?;
-    let token = issue_session_token(&state, &user).await?;
+    let (user, epoch) =
+        password_sign_in(&state, &payload.username, &payload.password, client_ip).await?;
+    let token = sign_session_token(&user, epoch, &state.secret)?;
     let mut headers = HeaderMap::new();
     headers.insert(
         SET_COOKIE,
@@ -241,12 +242,13 @@ pub async fn update_password(
             }
         })?;
 
-    state
+    // Sign with the epoch this change produced, not one read later (another change may land).
+    let epoch = state
         .db
         .update_user_password(user.id, &payload.next_password)
-        .await?;
-
-    let token = issue_session_token(&state, &user).await?;
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("user account no longer exists"))?;
+    let token = sign_session_token(&user, epoch, &state.secret)?;
     let mut headers = HeaderMap::new();
     headers.insert(
         SET_COOKIE,

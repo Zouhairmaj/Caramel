@@ -130,7 +130,12 @@ pub async fn reset_password(
     Json(payload): Json<ResetPasswordRequest>,
 ) -> ApiResult<StatusCode> {
     validate_new_password(&payload.password)?;
-    if state.db.update_user_password(id, &payload.password).await? {
+    if state
+        .db
+        .update_user_password(id, &payload.password)
+        .await?
+        .is_some()
+    {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("user not found"))

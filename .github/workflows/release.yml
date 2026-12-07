@@ -64,6 +64,15 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "[release] tag on HEAD: ${TAG:-none}"
 
+  # Bring beta back into alpha right after a beta release (merge commit, CAR-50).
+  sync-alpha:
+    needs: release
+    if: github.ref_name == 'beta'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/sync-beta-to-alpha.yml
+
   # Build the Synology .spk for every new release and attach it to the GitHub release.
   spk:
     needs: release

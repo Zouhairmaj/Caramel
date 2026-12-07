@@ -25,6 +25,10 @@ use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use sha2::{Digest, Sha256};
+
 /// Attempts allowed per key inside one [`WINDOW`].
 pub const MAX_FAILURES: u32 = 5;
 /// Length of the counting window, and of the block once [`MAX_FAILURES`] is reached.
@@ -65,13 +69,24 @@ fn is_private_peer(ip: IpAddr) -> bool {
     }
 }
 
+/// Usernames longer than this are keyed by a digest, so the table never holds big strings.
+/// Accounts are created with at most 64 characters, so such names match no account anyway.
+const MAX_KEYED_USERNAME_LEN: usize = 64;
+
 fn username_key(username: &str) -> String {
-    format!("u:{}", username.trim().to_ascii_lowercase())
+    let name = username.trim().to_ascii_lowercase();
+    if name.len() <= MAX_KEYED_USERNAME_LEN {
+        return format!("u:{name}");
+    }
+    let digest = Sha256::digest(name.as_bytes());
+    format!("u#{}", URL_SAFE_NO_PAD.encode(digest))
 }
 
 /// Keys for one attempt (see the module docs).
 fn keys(username: &str, ip: Option<IpAddr>) -> Vec<String> {
     let mut out = Vec::with_capacity(2);
+    // IPv4 clients of a `[::]` listener arrive as `::ffff:a.b.c.d`: classify the IPv4 address.
+    let ip = ip.map(|ip| ip.to_canonical());
     if !ip.is_some_and(is_private_peer) {
         out.push(username_key(username));
     }
@@ -97,6 +112,18 @@ impl LoginLimiter {
             if key.starts_with("u:") {
                 map.remove(&key);
             } else if let Some(entry) = map.get_mut(&key) {
+                entry.failures = entry.failures.saturating_sub(1);
+            }
+        }
+    }
+
+    /// The password was never checked (server busy): give the attempt back on every key.
+    pub fn cancel(&self, reservation: Reservation) {
+        let Ok(mut map) = self.entries.lock() else {
+            return;
+        };
+        for key in reservation.keys {
+            if let Some(entry) = map.get_mut(&key) {
                 entry.failures = entry.failures.saturating_sub(1);
             }
         }
@@ -266,6 +293,46 @@ mod tests {
         }
         assert!(limiter.reserve_at("target", LOCAL, t1).is_err());
         assert!(limiter.len() <= MAX_TRACKED_KEYS);
+    }
+
+    #[test]
+    fn ipv4_mapped_peers_are_classified_like_ipv4() {
+        let mapped = |v4: Ipv4Addr| Some(IpAddr::V6(v4.to_ipv6_mapped()));
+        assert_eq!(
+            keys("alice", mapped(Ipv4Addr::LOCALHOST)),
+            vec!["u:alice".to_owned()],
+            "a local proxy seen through [::] gets no shared IP key"
+        );
+        assert_eq!(
+            keys("alice", mapped(Ipv4Addr::new(192, 168, 1, 9))),
+            vec!["ip:192.168.1.9".to_owned()],
+            "a LAN client seen through [::] skips the username key"
+        );
+    }
+
+    #[test]
+    fn long_usernames_are_keyed_by_a_short_digest() {
+        let long = "a".repeat(64 * 1024);
+        let key = username_key(&long);
+        assert!(key.starts_with("u#") && key.len() < 64, "{key}");
+        assert_eq!(key, username_key(&long.to_ascii_uppercase()));
+        assert_eq!(
+            username_key(&"b".repeat(64)),
+            format!("u:{}", "b".repeat(64))
+        );
+    }
+
+    #[test]
+    fn a_cancelled_attempt_does_not_count() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        for _ in 0..MAX_FAILURES * 2 {
+            let attempt = limiter
+                .reserve_at("alice", REMOTE, t0)
+                .expect("never blocked");
+            limiter.cancel(attempt);
+        }
+        assert!(limiter.reserve_at("alice", REMOTE, t0).is_ok());
     }
 
     #[test]
