@@ -1,5 +1,30 @@
 //! 3-tier streaming engine: Direct Play, pure-Rust MKV→HLS remux + DV P7→8.1, and GPU fallback.
 
+pub mod headers;
+pub mod path;
+pub mod range;
+pub mod remux;
+pub mod stream;
+pub mod subtitles;
+
+pub use headers::{
+    compute_etag, compute_etag_from_parts, content_type_for_path, if_none_match_matches,
+    if_range_allows_range,
+};
+pub use path::resolve_safe_media_path;
+pub use range::{ByteRange, RangeError, parse_byte_range};
+pub use remux::{
+    DvProfile7To81Transform, Fmp4TrackConfig, FrameContext, FrameTransform, HlsConfig, HlsOptions,
+    HlsSegmentInfo, HlsSession, IdentityTransform, MkvCodec, MkvFrame, MkvIndex, MkvTrack,
+    open_hls_session, parse_hvcc_nal_length_size, rewrite_dv_config_p7_to_81, serve_hls_init,
+    serve_hls_init_session, serve_hls_init_with_options, serve_hls_master,
+    serve_hls_master_session, serve_hls_master_with_options, serve_hls_media,
+    serve_hls_media_session, serve_hls_media_with_options, serve_hls_segment,
+    serve_hls_segment_session, serve_hls_segment_with_options,
+};
+pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
+pub use subtitles::{SubtitleCue, read_text_subtitle_cues};
+
 /// Playback strategy selected for a given client + media pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackMode {

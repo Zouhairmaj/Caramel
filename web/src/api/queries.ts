@@ -1,0 +1,224 @@
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { caramelApi } from './client';
+import type { CreateLibraryPayload, MediaType, OnboardingPayload } from './types';
+
+export const queryKeys = {
+  session: ['auth', 'session'] as const,
+  status: ['system', 'status'] as const,
+  mediaAll: ['media'] as const,
+  mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
+  mediaItem: (id: string) => ['media', 'item', id] as const,
+  collections: ['collections'] as const,
+  homeFeatured: ['media', 'home-featured'] as const,
+  homeDiscover: ['media', 'home-discover'] as const,
+  libraries: ['libraries'] as const,
+  metadataSettings: ['settings', 'metadata'] as const,
+};
+
+export const statusQueryOptions = queryOptions({
+  queryKey: queryKeys.status,
+  queryFn: () => caramelApi.getServerStatus(),
+  staleTime: 30_000,
+});
+
+export const sessionQueryOptions = queryOptions({
+  queryKey: queryKeys.session,
+  queryFn: () => caramelApi.getSessionUser(),
+  staleTime: 60_000,
+});
+
+export function useServerStatus() {
+  return useQuery(statusQueryOptions);
+}
+
+export function useSession() {
+  return useQuery(sessionQueryOptions);
+}
+
+export function useLogin() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    // The NAS is on the LAN: a browser that reports offline must not pause sign-in.
+    networkMode: 'always',
+    mutationFn: ({ username, password }: { username: string; password: string }) =>
+      caramelApi.login(username, password),
+    onSuccess: (user) => {
+      // Drop data cached for a previous account (progress, settings) before the new
+      // user's views mount, so it never flashes; it refetches for this user.
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+      queryClient.setQueryData(queryKeys.session, user);
+    },
+  });
+}
+
+export function useLogout() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: () => caramelApi.logout(),
+    // Only once the server cleared the cookie: otherwise the next visitor would still be signed in.
+    onSuccess: async () => {
+      // A /auth/me started before sign-out must not restore the previous user.
+      await queryClient.cancelQueries({ queryKey: queryKeys.session });
+      queryClient.setQueryData(queryKeys.session, null);
+      // Drop the previous user's progress and settings so they never flash for the next one.
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+    },
+  });
+}
+
+export function useMediaList(type?: MediaType) {
+  return useQuery({
+    queryKey: queryKeys.mediaList(type),
+    queryFn: () => caramelApi.getMediaList(type),
+    staleTime: 30_000,
+  });
+}
+
+export function useHomeFeatured() {
+  return useQuery({
+    queryKey: queryKeys.homeFeatured,
+    queryFn: () => caramelApi.getHomeFeatured(),
+    staleTime: 30_000,
+  });
+}
+
+export function useHomeDiscover() {
+  return useQuery({
+    queryKey: queryKeys.homeDiscover,
+    queryFn: () => caramelApi.getHomeDiscover(),
+    staleTime: 30_000,
+  });
+}
+
+export function useMediaItem(id: string) {
+  return useQuery({
+    queryKey: queryKeys.mediaItem(id),
+    queryFn: () => caramelApi.getMediaById(id),
+    staleTime: 30_000,
+  });
+}
+
+export function useCollections() {
+  return useQuery({
+    queryKey: queryKeys.collections,
+    queryFn: () => caramelApi.getCollections(),
+    staleTime: 60_000,
+  });
+}
+
+export function useLibraries() {
+  return useQuery({
+    queryKey: queryKeys.libraries,
+    queryFn: () => caramelApi.getLibraries(),
+    staleTime: 15_000,
+  });
+}
+
+export function useAddLibrary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: CreateLibraryPayload) => caramelApi.addLibrary(payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.libraries });
+    },
+  });
+}
+
+export function useScanLibrary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => caramelApi.scanLibrary(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.libraries });
+    },
+  });
+}
+
+export function useRemoveLibrary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => caramelApi.removeLibrary(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.libraries });
+    },
+  });
+}
+
+export function useCompleteOnboarding() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: OnboardingPayload) => caramelApi.completeOnboarding(payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.status });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.libraries });
+    },
+  });
+}
+
+export function useUpdateProgress() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      mediaId,
+      progressSeconds,
+      episodeId,
+    }: {
+      mediaId: string;
+      progressSeconds: number;
+      episodeId?: string;
+    }) => caramelApi.updatePlaybackProgress(mediaId, progressSeconds, episodeId),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaAll });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(variables.mediaId) });
+    },
+  });
+}
+
+/** One title or episode to mark as watched or unwatched. */
+export interface WatchedTarget {
+  episodeId?: string;
+  durationSeconds: number;
+}
+
+export function useSetWatched() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      mediaId,
+      watched,
+      targets,
+    }: {
+      mediaId: string;
+      watched: boolean;
+      targets: WatchedTarget[];
+    }) => {
+      for (const target of targets) {
+        await caramelApi.setWatched(mediaId, watched, target.durationSeconds, target.episodeId);
+      }
+    },
+    // Also on failure: some targets may already be saved.
+    onSettled: (_data, _error, variables) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaAll });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(variables.mediaId) });
+    },
+  });
+}
+
+export function useMetadataSettings() {
+  return useQuery({
+    queryKey: queryKeys.metadataSettings,
+    queryFn: () => caramelApi.getMetadataSettings(),
+    staleTime: 30_000,
+  });
+}
+
+export function useUpdateMetadataSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (tmdbApiKey: string) => caramelApi.updateMetadataSettings(tmdbApiKey),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
+    },
+  });
+}

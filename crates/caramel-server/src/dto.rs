@@ -1,0 +1,847 @@
+//! API response DTOs aligned with both REST v0.1 and the embedded `web/` UI (`web/src/api/types.ts`).
+
+use caramel_core::{
+    Collection, CreditRole, HdrFormat, Library, LibraryKind, MediaFile, MediaItem, MediaKind,
+    MediaTrack, PersonCredit, TrackKind, User, WatchProgress,
+};
+use caramel_scanner::ScanReport;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use uuid::Uuid;
+
+/// Format uptime in a compact human-readable string (e.g. `"2h 14m"` or `"42s"`).
+#[must_use]
+pub fn format_uptime(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    let secs = seconds % 60;
+
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// Convert `LibraryKind` to the frontend's `"movie" | "show"` string.
+#[must_use]
+pub const fn library_kind_to_web_type(kind: LibraryKind) -> &'static str {
+    match kind {
+        LibraryKind::Movies => "movie",
+        LibraryKind::Shows => "show",
+    }
+}
+
+/// Parse a flexible library kind string (`"movie" | "movies" | "show" | "shows" | "series"`).
+pub fn parse_library_kind(raw: &str) -> Option<LibraryKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "movie" | "movies" => Some(LibraryKind::Movies),
+        "show" | "shows" | "series" | "tv" => Some(LibraryKind::Shows),
+        _ => None,
+    }
+}
+
+/// Parse a flexible media kind query parameter (`"movie" | "series" | "show" | "season" | "episode"`).
+pub fn parse_media_kind(raw: &str) -> Option<MediaKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "movie" | "movies" => Some(MediaKind::Movie),
+        "series" | "show" | "shows" => Some(MediaKind::Series),
+        "season" => Some(MediaKind::Season),
+        "episode" => Some(MediaKind::Episode),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminAccountDto {
+    pub username: String,
+    pub role: &'static str,
+    pub created_at: String,
+}
+
+impl AdminAccountDto {
+    #[must_use]
+    pub fn from_user(user: Option<&User>) -> Self {
+        match user {
+            Some(u) => Self {
+                username: u.username.clone(),
+                role: "Administrator",
+                created_at: u.created_at.format("%Y-%m-%d").to_string(),
+            },
+            None => Self {
+                username: String::new(),
+                role: "Administrator",
+                created_at: String::new(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub version: &'static str,
+    pub zero_telemetry: bool,
+    pub direct_play: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerStatusDto {
+    pub version: &'static str,
+    pub uptime: String,
+    pub uptime_seconds: u64,
+    pub direct_play: bool,
+    #[serde(rename = "directPlayReady")]
+    pub direct_play_ready: bool,
+    pub zero_telemetry: bool,
+    #[serde(rename = "telemetryEnabled")]
+    pub telemetry_enabled: bool,
+    #[serde(rename = "ramUsageMb")]
+    pub ram_usage_mb: u64,
+    #[serde(rename = "probeEngine")]
+    pub probe_engine: &'static str,
+    pub onboarding_required: bool,
+    #[serde(rename = "onboardingCompleted")]
+    pub onboarding_completed: bool,
+    #[serde(rename = "apiConnected")]
+    pub api_connected: bool,
+    pub library_count: i64,
+    pub media_count: i64,
+    pub account: AdminAccountDto,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LibraryDto {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: LibraryKind,
+    #[serde(rename = "type")]
+    pub web_type: &'static str,
+    pub root_path: String,
+    pub path: String,
+    pub item_count: i64,
+    #[serde(rename = "itemCount")]
+    pub item_count_camel: i64,
+    #[serde(rename = "lastScannedAt")]
+    pub last_scanned_at: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl LibraryDto {
+    #[must_use]
+    pub fn from_library(lib: &Library, item_count: i64) -> Self {
+        Self {
+            id: lib.id,
+            name: lib.name.clone(),
+            kind: lib.kind,
+            web_type: library_kind_to_web_type(lib.kind),
+            root_path: lib.root_path.clone(),
+            path: lib.root_path.clone(),
+            item_count,
+            item_count_camel: item_count,
+            last_scanned_at: lib.updated_at.to_rfc3339(),
+            created_at: lib.created_at,
+            updated_at: lib.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanLibraryResponse {
+    #[serde(flatten)]
+    pub library: LibraryDto,
+    #[serde(flatten)]
+    pub report: ScanReport,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ArtPaletteDto {
+    pub base: &'static str,
+    pub mid: &'static str,
+    pub highlight: &'static str,
+    pub horizon: &'static str,
+    pub motif: &'static str,
+}
+
+impl ArtPaletteDto {
+    #[must_use]
+    pub fn for_uuid(id: Uuid) -> Self {
+        const PALETTES: [ArtPaletteDto; 6] = [
+            ArtPaletteDto {
+                base: "#12100e",
+                mid: "#2b2016",
+                highlight: "#c98b4b",
+                horizon: "#543b24",
+                motif: "dune",
+            },
+            ArtPaletteDto {
+                base: "#0e1116",
+                mid: "#1b2432",
+                highlight: "#7aa2d4",
+                horizon: "#2b3b52",
+                motif: "noir",
+            },
+            ArtPaletteDto {
+                base: "#111015",
+                mid: "#261d30",
+                highlight: "#b688d8",
+                horizon: "#3e2e4f",
+                motif: "cosmos",
+            },
+            ArtPaletteDto {
+                base: "#0f1412",
+                mid: "#1d2c25",
+                highlight: "#72b095",
+                horizon: "#2d453b",
+                motif: "horizon",
+            },
+            ArtPaletteDto {
+                base: "#141111",
+                mid: "#2d1d1d",
+                highlight: "#d47a6a",
+                horizon: "#4a2e2e",
+                motif: "monolith",
+            },
+            ArtPaletteDto {
+                base: "#101214",
+                mid: "#22272c",
+                highlight: "#c2a878",
+                horizon: "#3a424a",
+                motif: "vault",
+            },
+        ];
+        let idx = (id.as_bytes()[0] as usize) % PALETTES.len();
+        PALETTES[idx].clone()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TechnicalSpecsDto {
+    pub resolution: &'static str,
+    pub width: i32,
+    pub height: i32,
+    pub hdr: &'static str,
+    pub video_codec: String,
+    pub audio_format: String,
+    pub audio_channels: String,
+    pub container: String,
+    pub bitrate_mbps: f64,
+    pub file_size_gb: f64,
+    pub direct_play: bool,
+    pub file_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTrackDto {
+    pub id: Uuid,
+    pub language: String,
+    pub language_code: String,
+    pub codec: String,
+    pub channels: String,
+    pub title: String,
+    pub is_default: bool,
+    pub direct_play: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleTrackDto {
+    pub id: Uuid,
+    pub language: String,
+    pub language_code: String,
+    pub format: String,
+    pub title: String,
+    pub is_forced: bool,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CastMemberDto {
+    pub id: Uuid,
+    pub name: String,
+    pub role: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub character: Option<String>,
+    pub is_director_or_creator: bool,
+    pub initials: String,
+    pub tone: &'static str,
+    /// Cached photo URL (`/api/v1/artwork/person_….webp`), fetched from TMDB on first view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photo_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeDto {
+    pub id: Uuid,
+    pub season_number: i32,
+    pub episode_number: i32,
+    pub title: String,
+    pub synopsis: String,
+    pub duration_seconds: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_seconds: Option<i64>,
+    /// Whether the user has finished this episode (or marked it as watched).
+    pub watched: bool,
+    /// The episode's own image; absent when there is none (the UI then shows the series image).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaSummaryDto {
+    pub id: Uuid,
+    pub library_id: Uuid,
+    pub kind: MediaKind,
+    #[serde(rename = "type")]
+    pub web_type: &'static str,
+    pub title: String,
+    pub sort_title: String,
+    pub tagline: String,
+    pub year: i32,
+    /// Full release / first-air date (`YYYY-MM-DD`) when known.
+    #[serde(rename = "releaseDate", skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(rename = "runtimeMinutes")]
+    pub runtime_minutes: i64,
+    #[serde(rename = "durationSeconds")]
+    pub duration_seconds: i64,
+    #[serde(rename = "progressSeconds", skip_serializing_if = "Option::is_none")]
+    pub progress_seconds: Option<i64>,
+    /// Whether the user has finished this title (or marked it as watched). For a series:
+    /// every episode is watched, and there is at least one.
+    pub watched: bool,
+    pub rating: String,
+    pub score: f64,
+    pub genres: Vec<String>,
+    pub synopsis: String,
+    pub overview: Option<String>,
+    #[serde(rename = "addedAt")]
+    pub added_at: String,
+    #[serde(rename = "collectionIds")]
+    pub collection_ids: Vec<Uuid>,
+    #[serde(rename = "posterUrl", skip_serializing_if = "Option::is_none")]
+    pub poster_url: Option<String>,
+    #[serde(rename = "backdropUrl", skip_serializing_if = "Option::is_none")]
+    pub backdrop_url: Option<String>,
+    #[serde(rename = "logoUrl", skip_serializing_if = "Option::is_none")]
+    pub logo_url: Option<String>,
+    #[serde(rename = "streamUrl")]
+    pub stream_url: String,
+    #[serde(rename = "hlsUrl", skip_serializing_if = "Option::is_none")]
+    pub hls_url: Option<String>,
+    pub art: ArtPaletteDto,
+    pub specs: TechnicalSpecsDto,
+    #[serde(rename = "audioTracks")]
+    pub audio_tracks: Vec<AudioTrackDto>,
+    #[serde(rename = "subtitleTracks")]
+    pub subtitle_tracks: Vec<SubtitleTrackDto>,
+    pub cast: Vec<CastMemberDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaDetailDto {
+    #[serde(flatten)]
+    pub summary: MediaSummaryDto,
+    pub files: Vec<MediaFile>,
+    pub tracks: Vec<MediaTrack>,
+    pub credits: Vec<PersonCredit>,
+    pub watch_progress: Option<WatchProgress>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub episodes: Vec<EpisodeDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContinueWatchingItemDto {
+    #[serde(flatten)]
+    pub item: MediaSummaryDto,
+    pub watch_progress: WatchProgress,
+}
+
+/// Where to pick up an in-progress title shown in the home hero carousel.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeroResumeDto {
+    /// The episode to resume, when the title is a series.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season_number: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_number: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode_title: Option<String>,
+    pub position_seconds: i64,
+    pub duration_seconds: i64,
+}
+
+/// One slide of the home hero carousel (`GET /api/v1/home/featured`).
+#[derive(Debug, Clone, Serialize)]
+pub struct HeroItemDto {
+    #[serde(flatten)]
+    pub item: MediaSummaryDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<HeroResumeDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CollectionDto {
+    pub id: Uuid,
+    pub title: String,
+    pub subtitle: String,
+    pub description: String,
+    #[serde(rename = "itemIds")]
+    pub item_ids: Vec<Uuid>,
+    pub art: ArtPaletteDto,
+    /// Last time metadata created or refreshed the collection (drives "Recently Updated").
+    #[serde(rename = "updatedAt")]
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeResponse {
+    pub hero: Option<MediaSummaryDto>,
+    pub continue_watching: Vec<ContinueWatchingItemDto>,
+    pub recently_added: Vec<MediaSummaryDto>,
+    pub collections: Vec<CollectionDto>,
+}
+
+impl CollectionDto {
+    #[must_use]
+    pub fn from_collection(c: &Collection, item_ids: Vec<Uuid>) -> Self {
+        let count = item_ids.len();
+        Self {
+            id: c.id,
+            title: c.name.clone(),
+            subtitle: format!("{count} {}", if count == 1 { "title" } else { "titles" }),
+            description: c.overview.clone().unwrap_or_default(),
+            item_ids,
+            art: ArtPaletteDto::for_uuid(c.id),
+            updated_at: c.updated_at,
+        }
+    }
+}
+
+/// Build a [`MediaSummaryDto`] from a [`MediaItem`], its probed files/tracks, credits, and optional watch progress.
+#[must_use]
+pub fn build_media_summary(
+    item: &MediaItem,
+    files: &[MediaFile],
+    tracks: &[MediaTrack],
+    credits: &[PersonCredit],
+    collection_ids: Vec<Uuid>,
+    progress: Option<&WatchProgress>,
+) -> MediaSummaryDto {
+    // With several versions of a title, describe the one the player will actually get.
+    let primary_file = crate::playback::preferred_playback_file(files, tracks);
+    let tracks: Vec<&MediaTrack> = match primary_file {
+        Some(file) => tracks
+            .iter()
+            .filter(|t| t.media_file_id == file.id)
+            .collect(),
+        None => tracks.iter().collect(),
+    };
+    // Describe the video track the player gets (the HLS remuxer's pick for a Matroska file):
+    // the default remuxable track, else the first remuxable one, else the first video track.
+    let video_tracks_iter = || {
+        tracks
+            .iter()
+            .copied()
+            .filter(|t| t.kind == TrackKind::Video)
+    };
+    let remuxable_video = |t: &&MediaTrack| crate::playback::is_hls_video_codec(&t.codec);
+    let video_track = video_tracks_iter()
+        .find(|t| t.is_default && remuxable_video(t))
+        .or_else(|| video_tracks_iter().find(remuxable_video))
+        .or_else(|| video_tracks_iter().next());
+    // Describe the audio track the HLS remuxer will play: the default remuxable track,
+    // else the first remuxable one, else the default / first track.
+    let audio_tracks_iter = || {
+        tracks
+            .iter()
+            .copied()
+            .filter(|t| t.kind == TrackKind::Audio)
+    };
+    let remuxable = |t: &&MediaTrack| crate::playback::is_hls_audio_codec(&t.codec);
+    let audio_track = audio_tracks_iter()
+        .find(|t| t.is_default && remuxable(t))
+        .or_else(|| audio_tracks_iter().find(remuxable))
+        .or_else(|| audio_tracks_iter().find(|t| t.is_default))
+        .or_else(|| audio_tracks_iter().next());
+    // Direct play means the HLS remuxer can serve the file without transcoding: playable
+    // video plus, when the file has audio, at least one remuxable audio track.
+    let has_audio = tracks.iter().any(|t| t.kind == TrackKind::Audio);
+    let direct_play = video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
+        && (!has_audio
+            || tracks.iter().any(|t| {
+                t.kind == TrackKind::Audio && crate::playback::is_hls_audio_codec(&t.codec)
+            }));
+
+    let duration_seconds = item
+        .runtime_seconds
+        .or_else(|| primary_file.and_then(|f| f.duration_seconds.map(|d| d.round() as i64)))
+        .unwrap_or(0);
+    let runtime_minutes = if duration_seconds > 0 {
+        (duration_seconds / 60).max(1)
+    } else {
+        0
+    };
+
+    let width = video_track.and_then(|t| t.width).unwrap_or(1920);
+    let height = video_track.and_then(|t| t.height).unwrap_or(1080);
+    let resolution = if width >= 3800 || height >= 2100 {
+        "4K"
+    } else if width >= 1900 || height >= 1000 {
+        "1080p"
+    } else {
+        "720p"
+    };
+
+    let hdr = match video_track.and_then(|t| t.hdr_format) {
+        Some(HdrFormat::DolbyVision) => "Dolby Vision",
+        Some(HdrFormat::Hdr10Plus) => "HDR10+",
+        Some(HdrFormat::Hdr10) | Some(HdrFormat::Hlg) => "HDR10",
+        Some(HdrFormat::Sdr) | None => "SDR",
+    };
+
+    let video_codec = video_track
+        .map(|t| format_video_codec(&t.codec))
+        .unwrap_or_else(|| "HEVC".to_owned());
+
+    let audio_format = audio_track
+        .map(|t| format_audio_codec(&t.codec, t.channels))
+        .unwrap_or_else(|| "AAC 2.0".to_owned());
+    let audio_channels = audio_track
+        .and_then(|t| t.channels)
+        .map(format_channels)
+        .unwrap_or_else(|| "2.0".to_owned());
+
+    let container = primary_file
+        .map(|f| f.container.to_ascii_uppercase())
+        .unwrap_or_else(|| "MKV".to_owned());
+
+    let bitrate_mbps = primary_file
+        .and_then(|f| f.bitrate_bps)
+        .map(|bps| ((bps as f64) / 1_000_000.0 * 10.0).round() / 10.0)
+        .unwrap_or(0.0);
+
+    let file_size_gb = primary_file
+        .map(|f| ((f.size_bytes as f64) / 1_073_741_824.0 * 100.0).round() / 100.0)
+        .unwrap_or(0.0);
+
+    let file_path = primary_file.map(|f| f.path.clone()).unwrap_or_default();
+
+    let audio_tracks = tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio)
+        .map(|t| {
+            let lang_code = t.language.clone().unwrap_or_else(|| "und".to_owned());
+            AudioTrackDto {
+                id: t.id,
+                language: lang_code.to_ascii_uppercase(),
+                language_code: lang_code,
+                codec: format_audio_codec(&t.codec, t.channels),
+                channels: t
+                    .channels
+                    .map(format_channels)
+                    .unwrap_or_else(|| "2.0".to_owned()),
+                title: t.title.clone().unwrap_or_else(|| t.codec.clone()),
+                is_default: t.is_default,
+                direct_play: crate::playback::is_hls_audio_codec(&t.codec),
+            }
+        })
+        .collect();
+
+    let subtitle_tracks = tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle)
+        .map(|t| {
+            let lang_code = t.language.clone().unwrap_or_else(|| "und".to_owned());
+            SubtitleTrackDto {
+                id: t.id,
+                language: lang_code.to_ascii_uppercase(),
+                language_code: lang_code,
+                format: t.codec.to_ascii_uppercase(),
+                title: t.title.clone().unwrap_or_else(|| t.codec.clone()),
+                is_forced: t.is_forced,
+                is_default: t.is_default,
+            }
+        })
+        .collect();
+
+    let mut sorted_credits = credits.to_vec();
+    sorted_credits.sort_by(|a, b| {
+        a.role
+            .cmp(&b.role)
+            .then_with(|| a.display_order.cmp(&b.display_order))
+            .then_with(|| a.person_name.cmp(&b.person_name))
+    });
+
+    let cast = sorted_credits
+        .iter()
+        .map(|c| CastMemberDto {
+            id: c.id,
+            name: c.person_name.clone(),
+            role: match c.role {
+                CreditRole::Director => "Director",
+                CreditRole::Creator => "Creator",
+                CreditRole::Actor => "Actor",
+            },
+            character: c.character_name.clone(),
+            is_director_or_creator: matches!(c.role, CreditRole::Director | CreditRole::Creator),
+            initials: initials_for_name(&c.person_name),
+            tone: match c.role {
+                CreditRole::Director | CreditRole::Creator => "#c98b4b",
+                CreditRole::Actor => "#6b7280",
+            },
+            photo_url: crate::metadata::person_photo_url(c.profile_path.as_deref()),
+        })
+        .collect();
+
+    let web_type = match item.kind {
+        MediaKind::Movie => "movie",
+        MediaKind::Series | MediaKind::Season | MediaKind::Episode => "show",
+    };
+
+    // Matroska always goes through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3
+    // sound needs the HLS remux (with Opus conversion) in browsers that can't decode it: the
+    // web player picks HLS for those only.
+    let is_mkv = primary_file.is_some_and(crate::playback::is_hls_container);
+    let mp4_with_dolby_audio = primary_file.is_some_and(crate::playback::is_mp4_container)
+        && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
+        && audio_track.is_some_and(|t| crate::playback::is_dolby_audio_codec(&t.codec));
+    let hls_url =
+        (is_mkv || mp4_with_dolby_audio).then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
+    let poster_url = item
+        .poster_path
+        .as_deref()
+        .and_then(crate::metadata::normalize_artwork_url);
+    let backdrop_url = item
+        .backdrop_path
+        .as_deref()
+        .and_then(crate::metadata::normalize_artwork_url);
+    let logo_url = item
+        .logo_path
+        .as_deref()
+        .and_then(crate::metadata::normalize_artwork_url);
+
+    MediaSummaryDto {
+        id: item.id,
+        library_id: item.library_id,
+        kind: item.kind,
+        web_type,
+        title: item.title.clone(),
+        sort_title: item.sort_title.clone(),
+        tagline: item.tagline.clone().unwrap_or_default(),
+        year: item.year.unwrap_or(0),
+        release_date: item.release_date.clone(),
+        runtime_minutes,
+        duration_seconds,
+        progress_seconds: progress.map(|p| p.position_seconds),
+        watched: progress.is_some_and(|p| p.completed),
+        rating: "NR".to_owned(),
+        score: item.rating.unwrap_or(0.0),
+        genres: Vec::new(),
+        synopsis: item.overview.clone().unwrap_or_default(),
+        overview: item.overview.clone(),
+        added_at: item.added_at.to_rfc3339(),
+        collection_ids,
+        poster_url,
+        backdrop_url,
+        logo_url,
+        stream_url: format!("/api/v1/stream/{}", item.id),
+        hls_url,
+        art: ArtPaletteDto::for_uuid(item.id),
+        specs: TechnicalSpecsDto {
+            resolution,
+            width,
+            height,
+            hdr,
+            video_codec,
+            audio_format,
+            audio_channels,
+            container,
+            bitrate_mbps,
+            file_size_gb,
+            direct_play,
+            file_path,
+        },
+        audio_tracks,
+        subtitle_tracks,
+        cast,
+    }
+}
+
+fn format_video_codec(codec: &str) -> String {
+    match codec.to_ascii_lowercase().as_str() {
+        "hevc" | "h265" | "h.265" => "HEVC".to_owned(),
+        "av1" => "AV1".to_owned(),
+        "h264" | "avc" | "h.264" => "H.264".to_owned(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+fn format_audio_codec(codec: &str, channels: Option<i32>) -> String {
+    let ch = channels.map(format_channels).unwrap_or_default();
+    let label = match codec.to_ascii_lowercase().as_str() {
+        "truehd" => "TrueHD",
+        "eac3" | "ec3" => "EAC3",
+        "ac3" => "AC3",
+        "dts" | "dts-hd" | "dtshd" => "DTS-HD MA",
+        "aac" => "AAC",
+        "flac" => "FLAC",
+        "opus" => "Opus",
+        other => return other.to_ascii_uppercase(),
+    };
+    if ch.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label} {ch}")
+    }
+}
+
+fn format_channels(channels: i32) -> String {
+    match channels {
+        8 => "7.1".to_owned(),
+        6 => "5.1".to_owned(),
+        2 => "2.0".to_owned(),
+        1 => "1.0".to_owned(),
+        n => format!("{n}.0"),
+    }
+}
+
+fn initials_for_name(name: &str) -> String {
+    let mut out = String::new();
+    for part in name.split_whitespace().take(2) {
+        if let Some(ch) = part.chars().next() {
+            out.push(ch.to_ascii_uppercase());
+        }
+    }
+    if out.is_empty() { "?".to_owned() } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item() -> MediaItem {
+        MediaItem {
+            id: Uuid::new_v4(),
+            library_id: Uuid::nil(),
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: "Film".to_owned(),
+            sort_title: "film".to_owned(),
+            original_title: None,
+            year: None,
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn file(item: &MediaItem, path: &str) -> MediaFile {
+        MediaFile {
+            id: Uuid::new_v4(),
+            media_item_id: item.id,
+            path: path.to_owned(),
+            size_bytes: 1,
+            container: path.rsplit('.').next().unwrap_or_default().to_owned(),
+            duration_seconds: None,
+            bitrate_bps: None,
+            modified_at: Utc::now(),
+            created_at: Utc::now(),
+        }
+    }
+
+    fn track(file: &MediaFile, kind: TrackKind, codec: &str, is_default: bool) -> MediaTrack {
+        MediaTrack {
+            id: Uuid::new_v4(),
+            media_file_id: file.id,
+            stream_index: 0,
+            kind,
+            codec: codec.to_owned(),
+            language: None,
+            title: None,
+            is_default,
+            is_forced: false,
+            width: None,
+            height: None,
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+        }
+    }
+
+    #[test]
+    fn describes_the_mp4_chosen_over_a_silent_mkv() {
+        let item = item();
+        let mkv = file(&item, "/m/film.mkv");
+        let mp4 = file(&item, "/m/film.mp4");
+        let tracks = vec![
+            track(&mkv, TrackKind::Video, "hevc", true),
+            track(&mkv, TrackKind::Audio, "dts", true),
+            track(&mp4, TrackKind::Video, "h264", true),
+            track(&mp4, TrackKind::Audio, "aac", true),
+        ];
+        let summary = build_media_summary(&item, &[mkv, mp4], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_none());
+        assert_eq!(summary.specs.video_codec, "H.264");
+    }
+
+    #[test]
+    fn offers_hls_for_an_mp4_with_dolby_audio_only() {
+        let item = item();
+        let eac3 = file(&item, "/m/film.mp4");
+        let tracks = vec![
+            track(&eac3, TrackKind::Video, "hevc", true),
+            track(&eac3, TrackKind::Audio, "eac3", true),
+        ];
+        let summary = build_media_summary(&item, &[eac3], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_some());
+
+        let aac = file(&item, "/m/other.mp4");
+        let tracks = vec![
+            track(&aac, TrackKind::Video, "hevc", true),
+            track(&aac, TrackKind::Audio, "aac", true),
+        ];
+        let summary = build_media_summary(&item, &[aac], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_none());
+    }
+
+    #[test]
+    fn describes_the_video_track_the_remuxer_picks() {
+        let item = item();
+        let mkv = file(&item, "/m/film.mkv");
+        let tracks = vec![
+            track(&mkv, TrackKind::Video, "av1", true),
+            track(&mkv, TrackKind::Video, "hevc", false),
+            track(&mkv, TrackKind::Audio, "aac", true),
+        ];
+        let summary = build_media_summary(&item, &[mkv], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_some());
+        assert_eq!(summary.specs.video_codec, "HEVC");
+    }
+}

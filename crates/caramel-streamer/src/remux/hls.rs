@@ -1,0 +1,785 @@
+//! HLS v7 (CMAF/fMP4) playlist generation, on-demand segment remuxing, and Axum handlers.
+
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
+use caramel_core::{CaramelError, CaramelResult};
+
+use crate::path::resolve_safe_media_path;
+use crate::remux::ac3::{Ac3Config, parse_access_unit};
+use crate::remux::audio_transcode::{
+    OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, source_window_ms, transcode_segment,
+};
+use crate::remux::dolby_vision::DvProfile7To81Transform;
+use crate::remux::fmp4::{
+    Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment, build_media_segment,
+};
+use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
+use crate::remux::mp4_reader::{Mp4Index, looks_like_mp4};
+
+/// Container index behind an [`HlsSession`]: Matroska (Cues + clusters) or MP4 (sample tables).
+enum SourceIndex {
+    Mkv(MkvIndex),
+    Mp4(Mp4Index),
+}
+
+impl SourceIndex {
+    fn open(path: &Path) -> CaramelResult<Self> {
+        if looks_like_mp4(path) {
+            Ok(Self::Mp4(Mp4Index::open(path)?))
+        } else {
+            Ok(Self::Mkv(MkvIndex::open(path)?))
+        }
+    }
+
+    fn primary_video_track(&self) -> Option<&MkvTrack> {
+        match self {
+            Self::Mkv(i) => i.primary_video_track(),
+            Self::Mp4(i) => i.primary_video_track(),
+        }
+    }
+
+    fn primary_audio_track(&self) -> Option<&MkvTrack> {
+        match self {
+            Self::Mkv(i) => i.primary_audio_track(),
+            Self::Mp4(i) => i.primary_audio_track(),
+        }
+    }
+
+    fn cues(&self) -> &[CueEntry] {
+        match self {
+            Self::Mkv(i) => &i.cues,
+            Self::Mp4(i) => &i.cues,
+        }
+    }
+
+    /// Where reading starts for segment 0 (MKV: first Cluster; MP4: unused, sample index 0).
+    fn first_cluster_offset(&self) -> Option<u64> {
+        match self {
+            Self::Mkv(i) => i.first_cluster_offset,
+            Self::Mp4(_) => Some(0),
+        }
+    }
+
+    fn duration_ms(&self) -> u64 {
+        match self {
+            Self::Mkv(i) => i.duration_ms,
+            Self::Mp4(i) => i.duration_ms,
+        }
+    }
+
+    fn file_size(&self) -> u64 {
+        match self {
+            Self::Mkv(i) => i.file_size,
+            Self::Mp4(i) => i.file_size,
+        }
+    }
+
+    fn seek_offset_for_ms(&self, ms: u64) -> Option<u64> {
+        match self {
+            Self::Mkv(i) => i.seek_offset_for_ms(ms),
+            Self::Mp4(_) => Some(0),
+        }
+    }
+
+    /// Frames of `tracks` for `[start_ms, end_ms)`; `offset` is the MKV Cluster to start
+    /// from (ignored for MP4, which seeks each sample directly).
+    fn read_frames<R: std::io::Read + std::io::Seek>(
+        &self,
+        reader: &mut R,
+        offset: u64,
+        start_ms: u64,
+        end_ms: u64,
+        tracks: &[u64],
+    ) -> CaramelResult<Vec<MkvFrame>> {
+        match self {
+            Self::Mkv(i) => i.read_frames_from_offset(reader, offset, start_ms, end_ms, tracks),
+            Self::Mp4(i) => i.read_frames(reader, start_ms, end_ms, tracks),
+        }
+    }
+}
+
+/// Query string added to every playlist URI of a session that converts its audio to Opus, so
+/// players that resolve `media.m3u8`, `init.mp4` and `seg_N.m4s` relatively stay in that mode.
+pub const OPUS_AUDIO_QUERY: &str = "?audio=opus";
+
+/// Default target HLS segment duration in seconds (aligned to MKV Cue keyframe boundaries).
+pub const DEFAULT_TARGET_SEGMENT_DURATION_SECS: f64 = 4.0;
+
+/// MIME type for HLS playlists (`.m3u8`).
+pub const MIME_HLS_PLAYLIST: &str = "application/vnd.apple.mpegurl";
+
+/// MIME type for fMP4 init and media segments (`init.mp4`, `seg_*.m4s`).
+pub const MIME_FMP4_SEGMENT: &str = "video/mp4";
+
+/// Configuration for an [`HlsSession`].
+#[derive(Clone)]
+pub struct HlsConfig {
+    /// Target duration for each HLS segment in seconds (actual boundaries align to MKV Cues).
+    pub target_segment_duration_secs: f64,
+    /// Optional frame/config transform hook (e.g. Dolby Vision Profile 7 → 8.1 RPU rewrite).
+    pub transform: Arc<dyn FrameTransform>,
+}
+
+impl Default for HlsConfig {
+    fn default() -> Self {
+        Self {
+            target_segment_duration_secs: DEFAULT_TARGET_SEGMENT_DURATION_SECS,
+            transform: Arc::new(IdentityTransform),
+        }
+    }
+}
+
+impl HlsConfig {
+    /// Sets a custom [`FrameTransform`] hook on this configuration.
+    #[must_use]
+    pub fn with_transform(mut self, transform: Arc<dyn FrameTransform>) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Enables on-the-fly Dolby Vision Profile 7 → 8.1 RPU conversion & EL stripping.
+    #[must_use]
+    pub fn with_dv_p7_to_81(mut self) -> Self {
+        self.transform = Arc::new(DvProfile7To81Transform::new());
+        self
+    }
+}
+
+/// High-level options for opening an [`HlsSession`] with built-in transforms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HlsOptions {
+    /// Target duration for each HLS segment in seconds (actual boundaries align to MKV Cues).
+    pub target_segment_duration_secs: f64,
+    /// When `true`, enables on-the-fly Dolby Vision Profile 7 → 8.1 RPU rewriting & EL stripping,
+    /// automatically detecting the HEVC NAL length prefix size from the track's `hvcC`.
+    pub convert_dv_p7_to_81: bool,
+    /// When `true`, an AC-3 / E-AC-3 primary audio track is converted to Opus on the fly
+    /// (for browsers that cannot decode Dolby audio). The video is never re-encoded.
+    pub audio_to_opus: bool,
+}
+
+impl Default for HlsOptions {
+    fn default() -> Self {
+        Self {
+            target_segment_duration_secs: DEFAULT_TARGET_SEGMENT_DURATION_SECS,
+            convert_dv_p7_to_81: false,
+            audio_to_opus: false,
+        }
+    }
+}
+
+/// Metadata for a single keyframe-aligned HLS segment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HlsSegmentInfo {
+    /// 0-based segment index.
+    pub index: u32,
+    /// Inclusive segment start timestamp in milliseconds.
+    pub start_ms: u64,
+    /// Exclusive segment end timestamp in milliseconds.
+    pub end_ms: u64,
+    /// Segment duration in seconds.
+    pub duration_secs: f64,
+    /// Byte offset of the MKV `Cluster` containing this segment's starting keyframe.
+    pub cluster_offset: u64,
+}
+
+/// Pure-Rust on-the-fly MKV / MP4 → fMP4/HLS remuxing session.
+///
+/// Opens an MKV file (reading its `Info`, `Tracks`, and `Cues`) or an MP4 file (reading its
+/// `moov` sample tables) in sub-millisecond time,
+/// and generates HLS playlists, `init.mp4`, and any requested `seg_N.m4s` on demand
+/// in pure Rust without spawning external processes or scanning the full file.
+pub struct HlsSession {
+    path: PathBuf,
+    index: SourceIndex,
+    tracks: Vec<Fmp4TrackConfig>,
+    segments: Vec<HlsSegmentInfo>,
+    transform: Arc<dyn FrameTransform>,
+    /// Set when the primary audio track is converted to Opus: its MKV track number and layout.
+    opus_audio: Option<(u64, OpusLayout)>,
+}
+
+impl HlsSession {
+    /// Opens an MKV file with default [`HlsConfig`].
+    pub fn open(path: &Path) -> CaramelResult<Self> {
+        Self::open_with_config(path, HlsConfig::default())
+    }
+
+    /// Opens an MKV file with a custom [`FrameTransform`] and default target segment duration.
+    pub fn open_with_transform(
+        path: &Path,
+        transform: Arc<dyn FrameTransform>,
+    ) -> CaramelResult<Self> {
+        Self::open_with_config(path, HlsConfig::default().with_transform(transform))
+    }
+
+    /// Opens an MKV file with high-level [`HlsOptions`] (such as on-the-fly Dolby Vision
+    /// Profile 7 → 8.1 conversion with automatic `hvcC` NAL length size detection).
+    pub fn open_with_options(path: &Path, options: HlsOptions) -> CaramelResult<Self> {
+        let index = SourceIndex::open(path)?;
+        let transform: Arc<dyn FrameTransform> = if options.convert_dv_p7_to_81 {
+            let dv_transform = index
+                .primary_video_track()
+                .map(|v| DvProfile7To81Transform::from_hvcc(&v.codec_private))
+                .unwrap_or_default();
+            Arc::new(dv_transform)
+        } else {
+            Arc::new(IdentityTransform)
+        };
+        Self::from_index(
+            path,
+            index,
+            options.target_segment_duration_secs,
+            transform,
+            options.audio_to_opus,
+        )
+    }
+
+    /// Opens an MKV file with on-the-fly Dolby Vision Profile 7 → 8.1 conversion enabled.
+    pub fn open_with_dv_p7_to_81(path: &Path) -> CaramelResult<Self> {
+        Self::open_with_options(
+            path,
+            HlsOptions {
+                convert_dv_p7_to_81: true,
+                ..HlsOptions::default()
+            },
+        )
+    }
+
+    /// Opens an MKV file with a custom [`HlsConfig`] (e.g. custom target duration or [`FrameTransform`]).
+    pub fn open_with_config(path: &Path, config: HlsConfig) -> CaramelResult<Self> {
+        let index = SourceIndex::open(path)?;
+        Self::from_index(
+            path,
+            index,
+            config.target_segment_duration_secs,
+            config.transform,
+            false,
+        )
+    }
+
+    fn from_index(
+        path: &Path,
+        index: SourceIndex,
+        target_segment_duration_secs: f64,
+        transform: Arc<dyn FrameTransform>,
+        audio_to_opus: bool,
+    ) -> CaramelResult<Self> {
+        let mut tracks = Vec::new();
+        let mut next_track_id = 1u32;
+
+        if let Some(video) = index.primary_video_track() {
+            tracks.push(Fmp4TrackConfig::from_mkv_track(video, next_track_id)?);
+            next_track_id += 1;
+        }
+        if let Some(audio) = index.primary_audio_track() {
+            tracks.push(Fmp4TrackConfig::from_mkv_track(audio, next_track_id)?);
+        }
+
+        if tracks.is_empty() {
+            return Err(CaramelError::Validation(
+                "MKV contains no fMP4-compatible video or audio tracks".into(),
+            ));
+        }
+
+        let target_ms = (target_segment_duration_secs.max(1.0) * 1000.0).round() as u64;
+        let segments = build_segment_table(
+            index.cues(),
+            index.first_cluster_offset(),
+            index.duration_ms(),
+            target_ms,
+        )?;
+
+        let mut opus_audio = None;
+        if let Some(audio) = tracks
+            .iter_mut()
+            .find(|t| matches!(t.codec, MkvCodec::Ac3 | MkvCodec::Eac3))
+        {
+            // Matroska carries no `dac3`/`dec3`: describe the real layout from the first
+            // syncframe, otherwise players assume stereo (5.1 shown as 2.0).
+            // If no syncframe is found early in the file, fall back to the container's
+            // channel count so the conversion still happens (decoding is per segment anyway).
+            let eac3 = audio.codec == MkvCodec::Eac3;
+            let ac3 =
+                probe_first_ac3_access_unit(path, &index, &segments, audio).unwrap_or_else(|| {
+                    Ac3Config::from_container(audio.channels, audio.sample_rate, eac3)
+                });
+            {
+                if audio.codec_private.is_empty() {
+                    audio.codec_private.clone_from(&ac3.specific_box);
+                }
+                audio.channels = ac3.channels;
+                if audio_to_opus && ac3.sample_rate == OPUS_SAMPLE_RATE {
+                    let layout = OpusLayout::for_source(ac3.acmod, ac3.lfeon);
+                    audio.codec = MkvCodec::Opus;
+                    audio.codec_private = layout.dops();
+                    audio.channels = u16::from(layout.channels);
+                    audio.sample_rate = OPUS_SAMPLE_RATE;
+                    audio.timescale = OPUS_SAMPLE_RATE;
+                    audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
+                    opus_audio = Some((audio.mkv_track_number, layout));
+                }
+            }
+        }
+
+        Ok(Self {
+            path: path.to_path_buf(),
+            index,
+            tracks,
+            segments,
+            transform,
+            opus_audio,
+        })
+    }
+
+    /// Returns the underlying parsed [`MkvIndex`] (`None` for an MP4 source).
+    pub fn mkv_index(&self) -> Option<&MkvIndex> {
+        match &self.index {
+            SourceIndex::Mkv(i) => Some(i),
+            SourceIndex::Mp4(_) => None,
+        }
+    }
+
+    /// Returns the resolved fMP4 track configurations.
+    pub fn tracks(&self) -> &[Fmp4TrackConfig] {
+        &self.tracks
+    }
+
+    /// Returns the keyframe-aligned HLS segment table.
+    pub fn segments(&self) -> &[HlsSegmentInfo] {
+        &self.segments
+    }
+
+    /// Builds an HLS v7 master playlist (`master.m3u8`).
+    pub fn build_master_playlist(&self, media_playlist_uri: &str) -> String {
+        let codecs = self
+            .tracks
+            .iter()
+            .map(Fmp4TrackConfig::rfc6381_codec_string)
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let bandwidth = estimate_bandwidth_bps(self.index.file_size(), self.index.duration_ms());
+        let resolution_attr = self
+            .tracks
+            .iter()
+            .find(|t| t.kind == caramel_core::TrackKind::Video)
+            .map(|v| format!(",RESOLUTION={}x{}", v.width, v.height))
+            .unwrap_or_default();
+
+        let mut out = String::with_capacity(256);
+        out.push_str("#EXTM3U\n");
+        out.push_str("#EXT-X-VERSION:7\n");
+        out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
+        let _ = writeln!(
+            out,
+            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{resolution_attr},CODECS=\"{codecs}\""
+        );
+        out.push_str(media_playlist_uri);
+        out.push_str(self.uri_query());
+        out.push('\n');
+        out
+    }
+
+    /// Returns `true` when this session converts its primary audio track to Opus.
+    #[must_use]
+    pub fn converts_audio_to_opus(&self) -> bool {
+        self.opus_audio.is_some()
+    }
+
+    /// Query string to append to playlist URIs so relative requests keep this session's mode.
+    fn uri_query(&self) -> &'static str {
+        if self.opus_audio.is_some() {
+            OPUS_AUDIO_QUERY
+        } else {
+            ""
+        }
+    }
+
+    /// Builds an HLS v7 VOD media playlist (`media.m3u8`) referencing `init_uri` and `seg_{i}.m4s`.
+    pub fn build_media_playlist(&self, init_uri: &str, segment_uri_prefix: &str) -> String {
+        let max_dur = self
+            .segments
+            .iter()
+            .map(|s| s.duration_secs)
+            .fold(1.0f64, f64::max)
+            .ceil() as u64;
+
+        let mut out = String::with_capacity(256 + self.segments.len() * 48);
+        out.push_str("#EXTM3U\n");
+        out.push_str("#EXT-X-VERSION:7\n");
+        let _ = writeln!(out, "#EXT-X-TARGETDURATION:{max_dur}");
+        out.push_str("#EXT-X-MEDIA-SEQUENCE:0\n");
+        out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
+        out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
+        let query = self.uri_query();
+        let _ = writeln!(out, "#EXT-X-MAP:URI=\"{init_uri}{query}\"");
+
+        for seg in &self.segments {
+            let _ = writeln!(out, "#EXTINF:{:.3},", seg.duration_secs);
+            let _ = writeln!(out, "{segment_uri_prefix}seg_{}.m4s{query}", seg.index);
+        }
+
+        out.push_str("#EXT-X-ENDLIST\n");
+        out
+    }
+
+    /// Generates the CMAF/fMP4 initialization segment (`init.mp4`).
+    pub fn generate_init_segment(&self) -> CaramelResult<Vec<u8>> {
+        build_init_segment(
+            &self.tracks,
+            self.index.duration_ms(),
+            self.transform.as_ref(),
+        )
+    }
+
+    /// Generates the CMAF/fMP4 media segment (`seg_{segment_index}.m4s`) on demand
+    /// by seeking directly to the segment's MKV Cue cluster.
+    pub fn generate_media_segment(&self, segment_index: u32) -> CaramelResult<Vec<u8>> {
+        let seg = self.segments.get(segment_index as usize).ok_or_else(|| {
+            CaramelError::NotFound(format!("HLS segment index {segment_index} out of range"))
+        })?;
+
+        let is_last = (segment_index as usize) + 1 == self.segments.len();
+        // For the final segment, allow trailing frames slightly past header duration_ms.
+        let read_end_ms = if is_last { u64::MAX } else { seg.end_ms };
+
+        let opus_track = self.opus_audio.as_ref().map(|(number, _)| *number);
+        let track_numbers: Vec<u64> = self
+            .tracks
+            .iter()
+            .map(|t| t.mkv_track_number)
+            .filter(|n| Some(*n) != opus_track)
+            .collect();
+        let file = File::open(&self.path)?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+
+        let mut frames = self.index.read_frames(
+            &mut reader,
+            seg.cluster_offset,
+            seg.start_ms,
+            read_end_ms,
+            &track_numbers,
+        )?;
+
+        if let Some((audio_number, layout)) = &self.opus_audio {
+            // Decode a little audio before the segment too, to warm the encoder up.
+            let (src_start, src_end) = source_window_ms(seg.start_ms, read_end_ms);
+            let offset = self
+                .index
+                .seek_offset_for_ms(src_start)
+                .unwrap_or(seg.cluster_offset);
+            let source = self.index.read_frames(
+                &mut reader,
+                offset,
+                src_start,
+                src_end,
+                &[*audio_number],
+            )?;
+            frames.extend(transcode_segment(
+                &source,
+                *audio_number,
+                layout,
+                seg.start_ms,
+                read_end_ms,
+            )?);
+        }
+
+        build_media_segment(&self.tracks, frames, segment_index, self.transform.as_ref())
+    }
+}
+
+/// Reads the first access unit of an AC-3 / E-AC-3 track and parses its syncframe header.
+/// Returns `None` (keeping the container's values) if it cannot be read or parsed.
+fn probe_first_ac3_access_unit(
+    path: &Path,
+    index: &SourceIndex,
+    segments: &[HlsSegmentInfo],
+    track: &Fmp4TrackConfig,
+) -> Option<Ac3Config> {
+    let first = segments.first()?;
+    let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let frames = index
+        .read_frames(
+            &mut reader,
+            offset,
+            0,
+            first.start_ms.saturating_add(2_000),
+            &[track.mkv_track_number],
+        )
+        .ok()?;
+    let eac3 = track.codec == MkvCodec::Eac3;
+    frames
+        .iter()
+        .take(8)
+        .find_map(|f| parse_access_unit(&f.data, eac3))
+}
+
+/// Builds a keyframe-aligned segment table from MKV Cues (or fallback Cluster index).
+fn build_segment_table(
+    cues: &[CueEntry],
+    first_cluster_offset: Option<u64>,
+    duration_ms: u64,
+    target_segment_ms: u64,
+) -> CaramelResult<Vec<HlsSegmentInfo>> {
+    if cues.is_empty() {
+        let Some(offset) = first_cluster_offset else {
+            return Err(CaramelError::Validation(
+                "MKV contains no Clusters or Cues".into(),
+            ));
+        };
+        let end_ms = duration_ms.max(1000);
+        return Ok(vec![HlsSegmentInfo {
+            index: 0,
+            start_ms: 0,
+            end_ms,
+            duration_secs: (end_ms as f64) / 1000.0,
+            cluster_offset: offset,
+        }]);
+    }
+
+    let mut chosen: Vec<CueEntry> = Vec::new();
+    chosen.push(cues[0]);
+
+    for &cue in &cues[1..] {
+        let last_start = chosen.last().map(|c| c.timestamp_ms).unwrap_or(0);
+        if cue.timestamp_ms.saturating_sub(last_start) >= target_segment_ms {
+            chosen.push(cue);
+        }
+    }
+
+    let total_end_ms = duration_ms.max(
+        chosen
+            .last()
+            .map(|c| c.timestamp_ms.saturating_add(1000))
+            .unwrap_or(1000),
+    );
+
+    let mut segments = Vec::with_capacity(chosen.len());
+    for (i, cue) in chosen.iter().enumerate() {
+        let start_ms = cue.timestamp_ms;
+        let end_ms = if i + 1 < chosen.len() {
+            chosen[i + 1].timestamp_ms
+        } else {
+            total_end_ms
+        };
+        let dur_ms = end_ms.saturating_sub(start_ms).max(1);
+        segments.push(HlsSegmentInfo {
+            index: i as u32,
+            start_ms,
+            end_ms,
+            duration_secs: (dur_ms as f64) / 1000.0,
+            cluster_offset: cue.cluster_offset,
+        });
+    }
+
+    Ok(segments)
+}
+
+fn estimate_bandwidth_bps(file_size: u64, duration_ms: u64) -> u64 {
+    if duration_ms == 0 || file_size == 0 {
+        return 4_000_000;
+    }
+    let bps = (u128::from(file_size) * 8 * 1000) / u128::from(duration_ms);
+    (bps as u64).max(128_000)
+}
+
+/// Opens an [`HlsSession`] for a media file safely resolved inside `library_root`.
+pub async fn open_hls_session(
+    library_root: &Path,
+    media_path: &Path,
+    options: HlsOptions,
+) -> CaramelResult<HlsSession> {
+    let safe_path = resolve_safe_media_path(library_root, media_path)?;
+    tokio::task::spawn_blocking(move || HlsSession::open_with_options(&safe_path, options))
+        .await
+        .map_err(|err| CaramelError::Internal(format!("HLS open task panicked: {err}")))?
+}
+
+/// Axum helper: serves `master.m3u8` from an already-opened [`HlsSession`].
+#[must_use]
+pub fn serve_hls_master_session(session: &HlsSession) -> Response {
+    let playlist = session.build_master_playlist("media.m3u8");
+    build_bytes_response(playlist.into_bytes(), MIME_HLS_PLAYLIST, "no-cache")
+}
+
+/// Axum helper: serves `media.m3u8` from an already-opened [`HlsSession`].
+#[must_use]
+pub fn serve_hls_media_session(session: &HlsSession) -> Response {
+    let playlist = session.build_media_playlist("init.mp4", "");
+    build_bytes_response(playlist.into_bytes(), MIME_HLS_PLAYLIST, "no-cache")
+}
+
+/// Axum helper: serves `init.mp4` from an already-opened [`HlsSession`].
+pub async fn serve_hls_init_session(session: Arc<HlsSession>) -> CaramelResult<Response> {
+    let bytes = tokio::task::spawn_blocking(move || session.generate_init_segment())
+        .await
+        .map_err(|err| CaramelError::Internal(format!("HLS init task panicked: {err}")))??;
+
+    Ok(build_bytes_response(
+        bytes,
+        MIME_FMP4_SEGMENT,
+        "public, max-age=3600",
+    ))
+}
+
+/// Axum helper: serves `seg_{segment_index}.m4s` from an already-opened [`HlsSession`].
+pub async fn serve_hls_segment_session(
+    session: Arc<HlsSession>,
+    segment_index: u32,
+) -> CaramelResult<Response> {
+    let bytes = tokio::task::spawn_blocking(move || session.generate_media_segment(segment_index))
+        .await
+        .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))??;
+
+    Ok(build_bytes_response(
+        bytes,
+        MIME_FMP4_SEGMENT,
+        "public, max-age=3600",
+    ))
+}
+
+/// Axum helper: serves `master.m3u8` for a media file safely resolved inside `library_root`.
+pub async fn serve_hls_master(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
+    serve_hls_master_with_options(library_root, media_path, HlsOptions::default()).await
+}
+
+/// Axum helper: serves `master.m3u8` with explicit [`HlsOptions`] (e.g. DV Profile 7 → 8.1).
+pub async fn serve_hls_master_with_options(
+    library_root: &Path,
+    media_path: &Path,
+    options: HlsOptions,
+) -> CaramelResult<Response> {
+    let session = open_hls_session(library_root, media_path, options).await?;
+    Ok(serve_hls_master_session(&session))
+}
+
+/// Axum helper: serves `media.m3u8` for a media file safely resolved inside `library_root`.
+pub async fn serve_hls_media(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
+    serve_hls_media_with_options(library_root, media_path, HlsOptions::default()).await
+}
+
+/// Axum helper: serves `media.m3u8` with explicit [`HlsOptions`].
+pub async fn serve_hls_media_with_options(
+    library_root: &Path,
+    media_path: &Path,
+    options: HlsOptions,
+) -> CaramelResult<Response> {
+    let session = open_hls_session(library_root, media_path, options).await?;
+    Ok(serve_hls_media_session(&session))
+}
+
+/// Axum helper: serves `init.mp4` for a media file safely resolved inside `library_root`.
+pub async fn serve_hls_init(library_root: &Path, media_path: &Path) -> CaramelResult<Response> {
+    serve_hls_init_with_options(library_root, media_path, HlsOptions::default()).await
+}
+
+/// Axum helper: serves `init.mp4` with explicit [`HlsOptions`] (e.g. DV Profile 7 → 8.1 `dvcC` rewrite).
+pub async fn serve_hls_init_with_options(
+    library_root: &Path,
+    media_path: &Path,
+    options: HlsOptions,
+) -> CaramelResult<Response> {
+    let session = Arc::new(open_hls_session(library_root, media_path, options).await?);
+    serve_hls_init_session(session).await
+}
+
+/// Axum helper: serves `seg_{segment_index}.m4s` for a media file safely resolved inside `library_root`.
+pub async fn serve_hls_segment(
+    library_root: &Path,
+    media_path: &Path,
+    segment_index: u32,
+) -> CaramelResult<Response> {
+    serve_hls_segment_with_options(
+        library_root,
+        media_path,
+        segment_index,
+        HlsOptions::default(),
+    )
+    .await
+}
+
+/// Axum helper: serves `seg_{segment_index}.m4s` with explicit [`HlsOptions`] (e.g. DV Profile 7 → 8.1).
+pub async fn serve_hls_segment_with_options(
+    library_root: &Path,
+    media_path: &Path,
+    segment_index: u32,
+    options: HlsOptions,
+) -> CaramelResult<Response> {
+    let session = Arc::new(open_hls_session(library_root, media_path, options).await?);
+    serve_hls_segment_session(session, segment_index).await
+}
+
+fn build_bytes_response(
+    bytes: Vec<u8>,
+    content_type: &'static str,
+    cache_control: &'static str,
+) -> Response {
+    let len = bytes.len();
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if let Ok(len_val) = HeaderValue::from_str(&len.to_string()) {
+        headers.insert(header::CONTENT_LENGTH, len_val);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_cues_into_target_duration_segments() {
+        let cues = vec![
+            CueEntry {
+                timestamp_ms: 0,
+                cluster_offset: 100,
+                track_number: 1,
+            },
+            CueEntry {
+                timestamp_ms: 2000,
+                cluster_offset: 200,
+                track_number: 1,
+            },
+            CueEntry {
+                timestamp_ms: 4000,
+                cluster_offset: 300,
+                track_number: 1,
+            },
+            CueEntry {
+                timestamp_ms: 6000,
+                cluster_offset: 400,
+                track_number: 1,
+            },
+            CueEntry {
+                timestamp_ms: 8000,
+                cluster_offset: 500,
+                track_number: 1,
+            },
+        ];
+
+        let segs = build_segment_table(&cues, Some(100), 10_000, 4_000).unwrap();
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0].start_ms, 0);
+        assert_eq!(segs[0].end_ms, 4000);
+        assert_eq!(segs[1].start_ms, 4000);
+        assert_eq!(segs[1].end_ms, 8000);
+        assert_eq!(segs[2].start_ms, 8000);
+        assert_eq!(segs[2].end_ms, 10_000);
+    }
+}

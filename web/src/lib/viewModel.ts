@@ -1,0 +1,284 @@
+import {
+  orderCastWithDirectorFirst,
+  type CastMember,
+  type Episode,
+  type MediaItem,
+} from '@/api/types';
+
+/**
+ * Defensive view-model helpers so the UI can consume optional extended API fields
+ * (hlsUrl, credits, posterUrl, backdropUrl, person photos, ratings) without
+ * modifying api/types.ts or api/client.ts.
+ */
+
+export interface ExtendedCredit {
+  id?: string;
+  /** Older/extended payloads use `name`; the server's raw credits use `person_name`. */
+  name?: string;
+  person_name?: string;
+  role?: string;
+  job?: string;
+  character?: string | null;
+  character_name?: string | null;
+  profileUrl?: string;
+  photoUrl?: string;
+  isDirectorOrCreator?: boolean;
+}
+
+type ExtendedMediaRecord = MediaItem & {
+  hlsUrl?: string;
+  credits?: ExtendedCredit[];
+  rtCritics?: number;
+  rtAudience?: number;
+  metacritic?: number;
+  logoUrl?: string;
+  watched?: boolean;
+};
+
+export function getMediaPosterUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.posterUrl === 'string' && ext.posterUrl.length > 0 ? ext.posterUrl : undefined;
+}
+
+export function getMediaBackdropUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.backdropUrl === 'string' && ext.backdropUrl.length > 0
+    ? ext.backdropUrl
+    : undefined;
+}
+
+export function getMediaLogoUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.logoUrl === 'string' && ext.logoUrl.length > 0 ? ext.logoUrl : undefined;
+}
+
+export function getMediaHlsUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.hlsUrl === 'string' && ext.hlsUrl.length > 0 ? ext.hlsUrl : undefined;
+}
+
+/**
+ * True when this browser can play Opus in fMP4 but not Dolby Digital (AC-3) or Dolby Digital
+ * Plus (E-AC-3), as in Chrome and Firefox. The server then converts AC-3 / E-AC-3 audio to Opus
+ * during the HLS remux (the video is untouched); other audio codecs are unaffected.
+ */
+export function browserNeedsOpusAudio(): boolean {
+  const ms = (globalThis as { MediaSource?: { isTypeSupported?: (type: string) => boolean } })
+    .MediaSource;
+  if (typeof ms?.isTypeSupported !== 'function') return false;
+  const plays = (codec: string) => ms.isTypeSupported?.(`audio/mp4; codecs="${codec}"`) === true;
+  return plays('opus') && !(plays('ec-3') && plays('ac-3'));
+}
+
+/** Adds `audio=opus` to an HLS URL (keeping any existing query string). */
+export function withOpusAudio(hlsUrl: string): string {
+  return `${hlsUrl}${hlsUrl.includes('?') ? '&' : '?'}audio=opus`;
+}
+
+export function getMediaStreamSource(
+  item: MediaItem,
+  needsOpusAudio: boolean = browserNeedsOpusAudio(),
+): { url?: string; isHls: boolean } {
+  const hlsUrl = getMediaHlsUrl(item);
+  // An MP4 only offers HLS to convert its Dolby (AC-3 / E-AC-3) sound: play it directly when
+  // this browser decodes that sound itself (Safari, Edge), so the server does no work.
+  const isMatroska = item.specs?.container === 'MKV';
+  if (hlsUrl && !isMatroska && !needsOpusAudio && item.streamUrl) {
+    return { url: item.streamUrl, isHls: item.streamUrl.toLowerCase().includes('.m3u8') };
+  }
+  if (hlsUrl) {
+    return { url: needsOpusAudio ? withOpusAudio(hlsUrl) : hlsUrl, isHls: true };
+  }
+  if (item.streamUrl) {
+    const lower = item.streamUrl.toLowerCase();
+    return { url: item.streamUrl, isHls: lower.includes('.m3u8') };
+  }
+  return { url: undefined, isHls: false };
+}
+
+export interface CastViewModel extends CastMember {
+  photoUrl?: string;
+}
+
+export function getOrderedCast(item: MediaItem): CastViewModel[] {
+  const ext = item as ExtendedMediaRecord;
+  const rawList: CastViewModel[] = [];
+
+  // The server's `cast` is already shaped for display (capitalised role, tone, initials).
+  // Raw `credits` are only a fallback for payloads that don't send `cast`.
+  const serverCast = Array.isArray(item.cast) ? item.cast : [];
+  if (serverCast.length === 0 && Array.isArray(ext.credits)) {
+    for (let i = 0; i < ext.credits.length; i += 1) {
+      const c = ext.credits[i];
+      const rawName = c?.name ?? c?.person_name;
+      const name = typeof rawName === 'string' ? rawName.trim() : '';
+      // A credit without a usable name can't be shown; skip it instead of crashing the page.
+      if (!name) continue;
+      const rawRole = c.role ?? c.job ?? 'Actor';
+      const role = rawRole.charAt(0).toUpperCase() + rawRole.slice(1);
+      const roleLower = role.toLowerCase();
+      const initials = name
+        .split(/\s+/)
+        .map((w) => w[0] ?? '')
+        .join('')
+        .slice(0, 2)
+        .toUpperCase();
+      rawList.push({
+        id: c.id ?? `credit-${i}-${name}`,
+        name,
+        role,
+        character: c.character ?? c.character_name ?? undefined,
+        isDirectorOrCreator:
+          c.isDirectorOrCreator || roleLower.includes('director') || roleLower.includes('creator'),
+        initials: initials || '??',
+        tone: '#28252B',
+        photoUrl: c.photoUrl ?? c.profileUrl,
+      });
+    }
+  }
+  if (rawList.length === 0) {
+    for (const member of serverCast) {
+      const mExt = member as CastMember & { photoUrl?: string; profileUrl?: string };
+      rawList.push({
+        ...member,
+        photoUrl: mExt.photoUrl ?? mExt.profileUrl,
+      });
+    }
+  }
+
+  return orderCastWithDirectorFirst(rawList) as CastViewModel[];
+}
+
+export function getDirectorOrCreator(item: MediaItem): CastViewModel | undefined {
+  const cast = getOrderedCast(item);
+  return cast.find((c) => {
+    const r = c.role.toLowerCase();
+    return c.isDirectorOrCreator || r.includes('director') || r.includes('creator');
+  });
+}
+
+export function isItemWatched(item: MediaItem): boolean {
+  const ext = item as ExtendedMediaRecord;
+  if (typeof ext.watched === 'boolean') return ext.watched;
+  if (item.progressSeconds && item.durationSeconds > 0) {
+    return item.progressSeconds / item.durationSeconds >= 0.92;
+  }
+  return false;
+}
+
+/** An episode is watched when the server says so; otherwise (offline preview) from its progress. */
+export function isEpisodeWatched(ep: Episode): boolean {
+  if (typeof ep.watched === 'boolean') return ep.watched;
+  if (ep.progressSeconds && ep.durationSeconds > 0) {
+    return ep.progressSeconds / ep.durationSeconds >= 0.9;
+  }
+  return false;
+}
+
+export function getProgressRatio(item: MediaItem): number {
+  if (!item.progressSeconds || item.durationSeconds <= 0) return 0;
+  return Math.max(0, Math.min(1, item.progressSeconds / item.durationSeconds));
+}
+
+export function getRatings(item: MediaItem): {
+  critics: number;
+  audience: number;
+  imdb: string;
+  metacritic: number;
+} {
+  const ext = item as ExtendedMediaRecord;
+  const base = Math.min(99, Math.max(60, Math.round(item.score * 10.6)));
+  return {
+    critics: ext.rtCritics ?? Math.min(99, base + 2),
+    audience: ext.rtAudience ?? Math.min(98, base + 1),
+    imdb: item.score.toFixed(1),
+    metacritic: ext.metacritic ?? Math.min(95, Math.max(58, Math.round(item.score * 9.3))),
+  };
+}
+
+/**
+ * Sort key for "Release Date": the full date when known, else just the year, so titles
+ * from the same year follow their real release order instead of falling back to A–Z.
+ */
+function releaseSortKey(item: MediaItem): string {
+  if (item.releaseDate) return item.releaseDate;
+  return item.year > 0 ? String(item.year).padStart(4, '0') : '';
+}
+
+/** Newest release first; titles without any date go last, ties fall back to the title. */
+export function compareByReleaseDateDesc(a: MediaItem, b: MediaItem): number {
+  const ka = releaseSortKey(a);
+  const kb = releaseSortKey(b);
+  if (ka !== kb) {
+    if (!ka) return 1;
+    if (!kb) return -1;
+    // Compare the year first so a year-only item stays with its year.
+    const ya = ka.slice(0, 4);
+    const yb = kb.slice(0, 4);
+    if (ya !== yb) return ya < yb ? 1 : -1;
+    return ka < kb ? 1 : -1;
+  }
+  return a.title.localeCompare(b.title);
+}
+
+/**
+ * A language's own name ("Français", "English") from the track's ISO 639 code ("fre", "fra",
+ * "eng"…), or undefined when the code is missing or unknown.
+ */
+export function languageDisplayName(code: string | undefined): string | undefined {
+  const lower = code?.trim().toLowerCase();
+  if (!lower || lower === 'und' || lower === 'off') return undefined;
+  try {
+    const name = new Intl.DisplayNames([lower], { type: 'language' }).of(lower);
+    if (!name || name.toLowerCase() === lower || name === 'root') return undefined;
+    return name.charAt(0).toLocaleUpperCase(lower) + name.slice(1);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Codec ids that are not a useful title ("mov_text", "subrip"…). */
+const CODEC_LIKE_TITLES =
+  /^(mov_text|tx3g|subrip|srt|ass|ssa|webvtt|hdmv_pgs_subtitle|pgs|dvd_subtitle|dvb_subtitle|text)$/i;
+
+/**
+ * Label for a subtitle track in the player: language name, then the track's own title when it adds
+ * something, then Forced / SDH. Falls back to "Unknown language".
+ */
+export function subtitleTrackLabel(track: {
+  languageCode?: string;
+  title?: string;
+  isForced?: boolean;
+}): string {
+  const language = languageDisplayName(track.languageCode);
+  const rawTitle = track.title?.trim() ?? '';
+  const title =
+    rawTitle &&
+    !CODEC_LIKE_TITLES.test(rawTitle) &&
+    rawTitle.toLowerCase() !== language?.toLowerCase()
+      ? rawTitle
+      : '';
+  const parts = [language ?? (title ? '' : 'Unknown language'), title].filter(Boolean);
+  const lowerTitle = title.toLowerCase();
+  if (track.isForced && !lowerTitle.includes('forced') && !lowerTitle.includes('forcé')) {
+    parts.push('Forced');
+  }
+  return parts.join(' · ');
+}
+
+/** Subtitle formats the server can turn into text cues (image formats like PGS cannot). */
+const TEXT_SUBTITLE_FORMATS = new Set([
+  'MOV_TEXT',
+  'TX3G',
+  'SRT',
+  'SUBRIP',
+  'ASS',
+  'SSA',
+  'WEBVTT',
+  'TEXT',
+]);
+
+/** True when the web player can show this subtitle track (text, not image). */
+export function isTextSubtitle(format: string | undefined): boolean {
+  return TEXT_SUBTITLE_FORMATS.has((format ?? '').toUpperCase());
+}

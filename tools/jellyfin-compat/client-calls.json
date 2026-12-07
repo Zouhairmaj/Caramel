@@ -1,0 +1,2738 @@
+[
+ {
+  "method": "GET",
+  "path": "/Artists",
+  "operationId": "GetArtists",
+  "clients": {
+   "streamyfin": [
+    "app/(auth)/(tabs)/(libraries)/music/[libraryId]/artists.tsx"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Audio/{itemId}/Lyrics",
+  "operationId": "DeleteLyrics",
+  "clients": {
+   "jellyfin-web": [
+    "scripts/deleteHelper.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Audio/{itemId}/Lyrics",
+  "operationId": "GetLyrics",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/controllers/itemDetails/index.js",
+    "apps/legacy/controllers/lyrics.js",
+    "components/lyricseditor/lyricseditor.js"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Audio/{itemId}/Lyrics",
+  "operationId": "UploadLyrics",
+  "clients": {
+   "jellyfin-web": [
+    "components/lyricsuploader/lyricsuploader.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Audio/{itemId}/RemoteSearch/Lyrics",
+  "operationId": "SearchRemoteLyrics",
+  "clients": {
+   "jellyfin-web": [
+    "components/lyricseditor/lyricseditor.js"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Audio/{itemId}/RemoteSearch/Lyrics/{lyricId}",
+  "operationId": "DownloadRemoteLyrics",
+  "clients": {
+   "jellyfin-web": [
+    "components/lyricseditor/lyricseditor.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Audio/{itemId}/stream",
+  "operationId": "GetAudioStream",
+  "clients": {
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaPlayerItem/MediaPlayerItemResolver.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Auth/Keys",
+  "operationId": "GetKeys",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/keys/api/useApiKeys.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/APIKeysViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Auth/Keys",
+  "operationId": "CreateKey",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/keys/api/useCreateKey.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/APIKeysViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Auth/Keys/{key}",
+  "operationId": "RevokeKey",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/keys/api/useRevokeKey.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/APIKeysViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Auth/PasswordResetProviders",
+  "operationId": "GetPasswordResetProviders",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/usePasswordResetProviders.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Auth/Providers",
+  "operationId": "GetAuthProviders",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/useAuthProviders.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Backup",
+  "operationId": "ListBackups",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/backups/api/useBackups.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/ServerBackupViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Backup/Create",
+  "operationId": "CreateBackup",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/backups/api/useCreateBackup.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/ServerBackupViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Backup/Restore",
+  "operationId": "StartRestoreBackup",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/backups/api/useRestoreBackup.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/ServerBackupViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Branding/Configuration",
+  "operationId": "GetBrandingOptions",
+  "clients": {
+   "findroid": [
+    "setup/src/main/java/dev/jdtech/jellyfin/setup/data/SetupRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/dashboard/features/branding/api/useBrandingOptions.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/UserSignInViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Branding/Splashscreen",
+  "operationId": "DeleteCustomSplashscreen",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/routes/branding/index.tsx"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Branding/Splashscreen",
+  "operationId": "GetSplashscreen",
+  "clients": {
+   "swiftfin": [
+    "Shared/SwiftfinStore/SwiftfinStore+ServerState.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Branding/Splashscreen",
+  "operationId": "UploadCustomSplashscreen",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/routes/branding/index.tsx"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Channels",
+  "operationId": "GetChannels",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/useChannels.ts",
+    "apps/dashboard/features/users/components/Access.tsx"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Collections",
+  "operationId": "CreateCollection",
+  "clients": {
+   "jellyfin-web": [
+    "components/collectionEditor/collectionEditor.js"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Collections/{collectionId}/Items",
+  "operationId": "RemoveFromCollection",
+  "clients": {
+   "jellyfin-web": [
+    "components/itemContextMenu.js"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Collections/{collectionId}/Items",
+  "operationId": "AddToCollection",
+  "clients": {
+   "jellyfin-web": [
+    "components/collectionEditor/collectionEditor.js"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Devices",
+  "operationId": "DeleteDevice",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/devices/api/useDeleteDevice.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/DevicesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Devices",
+  "operationId": "GetDevices",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/devices/api/useDevices.ts",
+    "apps/dashboard/features/users/components/Access.tsx"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/DevicesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Devices/Options",
+  "operationId": "UpdateDeviceOptions",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/dashboard/features/devices/api/useUpdateDevice.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/DevicesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/DisplayPreferences/{displayPreferencesId}",
+  "operationId": "GetDisplayPreferences",
+  "clients": {
+   "jellyfin-web": [
+    "hooks/api/useDisplayPreferences.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/DisplayPreferences/{displayPreferencesId}",
+  "operationId": "UpdateDisplayPreferences",
+  "clients": {
+   "jellyfin-web": [
+    "scripts/settings/userSettings.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Environment/DefaultDirectoryBrowser",
+  "operationId": "GetDefaultDirectoryBrowser",
+  "clients": {
+   "jellyfin-web": [
+    "components/directorybrowser/directorybrowser.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Environment/DirectoryContents",
+  "operationId": "GetDirectoryContents",
+  "clients": {
+   "jellyfin-web": [
+    "components/directorybrowser/directorybrowser.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Environment/Drives",
+  "operationId": "GetDrives",
+  "clients": {
+   "jellyfin-web": [
+    "components/directorybrowser/directorybrowser.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Environment/ParentPath",
+  "operationId": "GetParentPath",
+  "clients": {
+   "jellyfin-web": [
+    "components/directorybrowser/directorybrowser.js"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Environment/ValidatePath",
+  "operationId": "ValidatePath",
+  "clients": {
+   "jellyfin-web": [
+    "components/directorybrowser/directorybrowser.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/FallbackFont/Fonts",
+  "operationId": "GetFallbackFontList",
+  "clients": {
+   "jellyfin-web": [
+    "plugins/htmlVideoPlayer/plugin.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Genres",
+  "operationId": "GetGenres",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useGenres.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/GenresLibrary.swift",
+    "Shared/ViewModels/ItemAdministration/ItemEditorViewModel/GenreComponentEditor.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/GetUtcTime",
+  "operationId": "GetUtcTime",
+  "clients": {
+   "streamyfin": [
+    "utils/syncplay/transport.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items",
+  "operationId": "GetItems",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/legacy/features/search/api/fetchItemsByType.ts",
+    "apps/legacy/features/search/api/useSearchSuggestions.ts",
+    "apps/legacy/features/search/api/useVideoSearch.ts"
+   ],
+   "streamyfin": [
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/collections/[collectionId].tsx",
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/music/album/[albumId].tsx",
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/music/artist/[artistId].tsx"
+   ],
+   "swiftfin": [
+    "Shared/Extensions/JellyfinAPI/BaseItemDto/BaseItemDto.swift",
+    "Shared/Objects/Libraries/ItemLibrary.swift",
+    "Shared/Objects/Libraries/RecentlyAddedLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Counts",
+  "operationId": "GetItemCounts",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/metrics/api/useItemCounts.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Filters",
+  "operationId": "GetQueryFiltersLegacy",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useQueryFiltersLegacy.ts",
+    "components/filterdialog/filterdialog.js"
+   ],
+   "streamyfin": [
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/collections/[collectionId].tsx",
+    "app/(auth)/(tabs)/(libraries)/[libraryId].tsx",
+    "utils/errors.test.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/FilterViewModel.swift",
+    "Shared/ViewModels/ItemAdministration/ItemEditorViewModel/TagComponentEditor.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Filters2",
+  "operationId": "GetQueryFilters",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useQueryFilters.ts"
+   ],
+   "streamyfin": [
+    "utils/jellyfin/languageFilters.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/FilterViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Latest",
+  "operationId": "GetLatestMedia",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/legacy/features/libraries/api/useLatestMedia.ts",
+    "apps/modern/features/libraries/hooks/api/useSections.ts"
+   ],
+   "streamyfin": [
+    "components/home/Home.tsx",
+    "components/home/Home.tv.tsx",
+    "components/home/HomeHeroCarousel.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/LatestInLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/Apply/{itemId}",
+  "operationId": "ApplySearchCriteria",
+  "clients": {
+   "jellyfin-web": [
+    "components/itemidentifier/itemidentifier.js"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/IdentifyItemViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/Book",
+  "operationId": "GetBookRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/BoxSet",
+  "operationId": "GetBoxSetRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/IdentifyItemViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/Movie",
+  "operationId": "GetMovieRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/IdentifyItemViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/MusicAlbum",
+  "operationId": "GetMusicAlbumRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/MusicArtist",
+  "operationId": "GetMusicArtistRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/MusicVideo",
+  "operationId": "GetMusicVideoRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/Person",
+  "operationId": "GetPersonRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/IdentifyItemViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/Series",
+  "operationId": "GetSeriesRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/IdentifyItemViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/RemoteSearch/Trailer",
+  "operationId": "GetTrailerRemoteSearchResults",
+  "clients": {
+   "jellyfin-web": [
+    "utils/remoteSearch.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Root",
+  "operationId": "GetRootFolder",
+  "clients": {
+   "jellyfin-web": [
+    "components/metadataEditor/metadataEditor.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Suggestions",
+  "operationId": "GetSuggestions",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "streamyfin": [
+    "components/home/Home.tsx",
+    "components/home/Home.tv.tsx"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Items/{itemId}",
+  "operationId": "DeleteItem",
+  "clients": {
+   "streamyfin": [
+    "hooks/usePlaylistMutations.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/ItemEditorViewModel/ItemEditorViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}",
+  "operationId": "GetItem",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/legacy/controllers/itemDetails/index.js",
+    "components/itemidentifier/itemidentifier.js",
+    "components/metadataEditor/metadataEditor.js"
+   ],
+   "streamyfin": [
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/collections/[collectionId].tsx",
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/music/album/[albumId].tsx",
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/music/artist/[artistId].tsx"
+   ],
+   "swiftfin": [
+    "Shared/Services/UserSession/UserSession+Items.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{itemId}",
+  "operationId": "UpdateItem",
+  "clients": {
+   "jellyfin-web": [
+    "components/metadataEditor/metadataEditor.js"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/ItemEditorViewModel/ItemComponentEditorViewModel.swift",
+    "Shared/ViewModels/ItemAdministration/ItemEditorViewModel/ItemEditorViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/Ancestors",
+  "operationId": "GetAncestors",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useAncestors.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{itemId}/ContentType",
+  "operationId": "UpdateItemContentType",
+  "clients": {
+   "jellyfin-web": [
+    "components/metadataEditor/metadataEditor.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/ExternalIdInfos",
+  "operationId": "GetExternalIdInfos",
+  "clients": {
+   "jellyfin-web": [
+    "components/itemidentifier/itemidentifier.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/Images",
+  "operationId": "GetItemImageInfos",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/ImageViewModel/ItemImageViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Items/{itemId}/Images/{imageType}",
+  "operationId": "DeleteItemImage",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/ImageViewModel/ItemImageViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/Images/{imageType}",
+  "operationId": "GetItemImage",
+  "clients": {
+   "swiftfin": [
+    "Shared/Extensions/JellyfinAPI/BaseItemDto/BaseItemDto+Images.swift",
+    "Shared/Extensions/JellyfinAPI/BaseItemDto/BaseItemDto.swift",
+    "Shared/Extensions/JellyfinAPI/ImageInfo.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{itemId}/Images/{imageType}",
+  "operationId": "SetItemImage",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/ImageViewModel/ItemImageViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Items/{itemId}/Images/{imageType}/{imageIndex}",
+  "operationId": "DeleteItemImageByIndex",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/ImageViewModel/ItemImageViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/LocalTrailers",
+  "operationId": "GetLocalTrailers",
+  "clients": {
+   "swiftfin": [
+    "Shared/Objects/Libraries/LocalTrailersLibrary.swift",
+    "Shared/Services/UserSession/UserSessionManager+SocketCommands.swift",
+    "Shared/Views/ItemContentGroupView/ItemContentGroupProvider.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/MetadataEditor",
+  "operationId": "GetMetadataEditorInfo",
+  "clients": {
+   "jellyfin-web": [
+    "components/metadataEditor/metadataEditor.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/PlaybackInfo",
+  "operationId": "GetPlaybackInfo",
+  "clients": {
+   "streamyfin": [
+    "utils/jellyfin/media/getPlaybackUrl.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{itemId}/PlaybackInfo",
+  "operationId": "GetPostedPlaybackInfo",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "components/playback/playbackmanager.js"
+   ],
+   "streamyfin": [
+    "utils/jellyfin/audio/getAudioStreamUrl.ts",
+    "utils/jellyfin/media/getStreamUrl.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaPlayerItem/MediaPlayerItemResolver.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{itemId}/Refresh",
+  "operationId": "RefreshItem",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/ItemEditorViewModel/ItemEditorViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/RemoteImages",
+  "operationId": "GetRemoteImages",
+  "clients": {
+   "swiftfin": [
+    "Shared/Objects/Libraries/RemoteImageLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{itemId}/RemoteImages/Download",
+  "operationId": "DownloadRemoteImage",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/ImageViewModel/ItemImageViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/RemoteImages/Providers",
+  "operationId": "GetRemoteImageProviders",
+  "clients": {
+   "swiftfin": [
+    "Shared/Objects/Libraries/RemoteImageProvidersLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/RemoteSearch/Subtitles/{language}",
+  "operationId": "SearchRemoteSubtitles",
+  "clients": {
+   "jellyfin-web": [
+    "components/subtitleeditor/subtitleeditor.js"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/ItemSubtitlesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{itemId}/RemoteSearch/Subtitles/{subtitleId}",
+  "operationId": "DownloadRemoteSubtitles",
+  "clients": {
+   "jellyfin-web": [
+    "components/subtitleeditor/subtitleeditor.js"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/ItemSubtitlesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/Similar",
+  "operationId": "GetSimilarItems",
+  "clients": {
+   "streamyfin": [
+    "hooks/useSimilarItems.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/SimilarItemsLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/SpecialFeatures",
+  "operationId": "GetSpecialFeatures",
+  "clients": {
+   "swiftfin": [
+    "Shared/Objects/Libraries/SpecialFeaturesLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/ThemeMedia",
+  "operationId": "GetThemeMedia",
+  "clients": {
+   "jellyfin-web": [
+    "components/themeMediaPlayer.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{itemId}/ThemeSongs",
+  "operationId": "GetThemeSongs",
+  "clients": {
+   "streamyfin": [
+    "hooks/useTVThemeMusic.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Libraries/AvailableOptions",
+  "operationId": "GetLibraryOptionsInfo",
+  "clients": {
+   "jellyfin-web": [
+    "components/libraryoptionseditor/libraryoptionseditor.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Library/MediaFolders",
+  "operationId": "GetMediaFolders",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/useLibraryMediaFolders.ts",
+    "apps/dashboard/features/users/components/Access.tsx",
+    "scripts/editorsidebar.js"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Users/ServerUserAdminViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Library/VirtualFolders",
+  "operationId": "RemoveVirtualFolder",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/libraries/api/useRemoveVirtualFolder.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Library/VirtualFolders",
+  "operationId": "GetVirtualFolders",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/libraries/api/useVirtualFolders.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Library/VirtualFolders/Name",
+  "operationId": "RenameVirtualFolder",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/libraries/api/useRenameVirtualFolder.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveStreams/Close",
+  "operationId": "CloseLiveStream",
+  "clients": {
+   "streamyfin": [
+    "utils/jellyfin/media/closeLiveStream.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaPlayerItem/MediaPlayerItemResolver.swift",
+    "Shared/Objects/MediaPlayerManager/MediaProgressReporter.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveStreams/Open",
+  "operationId": "OpenLiveStream",
+  "clients": {
+   "jellyfin-web": [
+    "components/playback/playbackmanager.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/ChannelMappingOptions",
+  "operationId": "GetChannelMappingOptions",
+  "clients": {
+   "jellyfin-web": [
+    "components/channelMapper/channelMapper.js"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveTv/ChannelMappings",
+  "operationId": "SetChannelMapping",
+  "clients": {
+   "jellyfin-web": [
+    "components/channelMapper/channelMapper.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Channels",
+  "operationId": "GetLiveTvChannels",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useItemsViewByType.ts"
+   ],
+   "streamyfin": [
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/livetv/channels.tsx",
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/livetv/guide.tsx",
+    "components/library/LibraryItemCard.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/EPGChannelsLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/LiveTv/ListingProviders",
+  "operationId": "DeleteListingProvider",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/livetv/api/useDeleteProvider.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveTv/ListingProviders",
+  "operationId": "AddListingProvider",
+  "clients": {
+   "jellyfin-web": [
+    "components/tvproviders/schedulesdirect.js",
+    "components/tvproviders/xmltv.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/ListingProviders/Default",
+  "operationId": "GetDefaultListingProvider",
+  "clients": {
+   "jellyfin-web": [
+    "components/tvproviders/xmltv.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/ListingProviders/Lineups",
+  "operationId": "GetLineups",
+  "clients": {
+   "jellyfin-web": [
+    "components/tvproviders/schedulesdirect.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/ListingProviders/SchedulesDirect/Countries",
+  "operationId": "GetSchedulesDirectCountries",
+  "clients": {
+   "jellyfin-web": [
+    "components/tvproviders/schedulesdirect.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Programs",
+  "operationId": "GetLiveTvPrograms",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useSections.ts"
+   ],
+   "streamyfin": [
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/livetv/programs.tsx",
+    "components/livetv/TVLiveTVPage.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/ChannelScheduleLibrary.swift",
+    "Shared/Objects/Libraries/ProgramsLibrary.swift",
+    "Shared/ViewModels/EPGViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveTv/Programs",
+  "operationId": "GetPrograms",
+  "clients": {
+   "streamyfin": [
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/livetv/guide.tsx",
+    "components/livetv/TVLiveTVGuide.tsx"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Programs/Recommended",
+  "operationId": "GetRecommendedPrograms",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/features/liveTv/api/useRecommendedPrograms.ts",
+    "apps/modern/features/libraries/hooks/api/useSections.ts"
+   ],
+   "streamyfin": [
+    "app/(auth)/(tabs)/(home,libraries,search,more,tv-favorites,tv-watchlists)/livetv/programs.tsx",
+    "components/livetv/TVLiveTVPage.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/RecommendedProgramsLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Programs/{programId}",
+  "operationId": "GetProgram",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Recordings",
+  "operationId": "GetRecordings",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/features/liveTv/api/useRecordings.ts",
+    "apps/modern/features/libraries/hooks/api/useSections.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/RecordingsLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Recordings/Folders",
+  "operationId": "GetRecordingFolders",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useSections.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/SeriesTimers",
+  "operationId": "GetSeriesTimers",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useItemsViewByType.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveTv/SeriesTimers",
+  "operationId": "CreateSeriesTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/LiveTv/SeriesTimers/{timerId}",
+  "operationId": "CancelSeriesTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/SeriesTimers/{timerId}",
+  "operationId": "GetSeriesTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveTv/SeriesTimers/{timerId}",
+  "operationId": "UpdateSeriesTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Timers",
+  "operationId": "GetTimers",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useTimers.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/ScheduledRecordingsLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveTv/Timers",
+  "operationId": "CreateTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Timers/Defaults",
+  "operationId": "GetDefaultTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/LiveTv/Timers/{timerId}",
+  "operationId": "CancelTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Timers/{timerId}",
+  "operationId": "GetTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveTv/Timers/{timerId}",
+  "operationId": "UpdateTimer",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/RecordingTimerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/LiveTv/TunerHosts",
+  "operationId": "DeleteTunerHost",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/livetv/api/useDeleteTuner.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/LiveTv/TunerHosts",
+  "operationId": "AddTunerHost",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/controllers/livetvtuner.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/TunerHosts/Types",
+  "operationId": "GetTunerHostTypes",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/controllers/livetvtuner.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Tuners/Discover",
+  "operationId": "DiscoverTuners",
+  "clients": {
+   "jellyfin-web": [
+    "components/tunerPicker.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Localization/Countries",
+  "operationId": "GetCountries",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/libraries/api/useCountries.ts",
+    "components/libraryoptionseditor/libraryoptionseditor.js"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/CountryLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Localization/Cultures",
+  "operationId": "GetCultures",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/libraries/api/useCultures.ts",
+    "components/libraryoptionseditor/libraryoptionseditor.js",
+    "components/subtitleeditor/subtitleeditor.js"
+   ],
+   "streamyfin": [
+    "hooks/useMediaPreferences.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/CultureLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Localization/Options",
+  "operationId": "GetLocalizationOptions",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/settings/api/useLocalizationOptions.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Localization/ParentalRatings",
+  "operationId": "GetParentalRatings",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/useParentalRatings.ts",
+    "apps/dashboard/features/users/components/ParentalControl.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/ParentalRatingLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/MediaSegments/{itemId}",
+  "operationId": "GetItemSegments",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/legacy/features/playback/utils/mediaSegmentManager.ts"
+   ],
+   "streamyfin": [
+    "utils/segments.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaSegmentObserver.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Movies/Recommendations",
+  "operationId": "GetMovieRecommendations",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useMovieRecommendations.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Packages",
+  "operationId": "GetPackages",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/usePackages.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Packages/Installed/{name}",
+  "operationId": "InstallPackage",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/useInstallPackage.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginDetailsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Packages/{name}",
+  "operationId": "GetPackageInfo",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/usePackageInfo.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Persons",
+  "operationId": "GetPersons",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/features/search/api/usePeopleSearch.ts",
+    "apps/modern/features/libraries/hooks/api/useItemsViewByType.ts"
+   ],
+   "streamyfin": [
+    "utils/jellyfin/search.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/PeopleLibrary.swift",
+    "Shared/ViewModels/ItemAdministration/ItemEditorViewModel/PeopleComponentEditor.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Playback/BitrateTest",
+  "operationId": "GetBitrateTestBytes",
+  "clients": {
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaPlayerItem/MediaPlayerItemResolver.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Playlists",
+  "operationId": "CreatePlaylist",
+  "clients": {
+   "jellyfin-web": [
+    "components/playlisteditor/playlisteditor.ts"
+   ],
+   "streamyfin": [
+    "hooks/usePlaylistMutations.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Playlists/{playlistId}",
+  "operationId": "GetPlaylist",
+  "clients": {
+   "jellyfin-web": [
+    "components/playlisteditor/playlisteditor.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Playlists/{playlistId}",
+  "operationId": "UpdatePlaylist",
+  "clients": {
+   "jellyfin-web": [
+    "components/playlisteditor/playlisteditor.ts"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Playlists/{playlistId}/Items",
+  "operationId": "RemoveItemFromPlaylist",
+  "clients": {
+   "jellyfin-web": [
+    "components/itemContextMenu.js"
+   ],
+   "streamyfin": [
+    "hooks/usePlaylistMutations.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Playlists/{playlistId}/Items",
+  "operationId": "GetPlaylistItems",
+  "clients": {
+   "jellyfin-web": [
+    "scripts/playlistViewer.js"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Playlists/{playlistId}/Items",
+  "operationId": "AddItemToPlaylist",
+  "clients": {
+   "jellyfin-web": [
+    "components/playlisteditor/playlisteditor.ts"
+   ],
+   "streamyfin": [
+    "hooks/usePlaylistMutations.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Playlists/{playlistId}/Items/{itemId}/Move/{newIndex}",
+  "operationId": "MoveItem",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useMovePlaylistItem.ts",
+    "components/itemContextMenu.js",
+    "elements/emby-itemscontainer/emby-itemscontainer.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Playlists/{playlistId}/Users/{userId}",
+  "operationId": "GetPlaylistUser",
+  "clients": {
+   "jellyfin-web": [
+    "components/itemHelper.js",
+    "components/playlisteditor/playlisteditor.ts",
+    "components/shortcuts.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Plugins",
+  "operationId": "GetPlugins",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/usePlugins.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginDetailsViewModel.swift",
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Plugins/{pluginId}/Manifest",
+  "operationId": "GetPluginManifest",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginDetailsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Plugins/{pluginId}/{version}",
+  "operationId": "UninstallPluginByVersion",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/useUninstallPlugin.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginDetailsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Plugins/{pluginId}/{version}/Disable",
+  "operationId": "DisablePlugin",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/useDisablePlugin.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginDetailsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Plugins/{pluginId}/{version}/Enable",
+  "operationId": "EnablePlugin",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/useEnablePlugin.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginDetailsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Plugins/{pluginId}/{version}/Image",
+  "operationId": "GetPluginImage",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginDetailsViewModel+Poster.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/QuickConnect/Authorize",
+  "operationId": "AuthorizeQuickConnect",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/routes/quickConnect/index.tsx"
+   ],
+   "streamyfin": [
+    "components/settings/QuickConnect.tsx",
+    "utils/jellyfin/quickConnect.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/QuickConnectAuthorizeViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Connect",
+  "operationId": "GetQuickConnectState",
+  "clients": {
+   "findroid": [
+    "setup/src/main/java/dev/jdtech/jellyfin/setup/data/SetupRepositoryImpl.kt"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Enabled",
+  "operationId": "GetQuickConnectEnabled",
+  "clients": {
+   "findroid": [
+    "setup/src/main/java/dev/jdtech/jellyfin/setup/data/SetupRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "hooks/useQuickConnect.ts"
+   ],
+   "streamyfin": [
+    "utils/jellyfin/quickConnect.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/UserSignInViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/QuickConnect/Initiate",
+  "operationId": "InitiateQuickConnect",
+  "clients": {
+   "findroid": [
+    "setup/src/main/java/dev/jdtech/jellyfin/setup/data/SetupRepositoryImpl.kt"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Repositories",
+  "operationId": "GetRepositories",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/useRepositories.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginRepositoriesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Repositories",
+  "operationId": "SetRepositories",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/useSetRepositories.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginRepositoriesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ScheduledTasks",
+  "operationId": "GetTasks",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/tasks/api/useTasks.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Tasks/ServerTasksViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/ScheduledTasks/Running/{taskId}",
+  "operationId": "StopTask",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/tasks/api/useStopTask.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Tasks/ServerTaskViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ScheduledTasks/Running/{taskId}",
+  "operationId": "StartTask",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/tasks/api/useStartTask.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Tasks/ServerTaskViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/ScheduledTasks/{taskId}",
+  "operationId": "GetTask",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/tasks/api/useTask.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/ScheduledTasks/{taskId}/Triggers",
+  "operationId": "UpdateTask",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/tasks/api/useUpdateTask.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Tasks/ServerTaskViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Sessions",
+  "operationId": "GetSessions",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/sessions/api/useSessions.ts"
+   ],
+   "streamyfin": [
+    "app/_layout.tsx",
+    "hooks/useSessions.ts",
+    "hooks/useTranscodingProgress.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Sessions/ActiveSessionsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Capabilities",
+  "operationId": "PostCapabilities",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Capabilities/Full",
+  "operationId": "PostFullCapabilities",
+  "clients": {
+   "streamyfin": [
+    "e2e/suites/syncplay/harness.ts",
+    "providers/PlaySettingsProvider.tsx",
+    "providers/WebSocketProvider.tsx"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Logout",
+  "operationId": "ReportSessionEnded",
+  "clients": {
+   "streamyfin": [
+    "e2e/suites/syncplay/harness.ts",
+    "utils/jellyfin/endSession.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Playing",
+  "operationId": "ReportPlaybackStart",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "streamyfin": [
+    "app/(auth)/player/direct-player.tsx",
+    "providers/MusicPlayerProvider.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaProgressReporter.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Playing/Progress",
+  "operationId": "ReportPlaybackProgress",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "streamyfin": [
+    "hooks/usePlaybackManager.ts",
+    "providers/MusicPlayerProvider.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaProgressReporter.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Playing/Stopped",
+  "operationId": "ReportPlaybackStopped",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "streamyfin": [
+    "app/(auth)/player/direct-player.tsx",
+    "providers/MusicPlayerProvider.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaProgressReporter.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/{sessionId}/Command",
+  "operationId": "SendFullGeneralCommand",
+  "clients": {
+   "streamyfin": [
+    "components/sessions/SessionModeControls.tsx"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/{sessionId}/Command/{command}",
+  "operationId": "SendGeneralCommand",
+  "clients": {
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Sessions/SessionViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/{sessionId}/Message",
+  "operationId": "SendMessageCommand",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/sessions/api/useSendMessage.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Sessions/SessionViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/{sessionId}/Playing",
+  "operationId": "Play",
+  "clients": {
+   "streamyfin": [
+    "components/PlayInRemoteSession.tsx"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Sessions/SessionViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/{sessionId}/Playing/{command}",
+  "operationId": "SendPlaystateCommand",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/sessions/api/usePlayPauseSession.ts"
+   ],
+   "streamyfin": [
+    "app/(auth)/(tabs)/(more)/sessions/index.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Extensions/JellyfinAPI/SessionInfoDto+Poster.swift",
+    "Shared/ViewModels/AdminDashboard/Sessions/SessionViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/{sessionId}/System/{command}",
+  "operationId": "SendSystemCommand",
+  "clients": {
+   "streamyfin": [
+    "app/(auth)/(tabs)/(more)/sessions/index.tsx"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/NextUp",
+  "operationId": "GetNextUp",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/legacy/features/libraries/api/useNextUp.ts",
+    "apps/modern/features/libraries/hooks/api/useSections.ts"
+   ],
+   "streamyfin": [
+    "components/home/Home.tsx",
+    "components/home/Home.tv.tsx",
+    "components/home/HomeHeroCarousel.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/NextUpLibrary.swift",
+    "Shared/Views/ItemContentGroupView/ItemContentGroupProvider.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/Upcoming",
+  "operationId": "GetUpcomingEpisodes",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useUpcomingEpisodes.ts"
+   ],
+   "streamyfin": [
+    "hooks/useUpcomingEpisodes.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{seriesId}/Episodes",
+  "operationId": "GetEpisodes",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "streamyfin": [
+    "components/ItemContent.tv.tsx",
+    "components/series/SeasonEpisodesCarousel.tsx",
+    "components/series/SeasonPicker.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/EpisodeLibrary.swift",
+    "Shared/Objects/MediaPlayerManager/Supplements/EpisodeMediaPlayerQueue.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{seriesId}/Seasons",
+  "operationId": "GetSeasons",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "streamyfin": [
+    "components/series/SeasonPicker.tsx",
+    "components/series/TVSeriesPage.tsx",
+    "components/video-player/controls/EpisodeList.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/SeasonLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Studios",
+  "operationId": "GetStudios",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/controllers/favorites.js",
+    "apps/legacy/features/search/api/useStudiosSearch.ts",
+    "apps/modern/features/libraries/hooks/api/useItemsViewByType.ts"
+   ],
+   "streamyfin": [
+    "utils/jellyfin/search.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/ItemEditorViewModel/StudioComponentEditor.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/SyncPlay/Join",
+  "operationId": "SyncPlayJoinGroup",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/syncPlay/hooks/api/useJoinSyncPlayGroup.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/SyncPlay/Leave",
+  "operationId": "SyncPlayLeaveGroup",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/syncPlay/hooks/api/useLeaveSyncPlayGroup.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/SyncPlay/List",
+  "operationId": "SyncPlayGetGroups",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/syncPlay/hooks/api/useSyncPlayGroups.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/SyncPlay/New",
+  "operationId": "SyncPlayCreateGroup",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/syncPlay/hooks/api/useCreateSyncPlayGroup.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/ActivityLog/Entries",
+  "operationId": "GetLogEntries",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/activity/api/useLogEntries.ts"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/ServerActivityLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Configuration",
+  "operationId": "GetConfiguration",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/routes/libraries/display.tsx",
+    "apps/dashboard/routes/libraries/metadata.tsx",
+    "apps/dashboard/routes/logs/index.tsx"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/System/Configuration",
+  "operationId": "UpdateConfiguration",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/routes/libraries/display.tsx",
+    "apps/dashboard/routes/libraries/metadata.tsx",
+    "apps/dashboard/routes/logs/index.tsx"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Configuration/{key}",
+  "operationId": "GetNamedConfiguration",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/controllers/livetvtuner.js",
+    "apps/dashboard/features/users/api/useNetworkConfig.ts",
+    "components/tvproviders/schedulesdirect.js"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/System/Configuration/{key}",
+  "operationId": "UpdateNamedConfiguration",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/routes/branding/index.tsx",
+    "apps/dashboard/routes/libraries/display.tsx",
+    "apps/dashboard/routes/libraries/nfo.tsx"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Endpoint",
+  "operationId": "GetEndpointInfo",
+  "clients": {
+   "jellyfin-web": [
+    "utils/bitrateTest.ts"
+   ],
+   "streamyfin": [
+    "utils/jellyfin/bitrateTest.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Info",
+  "operationId": "GetSystemInfo",
+  "clients": {
+   "jellyfin-web": [
+    "hooks/useSystemInfo.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Info/Public",
+  "operationId": "GetPublicSystemInfo",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt",
+    "setup/src/main/java/dev/jdtech/jellyfin/setup/presentation/addresses/ServerAddressesViewModel.kt"
+   ],
+   "jellyfin-web": [
+    "apps/dashboard/routes/backups/index.tsx"
+   ],
+   "streamyfin": [
+    "components/home/StreamystatsPromotedWatchlists.tsx",
+    "components/home/StreamystatsPromotedWatchlists.tv.tsx",
+    "components/home/StreamystatsRecommendations.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Services/ServerConnectionManager.swift",
+    "Shared/SwiftfinStore/SwiftfinStore+ServerState.swift",
+    "Shared/ViewModels/ConnectToServerViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Info/Storage",
+  "operationId": "GetSystemStorage",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/storage/api/useSystemStorage.ts"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Logs",
+  "operationId": "GetServerLogs",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/logs/api/useServerLogs.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/ServerLogs/ServerLogsViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Logs/Log",
+  "operationId": "GetLogFile",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/logs/api/useServerLog.ts"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/System/Restart",
+  "operationId": "RestartApplication",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/system/api/useRestartServer.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Tasks/ServerTasksViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/System/Shutdown",
+  "operationId": "ShutdownApplication",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/system/api/useShutdownServer.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Tasks/ServerTasksViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/UserFavoriteItems/{itemId}",
+  "operationId": "UnmarkFavoriteItem",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useToggleFavorite.ts"
+   ],
+   "swiftfin": [
+    "Shared/Services/UserSession/UserSession+Items.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/UserFavoriteItems/{itemId}",
+  "operationId": "MarkFavoriteItem",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useToggleFavorite.ts"
+   ],
+   "swiftfin": [
+    "Shared/Services/UserSession/UserSession+Items.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/UserImage",
+  "operationId": "DeleteUserImage",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/routes/user/userprofile.tsx"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ImageViewModel/UserImageViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/UserImage",
+  "operationId": "GetUserImage",
+  "clients": {
+   "swiftfin": [
+    "Shared/Extensions/JellyfinAPI/UserDto.swift",
+    "Shared/SwiftfinStore/SwiftinStore+UserState.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/UserImage",
+  "operationId": "PostUserImage",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/routes/user/userprofile.tsx"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ImageViewModel/UserImageViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/UserItems/Resume",
+  "operationId": "GetResumeItems",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/legacy/features/libraries/api/useResumeItems.ts",
+    "apps/modern/features/libraries/hooks/api/useSections.ts"
+   ],
+   "streamyfin": [
+    "components/home/Home.tsx",
+    "components/home/Home.tv.tsx",
+    "components/home/HomeHeroCarousel.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/ResumeItemsLibrary.swift",
+    "Shared/Views/ItemContentGroupView/ItemContentGroupProvider.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/UserItems/{itemId}/UserData",
+  "operationId": "UpdateItemUserData",
+  "clients": {
+   "findroid": [
+    "core/src/main/java/dev/jdtech/jellyfin/work/SyncWorker.kt"
+   ],
+   "streamyfin": [
+    "hooks/useTwoWaySync.ts"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/UserPlayedItems/{itemId}",
+  "operationId": "MarkUnplayedItem",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useTogglePlayed.ts"
+   ],
+   "streamyfin": [
+    "hooks/usePlaybackManager.ts"
+   ],
+   "swiftfin": [
+    "Shared/Services/UserSession/UserSession+Items.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/UserPlayedItems/{itemId}",
+  "operationId": "MarkPlayedItem",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/modern/features/libraries/hooks/api/useTogglePlayed.ts"
+   ],
+   "streamyfin": [
+    "hooks/usePlaybackManager.ts"
+   ],
+   "swiftfin": [
+    "Shared/Services/UserSession/UserSession+Items.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/UserViews",
+  "operationId": "GetUserViews",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "hooks/api/useUserViews.ts"
+   ],
+   "streamyfin": [
+    "app/(auth)/(tabs)/(more)/settings/appearance/hide-libraries/page.tsx",
+    "app/(auth)/(tabs)/(more)/settings/hide-libraries/page.tsx",
+    "components/home/Home.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/UserViewLibrary.swift",
+    "Shared/ViewModels/ContentGroupViewModel/DefaultContentGroupProvider.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/UserViews/GroupingOptions",
+  "operationId": "GetGroupingOptions",
+  "clients": {
+   "jellyfin-web": [
+    "components/homeScreenSettings/homeScreenSettings.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Users",
+  "operationId": "GetUsers",
+  "clients": {
+   "jellyfin-web": [
+    "hooks/useUsers.ts"
+   ],
+   "streamyfin": [
+    "components/settings/QuickConnect.tsx"
+   ],
+   "swiftfin": [
+    "Shared/Objects/Libraries/ServerUsersLibrary.swift",
+    "Shared/ViewModels/AdminDashboard/Users/ServerUsersViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users",
+  "operationId": "UpdateUser",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/useUpdateUser.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Users/ServerUserAdminViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users/AuthenticateByName",
+  "operationId": "AuthenticateUserByName",
+  "clients": {
+   "findroid": [
+    "setup/src/main/java/dev/jdtech/jellyfin/setup/data/SetupRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "apps/legacy/controllers/session/login/index.js"
+   ],
+   "streamyfin": [
+    "e2e/suites/syncplay/harness.ts",
+    "providers/JellyfinProvider.tsx"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users/AuthenticateWithQuickConnect",
+  "operationId": "AuthenticateWithQuickConnect",
+  "clients": {
+   "findroid": [
+    "setup/src/main/java/dev/jdtech/jellyfin/setup/data/SetupRepositoryImpl.kt"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users/Configuration",
+  "operationId": "UpdateUserConfiguration",
+  "clients": {
+   "jellyfin-web": [
+    "apps/modern/features/preferences/hooks/useDisplaySettings.ts"
+   ],
+   "streamyfin": [
+    "hooks/useMediaPreferences.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Users/ServerUserAdminViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users/ForgotPassword",
+  "operationId": "ForgotPassword",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/routes/session/forgotPassword/index.tsx"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users/ForgotPassword/Pin",
+  "operationId": "ForgotPasswordPin",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/controllers/session/resetPassword/index.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Users/Me",
+  "operationId": "GetCurrentUser",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "streamyfin": [
+    "e2e/suites/syncplay/controller-integration.ts",
+    "hooks/useMediaPreferences.ts",
+    "providers/JellyfinProvider.tsx"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users/New",
+  "operationId": "CreateUserByName",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/useCreateUser.ts"
+   ],
+   "streamyfin": [
+    "e2e/suites/syncplay/controller-integration.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Users/AddServerUserViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users/Password",
+  "operationId": "UpdateUserPassword",
+  "clients": {
+   "jellyfin-web": [
+    "components/dashboard/users/UserPasswordForm.tsx"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ResetUserPasswordViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Users/Public",
+  "operationId": "GetPublicUsers",
+  "clients": {
+   "findroid": [
+    "setup/src/main/java/dev/jdtech/jellyfin/setup/data/SetupRepositoryImpl.kt"
+   ],
+   "jellyfin-web": [
+    "hooks/api/usePublicUsers.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/UserSignInViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Users/{userId}",
+  "operationId": "DeleteUser",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/useDeleteUser.ts"
+   ],
+   "streamyfin": [
+    "e2e/suites/syncplay/harness.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Users/ServerUsersViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Users/{userId}",
+  "operationId": "GetUserById",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/components/Access.tsx",
+    "apps/dashboard/features/users/components/ParentalControl.tsx",
+    "apps/modern/features/preferences/hooks/useDisplaySettings.ts"
+   ],
+   "swiftfin": [
+    "Shared/Services/UserSession/UserSession+Users.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Users/{userId}/Policy",
+  "operationId": "UpdateUserPolicy",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/users/api/useUpdateUserPolicy.ts",
+    "apps/dashboard/features/users/components/Access.tsx",
+    "apps/dashboard/features/users/components/ParentalControl.tsx"
+   ],
+   "streamyfin": [
+    "e2e/suites/syncplay/controller-integration.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Users/ServerUserAdminViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Videos/MergeVersions",
+  "operationId": "MergeVersions",
+  "clients": {
+   "jellyfin-web": [
+    "components/multiSelect/multiSelect.js"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{itemId}/AdditionalParts",
+  "operationId": "GetAdditionalPart",
+  "clients": {
+   "swiftfin": [
+    "Shared/Objects/Libraries/AdditionalPartsLibrary.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Videos/{itemId}/AlternateSources",
+  "operationId": "DeleteAlternateSources",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/controllers/itemDetails/index.js"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Videos/{itemId}/Subtitles",
+  "operationId": "UploadSubtitle",
+  "clients": {
+   "jellyfin-web": [
+    "components/subtitleuploader/subtitleuploader.js"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/ItemSubtitlesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/Videos/{itemId}/Subtitles/{index}",
+  "operationId": "DeleteSubtitle",
+  "clients": {
+   "jellyfin-web": [
+    "components/subtitleeditor/subtitleeditor.js"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/ItemAdministration/ItemSubtitlesViewModel.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{itemId}/Trickplay/{width}/{index}.jpg",
+  "operationId": "GetTrickplayTileImage",
+  "clients": {
+   "findroid": [
+    "data/src/main/java/dev/jdtech/jellyfin/repository/JellyfinRepositoryImpl.kt"
+   ],
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/PreviewImageProvider.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{itemId}/stream",
+  "operationId": "GetVideoStream",
+  "clients": {
+   "swiftfin": [
+    "Shared/Objects/MediaPlayerManager/MediaPlayerItem/MediaPlayerItemResolver.swift"
+   ]
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/web/ConfigurationPages",
+  "operationId": "GetConfigurationPages",
+  "clients": {
+   "jellyfin-web": [
+    "apps/dashboard/features/plugins/api/useConfigurationPages.ts"
+   ],
+   "swiftfin": [
+    "Shared/ViewModels/AdminDashboard/Plugins/PluginDetailsViewModel.swift"
+   ]
+  }
+ }
+]

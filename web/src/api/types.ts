@@ -1,0 +1,265 @@
+export type MediaType = 'movie' | 'show';
+
+export type Resolution = '4K' | '1080p' | '720p';
+
+export type HdrFormat = 'Dolby Vision' | 'HDR10+' | 'HDR10' | 'SDR';
+
+export type VideoCodec = 'HEVC' | 'AV1' | 'H.264';
+
+export type AudioFormat = 'Dolby Atmos' | 'DTS-HD MA' | 'TrueHD 7.1' | 'EAC3 5.1' | 'AAC 5.1';
+
+export type ContainerFormat = 'MKV' | 'MP4' | 'MOV';
+
+export interface AudioTrack {
+  id: string;
+  language: string;
+  languageCode: string;
+  codec: AudioFormat;
+  channels: string;
+  title: string;
+  isDefault?: boolean;
+  directPlay: boolean;
+}
+
+export interface SubtitleTrack {
+  id: string;
+  language: string;
+  languageCode: string;
+  format: 'SRT' | 'ASS' | 'PGS' | 'WebVTT';
+  title: string;
+  isForced?: boolean;
+  isDefault?: boolean;
+}
+
+/** One text subtitle cue from `GET /api/v1/subtitles/{trackId}` (times in milliseconds). */
+export interface SubtitleCue {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface CastMember {
+  id: string;
+  name: string;
+  role: string;
+  character?: string;
+  isDirectorOrCreator?: boolean;
+  initials: string;
+  tone: string;
+}
+
+export interface TechnicalSpecs {
+  resolution: Resolution;
+  width: number;
+  height: number;
+  hdr: HdrFormat;
+  videoCodec: VideoCodec;
+  audioFormat: AudioFormat;
+  audioChannels: string;
+  container: ContainerFormat;
+  bitrateMbps: number;
+  fileSizeGb: number;
+  directPlay: boolean;
+  filePath: string;
+}
+
+export interface Episode {
+  id: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  synopsis: string;
+  durationSeconds: number;
+  progressSeconds?: number;
+  /** Set by the server: finished or marked as watched. */
+  watched?: boolean;
+  /** The episode's own image (TMDB still or local thumbnail); falls back to the series image. */
+  stillUrl?: string;
+}
+
+/** Where to pick up a title shown in the home hero carousel. */
+export interface HeroResume {
+  /** The episode to resume, when the title is a series. */
+  episodeId?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  episodeTitle?: string;
+  positionSeconds: number;
+  durationSeconds: number;
+}
+
+export interface ArtPalette {
+  /** Base deep cinema color */
+  base: string;
+  /** Secondary atmospheric color */
+  mid: string;
+  /** Subtle cinema highlight tone */
+  highlight: string;
+  /** Subtle monochrome/warm tint for poster horizon */
+  horizon: string;
+  /** Optional editorial motif for poster/backdrop */
+  motif: 'dune' | 'noir' | 'horizon' | 'monolith' | 'cosmos' | 'studio' | 'vault' | 'orbit';
+}
+
+export interface MediaItem {
+  id: string;
+  type: MediaType;
+  title: string;
+  tagline: string;
+  year: number;
+  /** Full release / first-air date, ISO `YYYY-MM-DD`, when the server knows it. */
+  releaseDate?: string;
+  runtimeMinutes: number;
+  durationSeconds: number;
+  progressSeconds?: number;
+  /** Set by the server: finished or marked as watched (a series: every episode). */
+  watched?: boolean;
+  rating: string;
+  score: number;
+  genres: string[];
+  synopsis: string;
+  addedAt: string;
+  featured?: boolean;
+  seasonCount?: number;
+  episodeCount?: number;
+  episodes?: Episode[];
+  collectionIds: string[];
+  backdropUrl?: string;
+  posterUrl?: string;
+  logoUrl?: string;
+  streamUrl?: string;
+  hlsUrl?: string;
+  art: ArtPalette;
+  specs: TechnicalSpecs;
+  audioTracks: AudioTrack[];
+  subtitleTracks: SubtitleTrack[];
+  cast: CastMember[];
+}
+
+export interface Collection {
+  id: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  itemIds: string[];
+  art: ArtPalette;
+  backdropUrl?: string;
+  /** ISO 8601; absent in the offline preview. */
+  updatedAt?: string;
+}
+
+export interface LibraryFolder {
+  id: string;
+  name: string;
+  type: MediaType;
+  path: string;
+  itemCount: number;
+  lastScannedAt: string;
+  isScanning?: boolean;
+}
+
+export interface AdminAccount {
+  username: string;
+  role: 'Administrator';
+  createdAt: string;
+}
+
+export interface ServerStatus {
+  version: string;
+  uptime: string;
+  directPlayReady: boolean;
+  telemetryEnabled: false;
+  ramUsageMb: number;
+  probeEngine: string;
+  onboardingCompleted: boolean;
+  apiConnected: boolean;
+  account: AdminAccount;
+}
+
+/** Signed-in user as returned by `GET /api/v1/auth/me` and `POST /api/v1/auth/login`. */
+export interface SessionUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: 'admin' | 'member';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OnboardingPayload {
+  username: string;
+  password: string;
+  libraryName: string;
+  libraryType: MediaType;
+  libraryPath: string;
+}
+
+export interface CreateLibraryPayload {
+  name: string;
+  type: MediaType;
+  path: string;
+}
+
+export interface MetadataSettings {
+  tmdbConfigured: boolean;
+}
+
+/**
+ * Guarantees Director / Creator always appears first in any cast row.
+ */
+export function orderCastWithDirectorFirst(cast: CastMember[]): CastMember[] {
+  const directors: CastMember[] = [];
+  const others: CastMember[] = [];
+
+  for (const member of cast) {
+    const roleLower = member.role.toLowerCase();
+    if (
+      member.isDirectorOrCreator ||
+      roleLower === 'director' ||
+      roleLower === 'creator' ||
+      roleLower.includes('director') ||
+      roleLower.includes('creator')
+    ) {
+      directors.push(member);
+    } else {
+      others.push(member);
+    }
+  }
+
+  return [...directors, ...others];
+}
+
+export function formatDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function formatRuntime(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
+export function formatRemaining(durationSeconds: number, progressSeconds: number): string {
+  const remainingMinutes = Math.max(1, Math.round((durationSeconds - progressSeconds) / 60));
+  if (remainingMinutes >= 60) {
+    const h = Math.floor(remainingMinutes / 60);
+    const m = remainingMinutes % 60;
+    return m > 0 ? `${h}h ${m}m left` : `${h}h left`;
+  }
+  return `${remainingMinutes}m left`;
+}
+
+/** One slide of the home hero carousel (`GET /home/featured`). */
+export interface HeroItem extends MediaItem {
+  resume?: HeroResume;
+}

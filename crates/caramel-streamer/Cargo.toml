@@ -5,7 +5,20 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+axum.workspace = true
 caramel-core = { path = "../caramel-core" }
+dolby_vision.workspace = true
+filmcraft-ac3.workspace = true
+opus-pure.workspace = true
+tokio = { workspace = true, default-features = false, features = ["fs", "io-util", "rt"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

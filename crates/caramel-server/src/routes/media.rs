@@ -1,0 +1,607 @@
+//! Media catalog, home feed, FTS5 search, collections, and watch progress endpoints.
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use caramel_core::{MediaItem, MediaKind, WatchProgress};
+use chrono::Utc;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::auth::{AuthUser, OptionalAuthUser};
+use crate::dto::{
+    CollectionDto, ContinueWatchingItemDto, EpisodeDto, HeroItemDto, HeroResumeDto, HomeResponse,
+    MediaDetailDto, MediaSummaryDto, build_media_summary, parse_media_kind,
+};
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+
+const DEFAULT_LIMIT: u32 = 100;
+const MAX_LIMIT: u32 = 500;
+
+#[derive(Debug, Deserialize)]
+pub struct MediaListQuery {
+    #[serde(alias = "type")]
+    pub kind: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateProgressRequest {
+    #[serde(alias = "progressSeconds", alias = "positionSeconds")]
+    pub position_seconds: i64,
+    #[serde(alias = "durationSeconds")]
+    pub duration_seconds: Option<i64>,
+    pub completed: Option<bool>,
+    #[serde(alias = "episodeId")]
+    pub episode_id: Option<Uuid>,
+}
+
+/// `GET /api/v1/media` — List or search media items (`?kind=movie|series`, `?q=...`, `?limit=...`).
+pub async fn list_media(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+    Query(query): Query<MediaListQuery>,
+) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let kind_filter = match query
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            parse_media_kind(raw)
+                .ok_or_else(|| ApiError::bad_request(format!("unsupported media kind '{raw}'")))?,
+        ),
+        None => None,
+    };
+
+    let items = if let Some(q) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut found = state.db.search_media_fts(q, limit).await?;
+        if let Some(kind) = kind_filter {
+            found.retain(|item| item.kind == kind);
+        }
+        found
+    } else {
+        state.db.list_media_items(kind_filter, limit).await?
+    };
+
+    let user_id = user.map(|u| u.id);
+    let mut out = Vec::with_capacity(items.len());
+    for item in &items {
+        out.push(hydrate_summary(&state, item, user_id).await?);
+    }
+
+    Ok(Json(out))
+}
+
+/// `GET /api/v1/media/{id}` — Full media item detail with files, tracks, credits (Director-first),
+/// watch progress, and episodes (for series).
+pub async fn get_media_detail(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+    AxumPath(id): AxumPath<Uuid>,
+) -> ApiResult<Json<MediaDetailDto>> {
+    let item = state
+        .db
+        .get_media_item(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("media item not found"))?;
+
+    let files = state.db.list_media_files_for_item(item.id).await?;
+    let mut tracks = Vec::new();
+    for file in &files {
+        tracks.extend(state.db.list_media_tracks(file.id).await?);
+    }
+
+    let credits = state.db.list_media_credits(item.id).await?;
+    let collection_ids = state.db.list_collection_ids_for_item(item.id).await?;
+    let user_id = user.map(|u| u.id);
+    let watch_progress = match user_id {
+        Some(uid) => state.db.get_watch_progress(uid, item.id).await?,
+        None => None,
+    };
+
+    let summary = build_media_summary(
+        &item,
+        &files,
+        &tracks,
+        &credits,
+        collection_ids,
+        watch_progress.as_ref(),
+    );
+
+    let mut episodes = Vec::new();
+    if item.kind == MediaKind::Series {
+        let seasons = state.db.list_child_media_items(item.id).await?;
+        for season in seasons {
+            let eps = state.db.list_child_media_items(season.id).await?;
+            for ep in eps {
+                let ep_progress = match user_id {
+                    Some(uid) => state.db.get_watch_progress(uid, ep.id).await?,
+                    None => None,
+                };
+                episodes.push(EpisodeDto {
+                    id: ep.id,
+                    season_number: ep
+                        .season_number
+                        .unwrap_or(season.season_number.unwrap_or(1)),
+                    episode_number: ep.episode_number.unwrap_or(1),
+                    title: ep.title.clone(),
+                    synopsis: ep.overview.clone().unwrap_or_default(),
+                    duration_seconds: ep.runtime_seconds.unwrap_or(0),
+                    progress_seconds: ep_progress.as_ref().map(|p| p.position_seconds),
+                    watched: ep_progress.as_ref().is_some_and(|p| p.completed),
+                    still_url: ep
+                        .backdrop_path
+                        .as_deref()
+                        .and_then(crate::metadata::normalize_artwork_url),
+                });
+            }
+        }
+    }
+
+    let mut summary = summary;
+    if item.kind == MediaKind::Series {
+        summary.watched = !episodes.is_empty() && episodes.iter().all(|ep| ep.watched);
+    }
+
+    Ok(Json(MediaDetailDto {
+        summary,
+        files,
+        tracks,
+        credits,
+        watch_progress,
+        episodes,
+    }))
+}
+
+/// `GET /api/v1/search?q=...` — Instant FTS5 search across titles, original titles, taglines, and overviews.
+pub async fn search_media(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+    Query(query): Query<SearchQuery>,
+) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
+    let limit = query.limit.unwrap_or(50).clamp(1, MAX_LIMIT);
+    let q = query.q.as_deref().unwrap_or("").trim();
+    if q.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+
+    let items = state.db.search_media_fts(q, limit).await?;
+    let user_id = user.map(|u| u.id);
+    let mut out = Vec::with_capacity(items.len());
+    for item in &items {
+        out.push(hydrate_summary(&state, item, user_id).await?);
+    }
+
+    Ok(Json(out))
+}
+
+/// `GET /api/v1/home` — Home screen feed (hero, continue watching, recently added, collections).
+pub async fn home(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+) -> ApiResult<Json<HomeResponse>> {
+    let user_id = user.map(|u| u.id);
+
+    let recent_raw = state.db.list_recent_media(24).await?;
+    let mut recently_added = Vec::new();
+    for item in &recent_raw {
+        if matches!(item.kind, MediaKind::Movie | MediaKind::Series) {
+            recently_added.push(hydrate_summary(&state, item, user_id).await?);
+        }
+    }
+
+    let mut continue_watching = Vec::new();
+    if let Some(uid) = user_id {
+        let progress_rows = state.db.list_continue_watching(uid, 12).await?;
+        for progress in progress_rows {
+            if let Some(item) = state.db.get_media_item(progress.media_item_id).await? {
+                let summary = hydrate_summary(&state, &item, Some(uid)).await?;
+                continue_watching.push(ContinueWatchingItemDto {
+                    item: summary,
+                    watch_progress: progress,
+                });
+            }
+        }
+    }
+
+    let collections = state
+        .db
+        .list_collections()
+        .await?
+        .into_iter()
+        .map(|(c, ids)| CollectionDto::from_collection(&c, ids))
+        .collect();
+
+    let hero = recently_added.first().cloned();
+
+    Ok(Json(HomeResponse {
+        hero,
+        continue_watching,
+        recently_added,
+        collections,
+    }))
+}
+
+/// Number of slides in the home hero carousel.
+const HERO_SLIDES: usize = 5;
+/// At most this many slides go to titles being watched, so new additions always show.
+const HERO_MAX_RESUME: usize = 3;
+/// How many recent additions are looked at to find unwatched ones for the carousel.
+const HERO_RECENT_WINDOW: u32 = 60;
+
+/// `GET /api/v1/home/featured` — The home hero carousel: titles the user is watching
+/// (most recent first), then the latest additions the user has not finished yet, up to five,
+/// all with a backdrop image.
+pub async fn home_featured(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+) -> ApiResult<Json<Vec<HeroItemDto>>> {
+    let user_id = user.map(|u| u.id);
+
+    let mut watching = Vec::new();
+    if let Some(uid) = user_id {
+        for progress in state.db.list_continue_watching(uid, 30).await? {
+            // Enough titles to fill the resume slides (duplicates and art are checked later,
+            // so keep a small margin instead of resolving every row).
+            if watching.len() >= HERO_MAX_RESUME * 2 {
+                break;
+            }
+            // Same window as the Continue Watching rail: barely started or nearly done is skipped.
+            if !is_resumable(progress.position_seconds, progress.duration_seconds) {
+                continue;
+            }
+            let Some(item) = state.db.get_media_item(progress.media_item_id).await? else {
+                continue;
+            };
+            let resume = |episode: Option<&MediaItem>| HeroResumeDto {
+                episode_id: episode.map(|e| e.id),
+                season_number: episode.and_then(|e| e.season_number),
+                episode_number: episode.and_then(|e| e.episode_number),
+                episode_title: episode.map(|e| e.title.clone()),
+                position_seconds: progress.position_seconds,
+                duration_seconds: progress.duration_seconds,
+            };
+            match item.kind {
+                MediaKind::Movie | MediaKind::Series => watching.push((item, resume(None))),
+                MediaKind::Episode => {
+                    if let Some(series) = top_level_parent(&state, &item).await? {
+                        watching.push((series, resume(Some(&item))));
+                    }
+                }
+                MediaKind::Season => {}
+            }
+        }
+    }
+
+    // Titles the user has already finished never get a slide: look further back so
+    // the carousel stays full when the latest additions are all watched.
+    let mut recent = Vec::with_capacity(HERO_SLIDES * 2);
+    for item in state
+        .db
+        .list_recent_with_backdrop(HERO_RECENT_WINDOW)
+        .await?
+    {
+        if recent.len() >= HERO_SLIDES * 2 {
+            break;
+        }
+        if let Some(uid) = user_id
+            && is_watched(&state, uid, &item).await?
+        {
+            continue;
+        }
+        recent.push(item);
+    }
+
+    let mut out = Vec::with_capacity(HERO_SLIDES);
+    for (item, resume) in pick_hero_items(watching, recent) {
+        out.push(HeroItemDto {
+            item: hydrate_summary(&state, &item, user_id).await?,
+            resume,
+        });
+    }
+    Ok(Json(out))
+}
+
+/// Number of titles in the home « Discover » rail.
+const DISCOVER_ITEMS: usize = 30;
+/// How many best-rated titles are looked at to find unwatched ones for « Discover ».
+const DISCOVER_WINDOW: u32 = 300;
+
+/// `GET /api/v1/home/discover` — The home « Discover » rail: movies and series from the
+/// whole library, best rated first, without the titles the user has already finished.
+pub async fn home_discover(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
+    let user_id = user.map(|u| u.id);
+    let mut out = Vec::with_capacity(DISCOVER_ITEMS);
+    for item in state.db.list_top_rated(DISCOVER_WINDOW).await? {
+        if out.len() >= DISCOVER_ITEMS {
+            break;
+        }
+        if let Some(uid) = user_id
+            && is_watched(&state, uid, &item).await?
+        {
+            continue;
+        }
+        out.push(hydrate_summary(&state, &item, user_id).await?);
+    }
+    Ok(Json(out))
+}
+
+/// Walk an episode (or season) up to its series.
+async fn top_level_parent(state: &AppState, item: &MediaItem) -> ApiResult<Option<MediaItem>> {
+    let mut current = item.clone();
+    for _ in 0..3 {
+        if matches!(current.kind, MediaKind::Movie | MediaKind::Series) {
+            return Ok(Some(current));
+        }
+        let Some(parent_id) = current.parent_id else {
+            return Ok(None);
+        };
+        let Some(parent) = state.db.get_media_item(parent_id).await? else {
+            return Ok(None);
+        };
+        current = parent;
+    }
+    Ok(None)
+}
+
+/// A title counts as being watched between 2 % and 94 % of a known duration.
+fn is_resumable(position_seconds: i64, duration_seconds: i64) -> bool {
+    if duration_seconds <= 0 || position_seconds <= 0 {
+        return false;
+    }
+    let ratio = position_seconds as f64 / duration_seconds as f64;
+    ratio > 0.02 && ratio < 0.94
+}
+
+/// Whether the user has finished this movie, or every episode of this series
+/// (same rule as the « déjà vu » badge).
+async fn is_watched(state: &AppState, user_id: Uuid, item: &MediaItem) -> ApiResult<bool> {
+    Ok(match item.kind {
+        MediaKind::Series => state.db.is_series_watched(user_id, item.id).await?,
+        _ => state
+            .db
+            .get_watch_progress(user_id, item.id)
+            .await?
+            .is_some_and(|p| p.completed),
+    })
+}
+
+fn has_backdrop(item: &MediaItem) -> bool {
+    item.backdrop_path
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty())
+}
+
+/// Pick the hero slides: titles being watched first (in the given order, at most
+/// [`HERO_MAX_RESUME`]), then recent additions, without duplicates, only titles with a backdrop.
+fn pick_hero_items(
+    watching: Vec<(MediaItem, HeroResumeDto)>,
+    recent: Vec<MediaItem>,
+) -> Vec<(MediaItem, Option<HeroResumeDto>)> {
+    let mut out: Vec<(MediaItem, Option<HeroResumeDto>)> = Vec::with_capacity(HERO_SLIDES);
+    for (item, resume) in watching {
+        if out.len() >= HERO_MAX_RESUME {
+            break;
+        }
+        if has_backdrop(&item) && !out.iter().any(|(i, _)| i.id == item.id) {
+            out.push((item, Some(resume)));
+        }
+    }
+    for item in recent {
+        if out.len() >= HERO_SLIDES {
+            break;
+        }
+        if has_backdrop(&item) && !out.iter().any(|(i, _)| i.id == item.id) {
+            out.push((item, None));
+        }
+    }
+    out
+}
+
+/// `GET /api/v1/collections` — List all curated collections.
+pub async fn list_collections(
+    State(state): State<AppState>,
+) -> ApiResult<Json<Vec<CollectionDto>>> {
+    let collections = state
+        .db
+        .list_collections()
+        .await?
+        .into_iter()
+        .map(|(c, ids)| CollectionDto::from_collection(&c, ids))
+        .collect();
+    Ok(Json(collections))
+}
+
+/// `PUT /api/v1/media/{id}/progress` and `POST /api/v1/progress/{id}` — Save playback watch progress.
+pub async fn update_progress(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    AxumPath(id): AxumPath<Uuid>,
+    Json(payload): Json<UpdateProgressRequest>,
+) -> ApiResult<(StatusCode, Json<WatchProgress>)> {
+    let target_id = payload.episode_id.unwrap_or(id);
+
+    let item = state
+        .db
+        .get_media_item(target_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("media item not found"))?;
+
+    let position_seconds = payload.position_seconds.max(0);
+    let duration_seconds = match payload.duration_seconds {
+        Some(d) => d.max(0),
+        None => {
+            if let Some(runtime) = item.runtime_seconds {
+                runtime.max(0)
+            } else {
+                let files = state.db.list_media_files_for_item(item.id).await?;
+                files
+                    .first()
+                    .and_then(|f| f.duration_seconds)
+                    .map(|d| (d.round() as i64).max(0))
+                    .unwrap_or(0)
+            }
+        }
+    };
+
+    let completed = payload.completed.unwrap_or_else(|| {
+        duration_seconds > 0
+            && position_seconds.saturating_mul(100) >= duration_seconds.saturating_mul(95)
+    });
+
+    let progress = WatchProgress {
+        user_id: user.id,
+        media_item_id: target_id,
+        position_seconds,
+        duration_seconds,
+        completed,
+        last_watched_at: Utc::now(),
+    };
+
+    state.db.upsert_watch_progress(&progress).await?;
+
+    Ok((StatusCode::OK, Json(progress)))
+}
+
+async fn hydrate_summary(
+    state: &AppState,
+    item: &MediaItem,
+    user_id: Option<Uuid>,
+) -> ApiResult<MediaSummaryDto> {
+    let files = state.db.list_media_files_for_item(item.id).await?;
+    let mut tracks = Vec::new();
+    for file in &files {
+        tracks.extend(state.db.list_media_tracks(file.id).await?);
+    }
+    let credits = state.db.list_media_credits(item.id).await?;
+    let collection_ids = state.db.list_collection_ids_for_item(item.id).await?;
+    let progress = match user_id {
+        Some(uid) => state.db.get_watch_progress(uid, item.id).await?,
+        None => None,
+    };
+
+    let mut summary = build_media_summary(
+        item,
+        &files,
+        &tracks,
+        &credits,
+        collection_ids,
+        progress.as_ref(),
+    );
+    if item.kind == MediaKind::Series
+        && let Some(uid) = user_id
+    {
+        summary.watched = state.db.is_series_watched(uid, item.id).await?;
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn item(name: &str, backdrop: bool) -> MediaItem {
+        MediaItem {
+            id: Uuid::new_v4(),
+            library_id: Uuid::nil(),
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: name.into(),
+            sort_title: name.into(),
+            original_title: None,
+            year: None,
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: backdrop.then(|| format!("{name}.webp")),
+            logo_path: None,
+            release_date: None,
+            added_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn resume() -> HeroResumeDto {
+        HeroResumeDto {
+            episode_id: None,
+            season_number: None,
+            episode_number: None,
+            episode_title: None,
+            position_seconds: 60,
+            duration_seconds: 600,
+        }
+    }
+
+    fn titles(picked: &[(MediaItem, Option<HeroResumeDto>)]) -> Vec<&str> {
+        picked.iter().map(|(i, _)| i.title.as_str()).collect()
+    }
+
+    #[test]
+    fn watching_first_then_recent_up_to_five() {
+        let w = item("W", true);
+        let recent = vec![
+            item("R1", true),
+            item("R2", true),
+            item("R3", true),
+            item("R4", true),
+            item("R5", true),
+        ];
+        let picked = pick_hero_items(vec![(w, resume())], recent);
+        assert_eq!(titles(&picked), ["W", "R1", "R2", "R3", "R4"]);
+        assert!(picked[0].1.is_some());
+        assert!(picked[1..].iter().all(|(_, r)| r.is_none()));
+    }
+
+    #[test]
+    fn skips_duplicates_and_titles_without_backdrop() {
+        let w = item("W", true);
+        let recent = vec![w.clone(), item("NoArt", false), item("R1", true)];
+        let picked = pick_hero_items(vec![(w, resume()), (item("W2", false), resume())], recent);
+        assert_eq!(titles(&picked), ["W", "R1"]);
+    }
+
+    #[test]
+    fn caps_titles_being_watched_so_new_additions_show() {
+        let watching = (0..5)
+            .map(|n| (item(&format!("W{n}"), true), resume()))
+            .collect();
+        let picked = pick_hero_items(watching, vec![item("R1", true), item("R2", true)]);
+        assert_eq!(titles(&picked), ["W0", "W1", "W2", "R1", "R2"]);
+    }
+
+    #[test]
+    fn resumable_window_matches_continue_watching_rail() {
+        assert!(!is_resumable(5, 6000));
+        assert!(is_resumable(3000, 6000));
+        assert!(!is_resumable(5700, 6000));
+        assert!(!is_resumable(300, 0));
+    }
+
+    #[test]
+    fn same_series_watched_twice_appears_once() {
+        let series = item("S", true);
+        let picked = pick_hero_items(vec![(series.clone(), resume()), (series, resume())], vec![]);
+        assert_eq!(titles(&picked), ["S"]);
+    }
+}

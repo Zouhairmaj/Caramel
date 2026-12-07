@@ -1,0 +1,196 @@
+@import "tailwindcss";
+
+@theme {
+  /* Core Canvas & Surfaces (Kite "Refonte — App Web") */
+  --color-obsidian: #0A0A0B;
+  --color-panel: #141416;
+  --color-surface: #1A1A1C;
+  --color-elevated: #1E1E20;
+  --color-hover: #28282A;
+
+  /* Brand & Semantic Accents */
+  --color-caramel: #F0A04B;
+  --color-direct: #5BC883;
+  --color-danger: #FF6B5E;
+  --color-warning: #E5735C;
+  --color-imdb: #F5C518;
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Radii */
+  --radius-card: 10px;
+  --radius-landscape: 11px;
+  --radius-collection: 14px;
+  --radius-panel: 16px;
+  --radius-menu: 18px;
+  --radius-modal: 22px;
+  --radius-onboarding: 24px;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #0A0A0B;
+    color: #FFFFFF;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+  }
+
+  button,
+  a,
+  select,
+  input {
+    outline: none;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    box-shadow: 0 0 0 2px rgba(240, 160, 75, 0.7);
+  }
+}
+
+/* Hide scrollbars cleanly for cinema horizontal rails */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Kite Floating Glass Surfaces */
+.kite-glass-nav {
+  background-color: rgba(30, 30, 32, 0.45);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.kite-glass-btn {
+  background-color: rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.kite-glass-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.kite-glass-pill {
+  background-color: rgba(10, 10, 11, 0.56);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.kite-glass-modal {
+  background-color: rgba(20, 20, 22, 0.92);
+  backdrop-filter: blur(40px);
+  -webkit-backdrop-filter: blur(40px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 32px 84px rgba(0, 0, 0, 0.72);
+}
+
+.kite-glass-menu {
+  background-color: rgba(24, 24, 27, 0.95);
+  backdrop-filter: blur(36px);
+  -webkit-backdrop-filter: blur(36px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+}
+
+.kite-glass-stats {
+  background-color: rgba(14, 14, 16, 0.82);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.kite-settings-card {
+  background-color: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 16px;
+}
+
+/* Hero atmospheric veils (exact Kite gradients) */
+.kite-veil-left {
+  background-image: linear-gradient(
+    90deg,
+    rgba(10, 10, 11, 0.92) 0%,
+    rgba(10, 10, 11, 0.6) 32%,
+    rgba(10, 10, 11, 0) 62%
+  );
+}
+
+.kite-veil-bottom {
+  background-image: linear-gradient(
+    180deg,
+    rgba(10, 10, 11, 0.45) 0%,
+    rgba(10, 10, 11, 0) 18%,
+    rgba(10, 10, 11, 0) 52%,
+    #0A0A0B 100%
+  );
+}
+
+.kite-player-scrim {
+  background-image: linear-gradient(
+    180deg,
+    rgba(10, 10, 11, 0.68) 0%,
+    rgba(10, 10, 11, 0) 26%,
+    rgba(10, 10, 11, 0) 64%,
+    rgba(10, 10, 11, 0.92) 100%
+  );
+}
+
+/* Range input styling for Cinema Video Player */
+input[type='range'].cinema-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].cinema-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 12px;
+  width: 12px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+  transition: transform 120ms ease;
+}
+
+input[type='range'].cinema-range:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+/* Home hero carousel: each slide's text fades in when it becomes active. */
+@keyframes caramel-hero-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.caramel-hero-in {
+  animation: caramel-hero-in 500ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caramel-hero-in {
+    animation: none;
+  }
+}

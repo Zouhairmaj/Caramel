@@ -1,0 +1,853 @@
+//! Jellyfin-shaped JSON DTOs (PascalCase, ticks) built from Caramel's catalog models.
+//!
+//! Only the fields Jellyfin clients (Infuse, Swiftfin, Findroid…) need to browse and
+//! play are filled; every optional field is omitted when unknown.
+
+use std::collections::{BTreeMap, HashMap};
+
+use caramel_core::{
+    CreditRole, HdrFormat, Library, LibraryKind, MediaFile, MediaItem, MediaKind, MediaTrack,
+    PersonCredit, TrackKind, User, UserRole, WatchProgress,
+};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Serialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::metadata::normalize_artwork_url;
+
+/// Jellyfin durations are expressed in 100-nanosecond ticks.
+pub const TICKS_PER_SECOND: i64 = 10_000_000;
+
+/// Format an id the way Jellyfin does (32 lowercase hex digits, no dashes).
+#[must_use]
+pub fn jf_id(id: Uuid) -> String {
+    id.simple().to_string()
+}
+
+#[must_use]
+pub fn jf_date(date: DateTime<Utc>) -> String {
+    date.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Artwork cache filename (`<hash>.webp`) behind a persisted poster/backdrop/logo path.
+#[must_use]
+pub fn artwork_filename(raw: Option<&str>) -> Option<String> {
+    let url = normalize_artwork_url(raw?)?;
+    url.strip_prefix("/api/v1/artwork/").map(str::to_owned)
+}
+
+/// Image tag sent to clients: the artwork filename stem plus the item's last update
+/// time. The cache file keeps its name when the art is refreshed, but the item's
+/// `updated_at` moves, so the tag (and the URLs built from it) changes with the image.
+#[must_use]
+pub fn image_tag(raw: Option<&str>, updated_at: DateTime<Utc>) -> Option<String> {
+    artwork_filename(raw).map(|f| {
+        format!(
+            "{}-{}",
+            f.trim_end_matches(".webp"),
+            updated_at.timestamp_micros()
+        )
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct UserItemDataDto {
+    pub playback_position_ticks: i64,
+    pub play_count: i32,
+    pub is_favorite: bool,
+    pub played: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub played_percentage: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_played_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unplayed_item_count: Option<i32>,
+    pub key: String,
+    pub item_id: String,
+}
+
+impl UserItemDataDto {
+    #[must_use]
+    pub fn from_progress(item_id: Uuid, progress: Option<&WatchProgress>) -> Self {
+        let (position, played, percentage, last) = match progress {
+            Some(p) => {
+                let pct =
+                    (p.duration_seconds > 0 && !p.completed && p.position_seconds > 0).then(|| {
+                        (p.position_seconds as f64 / p.duration_seconds as f64 * 100.0).min(100.0)
+                    });
+                let position = if p.completed { 0 } else { p.position_seconds };
+                (
+                    position * TICKS_PER_SECOND,
+                    p.completed,
+                    pct,
+                    Some(jf_date(p.last_watched_at)),
+                )
+            }
+            None => (0, false, None, None),
+        };
+        Self {
+            playback_position_ticks: position,
+            play_count: i32::from(played),
+            is_favorite: false,
+            played,
+            played_percentage: percentage,
+            last_played_date: last,
+            unplayed_item_count: None,
+            key: jf_id(item_id),
+            item_id: jf_id(item_id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct MediaStreamDto {
+    pub index: i32,
+    #[serde(rename = "Type")]
+    pub kind: &'static str,
+    pub codec: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub display_title: String,
+    pub is_default: bool,
+    pub is_forced: bool,
+    pub is_external: bool,
+    pub is_interlaced: bool,
+    #[serde(rename = "IsAVC")]
+    pub is_avc: bool,
+    pub is_hearing_impaired: bool,
+    pub audio_spatial_format: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_default: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_external: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_forced: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_undefined: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_hearing_impaired: Option<&'static str>,
+    /// Subtitles stay inside the file: Caramel only offers Direct Play.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_method: Option<&'static str>,
+    pub is_text_subtitle_stream: bool,
+    pub supports_external_stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_layout: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<i64>,
+    pub video_range: &'static str,
+    pub video_range_type: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dv_profile: Option<i32>,
+}
+
+/// Map Caramel's canonical codec names to the ffmpeg names Jellyfin clients expect.
+fn jf_codec(codec: &str) -> String {
+    match codec {
+        "srt" => "subrip".to_owned(),
+        "pgs" => "PGSSUB".to_owned(),
+        "vobsub" => "dvdsub".to_owned(),
+        "pcm" => "pcm_s16le".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn channel_layout(channels: i32) -> Option<String> {
+    match channels {
+        1 => Some("mono".to_owned()),
+        2 => Some("stereo".to_owned()),
+        6 => Some("5.1".to_owned()),
+        8 => Some("7.1".to_owned()),
+        _ => None,
+    }
+}
+
+fn language_label(language: Option<&str>) -> Option<String> {
+    let lang = language?.trim();
+    if lang.is_empty() || lang.eq_ignore_ascii_case("und") {
+        return None;
+    }
+    Some(lang.to_owned())
+}
+
+impl MediaStreamDto {
+    #[must_use]
+    pub fn from_track(track: &MediaTrack) -> Self {
+        let codec = jf_codec(&track.codec);
+        let language = language_label(track.language.as_deref());
+        let (kind, display_title, is_text) = match track.kind {
+            TrackKind::Video => {
+                let res = match track.height {
+                    Some(h) if h >= 2000 => "4K".to_owned(),
+                    Some(h) => format!("{h}p"),
+                    None => String::new(),
+                };
+                let range = match track.hdr_format {
+                    Some(HdrFormat::DolbyVision) => " Dolby Vision",
+                    Some(HdrFormat::Hdr10Plus) => " HDR10+",
+                    Some(HdrFormat::Hdr10) => " HDR10",
+                    Some(HdrFormat::Hlg) => " HLG",
+                    _ => "",
+                };
+                let title = format!("{res} {}{range}", codec.to_ascii_uppercase());
+                ("Video", title.trim().to_owned(), false)
+            }
+            TrackKind::Audio => {
+                let layout = track.channels.and_then(channel_layout).unwrap_or_default();
+                let lang = language.clone().unwrap_or_else(|| "Unknown".to_owned());
+                let title = format!("{lang} - {} {layout}", codec.to_ascii_uppercase());
+                ("Audio", title.trim().to_owned(), false)
+            }
+            TrackKind::Subtitle => {
+                let lang = language.clone().unwrap_or_else(|| "Unknown".to_owned());
+                let forced = if track.is_forced { " (Forced)" } else { "" };
+                let title = format!("{lang} - {}{forced}", codec.to_ascii_uppercase());
+                let text = matches!(track.codec.as_str(), "srt" | "ass" | "ssa" | "webvtt");
+                ("Subtitle", title, text)
+            }
+        };
+        let (video_range, video_range_type) = match (track.kind, track.hdr_format) {
+            (TrackKind::Video, Some(HdrFormat::DolbyVision)) => ("HDR", "DOVI"),
+            (TrackKind::Video, Some(HdrFormat::Hdr10Plus)) => ("HDR", "HDR10Plus"),
+            (TrackKind::Video, Some(HdrFormat::Hdr10)) => ("HDR", "HDR10"),
+            (TrackKind::Video, Some(HdrFormat::Hlg)) => ("HDR", "HLG"),
+            (TrackKind::Video, _) => ("SDR", "SDR"),
+            _ => ("Unknown", "Unknown"),
+        };
+        let is_subtitle = track.kind == TrackKind::Subtitle;
+        let is_video = track.kind == TrackKind::Video;
+        Self {
+            index: track.stream_index,
+            kind,
+            codec,
+            language,
+            title: track.title.clone(),
+            display_title,
+            is_default: track.is_default,
+            is_forced: track.is_forced,
+            is_external: false,
+            is_interlaced: false,
+            is_avc: is_video && track.codec == "h264",
+            is_hearing_impaired: false,
+            audio_spatial_format: "None",
+            localized_default: (!is_video).then_some("Default"),
+            localized_external: (!is_video).then_some("External"),
+            localized_forced: is_subtitle.then_some("Forced"),
+            localized_undefined: is_subtitle.then_some("Undefined"),
+            localized_hearing_impaired: is_subtitle.then_some("Hearing Impaired"),
+            delivery_method: is_subtitle.then_some("Embed"),
+            is_text_subtitle_stream: is_text,
+            supports_external_stream: false,
+            width: track.width,
+            height: track.height,
+            channels: track.channels,
+            channel_layout: track.channels.and_then(channel_layout),
+            bit_rate: track.bitrate_bps,
+            video_range,
+            video_range_type,
+            dv_profile: track.dv_profile,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct MediaSourceDto {
+    pub id: String,
+    pub protocol: &'static str,
+    #[serde(rename = "Type")]
+    pub kind: &'static str,
+    pub name: String,
+    pub container: String,
+    pub size: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_time_ticks: Option<i64>,
+    pub is_remote: bool,
+    pub e_tag: String,
+    pub read_at_native_framerate: bool,
+    pub ignore_dts: bool,
+    pub ignore_index: bool,
+    pub gen_pts_input: bool,
+    pub supports_direct_play: bool,
+    pub supports_direct_stream: bool,
+    pub supports_transcoding: bool,
+    pub requires_opening: bool,
+    pub requires_closing: bool,
+    pub requires_looping: bool,
+    pub supports_probing: bool,
+    pub is_infinite_stream: bool,
+    pub use_most_compatible_transcoding_profile: bool,
+    pub has_segments: bool,
+    pub video_type: &'static str,
+    pub path: String,
+    pub formats: Vec<String>,
+    pub media_attachments: Vec<String>,
+    pub required_http_headers: BTreeMap<String, String>,
+    pub transcoding_sub_protocol: &'static str,
+    pub media_streams: Vec<MediaStreamDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_audio_stream_index: Option<i32>,
+    pub default_subtitle_stream_index: i32,
+}
+
+/// Container name as Jellyfin reports it (`mkv`, `mp4`, …).
+fn jf_container(container: &str) -> String {
+    match container.trim().to_ascii_lowercase().as_str() {
+        "matroska" => "mkv".to_owned(),
+        "mp4" | "m4v" | "mov" => "mp4".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+impl MediaSourceDto {
+    #[must_use]
+    pub fn from_file(item: &MediaItem, file: &MediaFile, tracks: &[MediaTrack]) -> Self {
+        let mut file_tracks: Vec<&MediaTrack> = tracks
+            .iter()
+            .filter(|t| t.media_file_id == file.id)
+            .collect();
+        file_tracks.sort_by_key(|t| t.stream_index);
+        let audio: Vec<&&MediaTrack> = file_tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .collect();
+        let default_audio = audio
+            .iter()
+            .find(|t| t.is_default)
+            .or_else(|| audio.first())
+            .map(|t| t.stream_index);
+        let default_subtitle = file_tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Subtitle && (t.is_forced || t.is_default))
+            .map_or(-1, |t| t.stream_index);
+        let name = std::path::Path::new(&file.path)
+            .file_stem()
+            .map_or_else(|| item.title.clone(), |s| s.to_string_lossy().into_owned());
+        let container = jf_container(&file.container);
+        Self {
+            id: jf_id(file.id),
+            protocol: "File",
+            kind: "Default",
+            name,
+            container,
+            size: file.size_bytes,
+            bitrate: file.bitrate_bps,
+            run_time_ticks: file
+                .duration_seconds
+                .map(|d| (d * TICKS_PER_SECOND as f64) as i64),
+            is_remote: false,
+            e_tag: format!("{:x}", file.modified_at.timestamp()),
+            read_at_native_framerate: false,
+            ignore_dts: false,
+            ignore_index: false,
+            gen_pts_input: false,
+            supports_direct_play: true,
+            supports_direct_stream: true,
+            supports_transcoding: false,
+            requires_opening: false,
+            requires_closing: false,
+            requires_looping: false,
+            supports_probing: true,
+            is_infinite_stream: false,
+            use_most_compatible_transcoding_profile: false,
+            has_segments: false,
+            video_type: "VideoFile",
+            path: file.path.clone(),
+            formats: Vec::new(),
+            media_attachments: Vec::new(),
+            required_http_headers: BTreeMap::new(),
+            transcoding_sub_protocol: "http",
+            media_streams: file_tracks
+                .into_iter()
+                .map(MediaStreamDto::from_track)
+                .collect(),
+            default_audio_stream_index: default_audio,
+            default_subtitle_stream_index: default_subtitle,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct PersonDto {
+    pub name: String,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(rename = "Type")]
+    pub kind: &'static str,
+}
+
+impl PersonDto {
+    #[must_use]
+    pub fn from_credit(credit: &PersonCredit) -> Self {
+        Self {
+            name: credit.person_name.clone(),
+            id: jf_id(credit.id),
+            role: credit.character_name.clone(),
+            kind: match credit.role {
+                CreditRole::Director => "Director",
+                CreditRole::Creator => "Writer",
+                CreditRole::Actor => "Actor",
+            },
+        }
+    }
+}
+
+/// Jellyfin `BaseItemDto`, restricted to the fields Caramel can fill.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct BaseItemDto {
+    pub name: String,
+    pub server_id: String,
+    pub id: String,
+    #[serde(rename = "Type")]
+    pub kind: &'static str,
+    pub is_folder: bool,
+    /// `Video` for movies and episodes, `Unknown` for folders, like Jellyfin.
+    pub media_type: &'static str,
+    pub etag: String,
+    pub can_delete: bool,
+    pub can_download: bool,
+    /// Always `null`: Caramel has no channels. Jellyfin sends the field anyway.
+    pub channel_id: Option<String>,
+    pub play_access: &'static str,
+    pub display_preferences_id: String,
+    pub enable_media_source_display: bool,
+    pub external_urls: Vec<String>,
+    pub genres: Vec<String>,
+    pub genre_items: Vec<String>,
+    pub studios: Vec<String>,
+    pub tags: Vec<String>,
+    pub remote_trailers: Vec<String>,
+    pub locked_fields: Vec<String>,
+    pub lock_data: bool,
+    pub local_trailer_count: i32,
+    pub special_feature_count: i32,
+    pub image_blur_hashes: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub production_locations: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub air_days: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recursive_item_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_type: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_subtitles: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chapters: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trickplay: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection_type: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overview: Option<String>,
+    pub taglines: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub production_year: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub premiere_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date_created: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub community_rating: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_time_ticks: Option<i64>,
+    pub provider_ids: BTreeMap<&'static str, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_number: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_index_number: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location_type: Option<&'static str>,
+    pub image_tags: BTreeMap<&'static str, String>,
+    pub backdrop_image_tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_primary_image_tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_backdrop_item_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parent_backdrop_image_tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_logo_item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_logo_image_tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_data: Option<UserItemDataDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_sources: Option<Vec<MediaSourceDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_streams: Option<Vec<MediaStreamDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub people: Option<Vec<PersonDto>>,
+}
+
+/// Everything needed to describe one catalog item to a Jellyfin client.
+pub struct ItemContext<'a> {
+    pub server_id: &'a str,
+    pub item: &'a MediaItem,
+    /// Season (for an episode) — used for `SeasonId`/`SeasonName`.
+    pub season: Option<&'a MediaItem>,
+    /// Series (for a season or an episode) — used for series-level fields and art fallback.
+    pub series: Option<&'a MediaItem>,
+    pub progress: Option<&'a WatchProgress>,
+    pub child_count: Option<i32>,
+    pub unplayed_count: Option<i32>,
+    /// Episodes below a series or season; a folder is played once all are.
+    pub episode_count: Option<i32>,
+    /// Files and tracks, only when `MediaSources` should be included.
+    pub media: Option<(&'a [MediaFile], &'a [MediaTrack])>,
+    pub credits: Option<&'a [PersonCredit]>,
+}
+
+#[must_use]
+pub fn jf_kind(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Movie => "Movie",
+        MediaKind::Series => "Series",
+        MediaKind::Season => "Season",
+        MediaKind::Episode => "Episode",
+    }
+}
+
+#[must_use]
+pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
+    let item = ctx.item;
+    let is_folder = matches!(item.kind, MediaKind::Series | MediaKind::Season);
+    let mut dto = BaseItemDto {
+        name: item.title.clone(),
+        server_id: ctx.server_id.to_owned(),
+        id: jf_id(item.id),
+        kind: jf_kind(item.kind),
+        is_folder,
+        media_type: if is_folder { "Unknown" } else { "Video" },
+        etag: format!("{:x}", item.updated_at.timestamp_micros()),
+        can_download: !is_folder,
+        play_access: "Full",
+        display_preferences_id: jf_id(item.id),
+        enable_media_source_display: true,
+        production_locations: (item.kind == MediaKind::Movie).then(Vec::new),
+        air_days: (item.kind == MediaKind::Series).then(Vec::new),
+        recursive_item_count: ctx.episode_count,
+        video_type: (!is_folder).then_some("VideoFile"),
+        sort_name: Some(item.sort_title.clone()),
+        original_title: item.original_title.clone(),
+        overview: item.overview.clone(),
+        taglines: item.tagline.iter().cloned().collect(),
+        production_year: item.year,
+        premiere_date: item
+            .release_date
+            .as_deref()
+            .map(|d| format!("{d}T00:00:00.000Z"))
+            .or_else(|| item.year.map(|y| format!("{y:04}-01-01T00:00:00.000Z"))),
+        date_created: Some(jf_date(item.added_at)),
+        community_rating: item.rating,
+        run_time_ticks: item.runtime_seconds.map(|s| s * TICKS_PER_SECOND),
+        // Top-level items hang off their library, as in Jellyfin.
+        parent_id: Some(jf_id(item.parent_id.unwrap_or(item.library_id))),
+        index_number: match item.kind {
+            MediaKind::Season => item.season_number,
+            MediaKind::Episode => item.episode_number,
+            _ => None,
+        },
+        parent_index_number: (item.kind == MediaKind::Episode)
+            .then_some(item.season_number)
+            .flatten(),
+        child_count: ctx.child_count.or((!is_folder).then_some(0)),
+        location_type: Some("FileSystem"),
+        ..BaseItemDto::default()
+    };
+
+    if let Some(tmdb) = item.tmdb_id {
+        dto.provider_ids.insert("Tmdb", tmdb.to_string());
+    }
+    if let Some(imdb) = item.imdb_id.as_deref().filter(|s| !s.is_empty()) {
+        dto.provider_ids.insert("Imdb", imdb.to_owned());
+    }
+
+    if let Some(tag) = image_tag(item.poster_path.as_deref(), item.updated_at) {
+        dto.image_tags.insert("Primary", tag);
+    }
+    if let Some(tag) = image_tag(item.logo_path.as_deref(), item.updated_at) {
+        dto.image_tags.insert("Logo", tag);
+    }
+    if let Some(tag) = image_tag(item.backdrop_path.as_deref(), item.updated_at) {
+        if item.kind == MediaKind::Episode {
+            // An episode's own image (its still) is its Primary and Thumb image, as in
+            // Jellyfin; its backdrop stays the full-size series one (ParentBackdrop).
+            if !dto.image_tags.contains_key("Primary") {
+                dto.image_tags.insert("Primary", tag.clone());
+            }
+            dto.image_tags.insert("Thumb", tag);
+        } else {
+            dto.backdrop_image_tags.push(tag);
+        }
+    }
+
+    if let Some(series) = ctx.series {
+        dto.series_id = Some(jf_id(series.id));
+        dto.series_name = Some(series.title.clone());
+        dto.series_primary_image_tag = image_tag(series.poster_path.as_deref(), series.updated_at);
+        if let Some(tag) = image_tag(series.backdrop_path.as_deref(), series.updated_at) {
+            dto.parent_backdrop_item_id = Some(jf_id(series.id));
+            dto.parent_backdrop_image_tags.push(tag);
+        }
+        if let Some(tag) = image_tag(series.logo_path.as_deref(), series.updated_at) {
+            dto.parent_logo_item_id = Some(jf_id(series.id));
+            dto.parent_logo_image_tag = Some(tag);
+        }
+        // Seasons rarely carry their own poster: show the series one instead.
+        if item.kind == MediaKind::Season
+            && !dto.image_tags.contains_key("Primary")
+            && let Some(tag) = dto.series_primary_image_tag.clone()
+        {
+            dto.image_tags.insert("Primary", tag);
+        }
+    }
+    if let Some(season) = ctx.season {
+        dto.season_id = Some(jf_id(season.id));
+        dto.season_name = Some(season.title.clone());
+    }
+
+    let mut user_data = UserItemDataDto::from_progress(item.id, ctx.progress);
+    user_data.unplayed_item_count = ctx.unplayed_count;
+    if is_folder && let Some(unplayed) = ctx.unplayed_count {
+        let total = ctx.episode_count.unwrap_or(0);
+        user_data.played = unplayed == 0 && total > 0;
+        user_data.played_percentage = Some(if total > 0 {
+            f64::from(total - unplayed) / f64::from(total) * 100.0
+        } else {
+            0.0
+        });
+    }
+    dto.user_data = Some(user_data);
+
+    if let Some((files, tracks)) = ctx.media {
+        let sources: Vec<MediaSourceDto> = order_files(files, tracks)
+            .into_iter()
+            .map(|f| MediaSourceDto::from_file(item, f, tracks))
+            .collect();
+        if let Some(first) = sources.first() {
+            dto.path = Some(first.path.clone());
+            dto.chapters = Some(Vec::new());
+            dto.trickplay = Some(BTreeMap::new());
+            let has_subtitles = first.media_streams.iter().any(|s| s.kind == "Subtitle");
+            dto.has_subtitles = has_subtitles.then_some(true);
+            if let Some(video) = first.media_streams.iter().find(|s| s.kind == "Video") {
+                dto.width = video.width;
+                dto.height = video.height;
+            }
+            dto.container = Some(first.container.clone());
+            dto.media_streams = Some(first.media_streams.clone());
+            if dto.run_time_ticks.is_none() {
+                dto.run_time_ticks = first.run_time_ticks;
+            }
+        }
+        dto.media_sources = Some(sources);
+    }
+
+    if let Some(credits) = ctx.credits {
+        let mut sorted: Vec<&PersonCredit> = credits.iter().collect();
+        sorted.sort_by_key(|c| (c.role, c.display_order));
+        dto.people = Some(sorted.into_iter().map(PersonDto::from_credit).collect());
+    }
+
+    dto
+}
+
+/// Media files in the order clients should see them: Caramel's preferred version first.
+#[must_use]
+pub fn order_files<'a>(files: &'a [MediaFile], tracks: &[MediaTrack]) -> Vec<&'a MediaFile> {
+    let preferred = crate::playback::preferred_playback_file(files, tracks).map(|f| f.id);
+    let mut ordered: Vec<&MediaFile> = files.iter().collect();
+    ordered.sort_by_key(|f| Some(f.id) != preferred);
+    ordered
+}
+
+/// A library exposed as a Jellyfin "view" (`CollectionFolder`).
+#[must_use]
+pub fn build_view(server_id: &str, library: &Library, child_count: i32) -> BaseItemDto {
+    BaseItemDto {
+        name: library.name.clone(),
+        server_id: server_id.to_owned(),
+        id: jf_id(library.id),
+        kind: "CollectionFolder",
+        is_folder: true,
+        media_type: "Unknown",
+        etag: format!("{:x}", library.updated_at.timestamp_micros()),
+        play_access: "Full",
+        display_preferences_id: jf_id(library.id),
+        enable_media_source_display: true,
+        people: Some(Vec::new()),
+        user_data: Some(UserItemDataDto::from_progress(library.id, None)),
+        collection_type: Some(match library.kind {
+            LibraryKind::Movies => "movies",
+            LibraryKind::Shows => "tvshows",
+        }),
+        sort_name: Some(library.name.to_lowercase()),
+        date_created: Some(jf_date(library.created_at)),
+        child_count: Some(child_count),
+        location_type: Some("FileSystem"),
+        ..BaseItemDto::default()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct QueryResult<T> {
+    pub items: Vec<T>,
+    pub total_record_count: usize,
+    pub start_index: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct UserDto {
+    pub name: String,
+    pub server_id: String,
+    pub id: String,
+    pub has_password: bool,
+    pub has_configured_password: bool,
+    pub has_configured_easy_password: bool,
+    pub enable_auto_login: bool,
+    pub last_login_date: String,
+    pub last_activity_date: String,
+    pub configuration: Value,
+    pub policy: Value,
+}
+
+impl UserDto {
+    /// Same fields as a Jellyfin 10.11 user. The values describe what Caramel really
+    /// allows: playback and downloads, no transcoding, Live TV, SyncPlay or deletion.
+    #[must_use]
+    pub fn from_user(server_id: &str, user: &User) -> Self {
+        let now = jf_date(Utc::now());
+        Self {
+            name: user.display_name.clone(),
+            server_id: server_id.to_owned(),
+            id: jf_id(user.id),
+            has_password: true,
+            has_configured_password: true,
+            has_configured_easy_password: false,
+            enable_auto_login: false,
+            last_login_date: now.clone(),
+            last_activity_date: now,
+            configuration: json!({
+                "PlayDefaultAudioTrack": true,
+                "SubtitleLanguagePreference": "",
+                "DisplayMissingEpisodes": false,
+                "GroupedFolders": [],
+                "SubtitleMode": "Default",
+                "DisplayCollectionsView": false,
+                "EnableLocalPassword": false,
+                "OrderedViews": [],
+                "LatestItemsExcludes": [],
+                "MyMediaExcludes": [],
+                "HidePlayedInLatest": true,
+                "RememberAudioSelections": true,
+                "RememberSubtitleSelections": true,
+                "EnableNextEpisodeAutoPlay": true,
+                "CastReceiverId": "F007D354",
+            }),
+            policy: user_policy(user.role == UserRole::Admin),
+        }
+    }
+}
+
+/// What a Caramel user may do, in Jellyfin's terms. Built in two halves: one `json!`
+/// call with this many keys exceeds the macro recursion limit.
+fn user_policy(is_admin: bool) -> Value {
+    let mut policy = json!({
+        "IsAdministrator": is_admin,
+        "IsHidden": false,
+        "EnableCollectionManagement": false,
+        "EnableSubtitleManagement": false,
+        "EnableLyricManagement": false,
+        "IsDisabled": false,
+        "BlockedTags": [],
+        "AllowedTags": [],
+        "EnableUserPreferenceAccess": true,
+        "AccessSchedules": [],
+        "BlockUnratedItems": [],
+        "EnableRemoteControlOfOtherUsers": false,
+        "EnableSharedDeviceControl": false,
+        "EnableRemoteAccess": true,
+        "EnableLiveTvManagement": false,
+        "EnableLiveTvAccess": false,
+        "EnableMediaPlayback": true,
+        "EnableAudioPlaybackTranscoding": false,
+        "EnableVideoPlaybackTranscoding": false,
+        "EnablePlaybackRemuxing": false,
+        "ForceRemoteSourceTranscoding": false,
+    });
+    let more = json!({
+        "EnableContentDeletion": false,
+        "EnableContentDeletionFromFolders": [],
+        "EnableContentDownloading": true,
+        "EnableSyncTranscoding": false,
+        "EnableMediaConversion": false,
+        "EnabledDevices": [],
+        "EnableAllDevices": true,
+        "EnabledChannels": [],
+        "EnableAllChannels": false,
+        "EnabledFolders": [],
+        "EnableAllFolders": true,
+        "InvalidLoginAttemptCount": 0,
+        "LoginAttemptsBeforeLockout": -1,
+        "MaxActiveSessions": 0,
+        "EnablePublicSharing": false,
+        "BlockedMediaFolders": [],
+        "BlockedChannels": [],
+        "RemoteClientBitrateLimit": 0,
+        "AuthenticationProviderId":
+            "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider",
+        "PasswordResetProviderId":
+            "Jellyfin.Server.Implementations.Users.DefaultPasswordResetProvider",
+        "SyncPlayAccess": "None",
+    });
+    if let (Some(policy), Value::Object(more)) = (policy.as_object_mut(), more) {
+        policy.extend(more);
+    }
+    policy
+}
+
+/// Index of a user's watch progress rows by media item id.
+pub type ProgressMap = HashMap<Uuid, WatchProgress>;

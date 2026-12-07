@@ -1,0 +1,892 @@
+//! Pure-Rust CMAF / fragmented MP4 (ISOBMFF) muxer.
+//!
+//! Generates standards-compliant:
+//! - **Init segments** (`ftyp` + `moov` with `mvhd`, `trak` (`avc1`/`hvc1`/`mp4a`/`ac-3`/`ec-3`),
+//!   and `mvex`/`trex`).
+//! - **Media segments** (`styp` + `moof` (`mfhd`, `traf` (`tfhd`, `tfdt`, `trun`)) + `mdat`).
+//!
+//! Exposes the [`FrameTransform`] trait so downstream pipelines such as Dolby Vision
+//! Profile 7 → 8.1 RPU rewriting (`CAR-12`) can intercept and rewrite video samples
+//! and codec configuration boxes without refactoring the remuxer.
+
+use caramel_core::{CaramelError, CaramelResult, TrackKind};
+
+use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvTrack};
+
+/// Standard MPEG/CMAF timescale for video tracks (90 kHz).
+pub const VIDEO_TIMESCALE: u32 = 90_000;
+
+/// Metadata about a single frame passed to [`FrameTransform::transform_frame`].
+#[derive(Debug, Clone, Copy)]
+pub struct FrameContext {
+    /// 1-based MP4 track ID.
+    pub track_id: u32,
+    pub track_kind: TrackKind,
+    /// Presentation timestamp in milliseconds.
+    pub pts_ms: u64,
+    pub is_keyframe: bool,
+    /// 0-based HLS segment index.
+    pub segment_index: u32,
+}
+
+/// Extensible hook for transforming raw media payloads before writing them into fMP4 `mdat`.
+///
+/// Designed as the direct plug-in point for `CAR-12` (Dolby Vision Profile 7 → 8.1 RPU rewrite).
+pub trait FrameTransform: Send + Sync {
+    /// Transforms a single sample payload before it is written to `mdat`.
+    fn transform_frame(&self, ctx: &FrameContext, payload: Vec<u8>) -> CaramelResult<Vec<u8>>;
+
+    /// Optional hook to transform track codec configuration (`avcC`, `hvcC`, `esds` ASC, etc.)
+    /// when constructing the fMP4 init segment.
+    fn transform_codec_config(
+        &self,
+        _track_kind: TrackKind,
+        config: Vec<u8>,
+    ) -> CaramelResult<Vec<u8>> {
+        Ok(config)
+    }
+}
+
+/// Default no-op [`FrameTransform`] that passes frames and codec configs through unchanged.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct IdentityTransform;
+
+impl FrameTransform for IdentityTransform {
+    fn transform_frame(&self, _ctx: &FrameContext, payload: Vec<u8>) -> CaramelResult<Vec<u8>> {
+        Ok(payload)
+    }
+}
+
+/// Track configuration resolved for fMP4 muxing.
+#[derive(Debug, Clone)]
+pub struct Fmp4TrackConfig {
+    /// 1-based ISOBMFF track ID.
+    pub track_id: u32,
+    /// Original MKV track number.
+    pub mkv_track_number: u64,
+    pub kind: TrackKind,
+    pub codec: MkvCodec,
+    pub timescale: u32,
+    pub default_duration_ticks: u32,
+    pub codec_private: Vec<u8>,
+    /// Optional raw `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC`) for Dolby Vision tracks.
+    pub dv_config: Option<Vec<u8>>,
+    pub language: Option<String>,
+    pub width: u16,
+    pub height: u16,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+impl Fmp4TrackConfig {
+    /// Builds an [`Fmp4TrackConfig`] from a parsed [`MkvTrack`].
+    pub fn from_mkv_track(track: &MkvTrack, track_id: u32) -> CaramelResult<Self> {
+        if !track.codec.is_fmp4_compatible() {
+            return Err(CaramelError::Validation(format!(
+                "codec {} is not directly fMP4-compatible",
+                track.codec_id
+            )));
+        }
+
+        let (timescale, default_duration_ticks) = match track.kind {
+            TrackKind::Video => {
+                let ts = VIDEO_TIMESCALE;
+                let default_dur = track
+                    .default_duration_ns
+                    .map(|ns| ns_to_ticks(ns, ts).max(1) as u32)
+                    .unwrap_or(3_750); // 24fps fallback (90000 / 24)
+                (ts, default_dur)
+            }
+            TrackKind::Audio => {
+                let sr = track.sample_rate.unwrap_or(48_000).max(8_000);
+                let default_dur = match track.codec {
+                    MkvCodec::Aac => 1024,
+                    MkvCodec::Ac3 | MkvCodec::Eac3 => 1536,
+                    MkvCodec::Opus => 960,
+                    _ => track
+                        .default_duration_ns
+                        .map(|ns| ns_to_ticks(ns, sr).max(1) as u32)
+                        .unwrap_or(1024),
+                };
+                (sr, default_dur)
+            }
+            TrackKind::Subtitle => {
+                return Err(CaramelError::Validation(
+                    "subtitle tracks are not muxed into fMP4 segments".into(),
+                ));
+            }
+        };
+
+        Ok(Self {
+            track_id,
+            mkv_track_number: track.track_number,
+            kind: track.kind,
+            codec: track.codec.clone(),
+            timescale,
+            default_duration_ticks,
+            codec_private: track.codec_private.clone(),
+            dv_config: track.dv_config.clone(),
+            language: track.language.clone(),
+            width: track.width.unwrap_or(1920).min(u32::from(u16::MAX)) as u16,
+            height: track.height.unwrap_or(1080).min(u32::from(u16::MAX)) as u16,
+            sample_rate: track.sample_rate.unwrap_or(48_000),
+            channels: track.channels.unwrap_or(2),
+        })
+    }
+
+    /// Returns the RFC 6381 codec string for HLS `CODECS` attribute.
+    pub fn rfc6381_codec_string(&self) -> String {
+        match self.codec {
+            MkvCodec::H264 => {
+                if self.codec_private.len() >= 4 {
+                    format!(
+                        "avc1.{:02X}{:02X}{:02X}",
+                        self.codec_private[1], self.codec_private[2], self.codec_private[3]
+                    )
+                } else {
+                    "avc1.640028".to_string()
+                }
+            }
+            MkvCodec::Hevc => {
+                if self.codec_private.len() >= 13 {
+                    let profile_idc = self.codec_private[1] & 0x1F;
+                    let level_idc = self.codec_private[12];
+                    format!("hvc1.{profile_idc}.4.L{level_idc}.B0")
+                } else {
+                    "hvc1.1.6.L120.90".to_string()
+                }
+            }
+            MkvCodec::Aac => {
+                let obj_type = self
+                    .codec_private
+                    .first()
+                    .map(|b| b >> 3)
+                    .filter(|&t| t > 0)
+                    .unwrap_or(2);
+                format!("mp4a.40.{obj_type}")
+            }
+            MkvCodec::Ac3 => "ac-3".to_string(),
+            MkvCodec::Eac3 => "ec-3".to_string(),
+            MkvCodec::Opus => "opus".to_string(),
+            MkvCodec::Other(ref s) => s.clone(),
+        }
+    }
+}
+
+/// Builds a CMAF/fMP4 initialization segment (`ftyp` + `moov`).
+pub fn build_init_segment(
+    tracks: &[Fmp4TrackConfig],
+    duration_ms: u64,
+    transform: &dyn FrameTransform,
+) -> CaramelResult<Vec<u8>> {
+    if tracks.is_empty() {
+        return Err(CaramelError::Validation(
+            "cannot build fMP4 init segment without tracks".into(),
+        ));
+    }
+
+    let mut out = Vec::with_capacity(2048);
+
+    // 1. ftyp: isom / iso5 / iso6 / cmfc / mp41
+    write_box(&mut out, *b"ftyp", |buf| {
+        buf.extend_from_slice(b"isom");
+        buf.extend_from_slice(&0x0000_0200u32.to_be_bytes());
+        buf.extend_from_slice(b"isom");
+        buf.extend_from_slice(b"iso5");
+        buf.extend_from_slice(b"iso6");
+        buf.extend_from_slice(b"cmfc");
+        buf.extend_from_slice(b"mp41");
+    });
+
+    // 2. moov
+    let next_track_id = tracks
+        .iter()
+        .map(|t| t.track_id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+
+    let mut moov_body = Vec::with_capacity(1536);
+
+    // mvhd (version 1, timescale = 1000 ms, duration = 0 for fragmented MP4)
+    write_full_box(&mut moov_body, *b"mvhd", 1, 0, |buf| {
+        buf.extend_from_slice(&0u64.to_be_bytes()); // creation_time
+        buf.extend_from_slice(&0u64.to_be_bytes()); // modification_time
+        buf.extend_from_slice(&1000u32.to_be_bytes()); // timescale (ms)
+        buf.extend_from_slice(&0u64.to_be_bytes()); // duration (0 in fMP4)
+        buf.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // rate 1.0
+        buf.extend_from_slice(&0x0100u16.to_be_bytes()); // volume 1.0
+        buf.extend_from_slice(&[0u8; 10]); // reserved
+        write_unity_matrix(buf);
+        buf.extend_from_slice(&[0u8; 24]); // pre_defined
+        buf.extend_from_slice(&next_track_id.to_be_bytes());
+    });
+
+    // trak for each track
+    for track in tracks {
+        let codec_config =
+            transform.transform_codec_config(track.kind, track.codec_private.clone())?;
+        let dv_config = match &track.dv_config {
+            Some(dv) => Some(transform.transform_codec_config(track.kind, dv.clone())?),
+            None => None,
+        };
+        write_trak_box(&mut moov_body, track, &codec_config, dv_config.as_deref())?;
+    }
+
+    // mvex (mehd + trex per track)
+    write_box(&mut moov_body, *b"mvex", |buf| {
+        if duration_ms > 0 {
+            write_full_box(buf, *b"mehd", 1, 0, |b| {
+                b.extend_from_slice(&duration_ms.to_be_bytes());
+            });
+        }
+        for track in tracks {
+            write_full_box(buf, *b"trex", 0, 0, |b| {
+                b.extend_from_slice(&track.track_id.to_be_bytes());
+                b.extend_from_slice(&1u32.to_be_bytes()); // default_sample_description_index
+                b.extend_from_slice(&0u32.to_be_bytes()); // default_sample_duration
+                b.extend_from_slice(&0u32.to_be_bytes()); // default_sample_size
+                b.extend_from_slice(&0u32.to_be_bytes()); // default_sample_flags
+            });
+        }
+    });
+
+    write_raw_box(&mut out, *b"moov", &moov_body);
+    Ok(out)
+}
+
+/// Builds a CMAF/fMP4 media segment (`styp` + `moof` + `mdat`) from extracted MKV frames.
+pub fn build_media_segment(
+    tracks: &[Fmp4TrackConfig],
+    frames: Vec<MkvFrame>,
+    segment_index: u32,
+    transform: &dyn FrameTransform,
+) -> CaramelResult<Vec<u8>> {
+    // Partition frames by track config order while preserving decode order within each track.
+    let mut per_track_frames: Vec<(&Fmp4TrackConfig, Vec<MkvFrame>)> =
+        tracks.iter().map(|t| (t, Vec::new())).collect();
+
+    for frame in frames {
+        if let Some((_, bucket)) = per_track_frames
+            .iter_mut()
+            .find(|(t, _)| t.mkv_track_number == frame.track_number)
+        {
+            bucket.push(frame);
+        }
+    }
+
+    // Prepare per-track sample timing & transformed payloads.
+    struct PreparedTrack {
+        track_id: u32,
+        base_decode_time: u64,
+        has_cto: bool,
+        samples: Vec<PreparedSample>,
+        mdat_bytes: Vec<u8>,
+    }
+
+    struct PreparedSample {
+        duration: u32,
+        size: u32,
+        flags: u32,
+        cto: i32,
+    }
+
+    let mut prepared_tracks = Vec::new();
+    let mut total_mdat_len = 0usize;
+
+    for (cfg, raw_frames) in per_track_frames {
+        if raw_frames.is_empty() {
+            continue;
+        }
+
+        let pts_ticks: Vec<u64> = raw_frames
+            .iter()
+            .map(|f| ns_to_ticks(f.pts_ns, cfg.timescale))
+            .collect();
+
+        // Compute monotonic DTS and signed composition time offsets (handles B-frame reordering).
+        let (dts_ticks, cto_values, has_cto) = compute_dts_and_cto(&pts_ticks);
+
+        let base_decode_time = dts_ticks[0];
+        let mut samples = Vec::with_capacity(raw_frames.len());
+        let mut mdat_bytes = Vec::new();
+
+        for (i, frame) in raw_frames.into_iter().enumerate() {
+            let ctx = FrameContext {
+                track_id: cfg.track_id,
+                track_kind: cfg.kind,
+                pts_ms: frame.pts_ns / 1_000_000,
+                is_keyframe: frame.is_keyframe,
+                segment_index,
+            };
+            let payload = transform.transform_frame(&ctx, frame.data)?;
+            let size = u32::try_from(payload.len())
+                .map_err(|_| CaramelError::Validation("media sample exceeds u32 length".into()))?;
+            mdat_bytes.extend_from_slice(&payload);
+
+            let duration = if i + 1 < dts_ticks.len() {
+                let delta = dts_ticks[i + 1].saturating_sub(dts_ticks[i]);
+                if delta > 0 {
+                    delta.min(u64::from(u32::MAX)) as u32
+                } else {
+                    cfg.default_duration_ticks
+                }
+            } else {
+                frame
+                    .duration_ns
+                    .map(|ns| ns_to_ticks(ns, cfg.timescale).max(1) as u32)
+                    .unwrap_or(cfg.default_duration_ticks)
+            };
+
+            let flags = match cfg.kind {
+                TrackKind::Video => {
+                    if frame.is_keyframe {
+                        0x0200_0000 // sample_depends_on = 2 (no dep), sync sample
+                    } else {
+                        0x0101_0000 // sample_depends_on = 1 (depends), non-sync
+                    }
+                }
+                TrackKind::Audio | TrackKind::Subtitle => 0x0200_0000,
+            };
+
+            samples.push(PreparedSample {
+                duration,
+                size,
+                flags,
+                cto: cto_values[i],
+            });
+        }
+
+        total_mdat_len = total_mdat_len.saturating_add(mdat_bytes.len());
+        prepared_tracks.push(PreparedTrack {
+            track_id: cfg.track_id,
+            base_decode_time,
+            has_cto,
+            samples,
+            mdat_bytes,
+        });
+    }
+
+    if prepared_tracks.is_empty() {
+        return Err(CaramelError::Validation(format!(
+            "segment {segment_index} contains no media samples"
+        )));
+    }
+
+    let mut out = Vec::with_capacity(512 + total_mdat_len);
+
+    // 1. styp
+    write_box(&mut out, *b"styp", |buf| {
+        buf.extend_from_slice(b"msdh");
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(b"msdh");
+        buf.extend_from_slice(b"msix");
+        buf.extend_from_slice(b"cmfc");
+    });
+
+    // 2. moof (track data_offset patch positions relative to moof_buf start)
+    let mut moof_buf = Vec::with_capacity(256 + prepared_tracks.len() * 256);
+    // Reserve 8-byte moof header
+    moof_buf.extend_from_slice(&0u32.to_be_bytes());
+    moof_buf.extend_from_slice(b"moof");
+
+    // mfhd (1-based sequence_number per ISO/IEC 14496-12)
+    let seq_num = segment_index.saturating_add(1);
+    write_full_box(&mut moof_buf, *b"mfhd", 0, 0, |buf| {
+        buf.extend_from_slice(&seq_num.to_be_bytes());
+    });
+
+    let mut data_offset_patches: Vec<(usize, usize)> = Vec::with_capacity(prepared_tracks.len());
+    let mut running_mdat_offset = 0usize;
+
+    for pt in &prepared_tracks {
+        let traf_start = moof_buf.len();
+        moof_buf.extend_from_slice(&0u32.to_be_bytes());
+        moof_buf.extend_from_slice(b"traf");
+
+        // tfhd: flags = 0x020000 (default-base-is-moof)
+        write_full_box(&mut moof_buf, *b"tfhd", 0, 0x020000, |buf| {
+            buf.extend_from_slice(&pt.track_id.to_be_bytes());
+        });
+
+        // tfdt (version 1, 64-bit baseMediaDecodeTime)
+        write_full_box(&mut moof_buf, *b"tfdt", 1, 0, |buf| {
+            buf.extend_from_slice(&pt.base_decode_time.to_be_bytes());
+        });
+
+        // trun
+        // flags: data-offset (0x01) | sample-duration (0x100) | sample-size (0x200) | sample-flags (0x400)
+        // plus sample-composition-time-offsets (0x800) with version=1 if any cto != 0
+        let (trun_version, trun_flags) = if pt.has_cto {
+            (1u8, 0x000F01u32)
+        } else {
+            (0u8, 0x000701u32)
+        };
+
+        let trun_start = moof_buf.len();
+        moof_buf.extend_from_slice(&0u32.to_be_bytes());
+        moof_buf.extend_from_slice(b"trun");
+        moof_buf.push(trun_version);
+        moof_buf.extend_from_slice(&trun_flags.to_be_bytes()[1..4]);
+        moof_buf.extend_from_slice(&(pt.samples.len() as u32).to_be_bytes());
+
+        // Record placeholder position for data_offset (patched once moof_buf.len() is final)
+        let patch_pos = moof_buf.len();
+        data_offset_patches.push((patch_pos, running_mdat_offset));
+        moof_buf.extend_from_slice(&0i32.to_be_bytes());
+
+        for sample in &pt.samples {
+            moof_buf.extend_from_slice(&sample.duration.to_be_bytes());
+            moof_buf.extend_from_slice(&sample.size.to_be_bytes());
+            moof_buf.extend_from_slice(&sample.flags.to_be_bytes());
+            if pt.has_cto {
+                moof_buf.extend_from_slice(&sample.cto.to_be_bytes());
+            }
+        }
+
+        let trun_size = (moof_buf.len() - trun_start) as u32;
+        moof_buf[trun_start..trun_start + 4].copy_from_slice(&trun_size.to_be_bytes());
+
+        let traf_size = (moof_buf.len() - traf_start) as u32;
+        moof_buf[traf_start..traf_start + 4].copy_from_slice(&traf_size.to_be_bytes());
+
+        running_mdat_offset = running_mdat_offset.saturating_add(pt.mdat_bytes.len());
+    }
+
+    let moof_size = moof_buf.len();
+    let moof_size_u32 = u32::try_from(moof_size)
+        .map_err(|_| CaramelError::Validation("moof box exceeds u32 size".into()))?;
+    moof_buf[0..4].copy_from_slice(&moof_size_u32.to_be_bytes());
+
+    // Patch every trun's data_offset = moof_size + 8 (mdat header) + track_offset_in_mdat
+    for (patch_pos, track_mdat_offset) in data_offset_patches {
+        let data_offset = i32::try_from(moof_size + 8 + track_mdat_offset)
+            .map_err(|_| CaramelError::Validation("trun data_offset exceeds i32".into()))?;
+        moof_buf[patch_pos..patch_pos + 4].copy_from_slice(&data_offset.to_be_bytes());
+    }
+
+    out.extend_from_slice(&moof_buf);
+
+    // 3. mdat
+    let mdat_size = u32::try_from(8usize.saturating_add(total_mdat_len))
+        .map_err(|_| CaramelError::Validation("mdat box exceeds u32 size".into()))?;
+    out.extend_from_slice(&mdat_size.to_be_bytes());
+    out.extend_from_slice(b"mdat");
+    for pt in prepared_tracks {
+        out.extend_from_slice(&pt.mdat_bytes);
+    }
+
+    Ok(out)
+}
+
+/// Computes monotonic DTS and signed composition time offsets (`cto = pts - dts`)
+/// from decode-order presentation timestamps.
+fn compute_dts_and_cto(pts_ticks: &[u64]) -> (Vec<u64>, Vec<i32>, bool) {
+    let is_monotonic = pts_ticks.windows(2).all(|w| w[0] <= w[1]);
+    if is_monotonic {
+        return (pts_ticks.to_vec(), vec![0i32; pts_ticks.len()], false);
+    }
+
+    let mut dts = pts_ticks.to_vec();
+    dts.sort_unstable();
+
+    let mut cto = Vec::with_capacity(pts_ticks.len());
+    let mut has_cto = false;
+    for (&p, &d) in pts_ticks.iter().zip(dts.iter()) {
+        let diff = (p as i64 - d as i64).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        if diff != 0 {
+            has_cto = true;
+        }
+        cto.push(diff);
+    }
+    (dts, cto, has_cto)
+}
+
+fn ns_to_ticks(ns: u64, timescale: u32) -> u64 {
+    ((u128::from(ns) * u128::from(timescale)) / 1_000_000_000u128) as u64
+}
+
+fn write_trak_box(
+    out: &mut Vec<u8>,
+    track: &Fmp4TrackConfig,
+    codec_config: &[u8],
+    dv_config: Option<&[u8]>,
+) -> CaramelResult<()> {
+    let mut trak_body = Vec::with_capacity(512);
+
+    // tkhd (version 1, flags = 0x03 = track_enabled | track_in_movie)
+    write_full_box(&mut trak_body, *b"tkhd", 1, 0x000003, |buf| {
+        buf.extend_from_slice(&0u64.to_be_bytes()); // creation_time
+        buf.extend_from_slice(&0u64.to_be_bytes()); // modification_time
+        buf.extend_from_slice(&track.track_id.to_be_bytes());
+        buf.extend_from_slice(&0u32.to_be_bytes()); // reserved
+        buf.extend_from_slice(&0u64.to_be_bytes()); // duration (0 in fMP4)
+        buf.extend_from_slice(&[0u8; 8]); // reserved
+        buf.extend_from_slice(&0i16.to_be_bytes()); // layer
+        let alt_group: i16 = if track.kind == TrackKind::Audio { 1 } else { 0 };
+        buf.extend_from_slice(&alt_group.to_be_bytes());
+        let volume: u16 = if track.kind == TrackKind::Audio {
+            0x0100
+        } else {
+            0
+        };
+        buf.extend_from_slice(&volume.to_be_bytes());
+        buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
+        write_unity_matrix(buf);
+        let (w_fp, h_fp) = if track.kind == TrackKind::Video {
+            (u32::from(track.width) << 16, u32::from(track.height) << 16)
+        } else {
+            (0, 0)
+        };
+        buf.extend_from_slice(&w_fp.to_be_bytes());
+        buf.extend_from_slice(&h_fp.to_be_bytes());
+    });
+
+    // mdia
+    let mut mdia_body = Vec::with_capacity(384);
+
+    // mdhd (version 1)
+    write_full_box(&mut mdia_body, *b"mdhd", 1, 0, |buf| {
+        buf.extend_from_slice(&0u64.to_be_bytes()); // creation_time
+        buf.extend_from_slice(&0u64.to_be_bytes()); // modification_time
+        buf.extend_from_slice(&track.timescale.to_be_bytes());
+        buf.extend_from_slice(&0u64.to_be_bytes()); // duration
+        buf.extend_from_slice(&pack_iso639_language(track.language.as_deref()).to_be_bytes());
+        buf.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
+    });
+
+    // hdlr
+    let (handler_type, handler_name): (&[u8; 4], &[u8]) = match track.kind {
+        TrackKind::Video => (b"vide", b"VideoHandler\0"),
+        TrackKind::Audio => (b"soun", b"SoundHandler\0"),
+        TrackKind::Subtitle => (b"subt", b"SubtitleHandler\0"),
+    };
+    write_full_box(&mut mdia_body, *b"hdlr", 0, 0, |buf| {
+        buf.extend_from_slice(&0u32.to_be_bytes()); // pre_defined
+        buf.extend_from_slice(handler_type);
+        buf.extend_from_slice(&[0u8; 12]); // reserved
+        buf.extend_from_slice(handler_name);
+    });
+
+    // minf
+    let mut minf_body = Vec::with_capacity(256);
+
+    match track.kind {
+        TrackKind::Video => {
+            write_full_box(&mut minf_body, *b"vmhd", 0, 1, |buf| {
+                buf.extend_from_slice(&[0u8; 8]); // graphicsmode + opcolor
+            });
+        }
+        TrackKind::Audio => {
+            write_full_box(&mut minf_body, *b"smhd", 0, 0, |buf| {
+                buf.extend_from_slice(&[0u8; 4]); // balance + reserved
+            });
+        }
+        TrackKind::Subtitle => {
+            write_full_box(&mut minf_body, *b"nmhd", 0, 0, |_| {});
+        }
+    }
+
+    // dinf -> dref -> url
+    write_box(&mut minf_body, *b"dinf", |buf| {
+        write_full_box(buf, *b"dref", 0, 0, |b| {
+            b.extend_from_slice(&1u32.to_be_bytes()); // entry_count = 1
+            write_full_box(b, *b"url ", 0, 1, |_| {}); // self-contained
+        });
+    });
+
+    // stbl
+    let mut stbl_body = Vec::with_capacity(256);
+    write_stsd_box(&mut stbl_body, track, codec_config, dv_config)?;
+
+    // Empty mandatory sample tables for fragmented MP4
+    write_full_box(&mut stbl_body, *b"stts", 0, 0, |buf| {
+        buf.extend_from_slice(&0u32.to_be_bytes());
+    });
+    write_full_box(&mut stbl_body, *b"stsc", 0, 0, |buf| {
+        buf.extend_from_slice(&0u32.to_be_bytes());
+    });
+    write_full_box(&mut stbl_body, *b"stsz", 0, 0, |buf| {
+        buf.extend_from_slice(&0u32.to_be_bytes()); // sample_size
+        buf.extend_from_slice(&0u32.to_be_bytes()); // sample_count
+    });
+    write_full_box(&mut stbl_body, *b"stco", 0, 0, |buf| {
+        buf.extend_from_slice(&0u32.to_be_bytes());
+    });
+
+    write_raw_box(&mut minf_body, *b"stbl", &stbl_body);
+    write_raw_box(&mut mdia_body, *b"minf", &minf_body);
+    write_raw_box(&mut trak_body, *b"mdia", &mdia_body);
+    write_raw_box(out, *b"trak", &trak_body);
+    Ok(())
+}
+
+fn write_stsd_box(
+    out: &mut Vec<u8>,
+    track: &Fmp4TrackConfig,
+    codec_config: &[u8],
+    dv_config: Option<&[u8]>,
+) -> CaramelResult<()> {
+    let mut entry = Vec::with_capacity(128 + codec_config.len());
+
+    match track.codec {
+        MkvCodec::H264 => {
+            write_box(&mut entry, *b"avc1", |buf| {
+                write_visual_sample_entry_header(buf, track.width, track.height);
+                write_raw_box(buf, *b"avcC", codec_config);
+            });
+        }
+        MkvCodec::Hevc => {
+            write_box(&mut entry, *b"hvc1", |buf| {
+                write_visual_sample_entry_header(buf, track.width, track.height);
+                write_raw_box(buf, *b"hvcC", codec_config);
+                if let Some(dv) = dv_config
+                    && dv.len() >= 5
+                {
+                    let profile = (dv[2] >> 1) & 0x7F;
+                    let fourcc = if profile >= 8 { *b"dvvC" } else { *b"dvcC" };
+                    write_raw_box(buf, fourcc, dv);
+                }
+            });
+        }
+        MkvCodec::Aac => {
+            let asc = if codec_config.is_empty() {
+                synthesize_aac_lc_asc(track.sample_rate, track.channels)
+            } else {
+                codec_config.to_vec()
+            };
+            write_box(&mut entry, *b"mp4a", |buf| {
+                write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
+                write_esds_box(buf, track.track_id as u16, &asc);
+            });
+        }
+        MkvCodec::Ac3 => {
+            let dac3 = if codec_config.len() >= 3 {
+                codec_config[..3].to_vec()
+            } else {
+                // Default 48 kHz, 5.1/stereo minimal AC3SpecificBox
+                vec![0x10, 0x11, 0x40]
+            };
+            write_box(&mut entry, *b"ac-3", |buf| {
+                write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
+                write_raw_box(buf, *b"dac3", &dac3);
+            });
+        }
+        MkvCodec::Eac3 => {
+            let dec3 = if !codec_config.is_empty() {
+                codec_config.to_vec()
+            } else {
+                // Minimal EC3SpecificBox (data_rate=0, num_ind_sub=0, fscod=0 (48kHz), bsid=16, acmod=2, lfeon=0)
+                vec![0x00, 0x00, 0x20, 0x04, 0x00]
+            };
+            write_box(&mut entry, *b"ec-3", |buf| {
+                write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
+                write_raw_box(buf, *b"dec3", &dec3);
+            });
+        }
+        MkvCodec::Opus => {
+            // `codec_config` is the `dOps` payload (Opus in ISOBMFF §4.3.2).
+            write_box(&mut entry, *b"Opus", |buf| {
+                write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
+                write_raw_box(buf, *b"dOps", codec_config);
+            });
+        }
+        MkvCodec::Other(ref other) => {
+            return Err(CaramelError::Validation(format!(
+                "unsupported fMP4 codec: {other}"
+            )));
+        }
+    }
+
+    write_full_box(out, *b"stsd", 0, 0, |buf| {
+        buf.extend_from_slice(&1u32.to_be_bytes()); // entry_count = 1
+        buf.extend_from_slice(&entry);
+    });
+    Ok(())
+}
+
+fn write_visual_sample_entry_header(buf: &mut Vec<u8>, width: u16, height: u16) {
+    buf.extend_from_slice(&[0u8; 6]); // reserved
+    buf.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
+    buf.extend_from_slice(&[0u8; 16]); // pre_defined + reserved
+    buf.extend_from_slice(&width.to_be_bytes());
+    buf.extend_from_slice(&height.to_be_bytes());
+    buf.extend_from_slice(&0x0048_0000u32.to_be_bytes()); // horizresolution (72 dpi)
+    buf.extend_from_slice(&0x0048_0000u32.to_be_bytes()); // vertresolution (72 dpi)
+    buf.extend_from_slice(&0u32.to_be_bytes()); // reserved
+    buf.extend_from_slice(&1u16.to_be_bytes()); // frame_count
+    buf.extend_from_slice(&[0u8; 32]); // compressorname
+    buf.extend_from_slice(&0x0018u16.to_be_bytes()); // depth = 24
+    buf.extend_from_slice(&(-1i16).to_be_bytes()); // pre_defined = -1
+}
+
+fn write_audio_sample_entry_header(buf: &mut Vec<u8>, channels: u16, sample_rate: u32) {
+    buf.extend_from_slice(&[0u8; 6]); // reserved
+    buf.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
+    buf.extend_from_slice(&[0u8; 8]); // reserved
+    buf.extend_from_slice(&channels.to_be_bytes());
+    buf.extend_from_slice(&16u16.to_be_bytes()); // samplesize
+    buf.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
+    buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    let sr_fp = sample_rate.min(u32::from(u16::MAX)) << 16;
+    buf.extend_from_slice(&sr_fp.to_be_bytes());
+}
+
+fn write_esds_box(buf: &mut Vec<u8>, es_id: u16, audio_specific_config: &[u8]) {
+    // DecoderSpecificInfo (tag 0x05)
+    let mut dsi = Vec::with_capacity(2 + audio_specific_config.len());
+    write_mp4_descriptor(&mut dsi, 0x05, audio_specific_config);
+
+    // DecoderConfigDescriptor (tag 0x04)
+    let mut dcd_payload = Vec::with_capacity(13 + dsi.len());
+    dcd_payload.push(0x40); // objectTypeIndication: MPEG-4 Audio
+    dcd_payload.push(0x15); // streamType: AudioStream (5 << 2 | 1)
+    dcd_payload.extend_from_slice(&[0u8; 3]); // bufferSizeDB
+    dcd_payload.extend_from_slice(&256_000u32.to_be_bytes()); // maxBitrate
+    dcd_payload.extend_from_slice(&128_000u32.to_be_bytes()); // avgBitrate
+    dcd_payload.extend_from_slice(&dsi);
+
+    let mut dcd = Vec::with_capacity(2 + dcd_payload.len());
+    write_mp4_descriptor(&mut dcd, 0x04, &dcd_payload);
+
+    // SLConfigDescriptor (tag 0x06)
+    let mut sl = Vec::with_capacity(3);
+    write_mp4_descriptor(&mut sl, 0x06, &[0x02]);
+
+    // ES_Descriptor (tag 0x03)
+    let mut es_payload = Vec::with_capacity(3 + dcd.len() + sl.len());
+    es_payload.extend_from_slice(&es_id.to_be_bytes());
+    es_payload.push(0x00); // flags
+    es_payload.extend_from_slice(&dcd);
+    es_payload.extend_from_slice(&sl);
+
+    write_full_box(buf, *b"esds", 0, 0, |b| {
+        write_mp4_descriptor(b, 0x03, &es_payload);
+    });
+}
+
+fn write_mp4_descriptor(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
+    out.push(tag);
+    // Base-128 expandable length encoding (ISO/IEC 14496-1)
+    let len = payload.len();
+    if len < 0x80 {
+        out.push(len as u8);
+    } else if len < 0x4000 {
+        out.push(((len >> 7) as u8 & 0x7F) | 0x80);
+        out.push((len as u8) & 0x7F);
+    } else {
+        out.push(((len >> 21) as u8 & 0x7F) | 0x80);
+        out.push(((len >> 14) as u8 & 0x7F) | 0x80);
+        out.push(((len >> 7) as u8 & 0x7F) | 0x80);
+        out.push((len as u8) & 0x7F);
+    }
+    out.extend_from_slice(payload);
+}
+
+/// Synthesizes a 2-byte MPEG-4 AudioSpecificConfig for AAC-LC when `CodecPrivate` is absent.
+fn synthesize_aac_lc_asc(sample_rate: u32, channels: u16) -> Vec<u8> {
+    let freq_idx: u8 = match sample_rate {
+        96_000 => 0,
+        88_200 => 1,
+        64_000 => 2,
+        48_000 => 3,
+        44_100 => 4,
+        32_000 => 5,
+        24_000 => 6,
+        22_050 => 7,
+        16_000 => 8,
+        12_000 => 9,
+        11_025 => 10,
+        8_000 => 11,
+        _ => 3, // 48 kHz default
+    };
+    let ch_cfg: u8 = (channels.min(7) as u8).max(1);
+    // audioObjectType = 2 (AAC-LC, 5 bits) | samplingFrequencyIndex (4 bits) | channelConfiguration (4 bits) | 000
+    let b0 = (2u8 << 3) | (freq_idx >> 1);
+    let b1 = ((freq_idx & 1) << 7) | (ch_cfg << 3);
+    vec![b0, b1]
+}
+
+fn pack_iso639_language(lang: Option<&str>) -> u16 {
+    let code = lang
+        .filter(|s| s.len() >= 3 && s.is_ascii())
+        .map(|s| &s.as_bytes()[..3])
+        .unwrap_or(b"und");
+    let c0 = u16::from(code[0].to_ascii_lowercase().saturating_sub(0x60)) & 0x1F;
+    let c1 = u16::from(code[1].to_ascii_lowercase().saturating_sub(0x60)) & 0x1F;
+    let c2 = u16::from(code[2].to_ascii_lowercase().saturating_sub(0x60)) & 0x1F;
+    (c0 << 10) | (c1 << 5) | c2
+}
+
+fn write_unity_matrix(buf: &mut Vec<u8>) {
+    const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+    for val in MATRIX {
+        buf.extend_from_slice(&val.to_be_bytes());
+    }
+}
+
+fn write_box<F: FnOnce(&mut Vec<u8>)>(out: &mut Vec<u8>, box_type: [u8; 4], write_body: F) {
+    let start = out.len();
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&box_type);
+    write_body(out);
+    let size = (out.len() - start) as u32;
+    out[start..start + 4].copy_from_slice(&size.to_be_bytes());
+}
+
+fn write_full_box<F: FnOnce(&mut Vec<u8>)>(
+    out: &mut Vec<u8>,
+    box_type: [u8; 4],
+    version: u8,
+    flags: u32,
+    write_body: F,
+) {
+    let start = out.len();
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&box_type);
+    out.push(version);
+    out.extend_from_slice(&flags.to_be_bytes()[1..4]);
+    write_body(out);
+    let size = (out.len() - start) as u32;
+    out[start..start + 4].copy_from_slice(&size.to_be_bytes());
+}
+
+fn write_raw_box(out: &mut Vec<u8>, box_type: [u8; 4], payload: &[u8]) {
+    let size = (8 + payload.len()) as u32;
+    out.extend_from_slice(&size.to_be_bytes());
+    out.extend_from_slice(&box_type);
+    out.extend_from_slice(payload);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_monotonic_dts_and_cto_for_b_frames() {
+        // Simulated 25fps B-frame sequence (40ms = 3600 ticks @ 90kHz)
+        // Decode order PTS: 0, 10800, 3600, 7200
+        let pts = vec![0u64, 10_800, 3_600, 7_200];
+        let (dts, cto, has_cto) = compute_dts_and_cto(&pts);
+        assert!(has_cto);
+        assert_eq!(dts, vec![0, 3_600, 7_200, 10_800]);
+        assert_eq!(cto, vec![0, 7_200, -3_600, -3_600]);
+        // Reconstructed PTS == DTS + CTO
+        for i in 0..pts.len() {
+            assert_eq!((dts[i] as i64 + i64::from(cto[i])) as u64, pts[i]);
+        }
+    }
+
+    #[test]
+    fn packs_iso639_language_codes() {
+        assert_eq!(pack_iso639_language(Some("und")), 0x55C4);
+        assert_eq!(pack_iso639_language(None), 0x55C4);
+        assert_eq!(pack_iso639_language(Some("eng")), 0x15C7);
+    }
+
+    #[test]
+    fn synthesizes_aac_lc_asc_48k_stereo() {
+        // AAC-LC (2), 48kHz (3), stereo (2) -> 0x11, 0x90
+        assert_eq!(synthesize_aac_lc_asc(48_000, 2), vec![0x11, 0x90]);
+    }
+}

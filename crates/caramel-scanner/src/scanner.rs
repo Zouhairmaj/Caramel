@@ -1,0 +1,710 @@
+//! Parallel incremental media library scanner.
+//!
+//! Walks a [`Library::root_path`] in parallel using [`jwalk`], skips unchanged files by
+//! comparing `(size_bytes, modified_at)` against `caramel-db`, parses filenames and probes
+//! container headers in parallel with [`rayon`] + [`caramel_probe::probe_file`], persists
+//! `media_items`, `media_files`, and `media_tracks`, and prunes vanished files and orphaned items.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Instant, SystemTime};
+
+use caramel_core::{
+    CaramelError, CaramelResult, Library, MediaFile, MediaItem, MediaKind, MediaTrack,
+};
+use caramel_db::Database;
+use caramel_probe::{ProbeResult, probe_file};
+use chrono::{DateTime, SubsecRound, Utc};
+use jwalk::WalkDir;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+use crate::is_supported_video;
+use crate::parser::{
+    ParsedEpisode, ParsedMedia, ParsedMovie, compute_sort_title, parse_media_path,
+};
+
+/// Summary returned after scanning a library.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanReport {
+    /// Total supported video files discovered on disk.
+    pub scanned_files: usize,
+    /// Number of newly indexed files added to the database.
+    pub added: usize,
+    /// Number of existing files re-probed and updated in the database.
+    pub updated: usize,
+    /// Number of unchanged files skipped without re-probing.
+    pub skipped_unchanged: usize,
+    /// Number of vanished files deleted from the database.
+    pub removed: usize,
+    /// Video files whose names could not be parsed (samples, trailers, garbage).
+    pub unrecognized: Vec<PathBuf>,
+    /// Non-fatal per-file probe or persistence errors encountered during the scan.
+    pub errors: Vec<String>,
+    /// Total wall-clock duration of the scan in milliseconds.
+    pub duration_ms: u64,
+}
+
+const SKIPPED_WALK_DIRS: &[&str] = &[
+    "@eadir",
+    "#recycle",
+    ".recycle",
+    "bdmv",
+    "certificate",
+    "lost+found",
+    ".trashes",
+    ".spotlight-v100",
+    "extras",
+    "extra",
+    "featurettes",
+    "behind the scenes",
+    "deleted scenes",
+    "interviews",
+    "shorts",
+    "bonus",
+    "samples",
+    "trailers",
+];
+
+#[derive(Debug)]
+struct DiscoveredFile {
+    path: PathBuf,
+    path_str: String,
+    size_bytes: i64,
+    modified_at: DateTime<Utc>,
+}
+
+#[derive(Debug)]
+struct PendingProbe {
+    file: DiscoveredFile,
+    existing_file_id: Option<Uuid>,
+    existing_created_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug)]
+struct ReadyProbe {
+    file: DiscoveredFile,
+    existing_file_id: Option<Uuid>,
+    existing_created_at: Option<DateTime<Utc>>,
+    parsed: ParsedMedia,
+    probe: ProbeResult,
+}
+
+#[derive(Debug)]
+enum ProbeOutcome {
+    Ready(Box<ReadyProbe>),
+    Unrecognized(PathBuf),
+    Error(String),
+}
+
+/// Perform a parallel incremental scan of `library`, persisting new/modified media into `db`
+/// and cleaning up vanished files and orphaned catalog entries.
+pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<ScanReport> {
+    // One scan per library at a time: the watcher, the tray and HTTP routes can all trigger
+    // scans, and two overlapping scans could create the same item twice or prune an item the
+    // other one has created but not yet attached its file to.
+    let lock = library_scan_lock(library.id);
+    let _guard = lock.lock().await;
+    let started = Instant::now();
+    let root = PathBuf::from(&library.root_path);
+
+    if !root.exists() {
+        return Err(CaramelError::NotFound(format!(
+            "library root path does not exist: {}",
+            root.display()
+        )));
+    }
+    if !root.is_dir() {
+        return Err(CaramelError::Validation(format!(
+            "library root path is not a directory: {}",
+            root.display()
+        )));
+    }
+
+    // 1. Load existing files for incremental diffing
+    let existing_files_vec = db.list_library_files(library.id).await?;
+    let existing_files: HashMap<String, MediaFile> = existing_files_vec
+        .iter()
+        .map(|f| (f.path.clone(), f.clone()))
+        .collect();
+
+    // 2. Walk directory tree in parallel via jwalk (off the Tokio async executor)
+    let root_for_walk = root.clone();
+    let (discovered, walk_errors) =
+        tokio::task::spawn_blocking(move || walk_library_files(&root_for_walk))
+            .await
+            .map_err(|err| CaramelError::Internal(format!("scanner walk task panicked: {err}")))?;
+
+    let mut report = ScanReport {
+        scanned_files: discovered.len(),
+        errors: walk_errors,
+        ..ScanReport::default()
+    };
+
+    // 3. Diff discovered files against DB state
+    let mut seen_paths: HashSet<String> = HashSet::with_capacity(discovered.len());
+    let mut pending: Vec<PendingProbe> = Vec::new();
+
+    for file in discovered {
+        seen_paths.insert(file.path_str.clone());
+        if let Some(existing) = existing_files.get(&file.path_str) {
+            if existing.size_bytes == file.size_bytes && existing.modified_at == file.modified_at {
+                report.skipped_unchanged += 1;
+                continue;
+            }
+            pending.push(PendingProbe {
+                file,
+                existing_file_id: Some(existing.id),
+                existing_created_at: Some(existing.created_at),
+            });
+        } else {
+            pending.push(PendingProbe {
+                file,
+                existing_file_id: None,
+                existing_created_at: None,
+            });
+        }
+    }
+
+    // 4. Parse filenames & probe headers in parallel with rayon
+    let root_for_parse = root.clone();
+    let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
+        pending
+            .into_par_iter()
+            .map(|item| process_candidate(&root_for_parse, item))
+            .collect()
+    })
+    .await
+    .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
+
+    // 5. Persist probed files and tracks into SQLite
+    let mut catalog = CatalogIndex::load(db, library.id, &root, &existing_files_vec).await?;
+
+    for outcome in outcomes {
+        match outcome {
+            ProbeOutcome::Unrecognized(path) => {
+                debug!(path = %path.display(), "skipping unrecognized media file");
+                report.unrecognized.push(path);
+            }
+            ProbeOutcome::Error(msg) => {
+                warn!(error = %msg, "failed to probe media file");
+                report.errors.push(msg);
+            }
+            ProbeOutcome::Ready(ready) => {
+                let ReadyProbe {
+                    file,
+                    existing_file_id,
+                    existing_created_at,
+                    parsed,
+                    probe,
+                } = *ready;
+                let is_update = existing_file_id.is_some();
+                match persist_probed_file(
+                    db,
+                    &mut catalog,
+                    library.id,
+                    &file,
+                    existing_file_id,
+                    existing_created_at,
+                    &parsed,
+                    &probe,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        if is_update {
+                            report.updated += 1;
+                        } else {
+                            report.added += 1;
+                        }
+                    }
+                    Err(err) => {
+                        let msg = format!("failed to persist {}: {err}", file.path.display());
+                        warn!(error = %msg);
+                        report.errors.push(msg);
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Remove vanished files & prune orphaned media items
+    for old_path in existing_files.keys() {
+        if !seen_paths.contains(old_path) && db.delete_media_file_by_path(old_path).await? {
+            report.removed += 1;
+        }
+    }
+
+    // Always prune: a re-probed file can move to another item and leave the old one empty,
+    // even when no file vanished from disk.
+    let pruned = db.delete_orphaned_media_items(library.id).await?;
+    if pruned > 0 {
+        debug!(library_id = %library.id, pruned, "pruned orphaned media items");
+    }
+
+    report.duration_ms = started.elapsed().as_millis() as u64;
+    Ok(report)
+}
+
+fn library_scan_lock(library_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(locks.entry(library_id).or_default())
+}
+
+fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut errors = Vec::new();
+
+    let walker = WalkDir::new(root).skip_hidden(true).process_read_dir(
+        |_depth, _path, _read_dir_state, children| {
+            children.retain(|entry_res| match entry_res {
+                Ok(entry) if entry.file_type.is_dir() => {
+                    let name = entry.file_name.to_string_lossy().to_ascii_lowercase();
+                    !SKIPPED_WALK_DIRS.contains(&name.as_str())
+                }
+                _ => true,
+            });
+        },
+    );
+
+    for entry_res in walker {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(err) => {
+                errors.push(format!("walk error: {err}"));
+                continue;
+            }
+        };
+
+        if !entry.file_type.is_file() {
+            continue;
+        }
+
+        let path = entry.path();
+        if !is_supported_video(&path) {
+            continue;
+        }
+
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(err) => {
+                errors.push(format!("metadata error for {}: {err}", path.display()));
+                continue;
+            }
+        };
+
+        let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+        let modified_at = meta
+            .modified()
+            .map(system_time_to_utc_micros)
+            .unwrap_or_else(|_| Utc::now().trunc_subsecs(6));
+        let path_str = path.to_string_lossy().into_owned();
+
+        files.push(DiscoveredFile {
+            path,
+            path_str,
+            size_bytes,
+            modified_at,
+        });
+    }
+
+    (files, errors)
+}
+
+fn system_time_to_utc_micros(st: SystemTime) -> DateTime<Utc> {
+    DateTime::<Utc>::from(st).trunc_subsecs(6)
+}
+
+fn process_candidate(root: &Path, candidate: PendingProbe) -> ProbeOutcome {
+    let rel_path = candidate
+        .file
+        .path
+        .strip_prefix(root)
+        .unwrap_or(&candidate.file.path);
+
+    let parsed = parse_media_path(rel_path);
+    if matches!(parsed, ParsedMedia::Unrecognized) {
+        return ProbeOutcome::Unrecognized(candidate.file.path);
+    }
+
+    match probe_file(&candidate.file.path) {
+        Ok(probe) => ProbeOutcome::Ready(Box::new(ReadyProbe {
+            file: candidate.file,
+            existing_file_id: candidate.existing_file_id,
+            existing_created_at: candidate.existing_created_at,
+            parsed,
+            probe,
+        })),
+        Err(err) => ProbeOutcome::Error(format!(
+            "probe failed for {}: {err}",
+            candidate.file.path.display()
+        )),
+    }
+}
+
+/// In-memory lookup index of existing items in a library to avoid duplicate Movies/Series/Seasons/Episodes.
+///
+/// Movies and series are indexed both by their current title and by the title parsed from the
+/// files already attached to them. Metadata enrichment replaces the parsed title with TMDB's
+/// (`Avatar Fire And Ash` becomes `Avatar: Fire and Ash`), so a lookup by current title alone
+/// misses on the next re-probe and creates a duplicate item.
+struct CatalogIndex {
+    movies: HashMap<(String, Option<i32>), Uuid>,
+    movie_items: HashMap<Uuid, MediaItem>,
+    series: HashMap<String, Uuid>,
+    seasons: HashMap<(Uuid, i32), MediaItem>,
+    episodes: HashMap<(Uuid, i32), MediaItem>,
+}
+
+impl CatalogIndex {
+    async fn load(
+        db: &Database,
+        library_id: Uuid,
+        root: &Path,
+        files: &[MediaFile],
+    ) -> CaramelResult<Self> {
+        let items = db.list_library_media_items(library_id).await?;
+        let mut idx = Self {
+            movies: HashMap::new(),
+            movie_items: HashMap::new(),
+            series: HashMap::new(),
+            seasons: HashMap::new(),
+            episodes: HashMap::new(),
+        };
+        let mut parents: HashMap<Uuid, (MediaKind, Option<Uuid>)> = HashMap::new();
+
+        for item in items {
+            parents.insert(item.id, (item.kind, item.parent_id));
+            match item.kind {
+                MediaKind::Movie => {
+                    idx.movies
+                        .insert((item.title.to_ascii_lowercase(), item.year), item.id);
+                    idx.movie_items.insert(item.id, item);
+                }
+                MediaKind::Series => {
+                    idx.series.insert(item.title.to_ascii_lowercase(), item.id);
+                }
+                MediaKind::Season => {
+                    if let (Some(parent_id), Some(season_num)) =
+                        (item.parent_id, item.season_number)
+                    {
+                        idx.seasons.insert((parent_id, season_num), item);
+                    }
+                }
+                MediaKind::Episode => {
+                    if let (Some(parent_id), Some(ep_num)) = (item.parent_id, item.episode_number) {
+                        idx.episodes.insert((parent_id, ep_num), item);
+                    }
+                }
+            }
+        }
+
+        // Alias keys from the filenames already in the library, so a renamed item still matches.
+        // They override title keys: a file-backed item must win over an empty leftover that
+        // happens to carry the parsed title, or the file would move onto the leftover.
+        for file in files {
+            let path = Path::new(&file.path);
+            let rel = path.strip_prefix(root).unwrap_or(path);
+            match parse_media_path(rel) {
+                ParsedMedia::Movie(movie) => {
+                    if idx.movie_items.contains_key(&file.media_item_id) {
+                        idx.movies.insert(
+                            (movie.title.to_ascii_lowercase(), movie.year),
+                            file.media_item_id,
+                        );
+                    }
+                }
+                ParsedMedia::Episode(ep) => {
+                    let series_id = parents
+                        .get(&file.media_item_id)
+                        .and_then(|(_, season)| *season)
+                        .and_then(|season| parents.get(&season))
+                        .and_then(|(_, series)| *series)
+                        .filter(|series| {
+                            matches!(parents.get(series), Some((MediaKind::Series, _)))
+                        });
+                    if let Some(series_id) = series_id {
+                        idx.series
+                            .insert(ep.show_title.to_ascii_lowercase(), series_id);
+                    }
+                }
+                ParsedMedia::Unrecognized => {}
+            }
+        }
+
+        Ok(idx)
+    }
+
+    async fn resolve_movie(
+        &mut self,
+        db: &Database,
+        library_id: Uuid,
+        parsed: &ParsedMovie,
+        runtime_seconds: Option<i64>,
+    ) -> CaramelResult<Uuid> {
+        let key = (parsed.title.to_ascii_lowercase(), parsed.year);
+        let now = Utc::now().trunc_subsecs(6);
+
+        if let Some(existing) = self
+            .movies
+            .get(&key)
+            .and_then(|id| self.movie_items.get_mut(id))
+        {
+            if runtime_seconds.is_some() && existing.runtime_seconds != runtime_seconds {
+                existing.runtime_seconds = runtime_seconds;
+                existing.updated_at = now;
+                db.upsert_media_item(existing).await?;
+            }
+            return Ok(existing.id);
+        }
+
+        let item = MediaItem {
+            id: Uuid::new_v4(),
+            library_id,
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: parsed.title.clone(),
+            sort_title: parsed.sort_title.clone(),
+            original_title: None,
+            year: parsed.year,
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds,
+            rating: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: now,
+            updated_at: now,
+        };
+        db.upsert_media_item(&item).await?;
+        let id = item.id;
+        self.movies.insert(key, id);
+        self.movie_items.insert(id, item);
+        Ok(id)
+    }
+
+    async fn resolve_episode(
+        &mut self,
+        db: &Database,
+        library_id: Uuid,
+        parsed: &ParsedEpisode,
+        runtime_seconds: Option<i64>,
+    ) -> CaramelResult<Uuid> {
+        let now = Utc::now().trunc_subsecs(6);
+
+        // 1. Ensure Series exists
+        let series_key = parsed.show_title.to_ascii_lowercase();
+        let series_id = if let Some(existing) = self.series.get(&series_key) {
+            *existing
+        } else {
+            let series = MediaItem {
+                id: Uuid::new_v4(),
+                library_id,
+                parent_id: None,
+                kind: MediaKind::Series,
+                title: parsed.show_title.clone(),
+                sort_title: parsed.sort_title.clone(),
+                original_title: None,
+                year: parsed.year,
+                season_number: None,
+                episode_number: None,
+                overview: None,
+                tagline: None,
+                runtime_seconds: None,
+                rating: None,
+                tmdb_id: None,
+                imdb_id: None,
+                poster_path: None,
+                backdrop_path: None,
+                logo_path: None,
+                release_date: None,
+                added_at: now,
+                updated_at: now,
+            };
+            db.upsert_media_item(&series).await?;
+            let id = series.id;
+            self.series.insert(series_key, id);
+            id
+        };
+
+        // 2. Ensure Season exists
+        let season_num = i32::try_from(parsed.season).unwrap_or(0);
+        let season_key = (series_id, season_num);
+        let season_id = if let Some(existing) = self.seasons.get(&season_key) {
+            existing.id
+        } else {
+            let season_title = if season_num == 0 {
+                "Specials".to_owned()
+            } else {
+                format!("Season {season_num}")
+            };
+            let season = MediaItem {
+                id: Uuid::new_v4(),
+                library_id,
+                parent_id: Some(series_id),
+                kind: MediaKind::Season,
+                title: season_title,
+                sort_title: format!("Season {season_num:02}"),
+                original_title: None,
+                year: parsed.year,
+                season_number: Some(season_num),
+                episode_number: None,
+                overview: None,
+                tagline: None,
+                runtime_seconds: None,
+                rating: None,
+                tmdb_id: None,
+                imdb_id: None,
+                poster_path: None,
+                backdrop_path: None,
+                logo_path: None,
+                release_date: None,
+                added_at: now,
+                updated_at: now,
+            };
+            db.upsert_media_item(&season).await?;
+            let id = season.id;
+            self.seasons.insert(season_key, season);
+            id
+        };
+
+        // 3. Ensure Episode exists
+        let primary_ep = parsed.episodes.first().copied().unwrap_or(1);
+        let ep_num = i32::try_from(primary_ep).unwrap_or(1);
+        let ep_key = (season_id, ep_num);
+
+        if let Some(existing) = self.episodes.get_mut(&ep_key) {
+            if runtime_seconds.is_some() && existing.runtime_seconds != runtime_seconds {
+                existing.runtime_seconds = runtime_seconds;
+                existing.updated_at = now;
+                db.upsert_media_item(existing).await?;
+            }
+            return Ok(existing.id);
+        }
+
+        let ep_title = parsed.episode_title.clone().unwrap_or_else(|| {
+            if parsed.episodes.len() > 1 {
+                let first = parsed.episodes[0];
+                let last = parsed.episodes[parsed.episodes.len() - 1];
+                format!("Episodes {first}-{last}")
+            } else {
+                format!("Episode {ep_num}")
+            }
+        });
+
+        let episode = MediaItem {
+            id: Uuid::new_v4(),
+            library_id,
+            parent_id: Some(season_id),
+            kind: MediaKind::Episode,
+            title: ep_title.clone(),
+            sort_title: compute_sort_title(&ep_title),
+            original_title: None,
+            year: parsed.year,
+            season_number: Some(season_num),
+            episode_number: Some(ep_num),
+            overview: None,
+            tagline: None,
+            runtime_seconds,
+            rating: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: now,
+            updated_at: now,
+        };
+        db.upsert_media_item(&episode).await?;
+        let id = episode.id;
+        self.episodes.insert(ep_key, episode);
+        Ok(id)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_probed_file(
+    db: &Database,
+    catalog: &mut CatalogIndex,
+    library_id: Uuid,
+    file: &DiscoveredFile,
+    existing_file_id: Option<Uuid>,
+    existing_created_at: Option<DateTime<Utc>>,
+    parsed: &ParsedMedia,
+    probe: &ProbeResult,
+) -> CaramelResult<()> {
+    let runtime_seconds = probe
+        .duration_seconds
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map(|d| d.round() as i64);
+
+    let media_item_id = match parsed {
+        ParsedMedia::Movie(movie) => {
+            catalog
+                .resolve_movie(db, library_id, movie, runtime_seconds)
+                .await?
+        }
+        ParsedMedia::Episode(ep) => {
+            catalog
+                .resolve_episode(db, library_id, ep, runtime_seconds)
+                .await?
+        }
+        ParsedMedia::Unrecognized => return Ok(()),
+    };
+
+    let now = Utc::now().trunc_subsecs(6);
+    let media_file_id = existing_file_id.unwrap_or_else(Uuid::new_v4);
+    let media_file = MediaFile {
+        id: media_file_id,
+        media_item_id,
+        path: file.path_str.clone(),
+        size_bytes: file.size_bytes,
+        container: probe.container.clone(),
+        duration_seconds: probe.duration_seconds,
+        bitrate_bps: probe.bitrate_bps,
+        modified_at: file.modified_at,
+        created_at: existing_created_at.unwrap_or(now),
+    };
+
+    db.upsert_media_file(&media_file).await?;
+
+    let tracks: Vec<MediaTrack> = probe
+        .tracks
+        .iter()
+        .map(|t| MediaTrack {
+            id: Uuid::new_v4(),
+            media_file_id,
+            stream_index: t.stream_index,
+            kind: t.kind,
+            codec: t.codec.clone(),
+            language: t.language.clone(),
+            title: t.title.clone(),
+            is_default: t.is_default,
+            is_forced: t.is_forced,
+            width: t.width,
+            height: t.height,
+            hdr_format: t.hdr_format,
+            dv_profile: t.dv_profile,
+            channels: t.channels,
+            bitrate_bps: t.bitrate_bps,
+        })
+        .collect();
+
+    db.replace_media_tracks(media_file_id, &tracks).await?;
+    Ok(())
+}

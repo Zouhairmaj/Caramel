@@ -23,5 +23,26 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Install ffmpeg (for caramel-probe differential tests)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Test
         run: cargo test --workspace
+
+  jellyfin-compat:
+    name: Jellyfin compatibility (vs real Jellyfin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ffmpeg (generates the test library)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Build Caramel
+        run: cargo build -p caramel-server
+      - name: Compare with a real Jellyfin server
+        run: CARAMEL_BIN=target/debug/caramel tools/jellyfin-compat/run.sh --report "$RUNNER_TEMP/jellyfin-compat.md"
+      - name: Report
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/jellyfin-compat.md" ]; then cat "$RUNNER_TEMP/jellyfin-compat.md" >> "$GITHUB_STEP_SUMMARY"; fi

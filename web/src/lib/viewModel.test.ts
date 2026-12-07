@@ -1,0 +1,169 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MediaItem } from '@/api/types';
+import {
+  browserNeedsOpusAudio,
+  compareByReleaseDateDesc,
+  getMediaStreamSource,
+  getOrderedCast,
+  withOpusAudio,
+  isTextSubtitle,
+  subtitleTrackLabel,
+} from './viewModel';
+
+const base = { cast: [] } as unknown as MediaItem;
+
+describe('getOrderedCast', () => {
+  it('reads the server credits shape (person_name, character_name) without crashing', () => {
+    const item = {
+      ...base,
+      credits: [
+        { id: 'a', person_name: 'Tom Hanks', role: 'actor', character_name: 'Forrest' },
+        { id: 'b', person_name: 'Robert Zemeckis', role: 'director', character_name: null },
+      ],
+    } as unknown as MediaItem;
+    const cast = getOrderedCast(item);
+    expect(cast.map((c) => c.name)).toEqual(['Robert Zemeckis', 'Tom Hanks']);
+    expect(cast[1]).toMatchObject({ initials: 'TH', character: 'Forrest', role: 'Actor' });
+    expect(cast[0].role).toBe('Director');
+    expect(cast[0].character).toBeUndefined();
+  });
+
+  it('prefers the server cast over raw credits', () => {
+    const item = {
+      ...base,
+      cast: [{ id: 'c', name: 'Jane Doe', role: 'Actor', initials: 'JD', tone: '#123' }],
+      credits: [{ id: 'a', person_name: 'Tom Hanks', role: 'actor' }],
+    } as unknown as MediaItem;
+    expect(getOrderedCast(item).map((c) => c.name)).toEqual(['Jane Doe']);
+  });
+
+  it('skips credits without a name and falls back to cast', () => {
+    const item = {
+      ...base,
+      cast: [{ id: 'c', name: 'Jane Doe', role: 'actor', initials: 'JD', tone: '#000' }],
+      credits: [{ id: 'x', role: 'actor' }],
+    } as unknown as MediaItem;
+    expect(getOrderedCast(item).map((c) => c.name)).toEqual(['Jane Doe']);
+  });
+});
+
+function stubMediaSource(supported: string[]) {
+  vi.stubGlobal('MediaSource', {
+    isTypeSupported: (type: string) => supported.some((codec) => type.includes(`"${codec}"`)),
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('browserNeedsOpusAudio', () => {
+  it('asks for Opus in a Chrome-like browser without Dolby audio', () => {
+    stubMediaSource(['opus', 'mp4a.40.2']);
+    expect(browserNeedsOpusAudio()).toBe(true);
+  });
+
+  it('keeps Dolby audio when the browser decodes AC-3 and E-AC-3 (Safari, Edge)', () => {
+    stubMediaSource(['opus', 'ac-3', 'ec-3']);
+    expect(browserNeedsOpusAudio()).toBe(false);
+  });
+
+  it('does nothing without Media Source Extensions or Opus', () => {
+    vi.stubGlobal('MediaSource', undefined);
+    expect(browserNeedsOpusAudio()).toBe(false);
+    stubMediaSource(['mp4a.40.2']);
+    expect(browserNeedsOpusAudio()).toBe(false);
+  });
+});
+
+describe('getMediaStreamSource', () => {
+  const item = { hlsUrl: '/api/v1/hls/abc/master.m3u8' } as unknown as MediaItem;
+
+  it('adds audio=opus to the HLS URL when needed', () => {
+    expect(getMediaStreamSource(item, true)).toEqual({
+      url: '/api/v1/hls/abc/master.m3u8?audio=opus',
+      isHls: true,
+    });
+    expect(getMediaStreamSource(item, false).url).toBe('/api/v1/hls/abc/master.m3u8');
+  });
+
+  it('plays an MP4 directly unless its Dolby sound needs converting', () => {
+    const mp4 = {
+      hlsUrl: '/api/v1/hls/abc/master.m3u8',
+      streamUrl: '/api/v1/stream/abc',
+      specs: { container: 'MP4' },
+    } as unknown as MediaItem;
+    expect(getMediaStreamSource(mp4, false)).toEqual({ url: '/api/v1/stream/abc', isHls: false });
+    expect(getMediaStreamSource(mp4, true)).toEqual({
+      url: '/api/v1/hls/abc/master.m3u8?audio=opus',
+      isHls: true,
+    });
+  });
+
+  it('keeps an existing query string', () => {
+    expect(withOpusAudio('/m.m3u8?t=1')).toBe('/m.m3u8?t=1&audio=opus');
+  });
+});
+
+describe('compareByReleaseDateDesc', () => {
+  const item = (title: string, year: number, releaseDate?: string) =>
+    ({ ...base, title, year, releaseDate }) as unknown as MediaItem;
+
+  it('orders same-year titles by their real release date, newest first', () => {
+    const items = [
+      item('Avatar', 2009, '2009-12-15'),
+      item('Up', 2009, '2009-05-28'),
+      item('District 9', 2009, '2009-08-13'),
+      item('Dune: Part Two', 2024, '2024-02-27'),
+    ];
+    expect(items.sort(compareByReleaseDateDesc).map((i) => i.title)).toEqual([
+      'Dune: Part Two',
+      'Avatar',
+      'District 9',
+      'Up',
+    ]);
+  });
+
+  it('keeps year-only titles with their year and puts undated titles last', () => {
+    const items = [
+      item('No Date', 0),
+      item('Old Scan', 2009),
+      item('Avatar', 2009, '2009-12-15'),
+      item('Heat', 1995, '1995-12-15'),
+    ];
+    expect(items.sort(compareByReleaseDateDesc).map((i) => i.title)).toEqual([
+      'Avatar',
+      'Old Scan',
+      'Heat',
+      'No Date',
+    ]);
+  });
+});
+
+describe('subtitleTrackLabel', () => {
+  it('names the language instead of the codec', () => {
+    expect(subtitleTrackLabel({ languageCode: 'fre', title: 'mov_text' })).toBe('Français');
+    expect(subtitleTrackLabel({ languageCode: 'eng', title: 'mov_text' })).toBe('English');
+  });
+
+  it('keeps a real title and flags forced tracks', () => {
+    expect(subtitleTrackLabel({ languageCode: 'eng', title: 'SDH' })).toBe('English · SDH');
+    expect(subtitleTrackLabel({ languageCode: 'fra', title: 'mov_text', isForced: true })).toBe(
+      'Français · Forced',
+    );
+  });
+
+  it('falls back when the language is unknown', () => {
+    expect(subtitleTrackLabel({ languageCode: 'und', title: 'mov_text' })).toBe('Unknown language');
+    expect(subtitleTrackLabel({ languageCode: 'und', title: 'Commentary' })).toBe('Commentary');
+  });
+});
+
+describe('isTextSubtitle', () => {
+  it('accepts text formats and rejects image ones', () => {
+    for (const f of ['MOV_TEXT', 'SRT', 'ASS', 'WEBVTT', 'srt'])
+      expect(isTextSubtitle(f)).toBe(true);
+    for (const f of ['PGS', 'VOBSUB', 'DVD_SUBTITLE', '', undefined])
+      expect(isTextSubtitle(f)).toBe(false);
+  });
+});

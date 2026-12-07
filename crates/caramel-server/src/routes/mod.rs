@@ -1,0 +1,12 @@
+//! HTTP route modules for Caramel Media Server.
+
+pub mod artwork;
+pub mod auth;
+pub mod hls;
+pub mod libraries;
+pub mod media;
+pub mod settings;
+pub mod spa;
+pub mod stream;
+pub mod subtitles;
+pub mod system;

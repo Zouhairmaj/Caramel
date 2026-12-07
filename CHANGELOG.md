@@ -1,0 +1,194 @@
+# Changelog
+
+Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
+Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
+
+## 0.1.0 bêta 13 — 2026-12-07 — Un accueil qui propose ce que vous n'avez pas vu, et plus de films en double
+
+La grande bannière et la nouvelle rangée « Discover » ignorent les titres déjà vus, et un film renommé par TMDB n'apparaît plus deux fois.
+
+### Nouveautés
+
+- La grande bannière en haut de l'accueil ne montre plus les films terminés ni les séries dont tous les épisodes sont vus. Les titres en cours restent en premier. (#71)
+- « Recently Added » devient « Discover » : films et séries mélangés, choisis dans toute la bibliothèque, les mieux notés d'abord, sans ceux déjà vus. La rangée se met à jour dès qu'un titre est marqué vu ou non vu. « New Movies » et « New TV Shows » restent triés par date d'ajout. (#71, #72)
+
+### Corrections
+
+- Un film ou une série renommé par TMDB (par exemple « Avatar Fire And Ash » devenu « Avatar: Fire and Ash ») n'apparaît plus deux fois après un nouveau scan, et le doublon vide laissé par les versions précédentes est supprimé au scan suivant. (#73)
+
+## 0.1.0 bêta 12 — 2026-12-06 — Un badge « déjà vu » sur les affiches, et « Continuer » garde votre position
+
+Les affiches portent une coche une fois le titre vu, et un film arrêté dans Infuse apparaît maintenant dans « Continuer ».
+
+### Nouveautés
+
+- Un cercle noir avec une coche blanche s'affiche sur l'affiche de chaque film ou épisode vu, et sur une série quand tous ses épisodes sont vus. Les titres marqués comme vus depuis Infuse comptent aussi. (#67)
+
+### Corrections
+
+- Lancer un film n'efface plus la position où vous l'aviez arrêté : un titre arrêté dans Infuse apparaît maintenant dans « Continuer ». Comme sur Jellyfin, un titre arrêté dans ses premiers 5 % n'est pas gardé. (#68)
+
+## 0.1.0 bêta 11 — 2026-12-06 — Infuse passe la connexion, et le journal se lit depuis Caramel
+
+Infuse sur Apple TV ne s'arrête plus sur « An error occurred » juste après la connexion. Les administrateurs peuvent aussi lire le journal de Caramel sans ouvrir DSM.
+
+### Nouveautés
+
+- Les administrateurs peuvent lire la fin du journal de Caramel depuis Caramel, sans se connecter à DSM. (#64)
+
+### Corrections
+
+- Infuse n'affiche plus « An error occurred » après la connexion : Caramel répond maintenant à sa demande d'options de regroupement des bibliothèques, comme un vrai serveur Jellyfin. (#64)
+- Les applications Jellyfin reçoivent une réponse vide au lieu d'un « introuvable » pour les pages que Caramel ne remplit pas encore, comme la TV en direct, les bandes-annonces ou les années, vérifié contre un vrai serveur Jellyfin 10.11. (#64)
+
+## 0.1.0 bêta 10 — 2026-12-06 — Sous-titres dans le lecteur web, réponses plus proches de Jellyfin, journal sur le NAS
+
+Les sous-titres texte s'affichent maintenant dans le lecteur web. Caramel répond aux applications Jellyfin comme un vrai serveur Jellyfin, et sur un Synology il tient un journal à consulter quand quelque chose ne va pas.
+
+### Nouveautés
+
+- Les sous-titres texte (SRT, ASS/SSA, WebVTT et sous-titres MP4) s'affichent dans le lecteur web, et les boutons de synchro les décalent. Les sous-titres image (PGS, VobSub) sont signalés comme non affichés dans le navigateur. (#56)
+- Sur un NAS Synology, Caramel écrit son propre journal, limité à 10 Mo avec deux anciennes copies gardées. Il note chaque requête et chaque début de lecture, pour voir ce qu'une application a demandé. (#59)
+
+### Améliorations
+
+- Les applications Jellyfin reçoivent les mêmes réponses que d'un vrai serveur Jellyfin 10.11, vérifiées appel par appel : davantage de pages sont disponibles, et une demande inconnue reçoit un « introuvable » clair au lieu d'une page web. (#60)
+
+## 0.1.0 bêta 9 — 2026-12-06 — Reprise au bon endroit, son des MP4 Dolby dans Chrome, connexion d'Infuse
+
+« Reprendre » relance maintenant le film là où vous l'aviez laissé. Les fichiers MP4 au son Dolby se lisent avec le son dans Chrome, et Infuse peut de nouveau se connecter à Caramel.
+
+### Nouveautés
+
+- Les films et séries peuvent être triés par date de sortie, du plus récent au plus ancien, avec le vrai jour de sortie et pas seulement l'année. (#51)
+
+### Améliorations
+
+- Les pistes de sous-titres portent le nom de leur langue, comme « English » ou « Français », avec « Forced » quand c'est le cas, au lieu d'un nom technique de codec. (#52)
+- Les collections automatiques n'apparaissent que lorsque votre bibliothèque contient au moins deux de leurs films. (#53)
+
+### Corrections
+
+- « Reprendre » démarre à la position enregistrée, et votre position est enregistrée toutes les 15 secondes, à la pause et en quittant le lecteur. (#52)
+- Les fichiers MP4 au son Dolby Digital ou Dolby Digital Plus se lisent maintenant avec le son dans Chrome. (#52)
+- Le bouton « Skip Intro » n'apparaît plus au mauvais moment. (#52)
+- Infuse n'indique plus un nom d'utilisateur ou un mot de passe incorrect en se connectant à Caramel. (#54)
+
+## 0.1.0 bêta 8 — 2026-12-06 — La timeline remarche, et « Marquer comme vu » est enregistré
+
+Un clic sur la timeline va maintenant au bon moment au lieu de relancer le film. « Marquer comme vu » et « Marquer comme non vu » sont maintenant enregistrés sur votre serveur.
+
+### Améliorations
+
+- Quand le son Dolby est converti pour votre navigateur, le lecteur affiche « Audio → Opus » au lieu de « Direct Play ». (#48)
+
+### Corrections
+
+- Un clic sur la timeline ne relance plus le film depuis le début. (#48)
+- Le slogan du film ne s'affiche plus sur la vidéo comme un sous-titre figé. (#48)
+- « Marquer comme vu » et « Marquer comme non vu » sont maintenant enregistrés sur le serveur, pour un film, une série entière, une saison ou un épisode, et restent après un rechargement. (#47)
+
+## 0.1.0 bêta 7 — 2026-12-06 — Son Dolby dans Chrome, photos des acteurs et images des épisodes
+
+Les films au son Dolby Digital se lisent maintenant avec le son dans Chrome, et les pistes 5.1 restent en 5.1. Les fiches de films affichent les acteurs avec leur photo, et chaque épisode a sa propre image.
+
+### Nouveautés
+
+- Les fiches de films affichent les acteurs dans une rangée qui défile, avec la photo de chacun. (#40)
+- Chaque épisode affiche sa propre image, prise d'une vignette locale à côté du fichier ou de TMDB, au lieu de l'image de la série. (#42)
+
+### Améliorations
+
+- Le titre de la fiche film est centré dans l'en-tête. (#40)
+- Les logos des titres du carrousel de l'accueil sont plus grands. (#41)
+
+### Corrections
+
+- Les films au son Dolby Digital (AC-3) ou Dolby Digital Plus (E-AC-3) se lisent maintenant avec le son dans Chrome. (#39)
+- Les pistes Dolby 5.1 ne sont plus présentées en stéréo pendant la lecture en streaming. (#39)
+
+## 0.1.0 bêta 6 — 2026-12-06 — Infuse et Swiftfin, nouveau carrousel d'accueil
+
+Vous pouvez maintenant parcourir et lire votre bibliothèque Caramel depuis des applications Jellyfin comme Infuse et Swiftfin. L'accueil affiche un carrousel de cinq titres, et les fiches de films s'ouvrent de nouveau.
+
+### Nouveautés
+
+- Les applications Jellyfin comme Infuse et Swiftfin peuvent se connecter à Caramel, parcourir votre bibliothèque et lire vos fichiers directement. (#32)
+- Le haut de l'accueil fait défiler cinq titres : d'abord ceux que vous êtes en train de regarder, puis vos derniers ajouts. (#33)
+
+### Corrections
+
+- Ouvrir la fiche d'un film qui a des informations sur les acteurs n'affiche plus d'erreur. (#34)
+
+## 0.1.0 bêta 5 — 2026-12-06 — Écran de connexion et lecture HEVC plus fluide
+
+Cette bêta ajoute un écran de connexion à l'application web, lit les flux HEVC sans défauts d'image et choisit la version d'un film que vous pouvez vraiment entendre. Caramel apparaît aussi désormais dans le Centre de paquets Synology.
+
+### Nouveautés
+
+- L'application web a maintenant un écran de connexion et un bouton de déconnexion, et l'enregistrement de votre clé TMDB n'échoue plus. (#28)
+
+### Corrections
+
+- Les films HEVC lus en HLS n'ont plus de défauts d'image entre les segments. (#27)
+- Quand un film existe en plusieurs versions, Caramel lit celle dont l'image et le son peuvent être lus en streaming, par exemple un MP4 avec un son AAC plutôt qu'un MKV en DTS qui se lirait sans son. (#27, #31)
+- Après l'expiration de votre session ou une connexion avec un autre compte, les données du compte précédent ne s'affichent plus. (#31)
+- L'écran Collections n'affiche que les collections de votre serveur, et un lien vers une collection inconnue le signale. (#30)
+- Caramel apparaît désormais dans le Centre de paquets de Synology DSM. (#26)
+
+## 0.1.0 bêta 4 — 2026-12-05 — Logos de titres TMDB et interface Web peaufinée
+
+Films et séries peuvent désormais afficher leur logo officiel, récupéré sur TMDB, et l'interface Web a été peaufinée. L'installation sur Synology depuis le Centre de paquets est aussi plus fiable.
+
+### Nouveautés
+
+- Les films et séries affichent désormais leur logo officiel issu de TMDB dans l'interface Web.
+
+### Améliorations
+
+- L'interface Web a été peaufinée visuellement.
+
+### Corrections
+
+- Caramel s'affiche et s'installe désormais correctement depuis le Centre de paquets de Synology DSM 7.
+
+## 0.1.0 bêta 3 — 2026-12-05 — Paquet Synology, métadonnées TMDB et app web repensée
+
+Caramel s'installe désormais nativement sur Synology DSM 7 via le Centre de paquets, remplit votre bibliothèque avec les affiches et fiches TMDB, et lit les fichiers MKV directement dans le navigateur. L'app web a aussi été entièrement repensée.
+
+### Nouveautés
+
+- Installez Caramel comme paquet natif Synology DSM 7, et recevez les mises à jour dans le Centre de paquets en ajoutant caramel.video/synology comme source de paquets.
+- La bibliothèque récupère maintenant titres, résumés, affiches et visuels depuis TMDB, et TMDB se configure dans les réglages.
+- Les fichiers MKV se lisent désormais dans le navigateur en HLS, sans transcodage complet.
+
+### Améliorations
+
+- L'app web a été entièrement repensée, avec une interface plus claire et cohérente sur tous les écrans.
+
+## 0.1.0 bêta 2 — 2026-12-04 — MKV en direct, Dolby Vision, métadonnées, barre de menus
+
+Cette bêta permet de lire vos fichiers MKV directement dans le navigateur et sur les appareils Apple sans réencodage, rend lisibles les fichiers Dolby Vision Profil 7, enrichit votre bibliothèque d'affiches et de fiches détaillées, et ajoute un mode barre de menus sur macOS.
+
+### Nouveautés
+
+- Les fichiers MKV se lisent désormais directement en flux HLS dans le navigateur et sur Apple TV, convertis à la volée, sans réencodage ni perte de qualité.
+- Les fichiers Dolby Vision Profil 7 (fréquents dans les rips de Blu-ray UHD) sont convertis à la volée en Profil 8.1 et deviennent lisibles sur les appareils qui ne gèrent pas le Profil 7.
+- Votre bibliothèque affiche maintenant titres, résumés et visuels, lus d'abord dans vos fichiers .nfo locaux puis complétés par TMDB, avec des images gardées en cache pour une navigation plus rapide.
+- Caramel peut tourner depuis la barre de menus de macOS ou la zone de notification, pour que le serveur reste discret pendant qu'il fonctionne.
+
+## 0.1.0 bêta 1 — 2026-12-04 — Première bêta : scannez, parcourez et lisez vos films
+
+La première bêta publique de Caramel réunit l'essentiel d'un serveur média auto-hébergé dans une seule application autonome : elle scanne vos dossiers de films et de séries, les organise et les lit dans votre navigateur sans conversion.
+
+### Nouveautés
+
+- Ajoutez vos dossiers de films et de séries : Caramel les scanne rapidement, ne relit que ce qui a changé aux scans suivants et repère tout seul les fichiers ajoutés, renommés ou supprimés.
+- Titres, années, saisons et épisodes sont reconnus directement à partir du nom de vos fichiers.
+- Caramel lit lui-même les caractéristiques de vos fichiers MKV et MP4 (définition, codecs, pistes audio et sous-titres, HDR), sans logiciel supplémentaire à installer.
+- La lecture directe (Direct Play) diffuse vos fichiers tels quels, avec une navigation instantanée dans la vidéo et sans transcodage.
+- Une nouvelle interface web façon salle de cinéma permet de parcourir votre bibliothèque et de regarder depuis n'importe quel navigateur.
+- Une recherche rapide dans toute votre bibliothèque.
+- Des comptes utilisateurs avec connexion par mot de passe protègent l'accès à votre serveur.
+- Le site caramel.video est en ligne, avec une première présentation du projet.
+

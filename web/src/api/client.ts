@@ -1,0 +1,558 @@
+import {
+  MOCK_COLLECTIONS,
+  MOCK_LIBRARIES,
+  MOCK_MEDIA,
+  MOCK_SERVER_STATUS,
+} from './mockData';
+import { pickDiscoverItems } from '@/lib/discover';
+import { pickPreviewHeroItems } from '@/lib/heroSelection';
+import type {
+  Collection,
+  HeroItem,
+  CreateLibraryPayload,
+  LibraryFolder,
+  MediaItem,
+  MediaType,
+  MetadataSettings,
+  OnboardingPayload,
+  ServerStatus,
+  SessionUser,
+  SubtitleCue,
+} from './types';
+
+const API_BASE = '/api/v1';
+const REQUEST_TIMEOUT_MS = 8000;
+const LONG_REQUEST_TIMEOUT_MS = 300_000;
+const STORAGE_KEY_LIBRARIES = 'caramel.preview.libraries.v1';
+const STORAGE_KEY_STATUS = 'caramel.preview.status.v1';
+const STORAGE_KEY_PROGRESS = 'caramel.preview.progress.v1';
+const STORAGE_KEY_TMDB = 'caramel.settings.tmdb_key.v1';
+
+class ApiUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiUnavailableError';
+  }
+}
+
+export class ApiHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
+function isUnavailableError(err: unknown): boolean {
+  return err instanceof ApiUnavailableError;
+}
+
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/** Set once any real Caramel API response arrives; the offline preview never sets it. */
+let realServerSeen = false;
+
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+let sessionCheck: Promise<void> | null = null;
+
+/**
+ * Register what happens when a write is rejected because the session is gone
+ * (the router sends the user to `/login`). Returns an unregister function.
+ */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler): () => void {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) unauthorizedHandler = null;
+  };
+}
+
+/**
+ * A 401 on a write can also mean "wrong current password" while the session is fine,
+ * so confirm with `GET /auth/me` before treating it as a lost session.
+ * Concurrent 401s share one check.
+ */
+function confirmSessionLost(): Promise<void> {
+  sessionCheck ??= (async () => {
+    try {
+      const user = await caramelApi.getSessionUser();
+      if (user === null) unauthorizedHandler?.();
+    } catch {
+      // Server unreachable or erroring: keep the user where they are.
+    } finally {
+      sessionCheck = null;
+    }
+  })();
+  return sessionCheck;
+}
+
+function isSessionLostCandidate(path: string, init: RequestInit | undefined, status: number): boolean {
+  if (status !== 401) return false;
+  if (path.startsWith('/auth/')) return false;
+  return WRITE_METHODS.has((init?.method ?? 'GET').toUpperCase());
+}
+
+async function fetchJson<T>(
+  path: string,
+  init?: RequestInit,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<T> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}${path}`, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(init?.headers ?? {}),
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      throw new ApiUnavailableError(
+        err instanceof Error ? err.message : 'Network error reaching Caramel API',
+      );
+    }
+
+    // 404 / 502 / 503 / 504 indicate the backend API is not reachable/mounted yet.
+    if (
+      response.status === 404 ||
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504
+    ) {
+      throw new ApiUnavailableError(`API unavailable (${response.status})`);
+    }
+
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const errText = await response.text();
+        if (errText.trim()) detail = errText.trim();
+      } catch {
+        // Ignore body read failure.
+      }
+      // Any HTTP error that is not "API missing" still came from a real Caramel server.
+      realServerSeen = true;
+      if (isSessionLostCandidate(path, init, response.status)) {
+        await confirmSessionLost();
+      }
+      throw new ApiHttpError(response.status, `API ${response.status}: ${detail}`);
+    }
+
+    // Handle 204 No Content or empty bodies cleanly without JSON parse error.
+    // The SPA fallback always answers with HTML, so an empty success is a real server too.
+    if (response.status === 204 || response.headers.get('content-length') === '0') {
+      realServerSeen = true;
+      return undefined as T;
+    }
+
+    const text = await response.text();
+    if (!text.trim()) {
+      realServerSeen = true;
+      return undefined as T;
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('application/json')) {
+      throw new ApiUnavailableError('Non-JSON response from API (likely SPA fallback)');
+    }
+    realServerSeen = true;
+
+    return JSON.parse(text) as T;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+function readStored<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStored<T>(key: string, value: T): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors in private browsing.
+  }
+}
+
+function getPreviewProgressMap(): Record<string, number> {
+  return readStored<Record<string, number>>(STORAGE_KEY_PROGRESS, {});
+}
+
+function applyPreviewProgress(items: MediaItem[]): MediaItem[] {
+  const progressMap = getPreviewProgressMap();
+  return items.map((item) => {
+    const saved = progressMap[item.id];
+    const updatedEpisodes = item.episodes?.map((ep) => {
+      const epSaved = progressMap[`${item.id}:${ep.id}`];
+      return typeof epSaved === 'number' ? { ...ep, progressSeconds: epSaved } : ep;
+    });
+
+    return {
+      ...item,
+      ...(typeof saved === 'number' ? { progressSeconds: saved } : {}),
+      ...(updatedEpisodes ? { episodes: updatedEpisodes } : {}),
+    };
+  });
+}
+
+function previewSessionUser(): SessionUser {
+  const status = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
+  return {
+    id: 'preview',
+    username: status.account.username,
+    display_name: status.account.username,
+    role: 'admin',
+    created_at: status.account.createdAt,
+    updated_at: status.account.createdAt,
+  };
+}
+
+/**
+ * The offline preview (no Caramel API mounted) is always signed in. A real server that is
+ * momentarily unreachable (502 behind a proxy, timeout) must not fall back to that fake session:
+ * only treat auth as preview when the status endpoint is unreachable too.
+ */
+async function isOfflinePreview(): Promise<boolean> {
+  // Once a real server answered in this tab, a failure means it is down, not a preview.
+  if (realServerSeen) return false;
+  try {
+    await fetchJson<ServerStatus>('/system/status');
+    return false;
+  } catch (err) {
+    // A concurrent request may have reached the real server while this probe failed.
+    return isUnavailableError(err) && !realServerSeen;
+  }
+}
+
+export const caramelApi = {
+  /** Current session user, `null` when signed out. The offline preview is always signed in. */
+  async getSessionUser(): Promise<SessionUser | null> {
+    try {
+      const data = await fetchJson<{ user: SessionUser }>('/auth/me');
+      return data?.user ?? null;
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 401) return null;
+      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      throw err;
+    }
+  },
+
+  async login(username: string, password: string): Promise<SessionUser> {
+    try {
+      const data = await fetchJson<{ user: SessionUser }>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      return data.user;
+    } catch (err) {
+      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      throw err;
+    }
+  },
+
+  /**
+   * Throws unless the server cleared the session cookie (it is HttpOnly and lasts 30 days).
+   * No preview fallback: after a reload with the NAS down, the tab cannot tell an outage from
+   * the offline preview, and pretending the sign-out worked would bring the user back later.
+   */
+  async logout(): Promise<void> {
+    await fetchJson<void>('/auth/logout', { method: 'POST' });
+  },
+
+  async getServerStatus(): Promise<ServerStatus> {
+    try {
+      const data = await fetchJson<ServerStatus>('/system/status');
+      return { ...data, apiConnected: true };
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      return readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
+    }
+  },
+
+  async getMediaList(type?: MediaType): Promise<MediaItem[]> {
+    try {
+      const query = type ? `?type=${encodeURIComponent(type)}` : '';
+      return await fetchJson<MediaItem[]>(`/media${query}`);
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const items = applyPreviewProgress(MOCK_MEDIA);
+      return type ? items.filter((item) => item.type === type) : items;
+    }
+  },
+
+  /** Titles for the home hero carousel: in-progress first, then the latest additions. */
+  async getHomeFeatured(): Promise<HeroItem[]> {
+    try {
+      return await fetchJson<HeroItem[]>('/home/featured');
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return pickPreviewHeroItems(applyPreviewProgress(MOCK_MEDIA));
+    }
+  },
+
+  /** The home « Discover » rail: best rated titles of the whole library, not watched yet. */
+  async getHomeDiscover(): Promise<MediaItem[]> {
+    try {
+      return await fetchJson<MediaItem[]>('/home/discover');
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return pickDiscoverItems(applyPreviewProgress(MOCK_MEDIA));
+    }
+  },
+
+  async getMediaById(id: string): Promise<MediaItem | null> {
+    try {
+      return await fetchJson<MediaItem>(`/media/${encodeURIComponent(id)}`);
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      const items = applyPreviewProgress(MOCK_MEDIA);
+      return items.find((item) => item.id === id) ?? null;
+    }
+  },
+
+  async getCollections(): Promise<Collection[]> {
+    try {
+      return await fetchJson<Collection[]>('/collections');
+    } catch (err) {
+      // Sample collections are for the offline preview only, never for a real server that is down.
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return MOCK_COLLECTIONS;
+    }
+  },
+
+  async getLibraries(): Promise<LibraryFolder[]> {
+    try {
+      return await fetchJson<LibraryFolder[]>('/libraries');
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      return readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
+    }
+  },
+
+  async addLibrary(payload: CreateLibraryPayload): Promise<LibraryFolder> {
+    try {
+      return await fetchJson<LibraryFolder>('/libraries', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
+      const created: LibraryFolder = {
+        id: `lib-${Date.now()}`,
+        name: payload.name.trim(),
+        type: payload.type,
+        path: payload.path.trim(),
+        itemCount: 0,
+        lastScannedAt: 'Just now',
+      };
+      writeStored(STORAGE_KEY_LIBRARIES, [...libraries, created]);
+      return created;
+    }
+  },
+
+  async scanLibrary(id: string): Promise<LibraryFolder> {
+    try {
+      return await fetchJson<LibraryFolder>(
+        `/libraries/${encodeURIComponent(id)}/scan`,
+        {
+          method: 'POST',
+        },
+        LONG_REQUEST_TIMEOUT_MS,
+      );
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      await new Promise((resolve) => window.setTimeout(resolve, 750));
+      const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
+      const updated = libraries.map((lib) =>
+        lib.id === id
+          ? {
+              ...lib,
+              lastScannedAt: 'Just now',
+              itemCount: lib.itemCount > 0 ? lib.itemCount : lib.type === 'movie' ? 18 : 6,
+            }
+          : lib,
+      );
+      writeStored(STORAGE_KEY_LIBRARIES, updated);
+      const match = updated.find((lib) => lib.id === id);
+      if (!match) {
+        throw new Error('Library not found');
+      }
+      return match;
+    }
+  },
+
+  async removeLibrary(id: string): Promise<void> {
+    try {
+      await fetchJson<void>(`/libraries/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
+      writeStored(
+        STORAGE_KEY_LIBRARIES,
+        libraries.filter((lib) => lib.id !== id),
+      );
+    }
+  },
+
+  async completeOnboarding(payload: OnboardingPayload): Promise<ServerStatus> {
+    try {
+      return await fetchJson<ServerStatus>(
+        '/onboarding/complete',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        LONG_REQUEST_TIMEOUT_MS,
+      );
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      const currentStatus = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
+      const nextStatus: ServerStatus = {
+        ...currentStatus,
+        onboardingCompleted: true,
+        account: {
+          username: payload.username.trim(),
+          role: 'Administrator',
+          createdAt: new Date().toISOString().slice(0, 10),
+        },
+      };
+      writeStored(STORAGE_KEY_STATUS, nextStatus);
+
+      const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
+      const exists = libraries.some((lib) => lib.path === payload.libraryPath.trim());
+      if (!exists && payload.libraryPath.trim()) {
+        const added: LibraryFolder = {
+          id: `lib-${Date.now()}`,
+          name:
+            payload.libraryName.trim() ||
+            (payload.libraryType === 'movie' ? 'Movies' : 'TV Shows'),
+          type: payload.libraryType,
+          path: payload.libraryPath.trim(),
+          itemCount: payload.libraryType === 'movie' ? 8 : 4,
+          lastScannedAt: 'Just now',
+        };
+        writeStored(STORAGE_KEY_LIBRARIES, [added, ...libraries]);
+      }
+
+      return nextStatus;
+    }
+  },
+
+  /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
+  async getSubtitleCues(trackId: string, startMs: number, endMs: number): Promise<SubtitleCue[]> {
+    const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
+    const body = await fetchJson<{ cues: SubtitleCue[] }>(
+      `/subtitles/${encodeURIComponent(trackId)}?${query}`,
+      undefined,
+      60_000,
+    );
+    return body.cues;
+  },
+
+  async updatePlaybackProgress(
+    mediaId: string,
+    progressSeconds: number,
+    episodeId?: string,
+  ): Promise<void> {
+    try {
+      await fetchJson<void>(`/media/${encodeURIComponent(mediaId)}/progress`, {
+        method: 'PUT',
+        body: JSON.stringify({ progressSeconds, episodeId }),
+      });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      const progressMap = getPreviewProgressMap();
+      const clamped = Math.max(0, Math.floor(progressSeconds));
+      if (episodeId) {
+        progressMap[`${mediaId}:${episodeId}`] = clamped;
+      }
+      progressMap[mediaId] = clamped;
+      writeStored(STORAGE_KEY_PROGRESS, progressMap);
+    }
+  },
+
+  /**
+   * Mark a title (or one episode) as watched or unwatched on the server.
+   * Watched stores the full duration as progress; unwatched resets it to zero.
+   */
+  async setWatched(
+    mediaId: string,
+    watched: boolean,
+    durationSeconds: number,
+    episodeId?: string,
+  ): Promise<void> {
+    const progressSeconds = watched ? Math.max(0, Math.floor(durationSeconds)) : 0;
+    try {
+      await fetchJson<void>(`/media/${encodeURIComponent(mediaId)}/progress`, {
+        method: 'PUT',
+        body: JSON.stringify({ progressSeconds, completed: watched, episodeId }),
+      });
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const progressMap = getPreviewProgressMap();
+      progressMap[episodeId ? `${mediaId}:${episodeId}` : mediaId] = progressSeconds;
+      writeStored(STORAGE_KEY_PROGRESS, progressMap);
+    }
+  },
+
+  async updatePassword(currentPassword: string, nextPassword: string): Promise<void> {
+    await fetchJson<void>('/account/password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, nextPassword }),
+    });
+  },
+
+  async getMetadataSettings(): Promise<MetadataSettings> {
+    try {
+      return await fetchJson<MetadataSettings>('/settings/metadata');
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      let saved = '';
+      try {
+        saved = window.localStorage.getItem(STORAGE_KEY_TMDB) ?? '';
+      } catch {
+        // Ignore storage errors in private browsing.
+      }
+      return { tmdbConfigured: saved.trim().length > 0 };
+    }
+  },
+
+  async updateMetadataSettings(tmdbApiKey: string): Promise<MetadataSettings> {
+    const trimmed = tmdbApiKey.trim();
+    try {
+      return await fetchJson<MetadataSettings>('/settings/metadata', {
+        method: 'PUT',
+        body: JSON.stringify({ tmdbApiKey: trimmed }),
+      });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      try {
+        if (trimmed) {
+          window.localStorage.setItem(STORAGE_KEY_TMDB, trimmed);
+        } else {
+          window.localStorage.removeItem(STORAGE_KEY_TMDB);
+        }
+      } catch {
+        // Ignore storage errors in private browsing.
+      }
+      return { tmdbConfigured: trimmed.length > 0 };
+    }
+  },
+};

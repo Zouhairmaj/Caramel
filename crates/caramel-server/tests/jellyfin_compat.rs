@@ -1,0 +1,1175 @@
+//! End-to-end tests for the Jellyfin API compatibility layer: discovery, sign-in with
+//! every token format, library browsing, images, `PlaybackInfo`, Direct Play streaming
+//! and progress reporting, as Infuse / Swiftfin would call them.
+
+use std::fs;
+use std::path::Path;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use caramel_core::{
+    HdrFormat, LibraryKind, MediaFile, MediaItem, MediaKind, MediaTrack, TrackKind, UserRole,
+};
+use caramel_db::Database;
+use caramel_server::{AppState, build_router};
+use chrono::Utc;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const PASSWORD: &str = "super-secret-password";
+
+struct Fixture {
+    app: Router,
+    db: Database,
+    _data_dir: TempDir,
+    _library_dir: TempDir,
+    movies_library: Uuid,
+    shows_library: Uuid,
+    movie: Uuid,
+    movie_file: Uuid,
+    series: Uuid,
+    season: Uuid,
+    episodes: [Uuid; 2],
+}
+
+fn item(library_id: Uuid, parent_id: Option<Uuid>, kind: MediaKind, title: &str) -> MediaItem {
+    let now = Utc::now();
+    MediaItem {
+        id: Uuid::new_v4(),
+        library_id,
+        parent_id,
+        kind,
+        title: title.to_owned(),
+        sort_title: title.to_lowercase(),
+        original_title: None,
+        year: Some(2024),
+        season_number: None,
+        episode_number: None,
+        overview: Some(format!("{title} overview")),
+        tagline: None,
+        runtime_seconds: Some(1_000),
+        rating: Some(8.0),
+        tmdb_id: Some(42),
+        imdb_id: None,
+        poster_path: None,
+        backdrop_path: None,
+        logo_path: None,
+        release_date: None,
+        added_at: now,
+        updated_at: now,
+    }
+}
+
+fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack {
+    MediaTrack {
+        id: Uuid::new_v4(),
+        media_file_id: file_id,
+        stream_index: index,
+        kind,
+        codec: codec.to_owned(),
+        language: Some("fre".to_owned()),
+        title: None,
+        is_default: true,
+        is_forced: false,
+        width: (kind == TrackKind::Video).then_some(3840),
+        height: (kind == TrackKind::Video).then_some(2160),
+        hdr_format: (kind == TrackKind::Video).then_some(HdrFormat::DolbyVision),
+        dv_profile: (kind == TrackKind::Video).then_some(8),
+        channels: (kind == TrackKind::Audio).then_some(6),
+        bitrate_bps: None,
+    }
+}
+
+async fn add_file(db: &Database, dir: &Path, item: &MediaItem, name: &str) -> Uuid {
+    let path = dir.join(name);
+    fs::write(&path, vec![0xAB; 4096]).expect("write media file");
+    let file = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: item.id,
+        path: path.to_string_lossy().into_owned(),
+        size_bytes: 4096,
+        container: "mkv".to_owned(),
+        duration_seconds: Some(1_000.0),
+        bitrate_bps: Some(20_000_000),
+        modified_at: Utc::now(),
+        created_at: Utc::now(),
+    };
+    db.upsert_media_file(&file).await.expect("insert file");
+    db.replace_media_tracks(
+        file.id,
+        &[
+            track(file.id, 0, TrackKind::Video, "hevc"),
+            track(file.id, 1, TrackKind::Audio, "eac3"),
+            track(file.id, 2, TrackKind::Subtitle, "srt"),
+        ],
+    )
+    .await
+    .expect("insert tracks");
+    file.id
+}
+
+async fn fixture() -> Fixture {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    let data_dir = TempDir::new().expect("data dir");
+    let library_dir = TempDir::new().expect("library dir");
+
+    db.create_user("zouhair", "Zouhair", PASSWORD, UserRole::Admin)
+        .await
+        .expect("create user");
+    let root = library_dir.path().to_string_lossy().into_owned();
+    let movies = db
+        .create_library("Films", LibraryKind::Movies, &format!("{root}/movies"))
+        .await
+        .expect("movies library");
+    let shows = db
+        .create_library("Séries", LibraryKind::Shows, &format!("{root}/shows"))
+        .await
+        .expect("shows library");
+    fs::create_dir_all(library_dir.path().join("movies")).unwrap();
+    fs::create_dir_all(library_dir.path().join("shows")).unwrap();
+
+    let artwork_dir = data_dir.path().join("cache").join("artwork");
+    fs::create_dir_all(&artwork_dir).unwrap();
+    fs::write(artwork_dir.join("dune_poster.webp"), b"RIFF0000WEBPVP8 ").unwrap();
+    fs::write(artwork_dir.join("show_poster.webp"), b"RIFF1111WEBPVP8 ").unwrap();
+
+    let mut movie = item(movies.id, None, MediaKind::Movie, "Dune Part Two");
+    movie.poster_path = Some("/api/v1/artwork/dune_poster.webp".to_owned());
+    db.upsert_media_item(&movie).await.unwrap();
+    let movie_file = add_file(&db, &library_dir.path().join("movies"), &movie, "Dune.mkv").await;
+
+    let mut series = item(shows.id, None, MediaKind::Series, "Hope");
+    series.poster_path = Some("/api/v1/artwork/show_poster.webp".to_owned());
+    db.upsert_media_item(&series).await.unwrap();
+    let mut season = item(shows.id, Some(series.id), MediaKind::Season, "Season 1");
+    season.season_number = Some(1);
+    db.upsert_media_item(&season).await.unwrap();
+    let shows_dir = library_dir.path().join("shows");
+    let mut episodes = [Uuid::nil(); 2];
+    for (n, slot) in episodes.iter_mut().enumerate() {
+        let mut ep = item(
+            shows.id,
+            Some(season.id),
+            MediaKind::Episode,
+            &format!("Episode {}", n + 1),
+        );
+        ep.season_number = Some(1);
+        ep.episode_number = Some(i32::try_from(n).unwrap() + 1);
+        db.upsert_media_item(&ep).await.unwrap();
+        add_file(&db, &shows_dir, &ep, &format!("Hope.S01E0{}.mkv", n + 1)).await;
+        *slot = ep.id;
+    }
+
+    let state = AppState::for_tests_with_data_dir(db.clone(), data_dir.path().to_path_buf());
+    Fixture {
+        app: build_router(state),
+        db,
+        _data_dir: data_dir,
+        _library_dir: library_dir,
+        movies_library: movies.id,
+        shows_library: shows.id,
+        movie: movie.id,
+        movie_file,
+        series: series.id,
+        season: season.id,
+        episodes,
+    }
+}
+
+fn jf(id: Uuid) -> String {
+    id.simple().to_string()
+}
+
+async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
+    let res = app.clone().oneshot(request).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, bytes)
+}
+
+async fn get_json(app: &Router, uri: &str, token: &str) -> Value {
+    let (status, body) = send(
+        app,
+        Request::builder()
+            .uri(uri)
+            .header("X-Emby-Token", token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "GET {uri}: {}",
+        String::from_utf8_lossy(&body)
+    );
+    serde_json::from_slice(&body).expect("JSON body")
+}
+
+async fn post_json(app: &Router, uri: &str, token: &str, body: Value) -> StatusCode {
+    send(
+        app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("X-Emby-Token", token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+    .0
+}
+
+async fn sign_in(app: &Router) -> (String, String) {
+    let (status, body) = send(
+        app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/Users/AuthenticateByName")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                "X-Emby-Authorization",
+                r#"MediaBrowser Client="Infuse", Device="Apple TV", DeviceId="abc", Version="8.0""#,
+            )
+            .body(Body::from(
+                json!({"Username": "zouhair", "Pw": PASSWORD}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["SessionInfo"]["Client"], "Infuse");
+    assert_eq!(json["User"]["Policy"]["IsAdministrator"], true);
+    (
+        json["AccessToken"].as_str().unwrap().to_owned(),
+        json["User"]["Id"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn discovery_and_sign_in() {
+    let fx = fixture().await;
+
+    // Public info, with any casing of the path.
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/system/info/PUBLIC")
+            .header(header::HOST, "192.168.31.70:8098")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["ProductName"], "Jellyfin Server");
+    assert_eq!(info["LocalAddress"], "http://192.168.31.70:8098");
+    assert_eq!(info["Id"].as_str().unwrap().len(), 32);
+
+    // Wrong password is refused.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/Users/AuthenticateByName")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"Username": "zouhair", "Pw": "nope"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Emby-style clients send the legacy SHA-1 `Password` next to `Pw`: `Pw` wins,
+    // and the username is matched without case.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/users/authenticatebyname")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "Username": "Zouhair",
+                    "Password": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+                    "Pw": PASSWORD,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (token, user_id) = sign_in(&fx.app).await;
+
+    // Authenticated calls without a token are refused.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/Users/Me")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Every token format is accepted.
+    for request in [
+        Request::builder().uri("/Users/Me").header(
+            header::AUTHORIZATION,
+            format!(r#"MediaBrowser Client="Swiftfin", Token="{token}""#),
+        ),
+        Request::builder().uri(format!("/Users/Me?api_key={token}")),
+        Request::builder()
+            .uri("/Users/Me")
+            .header("X-Emby-Token", &token),
+    ] {
+        let (status, body) = send(&fx.app, request.body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        let me: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(me["Id"], user_id.as_str());
+        assert_eq!(me["Name"], "Zouhair");
+    }
+
+    let user = get_json(&fx.app, &format!("/Users/{user_id}"), &token).await;
+    assert_eq!(user["Id"], user_id.as_str());
+
+    // The web UI keeps working next to the Jellyfin routes.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/api/v1/status")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn browse_libraries_and_shows() {
+    let fx = fixture().await;
+    let (token, user_id) = sign_in(&fx.app).await;
+
+    let views = get_json(&fx.app, &format!("/Users/{user_id}/Views"), &token).await;
+    assert_eq!(views["TotalRecordCount"], 2);
+    let kinds: Vec<&str> = views["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["CollectionType"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"movies") && kinds.contains(&"tvshows"));
+
+    // Movies of a library, Swiftfin style.
+    let movies = get_json(
+        &fx.app,
+        &format!(
+            "/Users/{user_id}/Items?ParentId={}&IncludeItemTypes=Movie&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0&Limit=50",
+            jf(fx.movies_library)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(movies["TotalRecordCount"], 1);
+    let movie = &movies["Items"][0];
+    assert_eq!(movie["Id"], jf(fx.movie));
+    assert_eq!(movie["Type"], "Movie");
+    assert_eq!(movie["RunTimeTicks"], 1_000i64 * 10_000_000);
+    let poster_tag = movie["ImageTags"]["Primary"].as_str().unwrap().to_owned();
+    assert!(poster_tag.starts_with("dune_poster-"), "{poster_tag}");
+    assert_eq!(movie["UserData"]["Played"], false);
+
+    // Series of the TV library, then seasons and episodes.
+    let shows = get_json(
+        &fx.app,
+        &format!(
+            "/Items?parentId={}&includeItemTypes=Series&recursive=true",
+            jf(fx.shows_library)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(shows["Items"][0]["Id"], jf(fx.series));
+    assert_eq!(shows["Items"][0]["ChildCount"], 1);
+    assert_eq!(shows["Items"][0]["UserData"]["UnplayedItemCount"], 2);
+
+    let seasons = get_json(
+        &fx.app,
+        &format!("/Shows/{}/Seasons", jf(fx.series)),
+        &token,
+    )
+    .await;
+    assert_eq!(seasons["Items"][0]["Id"], jf(fx.season));
+    assert_eq!(seasons["Items"][0]["IndexNumber"], 1);
+    // Season without its own poster shows the series one.
+    assert!(
+        seasons["Items"][0]["ImageTags"]["Primary"]
+            .as_str()
+            .unwrap()
+            .starts_with("show_poster-")
+    );
+
+    let episodes = get_json(
+        &fx.app,
+        &format!(
+            "/Shows/{}/Episodes?SeasonId={}&Fields=MediaSources",
+            jf(fx.series),
+            jf(fx.season)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(episodes["TotalRecordCount"], 2);
+    let ep = &episodes["Items"][0];
+    assert_eq!(ep["Id"], jf(fx.episodes[0]));
+    assert_eq!(ep["SeriesId"], jf(fx.series));
+    assert_eq!(ep["SeasonId"], jf(fx.season));
+    assert_eq!(ep["ParentIndexNumber"], 1);
+    assert_eq!(ep["IndexNumber"], 1);
+    assert!(
+        ep["SeriesPrimaryImageTag"]
+            .as_str()
+            .unwrap()
+            .starts_with("show_poster-")
+    );
+    assert_eq!(ep["MediaSources"][0]["SupportsDirectPlay"], true);
+
+    // Item detail with sources, streams and people.
+    let detail = get_json(
+        &fx.app,
+        &format!("/Users/{user_id}/Items/{}", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    let source = &detail["MediaSources"][0];
+    assert_eq!(source["Id"], jf(fx.movie_file));
+    assert_eq!(source["Container"], "mkv");
+    assert_eq!(source["SupportsTranscoding"], false);
+    let streams = source["MediaStreams"].as_array().unwrap();
+    assert_eq!(streams[0]["Type"], "Video");
+    assert_eq!(streams[0]["VideoRange"], "HDR");
+    assert_eq!(streams[0]["VideoRangeType"], "DOVI");
+    assert_eq!(streams[1]["Type"], "Audio");
+    assert_eq!(streams[1]["Codec"], "eac3");
+    assert_eq!(streams[1]["Channels"], 6);
+    assert_eq!(streams[2]["Codec"], "subrip");
+    assert_eq!(streams[2]["IsTextSubtitleStream"], true);
+
+    // Search.
+    let found = get_json(&fx.app, "/Items?SearchTerm=Dune&Recursive=true", &token).await;
+    assert_eq!(found["Items"][0]["Id"], jf(fx.movie));
+    let scoped = get_json(
+        &fx.app,
+        &format!(
+            "/Items?SearchTerm=Dune&Recursive=true&ParentId={}",
+            jf(fx.shows_library)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(scoped["TotalRecordCount"], 0);
+    let in_movies = get_json(
+        &fx.app,
+        &format!(
+            "/Items?SearchTerm=Dune&Recursive=true&ParentId={}",
+            jf(fx.movies_library)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(in_movies["Items"][0]["Id"], jf(fx.movie));
+    // Under a series, only its own seasons and episodes match.
+    let in_series = get_json(
+        &fx.app,
+        &format!(
+            "/Items?SearchTerm=Episode&Recursive=true&IncludeItemTypes=Episode&ParentId={}",
+            jf(fx.series)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(in_series["TotalRecordCount"], 2);
+    let under_movie = get_json(
+        &fx.app,
+        &format!(
+            "/Items?SearchTerm=Episode&Recursive=true&ParentId={}",
+            jf(fx.movie)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(under_movie["TotalRecordCount"], 0);
+    let typed = get_json(
+        &fx.app,
+        "/Items?SearchTerm=Hope&Recursive=true&IncludeItemTypes=Series",
+        &token,
+    )
+    .await;
+    assert_eq!(typed["Items"][0]["Id"], jf(fx.series));
+
+    // Latest is a plain array.
+    let latest = get_json(
+        &fx.app,
+        &format!(
+            "/Users/{user_id}/Items/Latest?ParentId={}&Limit=16",
+            jf(fx.movies_library)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(latest.as_array().unwrap().len(), 1);
+
+    // Unsupported filters return nothing instead of everything.
+    let favs = get_json(&fx.app, "/Items?Filters=IsFavorite&Recursive=true", &token).await;
+    assert_eq!(favs["TotalRecordCount"], 0);
+
+    // Images: own poster, series fallback for an episode, 404 when none.
+    let res = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/Items/{}/Images/Primary?fillWidth=300&tag={poster_tag}",
+                    jf(fx.movie)
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        res.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(body.starts_with(b"RIFF0000"));
+    // Without the current tag the image must be revalidated.
+    let res = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/Items/{}/Images/Primary?tag=stale", jf(fx.movie)))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+    // ...and the ETag lets the client revalidate without downloading it again.
+    let etag = res.headers()[header::ETAG].to_str().unwrap().to_owned();
+    assert_eq!(etag, format!("\"{poster_tag}\""));
+    let res = fx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/Items/{}/Images/Primary", jf(fx.movie)))
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Items/{}/Images/Primary/0", jf(fx.episodes[0])))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.starts_with(b"RIFF1111"));
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Items/{}/Images/Backdrop", jf(fx.movie)))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn playback_stream_and_progress() {
+    let fx = fixture().await;
+    let (token, user_id) = sign_in(&fx.app).await;
+
+    // PlaybackInfo (POST with a device profile body, as Infuse/Swiftfin do).
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/Items/{}/PlaybackInfo?UserId={user_id}",
+                jf(fx.movie)
+            ))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"DeviceProfile": {"MaxStreamingBitrate": 120_000_000}}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let source = &info["MediaSources"][0];
+    assert_eq!(source["Id"], jf(fx.movie_file));
+    // Jellyfin 10.11 no longer sends `DirectStreamUrl`: clients build the URL themselves.
+    assert!(source.get("DirectStreamUrl").is_none());
+    assert_eq!(source["Container"], "mkv");
+    let stream_url = format!(
+        "/Videos/{}/stream.mkv?Static=true&MediaSourceId={}",
+        jf(fx.movie),
+        jf(fx.movie_file)
+    );
+
+    // Direct Play with a Range request and the token in the query string.
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("{stream_url}&api_key={token}"))
+            .header(header::RANGE, "bytes=0-99")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body.len(), 100);
+
+    // Streams require a token.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(stream_url.as_str())
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Like Jellyfin's default (MinResumePct), a film stopped under 5 % of its length
+    // is not offered for resuming: 20 s of 1000 s stays out of Resume.
+    let status = post_json(
+        &fx.app,
+        "/Sessions/Playing/Stopped",
+        &token,
+        json!({"ItemId": jf(fx.movie), "PositionTicks": 20i64 * 10_000_000}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let resume = get_json(&fx.app, "/UserItems/Resume?MediaTypes=Video", &token).await;
+    assert_eq!(resume["TotalRecordCount"], 0);
+    let detail = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    assert_eq!(detail["UserData"]["PlaybackPositionTicks"], 0);
+
+    // Progress at 40 % shows up in Resume.
+    let status = post_json(
+        &fx.app,
+        "/Sessions/Playing/Progress",
+        &token,
+        json!({"ItemId": jf(fx.movie), "PositionTicks": 400i64 * 10_000_000, "IsPaused": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let resume = get_json(
+        &fx.app,
+        &format!("/Users/{user_id}/Items/Resume?MediaTypes=Video"),
+        &token,
+    )
+    .await;
+    assert_eq!(resume["Items"][0]["Id"], jf(fx.movie));
+    assert_eq!(
+        resume["Items"][0]["UserData"]["PlaybackPositionTicks"],
+        400i64 * 10_000_000
+    );
+
+    // Starting again announces position 0 before the client seeks: the 40 % stays.
+    let status = post_json(
+        &fx.app,
+        "/Sessions/Playing",
+        &token,
+        json!({"ItemId": jf(fx.movie), "PositionTicks": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    assert_eq!(
+        detail["UserData"]["PlaybackPositionTicks"],
+        400i64 * 10_000_000
+    );
+    // The web home row reads the same progress.
+    let (status, home) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/api/v1/home")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let home: Value = serde_json::from_slice(&home).unwrap();
+    assert_eq!(home["continue_watching"].as_array().map(Vec::len), Some(1));
+
+    // Stopping past 90 % marks it played and removes it from Resume.
+    let status = post_json(
+        &fx.app,
+        "/Sessions/Playing/Stopped",
+        &token,
+        json!({"ItemId": jf(fx.movie), "PositionTicks": 950i64 * 10_000_000}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    assert_eq!(detail["UserData"]["Played"], true);
+    let resume = get_json(&fx.app, "/UserItems/Resume", &token).await;
+    assert_eq!(resume["TotalRecordCount"], 0);
+
+    // A quick look at the start of a played film leaves it played.
+    post_json(
+        &fx.app,
+        "/Sessions/Playing/Stopped",
+        &token,
+        json!({"ItemId": jf(fx.movie), "PositionTicks": 20i64 * 10_000_000}),
+    )
+    .await;
+    let detail = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    assert_eq!(detail["UserData"]["Played"], true);
+
+    // Marking episode 1 played puts episode 2 in Next Up.
+    let status = post_json(
+        &fx.app,
+        &format!("/UserPlayedItems/{}", jf(fx.episodes[0])),
+        &token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let next = get_json(
+        &fx.app,
+        &format!("/Shows/NextUp?SeriesId={}", jf(fx.series)),
+        &token,
+    )
+    .await;
+    assert_eq!(next["Items"][0]["Id"], jf(fx.episodes[1]));
+
+    // Mark the whole series played, then unplayed.
+    let status = post_json(
+        &fx.app,
+        &format!("/Users/{user_id}/PlayedItems/{}", jf(fx.series)),
+        &token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let series = get_json(&fx.app, &format!("/Items/{}", jf(fx.series)), &token).await;
+    assert_eq!(series["UserData"]["UnplayedItemCount"], 0);
+    assert_eq!(series["UserData"]["Played"], true);
+    // Filters agree with the derived played state of a series.
+    let played = get_json(
+        &fx.app,
+        "/Items?IncludeItemTypes=Series&Recursive=true&IsPlayed=true",
+        &token,
+    )
+    .await;
+    assert_eq!(played["Items"][0]["Id"], jf(fx.series));
+    let unplayed = get_json(
+        &fx.app,
+        "/Items?IncludeItemTypes=Series&Recursive=true&IsPlayed=false",
+        &token,
+    )
+    .await;
+    assert_eq!(unplayed["TotalRecordCount"], 0);
+    let played_eps = get_json(
+        &fx.app,
+        &format!("/Shows/{}/Episodes?IsPlayed=true", jf(fx.series)),
+        &token,
+    )
+    .await;
+    assert_eq!(played_eps["TotalRecordCount"], 2);
+
+    // Unplay one episode, then the whole series.
+    let unplay = |uri: String| {
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(uri)
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _) = send(
+        &fx.app,
+        unplay(format!("/UserPlayedItems/{}", jf(fx.episodes[1]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let episode = get_json(&fx.app, &format!("/Items/{}", jf(fx.episodes[1])), &token).await;
+    assert_eq!(episode["UserData"]["Played"], false);
+
+    let (status, _) = send(
+        &fx.app,
+        unplay(format!("/Users/{user_id}/PlayedItems/{}", jf(fx.series))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for ep in fx.episodes {
+        let episode = get_json(&fx.app, &format!("/Items/{}", jf(ep)), &token).await;
+        assert_eq!(episode["UserData"]["Played"], false);
+    }
+    let series = get_json(&fx.app, &format!("/Items/{}", jf(fx.series)), &token).await;
+    assert_eq!(series["UserData"]["Played"], false);
+    assert_eq!(series["UserData"]["UnplayedItemCount"], 2);
+}
+
+#[tokio::test]
+async fn empty_seasons_and_tied_episodes() {
+    let fx = fixture().await;
+    let (token, _) = sign_in(&fx.app).await;
+
+    // A show whose only season has no episode yet is not played.
+    let empty_show = item(fx.shows_library, None, MediaKind::Series, "Zebra");
+    fx.db.upsert_media_item(&empty_show).await.unwrap();
+    let mut empty_season = item(
+        fx.shows_library,
+        Some(empty_show.id),
+        MediaKind::Season,
+        "Season 1",
+    );
+    empty_season.season_number = Some(1);
+    fx.db.upsert_media_item(&empty_season).await.unwrap();
+    let dto = get_json(&fx.app, &format!("/Items/{}", jf(empty_show.id)), &token).await;
+    assert_eq!(dto["UserData"]["Played"], false);
+    let unplayed = get_json(
+        &fx.app,
+        "/Items?IncludeItemTypes=Series&Recursive=true&IsPlayed=false&SortBy=SortName",
+        &token,
+    )
+    .await;
+    let ids: Vec<&Value> = unplayed["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["Id"])
+        .collect();
+    assert!(ids.contains(&&json!(jf(empty_show.id))), "{unplayed}");
+
+    // Episodes with identical numbers and titles keep a stable order (by id).
+    let mut tied = Vec::new();
+    for _ in 0..2 {
+        let mut ep = item(
+            fx.shows_library,
+            Some(empty_season.id),
+            MediaKind::Episode,
+            "Same",
+        );
+        ep.season_number = Some(1);
+        ep.episode_number = Some(1);
+        fx.db.upsert_media_item(&ep).await.unwrap();
+        tied.push(ep.id);
+    }
+    tied.sort();
+    for _ in 0..3 {
+        let eps = get_json(
+            &fx.app,
+            &format!("/Shows/{}/Episodes", jf(empty_show.id)),
+            &token,
+        )
+        .await;
+        assert_eq!(eps["Items"][0]["Id"], jf(tied[0]));
+        assert_eq!(eps["Items"][1]["Id"], jf(tied[1]));
+    }
+}
+
+/// A call that matches no route gets a JSON 404, never the web page: only a browser
+/// opening a page (`Accept: text/html`) is served `index.html`.
+#[tokio::test]
+async fn unknown_routes_answer_json_not_the_web_page() {
+    let fx = fixture().await;
+    let (token, _) = sign_in(&fx.app).await;
+
+    let request = |method: Method, uri: &str, accept: Option<&str>| {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("X-Emby-Token", &token);
+        if let Some(accept) = accept {
+            builder = builder.header(header::ACCEPT, accept);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+
+    for (method, uri) in [
+        (Method::GET, "/Unknown/Route"),
+        (Method::GET, "/Items/Unknown/Deeper/Path"),
+        (Method::GET, "/LiveTv/Unknown"),
+        (Method::GET, "/Playlists/abc"),
+        (Method::POST, "/UserFavoriteItems/abc"),
+        (Method::POST, "/movies"),
+        (Method::GET, "/socket"),
+        (Method::GET, "/emby/Unknown"),
+    ] {
+        for accept in [None, Some("application/json"), Some("*/*")] {
+            let res = fx
+                .app
+                .clone()
+                .oneshot(request(method.clone(), uri, accept))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+            let content_type = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            assert!(
+                content_type.starts_with("application/json"),
+                "{method} {uri}: {content_type}"
+            );
+        }
+    }
+
+    // A browser opening a page of the web app still gets it.
+    for uri in ["/movies", "/shows", "/media/abc", "/settings"] {
+        let res = fx
+            .app
+            .clone()
+            .oneshot(request(Method::GET, uri, Some("text/html,*/*;q=0.8")))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        let content_type = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(
+            content_type.starts_with("text/html"),
+            "{uri}: {content_type}"
+        );
+    }
+}
+
+/// Old clients prefix every call with `/emby` (or `/mediabrowser`); Jellyfin accepts it.
+#[tokio::test]
+async fn legacy_base_paths_and_extra_endpoints() {
+    let fx = fixture().await;
+    let (token, _) = sign_in(&fx.app).await;
+
+    let public = get_json(&fx.app, "/emby/System/Info/Public", "").await;
+    assert_eq!(public["ProductName"], "Jellyfin Server");
+    let views = get_json(&fx.app, "/mediabrowser/UserViews", &token).await;
+    assert_eq!(views["TotalRecordCount"], 2);
+
+    // A plain `/Items` lists the libraries, like `/UserViews`.
+    let root = get_json(&fx.app, "/Items", &token).await;
+    assert_eq!(root["TotalRecordCount"], 2);
+    assert_eq!(root["Items"][0]["Type"], "CollectionFolder");
+
+    // Called by every open-source client around playback.
+    let segments = get_json(&fx.app, &format!("/MediaSegments/{}", jf(fx.movie)), &token).await;
+    assert_eq!(
+        segments,
+        json!({"Items": [], "TotalRecordCount": 0, "StartIndex": 0})
+    );
+
+    let filters = get_json(&fx.app, "/Items/Filters?IncludeItemTypes=Movie", &token).await;
+    assert_eq!(filters["Years"], json!([2024]));
+    let counts = get_json(&fx.app, "/Items/Counts", &token).await;
+    assert_eq!(counts["MovieCount"], 1);
+    assert_eq!(counts["EpisodeCount"], 2);
+
+    // Malformed ids are a 400, unknown ones a 404, as on Jellyfin.
+    for (uri, expected) in [
+        ("/Items/not-an-id", StatusCode::BAD_REQUEST),
+        (
+            "/Items/11111111222233334444555555555555",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/Shows/11111111222233334444555555555555/Seasons",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/Items?ParentId=11111111222233334444555555555555",
+            StatusCode::BAD_REQUEST,
+        ),
+        ("/Playback/BitrateTest?size=0", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _) = send(
+            &fx.app,
+            Request::builder()
+                .uri(uri)
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, expected, "{uri}");
+    }
+
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/Playback/BitrateTest?size=70000")
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.len(), 70_000);
+
+    // Nothing watched: Next Up for one series starts at its first episode.
+    let next = get_json(
+        &fx.app,
+        &format!("/Shows/NextUp?SeriesId={}", jf(fx.series)),
+        &token,
+    )
+    .await;
+    assert_eq!(next["Items"][0]["Id"], jf(fx.episodes[0]));
+    let next = get_json(&fx.app, "/Shows/NextUp", &token).await;
+    assert_eq!(next["TotalRecordCount"], 0);
+}
+
+/// Infuse 8.5.11 stops with "An error occurred" when `/UserViews/GroupingOptions` is a
+/// 404 (seen in the NAS request log, beta.10). Reading routes for things Caramel has
+/// none of answer a valid, empty body instead of a 404, as a real Jellyfin does.
+#[tokio::test]
+async fn reading_routes_without_content_answer_empty_not_404() {
+    let fx = fixture().await;
+    let (token, _) = sign_in(&fx.app).await;
+
+    let options = get_json(&fx.app, "/UserViews/GroupingOptions", &token).await;
+    let options = options.as_array().expect("array of libraries");
+    assert_eq!(options.len(), 2);
+    let ids: Vec<&str> = options.iter().filter_map(|o| o["Id"].as_str()).collect();
+    assert!(ids.contains(&jf(fx.movies_library).as_str()));
+    assert!(ids.contains(&jf(fx.shows_library).as_str()));
+    assert!(options.iter().all(|o| o["Name"].is_string()));
+
+    let empty = json!({"Items": [], "TotalRecordCount": 0, "StartIndex": 0});
+    for uri in [
+        "/Years",
+        "/Trailers",
+        "/MusicGenres",
+        "/Artists/AlbumArtists",
+        "/Channels/Items/Latest",
+        "/LiveTv/Programs",
+        "/LiveTv/Timers",
+        "/LiveTv/SeriesTimers",
+        "/LiveTv/Recordings/Series",
+        "/MusicGenres/rock/InstantMix",
+        "/Items/11111111222233334444555555555555/CriticReviews",
+    ] {
+        assert_eq!(get_json(&fx.app, uri, &token).await, empty, "{uri}");
+    }
+    let mix = get_json(
+        &fx.app,
+        &format!("/Items/{}/InstantMix", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    assert_eq!(mix, empty);
+    for uri in [
+        "/SyncPlay/List",
+        "/Channels/Features",
+        "/FallbackFont/Fonts",
+    ] {
+        assert_eq!(get_json(&fx.app, uri, &token).await, json!([]), "{uri}");
+    }
+
+    let live = get_json(&fx.app, "/LiveTv/Info", &token).await;
+    assert_eq!(live["IsEnabled"], false);
+    let genre = get_json(&fx.app, "/Genres/drama", &token).await;
+    assert_eq!(genre["Type"], "Genre");
+    assert_eq!(genre["ChildCount"], 0);
+    let root = get_json(&fx.app, "/Items/Root", &token).await;
+    assert_eq!(root["Type"], "UserRootFolder");
+    assert_eq!(root["ChildCount"], 2);
+
+    let data = get_json(
+        &fx.app,
+        &format!("/UserItems/{}/UserData", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    assert_eq!(data["ItemId"], jf(fx.movie));
+    assert_eq!(data["Played"], false);
+
+    // The root's id works where an item id does: it lists the libraries.
+    let root_id = root["Id"].as_str().expect("root id");
+    let again = get_json(&fx.app, &format!("/Items/{root_id}"), &token).await;
+    assert_eq!(again["Type"], "UserRootFolder");
+    let below = get_json(&fx.app, &format!("/Items?ParentId={root_id}"), &token).await;
+    assert_eq!(below["TotalRecordCount"], 2);
+    assert_eq!(below["Items"][0]["Type"], "CollectionFolder");
+
+    let hints = get_json(&fx.app, "/Search/Hints?searchTerm=Dune", &token).await;
+    assert_eq!(hints["TotalRecordCount"], 1);
+    assert_eq!(hints["SearchHints"][0]["Id"], jf(fx.movie));
+    assert_eq!(hints["SearchHints"][0]["Type"], "Movie");
+    let hints = get_json(
+        &fx.app,
+        "/Search/Hints?searchTerm=Episode&IncludeItemTypes=Episode",
+        &token,
+    )
+    .await;
+    assert_eq!(hints["TotalRecordCount"], 2);
+    let hint = &hints["SearchHints"][0];
+    assert_eq!(hint["Type"], "Episode");
+    assert_eq!(hint["ParentIndexNumber"], 1);
+    assert!(hint["Series"].is_string(), "{hint}");
+
+    let hints = get_json(&fx.app, "/Search/Hints?searchTerm=zzzzzz", &token).await;
+    assert_eq!(hints, json!({"SearchHints": [], "TotalRecordCount": 0}));
+
+    // Same statuses as Jellyfin on bad input.
+    for (uri, expected) in [
+        ("/Search/Hints", StatusCode::BAD_REQUEST),
+        ("/Artists/InstantMix", StatusCode::BAD_REQUEST),
+        (
+            "/UserItems/11111111222233334444555555555555/UserData",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/Items/11111111222233334444555555555555/InstantMix",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/Playlists/11111111222233334444555555555555/Items",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, _) = send(
+            &fx.app,
+            Request::builder()
+                .uri(uri)
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, expected, "{uri}");
+    }
+
+    // Still behind sign-in.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/UserViews/GroupingOptions")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

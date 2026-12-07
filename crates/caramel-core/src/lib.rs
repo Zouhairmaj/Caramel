@@ -1,31 +1,60 @@
 //! Shared domain types, configuration, and error definitions for Caramel Media Server.
 
-/// High-level media type recognized by Caramel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaKind {
-    Movie,
-    Episode,
-}
+pub mod config;
+pub mod error;
+pub mod models;
 
-/// Video dynamic range / HDR format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DynamicRange {
-    Sdr,
-    Hdr10,
-    Hdr10Plus,
-    Hlg,
-    DolbyVision { profile: u8 },
-}
+pub use config::{CaramelConfig, DEFAULT_DB_FILENAME, DEFAULT_LISTEN_PORT, DEFAULT_LOG_LEVEL};
+pub use error::{CaramelError, CaramelResult};
+pub use models::{
+    Collection, CreditRole, HdrFormat, Library, LibraryKind, MediaFile, MediaItem, MediaKind,
+    MediaTrack, PersonCredit, TrackKind, User, UserRole, WatchProgress,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn dynamic_range_eq() {
+    fn credit_role_orders_directors_and_creators_first() {
+        let mut roles = [CreditRole::Actor, CreditRole::Creator, CreditRole::Director];
+        roles.sort();
         assert_eq!(
-            DynamicRange::DolbyVision { profile: 7 },
-            DynamicRange::DolbyVision { profile: 7 }
+            roles,
+            [CreditRole::Director, CreditRole::Creator, CreditRole::Actor]
         );
+    }
+
+    #[test]
+    fn enum_roundtrip_str() {
+        for kind in [LibraryKind::Movies, LibraryKind::Shows] {
+            assert_eq!(kind.as_str().parse::<LibraryKind>().unwrap(), kind);
+        }
+        for kind in [
+            MediaKind::Movie,
+            MediaKind::Series,
+            MediaKind::Season,
+            MediaKind::Episode,
+        ] {
+            assert_eq!(kind.as_str().parse::<MediaKind>().unwrap(), kind);
+        }
+        for kind in [TrackKind::Video, TrackKind::Audio, TrackKind::Subtitle] {
+            assert_eq!(kind.as_str().parse::<TrackKind>().unwrap(), kind);
+        }
+        for hdr in [
+            HdrFormat::Sdr,
+            HdrFormat::Hdr10,
+            HdrFormat::Hdr10Plus,
+            HdrFormat::DolbyVision,
+            HdrFormat::Hlg,
+        ] {
+            assert_eq!(hdr.as_str().parse::<HdrFormat>().unwrap(), hdr);
+        }
+        for role in [CreditRole::Director, CreditRole::Creator, CreditRole::Actor] {
+            assert_eq!(role.as_str().parse::<CreditRole>().unwrap(), role);
+        }
+        for role in [UserRole::Admin, UserRole::Member] {
+            assert_eq!(role.as_str().parse::<UserRole>().unwrap(), role);
+        }
     }
 }

@@ -1,0 +1,722 @@
+//! Optional TMDB API v3 HTTP client (100% rustls, zero OpenSSL).
+//!
+//! Supports configurable base URLs for deterministic offline/mocked testing,
+//! respectful rate limiting, saga/collection extraction, and Director/Creator-first
+//! credit ordering.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use caramel_core::{CaramelError, CaramelResult, CreditRole};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+use tokio::time::{Instant, sleep};
+
+use crate::nfo::{MetadataCredit, normalize_credits};
+
+/// Official TMDB API v3 base URL.
+pub const DEFAULT_TMDB_BASE_URL: &str = "https://api.themoviedb.org/3";
+
+/// Official TMDB CDN base URL for posters and backdrops.
+pub const DEFAULT_TMDB_IMAGE_BASE_URL: &str = "https://image.tmdb.org/t/p";
+
+/// Default respectful spacing between consecutive TMDB HTTP requests.
+pub const DEFAULT_MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Default TMDB poster size requested before local WebP conversion.
+pub const TMDB_POSTER_SIZE: &str = "w780";
+
+/// Default TMDB backdrop size requested before local WebP conversion.
+pub const TMDB_BACKDROP_SIZE: &str = "w1280";
+
+/// Default TMDB title logo size requested before local transparent WebP conversion.
+pub const TMDB_LOGO_SIZE: &str = "w500";
+
+/// TMDB episode still size requested before local WebP conversion.
+///
+/// TMDB only serves stills at `w92`, `w185`, `w300` or `original`; `w300` is too soft for a
+/// 320 px card on a Retina screen, so the original is fetched once and downscaled locally.
+pub const TMDB_STILL_SIZE: &str = "original";
+
+/// Configuration for [`TmdbClient`].
+#[derive(Debug, Clone)]
+pub struct TmdbConfig {
+    pub api_key: String,
+    pub base_url: String,
+    pub image_base_url: String,
+    pub language: String,
+    pub min_request_interval: Duration,
+    pub timeout: Duration,
+}
+
+impl TmdbConfig {
+    /// Build a TMDB configuration with the official API v3 endpoints.
+    #[must_use]
+    pub fn new(api_key: impl Into<String>) -> Self {
+        Self {
+            api_key: api_key.into(),
+            base_url: DEFAULT_TMDB_BASE_URL.to_owned(),
+            image_base_url: DEFAULT_TMDB_IMAGE_BASE_URL.to_owned(),
+            language: "en-US".to_owned(),
+            min_request_interval: DEFAULT_MIN_REQUEST_INTERVAL,
+            timeout: Duration::from_secs(15),
+        }
+    }
+
+    /// Override the API base URL (e.g. for local mock servers in tests).
+    #[must_use]
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into().trim_end_matches('/').to_owned();
+        self
+    }
+
+    /// Override the image CDN base URL (e.g. for local mock servers in tests).
+    #[must_use]
+    pub fn with_image_base_url(mut self, image_base_url: impl Into<String>) -> Self {
+        self.image_base_url = image_base_url.into().trim_end_matches('/').to_owned();
+        self
+    }
+
+    /// Override the TMDB response language (e.g. `"fr-FR"`).
+    #[must_use]
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.language = language.into();
+        self
+    }
+
+    /// Override the minimum spacing between requests.
+    #[must_use]
+    pub const fn with_min_request_interval(mut self, interval: Duration) -> Self {
+        self.min_request_interval = interval;
+        self
+    }
+}
+
+/// Saga / collection metadata returned by TMDB (`belongs_to_collection`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TmdbCollectionInfo {
+    pub id: i64,
+    pub name: String,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+}
+
+/// Summary result returned from `/search/movie`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TmdbSearchMovie {
+    pub id: i64,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub release_date: Option<String>,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+}
+
+/// Summary result returned from `/search/tv`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TmdbSearchTv {
+    pub id: i64,
+    pub name: String,
+    pub original_name: Option<String>,
+    pub first_air_date: Option<String>,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+}
+
+/// Normalized movie details fetched from TMDB (`/movie/{id}?append_to_response=credits,external_ids`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TmdbMovieDetails {
+    pub tmdb_id: i64,
+    pub imdb_id: Option<String>,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub year: Option<i32>,
+    /// Full release / first-air date, ISO `YYYY-MM-DD`.
+    pub release_date: Option<String>,
+    pub overview: Option<String>,
+    pub tagline: Option<String>,
+    pub runtime_seconds: Option<i64>,
+    pub rating: Option<f64>,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+    pub logo_path: Option<String>,
+    pub collection: Option<TmdbCollectionInfo>,
+    pub credits: Vec<MetadataCredit>,
+}
+
+/// Normalized TV series details fetched from TMDB (`/tv/{id}?append_to_response=credits,external_ids`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TmdbTvDetails {
+    pub tmdb_id: i64,
+    pub imdb_id: Option<String>,
+    pub title: String,
+    pub original_title: Option<String>,
+    pub year: Option<i32>,
+    /// Full release / first-air date, ISO `YYYY-MM-DD`.
+    pub release_date: Option<String>,
+    pub overview: Option<String>,
+    pub tagline: Option<String>,
+    pub runtime_seconds: Option<i64>,
+    pub rating: Option<f64>,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+    pub logo_path: Option<String>,
+    pub credits: Vec<MetadataCredit>,
+}
+
+/// One episode of a TMDB season (`/tv/{id}/season/{n}`), reduced to what Caramel shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TmdbEpisode {
+    pub episode_number: i32,
+    pub name: Option<String>,
+    /// Official episode image (`still_path`), when TMDB has one.
+    pub still_path: Option<String>,
+}
+
+/// Async TMDB API v3 client using `reqwest` with `rustls` (zero OpenSSL).
+#[derive(Debug, Clone)]
+pub struct TmdbClient {
+    http: reqwest::Client,
+    config: TmdbConfig,
+    last_request: Arc<Mutex<Option<Instant>>>,
+}
+
+impl TmdbClient {
+    /// Construct a new [`TmdbClient`] from [`TmdbConfig`].
+    pub fn new(config: TmdbConfig) -> CaramelResult<Self> {
+        if config.api_key.trim().is_empty() {
+            return Err(CaramelError::Config(
+                "TMDB API key cannot be empty".to_owned(),
+            ));
+        }
+
+        let http = reqwest::Client::builder()
+            .timeout(config.timeout)
+            .user_agent("caramel-media-server/0.1")
+            .build()
+            .map_err(|err| {
+                CaramelError::Internal(format!("failed to build TMDB HTTP client: {err}"))
+            })?;
+
+        Ok(Self {
+            http,
+            config,
+            last_request: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    /// Construct a [`TmdbClient`] from environment variables (`TMDB_API_KEY` or `CARAMEL_TMDB_API_KEY`),
+    /// returning `Ok(None)` when no key is configured so Caramel works cleanly offline.
+    pub fn from_env() -> CaramelResult<Option<Self>> {
+        let key = std::env::var("TMDB_API_KEY")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("CARAMEL_TMDB_API_KEY")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
+
+        match key {
+            Some(api_key) => Ok(Some(Self::new(TmdbConfig::new(api_key))?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Search TMDB for the best-matching movie by title and optional release year.
+    pub async fn search_movie(
+        &self,
+        title: &str,
+        year: Option<i32>,
+    ) -> CaramelResult<Option<TmdbSearchMovie>> {
+        let url = format!("{}/search/movie", self.config.base_url);
+        let mut params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", self.config.language.clone()),
+            ("query", title.to_owned()),
+        ];
+        if let Some(y) = year {
+            params.push(("year", y.to_string()));
+        }
+
+        let response: TmdbSearchResponse<TmdbSearchMovie> = self.get_json(&url, &params).await?;
+        Ok(response.results.into_iter().next())
+    }
+
+    /// Fetch full movie details including credits, external IDs, images (logos), and collection/saga info.
+    pub async fn get_movie(&self, tmdb_id: i64) -> CaramelResult<TmdbMovieDetails> {
+        let url = format!("{}/movie/{tmdb_id}", self.config.base_url);
+        let params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", self.config.language.clone()),
+            (
+                "append_to_response",
+                "credits,external_ids,images".to_owned(),
+            ),
+            (
+                "include_image_language",
+                include_image_language(&self.config.language),
+            ),
+        ];
+
+        let raw: RawTmdbMovie = self.get_json(&url, &params).await?;
+
+        let mut credits = Vec::new();
+        if let Some(raw_credits) = raw.credits {
+            for (idx, crew) in raw_credits.crew.into_iter().enumerate() {
+                if crew.job.eq_ignore_ascii_case("Director") {
+                    credits.push(MetadataCredit {
+                        person_name: crew.name,
+                        role: CreditRole::Director,
+                        character_name: None,
+                        profile_path: crew.profile_path,
+                        display_order: i32::try_from(idx).unwrap_or(i32::MAX),
+                    });
+                }
+            }
+            for (idx, cast) in raw_credits.cast.into_iter().enumerate() {
+                credits.push(MetadataCredit {
+                    person_name: cast.name,
+                    role: CreditRole::Actor,
+                    character_name: cast.character.filter(|c| !c.trim().is_empty()),
+                    profile_path: cast.profile_path,
+                    display_order: cast
+                        .order
+                        .unwrap_or_else(|| i32::try_from(idx).unwrap_or(i32::MAX)),
+                });
+            }
+        }
+
+        let imdb_id = raw.imdb_id.filter(|s| !s.trim().is_empty()).or_else(|| {
+            raw.external_ids
+                .and_then(|ext| ext.imdb_id)
+                .filter(|s| !s.trim().is_empty())
+        });
+
+        Ok(TmdbMovieDetails {
+            tmdb_id: raw.id,
+            imdb_id,
+            title: raw.title,
+            original_title: raw.original_title.filter(|s| !s.trim().is_empty()),
+            year: raw.release_date.as_deref().and_then(parse_iso_year),
+            release_date: raw.release_date.as_deref().and_then(crate::parse_iso_date),
+            overview: raw.overview.filter(|s| !s.trim().is_empty()),
+            tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
+            runtime_seconds: raw.runtime.filter(|&m| m > 0).map(|m| m * 60),
+            rating: raw.vote_average.filter(|&r| r > 0.0),
+            poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
+            backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
+            logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
+            collection: raw.belongs_to_collection,
+            credits: normalize_credits(credits),
+        })
+    }
+
+    /// Search TMDB for the best-matching TV series by title and optional first-air year.
+    pub async fn search_tv(
+        &self,
+        title: &str,
+        year: Option<i32>,
+    ) -> CaramelResult<Option<TmdbSearchTv>> {
+        let url = format!("{}/search/tv", self.config.base_url);
+        let mut params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", self.config.language.clone()),
+            ("query", title.to_owned()),
+        ];
+        if let Some(y) = year {
+            params.push(("first_air_date_year", y.to_string()));
+        }
+
+        let response: TmdbSearchResponse<TmdbSearchTv> = self.get_json(&url, &params).await?;
+        Ok(response.results.into_iter().next())
+    }
+
+    /// Fetch full TV series details including `created_by` (mapped to [`CreditRole::Creator`] first!),
+    /// images (logos), and cast/crew credits.
+    pub async fn get_tv(&self, tmdb_id: i64) -> CaramelResult<TmdbTvDetails> {
+        let url = format!("{}/tv/{tmdb_id}", self.config.base_url);
+        let params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", self.config.language.clone()),
+            (
+                "append_to_response",
+                "credits,external_ids,images".to_owned(),
+            ),
+            (
+                "include_image_language",
+                include_image_language(&self.config.language),
+            ),
+        ];
+
+        let raw: RawTmdbTv = self.get_json(&url, &params).await?;
+
+        let mut credits = Vec::new();
+        for (idx, creator) in raw.created_by.into_iter().enumerate() {
+            credits.push(MetadataCredit {
+                person_name: creator.name,
+                role: CreditRole::Creator,
+                character_name: None,
+                profile_path: creator.profile_path,
+                display_order: i32::try_from(idx).unwrap_or(i32::MAX),
+            });
+        }
+
+        if let Some(raw_credits) = raw.credits {
+            for (idx, crew) in raw_credits.crew.into_iter().enumerate() {
+                if crew.job.eq_ignore_ascii_case("Director") {
+                    credits.push(MetadataCredit {
+                        person_name: crew.name,
+                        role: CreditRole::Director,
+                        character_name: None,
+                        profile_path: crew.profile_path,
+                        display_order: i32::try_from(idx).unwrap_or(i32::MAX),
+                    });
+                }
+            }
+            for (idx, cast) in raw_credits.cast.into_iter().enumerate() {
+                credits.push(MetadataCredit {
+                    person_name: cast.name,
+                    role: CreditRole::Actor,
+                    character_name: cast.character.filter(|c| !c.trim().is_empty()),
+                    profile_path: cast.profile_path,
+                    display_order: cast
+                        .order
+                        .unwrap_or_else(|| i32::try_from(idx).unwrap_or(i32::MAX)),
+                });
+            }
+        }
+
+        let runtime_seconds = raw
+            .episode_run_time
+            .into_iter()
+            .find(|&m| m > 0)
+            .map(|m| m * 60);
+
+        let imdb_id = raw
+            .external_ids
+            .and_then(|ext| ext.imdb_id)
+            .filter(|s| !s.trim().is_empty());
+
+        Ok(TmdbTvDetails {
+            tmdb_id: raw.id,
+            imdb_id,
+            title: raw.name,
+            original_title: raw.original_name.filter(|s| !s.trim().is_empty()),
+            year: raw.first_air_date.as_deref().and_then(parse_iso_year),
+            release_date: raw
+                .first_air_date
+                .as_deref()
+                .and_then(crate::parse_iso_date),
+            overview: raw.overview.filter(|s| !s.trim().is_empty()),
+            tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
+            runtime_seconds,
+            rating: raw.vote_average.filter(|&r| r > 0.0),
+            poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
+            backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
+            logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
+            credits: normalize_credits(credits),
+        })
+    }
+
+    /// Fetch the episodes of one season (`/tv/{tv_id}/season/{season_number}`), mainly for
+    /// their official image (`still_path`).
+    pub async fn get_tv_season(
+        &self,
+        tv_id: i64,
+        season_number: i32,
+    ) -> CaramelResult<Vec<TmdbEpisode>> {
+        let url = format!("{}/tv/{tv_id}/season/{season_number}", self.config.base_url);
+        let params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", self.config.language.clone()),
+        ];
+
+        let raw: RawTmdbSeason = self.get_json(&url, &params).await?;
+        Ok(raw
+            .episodes
+            .into_iter()
+            .map(|ep| TmdbEpisode {
+                episode_number: ep.episode_number,
+                name: ep.name.filter(|s| !s.trim().is_empty()),
+                still_path: ep.still_path.filter(|s| !s.trim().is_empty()),
+            })
+            .collect())
+    }
+
+    /// Download an artwork image from TMDB CDN (e.g. `image_path = "/abc.jpg"`, `size = "w780"`).
+    pub async fn download_image(&self, image_path: &str, size: &str) -> CaramelResult<Vec<u8>> {
+        self.pace_request().await;
+
+        let normalized_path = if image_path.starts_with('/') {
+            image_path.to_owned()
+        } else {
+            format!("/{image_path}")
+        };
+        let url = format!("{}/{size}{normalized_path}", self.config.image_base_url);
+
+        let resp =
+            self.http.get(&url).send().await.map_err(|err| {
+                CaramelError::Internal(format!("TMDB image download failed: {err}"))
+            })?;
+
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND {
+            return Err(CaramelError::NotFound(format!(
+                "TMDB artwork not found at {normalized_path}"
+            )));
+        }
+        if !status.is_success() {
+            return Err(CaramelError::Internal(format!(
+                "TMDB image download returned HTTP {status}"
+            )));
+        }
+
+        let bytes = resp.bytes().await.map_err(|err| {
+            CaramelError::Internal(format!("failed to read TMDB image bytes: {err}"))
+        })?;
+        Ok(bytes.to_vec())
+    }
+
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        params: &[(&str, String)],
+    ) -> CaramelResult<T> {
+        let mut attempt = 0u8;
+        loop {
+            self.pace_request().await;
+
+            let resp = self
+                .http
+                .get(url)
+                .query(params)
+                .send()
+                .await
+                .map_err(|err| CaramelError::Internal(format!("TMDB request failed: {err}")))?;
+
+            let status = resp.status();
+            if status == StatusCode::TOO_MANY_REQUESTS && attempt < 2 {
+                let retry_after_secs = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(1)
+                    .min(5);
+                attempt += 1;
+                sleep(Duration::from_secs(retry_after_secs)).await;
+                continue;
+            }
+
+            if status == StatusCode::NOT_FOUND {
+                return Err(CaramelError::NotFound(format!(
+                    "TMDB resource not found: {url}"
+                )));
+            }
+            if status == StatusCode::UNAUTHORIZED {
+                return Err(CaramelError::Auth(
+                    "TMDB API rejected the configured API key (401 Unauthorized)".to_owned(),
+                ));
+            }
+            if !status.is_success() {
+                return Err(CaramelError::Internal(format!(
+                    "TMDB API returned HTTP {status} for {url}"
+                )));
+            }
+
+            return resp.json::<T>().await.map_err(|err| {
+                CaramelError::Internal(format!("failed to decode TMDB JSON response: {err}"))
+            });
+        }
+    }
+
+    async fn pace_request(&self) {
+        if self.config.min_request_interval.is_zero() {
+            return;
+        }
+        let mut guard = self.last_request.lock().await;
+        if let Some(prev) = *guard {
+            let elapsed = prev.elapsed();
+            if elapsed < self.config.min_request_interval {
+                sleep(self.config.min_request_interval - elapsed).await;
+            }
+        }
+        *guard = Some(Instant::now());
+    }
+}
+
+fn parse_iso_year(date: &str) -> Option<i32> {
+    if date.len() >= 4 {
+        date[..4]
+            .parse::<i32>()
+            .ok()
+            .filter(|y| (1880..=2200).contains(y))
+    } else {
+        None
+    }
+}
+
+fn language_prefix(language: &str) -> &str {
+    language
+        .split(['-', '_'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("en")
+}
+
+fn include_image_language(language: &str) -> String {
+    let prefix = language_prefix(language);
+    if prefix.eq_ignore_ascii_case("en") {
+        "en,null".to_owned()
+    } else {
+        format!("{prefix},en,null")
+    }
+}
+
+fn is_supported_raster_logo(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    !lower.ends_with(".svg")
+}
+
+/// Select the best transparent title logo from TMDB `images.logos`:
+/// prefers the configured language, then English (`en`), then language-neutral (`null`),
+/// skipping `.svg` files (raster PNG/WebP only) and breaking ties by `vote_average` / `vote_count`.
+fn select_best_logo(images: Option<&RawImages>, language: &str) -> Option<String> {
+    let logos = &images?.logos;
+    let preferred = language_prefix(language);
+
+    logos
+        .iter()
+        .filter(|img| is_supported_raster_logo(&img.file_path))
+        .max_by(|a, b| {
+            let rank = |iso: Option<&str>| -> u8 {
+                match iso {
+                    Some(code) if code.eq_ignore_ascii_case(preferred) => 3,
+                    Some(code) if code.eq_ignore_ascii_case("en") => 2,
+                    None | Some("") => 1,
+                    _ => 0,
+                }
+            };
+            rank(a.iso_639_1.as_deref())
+                .cmp(&rank(b.iso_639_1.as_deref()))
+                .then_with(|| {
+                    a.vote_average
+                        .unwrap_or(0.0)
+                        .total_cmp(&b.vote_average.unwrap_or(0.0))
+                })
+                .then_with(|| a.vote_count.unwrap_or(0).cmp(&b.vote_count.unwrap_or(0)))
+        })
+        .map(|img| img.file_path.trim().to_owned())
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbSearchResponse<T> {
+    #[serde(default = "Vec::new")]
+    results: Vec<T>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawExternalIds {
+    imdb_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCastMember {
+    name: String,
+    character: Option<String>,
+    profile_path: Option<String>,
+    order: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCrewMember {
+    name: String,
+    job: String,
+    profile_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCredits {
+    #[serde(default)]
+    cast: Vec<RawCastMember>,
+    #[serde(default)]
+    crew: Vec<RawCrewMember>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCreator {
+    name: String,
+    profile_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawImageEntry {
+    file_path: String,
+    iso_639_1: Option<String>,
+    vote_average: Option<f64>,
+    vote_count: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawImages {
+    #[serde(default)]
+    logos: Vec<RawImageEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTmdbMovie {
+    id: i64,
+    title: String,
+    original_title: Option<String>,
+    release_date: Option<String>,
+    overview: Option<String>,
+    tagline: Option<String>,
+    runtime: Option<i64>,
+    vote_average: Option<f64>,
+    imdb_id: Option<String>,
+    poster_path: Option<String>,
+    backdrop_path: Option<String>,
+    belongs_to_collection: Option<TmdbCollectionInfo>,
+    credits: Option<RawCredits>,
+    external_ids: Option<RawExternalIds>,
+    images: Option<RawImages>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTmdbTv {
+    id: i64,
+    name: String,
+    original_name: Option<String>,
+    first_air_date: Option<String>,
+    overview: Option<String>,
+    tagline: Option<String>,
+    #[serde(default)]
+    episode_run_time: Vec<i64>,
+    vote_average: Option<f64>,
+    poster_path: Option<String>,
+    backdrop_path: Option<String>,
+    #[serde(default)]
+    created_by: Vec<RawCreator>,
+    credits: Option<RawCredits>,
+    external_ids: Option<RawExternalIds>,
+    images: Option<RawImages>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTmdbEpisode {
+    episode_number: i32,
+    name: Option<String>,
+    still_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTmdbSeason {
+    #[serde(default)]
+    episodes: Vec<RawTmdbEpisode>,
+}

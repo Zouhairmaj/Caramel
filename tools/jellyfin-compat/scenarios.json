@@ -1,0 +1,1112 @@
+[
+ {
+  "method": "GET",
+  "path": "/System/Info/Public",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/System/Ping",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/Branding/Configuration",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/Branding/Css",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/Branding/Css.css",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Enabled",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/Users/Public",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/UserViews/GroupingOptions"
+ },
+ {
+  "method": "GET",
+  "path": "/UserItems/{movie}/UserData"
+ },
+ {
+  "method": "GET",
+  "path": "/UserItems/{episode}/UserData"
+ },
+ {
+  "method": "GET",
+  "path": "/UserItems/{unknownId}/UserData"
+ },
+ {
+  "method": "GET",
+  "path": "/Search/Hints?searchTerm=film"
+ },
+ {
+  "method": "GET",
+  "path": "/Search/Hints?searchTerm=show",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/Search/Hints?searchTerm=zzzz"
+ },
+ {
+  "method": "GET",
+  "path": "/Search/Hints?searchTerm=film&IncludeItemTypes=Series"
+ },
+ {
+  "method": "GET",
+  "path": "/Search/Hints"
+ },
+ {
+  "method": "GET",
+  "path": "/Genres/probe"
+ },
+ {
+  "method": "GET",
+  "path": "/Studios/probe"
+ },
+ {
+  "method": "GET",
+  "path": "/Artists/probe"
+ },
+ {
+  "method": "GET",
+  "path": "/MusicGenres/probe"
+ },
+ {
+  "method": "GET",
+  "path": "/Artists/AlbumArtists"
+ },
+ {
+  "method": "GET",
+  "path": "/MusicGenres"
+ },
+ {
+  "method": "GET",
+  "path": "/MusicGenres/probe/InstantMix"
+ },
+ {
+  "method": "GET",
+  "path": "/Years",
+  "sameItems": false,
+  "why": "Caramel has no year items: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Trailers",
+  "caramelStatus": 200,
+  "why": "Jellyfin itself fails with a 500 here; Caramel answers an empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Channels/Features"
+ },
+ {
+  "method": "GET",
+  "path": "/Channels/Items/Latest"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Info"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/GuideInfo"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Programs"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Recordings/Folders"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Recordings/Groups"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Recordings/Series"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Timers"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/SeriesTimers"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Root"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{root}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={root}",
+  "sameItems": false,
+  "why": "Jellyfin also lists its Playlists folder"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={root}&Recursive=true&IncludeItemTypes=Movie",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/Artists/InstantMix"
+ },
+ {
+  "method": "GET",
+  "path": "/Artists/InstantMix?id={unknownId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Artists/InstantMix?id={movie}"
+ },
+ {
+  "method": "GET",
+  "path": "/MusicGenres/InstantMix"
+ },
+ {
+  "method": "GET",
+  "path": "/MusicGenres/InstantMix?id={unknownId}"
+ },
+ {
+  "method": "GET",
+  "path": "/SyncPlay/List"
+ },
+ {
+  "method": "GET",
+  "path": "/FallbackFont/Fonts"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/CriticReviews"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{unknownId}/CriticReviews"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/InstantMix"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{unknownId}/InstantMix"
+ },
+ {
+  "method": "GET",
+  "path": "/Albums/{movie}/InstantMix"
+ },
+ {
+  "method": "GET",
+  "path": "/Songs/{movie}/InstantMix"
+ },
+ {
+  "method": "GET",
+  "path": "/Artists/{movie}/InstantMix"
+ },
+ {
+  "method": "GET",
+  "path": "/Albums/{movie}/Similar",
+  "sameItems": false,
+  "why": "Caramel has no similar-items suggestions: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Artists/{movie}/Similar",
+  "sameItems": false,
+  "why": "Caramel has no similar-items suggestions: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Trailers/{movie}/Similar",
+  "sameItems": false,
+  "why": "Caramel has no similar-items suggestions: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Albums/{unknownId}/Similar"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/File"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{unknownId}/File"
+ },
+ {
+  "method": "GET",
+  "path": "/Playlists/{unknownId}/Items"
+ },
+ {
+  "method": "POST",
+  "path": "/System/Ping",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/emby/System/Info/Public",
+  "anonymous": true,
+  "specPath": "/System/Info/Public"
+ },
+ {
+  "method": "GET",
+  "path": "/system/info/public",
+  "anonymous": true,
+  "specPath": "/System/Info/Public"
+ },
+ {
+  "method": "GET",
+  "path": "/System/Info",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/UserViews",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/Items",
+  "anonymous": true,
+  "sameItems": false,
+  "why": "Jellyfin also lists its Playlists folder"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?IncludeItemTypes=Movie&Limit=1",
+  "sameItems": false,
+  "why": "Jellyfin also lists its Playlists folder"
+ },
+ {
+  "method": "POST",
+  "path": "/Users/AuthenticateByName",
+  "anonymous": true,
+  "body": {
+   "Username": "compat",
+   "Pw": "wrong-password"
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/System/Info"
+ },
+ {
+  "method": "GET",
+  "path": "/System/Endpoint"
+ },
+ {
+  "method": "GET",
+  "path": "/GetUtcTime"
+ },
+ {
+  "method": "GET",
+  "path": "/Users/Me"
+ },
+ {
+  "method": "GET",
+  "path": "/Users/{userId}",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Users/{unknownId}",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Users",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/UserViews"
+ },
+ {
+  "method": "GET",
+  "path": "/Library/VirtualFolders",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/UserViews?userId={userId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Library/MediaFolders",
+  "sameItems": false,
+  "why": "Jellyfin also lists its Playlists folder"
+ },
+ {
+  "method": "GET",
+  "path": "/DisplayPreferences/usersettings?client=emby"
+ },
+ {
+  "method": "GET",
+  "path": "/Sessions",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Localization/Cultures",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Localization/Countries",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Localization/ParentalRatings",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Localization/Options",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Users/{userId}/Views",
+  "specPath": "/UserViews"
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Capabilities/Full",
+  "body": {
+   "PlayableMediaTypes": [
+    "Video"
+   ],
+   "SupportedCommands": [],
+   "SupportsMediaControl": false,
+   "SupportsPersistentIdentifier": true
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Capabilities?playableMediaTypes=Video&supportsMediaControl=false"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={moviesView}&Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&SortOrder=Ascending&Fields=PrimaryImageAspectRatio,MediaSources,Overview,Genres,People&Limit=50&StartIndex=0&EnableUserData=true"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={showsView}&Recursive=true&IncludeItemTypes=Series&SortBy=SortName&SortOrder=Ascending"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={moviesView}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={showsView}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={series}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={season}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={series}&Recursive=true&IncludeItemTypes=Episode"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie,Series&SortBy=SortName"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&SortOrder=Descending&Limit=1&StartIndex=1"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Episode&SortBy=SortName"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&SearchTerm=caramel&IncludeItemTypes=Movie,Series&Limit=20",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&SearchTerm=zzzznothing&IncludeItemTypes=Movie,Series"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Ids={movie},{episode}",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Ids={unknownId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&Filters=IsFavorite"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&IsFavorite=true"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&Filters=IsUnplayed"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&Filters=IsResumable"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=BoxSet"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Playlist"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Person"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&MediaTypes=Video&SortBy=SortName",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={unknownId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&Limit=0"
+ },
+ {
+  "method": "GET",
+  "path": "/Items",
+  "sameItems": false,
+  "why": "Jellyfin also lists its Playlists folder"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?userId={userId}",
+  "sameItems": false,
+  "why": "Jellyfin also lists its Playlists folder"
+ },
+ {
+  "method": "GET",
+  "path": "/Users/{userId}/Items?ParentId={moviesView}&Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&SortOrder=Ascending&Fields=PrimaryImageAspectRatio,MediaSources,Overview,Genres,People&Limit=50&StartIndex=0&EnableUserData=true",
+  "specPath": "/Items"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{season}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{moviesView}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{unknownId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/not-an-id"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}?userId={userId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Users/{userId}/Items/{movie}",
+  "specPath": "/Items/{itemId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Latest?ParentId={moviesView}&Limit=16&Fields=PrimaryImageAspectRatio",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Latest?ParentId={showsView}&Limit=16",
+  "sameOrder": false,
+  "sameItems": false,
+  "why": "with a TV library as parent Jellyfin 10.11.11 returns the latest episode; Caramel returns its series"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Latest?Limit=16&IncludeItemTypes=Movie",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/Users/{userId}/Items/Latest?ParentId={moviesView}",
+  "specPath": "/Items/Latest",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/UserItems/Resume?MediaTypes=Video&Limit=12&Fields=PrimaryImageAspectRatio"
+ },
+ {
+  "method": "GET",
+  "path": "/Users/{userId}/Items/Resume?MediaTypes=Video",
+  "specPath": "/UserItems/Resume"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/NextUp?Limit=12&Fields=PrimaryImageAspectRatio"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/NextUp?SeriesId={series}"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/Upcoming?Limit=10"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{series}/Seasons?userId={userId}&Fields=ItemCounts"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{unknownId}/Seasons"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{series}/Episodes?SeasonId={season}&Fields=Overview,MediaSources"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{series}/Episodes?Season=1"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{series}/Episodes"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{series}/Episodes?StartItemId={episode2}&Limit=1"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{unknownId}/Episodes"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/Similar",
+  "sameItems": false,
+  "why": "Caramel has no similar-items suggestions: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/SpecialFeatures"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/LocalTrailers"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/ThemeMedia"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/ThemeSongs"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/ThemeVideos"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/Ancestors",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/Intros"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/Images"
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie}/AdditionalParts"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/Similar",
+  "sameItems": false,
+  "why": "Caramel has no similar-items suggestions: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/SpecialFeatures"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/LocalTrailers"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/ThemeMedia"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/ThemeSongs"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/ThemeVideos"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/Ancestors",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/Intros"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/Images"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/Similar",
+  "sameItems": false,
+  "why": "Caramel has no similar-items suggestions: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/SpecialFeatures"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/LocalTrailers"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/ThemeMedia"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/ThemeSongs"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/ThemeVideos"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/Ancestors",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/Intros"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/Images"
+ },
+ {
+  "method": "GET",
+  "path": "/Movies/{movie}/Similar",
+  "sameItems": false,
+  "why": "Caramel has no similar-items suggestions: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{series}/Similar",
+  "sameItems": false,
+  "why": "Caramel has no similar-items suggestions: empty list"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Filters?ParentId={moviesView}&IncludeItemTypes=Movie"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Filters2?ParentId={moviesView}&IncludeItemTypes=Movie"
+ },
+ {
+  "method": "GET",
+  "path": "/Genres?ParentId={moviesView}"
+ },
+ {
+  "method": "GET",
+  "path": "/Studios?ParentId={moviesView}"
+ },
+ {
+  "method": "GET",
+  "path": "/Persons?Limit=10"
+ },
+ {
+  "method": "GET",
+  "path": "/Artists"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Suggestions?Limit=6&Type=Movie",
+  "sameItems": false
+ },
+ {
+  "method": "GET",
+  "path": "/Movies/Recommendations?ItemLimit=8"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Counts"
+ },
+ {
+  "method": "GET",
+  "path": "/MediaSegments/{movie}"
+ },
+ {
+  "method": "GET",
+  "path": "/MediaSegments/{episode}"
+ },
+ {
+  "method": "GET",
+  "path": "/MediaSegments/{unknownId}"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Channels"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Programs/Recommended"
+ },
+ {
+  "method": "GET",
+  "path": "/LiveTv/Recordings"
+ },
+ {
+  "method": "GET",
+  "path": "/Channels"
+ },
+ {
+  "method": "GET",
+  "path": "/Playlists/{unknownId}"
+ },
+ {
+  "method": "GET",
+  "path": "/UserImage",
+  "sameType": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/Images/Primary",
+  "sameType": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{unknownId}/Images/Primary",
+  "sameType": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/Images/Backdrop/0",
+  "sameType": false
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie}/Trickplay/320/0.jpg"
+ },
+ {
+  "method": "GET",
+  "path": "/Branding/Splashscreen",
+  "sameType": false
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{movie}/PlaybackInfo",
+  "body": {
+   "UserId": "{userId}",
+   "DeviceProfile": {
+    "MaxStreamingBitrate": 120000000,
+    "DirectPlayProfiles": [
+     {
+      "Type": "Video"
+     },
+     {
+      "Type": "Audio"
+     }
+    ],
+    "TranscodingProfiles": [],
+    "ContainerProfiles": [],
+    "CodecProfiles": [],
+    "SubtitleProfiles": [
+     {
+      "Format": "srt",
+      "Method": "External"
+     },
+     {
+      "Format": "subrip",
+      "Method": "Embed"
+     }
+    ]
+   },
+   "AutoOpenLiveStream": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{movie}/PlaybackInfo?userId={userId}",
+  "body": {}
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{episode}/PlaybackInfo",
+  "body": {
+   "UserId": "{userId}",
+   "DeviceProfile": {
+    "MaxStreamingBitrate": 120000000,
+    "DirectPlayProfiles": [
+     {
+      "Type": "Video"
+     },
+     {
+      "Type": "Audio"
+     }
+    ],
+    "TranscodingProfiles": [],
+    "ContainerProfiles": [],
+    "CodecProfiles": [],
+    "SubtitleProfiles": [
+     {
+      "Format": "srt",
+      "Method": "External"
+     },
+     {
+      "Format": "subrip",
+      "Method": "Embed"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/PlaybackInfo?userId={userId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/PlaybackInfo?userId={userId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{unknownId}/PlaybackInfo?userId={userId}"
+ },
+ {
+  "method": "POST",
+  "path": "/Items/{unknownId}/PlaybackInfo",
+  "body": {}
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{episode}/stream?static=true"
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{episode}/stream.mkv?static=true"
+ },
+ {
+  "method": "HEAD",
+  "path": "/Videos/{episode}/stream?static=true"
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{unknownId}/stream?static=true"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}/Download"
+ },
+ {
+  "method": "GET",
+  "path": "/Playback/BitrateTest?size=1000"
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Playing",
+  "body": {
+   "ItemId": "{movie}",
+   "PositionTicks": 0,
+   "CanSeek": true,
+   "PlayMethod": "DirectPlay",
+   "IsPaused": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Playing/Progress",
+  "body": {
+   "ItemId": "{movie}",
+   "PositionTicks": 1000000000,
+   "IsPaused": false,
+   "PlayMethod": "DirectPlay"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Playing/Ping?playSessionId=abc"
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Playing/Stopped",
+  "body": {
+   "ItemId": "{movie}",
+   "PositionTicks": 1000000000
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/UserItems/Resume?MediaTypes=Video"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&Filters=IsResumable"
+ },
+ {
+  "method": "POST",
+  "path": "/UserPlayedItems/{episode}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{episode}"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/NextUp"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{season}"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{series}/Episodes?isPlayed=false"
+ },
+ {
+  "method": "DELETE",
+  "path": "/UserPlayedItems/{episode}"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/NextUp"
+ },
+ {
+  "method": "POST",
+  "path": "/UserPlayedItems/{movie}"
+ },
+ {
+  "method": "GET",
+  "path": "/UserItems/Resume?MediaTypes=Video"
+ },
+ {
+  "method": "DELETE",
+  "path": "/UserPlayedItems/{movie}"
+ },
+ {
+  "method": "POST",
+  "path": "/UserPlayedItems/{series}"
+ },
+ {
+  "method": "GET",
+  "path": "/Shows/{series}/Episodes"
+ },
+ {
+  "method": "DELETE",
+  "path": "/UserPlayedItems/{series}"
+ },
+ {
+  "method": "POST",
+  "path": "/UserPlayedItems/{unknownId}"
+ },
+ {
+  "method": "POST",
+  "path": "/Users/{userId}/PlayedItems/{episode}",
+  "specPath": "/UserPlayedItems/{itemId}"
+ },
+ {
+  "method": "DELETE",
+  "path": "/Users/{userId}/PlayedItems/{episode}",
+  "specPath": "/UserPlayedItems/{itemId}"
+ },
+ {
+  "method": "POST",
+  "path": "/UserFavoriteItems/{movie}",
+  "caramelStatus": 404,
+  "why": "favorites are not offered yet"
+ },
+ {
+  "method": "DELETE",
+  "path": "/UserFavoriteItems/{movie}",
+  "caramelStatus": 404,
+  "why": "favorites are not offered yet"
+ },
+ {
+  "method": "POST",
+  "path": "/LiveStreams/Close?liveStreamId=abc"
+ },
+ {
+  "method": "POST",
+  "path": "/Sessions/Logout"
+ }
+]

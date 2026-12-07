@@ -1,0 +1,785 @@
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import Hls from 'hls.js';
+import {
+  Check,
+  ChevronLeft,
+  Info,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  SkipForward,
+  Subtitles,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMediaItem, useServerStatus, useUpdateProgress } from '@/api/queries';
+import { formatDuration } from '@/api/types';
+import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
+import { MediaArtwork } from '@/components/MediaArtwork';
+import { caramelApi } from '@/api/client';
+import type { SubtitleCue } from '@/api/types';
+import {
+  getMediaBackdropUrl,
+  getMediaStreamSource,
+  isTextSubtitle,
+  subtitleTrackLabel,
+} from '@/lib/viewModel';
+
+/** Subtitles are fetched in windows of this length as playback advances. */
+const SUBTITLE_WINDOW_MS = 120_000;
+
+export function PlayerPage() {
+  const { id } = useParams({ strict: false }) as { id: string };
+  const search = useSearch({ strict: false }) as {
+    audio?: string;
+    sub?: string;
+    episode?: string;
+    stats?: string;
+    panel?: string;
+  };
+  const navigate = useNavigate();
+
+  const { data: media } = useMediaItem(id);
+  const { data: serverStatus } = useServerStatus();
+  const updateProgress = useUpdateProgress();
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
+
+  const activeEpisode = useMemo(() => {
+    if (!media?.episodes || media.episodes.length === 0) return undefined;
+    if (search.episode) {
+      return media.episodes.find((ep) => ep.id === search.episode) ?? media.episodes[0];
+    }
+    return media.episodes[0];
+  }, [media, search.episode]);
+
+  const totalDuration = activeEpisode?.durationSeconds ?? media?.durationSeconds ?? 5400;
+  const initialTime = activeEpisode?.progressSeconds ?? media?.progressSeconds ?? 102;
+  const totalDurationRef = useRef(totalDuration);
+  totalDurationRef.current = totalDuration;
+
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [currentTime, setCurrentTime] = useState<number>(initialTime);
+  const [volume, setVolume] = useState(0.85);
+  const [muted, setMuted] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const [showTracksPopover, setShowTracksPopover] = useState(search.panel === 'tracks');
+  const [showStats, setShowStats] = useState(
+    search.stats === '1' ||
+      String(search.stats) === '1' ||
+      window.location.search.includes('stats=1'),
+  );
+  const [subOffset, setSubOffset] = useState<number>(0);
+
+  const [selectedAudioId, setSelectedAudioId] = useState<string>(search.audio ?? '');
+  useEffect(() => {
+    setShowTracksPopover(search.panel === 'tracks');
+  }, [search.panel]);
+
+  useEffect(() => {
+    setShowStats(search.stats === '1' || String(search.stats) === '1');
+  }, [search.stats]);
+  const [selectedSubId, setSelectedSubId] = useState<string>(search.sub ?? '');
+
+  useEffect(() => {
+    if (!media) return;
+    setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
+    setSelectedAudioId(
+      search.audio ??
+        media.audioTracks.find((a) => a.isDefault)?.id ??
+        media.audioTracks[0]?.id ??
+        '',
+    );
+    setSelectedSubId(
+      search.sub ??
+        media.subtitleTracks.find((s) => s.isDefault)?.id ??
+        media.subtitleTracks[0]?.id ??
+        'off',
+    );
+  }, [media, activeEpisode, search.audio, search.sub]);
+
+  // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
+  // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
+  const resolvedSource = media ? getMediaStreamSource(media) : { url: undefined, isHls: false };
+  const streamUrl = resolvedSource.url;
+  const streamIsHls = resolvedSource.isHls;
+  const streamSource = useMemo(
+    () => ({ url: streamUrl, isHls: streamIsHls }),
+    [streamUrl, streamIsHls],
+  );
+  const audioConvertedToOpus = Boolean(streamUrl?.includes('audio=opus'));
+
+  // Where a real stream starts: the saved position ("Resume"), read when the stream is attached.
+  // Later refetches of `media` must not move playback, so this goes through a ref.
+  const savedPosition = activeEpisode?.progressSeconds ?? media?.progressSeconds ?? 0;
+  const resumeAtRef = useRef(savedPosition);
+  resumeAtRef.current = savedPosition;
+  const lastSavedRef = useRef<number | null>(null);
+
+  // Attach HLS (native Safari or hls.js) or direct stream when a real stream URL exists
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamSource.url) return;
+
+    // Resume where the viewer stopped (a few seconds earlier, or from the start near the end).
+    const saved = resumeAtRef.current;
+    const startAt = saved > 5 && saved < totalDurationRef.current - 30 ? saved - 2 : 0;
+    lastSavedRef.current = Math.floor(saved);
+    const seekToStart = () => {
+      if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
+    };
+
+    let hls: Hls | null = null;
+    if (streamSource.isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
+      if (Hls.isSupported()) {
+        hls = new Hls({ enableWorker: true, startPosition: startAt > 0 ? startAt : -1 });
+        hls.loadSource(streamSource.url);
+        hls.attachMedia(video);
+      }
+    } else {
+      video.addEventListener('loadedmetadata', seekToStart, { once: true });
+      video.src = streamSource.url;
+    }
+
+    return () => {
+      video.removeEventListener('loadedmetadata', seekToStart);
+      if (hls) {
+        hls.destroy();
+      }
+    };
+  }, [streamSource]); // stable while the URL is unchanged (see `streamSource`)
+
+  // Simulated playback clock when previewing without a live video stream
+  useEffect(() => {
+    if (streamSource.url || !isPlaying) return;
+    const timer = window.setInterval(() => {
+      setCurrentTime((prev) => (prev + 1 >= totalDuration ? totalDuration : prev + 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [streamSource.url, isPlaying, totalDuration]);
+
+  // Sync play/pause & volume with real <video>
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamSource.url) return;
+    video.volume = muted ? 0 : volume;
+    if (isPlaying) {
+      void video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+  }, [isPlaying, volume, muted, streamSource.url]);
+
+  // Save the position while a real stream plays (every 15 s, and on pause or leaving the player),
+  // so "Resume" starts where the viewer stopped, not only where they last clicked the timeline.
+  const saveProgressRef = useRef<(seconds: number) => void>(() => undefined);
+  saveProgressRef.current = (seconds: number) => {
+    if (!media || !streamSource.url) return;
+    const rounded = Math.floor(seconds);
+    if (rounded <= 0 || rounded === lastSavedRef.current) return;
+    lastSavedRef.current = rounded;
+    updateProgress.mutate({
+      mediaId: media.id,
+      progressSeconds: rounded,
+      episodeId: activeEpisode?.id,
+    });
+  };
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamSource.url) return;
+    const save = () => saveProgressRef.current(video.currentTime);
+    const timer = window.setInterval(() => {
+      if (!video.paused) save();
+    }, 15000);
+    video.addEventListener('pause', save);
+    return () => {
+      window.clearInterval(timer);
+      video.removeEventListener('pause', save);
+      save();
+    };
+  }, [streamSource.url]);
+
+  // Text subtitles: one browser text track, filled window by window from the server.
+  const textTrackRef = useRef<TextTrack | null>(null);
+  const [subtitleLines, setSubtitleLines] = useState<string[]>([]);
+  const subtitleCacheRef = useRef(new Map<string, { windows: Set<number>; cues: SubtitleCue[] }>());
+  const subtitleTrack = media?.subtitleTracks.find((s) => s.id === selectedSubId);
+  const textSubtitleId =
+    subtitleTrack && subtitleTrack.id !== 'off' && isTextSubtitle(subtitleTrack.format)
+      ? subtitleTrack.id
+      : undefined;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamSource.url) return;
+    const track = (textTrackRef.current ??= video.addTextTrack('subtitles'));
+    const clear = () => {
+      for (const cue of Array.from(track.cues ?? [])) track.removeCue(cue);
+    };
+    clear();
+    setSubtitleLines([]);
+    // Hidden: the browser keeps cue timing, the Kite subtitle pill draws the text (above the
+    // player scrims, which would dim cues drawn on the <video> itself).
+    track.mode = textSubtitleId ? 'hidden' : 'disabled';
+    if (!textSubtitleId) return;
+    const onCueChange = () => {
+      const active = Array.from(track.activeCues ?? []) as VTTCue[];
+      setSubtitleLines(active.map((c) => c.text));
+    };
+    track.addEventListener('cuechange', onCueChange);
+
+    let entry = subtitleCacheRef.current.get(textSubtitleId);
+    if (!entry) {
+      entry = { windows: new Set(), cues: [] };
+      subtitleCacheRef.current.set(textSubtitleId, entry);
+    }
+    const cache = entry;
+    let cancelled = false;
+    const show = (cues: SubtitleCue[]) => {
+      for (const c of cues) {
+        const start = c.startMs / 1000 + subOffset;
+        const end = c.endMs / 1000 + subOffset;
+        if (end > 0) track.addCue(new VTTCue(Math.max(0, start), end, c.text));
+      }
+    };
+    show(cache.cues);
+    const ensureLoaded = () => {
+      const current = Math.floor((video.currentTime * 1000) / SUBTITLE_WINDOW_MS);
+      for (const w of [current, current + 1]) {
+        if (cache.windows.has(w)) continue;
+        cache.windows.add(w); // kept on failure too: no request storm on every timeupdate
+        void caramelApi
+          .getSubtitleCues(textSubtitleId, w * SUBTITLE_WINDOW_MS, (w + 1) * SUBTITLE_WINDOW_MS)
+          .then((cues) => {
+            cache.cues.push(...cues);
+            if (!cancelled) show(cues);
+          })
+          .catch(() => undefined);
+      }
+    };
+    ensureLoaded();
+    video.addEventListener('timeupdate', ensureLoaded);
+    video.addEventListener('seeked', ensureLoaded);
+    return () => {
+      cancelled = true;
+      track.removeEventListener('cuechange', onCueChange);
+      video.removeEventListener('timeupdate', ensureLoaded);
+      video.removeEventListener('seeked', ensureLoaded);
+      clear();
+    };
+  }, [streamSource.url, textSubtitleId, subOffset]);
+
+  const bumpHud = useCallback(() => {
+    setControlsVisible(true);
+    if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = window.setTimeout(() => {
+      if (!showTracksPopover && !showStats) {
+        setControlsVisible(false);
+      }
+    }, 4000);
+  }, [showTracksPopover, showStats]);
+
+  const seekTo = useCallback(
+    (next: number) => {
+      const clamped = Math.max(0, Math.min(totalDuration, next));
+      setCurrentTime(clamped);
+      if (videoRef.current && streamSource.url) {
+        videoRef.current.currentTime = clamped;
+      }
+      if (media) {
+        lastSavedRef.current = Math.floor(clamped);
+        updateProgress.mutate({
+          mediaId: media.id,
+          progressSeconds: clamped,
+          episodeId: activeEpisode?.id,
+        });
+      }
+    },
+    [totalDuration, streamSource.url, media, activeEpisode, updateProgress],
+  );
+
+  const toggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      void containerRef.current?.requestFullscreen?.().catch(() => undefined);
+      setIsFullscreen(true);
+    } else {
+      void document.exitFullscreen?.().catch(() => undefined);
+      setIsFullscreen(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === ' ') {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+        bumpHud();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        seekTo(currentTime + 10);
+        bumpHud();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        seekTo(currentTime - 10);
+        bumpHud();
+      } else if (e.key.toLowerCase() === 'i') {
+        setShowStats((s) => !s);
+        setControlsVisible(true);
+      } else if (e.key.toLowerCase() === 'f') {
+        toggleFullscreen();
+      } else if (e.key === 'Escape') {
+        if (showTracksPopover) {
+          setShowTracksPopover(false);
+        } else {
+          void navigate({ to: '/media/$id', params: { id } });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, navigate, id]);
+
+  if (!media) {
+    return <div className="fixed inset-0 bg-[#0A0A0B]" />;
+  }
+
+  const progressPct = totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0;
+  const remainingSeconds = Math.max(0, totalDuration - currentTime);
+  // No intro detection yet: the Skip Intro pill only belongs to the offline preview (Kite mock-up).
+  const inIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
+  const activeSub = media.subtitleTracks.find((s) => s.id === selectedSubId);
+  const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
+
+  const subtitleHeader = activeEpisode
+    ? `S${activeEpisode.seasonNumber} · E${activeEpisode.episodeNumber} ${activeEpisode.title}`
+    : `${media.year} · ${media.specs.height}p ${media.specs.container === 'MKV' ? 'REMUX' : media.specs.container}`;
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseMove={bumpHud}
+      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#0A0A0B] p-8 text-white select-none md:p-10"
+    >
+      {/* Video / Backdrop Surface */}
+      {streamSource.url ? (
+        <video
+          ref={videoRef}
+          className="absolute inset-0 h-full w-full object-contain"
+          playsInline
+          onTimeUpdate={(e) => setCurrentTime(Math.floor(e.currentTarget.currentTime))}
+        />
+      ) : (
+        <div className="absolute inset-0">
+          <MediaArtwork
+            src={getMediaBackdropUrl(media)}
+            alt={media.title}
+            art={media.art}
+            variant="backdrop"
+            objectPosition="center 25%"
+          />
+        </div>
+      )}
+
+      {/* Atmospheric top & bottom scrims (exact Kite 3.4 & 10.1) */}
+      <div
+        className={`kite-player-scrim pointer-events-none absolute inset-0 transition-opacity duration-300 ${
+          controlsVisible || showStats || showTracksPopover ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+
+      {/* TOP HUD */}
+      <div
+        className={`relative z-10 flex items-start justify-between gap-4 transition-opacity duration-300 ${
+          controlsVisible || showStats || showTracksPopover ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+        <div className="flex flex-col gap-[18px]">
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => void navigate({ to: '/media/$id', params: { id: media.id } })}
+              aria-label="Back to details"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/12 text-white backdrop-blur-[24px] transition hover:bg-white/20"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+            <div className="flex flex-col gap-0.5">
+              <h1 className="text-[16px] leading-tight font-semibold text-white">{media.title}</h1>
+              <p className="text-[13px] text-white/60">{subtitleHeader}</p>
+            </div>
+          </div>
+
+          {/* Playback Stats Overlay — exact Kite 10.1 Player — Skip Intro & Stats */}
+          {showStats && (
+            <div className="kite-glass-stats w-[340px] rounded-[16px] px-[18px] py-4">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-white">Playback Stats</span>
+                <span className="font-mono text-[11px] font-semibold text-[#5BC883]">
+                  {audioConvertedToOpus
+                    ? 'Remux · Audio → Opus'
+                    : media.specs.directPlay
+                      ? 'Direct Play · 0% GPU'
+                      : 'Hardware Transcode'}
+                </span>
+              </div>
+              <div className="mt-2.5 space-y-1 font-mono text-[11.5px] leading-[1.6] text-white/75">
+                <p>
+                  Video: {media.specs.videoCodec} Main 10 · {media.specs.width}×{media.specs.height}{' '}
+                  @ 23.976
+                </p>
+                <p>
+                  HDR: {media.specs.hdr}
+                  {media.specs.hdr === 'Dolby Vision' ? ' P8.1 (RPU active)' : ''}
+                </p>
+                <p>
+                  Audio: {media.specs.audioFormat} {media.specs.audioChannels} ·{' '}
+                  {media.specs.bitrateMbps.toFixed(1)} Mbps
+                </p>
+                <p>Buffer: 18.4 s · Dropped frames: 0</p>
+                <p>Server: {serverStatus?.ramUsageMb ?? 18.2} MB RAM · 0.3% CPU</p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Top-Right Direct Play + Format Pill */}
+        <div className="kite-glass-pill flex h-[38px] items-center gap-[14px] rounded-[19px] px-4">
+          <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[#5BC883]">
+            <span className="h-2 w-2 rounded-full bg-[#5BC883]" />
+            <span>
+              {audioConvertedToOpus
+                ? 'Audio → Opus'
+                : media.specs.directPlay
+                  ? 'Direct Play'
+                  : 'Transcoding'}
+            </span>
+          </span>
+
+          {media.specs.hdr !== 'SDR' && (
+            <>
+              <span className="h-[14px] w-px bg-white/16" />
+              {media.specs.hdr === 'Dolby Vision' ? (
+                <DolbyVisionLogo className="h-[13px] w-[88px]" />
+              ) : (
+                <span className="text-[12px] font-semibold text-white/90">{media.specs.hdr}</span>
+              )}
+            </>
+          )}
+
+          <span className="h-[14px] w-px bg-white/16" />
+          {media.specs.audioFormat === 'Dolby Atmos' ? (
+            <DolbyAtmosLogo className="h-[13px] w-[92px]" />
+          ) : (
+            <span className="text-[12px] font-semibold text-white/90">
+              {media.specs.audioFormat}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* BOTTOM AREA: Subtitles, Skip Intro, Audio/Sub Popover, Scrubber & Controls */}
+      <div className="relative z-10 flex flex-col gap-5">
+        <div className="relative flex min-h-[220px] items-end justify-center">
+          {/* Subtitle Pill (exact Kite 3.4 Player): the active cues of the chosen text track */}
+          {streamSource.url && subtitleLines.length > 0 && (
+            <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] md:text-[24px]">
+              {subtitleLines.map((line, i) => (
+                <div key={i}>
+                  <CueText text={line} />
+                </div>
+              ))}
+            </div>
+          )}
+          {/* Offline preview only: the mock-up's sample subtitle. */}
+          {subtitlesEnabled && !showStats && !streamSource.url && (
+            <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
+              {media.tagline || 'May thy knife chip and shatter.'}
+            </div>
+          )}
+
+          {/* Skip Intro Pill — exact Kite 10.1 Player — Skip Intro & Stats */}
+          {(inIntroWindow || (showStats && !streamSource.url)) && !showTracksPopover && (
+            <button
+              type="button"
+              onClick={() => seekTo(Math.max(currentTime + 85, 195))}
+              className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#0A0A0B] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
+            >
+              <span>Skip Intro</span>
+              <SkipForward className="h-4 w-4" />
+            </button>
+          )}
+
+          {/* Audio & Subtitles Popover — exact Kite 3.4 Player */}
+          {showTracksPopover && (
+            <div className="absolute right-0 bottom-0 w-[320px] rounded-[18px] border border-white/10 bg-[#141416]/88 p-4 shadow-[0_24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px]">
+              <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
+                Audio
+              </p>
+              <div className="mt-2 space-y-1">
+                {media.audioTracks.map((track) => {
+                  const selected = track.id === selectedAudioId;
+                  return (
+                    <button
+                      key={track.id}
+                      type="button"
+                      onClick={() => setSelectedAudioId(track.id)}
+                      className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
+                        selected
+                          ? 'bg-white/10 font-semibold text-white'
+                          : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {track.language} · {track.codec}
+                        {track.codec.includes(track.channels) ? '' : ` ${track.channels}`}
+                      </span>
+                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0A04B]" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="my-3.5 h-px bg-white/10" />
+
+              <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
+                Subtitles
+              </p>
+              <div className="mt-2 space-y-1">
+                {media.subtitleTracks.map((track) => {
+                  const selected = track.id === selectedSubId;
+                  return (
+                    <button
+                      key={track.id}
+                      type="button"
+                      onClick={() => setSelectedSubId(track.id)}
+                      className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
+                        selected
+                          ? 'bg-white/10 font-semibold text-white'
+                          : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
+                        {track.id !== 'off' && !isTextSubtitle(track.format) && (
+                          <span className="text-white/40">
+                            {' '}
+                            · {track.format}, not shown in the browser
+                          </span>
+                        )}
+                      </span>
+                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0A04B]" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-3">
+                <span className="text-[12px] text-white/48">Sync Offset</span>
+                <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setSubOffset((o) => Number((o - 0.5).toFixed(1)))}
+                    className="rounded-[6px] bg-white/[0.08] px-2 py-1 text-white/80 hover:bg-white/15"
+                  >
+                    -0.5s
+                  </button>
+                  <span className="min-w-[38px] text-center text-white">
+                    {subOffset > 0 ? `+${subOffset.toFixed(1)}s` : `${subOffset.toFixed(1)}s`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSubOffset((o) => Number((o + 0.5).toFixed(1)))}
+                    className="rounded-[6px] bg-white/[0.08] px-2 py-1 text-white/80 hover:bg-white/15"
+                  >
+                    +0.5s
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Scrubber + Timestamps */}
+        <div
+          className={`flex flex-col gap-2.5 transition-opacity duration-300 ${
+            controlsVisible || showStats || showTracksPopover ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <div className="relative flex h-4 w-full items-center">
+            <div className="relative h-1 w-full rounded-[2px] bg-white/22">
+              <div
+                className="h-full rounded-[2px] bg-[#F0A04B]"
+                style={{ width: `${progressPct}%` }}
+              />
+              <div
+                className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_1px_6px_rgba(0,0,0,0.6)]"
+                style={{ left: `${progressPct}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={totalDuration}
+              value={currentTime}
+              onChange={(e) => seekTo(Number(e.target.value))}
+              aria-label="Seek timeline"
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            />
+          </div>
+
+          <div className="flex items-center justify-between font-mono text-[12px] text-white/65">
+            <span>
+              {formatDuration(currentTime)}
+              {inIntroWindow ? ' · Intro' : ''}
+            </span>
+            <span>-{formatDuration(remainingSeconds)}</span>
+          </div>
+        </div>
+
+        {/* Bottom Controls Bar */}
+        <div
+          className={`flex items-center justify-between transition-opacity duration-300 ${
+            controlsVisible || showTracksPopover ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setIsPlaying((p) => !p)}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#0A0A0B] transition hover:bg-white/92"
+            >
+              {isPlaying ? (
+                <Pause className="h-5 w-5 fill-current" />
+              ) : (
+                <Play className="ml-0.5 h-5 w-5 fill-current" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => seekTo(currentTime - 10)}
+              aria-label="Rewind 10 seconds"
+              className="kite-glass-btn flex h-10 w-10 items-center justify-center rounded-full text-white"
+            >
+              <RotateCcw className="h-[17px] w-[17px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => seekTo(currentTime + 10)}
+              aria-label="Forward 10 seconds"
+              className="kite-glass-btn flex h-10 w-10 items-center justify-center rounded-full text-white"
+            >
+              <RotateCw className="h-[17px] w-[17px]" />
+            </button>
+
+            <div className="kite-glass-btn flex h-10 items-center gap-2.5 rounded-full px-3.5">
+              <button
+                type="button"
+                onClick={() => setMuted((m) => !m)}
+                aria-label={muted ? 'Unmute' : 'Mute'}
+                className="text-white/85 hover:text-white"
+              >
+                {muted || volume === 0 ? (
+                  <VolumeX className="h-[17px] w-[17px]" />
+                ) : (
+                  <Volume2 className="h-[17px] w-[17px]" />
+                )}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                onChange={(e) => {
+                  setMuted(false);
+                  setVolume(Number(e.target.value));
+                }}
+                aria-label="Volume"
+                className="cinema-range h-1 w-20 rounded-full accent-white"
+                style={{
+                  background: `linear-gradient(90deg, #FFFFFF ${(muted ? 0 : volume) * 100}%, rgba(255,255,255,0.22) ${(muted ? 0 : volume) * 100}%)`,
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowTracksPopover((v) => !v)}
+              className={`kite-glass-btn flex h-10 items-center gap-2 rounded-full px-4 text-[13px] font-medium text-white ${
+                showTracksPopover ? 'bg-white/22' : ''
+              }`}
+            >
+              <Subtitles className="h-4 w-4" />
+              <span>Audio &amp; Subtitles</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowStats((v) => !v)}
+              aria-label="Toggle Playback Stats"
+              title="Playback Stats (I)"
+              className={`kite-glass-btn flex h-10 w-10 items-center justify-center rounded-full text-white ${
+                showStats ? 'border-[#5BC883]/60 text-[#5BC883]' : ''
+              }`}
+            >
+              <Info className="h-[17px] w-[17px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              className="kite-glass-btn flex h-10 w-10 items-center justify-center rounded-full text-white"
+            >
+              {isFullscreen ? (
+                <Minimize className="h-[17px] w-[17px]" />
+              ) : (
+                <Maximize className="h-[17px] w-[17px]" />
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const CUE_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+
+/** Renders cue text from the server: only <i>, <b>, <u> markup and &amp; &lt; &gt; entities. */
+function CueText({ text }: { text: string }) {
+  const parts = text.split(/(<\/?[ibu]>)/);
+  const nodes: React.ReactNode[] = [];
+  const open = { i: false, b: false, u: false };
+  parts.forEach((part, index) => {
+    const tag = /^<(\/?)([ibu])>$/.exec(part);
+    if (tag) {
+      open[tag[2] as 'i' | 'b' | 'u'] = tag[1] !== '/';
+      return;
+    }
+    if (!part) return;
+    const content = part.replace(/&(amp|lt|gt);/g, (m) => CUE_ENTITIES[m] ?? m);
+    nodes.push(
+      <span
+        key={index}
+        className={`${open.i ? 'italic' : ''} ${open.b ? 'font-bold' : ''} ${open.u ? 'underline' : ''}`}
+      >
+        {content}
+      </span>,
+    );
+  });
+  return <>{nodes}</>;
+}

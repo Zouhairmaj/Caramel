@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    branches: [beta, main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      vars.CARAMEL_RELEASES_ENABLED == 'true' &&
+      !contains(github.event.head_commit.message, '[skip release]')
+    runs-on: [self-hosted, macOS, caramel]
+    timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Ensure local toolchains in PATH
+        run: |
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          if [ -d "$HOME/.nvm/versions/node" ]; then
+            LATEST_NODE="$(ls -1 "$HOME/.nvm/versions/node" | sort -V | tail -n 1)"
+            [ -n "$LATEST_NODE" ] && echo "$HOME/.nvm/versions/node/$LATEST_NODE/bin" >> "$GITHUB_PATH"
+          fi
+          # Prepend ~/.local/bin last so native ~/.local/bin/claude takes precedence over Homebrew
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check untested commits (main only, non-blocking)
+        if: github.ref_name == 'main'
+        run: bash tools/release/untested.sh warn
+
+      - name: Install semantic-release dependencies
+        run: npm ci --prefix tools/release --no-audit --no-fund
+
+      - name: Run semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CARAMEL_RELEASE_NOTES_MODEL: ${{ vars.CARAMEL_RELEASE_NOTES_MODEL }}
+        run: ./tools/release/node_modules/.bin/semantic-release
+
+      # The tag on HEAD: the one semantic-release just created, or (manual re-run with
+      # nothing to release) the latest release, whose .spk is then rebuilt and re-attached.
+      - name: Find the release tag on HEAD
+        id: tag
+        run: |
+          TAG="$(git tag --points-at HEAD --list 'v*' | head -n 1)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "[release] tag on HEAD: ${TAG:-none}"
+
+  # Build the Synology .spk for every new release and attach it to the GitHub release.
+  spk:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-spk.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}

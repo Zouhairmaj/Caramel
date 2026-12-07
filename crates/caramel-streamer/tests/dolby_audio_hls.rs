@@ -1,0 +1,325 @@
+//! Differential tests for AC-3 / E-AC-3 audio in the HLS remux (`CAR-32`, `CAR-33`, `CAR-56`).
+//!
+//! `ffmpeg` (test-only) builds H.264 + AC-3 / E-AC-3 5.1 MKV fixtures; `ffprobe` and
+//! `ffmpeg -f null -` check the generated fMP4:
+//! - passthrough: the `dac3` / `dec3` box must announce the real layout (5.1, not 2.0);
+//! - Opus conversion: the joined segments must decode cleanly, keep 5.1, last as long as the
+//!   source, and sound like it across segment boundaries (no gaps or clicks at the joins).
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use caramel_streamer::{HlsOptions, HlsSession};
+use tempfile::tempdir;
+
+/// One distinct tone per channel (L R C LFE Ls Rs), so a swapped or missing channel shows.
+const TONES: [u32; 6] = [440, 554, 659, 80, 880, 988];
+
+fn generate_dolby_mkv(out: &Path, codec: &str, bitrate: &str, secs: u32) {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+    ]);
+    cmd.arg(format!("testsrc2=size=320x240:rate=24:duration={secs}"));
+    for f in TONES {
+        cmd.args(["-f", "lavfi", "-i"]);
+        cmd.arg(format!(
+            "sine=frequency={f}:sample_rate=48000:duration={secs}"
+        ));
+    }
+    cmd.args([
+        "-filter_complex",
+        "[1][2][3][4][5][6]join=inputs=6:channel_layout=5.1(side)[a]",
+        "-map",
+        "0:v",
+        "-map",
+        "[a]",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        "48",
+        "-keyint_min",
+        "48",
+        "-sc_threshold",
+        "0",
+        "-c:a",
+        codec,
+        "-b:a",
+        bitrate,
+    ]);
+    cmd.arg(out);
+    let output = cmd.output().expect("ffmpeg must be installed for tests");
+    assert!(
+        output.status.success(),
+        "ffmpeg failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn write_joined_stream(session: &HlsSession, out: &Path) {
+    let mut bytes = session.generate_init_segment().unwrap();
+    for i in 0..session.segments().len() as u32 {
+        bytes.extend(session.generate_media_segment(i).unwrap());
+    }
+    fs::write(out, bytes).unwrap();
+}
+
+fn audio_stream(path: &Path) -> serde_json::Value {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_streams",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .expect("ffprobe must be installed for tests");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    json["streams"][0].clone()
+}
+
+fn assert_decodes_cleanly(path: &Path) {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stderr.trim().is_empty(),
+        "ffmpeg decode failed: {stderr}"
+    );
+}
+
+/// Decodes the first audio stream of `path` to interleaved f32 at 48 kHz, 5.1 (side).
+fn decode_pcm(path: &Path) -> Vec<f32> {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-map", "0:a:0", "-ac", "6", "-ar", "48000", "-f", "f32le", "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (samples, _) = output.stdout.as_chunks::<4>();
+    samples.iter().map(|b| f32::from_le_bytes(*b)).collect()
+}
+
+#[test]
+fn eac3_51_passthrough_announces_six_channels() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 6);
+
+    let session = HlsSession::open(&mkv).unwrap();
+    let out = dir.path().join("joined.mp4");
+    write_joined_stream(&session, &out);
+
+    let source = audio_stream(&mkv);
+    let remuxed = audio_stream(&out);
+    assert_eq!(remuxed["codec_name"], "eac3");
+    assert_eq!(
+        remuxed["channels"], source["channels"],
+        "ffprobe: {remuxed}"
+    );
+    assert_eq!(remuxed["channels"], 6);
+    assert_decodes_cleanly(&out);
+}
+
+#[test]
+fn ac3_51_passthrough_announces_six_channels() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("ac3.mkv");
+    generate_dolby_mkv(&mkv, "ac3", "448k", 6);
+
+    let session = HlsSession::open(&mkv).unwrap();
+    let out = dir.path().join("joined.mp4");
+    write_joined_stream(&session, &out);
+
+    let remuxed = audio_stream(&out);
+    assert_eq!(remuxed["codec_name"], "ac3");
+    assert_eq!(remuxed["channels"], 6, "ffprobe: {remuxed}");
+    assert_decodes_cleanly(&out);
+}
+
+#[test]
+fn eac3_51_converts_to_seamless_opus_51() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 10);
+    assert_seamless_opus_51(&mkv, dir.path());
+}
+
+/// Copies `mkv`'s streams into an MP4 (`-c copy`), optionally with `moov` first.
+fn remux_to_mp4(mkv: &Path, out: &Path, faststart: bool) {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]);
+    cmd.arg(mkv).args(["-c", "copy"]);
+    if faststart {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    let output = cmd.arg(out).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Number of packets ffprobe counts in the first video stream.
+fn video_packets(path: &Path) -> u64 {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-count_packets",
+            "-show_entries",
+            "stream=nb_read_packets",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn mp4_eac3_converts_to_seamless_opus_51() {
+    // An MP4 with its `moov` at the end, as ffmpeg writes by default (CAR-56).
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 10);
+    let mp4 = dir.path().join("eac3.mp4");
+    remux_to_mp4(&mkv, &mp4, false);
+    assert!(HlsSession::open(&mp4).unwrap().mkv_index().is_none());
+    assert_seamless_opus_51(&mp4, dir.path());
+}
+
+#[test]
+fn mp4_passthrough_keeps_every_frame() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("ac3.mkv");
+    generate_dolby_mkv(&mkv, "ac3", "448k", 6);
+    let mp4 = dir.path().join("ac3.mp4");
+    remux_to_mp4(&mkv, &mp4, true);
+
+    let session = HlsSession::open_with_options(
+        &mp4,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(session.segments().len() >= 3);
+    let out = dir.path().join("joined.mp4");
+    write_joined_stream(&session, &out);
+
+    assert_eq!(video_packets(&out), video_packets(&mp4));
+    let remuxed = audio_stream(&out);
+    assert_eq!(remuxed["codec_name"], "ac3");
+    assert_eq!(remuxed["channels"], 6, "ffprobe: {remuxed}");
+    assert_decodes_cleanly(&out);
+}
+
+/// Converts `source` (MKV or MP4 with E-AC-3 5.1 tones) to Opus through HLS and checks the
+/// result against the source: 5.1, same length, and no gap or click at segment joins.
+fn assert_seamless_opus_51(source: &Path, dir: &Path) {
+    let session = HlsSession::open_with_options(
+        source,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            audio_to_opus: true,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(session.converts_audio_to_opus());
+    assert!(session.segments().len() >= 4, "need several joins to test");
+    assert!(
+        session
+            .build_master_playlist("media.m3u8")
+            .contains(",opus\"")
+    );
+    assert!(
+        session
+            .build_media_playlist("init.mp4", "")
+            .contains("seg_1.m4s?audio=opus")
+    );
+
+    let out = dir.join("joined.mp4");
+    write_joined_stream(&session, &out);
+
+    let remuxed = audio_stream(&out);
+    assert_eq!(remuxed["codec_name"], "opus");
+    assert_eq!(remuxed["channels"], 6, "ffprobe: {remuxed}");
+    assert_decodes_cleanly(&out);
+
+    // Compare with the source decode: same length, same content per channel, and no
+    // broken joins. Opus is lossy, so we compare energy-normalised error per 20 ms window.
+    let reference = decode_pcm(source);
+    let converted = decode_pcm(&out);
+    let ch = 6;
+    let ref_len = reference.len() / ch;
+    let conv_len = converted.len() / ch;
+    assert!(
+        ref_len.abs_diff(conv_len) <= 48 * 40,
+        "audio length differs: source {ref_len} vs converted {conv_len} samples"
+    );
+
+    let window = 960;
+    let start = 48 * 100; // skip the very start (encoder warm-up at t = 0)
+    let end = ref_len.min(conv_len) - 48 * 100;
+    let mut worst = f64::INFINITY;
+    let mut pos = start;
+    while pos + window <= end {
+        // LFE (index 3) is band-limited by both codecs; check the full-range channels.
+        for c in [0usize, 1, 2, 4, 5] {
+            let (mut sig, mut err) = (0f64, 0f64);
+            for n in pos..pos + window {
+                let a = f64::from(reference[n * ch + c]);
+                let b = f64::from(converted[n * ch + c]);
+                sig += a * a;
+                err += (a - b) * (a - b);
+            }
+            let snr = 10.0 * (sig / err.max(1e-12)).log10();
+            worst = worst.min(snr);
+        }
+        pos += window;
+    }
+    eprintln!("worst window SNR: {worst:.1} dB");
+    assert!(
+        worst > 12.0,
+        "a 20 ms window lost the source signal (worst SNR {worst:.1} dB): gap, click or swapped channel"
+    );
+}
