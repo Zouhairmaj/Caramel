@@ -3,6 +3,15 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 4 — 2026-12-07 — Caramel 0.2.0 bêta 4
+
+Version 0.2.0 bêta 4 de Caramel.
+
+### Corrections
+
+- Sign per-item stream ticket in PlaybackInfo ETag for Android TV and Wholphin (#92)
+- Portal episode actions menu to body so horizontal rail never clips it (#91)
+
 ## 0.2.0 bêta 3 — 2026-12-07 — Caramel 0.2.0 bêta 3
 
 Version 0.2.0 bêta 3 de Caramel.
