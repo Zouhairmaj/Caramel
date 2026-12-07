@@ -3,6 +3,18 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 5 — 2026-12-07 — Caramel 0.2.0 bêta 5
+
+Version 0.2.0 bêta 5 de Caramel.
+
+### Nouveautés
+
+- Auto-remux Dolby Vision Profile 7 MKVs to 8.1 HLS when DeviceProfile excludes DOVIWithEL (#95)
+
+### Corrections
+
+- Multi-client compat (DirectStream, routes, A-Z/Years filters, HTTPS LocalAddress) (#94)
+
 ## 0.2.0 bêta 4 — 2026-12-07 — Caramel 0.2.0 bêta 4
 
 Version 0.2.0 bêta 4 de Caramel.
