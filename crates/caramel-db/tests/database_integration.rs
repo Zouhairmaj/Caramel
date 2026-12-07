@@ -187,6 +187,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             channels: None,
             bitrate_bps: Some(28_000_000),
             atmos: false,
+            external_path: None,
         },
         MediaTrack {
             id: Uuid::new_v4(),
@@ -205,6 +206,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             channels: Some(8),
             bitrate_bps: Some(5_000_000),
             atmos: true,
+            external_path: None,
         },
     ];
     db.replace_media_tracks(file.id, &tracks)
@@ -943,6 +945,7 @@ async fn batch_queries_handle_empty_slices_and_multi_item_hydration() {
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
         atmos: false,
+        external_path: None,
     };
     db.replace_media_tracks(
         f1.id,
@@ -1376,5 +1379,82 @@ async fn user_night_mode_preference_defaults_true_and_round_trips() {
             .await
             .expect("missing user")
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn media_segments_cache_roundtrips_checks_freshness_and_cascades() {
+    use caramel_db::SegmentsCacheRow;
+
+    let db = Database::connect_in_memory().await.unwrap();
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/segments")
+        .await
+        .unwrap();
+    let movie = sample_movie(lib.id, "Arrival", 2016, "Heptapods.");
+    db.upsert_media_item(&movie).await.unwrap();
+    let now = Utc::now();
+    let file = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: movie.id,
+        path: "/media/segments/Arrival.mkv".into(),
+        size_bytes: 1_000,
+        container: "mkv".into(),
+        duration_seconds: Some(6960.0),
+        bitrate_bps: None,
+        modified_at: now,
+        created_at: now,
+    };
+    db.upsert_media_file(&file).await.unwrap();
+    let mtime = now.timestamp();
+
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_000)
+            .await
+            .unwrap(),
+        None
+    );
+    let first = SegmentsCacheRow {
+        segments_json: "[]".into(),
+        online_checked_at: None,
+        online_failed_at: Some(7),
+    };
+    db.put_media_segments_cache(file.id, mtime, 1_000, &first)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_000)
+            .await
+            .unwrap(),
+        Some(first)
+    );
+    let second = SegmentsCacheRow {
+        segments_json: "[1]".into(),
+        online_checked_at: Some(42),
+        online_failed_at: None,
+    };
+    db.put_media_segments_cache(file.id, mtime, 1_000, &second)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_000)
+            .await
+            .unwrap(),
+        Some(second)
+    );
+    // A changed file is a miss.
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_001)
+            .await
+            .unwrap(),
+        None
+    );
+    // Deleting the file removes its cache row.
+    assert!(db.delete_media_file_by_path(&file.path).await.unwrap());
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_000)
+            .await
+            .unwrap(),
+        None
     );
 }

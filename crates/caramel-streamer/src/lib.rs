@@ -26,8 +26,8 @@ pub use remux::{
 pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
 pub use subtitles::{
     EmbeddedFont, EmbeddedFontData, PgsSubtitleCue, SubtitleCue, decode_pgs_display_sets,
-    list_embedded_fonts, read_ass_subtitle_script, read_embedded_font, read_pgs_subtitle_cues,
-    read_pgs_sup_stream, read_text_subtitle_cues,
+    list_embedded_fonts, read_ass_subtitle_script, read_embedded_font, read_external_subtitle_cues,
+    read_pgs_subtitle_cues, read_pgs_sup_stream, read_text_subtitle_cues,
 };
 
 /// Playback strategy selected for a given client + media pair.

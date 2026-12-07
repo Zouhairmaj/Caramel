@@ -16,12 +16,18 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useMediaItem, useServerStatus, useUpdateProgress } from '@/api/queries';
+import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
 import type { SubtitleCue } from '@/api/types';
+import {
+  activeSkipSegment,
+  isAutoSkippable,
+  readAutoSkipIntro,
+  skipLabel,
+} from '@/lib/skipSegments';
 import {
   getMediaBackdropUrl,
   getMediaStreamSource,
@@ -344,6 +350,18 @@ export function PlayerPage() {
     [previewSeek, commitProgress],
   );
 
+  // "Skip Intro" / "Skip Credits" times from the server (file chapters, then TheIntroDB).
+  const { data: skipSegments } = useMediaSegments(playable?.id, Boolean(streamSource.url));
+  const activeSegment = streamSource.url ? activeSkipSegment(skipSegments, currentTime) : undefined;
+  const autoSkippedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeSegment || !isAutoSkippable(activeSegment.kind) || !readAutoSkipIntro()) return;
+    const key = `${playable?.id}:${activeSegment.kind}:${activeSegment.startSeconds}`;
+    if (autoSkippedRef.current === key) return; // once: seeking back into it is a choice
+    autoSkippedRef.current = key;
+    seekTo(activeSegment.endSeconds);
+  }, [activeSegment, playable?.id, seekTo]);
+
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
       void containerRef.current?.requestFullscreen?.().catch(() => undefined);
@@ -392,8 +410,13 @@ export function PlayerPage() {
 
   const progressPct = totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0;
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
-  // No intro detection yet: the Skip Intro pill only belongs to the offline preview (Kite mock-up).
-  const inIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
+  // Offline preview (no server): the Kite mock-up's sample Skip Intro window.
+  const inPreviewIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
+  const skipPill = activeSegment
+    ? { label: skipLabel(activeSegment.kind), to: activeSegment.endSeconds }
+    : inPreviewIntroWindow || (showStats && !streamSource.url)
+      ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
+      : undefined;
   const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
@@ -549,13 +572,13 @@ export function PlayerPage() {
           )}
 
           {/* Skip Intro Pill — exact Kite 10.1 Player — Skip Intro & Stats */}
-          {(inIntroWindow || (showStats && !streamSource.url)) && !showTracksPopover && (
+          {skipPill && !showTracksPopover && (
             <button
               type="button"
-              onClick={() => seekTo(Math.max(currentTime + 85, 195))}
+              onClick={() => seekTo(skipPill.to)}
               className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#0A0A0B] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
             >
-              <span>Skip Intro</span>
+              <span>{skipPill.label}</span>
               <SkipForward className="h-4 w-4" />
             </button>
           )}
@@ -711,7 +734,7 @@ export function PlayerPage() {
           <div className="flex items-center justify-between font-mono text-[12px] text-white/65">
             <span>
               {formatDuration(currentTime)}
-              {inIntroWindow ? ' · Intro' : ''}
+              {activeSegment?.kind === 'intro' || inPreviewIntroWindow ? ' · Intro' : ''}
             </span>
             <span>-{formatDuration(remainingSeconds)}</span>
           </div>

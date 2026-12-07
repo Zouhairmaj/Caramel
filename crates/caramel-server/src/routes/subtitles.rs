@@ -1,7 +1,7 @@
 //! Subtitles & embedded font routes for the web player:
-//! - `GET /api/v1/subtitles/{track_id}` — windowed text subtitles (MP4 `tx3g`/`wvtt`, MKV SRT/ASS/WebVTT)
+//! - `GET /api/v1/subtitles/{track_id}` — windowed text subtitles (MP4 `tx3g`/`wvtt`, MKV SRT/ASS/WebVTT, sidecar `.srt`/`.vtt` files)
 //! - `GET /api/v1/media/{id}/fonts` — list MKV embedded fonts (validated with `ttf-parser`)
-//! - `GET /api/v1/media/{id}/fonts/{index}` — serve raw MKV embedded font binary (immutable cache)
+//! - `GET /api/v1/media/{id}/fonts/{index}` — serve raw MKV embedded font binary (private, 1 day)
 //! - `GET /api/v1/media/{id}/subtitles/{track_id}.ass` — raw ASS/SSA script for `jassub`/`libass` Wasm
 //! - `GET /api/v1/media/{id}/subtitles/{track_id}.sup` — raw Blu-ray PGS `.sup` stream
 //! - `GET /api/v1/media/{id}/subtitles/{track_id}/pgs` — decoded timed PGS RGBA PNG cues for `<canvas>`
@@ -19,8 +19,8 @@ use axum::response::Response;
 use caramel_core::TrackKind;
 use caramel_streamer::{
     SubtitleCue, list_embedded_fonts as read_mkv_fonts, read_ass_subtitle_script,
-    read_embedded_font, read_pgs_subtitle_cues, read_pgs_sup_stream, read_text_subtitle_cues,
-    resolve_safe_media_path,
+    read_embedded_font, read_external_subtitle_cues, read_pgs_subtitle_cues, read_pgs_sup_stream,
+    read_text_subtitle_cues, resolve_safe_media_path,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -163,15 +163,6 @@ pub async fn subtitle_cues(
         .get_media_file(track.media_file_id)
         .await?
         .ok_or_else(|| ApiError::not_found("media file not found"))?;
-    // The container's own subtitle order matches the scanner's (`stream_index` order).
-    let ordinal = state
-        .db
-        .list_media_tracks(file.id)
-        .await?
-        .iter()
-        .filter(|t| t.kind == TrackKind::Subtitle)
-        .position(|t| t.id == track.id)
-        .ok_or_else(|| ApiError::not_found("subtitle track not found"))?;
     let item = state
         .db
         .get_media_item(file.media_item_id)
@@ -182,20 +173,39 @@ pub async fn subtitle_cues(
         .get_library(item.library_id)
         .await?
         .ok_or_else(|| ApiError::not_found("library not found"))?;
-    let path = resolve_safe_media_path(Path::new(&library.root_path), Path::new(&file.path))
-        .map_err(|_| ApiError::not_found("media file not found"))?;
+    let root = Path::new(&library.root_path);
 
-    let cues = tokio::task::spawn_blocking(move || {
-        read_text_subtitle_cues_cached(&path, ordinal, start_ms, end_ms)
-    })
-    .await
-    .map_err(|err| ApiError::internal(format!("subtitle task panicked: {err}")))?
-    .map_err(|err| ApiError::internal(format!("failed to read subtitles: {err}")))?
-    .ok_or_else(|| ApiError {
-        status: axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        code: "unsupported_subtitle",
-        message: "only text subtitles can be shown in the web player".into(),
-    })?;
+    let cues = if let Some(external) = track.external_path.as_deref() {
+        // A subtitle file next to the video (`Movie.en.srt`).
+        let path = resolve_safe_media_path(root, Path::new(external))
+            .map_err(|_| ApiError::not_found("subtitle file not found"))?;
+        tokio::task::spawn_blocking(move || read_external_subtitle_cues(&path, start_ms, end_ms))
+            .await
+    } else {
+        // The container's own subtitle order matches the scanner's (`stream_index` order).
+        let ordinal = state
+            .db
+            .list_media_tracks(file.id)
+            .await?
+            .iter()
+            .filter(|t| t.kind == TrackKind::Subtitle && t.external_path.is_none())
+            .position(|t| t.id == track.id)
+            .ok_or_else(|| ApiError::not_found("subtitle track not found"))?;
+        let path = resolve_safe_media_path(root, Path::new(&file.path))
+            .map_err(|_| ApiError::not_found("media file not found"))?;
+        tokio::task::spawn_blocking(move || {
+            read_text_subtitle_cues_cached(&path, ordinal, start_ms, end_ms)
+        })
+        .await
+    };
+    let cues = cues
+        .map_err(|err| ApiError::internal(format!("subtitle task panicked: {err}")))?
+        .map_err(|err| ApiError::internal(format!("failed to read subtitles: {err}")))?
+        .ok_or_else(|| ApiError {
+            status: axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            code: "unsupported_subtitle",
+            message: "only text subtitles can be shown in the web player".into(),
+        })?;
 
     Ok(Json(SubtitleCuesResponse {
         cues: cues

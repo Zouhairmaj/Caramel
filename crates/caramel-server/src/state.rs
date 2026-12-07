@@ -128,6 +128,9 @@ pub struct AppState {
     pub password_checks: Arc<Semaphore>,
     /// Predictive NAS HDD pre-wake coordinator triggered on single-item detail pages.
     pub prewake: Arc<HddPreWaker>,
+    /// TheIntroDB API base URL ("Skip Intro" timestamps, CAR-26). Tests point it at a closed
+    /// local port so they never reach the network.
+    pub introdb_url: Arc<str>,
 }
 
 impl AppState {
@@ -150,7 +153,15 @@ impl AppState {
             login_limiter: Arc::new(LoginLimiter::default()),
             password_checks: Arc::new(Semaphore::new(MAX_CONCURRENT_PASSWORD_CHECKS)),
             prewake: Arc::new(HddPreWaker::default()),
+            introdb_url: Arc::from(caramel_metadata::DEFAULT_INTRODB_BASE_URL),
         }
+    }
+
+    /// Use another TheIntroDB API base URL (tests).
+    #[must_use]
+    pub fn with_introdb_url(mut self, url: &str) -> Self {
+        self.introdb_url = Arc::from(url);
+        self
     }
 
     /// Tell the state where the log file lives, so admins can read it over HTTP.
@@ -171,7 +182,8 @@ impl AppState {
     #[must_use]
     pub fn for_tests_with_data_dir(db: Database, data_dir: PathBuf) -> Self {
         let secret = generate_secret().expect("system CSPRNG must be available");
-        Self::new(db, secret, data_dir, None)
+        // Port 9 (discard) is closed on test machines: lookups fail at once, offline.
+        Self::new(db, secret, data_dir, None).with_introdb_url("http://127.0.0.1:9/v4")
     }
 
     /// Server uptime in whole seconds.

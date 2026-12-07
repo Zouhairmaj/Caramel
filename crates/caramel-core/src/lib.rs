@@ -3,6 +3,7 @@
 pub mod config;
 pub mod error;
 pub mod models;
+pub mod segments;
 
 pub use config::{CaramelConfig, DEFAULT_DB_FILENAME, DEFAULT_LISTEN_PORT, DEFAULT_LOG_LEVEL};
 pub use error::{CaramelError, CaramelResult};
@@ -10,6 +11,9 @@ pub use models::{
     Collection, CreditRole, HdrFormat, Library, LibraryKind, MAX_CACHED_MKV_CUES, MediaFile,
     MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User, UserRole,
     WatchProgress, decode_mkv_cues, encode_mkv_cues,
+};
+pub use segments::{
+    ChapterMark, MediaSegment, SegmentKind, SegmentSource, merge_segments, segments_from_chapters,
 };
 
 #[cfg(test)]

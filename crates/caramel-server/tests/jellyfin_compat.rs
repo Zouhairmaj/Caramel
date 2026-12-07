@@ -82,6 +82,7 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
         atmos: false,
+        external_path: None,
     }
 }
 
@@ -2346,6 +2347,7 @@ async fn aac_movie_exposes_virtual_night_mode_track_and_routes_to_hls() {
                     channels: None,
                     bitrate_bps: Some(2_500_000),
                     atmos: false,
+                    external_path: None,
                 },
                 MediaTrack {
                     id: Uuid::new_v4(),
@@ -2364,6 +2366,7 @@ async fn aac_movie_exposes_virtual_night_mode_track_and_routes_to_hls() {
                     channels: Some(2),
                     bitrate_bps: Some(192_000),
                     atmos: false,
+                    external_path: None,
                 },
             ],
         )

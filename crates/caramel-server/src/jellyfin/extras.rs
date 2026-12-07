@@ -55,6 +55,66 @@ pub async fn empty_result_for_item(
     Ok(Json(empty_query_result()))
 }
 
+/// `GET /MediaSegments/{itemId}` — skippable parts (Intro, Outro, Recap, Preview) as Jellyfin
+/// 10.10+ clients read them to show their own "Skip" button (CAR-26). Honours
+/// `includeSegmentTypes` (repeated or comma-separated).
+pub async fn media_segments(
+    State(state): State<AppState>,
+    JellyfinUser(_user): JellyfinUser,
+    AxumPath(id): AxumPath<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+) -> ApiResult<Json<Value>> {
+    let item_id = parse_id(&id)?;
+    let Some(item) = state.db.get_media_item(item_id).await? else {
+        require_item(&state, &id).await?;
+        return Ok(Json(empty_query_result()));
+    };
+    let wanted: Vec<String> = raw_query
+        .as_deref()
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(k, _)| k.eq_ignore_ascii_case("includeSegmentTypes"))
+        .flat_map(|(_, v)| {
+            v.replace("%2C", ",")
+                .replace("%2c", ",")
+                .split(',')
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let segments = crate::skip_segments::segments_for_item(&state, &item).await?;
+    let items: Vec<Value> = segments
+        .iter()
+        .filter(|s| {
+            wanted.is_empty()
+                || wanted
+                    .iter()
+                    .any(|w| w.eq_ignore_ascii_case(s.kind.jellyfin_type()))
+        })
+        .map(|s| {
+            let mut hasher = Sha256::new();
+            hasher.update(item_id.as_bytes());
+            hasher.update(s.kind.as_str().as_bytes());
+            let digest = hasher.finalize();
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            json!({
+                "Id": jf_id(Uuid::from_bytes(bytes)),
+                "ItemId": jf_id(item_id),
+                "Type": s.kind.jellyfin_type(),
+                "StartTicks": s.start_ms as i64 * (TICKS_PER_SECOND / 1000),
+                "EndTicks": s.end_ms as i64 * (TICKS_PER_SECOND / 1000),
+            })
+        })
+        .collect();
+    let count = items.len();
+    Ok(Json(
+        json!({ "Items": items, "TotalRecordCount": count, "StartIndex": 0 }),
+    ))
+}
+
 /// Like [`empty_list`], but `404` when the item does not exist.
 pub async fn empty_list_for_item(
     State(state): State<AppState>,

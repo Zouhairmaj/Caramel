@@ -2,6 +2,7 @@
 
 pub mod parser;
 pub mod scanner;
+pub mod sidecar;
 pub mod watcher;
 
 use std::path::Path;
