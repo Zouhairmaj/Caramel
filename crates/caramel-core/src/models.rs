@@ -387,6 +387,10 @@ impl FromStr for UserRole {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Local Caramel user account (password hashes are never exposed on this model).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
@@ -394,6 +398,9 @@ pub struct User {
     pub username: String,
     pub display_name: String,
     pub role: UserRole,
+    /// Whether virtual Night Mode / Clear Dialogue audio tracks are shown to this user.
+    #[serde(default = "default_true")]
+    pub show_night_mode_tracks: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -407,4 +414,55 @@ pub struct WatchProgress {
     pub duration_seconds: i64,
     pub completed: bool,
     pub last_watched_at: DateTime<Utc>,
+}
+
+/// Hard cap on MKV `Cues` entries persisted per media file in SQLite.
+///
+/// 10,000 cues × 16 bytes = 160 KiB worst-case (a typical 2-hour movie has ~1,500 cues ≈ 24 KiB).
+pub const MAX_CACHED_MKV_CUES: usize = 10_000;
+
+/// Single seekable keyframe cluster entry extracted from an MKV `Cues` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MkvCuePoint {
+    /// Presentation timestamp in milliseconds.
+    pub timestamp_ms: u64,
+    /// Absolute byte offset of the `Cluster` element header in the file.
+    pub cluster_offset: u64,
+}
+
+/// Encodes cue points into a compact little-endian binary blob (16 bytes per cue, zero JSON).
+#[must_use]
+pub fn encode_mkv_cues(cues: &[MkvCuePoint]) -> Vec<u8> {
+    let count = cues.len().min(MAX_CACHED_MKV_CUES);
+    let mut out = Vec::with_capacity(count * 16);
+    for cue in &cues[..count] {
+        out.extend_from_slice(&cue.timestamp_ms.to_le_bytes());
+        out.extend_from_slice(&cue.cluster_offset.to_le_bytes());
+    }
+    out
+}
+
+/// Decodes a compact little-endian binary blob produced by [`encode_mkv_cues`].
+///
+/// Returns `None` if the blob is empty, misaligned, or exceeds [`MAX_CACHED_MKV_CUES`].
+#[must_use]
+pub fn decode_mkv_cues(blob: &[u8]) -> Option<Vec<MkvCuePoint>> {
+    let (chunks, remainder) = blob.as_chunks::<16>();
+    if chunks.is_empty() || !remainder.is_empty() || chunks.len() > MAX_CACHED_MKV_CUES {
+        return None;
+    }
+    let mut cues = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let timestamp_ms = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        let cluster_offset = u64::from_le_bytes([
+            chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15],
+        ]);
+        cues.push(MkvCuePoint {
+            timestamp_ms,
+            cluster_offset,
+        });
+    }
+    Some(cues)
 }

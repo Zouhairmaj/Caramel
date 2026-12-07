@@ -1,32 +1,29 @@
-//! Pure-Rust on-the-fly Dolby Vision Profile 7 → Profile 8.1 converter (`CAR-12`).
+//! Pure-Rust on-the-fly Dolby Vision converter & sanitizer (`CAR-12`, `CAR-87`).
 //!
 //! Converts Dual-Layer Blu-ray Profile 7 (MEL / FEL) HEVC access units into HDR10
-//! cross-compatible Single-Layer Profile 8.1 on the fly during MKV → CMAF fMP4/HLS
-//! remuxing — with zero video re-encoding, zero external binaries, and `#![forbid(unsafe_code)]`.
+//! cross-compatible Single-Layer Profile 8.1 and sanitizes Dolby Vision metadata on the fly
+//! during MKV/MP4 → CMAF fMP4/HLS remuxing — with zero video re-encoding, zero external
+//! binaries, and `#![forbid(unsafe_code)]`.
 //!
-//! # How it works
-//! - **Per-frame (`transform_frame`)**: Parses length-prefixed HEVC NAL units (`hvcC` format,
-//!   configurable 1 / 2 / 4-byte length prefix).
-//!   - Fast path: if no `UNSPEC62` (type `62`, Dolby Vision RPU) or `UNSPEC63` (type `63`,
-//!     Dolby Vision Enhancement Layer) NALU is present, returns the input `Vec<u8>` untouched
-//!     with zero allocations.
-//!   - `UNSPEC63` (EL): dropped (Profile 8.1 is single-layer BL + RPU).
-//!   - `UNSPEC62` (RPU): parsed via [`DoviRpu::parse_unspec62_nalu`]. If `dovi_profile == 7`,
-//!     converted via [`DoviRpu::convert_with_mode`] (`ConversionMode::To81`) and re-serialized
-//!     via [`DoviRpu::write_hevc_unspec62_nalu`]. Non-Profile-7 RPUs (e.g. already Profile 8.1
-//!     or Profile 5) are passed through untouched.
-//!   - All other HEVC NAL units (VPS, SPS, PPS, SEI, IDR/TRAIL slices, etc.) are copied
-//!     bit-for-bit identically.
-//! - **Codec configuration (`transform_codec_config`)**: Rewrites Profile 7 `dvcC` / `dvvC`
-//!   boxes (or raw `DOVIDecoderConfigurationRecord` payloads) to Profile 8.1:
-//!   - `dv_profile`: `7` → `8`
-//!   - `rpu_present_flag = 1`, `el_present_flag = 0`, `bl_present_flag = 1`
-//!   - `dv_bl_signal_compatibility_id = 1` (HDR10 cross-compatible)
-//!   - Preserves `dv_level` and `dv_md_compression`, and updates framed `dvcC` fourcc → `dvvC`.
+//! # Capabilities
+//! - **Profile 7 → 8.1 (`DvTransformMode::Profile7To81`)**: Drops `UNSPEC63` (EL), converts
+//!   Profile 7 `UNSPEC62` (RPU) via [`DoviRpu::convert_with_mode`] (`ConversionMode::To81`),
+//!   and rewrites `dvcC` → `dvvC` Profile 8.1 (`dv_bl_signal_compatibility_id = 1`).
+//! - **L5 Active Area crop fix (`DvSanitizeConfig::fix_l5`)**: Zeros out non-zero Level 5
+//!   letterbox offsets via [`DoviRpu::crop`] so bad/stale offsets never produce grey or tinted
+//!   black bars on TVs. Enabled automatically during P7 → 8.1 conversion.
+//! - **CMv4.0 → CMv2.9 downgrade (`DvSanitizeConfig::downgrade_cmv40_to_cmv29`)**: Strips CMv4.0
+//!   extension metadata (L8/L9/L11/L254) via [`DoviRpu::remove_cmv40_extension_metadata`] for
+//!   older Dolby Vision TVs that choke on CMv4.0 RPUs.
+//! - **Clean HDR10 fallback (`DvTransformMode::StripToHdr10`)**: Strips all HEVC Dolby Vision
+//!   RPU (`UNSPEC62`) and EL (`UNSPEC63`) NALUs and omits the `dvcC`/`dvvC` box from fMP4 init
+//!   segments so HDR10-only clients receive a clean HDR10 HEVC stream with zero green/purple
+//!   screen and zero video transcoding.
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use dolby_vision::rpu::ConversionMode;
 use dolby_vision::rpu::dovi_rpu::DoviRpu;
+use dolby_vision::rpu::extension_metadata::blocks::ExtMetadataBlock;
 
 use crate::remux::fmp4::{FrameContext, FrameTransform};
 
@@ -46,18 +43,165 @@ const MIN_DV_CONFIG_RECORD_LEN: usize = 5;
 /// Standard length of a `DOVIDecoderConfigurationRecord` (ISO/IEC / Dolby Vision ISOBMFF).
 const MAX_DV_CONFIG_RECORD_LEN: usize = 24;
 
-/// On-the-fly Dolby Vision Profile 7 → 8.1 [`FrameTransform`].
+/// High-level Dolby Vision transformation mode applied to HEVC frames and `dvcC`/`dvvC` boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DvTransformMode {
+    /// Convert Profile 7 → 8.1 (drop EL `UNSPEC63`, rewrite P7 RPU to 8.1, rewrite `dvcC` → `dvvC`),
+    /// plus any enabled RPU sanitizers (`fix_l5`, `downgrade_cmv40_to_cmv29`).
+    #[default]
+    Profile7To81,
+    /// Keep the Dolby Vision profile and EL untouched; apply only enabled RPU sanitizers
+    /// (`fix_l5`, `downgrade_cmv40_to_cmv29`).
+    SanitizeOnly,
+    /// Strip Dolby Vision completely for a clean HDR10 fallback: drop all `UNSPEC62` (RPU) and
+    /// `UNSPEC63` (EL) NALUs and omit the `dvcC`/`dvvC` box from fMP4 init segments.
+    StripToHdr10,
+}
+
+/// Configuration for [`DvSanitizeTransform`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DvSanitizeConfig {
+    /// Primary Dolby Vision transform mode.
+    pub mode: DvTransformMode,
+    /// Zero out non-zero Level 5 active area crop offsets (`rpu.crop()`) so bad letterbox
+    /// offsets never produce grey or tinted black bars on TVs.
+    pub fix_l5: bool,
+    /// Strip CMv4.0 extension metadata (L8/L9/L11/L254) to produce a CMv2.9-compatible RPU
+    /// for older Dolby Vision TVs.
+    pub downgrade_cmv40_to_cmv29: bool,
+}
+
+impl Default for DvSanitizeConfig {
+    fn default() -> Self {
+        Self::p7_to_81()
+    }
+}
+
+impl DvSanitizeConfig {
+    /// Profile 7 → 8.1 conversion with automatic L5 active area crop fix.
+    #[must_use]
+    pub const fn p7_to_81() -> Self {
+        Self {
+            mode: DvTransformMode::Profile7To81,
+            fix_l5: true,
+            downgrade_cmv40_to_cmv29: false,
+        }
+    }
+
+    /// Profile 7 → 8.1 conversion (when P7), L5 active area crop fix, and CMv4.0 → CMv2.9 downgrade.
+    #[must_use]
+    pub const fn cmv29() -> Self {
+        Self {
+            mode: DvTransformMode::Profile7To81,
+            fix_l5: true,
+            downgrade_cmv40_to_cmv29: true,
+        }
+    }
+
+    /// Clean HDR10 fallback: strip all Dolby Vision RPU/EL NALUs and omit `dvcC`/`dvvC`.
+    #[must_use]
+    pub const fn strip_to_hdr10() -> Self {
+        Self {
+            mode: DvTransformMode::StripToHdr10,
+            fix_l5: false,
+            downgrade_cmv40_to_cmv29: false,
+        }
+    }
+
+    /// Only zero out non-zero L5 active area offsets without changing Dolby Vision profile.
+    #[must_use]
+    pub const fn fix_l5_only() -> Self {
+        Self {
+            mode: DvTransformMode::SanitizeOnly,
+            fix_l5: true,
+            downgrade_cmv40_to_cmv29: false,
+        }
+    }
+}
+
+/// On-the-fly Dolby Vision converter & sanitizer [`FrameTransform`] (`CAR-12`, `CAR-87`).
 ///
 /// Safe to share across threads (`Send + Sync`) and zero-allocation on non-DV frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DvProfile7To81Transform {
+pub struct DvSanitizeTransform {
     nal_length_size: usize,
+    config: DvSanitizeConfig,
+}
+
+impl Default for DvSanitizeTransform {
+    fn default() -> Self {
+        Self {
+            nal_length_size: DEFAULT_NAL_LENGTH_SIZE,
+            config: DvSanitizeConfig::default(),
+        }
+    }
+}
+
+impl DvSanitizeTransform {
+    /// Creates a new sanitizer using the standard 4-byte HEVC NAL length prefix.
+    #[must_use]
+    pub const fn new(config: DvSanitizeConfig) -> Self {
+        Self {
+            nal_length_size: DEFAULT_NAL_LENGTH_SIZE,
+            config,
+        }
+    }
+
+    /// Creates a new sanitizer with an explicit HEVC NAL length prefix size (`1`, `2`, or `4`).
+    ///
+    /// # Errors
+    /// Returns [`CaramelError::Validation`] if `nal_length_size` is not `1`, `2`, or `4`.
+    pub fn with_nal_length_size(
+        nal_length_size: usize,
+        config: DvSanitizeConfig,
+    ) -> CaramelResult<Self> {
+        if !matches!(nal_length_size, 1 | 2 | 4) {
+            return Err(CaramelError::Validation(format!(
+                "invalid HEVC NAL length prefix size {nal_length_size}: expected 1, 2, or 4"
+            )));
+        }
+        Ok(Self {
+            nal_length_size,
+            config,
+        })
+    }
+
+    /// Creates a sanitizer configured with the `lengthSizeMinusOne` value parsed from an
+    /// `HEVCDecoderConfigurationRecord` (`hvcC`), falling back to 4 bytes if absent or malformed.
+    #[must_use]
+    pub fn from_hvcc(hvcc: &[u8], config: DvSanitizeConfig) -> Self {
+        let nal_length_size = parse_hvcc_nal_length_size(hvcc).unwrap_or(DEFAULT_NAL_LENGTH_SIZE);
+        Self {
+            nal_length_size,
+            config,
+        }
+    }
+
+    /// Returns the configured HEVC NAL length prefix size in bytes (`1`, `2`, or `4`).
+    #[must_use]
+    pub const fn nal_length_size(&self) -> usize {
+        self.nal_length_size
+    }
+
+    /// Returns the active [`DvSanitizeConfig`].
+    #[must_use]
+    pub const fn config(&self) -> DvSanitizeConfig {
+        self.config
+    }
+}
+
+/// On-the-fly Dolby Vision Profile 7 → 8.1 [`FrameTransform`] (with automatic L5 crop fix).
+///
+/// Convenience wrapper around [`DvSanitizeTransform`] using [`DvSanitizeConfig::p7_to_81`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DvProfile7To81Transform {
+    inner: DvSanitizeTransform,
 }
 
 impl Default for DvProfile7To81Transform {
     fn default() -> Self {
         Self {
-            nal_length_size: DEFAULT_NAL_LENGTH_SIZE,
+            inner: DvSanitizeTransform::new(DvSanitizeConfig::p7_to_81()),
         }
     }
 }
@@ -74,26 +218,27 @@ impl DvProfile7To81Transform {
     /// # Errors
     /// Returns [`CaramelError::Validation`] if `nal_length_size` is not `1`, `2`, or `4`.
     pub fn with_nal_length_size(nal_length_size: usize) -> CaramelResult<Self> {
-        if !matches!(nal_length_size, 1 | 2 | 4) {
-            return Err(CaramelError::Validation(format!(
-                "invalid HEVC NAL length prefix size {nal_length_size}: expected 1, 2, or 4"
-            )));
-        }
-        Ok(Self { nal_length_size })
+        Ok(Self {
+            inner: DvSanitizeTransform::with_nal_length_size(
+                nal_length_size,
+                DvSanitizeConfig::p7_to_81(),
+            )?,
+        })
     }
 
     /// Creates a transform configured with the `lengthSizeMinusOne` value parsed from an
     /// `HEVCDecoderConfigurationRecord` (`hvcC`), falling back to 4 bytes if absent or malformed.
     #[must_use]
     pub fn from_hvcc(hvcc: &[u8]) -> Self {
-        let nal_length_size = parse_hvcc_nal_length_size(hvcc).unwrap_or(DEFAULT_NAL_LENGTH_SIZE);
-        Self { nal_length_size }
+        Self {
+            inner: DvSanitizeTransform::from_hvcc(hvcc, DvSanitizeConfig::p7_to_81()),
+        }
     }
 
     /// Returns the configured HEVC NAL length prefix size in bytes (`1`, `2`, or `4`).
     #[must_use]
     pub const fn nal_length_size(&self) -> usize {
-        self.nal_length_size
+        self.inner.nal_length_size()
     }
 }
 
@@ -170,7 +315,7 @@ fn is_raw_dv_config_record(buf: &[u8]) -> bool {
         && buf[5..].iter().all(|&b| b == 0)
 }
 
-impl FrameTransform for DvProfile7To81Transform {
+impl FrameTransform for DvSanitizeTransform {
     fn transform_frame(&self, ctx: &FrameContext, payload: Vec<u8>) -> CaramelResult<Vec<u8>> {
         if ctx.track_kind != TrackKind::Video || payload.len() < self.nal_length_size + 2 {
             return Ok(payload);
@@ -187,8 +332,6 @@ impl FrameTransform for DvProfile7To81Transform {
             return Ok(payload);
         }
 
-        // Rewrite pass: drop UNSPEC63 (EL), convert Profile 7 UNSPEC62 (RPU) to 8.1,
-        // and preserve all other NALUs bit-for-bit.
         let mut out = Vec::with_capacity(payload.len());
         let mut pos = 0usize;
 
@@ -200,22 +343,30 @@ impl FrameTransform for DvProfile7To81Transform {
             let nal_type = hevc_nal_unit_type(nalu);
 
             match nal_type {
-                HEVC_NAL_UNSPEC63 => {
-                    // Drop Dolby Vision Enhancement Layer (EL) NALU for single-layer Profile 8.1.
-                }
-                HEVC_NAL_UNSPEC62 => {
-                    let converted = convert_rpu_nalu_if_p7(nalu)?;
-                    match converted {
-                        Some(new_nalu) => {
-                            write_nal_length(&mut out, new_nalu.len(), self.nal_length_size)?;
-                            out.extend_from_slice(&new_nalu);
-                        }
-                        None => {
-                            // Non-Profile-7 RPU (e.g. Profile 8.1 or 5): keep untouched.
-                            out.extend_from_slice(&payload[pos..nal_end]);
+                HEVC_NAL_UNSPEC63 => match self.config.mode {
+                    DvTransformMode::Profile7To81 | DvTransformMode::StripToHdr10 => {
+                        // Drop Dolby Vision Enhancement Layer (EL) NALU.
+                    }
+                    DvTransformMode::SanitizeOnly => {
+                        out.extend_from_slice(&payload[pos..nal_end]);
+                    }
+                },
+                HEVC_NAL_UNSPEC62 => match self.config.mode {
+                    DvTransformMode::StripToHdr10 => {
+                        // Drop Dolby Vision RPU NALU for clean HDR10 fallback.
+                    }
+                    DvTransformMode::Profile7To81 | DvTransformMode::SanitizeOnly => {
+                        match sanitize_rpu_nalu(nalu, self.config)? {
+                            Some(new_nalu) => {
+                                write_nal_length(&mut out, new_nalu.len(), self.nal_length_size)?;
+                                out.extend_from_slice(&new_nalu);
+                            }
+                            None => {
+                                out.extend_from_slice(&payload[pos..nal_end]);
+                            }
                         }
                     }
-                }
+                },
                 _ => {
                     out.extend_from_slice(&payload[pos..nal_end]);
                 }
@@ -236,24 +387,49 @@ impl FrameTransform for DvProfile7To81Transform {
             return Ok(config);
         }
 
-        // Case 1: Framed ISOBMFF `dvcC` or `dvvC` box ([size:4][fourcc:4][record...]).
-        if config.len() >= 8 + MIN_DV_CONFIG_RECORD_LEN
-            && (&config[4..8] == b"dvcC" || &config[4..8] == b"dvvC")
-        {
-            if rewrite_dv_config_record_in_place(&mut config[8..]) {
-                // Per Dolby Vision ISOBMFF spec, Profile 8+ uses `dvvC`.
-                config[4..8].copy_from_slice(b"dvvC");
-            }
-            return Ok(config);
-        }
+        let is_framed_dv = config.len() >= 8 + MIN_DV_CONFIG_RECORD_LEN
+            && (&config[4..8] == b"dvcC" || &config[4..8] == b"dvvC");
+        let is_raw_dv = !is_framed_dv && is_raw_dv_config_record(&config);
 
-        // Case 2: Raw `DOVIDecoderConfigurationRecord` (5..=24 bytes, reserved tail zeroed).
-        if is_raw_dv_config_record(&config) {
-            rewrite_dv_config_record_in_place(&mut config);
+        match self.config.mode {
+            DvTransformMode::StripToHdr10 => {
+                if is_framed_dv || is_raw_dv {
+                    // Returning an empty buffer causes fMP4 `write_stsd_box` to omit `dvcC`/`dvvC`
+                    // and HLS `output_dolby_vision_signal` to omit `SUPPLEMENTAL-CODECS`.
+                    return Ok(Vec::new());
+                }
+            }
+            DvTransformMode::Profile7To81 => {
+                if is_framed_dv {
+                    if rewrite_dv_config_record_in_place(&mut config[8..]) {
+                        // Per Dolby Vision ISOBMFF spec, Profile 8+ uses `dvvC`.
+                        config[4..8].copy_from_slice(b"dvvC");
+                    }
+                    return Ok(config);
+                }
+                if is_raw_dv {
+                    rewrite_dv_config_record_in_place(&mut config);
+                }
+            }
+            DvTransformMode::SanitizeOnly => {}
         }
 
         // All other configs (`hvcC`, `avcC`, etc.) pass through untouched.
         Ok(config)
+    }
+}
+
+impl FrameTransform for DvProfile7To81Transform {
+    fn transform_frame(&self, ctx: &FrameContext, payload: Vec<u8>) -> CaramelResult<Vec<u8>> {
+        self.inner.transform_frame(ctx, payload)
+    }
+
+    fn transform_codec_config(
+        &self,
+        track_kind: TrackKind,
+        config: Vec<u8>,
+    ) -> CaramelResult<Vec<u8>> {
+        self.inner.transform_codec_config(track_kind, config)
     }
 }
 
@@ -348,28 +524,69 @@ pub(crate) fn write_nal_length(
     Ok(())
 }
 
-/// Parses an HEVC `UNSPEC62` NALU and converts it to Profile 8.1 if it is Profile 7.
+fn has_nonzero_l5(rpu: &DoviRpu) -> bool {
+    rpu.vdr_dm_data.as_ref().is_some_and(|dm| {
+        dm.level_blocks_iter(5).any(|block| {
+            matches!(
+                block,
+                ExtMetadataBlock::Level5(l5) if l5.get_offsets() != (0, 0, 0, 0)
+            )
+        })
+    })
+}
+
+fn has_cmv40(rpu: &DoviRpu) -> bool {
+    rpu.vdr_dm_data
+        .as_ref()
+        .is_some_and(|dm| dm.cmv40_metadata.is_some())
+}
+
+/// Parses an HEVC `UNSPEC62` NALU and applies the requested [`DvSanitizeConfig`] transformations
+/// (Profile 7 → 8.1 conversion, L5 offset zeroing, CMv4.0 → CMv2.9 downgrade).
 ///
-/// Returns `Ok(Some(converted_nalu))` when converted from Profile 7, or `Ok(None)` if the RPU
-/// is already another profile (e.g. Profile 8 or Profile 5) and should be kept untouched.
-fn convert_rpu_nalu_if_p7(nalu: &[u8]) -> CaramelResult<Option<Vec<u8>>> {
+/// Returns `Ok(Some(rewritten_nalu))` when the RPU was modified, or `Ok(None)` when the RPU
+/// already satisfies the config and can be copied bit-for-bit untouched.
+fn sanitize_rpu_nalu(nalu: &[u8], config: DvSanitizeConfig) -> CaramelResult<Option<Vec<u8>>> {
     let mut rpu = DoviRpu::parse_unspec62_nalu(nalu).map_err(|err| {
         CaramelError::Validation(format!("failed to parse Dolby Vision RPU: {err}"))
     })?;
 
-    if rpu.dovi_profile != 7 {
+    let mut changed = false;
+
+    if config.mode == DvTransformMode::Profile7To81 && rpu.dovi_profile == 7 {
+        rpu.convert_with_mode(ConversionMode::To81).map_err(|err| {
+            CaramelError::Validation(format!(
+                "failed to convert Dolby Vision RPU Profile 7 -> 8.1: {err}"
+            ))
+        })?;
+        changed = true;
+    }
+
+    if config.fix_l5 && has_nonzero_l5(&rpu) {
+        rpu.crop().map_err(|err| {
+            CaramelError::Validation(format!(
+                "failed to zero Dolby Vision L5 active area offsets: {err}"
+            ))
+        })?;
+        changed = true;
+    }
+
+    if config.downgrade_cmv40_to_cmv29 && has_cmv40(&rpu) {
+        rpu.remove_cmv40_extension_metadata().map_err(|err| {
+            CaramelError::Validation(format!(
+                "failed to downgrade Dolby Vision RPU CMv4.0 -> CMv2.9: {err}"
+            ))
+        })?;
+        changed = true;
+    }
+
+    if !changed {
         return Ok(None);
     }
 
-    rpu.convert_with_mode(ConversionMode::To81).map_err(|err| {
-        CaramelError::Validation(format!(
-            "failed to convert Dolby Vision RPU Profile 7 -> 8.1: {err}"
-        ))
-    })?;
-
     let converted = rpu.write_hevc_unspec62_nalu().map_err(|err| {
         CaramelError::Validation(format!(
-            "failed to serialize converted Dolby Vision 8.1 RPU: {err}"
+            "failed to serialize sanitized Dolby Vision RPU: {err}"
         ))
     })?;
 
@@ -594,6 +811,128 @@ mod tests {
                 .transform_frame(&audio_ctx, audio_payload.clone())
                 .unwrap(),
             audio_payload
+        );
+    }
+
+    #[test]
+    fn zeros_nonzero_l5_offsets_on_p7_and_p81_rpus() {
+        let idr_nalu = vec![0x26, 0x01, 0xAA, 0xBB, 0xCC];
+        let mut rpu = DoviRpu::profile81_config(&GenerateConfig::default()).unwrap();
+        rpu.set_active_area_offsets(0, 0, 276, 276).unwrap();
+        let bad_l5_p81 = rpu.write_hevc_unspec62_nalu().unwrap();
+
+        let sample = frame_nalus(&[&idr_nalu, &bad_l5_p81], 4);
+        let transform = DvSanitizeTransform::new(DvSanitizeConfig::fix_l5_only());
+        let out = transform
+            .transform_frame(&make_video_ctx(), sample)
+            .unwrap();
+        let nalus = split_nalus(&out, 4);
+        assert_eq!(nalus.len(), 2);
+        assert_eq!(nalus[0], idr_nalu);
+
+        let parsed = DoviRpu::parse_unspec62_nalu(&nalus[1]).unwrap();
+        let dm = parsed.vdr_dm_data.unwrap();
+        let ExtMetadataBlock::Level5(l5) = dm.get_block(5).unwrap() else {
+            panic!("expected L5 block");
+        };
+        assert_eq!(l5.get_offsets(), (0, 0, 0, 0));
+
+        // P7 -> 8.1 conversion also automatically fixes bad L5 offsets.
+        let mut p7_rpu = DoviRpu::profile81_config(&GenerateConfig::default()).unwrap();
+        p7_rpu.convert_with_mode(ConversionMode::ToMel).unwrap();
+        p7_rpu.set_active_area_offsets(10, 10, 140, 140).unwrap();
+        let p7_bad_l5 = p7_rpu.write_hevc_unspec62_nalu().unwrap();
+
+        let p7_sample = frame_nalus(&[&idr_nalu, &p7_bad_l5], 4);
+        let p7_out = DvProfile7To81Transform::new()
+            .transform_frame(&make_video_ctx(), p7_sample)
+            .unwrap();
+        let p7_nalus = split_nalus(&p7_out, 4);
+        let parsed_p7 = DoviRpu::parse_unspec62_nalu(&p7_nalus[1]).unwrap();
+        assert_eq!(parsed_p7.dovi_profile, 8);
+        let dm_p7 = parsed_p7.vdr_dm_data.unwrap();
+        let ExtMetadataBlock::Level5(l5) = dm_p7.get_block(5).unwrap() else {
+            panic!("expected L5 block");
+        };
+        assert_eq!(l5.get_offsets(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn downgrades_cmv40_rpu_to_cmv29() {
+        let idr_nalu = vec![0x26, 0x01, 0x11, 0x22, 0x33];
+        let mut rpu = DoviRpu::profile81_config(&GenerateConfig::default()).unwrap();
+        rpu.add_cmv40_safe_default_metadata().unwrap();
+        assert!(rpu.vdr_dm_data.as_ref().unwrap().cmv40_metadata.is_some());
+        let cmv40_nalu = rpu.write_hevc_unspec62_nalu().unwrap();
+
+        let sample = frame_nalus(&[&idr_nalu, &cmv40_nalu], 4);
+        let transform = DvSanitizeTransform::new(DvSanitizeConfig::cmv29());
+        let out = transform
+            .transform_frame(&make_video_ctx(), sample)
+            .unwrap();
+        let nalus = split_nalus(&out, 4);
+        assert_eq!(nalus.len(), 2);
+        assert_eq!(nalus[0], idr_nalu);
+
+        let parsed = DoviRpu::parse_unspec62_nalu(&nalus[1]).unwrap();
+        let dm = parsed.vdr_dm_data.unwrap();
+        assert!(dm.cmv29_metadata.is_some(), "CMv2.9 metadata must be kept");
+        assert!(
+            dm.cmv40_metadata.is_none(),
+            "CMv4.0 extension metadata must be stripped"
+        );
+    }
+
+    #[test]
+    fn strips_rpu_el_and_dvcc_for_clean_hdr10_fallback() {
+        let idr_nalu = vec![0x26, 0x01, 0xAF, 0x11, 0x22, 0x33];
+        let el_nalu = vec![0x7E, 0x01, 0xDE, 0xAD, 0xBE, 0xEF];
+        let p7_rpu = build_p7_rpu_nalu();
+        let sample = frame_nalus(&[&idr_nalu, &el_nalu, &p7_rpu], 4);
+
+        let transform = DvSanitizeTransform::new(DvSanitizeConfig::strip_to_hdr10());
+        let out = transform
+            .transform_frame(&make_video_ctx(), sample)
+            .unwrap();
+        let nalus = split_nalus(&out, 4);
+        assert_eq!(nalus.len(), 1, "both EL and RPU must be stripped");
+        assert_eq!(nalus[0], idr_nalu, "HDR10 base slice must be bit-identical");
+
+        // Raw dvcC record -> stripped to empty Vec
+        let mut raw_dv = vec![0u8; 24];
+        raw_dv[0] = 1;
+        raw_dv[2] = 8 << 1;
+        raw_dv[3] = (6 << 3) | 0b101;
+        raw_dv[4] = 1 << 4;
+        assert!(
+            transform
+                .transform_codec_config(TrackKind::Video, raw_dv.clone())
+                .unwrap()
+                .is_empty()
+        );
+
+        // Framed dvvC box -> stripped to empty Vec
+        let mut boxed_dv = Vec::with_capacity(8 + raw_dv.len());
+        boxed_dv.extend_from_slice(&((8 + raw_dv.len()) as u32).to_be_bytes());
+        boxed_dv.extend_from_slice(b"dvvC");
+        boxed_dv.extend_from_slice(&raw_dv);
+        assert!(
+            transform
+                .transform_codec_config(TrackKind::Video, boxed_dv)
+                .unwrap()
+                .is_empty()
+        );
+
+        // hvcC -> preserved untouched
+        let mut hvcc = vec![0u8; 23];
+        hvcc[0] = 1;
+        hvcc[1] = 0x02;
+        hvcc[21] = 0xFF;
+        assert_eq!(
+            transform
+                .transform_codec_config(TrackKind::Video, hvcc.clone())
+                .unwrap(),
+            hvcc
         );
     }
 }

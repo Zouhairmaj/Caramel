@@ -11,6 +11,7 @@ pub mod logfile;
 pub mod login_limit;
 pub mod metadata;
 pub mod playback;
+pub mod prewake;
 pub mod request_log;
 pub mod routes;
 pub mod state;
@@ -21,7 +22,7 @@ use axum::body::HttpBody;
 use axum::extract::Request;
 use axum::http::{Response, StatusCode, header};
 use axum::middleware::{from_fn, from_fn_with_state, map_request};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::cors::CorsLayer;
@@ -56,7 +57,8 @@ pub fn build_router(state: AppState) -> Router {
                 .put(routes::settings::update_metadata_settings),
         )
         .route("/account/password", post(routes::auth::update_password))
-        // Users (admin)
+        // Users (self preferences + admin management)
+        .route("/users/me", patch(routes::users::update_me))
         .route(
             "/users",
             get(routes::users::list_users).post(routes::users::create_user),

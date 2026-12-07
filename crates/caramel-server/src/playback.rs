@@ -44,11 +44,66 @@ pub fn is_mp4_container(file: &MediaFile) -> bool {
     )
 }
 
+/// Stream-index offset applied to virtual Night Mode / Clear Dialogue audio tracks in Jellyfin
+/// `MediaStreams` and `PlaybackInfo` (`virtual_index = NIGHT_MODE_STREAM_INDEX_OFFSET + real_stream_index`).
+pub const NIGHT_MODE_STREAM_INDEX_OFFSET: i32 = 1000;
+
 /// Returns `true` for Dolby Digital (AC-3) or Dolby Digital Plus (E-AC-3), which most
 /// browsers cannot decode: the HLS remuxer converts them to Opus for those browsers.
 #[must_use]
 pub fn is_dolby_audio_codec(codec: &str) -> bool {
     matches!(codec.to_ascii_lowercase().as_str(), "ac3" | "eac3" | "ec3")
+}
+
+/// Returns `true` for DTS / DTS-HD MA / DTS-HD HRA / DTS:X audio codecs (`CAR-88`).
+#[must_use]
+pub fn is_dts_audio_codec(codec: &str) -> bool {
+    let c = codec.trim().to_ascii_lowercase();
+    c == "dts"
+        || c == "dca"
+        || c == "dtsc"
+        || c == "dtshd"
+        || c == "dts-hd"
+        || c == "dts_hd"
+        || c == "dtsx"
+        || c == "dts:x"
+        || c == "dts-x"
+        || c.starts_with("dts-hd ")
+        || c.starts_with("dts_hd_")
+}
+
+/// Returns the default (or first) audio track of `file_id`, regardless of browser HLS compatibility.
+#[must_use]
+pub fn default_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&MediaTrack> {
+    let mut audio: Vec<&MediaTrack> = tracks
+        .iter()
+        .filter(|t| t.media_file_id == file_id && t.kind == TrackKind::Audio)
+        .collect();
+    audio.sort_by_key(|t| t.stream_index);
+    audio
+        .iter()
+        .find(|t| t.is_default)
+        .or_else(|| audio.first())
+        .copied()
+}
+
+/// Returns `true` if `track` is eligible for a virtual Night Mode / Clear Dialogue sibling track:
+/// an AC-3 / E-AC-3 audio track with at least 2 channels (or unknown channel count).
+#[must_use]
+pub fn supports_night_mode_track(track: &MediaTrack) -> bool {
+    track.kind == TrackKind::Audio
+        && is_dolby_audio_codec(&track.codec)
+        && track.channels.is_none_or(|c| c >= 2)
+}
+
+/// Human-readable display title for a virtual Night Mode audio track (`"{Lang} — Mode Nuit (2.0)"`).
+#[must_use]
+pub fn night_mode_display_title(language: Option<&str>) -> String {
+    let lang = language
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("und"))
+        .map_or_else(|| "Audio".to_owned(), str::to_ascii_uppercase);
+    format!("{lang} — Mode Nuit (2.0)")
 }
 
 /// Ranks how well a file plays through HLS: playable video counts most, then playable

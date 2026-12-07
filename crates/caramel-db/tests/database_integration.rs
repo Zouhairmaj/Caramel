@@ -1242,3 +1242,139 @@ async fn genres_are_replaced_listed_in_order_and_marked_as_synced() {
     db.delete_library(lib.id).await.unwrap();
     assert!(db.list_all_media_genres().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn media_seek_index_roundtrips_validates_freshness_and_cascades() {
+    use caramel_core::MkvCuePoint;
+
+    let db = Database::connect_in_memory().await.unwrap();
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/seek")
+        .await
+        .unwrap();
+    let movie = sample_movie(lib.id, "Blade Runner 2049", 2017, "Replicant.");
+    db.upsert_media_item(&movie).await.unwrap();
+
+    let now = Utc::now();
+    let file = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: movie.id,
+        path: "/media/seek/Blade.Runner.2049.mkv".into(),
+        size_bytes: 80_000_000_000,
+        container: "mkv".into(),
+        duration_seconds: Some(9840.0),
+        bitrate_bps: Some(65_000_000),
+        modified_at: now,
+        created_at: now,
+    };
+    db.upsert_media_file(&file).await.unwrap();
+
+    let mtime = now.timestamp();
+    let cues = vec![
+        MkvCuePoint {
+            timestamp_ms: 0,
+            cluster_offset: 8192,
+        },
+        MkvCuePoint {
+            timestamp_ms: 4004,
+            cluster_offset: 32_000_000,
+        },
+        MkvCuePoint {
+            timestamp_ms: 8008,
+            cluster_offset: 64_000_000,
+        },
+    ];
+
+    db.upsert_media_seek_index(file.id, mtime, file.size_bytes, &cues)
+        .await
+        .unwrap();
+
+    // Exact (mtime, size) hit returns all cached cues.
+    let loaded = db
+        .get_media_seek_index(file.id, mtime, file.size_bytes)
+        .await
+        .unwrap();
+    assert_eq!(loaded, Some(cues.clone()));
+
+    // Stale mtime or file size returns None (seamless fallback to disk).
+    assert_eq!(
+        db.get_media_seek_index(file.id, mtime + 1, file.size_bytes)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        db.get_media_seek_index(file.id, mtime, file.size_bytes + 1)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Upserting empty cues removes the cached row.
+    db.upsert_media_seek_index(file.id, mtime, file.size_bytes, &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_media_seek_index(file.id, mtime, file.size_bytes)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Re-insert and verify ON DELETE CASCADE when media_file is deleted.
+    db.upsert_media_seek_index(file.id, mtime, file.size_bytes, &cues)
+        .await
+        .unwrap();
+    assert!(db.delete_media_file_by_path(&file.path).await.unwrap());
+    assert_eq!(
+        db.get_media_seek_index(file.id, mtime, file.size_bytes)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn user_night_mode_preference_defaults_true_and_round_trips() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let user = db
+        .create_user("alice", "Alice", "secret-pass", UserRole::Admin)
+        .await
+        .expect("create user");
+    assert!(user.show_night_mode_tracks);
+
+    let fetched = db
+        .get_user_by_id(user.id)
+        .await
+        .expect("get by id")
+        .expect("user exists");
+    assert!(fetched.show_night_mode_tracks);
+
+    let updated = db
+        .update_user_preferences(user.id, false)
+        .await
+        .expect("disable night mode tracks")
+        .expect("user exists");
+    assert!(!updated.show_night_mode_tracks);
+
+    let (session_user, _) = db
+        .get_user_session(user.id)
+        .await
+        .expect("get session")
+        .expect("session exists");
+    assert!(!session_user.show_night_mode_tracks);
+
+    let re_enabled = db
+        .update_user_preferences(user.id, true)
+        .await
+        .expect("re-enable night mode tracks")
+        .expect("user exists");
+    assert!(re_enabled.show_night_mode_tracks);
+
+    assert!(
+        db.update_user_preferences(Uuid::new_v4(), false)
+            .await
+            .expect("missing user")
+            .is_none()
+    );
+}

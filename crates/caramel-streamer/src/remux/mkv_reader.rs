@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackKind};
 
 // Top-level & Segment EBML IDs
 const ID_EBML: u32 = 0x1A45_DFA3;
@@ -92,6 +92,8 @@ pub enum MkvCodec {
     Aac,
     Ac3,
     Eac3,
+    /// DTS / DTS-HD MA / DTS:X (muxed as pure DTS Core `dtsc` only when explicitly enabled).
+    Dts,
     /// Opus produced by the server-side audio conversion (never read from an MKV track).
     Opus,
     Other(String),
@@ -106,17 +108,24 @@ impl MkvCodec {
             "A_AAC" => Self::Aac,
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
+            "A_DTS" => Self::Dts,
             other if other.starts_with("A_AAC/") => Self::Aac,
+            other if other.starts_with("A_DTS/") => Self::Dts,
             other => Self::Other(other.to_string()),
         }
     }
 
-    /// Returns `true` if this codec can be muxed directly into CMAF/fMP4.
+    /// Returns `true` if this codec can be muxed directly into CMAF/fMP4 for general players.
     pub fn is_fmp4_compatible(&self) -> bool {
         matches!(
             self,
             Self::H264 | Self::Hevc | Self::Aac | Self::Ac3 | Self::Eac3
         )
+    }
+
+    /// Returns `true` if this codec can be muxed into CMAF/fMP4 given `dts_core_passthrough`.
+    pub fn is_fmp4_compatible_with_dts(&self, dts_core_passthrough: bool) -> bool {
+        self.is_fmp4_compatible() || (dts_core_passthrough && matches!(self, Self::Dts))
     }
 }
 
@@ -189,14 +198,33 @@ pub struct MkvIndex {
 impl MkvIndex {
     /// Parses an MKV file's header, tracks, and cues from disk.
     pub fn open(path: &Path) -> CaramelResult<Self> {
+        Self::open_with_cached_cues(path, None)
+    }
+
+    /// Parses an MKV file's header and tracks from disk, reusing pre-loaded `Cues` from SQLite
+    /// when available so multi-gigabyte MKV files never require seeking to their tail.
+    pub fn open_with_cached_cues(
+        path: &Path,
+        cached_cues: Option<&[MkvCuePoint]>,
+    ) -> CaramelResult<Self> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
         let mut reader = BufReader::with_capacity(64 * 1024, file);
-        Self::parse(&mut reader, size)
+        Self::parse_with_cached_cues(&mut reader, size, cached_cues)
     }
 
     /// Parses an MKV stream's header, tracks, and cues.
     pub fn parse<R: Read + Seek>(reader: &mut R, file_size: u64) -> CaramelResult<Self> {
+        Self::parse_with_cached_cues(reader, file_size, None)
+    }
+
+    /// Parses an MKV stream's header and tracks, using `cached_cues` (when non-empty and
+    /// within the segment bounds) instead of reading `Cues` from the stream.
+    pub fn parse_with_cached_cues<R: Read + Seek>(
+        reader: &mut R,
+        file_size: u64,
+        cached_cues: Option<&[MkvCuePoint]>,
+    ) -> CaramelResult<Self> {
         seek_to(reader, 0)?;
 
         let mut found_ebml = false;
@@ -246,8 +274,23 @@ impl MkvIndex {
         let mut info_parsed = false;
         let mut tracks: Vec<MkvTrack> = Vec::new();
         let mut tracks_parsed = false;
-        let mut cues: Vec<CueEntry> = Vec::new();
-        let mut cues_parsed = false;
+        let (mut cues, mut cues_parsed) = match cached_cues {
+            Some(preloaded)
+                if !preloaded.is_empty()
+                    && preloaded.iter().all(|c| c.cluster_offset < segment_end) =>
+            {
+                let entries = preloaded
+                    .iter()
+                    .map(|c| CueEntry {
+                        timestamp_ms: c.timestamp_ms,
+                        cluster_offset: c.cluster_offset,
+                        track_number: 0,
+                    })
+                    .collect();
+                (entries, true)
+            }
+            _ => (Vec::new(), false),
+        };
         let mut first_cluster_offset: Option<u64> = None;
         let mut seek_targets: Vec<(u32, u64)> = Vec::new();
 
@@ -281,8 +324,10 @@ impl MkvIndex {
                 }
                 ID_CUES => {
                     let end = header.data_end(segment_end).unwrap_or(segment_end);
-                    cues = parse_cues(reader, end, segment_data_start, timestamp_scale)?;
-                    cues_parsed = true;
+                    if !cues_parsed {
+                        cues = parse_cues(reader, end, segment_data_start, timestamp_scale)?;
+                        cues_parsed = true;
+                    }
                     seek_to(reader, end)?;
                 }
                 ID_SEEK_HEAD => {
@@ -306,63 +351,70 @@ impl MkvIndex {
             }
         }
 
-        // Follow SeekHead pointers (including secondary SeekHeads) for Info, Tracks, and Cues.
-        let mut visited_seek_heads = Vec::new();
-        let mut idx = 0;
-        while idx < seek_targets.len() && idx < 64 {
-            let (target_id, abs_offset) = seek_targets[idx];
-            idx += 1;
-            if abs_offset >= segment_end {
-                continue;
-            }
-            match target_id {
-                ID_SEEK_HEAD if !visited_seek_heads.contains(&abs_offset) => {
-                    visited_seek_heads.push(abs_offset);
-                    seek_to(reader, abs_offset)?;
-                    if let Ok(h) = read_element_header(reader, segment_end)
-                        && h.id == ID_SEEK_HEAD
-                    {
-                        let end = h.data_end(segment_end).unwrap_or(segment_end);
-                        parse_seek_head(reader, end, segment_data_start, &mut seek_targets)?;
-                    }
+        // Follow SeekHead pointers (including secondary SeekHeads) only when Info, Tracks,
+        // or Cues are still missing. When Cues were pre-loaded from SQLite and Info/Tracks
+        // sit at the front of the file, this skips tail seeks completely.
+        if !info_parsed || !tracks_parsed || !cues_parsed {
+            let mut visited_seek_heads = Vec::new();
+            let mut idx = 0;
+            while idx < seek_targets.len() && idx < 64 {
+                if info_parsed && tracks_parsed && cues_parsed {
+                    break;
                 }
-                ID_INFO if !info_parsed => {
-                    seek_to(reader, abs_offset)?;
-                    if let Ok(h) = read_element_header(reader, segment_end)
-                        && h.id == ID_INFO
-                    {
-                        let end = h.data_end(segment_end).unwrap_or(segment_end);
-                        let (scale, dur) = parse_info(reader, end)?;
-                        if let Some(s) = scale {
-                            timestamp_scale = s;
+                let (target_id, abs_offset) = seek_targets[idx];
+                idx += 1;
+                if abs_offset >= segment_end {
+                    continue;
+                }
+                match target_id {
+                    ID_SEEK_HEAD if !visited_seek_heads.contains(&abs_offset) => {
+                        visited_seek_heads.push(abs_offset);
+                        seek_to(reader, abs_offset)?;
+                        if let Ok(h) = read_element_header(reader, segment_end)
+                            && h.id == ID_SEEK_HEAD
+                        {
+                            let end = h.data_end(segment_end).unwrap_or(segment_end);
+                            parse_seek_head(reader, end, segment_data_start, &mut seek_targets)?;
                         }
-                        if dur.is_some() {
-                            raw_duration = dur;
+                    }
+                    ID_INFO if !info_parsed => {
+                        seek_to(reader, abs_offset)?;
+                        if let Ok(h) = read_element_header(reader, segment_end)
+                            && h.id == ID_INFO
+                        {
+                            let end = h.data_end(segment_end).unwrap_or(segment_end);
+                            let (scale, dur) = parse_info(reader, end)?;
+                            if let Some(s) = scale {
+                                timestamp_scale = s;
+                            }
+                            if dur.is_some() {
+                                raw_duration = dur;
+                            }
+                            info_parsed = true;
                         }
-                        info_parsed = true;
                     }
-                }
-                ID_TRACKS if !tracks_parsed => {
-                    seek_to(reader, abs_offset)?;
-                    if let Ok(h) = read_element_header(reader, segment_end)
-                        && h.id == ID_TRACKS
-                    {
-                        let end = h.data_end(segment_end).unwrap_or(segment_end);
-                        tracks = parse_tracks(reader, end)?;
-                        tracks_parsed = true;
+                    ID_TRACKS if !tracks_parsed => {
+                        seek_to(reader, abs_offset)?;
+                        if let Ok(h) = read_element_header(reader, segment_end)
+                            && h.id == ID_TRACKS
+                        {
+                            let end = h.data_end(segment_end).unwrap_or(segment_end);
+                            tracks = parse_tracks(reader, end)?;
+                            tracks_parsed = true;
+                        }
                     }
-                }
-                ID_CUES if !cues_parsed => {
-                    seek_to(reader, abs_offset)?;
-                    if let Ok(h) = read_element_header(reader, segment_end)
-                        && h.id == ID_CUES
-                    {
-                        let end = h.data_end(segment_end).unwrap_or(segment_end);
-                        cues = parse_cues(reader, end, segment_data_start, timestamp_scale)?;
-                        cues_parsed = true;
+                    ID_CUES if !cues_parsed => {
+                        seek_to(reader, abs_offset)?;
+                        if let Ok(h) = read_element_header(reader, segment_end)
+                            && h.id == ID_CUES
+                        {
+                            let end = h.data_end(segment_end).unwrap_or(segment_end);
+                            cues = parse_cues(reader, end, segment_data_start, timestamp_scale)?;
+                            cues_parsed = true;
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
 
@@ -436,13 +488,23 @@ impl MkvIndex {
 
     /// Returns the primary fMP4-compatible audio track, if any.
     pub fn primary_audio_track(&self) -> Option<&MkvTrack> {
+        self.primary_audio_track_with_dts(false)
+    }
+
+    /// Returns the primary fMP4-compatible audio track, optionally allowing DTS Core (`dtsc`).
+    pub fn primary_audio_track_with_dts(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
         self.tracks
             .iter()
-            .find(|t| t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible() && t.is_default)
+            .find(|t| {
+                t.kind == TrackKind::Audio
+                    && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                    && t.is_default
+            })
             .or_else(|| {
-                self.tracks
-                    .iter()
-                    .find(|t| t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible())
+                self.tracks.iter().find(|t| {
+                    t.kind == TrackKind::Audio
+                        && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                })
             })
     }
 
@@ -2026,5 +2088,114 @@ mod tests {
             split_laced_frames(&ebml, 3).unwrap(),
             vec![&[1u8, 2][..], &[3u8, 4, 5][..], &[6u8][..]]
         );
+    }
+
+    #[test]
+    fn parse_with_cached_cues_skips_tail_seek_completely() {
+        /// Reader wrapper that records the highest byte offset ever read or sought to.
+        struct MaxOffsetReader<R> {
+            inner: R,
+            max_offset: std::rc::Rc<std::cell::Cell<u64>>,
+        }
+
+        impl<R: Read + Seek> Read for MaxOffsetReader<R> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                let pos = self.inner.stream_position()?;
+                if pos > self.max_offset.get() {
+                    self.max_offset.set(pos);
+                }
+                Ok(n)
+            }
+        }
+
+        impl<R: Seek> Seek for MaxOffsetReader<R> {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                let new_pos = self.inner.seek(pos)?;
+                if new_pos > self.max_offset.get() {
+                    self.max_offset.set(new_pos);
+                }
+                Ok(new_pos)
+            }
+        }
+
+        let mut info = ebml_uint(ID_TIMESTAMP_SCALE, 1_000_000);
+        info.extend(ebml(ID_DURATION, &8_000.0_f64.to_be_bytes()));
+        let info_el = ebml(ID_INFO, &info);
+
+        let mut entry = ebml_uint(ID_TRACK_NUMBER, 1);
+        entry.extend(ebml_uint(ID_TRACK_TYPE, 1));
+        entry.extend(ebml(ID_CODEC_ID, b"V_MPEGH/ISO/HEVC"));
+        let tracks_el = ebml(ID_TRACKS, &ebml(ID_TRACK_ENTRY, &entry));
+
+        // 1 MiB dummy cluster body simulating a multi-GB movie before tail Cues.
+        let cluster_el = ebml(ID_CLUSTER, &vec![0u8; 1024 * 1024]);
+
+        let make_seek_head = |cues_rel: u64| {
+            let mut seek_entry = ebml(ID_SEEK_ID, &ID_CUES.to_be_bytes());
+            seek_entry.extend(ebml(ID_SEEK_POSITION, &cues_rel.to_be_bytes()));
+            ebml(ID_SEEK_HEAD, &ebml(ID_SEEK, &seek_entry))
+        };
+        let sh_len = make_seek_head(0).len();
+        let cluster_rel = (sh_len + info_el.len() + tracks_el.len()) as u64;
+        let cues_rel = cluster_rel + cluster_el.len() as u64;
+        let seek_head_el = make_seek_head(cues_rel);
+        assert_eq!(seek_head_el.len(), sh_len);
+
+        let mut tp = ebml_uint(ID_CUE_TRACK, 1);
+        tp.extend(ebml_uint(ID_CUE_CLUSTER_POSITION, cluster_rel));
+        let mut pt = ebml_uint(ID_CUE_TIME, 0);
+        pt.extend(ebml(ID_CUE_TRACK_POSITIONS, &tp));
+        let cues_el = ebml(ID_CUES, &ebml(ID_CUE_POINT, &pt));
+
+        let mut segment = Vec::new();
+        segment.extend(&seek_head_el);
+        segment.extend(&info_el);
+        segment.extend(&tracks_el);
+        segment.extend(&cluster_el);
+        segment.extend(&cues_el);
+
+        let ebml_el = ebml(ID_EBML, &[]);
+        let seg_el = ebml(ID_SEGMENT, &segment);
+        let segment_data_start = (ebml_el.len() + (seg_el.len() - segment.len())) as u64;
+        let mut file = Vec::new();
+        file.extend(&ebml_el);
+        file.extend(&seg_el);
+        let file_size = file.len() as u64;
+        let cluster_abs = segment_data_start + cluster_rel;
+        let cues_abs = segment_data_start + cues_rel;
+
+        // 1. With cached cues: reader must NEVER seek anywhere near tail Cues!
+        let max_offset = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let mut reader = MaxOffsetReader {
+            inner: std::io::Cursor::new(file.clone()),
+            max_offset: std::rc::Rc::clone(&max_offset),
+        };
+        let cached = [MkvCuePoint {
+            timestamp_ms: 0,
+            cluster_offset: cluster_abs,
+        }];
+        let index =
+            MkvIndex::parse_with_cached_cues(&mut reader, file_size, Some(&cached)).expect("index");
+        assert!(index.has_native_cues);
+        assert_eq!(index.cues.len(), 1);
+        assert_eq!(index.cues[0].cluster_offset, cluster_abs);
+        assert!(
+            max_offset.get() < cues_abs,
+            "cached cues should skip tail seek (max_offset={}, cues_abs={cues_abs})",
+            max_offset.get()
+        );
+
+        // 2. Out-of-bounds cached cue falls back seamlessly to reading Cues from disk.
+        let stale = [MkvCuePoint {
+            timestamp_ms: 0,
+            cluster_offset: file_size + 9999,
+        }];
+        let mut cursor = std::io::Cursor::new(file);
+        let fallback = MkvIndex::parse_with_cached_cues(&mut cursor, file_size, Some(&stale))
+            .expect("fallback index");
+        assert!(fallback.has_native_cues);
+        assert_eq!(fallback.cues.len(), 1);
+        assert_eq!(fallback.cues[0].cluster_offset, cluster_abs);
     }
 }

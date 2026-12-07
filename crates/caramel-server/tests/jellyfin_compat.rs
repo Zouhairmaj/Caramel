@@ -1853,3 +1853,422 @@ async fn hdr10plus_film_is_offered_as_dolby_vision_to_dolby_vision_only_screens(
         }
     }
 }
+
+/// Dolby Vision films with an HDR10 base layer (Profile 7 `DOVIWithEL` and Profile 8.1
+/// `DOVIWithHDR10`) automatically route to clean HDR10 HLS (`&dv=hdr10`) when the client's
+/// `DeviceProfile` declares HDR10 support without any `DOVI*` range (`CAR-87`).
+#[tokio::test]
+async fn dv_hdr10_fallback_routes_hdr10_only_clients_to_clean_hdr10_hls() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_dv_profile = |dv_profile: Option<i32>| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Video {
+                    t.codec = "hevc".to_owned();
+                    t.hdr_format = Some(HdrFormat::DolbyVision);
+                    t.dv_profile = dv_profile;
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+
+    let profile = |condition: &str, value: &str| {
+        json!({
+            "DeviceProfile": {
+                "CodecProfiles": [{
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": condition,
+                        "Property": "VideoRangeType",
+                        "Value": value
+                    }]
+                }]
+            }
+        })
+        .to_string()
+    };
+
+    // 1. Profile 8.1 (DOVIWithHDR10): HDR10-only clients get `&dv=hdr10`, DV-capable & Infuse keep Direct Play.
+    set_dv_profile(Some(8)).await;
+    for (client, body, expect_hdr10_hls) in [
+        ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+        (
+            "DV-capable allow-list",
+            profile("EqualsAny", "SDR|HDR10|HLG|DOVIWithHDR10"),
+            false,
+        ),
+        (
+            "Android TV with DV 8.1 (rejects only P7)",
+            profile("NotEquals", "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"),
+            false,
+        ),
+        ("SDR-only allow-list", profile("EqualsAny", "SDR"), false),
+        (
+            "HDR10-only allow-list (Samsung / HDR10 TV)",
+            profile("EqualsAny", "SDR|HDR10|HLG"),
+            true,
+        ),
+        (
+            "HDR10 + HDR10+ allow-list without DV",
+            profile("EqualsAny", "SDR|HDR10|HDR10Plus|HLG"),
+            true,
+        ),
+        (
+            "Android TV rejecting all Dolby Vision (HDR10 supported)",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10",
+            ),
+            true,
+        ),
+    ] {
+        let (status, bytes) = send(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                .header("X-Emby-Token", &token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{client}");
+        let info: Value = serde_json::from_slice(&bytes).unwrap();
+        let src = &info["MediaSources"][0];
+        if expect_hdr10_hls {
+            assert_eq!(src["SupportsDirectPlay"], false, "{client}");
+            assert_eq!(src["SupportsDirectStream"], false, "{client}");
+            assert_eq!(src["SupportsTranscoding"], true, "{client}");
+            assert_eq!(src["TranscodingSubProtocol"], "hls", "{client}");
+            let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+            assert!(
+                url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                    && url.ends_with("&dv=hdr10"),
+                "{client}: {url}"
+            );
+        } else {
+            assert_eq!(src["SupportsDirectPlay"], true, "{client}");
+            assert!(src.get("TranscodingUrl").is_none(), "{client}");
+        }
+    }
+
+    // 2. Profile 7 (DOVIWithEL): HDR10-only client gets `&dv=hdr10` (takes priority over P7->8.1),
+    //    while DV 8.1-capable client still gets P7->8.1 (without `&dv=hdr10`).
+    set_dv_profile(Some(7)).await;
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile("EqualsAny", "SDR|HDR10|HLG")))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    let url = info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(url.ends_with("&dv=hdr10"), "P7 on HDR10-only TV: {url}");
+
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile(
+                "EqualsAny",
+                "SDR|HDR10|HLG|DOVIWithHDR10",
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    let url = info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        !url.contains("&dv=hdr10"),
+        "P7 on DV 8.1 TV must stay P7->8.1: {url}"
+    );
+
+    // 3. Profile 5 (no HDR10 base layer): HDR10-only client must NOT strip to HDR10.
+    set_dv_profile(Some(5)).await;
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile("EqualsAny", "SDR|HDR10|HLG")))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
+    assert!(info["MediaSources"][0].get("TranscodingUrl").is_none());
+}
+
+/// DTS-HD MA / DTS:X MKV films automatically route to pure-Rust HLS with `&dts_core=1` (0 % CPU
+/// EXSS stripping) when the client's `DeviceProfile.DirectPlayProfiles` lists `dts` WITHOUT
+/// `dtshd`/`dts-hd`/`dca-hd`, while clients supporting `dtshd` or sending no restricting profile
+/// keep Direct Play intact (`CAR-88`).
+#[tokio::test]
+async fn dts_hd_mkv_routes_dts_only_clients_to_dts_core_hls_and_keeps_direct_play_for_dtshd() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_audio_codec = |codec: &str| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        let codec = codec.to_owned();
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Audio {
+                    t.codec.clone_from(&codec);
+                    t.is_default = true;
+                    t.channels = Some(8);
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+
+    let dp_body = |audio_codec: Option<&str>| {
+        let mut entry = json!({
+            "Type": "Video",
+            "Container": "mkv,mp4",
+            "VideoCodec": "hevc,h264"
+        });
+        if let Some(ac) = audio_codec {
+            entry["AudioCodec"] = json!(ac);
+        }
+        json!({
+            "DeviceProfile": {
+                "DirectPlayProfiles": [entry]
+            }
+        })
+        .to_string()
+    };
+
+    for probed_codec in ["dts", "dts-hd", "dtshd", "dts:x"] {
+        set_audio_codec(probed_codec).await;
+
+        for (client, body, expect_dts_core_hls) in [
+            ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+            ("unrestricted AudioCodec", dp_body(None), false),
+            (
+                "Shield Pro / Kodi (supports dtshd)",
+                dp_body(Some("aac,ac3,eac3,dts,dtshd,truehd")),
+                false,
+            ),
+            (
+                "client listing dts-hd",
+                dp_body(Some("aac,ac3,eac3,dts,dts-hd")),
+                false,
+            ),
+            (
+                "browser / Apple TV (no dts at all)",
+                dp_body(Some("aac,ac3,eac3")),
+                false,
+            ),
+            (
+                "ARC / optical TV (dts without dtshd)",
+                dp_body(Some("aac,ac3,eac3,dts")),
+                true,
+            ),
+        ] {
+            let (status, bytes) = send(
+                &fx.app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                    .header("X-Emby-Token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{probed_codec} / {client}");
+            let info: Value = serde_json::from_slice(&bytes).unwrap();
+            let src = &info["MediaSources"][0];
+            if expect_dts_core_hls {
+                assert_eq!(
+                    src["SupportsDirectPlay"], false,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["SupportsDirectStream"], false,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["SupportsTranscoding"], true,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["TranscodingSubProtocol"], "hls",
+                    "{probed_codec} / {client}"
+                );
+                let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+                assert!(
+                    url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                        && url.ends_with("&dts_core=1"),
+                    "{probed_codec} / {client}: {url}"
+                );
+            } else {
+                assert_eq!(src["SupportsDirectPlay"], true, "{probed_codec} / {client}");
+                assert!(
+                    src.get("TranscodingUrl").is_none(),
+                    "{probed_codec} / {client}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn night_mode_virtual_audio_track_in_jellyfin_and_user_preference() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // 1. Default user has `show_night_mode_tracks = true`: Jellyfin `PlaybackInfo` exposes the
+    //    virtual Night Mode sibling for the 5.1 E-AC-3 track (stream_index 1 → virtual 1001).
+    let info = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    let streams = info["MediaSources"][0]["MediaStreams"].as_array().unwrap();
+    let virtual_stream = streams
+        .iter()
+        .find(|s| s["Index"] == 1001)
+        .expect("virtual Night Mode audio stream must be present");
+    assert_eq!(virtual_stream["Type"], "Audio");
+    assert_eq!(virtual_stream["Codec"], "opus");
+    assert_eq!(virtual_stream["Channels"], 2);
+    assert_eq!(virtual_stream["ChannelLayout"], "stereo");
+    assert_eq!(virtual_stream["IsDefault"], false);
+    assert_eq!(virtual_stream["DisplayTitle"], "FRE — Mode Nuit (2.0)");
+
+    // 2. Selecting the virtual Night Mode track (`AudioStreamIndex: 1001`) disables DirectPlay
+    //    and routes to pure-Rust HLS with `&audio_track=1&night=1`.
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "AudioStreamIndex": 1001 }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let night_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let src = &night_info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], false);
+    assert_eq!(src["SupportsDirectStream"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["TranscodingSubProtocol"], "hls");
+    assert_eq!(src["DefaultAudioStreamIndex"], 1001);
+    let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+    assert!(
+        url.contains("&audio_track=1&night=1"),
+        "expected &audio_track=1&night=1 in TranscodingUrl: {url}"
+    );
+
+    // 3. Web REST `/api/v1/media/{id}` also exposes the virtual Night Mode track.
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/v1/media/{}", fx.movie))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let web_detail: Value = serde_json::from_slice(&bytes).unwrap();
+    let web_audio = web_detail["audioTracks"].as_array().unwrap();
+    let web_night = web_audio
+        .iter()
+        .find(|t| t["nightMode"] == true)
+        .expect("virtual Night Mode track in Web REST");
+    assert!(web_night["id"].as_str().unwrap().ends_with(":night"));
+    assert_eq!(web_night["codec"], "opus");
+    assert_eq!(web_night["channels"], "2.0");
+    assert_eq!(web_night["title"], "FRE — Mode Nuit (2.0)");
+
+    // 4. Disabling `show_night_mode_tracks` via `PATCH /api/v1/users/me` hides it everywhere.
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/users/me")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "show_night_mode_tracks": false }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let updated_user: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(updated_user["show_night_mode_tracks"], false);
+
+    let hidden_jf = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    let hidden_streams = hidden_jf["MediaSources"][0]["MediaStreams"]
+        .as_array()
+        .unwrap();
+    assert!(
+        hidden_streams
+            .iter()
+            .all(|s| s["Index"].as_i64().unwrap() < 1000),
+        "virtual Night Mode track must be hidden when user disabled preference"
+    );
+
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/v1/media/{}", fx.movie))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hidden_web: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        hidden_web["audioTracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["nightMode"] != true),
+        "virtual Night Mode track must be hidden in Web REST when user disabled preference"
+    );
+}

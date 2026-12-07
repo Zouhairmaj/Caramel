@@ -151,6 +151,7 @@ struct Catalog<'s> {
     state: &'s AppState,
     server_id: String,
     progress: ProgressMap,
+    show_night_mode_tracks: bool,
     /// TV hierarchy, loaded once per request when needed.
     tv: Option<Tv>,
     /// Genres of every movie and series, loaded once per request when needed.
@@ -166,10 +167,16 @@ impl<'s> Catalog<'s> {
             .into_iter()
             .map(|p| (p.media_item_id, p))
             .collect();
+        let show_night_mode_tracks = state
+            .db
+            .get_user_by_id(user_id)
+            .await?
+            .is_none_or(|u| u.show_night_mode_tracks);
         Ok(Self {
             state,
             server_id: server_id(state),
             progress,
+            show_night_mode_tracks,
             tv: None,
             genres: None,
         })
@@ -389,6 +396,7 @@ impl<'s> Catalog<'s> {
             media,
             credits: detail.then_some(&credits[..]),
             genres: &genres,
+            show_night_mode_tracks: self.show_night_mode_tracks,
         }))
     }
 
@@ -804,7 +812,13 @@ async fn item_impl(state: &AppState, user_id: Uuid, raw_id: &str) -> ApiResult<B
     let id = parse_id(raw_id)?;
     if let Some(item) = state.db.get_media_item(id).await? {
         let mut catalog = Catalog::load(state, user_id).await?;
-        return catalog.dto(&item, true, true).await;
+        let dto = catalog.dto(&item, true, true).await?;
+        if matches!(item.kind, MediaKind::Movie | MediaKind::Episode)
+            && let Some(path) = dto.path.as_deref()
+        {
+            state.prewake.trigger(path);
+        }
+        return Ok(dto);
     }
     if let Some(library) = state.db.get_library(id).await? {
         let count = state.db.count_library_media_items(library.id).await?;

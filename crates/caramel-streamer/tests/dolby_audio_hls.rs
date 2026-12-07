@@ -444,3 +444,69 @@ fn assert_seamless_opus_51(source: &Path, dir: &Path) {
         "a 20 ms window lost the source signal (worst SNR {worst:.1} dB): gap, click or swapped channel"
     );
 }
+
+#[test]
+fn eac3_51_night_mode_outputs_stereo_opus_with_clean_decode() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3_night.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 6);
+
+    // 1. Standard Opus session advertises the virtual Night Mode rendition when enabled.
+    let standard = HlsSession::open_with_options(
+        &mkv,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            audio_to_opus: true,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(standard.supports_night_mode());
+    assert!(!standard.is_night_mode());
+    let advertised = standard.build_master_playlist_with_night_mode(
+        "media.m3u8",
+        true,
+        Some("FRE — Mode Nuit (2.0)"),
+        Some("fre"),
+    );
+    assert!(
+        advertised.contains("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\""),
+        "expected #EXT-X-MEDIA audio group in master playlist:\n{advertised}"
+    );
+    assert!(
+        advertised.contains("URI=\"media.m3u8?audio=opus&night=1\""),
+        "expected night=1 URI in master playlist:\n{advertised}"
+    );
+
+    // 2. Night Mode session downmixes 5.1 E-AC-3 to 2.0 stereo Opus with DRC + center boost.
+    let session = HlsSession::open_with_options(
+        &mkv,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            night_mode: true,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(session.converts_audio_to_opus());
+    assert!(session.is_night_mode());
+    assert!(
+        session
+            .build_master_playlist("media.m3u8")
+            .contains("media.m3u8?night=1")
+    );
+    let media_m3u8 = session.build_media_playlist("init.mp4", "");
+    assert!(media_m3u8.contains("init.mp4?night=1"));
+    assert!(media_m3u8.contains("seg_1.m4s?night=1"));
+
+    let out = dir.path().join("joined_night.mp4");
+    write_joined_stream(&session, &out);
+
+    let remuxed = audio_stream(&out);
+    assert_eq!(remuxed["codec_name"], "opus");
+    assert_eq!(
+        remuxed["channels"], 2,
+        "Night Mode must output 2.0 stereo: {remuxed}"
+    );
+    assert_decodes_cleanly(&out);
+}

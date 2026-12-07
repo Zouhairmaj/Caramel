@@ -88,6 +88,7 @@ pub fn parse_mp4<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
         duration_seconds,
         bitrate_bps,
         tracks,
+        cues: Vec::new(),
     })
 }
 

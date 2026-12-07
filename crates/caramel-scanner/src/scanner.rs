@@ -720,5 +720,12 @@ async fn persist_probed_file(
         .collect();
 
     db.replace_media_tracks(media_file_id, &tracks).await?;
+    db.upsert_media_seek_index(
+        media_file_id,
+        file.modified_at.timestamp(),
+        file.size_bytes,
+        &probe.cues,
+    )
+    .await?;
     Ok(())
 }

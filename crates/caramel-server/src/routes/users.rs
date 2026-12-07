@@ -10,7 +10,7 @@ use caramel_core::{User, UserRole};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::auth::AdminUser;
+use crate::auth::{AdminUser, AuthUser};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::auth::validate_new_password;
 use crate::state::AppState;
@@ -31,6 +31,12 @@ pub struct CreateUserRequest {
 #[derive(Debug, Deserialize)]
 pub struct ResetPasswordRequest {
     pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateUserPreferencesRequest {
+    #[serde(default, alias = "showNightModeTracks")]
+    pub show_night_mode_tracks: Option<bool>,
 }
 
 /// Usernames are typed on TV remotes and in Infuse: keep them to letters, digits, `.`, `-`, `_`.
@@ -140,6 +146,24 @@ pub async fn reset_password(
     } else {
         Err(ApiError::not_found("user not found"))
     }
+}
+
+/// `PATCH /api/v1/users/me` — update the signed-in user's own playback preferences
+/// (such as showing or hiding virtual Night Mode audio tracks).
+pub async fn update_me(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(payload): Json<UpdateUserPreferencesRequest>,
+) -> ApiResult<Json<User>> {
+    let show_night_mode_tracks = payload
+        .show_night_mode_tracks
+        .unwrap_or(user.show_night_mode_tracks);
+    let updated = state
+        .db
+        .update_user_preferences(user.id, show_night_mode_tracks)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user not found"))?;
+    Ok(Json(updated))
 }
 
 #[cfg(test)]
