@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use caramel_core::{CaramelError, CaramelResult, HdrFormat, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, HdrFormat, MkvCuePoint, TrackKind};
 use serde::{Deserialize, Serialize};
 
 /// Recognized media container based on magic bytes or extension.
@@ -50,6 +50,9 @@ pub struct ProbeResult {
     pub bitrate_bps: Option<i64>,
     /// Elementary streams in container order.
     pub tracks: Vec<ProbedTrack>,
+    /// Seekable keyframe `Cues` extracted from MKV headers (empty for MP4 or MKV without `Cues`).
+    #[serde(default)]
+    pub cues: Vec<MkvCuePoint>,
 }
 
 /// Elementary video, audio, or subtitle stream parsed from container headers.

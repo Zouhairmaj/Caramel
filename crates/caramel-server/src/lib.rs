@@ -11,6 +11,7 @@ pub mod logfile;
 pub mod login_limit;
 pub mod metadata;
 pub mod playback;
+pub mod prewake;
 pub mod request_log;
 pub mod routes;
 pub mod state;

@@ -45,6 +45,7 @@
 | **Interface web ultra-légère (-63 % JS initial)** | Code-splitting par route + chargement dynamique de `hls.js` (~123 Ko gzip au démarrage) | Chargement quasi instantané sur mobile et LAN lent | `v0.2.0-beta.3` |
 | **Paquet natif Synology DSM 7 (`.spk` ARMv8 & x86_64) + source de paquets officielle** | Zéro Docker requis sur les NAS modestes (`DS223j`, etc.), mises à jour directes depuis le Centre de paquets DSM | Jellyfin et Plex poussent de plus en plus vers Docker, trop lourd sur les NAS 1 Go RAM | `v0.1.0` |
 | **Zéro télémétrie serveur** | Aucun appel sortant non sollicité, pas de compte cloud obligatoire, pas de pubs ni de contenus tiers imposés | Plex impose un compte cloud, de la télémétrie et pousse ses propres contenus financés par la pub | `v0.1.0` |
+| **Mode Zéro-Spinup NAS (pré-réveil HDD prédictif, cache MKV `Cues` SQLite & ring buffer 4K)** | Pré-réveil HDD 4 Ko dédupliqué sur fiche film/épisode uniquement (`crates/caramel-server/src/prewake.rs`, `routes/media.rs`, `jellyfin/items.rs`), index binaire MKV `Cues` en SQLite (`0008_mkv_cues.sql`, `crates/caramel-probe/src/mkv.rs`, `crates/caramel-streamer/src/remux/mkv_reader.rs`), ring buffer borné 4 Mo (`CARAMEL_STREAM_READAHEAD_BYTES`, `crates/caramel-streamer/src/stream.rs`) | Les HDD du NAS restent en veille pendant la navigation, se réveillent dès l'ouverture d'une fiche, et le démarrage/seek HLS 4K évite tout seek en fin de fichier 80 Go | `v0.2.0` |
 
 ### Clients TV & Compatibilité
 
@@ -60,7 +61,6 @@
 ### Prochaines livraisons `0.2.0`
 - **`CAR-88` — Extraction Core DTS 5.1 à la volée (0 % CPU)** : découpage pur du substream `EXSS` depuis DTS-HD MA / DTS:X pour TV / barres de son ARC & optique.
 - **`CAR-89` — Mode Nuit / Voix claires par session** : piste audio virtuelle unifiée (Web + tous clients Jellyfin) avec boost du canal central et compression dynamique (DRC) à la volée, 0 octet disque.
-- **`CAR-90` — Mode Zéro-Spinup NAS** : pré-réveil HDD prédictif (`pread` 4 Ko à l'ouverture d'une fiche), cache d'index MKV `Cues` en SQLite (seek 4K < 5 ms), ring buffer de lissage 4K 150 Mbps.
 
 ### Planifié `0.3.0`
 - **`CAR-16` — Sous-titres PGS (canvas) & ASS avec polices MKV** : rendu fidèle sans jamais transcoder la vidéo + téléchargement par hash (remplace Bazarr).

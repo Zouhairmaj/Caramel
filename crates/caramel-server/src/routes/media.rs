@@ -100,6 +100,11 @@ pub async fn get_media_detail(
         .ok_or_else(|| ApiError::not_found("media item not found"))?;
 
     let files = state.db.list_media_files_for_item(item.id).await?;
+    if matches!(item.kind, MediaKind::Movie | MediaKind::Episode)
+        && let Some(file) = files.first()
+    {
+        state.prewake.trigger(&file.path);
+    }
     let file_ids: Vec<Uuid> = files.iter().map(|f| f.id).collect();
     let tracks_by_file = state.db.list_media_tracks_for_files(&file_ids).await?;
     let mut tracks = Vec::new();
