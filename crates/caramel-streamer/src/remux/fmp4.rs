@@ -82,7 +82,7 @@ pub struct Fmp4TrackConfig {
 impl Fmp4TrackConfig {
     /// Builds an [`Fmp4TrackConfig`] from a parsed [`MkvTrack`].
     pub fn from_mkv_track(track: &MkvTrack, track_id: u32) -> CaramelResult<Self> {
-        if !track.codec.is_fmp4_compatible() {
+        if !track.codec.is_fmp4_compatible_with_dts(true) {
             return Err(CaramelError::Validation(format!(
                 "codec {} is not directly fMP4-compatible",
                 track.codec_id
@@ -103,6 +103,7 @@ impl Fmp4TrackConfig {
                 let default_dur = match track.codec {
                     MkvCodec::Aac => 1024,
                     MkvCodec::Ac3 | MkvCodec::Eac3 => 1536,
+                    MkvCodec::Dts => 512,
                     MkvCodec::Opus => 960,
                     _ => track
                         .default_duration_ns
@@ -161,6 +162,7 @@ impl Fmp4TrackConfig {
             }
             MkvCodec::Ac3 => "ac-3".to_string(),
             MkvCodec::Eac3 => "ec-3".to_string(),
+            MkvCodec::Dts => "dtsc".to_string(),
             MkvCodec::Opus => "opus".to_string(),
             MkvCodec::Other(ref s) => s.clone(),
         }
@@ -746,6 +748,18 @@ fn write_stsd_box(
             write_box(&mut entry, *b"ec-3", |buf| {
                 write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
                 write_raw_box(buf, *b"dec3", &dec3);
+            });
+        }
+        MkvCodec::Dts => {
+            let ddts = if codec_config.len() >= 20 {
+                codec_config[..20].to_vec()
+            } else {
+                crate::remux::dts::DtsConfig::from_container(track.channels, track.sample_rate)
+                    .specific_box
+            };
+            write_box(&mut entry, *b"dtsc", |buf| {
+                write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
+                write_raw_box(buf, *b"ddts", &ddts);
             });
         }
         MkvCodec::Opus => {

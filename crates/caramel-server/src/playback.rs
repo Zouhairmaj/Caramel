@@ -51,6 +51,38 @@ pub fn is_dolby_audio_codec(codec: &str) -> bool {
     matches!(codec.to_ascii_lowercase().as_str(), "ac3" | "eac3" | "ec3")
 }
 
+/// Returns `true` for DTS / DTS-HD MA / DTS-HD HRA / DTS:X audio codecs (`CAR-88`).
+#[must_use]
+pub fn is_dts_audio_codec(codec: &str) -> bool {
+    let c = codec.trim().to_ascii_lowercase();
+    c == "dts"
+        || c == "dca"
+        || c == "dtsc"
+        || c == "dtshd"
+        || c == "dts-hd"
+        || c == "dts_hd"
+        || c == "dtsx"
+        || c == "dts:x"
+        || c == "dts-x"
+        || c.starts_with("dts-hd ")
+        || c.starts_with("dts_hd_")
+}
+
+/// Returns the default (or first) audio track of `file_id`, regardless of browser HLS compatibility.
+#[must_use]
+pub fn default_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&MediaTrack> {
+    let mut audio: Vec<&MediaTrack> = tracks
+        .iter()
+        .filter(|t| t.media_file_id == file_id && t.kind == TrackKind::Audio)
+        .collect();
+    audio.sort_by_key(|t| t.stream_index);
+    audio
+        .iter()
+        .find(|t| t.is_default)
+        .or_else(|| audio.first())
+        .copied()
+}
+
 /// Ranks how well a file plays through HLS: playable video counts most, then playable
 /// audio, and a Matroska file (the only container the remuxer reads) breaks ties.
 fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {

@@ -19,7 +19,7 @@ use super::items::load_media;
 use super::parse_id;
 use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticket};
 use crate::error::{ApiError, ApiResult};
-use crate::playback::hls_audio_track;
+use crate::playback::{default_audio_track, hls_audio_track, is_dts_audio_codec};
 use crate::routes::hls::is_truthy_query;
 use crate::routes::stream::stream_impl;
 use crate::state::{AppState, DvHlsMode};
@@ -133,6 +133,67 @@ const HDR10PLUS_TO_DV_QUERY: &str = "&dv=hdr10plus";
 /// Query added to the HLS `TranscodingUrl` of a Dolby Vision film (P7 or P8.1) stripped to
 /// clean HDR10 for clients that support HDR10 but not Dolby Vision (`CAR-87`).
 const HDR10_FALLBACK_QUERY: &str = "&dv=hdr10";
+
+/// Query added to the HLS `TranscodingUrl` of a DTS-HD MA / DTS:X film stripped on the fly to
+/// pure DTS 5.1 Core (`dtsc`) for TVs / soundbars that support `dts` without `dtshd` (`CAR-88`).
+const DTS_CORE_QUERY: &str = "&dts_core=1";
+
+/// Whether a Jellyfin `DeviceProfile` declares support for standard `dts` in its
+/// `DirectPlayProfiles` WITHOUT `dtshd` / `dts-hd` / `dca-hd` / `dtsx` (`CAR-88`).
+///
+/// Clients that send no `DeviceProfile`, no `DirectPlayProfiles`, an unrestricted (empty/omitted)
+/// `AudioCodec`, or explicitly list `dtshd`/`dts-hd`/`dca-hd`/`dtsx` return `false` and keep
+/// Direct Play intact. Clients that do not list `dts` at all also return `false`.
+pub(crate) fn device_profile_wants_dts_core(body: &Value) -> bool {
+    let Some(profile) = body_field(body, "DeviceProfile") else {
+        return false;
+    };
+    let Some(direct_play_profiles) =
+        body_field(profile, "DirectPlayProfiles").and_then(Value::as_array)
+    else {
+        return false;
+    };
+
+    let mut saw_video_profile = false;
+    let mut supports_dts = false;
+    let mut supports_dts_hd = false;
+
+    for dp in direct_play_profiles {
+        let is_video = match body_field(dp, "Type").and_then(Value::as_str) {
+            None => true,
+            Some(t) => t.eq_ignore_ascii_case("video"),
+        };
+        if !is_video {
+            continue;
+        }
+        saw_video_profile = true;
+
+        let Some(raw_codecs) = body_field(dp, "AudioCodec")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            // An empty/omitted AudioCodec allows all audio codecs (including DTS-HD MA).
+            return false;
+        };
+
+        for token in raw_codecs
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let c = token.to_ascii_lowercase();
+            match c.as_str() {
+                "dts" | "dca" | "dtsc" => supports_dts = true,
+                "dtshd" | "dts-hd" | "dts_hd" | "dca-hd" | "dtshdma" | "dts-hd ma"
+                | "dts-hd hra" | "dtsx" | "dts:x" | "dts-x" => supports_dts_hd = true,
+                _ => {}
+            }
+        }
+    }
+
+    saw_video_profile && supports_dts && !supports_dts_hd
+}
 
 /// The HEVC `VideoRangeType` conditions of a `DeviceProfile`: `(operator, values)` pairs.
 fn hevc_video_range_conditions(body: &Value) -> Vec<(String, Vec<String>)> {
@@ -282,6 +343,7 @@ pub async fn playback_info(
     let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
     let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);
     let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
+    let wants_dts_core = device_profile_wants_dts_core(&body);
 
     let sources: Vec<MediaSourceDto> = order_files(&files, &tracks)
         .into_iter()
@@ -308,8 +370,15 @@ pub async fn playback_info(
                     && matches!(t.dv_profile, Some(7 | 8))
             });
             // The remux copies one audio track; a file whose only audio it cannot copy
-            // (TrueHD, DTS) would play silent, so that one stays on Direct Play.
-            let remux_audio = hls_audio_track(f.id, &tracks);
+            // (TrueHD, DTS without dts_core) would play silent, so that one stays on Direct Play.
+            let primary_audio = default_audio_track(f.id, &tracks);
+            let extract_dts_core =
+                wants_dts_core && primary_audio.is_some_and(|t| is_dts_audio_codec(&t.codec));
+            let remux_audio = if extract_dts_core {
+                primary_audio
+            } else {
+                hls_audio_track(f.id, &tracks)
+            };
             let has_audio = tracks
                 .iter()
                 .any(|t| t.media_file_id == f.id && t.kind == TrackKind::Audio);
@@ -325,12 +394,13 @@ pub async fn playback_info(
             let strip_to_hdr10 = wants_hdr10_fallback && has_dv_hdr10_base;
             let convert_p7 = !strip_to_hdr10 && rejects_dv_p7 && is_dv_p7;
             let convert_hdr10plus = wants_hdr10plus_as_dv && is_hdr10plus;
-            if (strip_to_hdr10 || convert_p7 || convert_hdr10plus)
+            if (strip_to_hdr10 || convert_p7 || convert_hdr10plus || extract_dts_core)
                 && is_mkv
                 && (remux_audio.is_some() || !has_audio)
             {
                 // Serve our zero-transcode pure-Rust CMAF/HLS remux (clean HDR10 RPU strip,
-                // DV P7 -> 8.1 + L5 sanitize, or HDR10+ -> DV 8.1) instead of raw MKV.
+                // DV P7 -> 8.1 + L5 sanitize, HDR10+ -> DV 8.1, or DTS Core EXSS strip) instead
+                // of raw MKV.
                 //
                 // Announced exactly as Jellyfin 10.11 announces an HLS stream
                 // (`MediaInfoHelper.SetDeviceSpecificData`): no Direct Play, no Direct Stream,
@@ -345,11 +415,12 @@ pub async fn playback_info(
                 } else {
                     ""
                 };
+                let dts_query = if extract_dts_core { DTS_CORE_QUERY } else { "" };
                 dto.supports_direct_play = false;
                 dto.supports_direct_stream = false;
                 dto.supports_transcoding = true;
                 dto.transcoding_url = Some(format!(
-                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{dv_query}",
+                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{dv_query}{dts_query}",
                     jf_id(item.id),
                     jf_id(f.id),
                 ));
@@ -467,9 +538,11 @@ pub async fn video_hls(
     let dv_param = query_value(&uri, "dv");
     let fix_l5 = is_truthy_query(query_value(&uri, "dv_fix_l5").as_deref());
     let cm29 = is_truthy_query(query_value(&uri, "dv_cm29").as_deref());
+    let dts_core = is_truthy_query(query_value(&uri, "dts_core").as_deref());
     let dv_mode = DvHlsMode::from_query(dv_param.as_deref(), fix_l5, cm29);
     let session =
-        crate::routes::hls::resolve_or_open_session(&state, target, false, dv_mode).await?;
+        crate::routes::hls::resolve_or_open_session(&state, target, false, dv_mode, dts_core)
+            .await?;
     let suffix = uri
         .query()
         .filter(|q| !q.is_empty())
@@ -488,8 +561,9 @@ pub async fn video_hls(
             } else {
                 raw.lines()
                     .map(|line| {
-                        if line.ends_with(".m4s") {
-                            format!("{line}{suffix}")
+                        let base = line.split('?').next().unwrap_or(line);
+                        if base.ends_with(".m4s") {
+                            format!("{base}{suffix}")
                         } else {
                             line.to_owned()
                         }

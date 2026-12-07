@@ -2023,3 +2023,121 @@ async fn dv_hdr10_fallback_routes_hdr10_only_clients_to_clean_hdr10_hls() {
     assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
     assert!(info["MediaSources"][0].get("TranscodingUrl").is_none());
 }
+
+/// DTS-HD MA / DTS:X MKV films automatically route to pure-Rust HLS with `&dts_core=1` (0 % CPU
+/// EXSS stripping) when the client's `DeviceProfile.DirectPlayProfiles` lists `dts` WITHOUT
+/// `dtshd`/`dts-hd`/`dca-hd`, while clients supporting `dtshd` or sending no restricting profile
+/// keep Direct Play intact (`CAR-88`).
+#[tokio::test]
+async fn dts_hd_mkv_routes_dts_only_clients_to_dts_core_hls_and_keeps_direct_play_for_dtshd() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_audio_codec = |codec: &str| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        let codec = codec.to_owned();
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Audio {
+                    t.codec.clone_from(&codec);
+                    t.is_default = true;
+                    t.channels = Some(8);
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+
+    let dp_body = |audio_codec: Option<&str>| {
+        let mut entry = json!({
+            "Type": "Video",
+            "Container": "mkv,mp4",
+            "VideoCodec": "hevc,h264"
+        });
+        if let Some(ac) = audio_codec {
+            entry["AudioCodec"] = json!(ac);
+        }
+        json!({
+            "DeviceProfile": {
+                "DirectPlayProfiles": [entry]
+            }
+        })
+        .to_string()
+    };
+
+    for probed_codec in ["dts", "dts-hd", "dtshd", "dts:x"] {
+        set_audio_codec(probed_codec).await;
+
+        for (client, body, expect_dts_core_hls) in [
+            ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+            ("unrestricted AudioCodec", dp_body(None), false),
+            (
+                "Shield Pro / Kodi (supports dtshd)",
+                dp_body(Some("aac,ac3,eac3,dts,dtshd,truehd")),
+                false,
+            ),
+            (
+                "client listing dts-hd",
+                dp_body(Some("aac,ac3,eac3,dts,dts-hd")),
+                false,
+            ),
+            (
+                "browser / Apple TV (no dts at all)",
+                dp_body(Some("aac,ac3,eac3")),
+                false,
+            ),
+            (
+                "ARC / optical TV (dts without dtshd)",
+                dp_body(Some("aac,ac3,eac3,dts")),
+                true,
+            ),
+        ] {
+            let (status, bytes) = send(
+                &fx.app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                    .header("X-Emby-Token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{probed_codec} / {client}");
+            let info: Value = serde_json::from_slice(&bytes).unwrap();
+            let src = &info["MediaSources"][0];
+            if expect_dts_core_hls {
+                assert_eq!(
+                    src["SupportsDirectPlay"], false,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["SupportsDirectStream"], false,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["SupportsTranscoding"], true,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["TranscodingSubProtocol"], "hls",
+                    "{probed_codec} / {client}"
+                );
+                let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+                assert!(
+                    url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                        && url.ends_with("&dts_core=1"),
+                    "{probed_codec} / {client}: {url}"
+                );
+            } else {
+                assert_eq!(src["SupportsDirectPlay"], true, "{probed_codec} / {client}");
+                assert!(
+                    src.get("TranscodingUrl").is_none(),
+                    "{probed_codec} / {client}"
+                );
+            }
+        }
+    }
+}

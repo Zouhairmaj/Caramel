@@ -20,6 +20,7 @@ use crate::remux::dolby_vision::{
     DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, DvSanitizeConfig, DvSanitizeTransform,
     parse_hvcc_nal_length_size,
 };
+use crate::remux::dts::{self, DtsConfig};
 use crate::remux::fmp4::{
     DolbyVisionHlsSignal, Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment,
     build_media_segment, dolby_vision_hls_signal,
@@ -63,10 +64,10 @@ impl SourceIndex {
         }
     }
 
-    fn primary_audio_track(&self) -> Option<&MkvTrack> {
+    fn primary_audio_track(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
         match self {
-            Self::Mkv(i) => i.primary_audio_track(),
-            Self::Mp4(i) => i.primary_audio_track(),
+            Self::Mkv(i) => i.primary_audio_track_with_dts(dts_core_passthrough),
+            Self::Mp4(i) => i.primary_audio_track_with_dts(dts_core_passthrough),
         }
     }
 
@@ -126,6 +127,10 @@ impl SourceIndex {
 /// Query string added to every playlist URI of a session that converts its audio to Opus, so
 /// players that resolve `media.m3u8`, `init.mp4` and `seg_N.m4s` relatively stay in that mode.
 pub const OPUS_AUDIO_QUERY: &str = "?audio=opus";
+
+/// Query string added to every playlist URI of a session that extracts pure DTS 5.1 Core (`dtsc`)
+/// from a DTS-HD MA / DTS:X track (`CAR-88`).
+pub const DTS_CORE_QUERY: &str = "?dts_core=1";
 
 /// Default target HLS segment duration in seconds (aligned to MKV Cue keyframe boundaries).
 pub const DEFAULT_TARGET_SEGMENT_DURATION_SECS: f64 = 4.0;
@@ -190,6 +195,10 @@ pub struct HlsOptions {
     /// cannot read HDR10+). The picture itself is never re-encoded. Ignored for a track that
     /// already carries Dolby Vision or is not HEVC.
     pub hdr10plus_to_dv81: bool,
+    /// When `true`, allows muxing a DTS / DTS-HD MA / DTS:X track into CMAF/fMP4 (`dtsc`) by
+    /// stripping the `EXSS` extension substream on the fly (0 % CPU) to produce standard DTS 5.1
+    /// Core frames (`CAR-88`). Defaults to `false` because web browsers cannot decode `dtsc`.
+    pub dts_core_passthrough: bool,
 }
 
 impl Default for HlsOptions {
@@ -200,6 +209,7 @@ impl Default for HlsOptions {
             dv_sanitize: None,
             audio_to_opus: false,
             hdr10plus_to_dv81: false,
+            dts_core_passthrough: false,
         }
     }
 }
@@ -233,6 +243,8 @@ pub struct HlsSession {
     transform: Arc<dyn FrameTransform>,
     /// Set when the primary audio track is converted to Opus: its MKV track number and layout.
     opus_audio: Option<(u64, OpusLayout)>,
+    /// Set when the primary audio track is a DTS / DTS-HD track stripped to pure DTS Core (`dtsc`).
+    dts_core_track: Option<u64>,
 }
 
 impl HlsSession {
@@ -287,6 +299,7 @@ impl HlsSession {
             options.target_segment_duration_secs,
             transform,
             options.audio_to_opus,
+            options.dts_core_passthrough,
             generated_dv_config,
         )
     }
@@ -311,6 +324,7 @@ impl HlsSession {
             config.target_segment_duration_secs,
             config.transform,
             false,
+            false,
             None,
         )
     }
@@ -321,6 +335,7 @@ impl HlsSession {
         target_segment_duration_secs: f64,
         transform: Arc<dyn FrameTransform>,
         audio_to_opus: bool,
+        dts_core_passthrough: bool,
         generated_dv_config: Option<Vec<u8>>,
     ) -> CaramelResult<Self> {
         let mut tracks = Vec::new();
@@ -335,7 +350,7 @@ impl HlsSession {
             tracks.push(config);
             next_track_id += 1;
         }
-        if let Some(audio) = index.primary_audio_track() {
+        if let Some(audio) = index.primary_audio_track(dts_core_passthrough) {
             tracks.push(Fmp4TrackConfig::from_mkv_track(audio, next_track_id)?);
         }
 
@@ -385,6 +400,18 @@ impl HlsSession {
             }
         }
 
+        let mut dts_core_track = None;
+        if let Some(audio) = tracks.iter_mut().find(|t| t.codec == MkvCodec::Dts) {
+            let dts_cfg = probe_first_dts_access_unit(path, &index, &segments, audio)
+                .unwrap_or_else(|| DtsConfig::from_container(audio.channels, audio.sample_rate));
+            audio.codec_private = dts_cfg.specific_box;
+            audio.channels = dts_cfg.channels;
+            audio.sample_rate = dts_cfg.sample_rate;
+            audio.timescale = dts_cfg.sample_rate;
+            audio.default_duration_ticks = dts_cfg.samples_per_frame;
+            dts_core_track = Some(audio.mkv_track_number);
+        }
+
         Ok(Self {
             path: path.to_path_buf(),
             index,
@@ -392,6 +419,7 @@ impl HlsSession {
             segments,
             transform,
             opus_audio,
+            dts_core_track,
         })
     }
 
@@ -452,8 +480,7 @@ impl HlsSession {
             out,
             "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{resolution_attr},CODECS=\"{codecs}\"{dolby_vision_attr}"
         );
-        out.push_str(media_playlist_uri);
-        out.push_str(self.uri_query());
+        out.push_str(&append_session_query(media_playlist_uri, self.uri_query()));
         out.push('\n');
         out
     }
@@ -478,10 +505,18 @@ impl HlsSession {
         self.opus_audio.is_some()
     }
 
+    /// Returns `true` when this session extracts pure DTS Core (`dtsc`) from a DTS/DTS-HD track.
+    #[must_use]
+    pub fn extracts_dts_core(&self) -> bool {
+        self.dts_core_track.is_some()
+    }
+
     /// Query string to append to playlist URIs so relative requests keep this session's mode.
     fn uri_query(&self) -> &'static str {
         if self.opus_audio.is_some() {
             OPUS_AUDIO_QUERY
+        } else if self.dts_core_track.is_some() {
+            DTS_CORE_QUERY
         } else {
             ""
         }
@@ -504,7 +539,8 @@ impl HlsSession {
         out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
         out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
         let query = self.uri_query();
-        let _ = writeln!(out, "#EXT-X-MAP:URI=\"{init_uri}{query}\"");
+        let resolved_init = append_session_query(init_uri, query);
+        let _ = writeln!(out, "#EXT-X-MAP:URI=\"{resolved_init}\"");
 
         for seg in &self.segments {
             let _ = writeln!(out, "#EXTINF:{:.3},", seg.duration_secs);
@@ -576,8 +612,61 @@ impl HlsSession {
             )?);
         }
 
+        if let Some(dts_track) = self.dts_core_track {
+            // Strip EXSS extension substreams in-place (0 % CPU, zero allocation) so every
+            // muxed sample is a pure DTS 5.1 Core frame.
+            for frame in &mut frames {
+                if frame.track_number == dts_track
+                    && let Some(core_len) = dts::extract_dts_core(&frame.data).map(<[u8]>::len)
+                {
+                    frame.data.truncate(core_len);
+                }
+            }
+        }
+
         build_media_segment(&self.tracks, frames, segment_index, self.transform.as_ref())
     }
+}
+
+/// Appends a session query string (e.g. `?dts_core=1` or `?audio=opus`) to `uri` without
+/// duplicating the parameter or introducing a second `?`.
+fn append_session_query(uri: &str, query: &str) -> String {
+    if query.is_empty() {
+        return uri.to_owned();
+    }
+    let param = query.trim_start_matches('?');
+    if uri.contains(param) {
+        return uri.to_owned();
+    }
+    let sep = if uri.contains('?') { '&' } else { '?' };
+    format!("{uri}{sep}{param}")
+}
+
+/// Reads the first access unit of a DTS / DTS-HD track and parses its DTS Core header to build
+/// the `ddts` box. Returns `None` if no valid DTS Core syncframe is found early in the file.
+fn probe_first_dts_access_unit(
+    path: &Path,
+    index: &SourceIndex,
+    segments: &[HlsSegmentInfo],
+    track: &Fmp4TrackConfig,
+) -> Option<DtsConfig> {
+    let first = segments.first()?;
+    let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let frames = index
+        .read_frames(
+            &mut reader,
+            offset,
+            0,
+            first.start_ms.saturating_add(2_000),
+            &[track.mkv_track_number],
+        )
+        .ok()?;
+    frames
+        .iter()
+        .take(8)
+        .find_map(|f| dts::parse_access_unit(&f.data))
 }
 
 /// Reads the first access unit of an AC-3 / E-AC-3 track and parses its syncframe header.

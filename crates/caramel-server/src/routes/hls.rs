@@ -42,6 +42,10 @@ pub struct HlsQuery {
     /// `1` / `true`: downgrade CMv4.0 extension metadata to CMv2.9 for older Dolby Vision TVs.
     #[serde(default)]
     dv_cm29: Option<String>,
+    /// `1` / `true`: extract pure DTS 5.1 Core (`dtsc`) from DTS-HD MA / DTS:X tracks at 0 % CPU
+    /// for TVs / soundbars that support `dts` without `dtshd` (`CAR-88`).
+    #[serde(default)]
+    dts_core: Option<String>,
 }
 
 pub(crate) fn is_truthy_query(value: Option<&str>) -> bool {
@@ -62,6 +66,10 @@ impl HlsQuery {
             is_truthy_query(self.dv_fix_l5.as_deref()),
             is_truthy_query(self.dv_cm29.as_deref()),
         )
+    }
+
+    fn dts_core_passthrough(&self) -> bool {
+        is_truthy_query(self.dts_core.as_deref())
     }
 }
 
@@ -112,7 +120,9 @@ pub async fn hls_master(
     method: axum::http::Method,
 ) -> ApiResult<Response> {
     let dv_mode = query.dv_mode();
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), dv_mode).await?;
+    let dts_core = query.dts_core_passthrough();
+    let session =
+        resolve_or_open_session(&state, id, query.audio_to_opus(), dv_mode, dts_core).await?;
     // The master playlist is fetched once per playback (a HEAD probe is not one).
     if method != axum::http::Method::HEAD {
         tracing::info!(
@@ -120,6 +130,7 @@ pub async fn hls_master(
             mode = "hls",
             audio_opus = query.audio_to_opus(),
             dv_mode = ?dv_mode,
+            dts_core,
             "playback start"
         );
     }
@@ -139,7 +150,14 @@ pub async fn hls_media(
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let dv_mode = query.dv_mode();
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), dv_mode).await?;
+    let session = resolve_or_open_session(
+        &state,
+        id,
+        query.audio_to_opus(),
+        dv_mode,
+        query.dts_core_passthrough(),
+    )
+    .await?;
     if let Some(param) = dv_mode.query_param() {
         let playlist =
             append_playlist_query_param(session.build_media_playlist("init.mp4", ""), param);
@@ -155,8 +173,14 @@ pub async fn hls_init(
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session =
-        resolve_or_open_session(&state, id, query.audio_to_opus(), query.dv_mode()).await?;
+    let session = resolve_or_open_session(
+        &state,
+        id,
+        query.audio_to_opus(),
+        query.dv_mode(),
+        query.dts_core_passthrough(),
+    )
+    .await?;
     serve_hls_init_session(session).await.map_err(map_hls_error)
 }
 
@@ -167,8 +191,14 @@ pub async fn hls_segment(
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let segment_index = parse_segment_index(&segment)?;
-    let session =
-        resolve_or_open_session(&state, id, query.audio_to_opus(), query.dv_mode()).await?;
+    let session = resolve_or_open_session(
+        &state,
+        id,
+        query.audio_to_opus(),
+        query.dv_mode(),
+        query.dts_core_passthrough(),
+    )
+    .await?;
     serve_hls_segment_session(session, segment_index)
         .await
         .map_err(map_hls_error)
@@ -191,6 +221,7 @@ pub(crate) async fn resolve_or_open_session(
     id: Uuid,
     audio_to_opus: bool,
     dv_mode: DvHlsMode,
+    dts_core: bool,
 ) -> ApiResult<Arc<HlsSession>> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
     // For an item with several versions, play the one whose audio HLS can carry.
@@ -291,6 +322,7 @@ pub(crate) async fn resolve_or_open_session(
         modified_nanos,
         audio_to_opus,
         dv_mode: effective_dv_mode,
+        dts_core,
     };
 
     {
@@ -305,6 +337,7 @@ pub(crate) async fn resolve_or_open_session(
         dv_sanitize,
         audio_to_opus,
         hdr10plus_to_dv81,
+        dts_core_passthrough: dts_core,
         ..HlsOptions::default()
     };
     let modified_secs = metadata

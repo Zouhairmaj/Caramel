@@ -185,9 +185,14 @@ impl Mp4Index {
 
     /// Returns the primary fMP4-compatible audio track, if any.
     pub fn primary_audio_track(&self) -> Option<&MkvTrack> {
-        self.tracks
-            .iter()
-            .find(|t| t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible())
+        self.primary_audio_track_with_dts(false)
+    }
+
+    /// Returns the primary fMP4-compatible audio track, optionally allowing DTS Core (`dtsc`).
+    pub fn primary_audio_track_with_dts(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
+        self.tracks.iter().find(|t| {
+            t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+        })
     }
 
     /// Reads the frames of `track_numbers` for `[start_ms, end_ms)`.
@@ -569,7 +574,7 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
                 .find_map(|k| child(children, k))
                 .map(<[u8]>::to_vec);
         }
-        b"mp4a" | b"ac-3" | b"ec-3" => {
+        b"mp4a" | b"ac-3" | b"ec-3" | b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" => {
             let version = be16(body, 8).unwrap_or(0);
             track.channels = be16(body, 16);
             track.bit_depth = be16(body, 18);
@@ -594,9 +599,15 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
                         .map(<[u8]>::to_vec)
                         .unwrap_or_default();
                 }
-                _ => {
+                b"ec-3" => {
                     track.codec = MkvCodec::Eac3;
                     track.codec_private = child(children, b"dec3")
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default();
+                }
+                _ => {
+                    track.codec = MkvCodec::Dts;
+                    track.codec_private = child(children, b"ddts")
                         .map(<[u8]>::to_vec)
                         .unwrap_or_default();
                 }
