@@ -3,19 +3,25 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
-## 0.2.0 bêta 7 — 2026-12-07 — Caramel 0.2.0 bêta 7
+## 0.2.0 bêta 7 — 2026-12-07 — Mode Nuit pour le son, le DTS sur plus d'appareils et un Dolby Vision plus propre
 
-Version 0.2.0 bêta 7 de Caramel.
+Regardez tard le soir sans réveiller toute la maison, lisez les films DTS-HD et DTS:X sur les appareils qui ne connaissent que le DTS simple, et profitez d'une image propre sur les écrans HDR10.
 
 ### Nouveautés
 
-- Per-session Night Mode / Clear Dialogue virtual audio track (CAR-89) (#108)
-- Extract DTS 5.1 Core on the fly from DTS-HD MA / DTS:X (CAR-88) (#107)
-- On-the-fly Dolby Vision sanitizer (L5 crop, CMv4.0 -> CMv2.9, HDR10 fallback) (CAR-87) (#105)
+- Mode Nuit : les films et séries avec un son Dolby Digital ou Dolby Digital Plus reçoivent une piste audio en plus, par exemple « Français — Mode Nuit (2.0) ». Elle passe en stéréo, rend les voix plus claires et adoucit les scènes trop fortes. Elle se choisit comme une autre piste audio ; l'image n'est pas touchée. (#108)
+- Les films DTS-HD MA et DTS:X se lisent maintenant sur les appareils qui acceptent le DTS simple mais pas le DTS-HD : Caramel leur envoie le cœur DTS 5.1 de la piste. Les appareils compatibles DTS-HD gardent la piste complète. (#107)
+- Les films Dolby Vision avec une base HDR10 se lisent en HDR10 propre sur les écrans qui acceptent le HDR10 mais pas le Dolby Vision. (#105)
 
 ### Améliorations
 
-- Zero-spinup HDD pre-wake, SQLite MKV Cues cache & 4K ring buffer (CAR-90) (#106)
+- Ouvrir la fiche d'un film ou d'un épisode réveille le disque du NAS à l'avance : la lecture démarre plus vite quand le disque dormait. (#106)
+- Les fichiers MKV ajoutés ou modifiés à partir de maintenant s'ouvrent et se parcourent plus vite, car Caramel retient où se trouve chaque partie du fichier. (#106)
+- Lecture plus fluide des films 4K à fort débit grâce à une petite mémoire tampon de lecture. (#106)
+
+### Corrections
+
+- Le passage du Dolby Vision profil 7 au 8.1 ne laisse plus de bandes grises ou teintées au-dessus et en dessous de l'image. (#105)
 
 ## 0.2.0 bêta 6 — 2026-12-07 — Parcourir par genre, badges Dolby Atmos et HDR10+ sur les écrans Dolby Vision
 
