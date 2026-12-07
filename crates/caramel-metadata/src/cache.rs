@@ -145,7 +145,6 @@ impl ArtworkCache {
         let write_result = (|| -> std::io::Result<()> {
             let mut file = File::create(&tmp_path)?;
             file.write_all(webp_bytes)?;
-            file.sync_all()?;
             Ok(())
         })();
 
@@ -171,7 +170,7 @@ pub fn encode_resized_webp(bytes: &[u8], max_width: u32) -> CaramelResult<Vec<u8
     })?;
 
     let resized = if img.width() > max_width {
-        img.resize(max_width, u32::MAX, FilterType::Lanczos3)
+        img.resize(max_width, u32::MAX, FilterType::CatmullRom)
     } else {
         img
     };

@@ -1,19 +1,70 @@
 //! Metadata enrichment integration (`caramel-metadata`) and TMDB API key persistence.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use caramel_core::{CaramelResult, Library, MediaItem, MediaKind};
 use caramel_db::Database;
 use caramel_metadata::{
     ArtworkKind, MetadataResolver, MetadataSource, ResolvedMetadata, TmdbClient, TmdbConfig,
-    discover_episode_thumb, find_movie_nfo, find_series_nfo, parse_nfo_file,
+    discover_episode_thumb_in_dir, find_movie_nfo, find_series_nfo, index_directory_files,
+    parse_nfo_file,
 };
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use tracing::{info, warn};
+use uuid::Uuid;
 
 const TMDB_KEY_FILENAME: &str = ".tmdb_api_key";
+
+/// How long to suppress repeat TMDB lookups for items that returned no match or missing fields.
+const NEGATIVE_CACHE_TTL_HOURS: i64 = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum NegativeCacheKind {
+    Metadata,
+    ReleaseDate,
+    EpisodeStill,
+}
+
+type NegativeCacheMap = HashMap<(Uuid, NegativeCacheKind), DateTime<Utc>>;
+
+fn negative_cache() -> &'static Mutex<NegativeCacheMap> {
+    static CACHE: OnceLock<Mutex<NegativeCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn is_negatively_cached(media_id: Uuid, kind: NegativeCacheKind) -> bool {
+    let mut map = negative_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (media_id, kind);
+    if let Some(&recorded_at) = map.get(&key) {
+        if Utc::now() - recorded_at < Duration::hours(NEGATIVE_CACHE_TTL_HOURS) {
+            return true;
+        }
+        map.remove(&key);
+    }
+    false
+}
+
+fn record_negative_cache(media_id: Uuid, kind: NegativeCacheKind) {
+    let mut map = negative_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.insert((media_id, kind), Utc::now());
+}
+
+/// Clear the in-memory metadata negative cache so previously unmatched items are retried
+/// on the next enrichment pass (called automatically when TMDB settings change).
+pub fn clear_metadata_negative_cache() {
+    let mut map = negative_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.clear();
+}
 
 /// Load the configured TMDB API key, preferring `<data_dir>/.tmdb_api_key` and falling back
 /// to `CARAMEL_TMDB_API_KEY` or `TMDB_API_KEY` environment variables.
@@ -57,6 +108,7 @@ pub fn save_tmdb_api_key(data_dir: &Path, raw_key: &str) -> CaramelResult<bool> 
         if key_path.exists() {
             fs::remove_file(&key_path)?;
         }
+        clear_metadata_negative_cache();
         return Ok(is_tmdb_configured(data_dir));
     }
 
@@ -82,6 +134,7 @@ pub fn save_tmdb_api_key(data_dir: &Path, raw_key: &str) -> CaramelResult<bool> 
         file.write_all(trimmed.as_bytes())?;
     }
 
+    clear_metadata_negative_cache();
     Ok(true)
 }
 
@@ -230,6 +283,11 @@ fn has_existing_metadata(item: &MediaItem, tmdb_configured: bool) -> bool {
 /// repeat scans stay fast. Errors on individual items are logged and skipped so a single
 /// malformed `.nfo` or corrupt image never breaks a library scan.
 pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir: &Path) {
+    // Share the per-library scan lock with `caramel_scanner::scan_library` so a concurrent
+    // scan cannot overwrite TMDB metadata (or vice versa) with a stale `MediaItem` snapshot.
+    let lock = caramel_scanner::library_scan_lock(library.id);
+    let _guard = lock.lock().await;
+
     let tmdb_configured = is_tmdb_configured(data_dir);
     let resolver = match build_metadata_resolver(data_dir) {
         Ok(r) => r,
@@ -259,6 +317,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             skipped_count += 1;
             // Items enriched before release dates were stored get theirs on the next scan.
             if item.release_date.is_none()
+                && !is_negatively_cached(item.id, NegativeCacheKind::ReleaseDate)
                 && backfill_release_date(db, &resolver, library, item).await
             {
                 dated_count += 1;
@@ -266,6 +325,12 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             continue;
         }
 
+        if is_negatively_cached(item.id, NegativeCacheKind::Metadata) {
+            skipped_count += 1;
+            continue;
+        }
+
+        let item_id = item.id;
         let resolved = match item.kind {
             MediaKind::Movie => resolve_movie_item(db, &resolver, &item).await,
             MediaKind::Series => resolve_series_item(db, &resolver, library, &item).await,
@@ -273,6 +338,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         };
 
         let Some(meta) = resolved else {
+            record_negative_cache(item_id, NegativeCacheKind::Metadata);
             continue;
         };
 
@@ -283,13 +349,22 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             && meta.credits.is_empty()
             && meta.collection.is_none()
         {
+            record_negative_cache(item_id, NegativeCacheKind::Metadata);
             continue;
         }
+
+        let still_missing_tmdb = tmdb_configured
+            && meta.tmdb_id.is_none()
+            && meta.overview.is_none()
+            && meta.imdb_id.is_none();
 
         if let Err(err) = persist_resolved_metadata(db, item, meta).await {
             warn!(library = %library.name, error = %err, "failed to persist resolved metadata");
         } else {
             enriched_count += 1;
+            if still_missing_tmdb {
+                record_negative_cache(item_id, NegativeCacheKind::Metadata);
+            }
         }
     }
 
@@ -323,24 +398,35 @@ async fn backfill_release_date(
     library: &Library,
     mut item: MediaItem,
 ) -> bool {
-    let nfo_path = match item.kind {
+    let local_target = match item.kind {
         MediaKind::Movie => db
             .list_media_files_for_item(item.id)
             .await
             .ok()
-            .and_then(|files| {
-                files
-                    .first()
-                    .and_then(|f| find_movie_nfo(Path::new(&f.path)))
-            }),
+            .and_then(|files| files.first().map(|f| (true, PathBuf::from(&f.path)))),
         MediaKind::Series => locate_series_dir(db, library, &item)
             .await
-            .and_then(|dir| find_series_nfo(&dir)),
+            .map(|dir| (false, dir)),
         MediaKind::Season | MediaKind::Episode => return false,
     };
-    let mut date = nfo_path
-        .and_then(|p| parse_nfo_file(&p).ok())
-        .and_then(|nfo| nfo.release_date);
+
+    let mut date = if let Some((is_movie, target_path)) = local_target {
+        tokio::task::spawn_blocking(move || {
+            let nfo_path = if is_movie {
+                find_movie_nfo(&target_path)
+            } else {
+                find_series_nfo(&target_path)
+            };
+            nfo_path
+                .and_then(|p| parse_nfo_file(&p).ok())
+                .and_then(|nfo| nfo.release_date)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
 
     if date.is_none()
         && let (Some(client), Some(tmdb_id)) = (resolver.tmdb(), item.tmdb_id)
@@ -361,6 +447,7 @@ async fn backfill_release_date(
     }
 
     let Some(date) = date else {
+        record_negative_cache(item.id, NegativeCacheKind::ReleaseDate);
         return false;
     };
     item.release_date = Some(date);
@@ -375,45 +462,120 @@ async fn backfill_release_date(
 }
 
 /// Give each episode of `series` its own image (local `<episode>-thumb.*`, else the TMDB
-/// still). Only episodes without an image are looked at, so repeat scans stay cheap.
+/// still). Indexes each season directory once off the Tokio async executor and skips
+/// negatively-cached episodes without local thumbnails so repeat scans stay O(E).
 /// Returns how many episodes received an image.
 async fn enrich_episode_stills(
     db: &Database,
     resolver: &MetadataResolver,
     series: &MediaItem,
 ) -> usize {
+    struct EpisodeCandidate {
+        item: MediaItem,
+        file_path: PathBuf,
+    }
+
     let Ok(seasons) = db.list_child_media_items(series.id).await else {
         return 0;
     };
 
+    let tmdb_configured = resolver.tmdb().is_some();
     let mut updated = 0usize;
     for season in seasons {
         let Ok(episodes) = db.list_child_media_items(season.id).await else {
             continue;
         };
-        let mut pending: Vec<MediaItem> = Vec::new();
+
+        let mut candidates = Vec::new();
         for ep in episodes {
             if ep.kind != MediaKind::Episode {
                 continue;
             }
-            if ep.backdrop_path.is_none() || has_newer_local_thumb(db, resolver, &ep).await {
-                pending.push(ep);
-            }
-        }
-        if pending.is_empty() {
-            continue;
-        }
-
-        let mut wanted = Vec::with_capacity(pending.len());
-        for ep in &pending {
-            let (Some(number), Ok(files)) =
-                (ep.episode_number, db.list_media_files_for_item(ep.id).await)
-            else {
+            let Ok(files) = db.list_media_files_for_item(ep.id).await else {
                 continue;
             };
             if let Some(file) = files.first() {
-                wanted.push((ep.id, number, PathBuf::from(&file.path)));
+                candidates.push(EpisodeCandidate {
+                    item: ep,
+                    file_path: PathBuf::from(&file.path),
+                });
             }
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+
+        // Index each distinct season directory ONCE in a blocking worker and check
+        // whether each episode has a local `<episode>-thumb.*` (or a newer one than cached).
+        let check_inputs: Vec<(Uuid, PathBuf, bool)> = candidates
+            .iter()
+            .map(|c| {
+                (
+                    c.item.id,
+                    c.file_path.clone(),
+                    c.item.backdrop_path.is_some(),
+                )
+            })
+            .collect();
+        let artwork_cache = resolver.artwork_cache().clone();
+        let local_flags: Vec<(bool, bool)> = match tokio::task::spawn_blocking(move || {
+            let mut dir_cache: HashMap<PathBuf, HashMap<String, PathBuf>> = HashMap::new();
+            check_inputs
+                .into_iter()
+                .map(|(ep_id, file_path, has_backdrop)| {
+                    let thumb = file_path.parent().and_then(|parent| {
+                        let entries = dir_cache
+                            .entry(parent.to_path_buf())
+                            .or_insert_with(|| index_directory_files(parent));
+                        discover_episode_thumb_in_dir(entries, &file_path)
+                    });
+                    let Some(thumb) = thumb else {
+                        return (false, false);
+                    };
+                    if !has_backdrop {
+                        return (true, true);
+                    }
+                    let cached = artwork_cache.artwork_path(ep_id, ArtworkKind::Still);
+                    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+                    let is_newer = match (modified(&thumb), modified(&cached)) {
+                        (Some(local), Some(cached)) => local > cached,
+                        _ => true,
+                    };
+                    (true, is_newer)
+                })
+                .collect()
+        })
+        .await
+        {
+            Ok(flags) => flags,
+            Err(err) => {
+                warn!(series = %series.title, error = %err, "episode thumbnail check task panicked");
+                continue;
+            }
+        };
+
+        let mut pending: Vec<MediaItem> = Vec::new();
+        let mut wanted: Vec<(Uuid, i32, PathBuf)> = Vec::new();
+        for (candidate, (has_local_thumb, local_needs_update)) in
+            candidates.into_iter().zip(local_flags)
+        {
+            let needs_resolve = if candidate.item.backdrop_path.is_some() {
+                local_needs_update
+            } else if has_local_thumb {
+                true
+            } else {
+                tmdb_configured
+                    && series.tmdb_id.is_some()
+                    && !is_negatively_cached(candidate.item.id, NegativeCacheKind::EpisodeStill)
+            };
+            if !needs_resolve {
+                continue;
+            }
+            let Some(number) = candidate.item.episode_number else {
+                continue;
+            };
+            wanted.push((candidate.item.id, number, candidate.file_path));
+            pending.push(candidate.item);
         }
         if wanted.is_empty() {
             continue;
@@ -426,6 +588,13 @@ async fn enrich_episode_stills(
         let stills = resolver
             .resolve_episode_stills(series.tmdb_id, season_number, &wanted)
             .await;
+
+        let resolved_ids: HashSet<Uuid> = stills.iter().map(|(id, _)| *id).collect();
+        for (media_id, _, _) in &wanted {
+            if !resolved_ids.contains(media_id) {
+                record_negative_cache(*media_id, NegativeCacheKind::EpisodeStill);
+            }
+        }
 
         for (media_id, path) in stills {
             let Some(url) = artwork_path_to_url(&path) else {
@@ -445,28 +614,6 @@ async fn enrich_episode_stills(
         }
     }
     updated
-}
-
-/// `true` when a local `<episode>-thumb.*` is newer than the episode's cached image, so a
-/// thumbnail added after a TMDB still was fetched still wins (local always has priority).
-async fn has_newer_local_thumb(db: &Database, resolver: &MetadataResolver, ep: &MediaItem) -> bool {
-    let Ok(files) = db.list_media_files_for_item(ep.id).await else {
-        return false;
-    };
-    let Some(thumb) = files
-        .first()
-        .and_then(|f| discover_episode_thumb(Path::new(&f.path)))
-    else {
-        return false;
-    };
-    let cached = resolver
-        .artwork_cache()
-        .artwork_path(ep.id, ArtworkKind::Still);
-    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
-    match (modified(&thumb), modified(&cached)) {
-        (Some(local), Some(cached)) => local > cached,
-        _ => true,
-    }
 }
 
 async fn resolve_movie_item(
@@ -549,7 +696,10 @@ async fn locate_series_dir(
                             && let Some(first_comp) = rel.components().next()
                         {
                             let candidate = root.join(first_comp.as_os_str());
-                            if candidate.is_dir() {
+                            if tokio::fs::metadata(&candidate)
+                                .await
+                                .is_ok_and(|m| m.is_dir())
+                            {
                                 return Some(candidate);
                             }
                         }
@@ -563,7 +713,10 @@ async fn locate_series_dir(
     }
 
     let fallback = root.join(&series.title);
-    if fallback.is_dir() {
+    if tokio::fs::metadata(&fallback)
+        .await
+        .is_ok_and(|m| m.is_dir())
+    {
         Some(fallback)
     } else {
         None
@@ -739,5 +892,24 @@ mod tests {
         };
         assert!(has_existing_metadata(&artwork_only, false));
         assert!(!has_existing_metadata(&artwork_only, true));
+    }
+
+    #[test]
+    fn negative_cache_tracks_kinds_and_clears_on_tmdb_key_change() {
+        let id = Uuid::new_v4();
+        assert!(!is_negatively_cached(id, NegativeCacheKind::Metadata));
+        assert!(!is_negatively_cached(id, NegativeCacheKind::ReleaseDate));
+        assert!(!is_negatively_cached(id, NegativeCacheKind::EpisodeStill));
+
+        record_negative_cache(id, NegativeCacheKind::Metadata);
+        assert!(is_negatively_cached(id, NegativeCacheKind::Metadata));
+        assert!(!is_negatively_cached(id, NegativeCacheKind::ReleaseDate));
+
+        record_negative_cache(id, NegativeCacheKind::EpisodeStill);
+        assert!(is_negatively_cached(id, NegativeCacheKind::EpisodeStill));
+
+        clear_metadata_negative_cache();
+        assert!(!is_negatively_cached(id, NegativeCacheKind::Metadata));
+        assert!(!is_negatively_cached(id, NegativeCacheKind::EpisodeStill));
     }
 }

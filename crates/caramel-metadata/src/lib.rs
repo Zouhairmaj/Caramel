@@ -9,9 +9,10 @@ pub mod local;
 pub mod nfo;
 pub mod tmdb;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use caramel_core::{CaramelResult, PersonCredit};
+use caramel_core::{CaramelError, CaramelResult, PersonCredit};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 use uuid::Uuid;
@@ -20,7 +21,10 @@ pub use cache::{
     ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH,
     STILL_MAX_WIDTH,
 };
-pub use local::{LocalArtwork, discover_episode_thumb, discover_local_artwork};
+pub use local::{
+    LocalArtwork, discover_episode_thumb, discover_episode_thumb_in_dir, discover_local_artwork,
+    index_directory_files,
+};
 pub use nfo::{
     MetadataCredit, NfoKind, NfoMetadata, find_episode_nfo, find_movie_nfo, find_series_nfo,
     normalize_credits, parse_nfo_file, parse_nfo_str,
@@ -146,15 +150,21 @@ impl MetadataResolver {
         fallback_title: &str,
         fallback_year: Option<i32>,
     ) -> CaramelResult<ResolvedMetadata> {
-        let local_nfo = find_movie_nfo(media_path).and_then(|path| match parse_nfo_file(&path) {
-            Ok(meta) => Some(meta),
-            Err(err) => {
-                warn!(path = %path.display(), error = %err, "failed to parse local movie NFO; ignoring");
-                None
-            }
-        });
-
-        let local_art = discover_local_artwork(media_path);
+        let media_path_owned = media_path.to_path_buf();
+        let (local_nfo, local_art) = tokio::task::spawn_blocking(move || {
+            let local_nfo =
+                find_movie_nfo(&media_path_owned).and_then(|path| match parse_nfo_file(&path) {
+                    Ok(meta) => Some(meta),
+                    Err(err) => {
+                        warn!(path = %path.display(), error = %err, "failed to parse local movie NFO; ignoring");
+                        None
+                    }
+                });
+            let local_art = discover_local_artwork(&media_path_owned);
+            (local_nfo, local_art)
+        })
+        .await
+        .map_err(|err| CaramelError::Internal(format!("local movie metadata task panicked: {err}")))?;
 
         let search_title = local_nfo
             .as_ref()
@@ -319,15 +329,21 @@ impl MetadataResolver {
         fallback_title: &str,
         fallback_year: Option<i32>,
     ) -> CaramelResult<ResolvedMetadata> {
-        let local_nfo = find_series_nfo(series_dir).and_then(|path| match parse_nfo_file(&path) {
-            Ok(meta) => Some(meta),
-            Err(err) => {
-                warn!(path = %path.display(), error = %err, "failed to parse local tvshow.nfo; ignoring");
-                None
-            }
-        });
-
-        let local_art = discover_local_artwork(series_dir);
+        let series_dir_owned = series_dir.to_path_buf();
+        let (local_nfo, local_art) = tokio::task::spawn_blocking(move || {
+            let local_nfo =
+                find_series_nfo(&series_dir_owned).and_then(|path| match parse_nfo_file(&path) {
+                    Ok(meta) => Some(meta),
+                    Err(err) => {
+                        warn!(path = %path.display(), error = %err, "failed to parse local tvshow.nfo; ignoring");
+                        None
+                    }
+                });
+            let local_art = discover_local_artwork(&series_dir_owned);
+            (local_nfo, local_art)
+        })
+        .await
+        .map_err(|err| CaramelError::Internal(format!("local series metadata task panicked: {err}")))?;
 
         let search_title = local_nfo
             .as_ref()
@@ -486,23 +502,45 @@ impl MetadataResolver {
         season_number: i32,
         episodes: &[(Uuid, i32, PathBuf)],
     ) -> Vec<(Uuid, PathBuf)> {
-        let mut resolved = Vec::with_capacity(episodes.len());
-        let mut missing = Vec::new();
+        let cache = self.artwork_cache.clone();
+        let episodes_owned = episodes.to_vec();
+        let (mut resolved, missing) = match tokio::task::spawn_blocking(move || {
+            let mut dir_cache: HashMap<PathBuf, HashMap<String, PathBuf>> = HashMap::new();
+            let mut resolved = Vec::with_capacity(episodes_owned.len());
+            let mut missing = Vec::new();
 
-        for (media_id, episode_number, file) in episodes {
-            let local = discover_episode_thumb(file).and_then(|src| {
-                self.artwork_cache
-                    .cache_from_file(*media_id, ArtworkKind::Still, &src)
-                    .map_err(|err| {
-                        warn!(path = %src.display(), error = %err, "failed to convert local episode thumbnail to WebP");
+            for (media_id, episode_number, file) in episodes_owned {
+                let local = file
+                    .parent()
+                    .and_then(|parent| {
+                        let entries = dir_cache
+                            .entry(parent.to_path_buf())
+                            .or_insert_with(|| index_directory_files(parent));
+                        discover_episode_thumb_in_dir(entries, &file)
                     })
-                    .ok()
-            });
-            match local {
-                Some(path) => resolved.push((*media_id, path)),
-                None => missing.push((*media_id, *episode_number)),
+                    .and_then(|src| {
+                        cache
+                            .cache_from_file(media_id, ArtworkKind::Still, &src)
+                            .map_err(|err| {
+                                warn!(path = %src.display(), error = %err, "failed to convert local episode thumbnail to WebP");
+                            })
+                            .ok()
+                    });
+                match local {
+                    Some(path) => resolved.push((media_id, path)),
+                    None => missing.push((media_id, episode_number)),
+                }
             }
-        }
+            (resolved, missing)
+        })
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                warn!(error = %err, "local episode thumbnail task panicked");
+                return Vec::new();
+            }
+        };
 
         let (Some(client), Some(tv_id)) = (self.tmdb.as_ref(), series_tmdb_id) else {
             return resolved;
@@ -601,13 +639,26 @@ impl MetadataResolver {
     ) -> Option<PathBuf> {
         // Local sidecar artwork ALWAYS takes priority over TMDB.
         if let Some(src) = local_path {
-            match self.artwork_cache.cache_from_file(media_id, kind, src) {
-                Ok(cached) => return Some(cached),
-                Err(err) => {
+            let cache = self.artwork_cache.clone();
+            let src_owned = src.to_path_buf();
+            match tokio::task::spawn_blocking(move || {
+                cache.cache_from_file(media_id, kind, &src_owned)
+            })
+            .await
+            {
+                Ok(Ok(cached)) => return Some(cached),
+                Ok(Err(err)) => {
                     warn!(
                         path = %src.display(),
                         error = %err,
                         "failed to convert local artwork to WebP"
+                    );
+                }
+                Err(err) => {
+                    warn!(
+                        path = %src.display(),
+                        error = %err,
+                        "local artwork WebP conversion task panicked"
                     );
                 }
             }
@@ -618,17 +669,32 @@ impl MetadataResolver {
         };
 
         match client.download_image(remote_path, tmdb_size).await {
-            Ok(bytes) => match self.artwork_cache.cache_from_bytes(media_id, kind, &bytes) {
-                Ok(cached) => Some(cached),
-                Err(err) => {
-                    warn!(
-                        remote_path,
-                        error = %err,
-                        "failed to convert downloaded TMDB artwork to WebP"
-                    );
-                    None
+            Ok(bytes) => {
+                let cache = self.artwork_cache.clone();
+                match tokio::task::spawn_blocking(move || {
+                    cache.cache_from_bytes(media_id, kind, &bytes)
+                })
+                .await
+                {
+                    Ok(Ok(cached)) => Some(cached),
+                    Ok(Err(err)) => {
+                        warn!(
+                            remote_path,
+                            error = %err,
+                            "failed to convert downloaded TMDB artwork to WebP"
+                        );
+                        None
+                    }
+                    Err(err) => {
+                        warn!(
+                            remote_path,
+                            error = %err,
+                            "TMDB artwork WebP conversion task panicked"
+                        );
+                        None
+                    }
                 }
-            },
+            }
             Err(err) => {
                 warn!(remote_path, error = %err, "failed to download TMDB artwork");
                 None

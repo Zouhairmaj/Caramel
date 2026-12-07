@@ -87,10 +87,12 @@ export function MediaDetailPage() {
     return [...unique].sort((a, b) => a - b);
   }, [media]);
 
+  const effectiveSeason = seasons.includes(selectedSeason) ? selectedSeason : (seasons[0] ?? 1);
+
   const seasonEpisodes = useMemo(() => {
     if (!media?.episodes) return [];
-    return media.episodes.filter((ep) => ep.seasonNumber === selectedSeason);
-  }, [media, selectedSeason]);
+    return media.episodes.filter((ep) => ep.seasonNumber === effectiveSeason);
+  }, [media, effectiveSeason]);
 
   const orderedCast = useMemo(() => (media ? getOrderedCast(media) : []), [media]);
 
@@ -419,7 +421,7 @@ export function MediaDetailPage() {
                       type="button"
                       onClick={() => setSelectedSeason(seasonNum)}
                       className={`h-[34px] rounded-[17px] px-4 text-[13px] transition ${
-                        selectedSeason === seasonNum
+                        effectiveSeason === seasonNum
                           ? 'bg-white font-semibold text-[#0A0A0B]'
                           : 'border border-white/10 bg-white/[0.05] font-medium text-white/70 hover:bg-white/10 hover:text-white'
                       }`}
@@ -444,7 +446,7 @@ export function MediaDetailPage() {
                       episodeId: ep.id,
                       durationSeconds: ep.durationSeconds,
                     })),
-                    `Season ${selectedSeason} marked as watched`,
+                    `Season ${effectiveSeason} marked as watched`,
                   )
                 }
                 className="flex items-center gap-1.5 text-[13px] font-medium text-white/60 transition hover:text-white"

@@ -169,62 +169,73 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
         }
     }
 
-    // 4. Parse filenames & probe headers in parallel with rayon
-    let root_for_parse = root.clone();
-    let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
-        pending
-            .into_par_iter()
-            .map(|item| process_candidate(&root_for_parse, item))
-            .collect()
-    })
-    .await
-    .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
+    // 4. Parse filenames & probe headers in parallel with rayon (skip when nothing changed)
+    if !pending.is_empty() {
+        let root_for_parse = root.clone();
+        let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
+            pending
+                .into_par_iter()
+                .map(|item| process_candidate(&root_for_parse, item))
+                .collect()
+        })
+        .await
+        .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
 
-    // 5. Persist probed files and tracks into SQLite
-    let mut catalog = CatalogIndex::load(db, library.id, &root, &existing_files_vec).await?;
+        // 5. Persist probed files and tracks into SQLite (only load CatalogIndex if needed)
+        let mut catalog: Option<CatalogIndex> = None;
 
-    for outcome in outcomes {
-        match outcome {
-            ProbeOutcome::Unrecognized(path) => {
-                debug!(path = %path.display(), "skipping unrecognized media file");
-                report.unrecognized.push(path);
-            }
-            ProbeOutcome::Error(msg) => {
-                warn!(error = %msg, "failed to probe media file");
-                report.errors.push(msg);
-            }
-            ProbeOutcome::Ready(ready) => {
-                let ReadyProbe {
-                    file,
-                    existing_file_id,
-                    existing_created_at,
-                    parsed,
-                    probe,
-                } = *ready;
-                let is_update = existing_file_id.is_some();
-                match persist_probed_file(
-                    db,
-                    &mut catalog,
-                    library.id,
-                    &file,
-                    existing_file_id,
-                    existing_created_at,
-                    &parsed,
-                    &probe,
-                )
-                .await
-                {
-                    Ok(()) => {
-                        if is_update {
-                            report.updated += 1;
-                        } else {
-                            report.added += 1;
+        for outcome in outcomes {
+            match outcome {
+                ProbeOutcome::Unrecognized(path) => {
+                    debug!(path = %path.display(), "skipping unrecognized media file");
+                    report.unrecognized.push(path);
+                }
+                ProbeOutcome::Error(msg) => {
+                    warn!(error = %msg, "failed to probe media file");
+                    report.errors.push(msg);
+                }
+                ProbeOutcome::Ready(ready) => {
+                    let catalog_ref = match catalog.as_mut() {
+                        Some(c) => c,
+                        None => {
+                            let loaded =
+                                CatalogIndex::load(db, library.id, &root, &existing_files_vec)
+                                    .await?;
+                            catalog.insert(loaded)
                         }
-                    }
-                    Err(err) => {
-                        let msg = format!("failed to persist {}: {err}", file.path.display());
-                        warn!(error = %msg);
-                        report.errors.push(msg);
+                    };
+                    let ReadyProbe {
+                        file,
+                        existing_file_id,
+                        existing_created_at,
+                        parsed,
+                        probe,
+                    } = *ready;
+                    let is_update = existing_file_id.is_some();
+                    match persist_probed_file(
+                        db,
+                        catalog_ref,
+                        library.id,
+                        &file,
+                        existing_file_id,
+                        existing_created_at,
+                        &parsed,
+                        &probe,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            if is_update {
+                                report.updated += 1;
+                            } else {
+                                report.added += 1;
+                            }
+                        }
+                        Err(err) => {
+                            let msg = format!("failed to persist {}: {err}", file.path.display());
+                            warn!(error = %msg);
+                            report.errors.push(msg);
+                        }
                     }
                 }
             }
@@ -249,7 +260,12 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
     Ok(report)
 }
 
-fn library_scan_lock(library_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+/// Return the per-library async mutex shared by [`scan_library`] and metadata enrichment.
+///
+/// Holding this lock prevents concurrent scans and metadata enrichment runs on the same
+/// library from overwriting each other's `media_items` fields.
+#[must_use]
+pub fn library_scan_lock(library_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>> =
         OnceLock::new();
     let mut locks = LOCKS
@@ -386,11 +402,11 @@ impl CatalogIndex {
             match item.kind {
                 MediaKind::Movie => {
                     idx.movies
-                        .insert((item.title.to_ascii_lowercase(), item.year), item.id);
+                        .insert((item.title.to_lowercase(), item.year), item.id);
                     idx.movie_items.insert(item.id, item);
                 }
                 MediaKind::Series => {
-                    idx.series.insert(item.title.to_ascii_lowercase(), item.id);
+                    idx.series.insert(item.title.to_lowercase(), item.id);
                 }
                 MediaKind::Season => {
                     if let (Some(parent_id), Some(season_num)) =
@@ -416,10 +432,8 @@ impl CatalogIndex {
             match parse_media_path(rel) {
                 ParsedMedia::Movie(movie) => {
                     if idx.movie_items.contains_key(&file.media_item_id) {
-                        idx.movies.insert(
-                            (movie.title.to_ascii_lowercase(), movie.year),
-                            file.media_item_id,
-                        );
+                        idx.movies
+                            .insert((movie.title.to_lowercase(), movie.year), file.media_item_id);
                     }
                 }
                 ParsedMedia::Episode(ep) => {
@@ -432,8 +446,7 @@ impl CatalogIndex {
                             matches!(parents.get(series), Some((MediaKind::Series, _)))
                         });
                     if let Some(series_id) = series_id {
-                        idx.series
-                            .insert(ep.show_title.to_ascii_lowercase(), series_id);
+                        idx.series.insert(ep.show_title.to_lowercase(), series_id);
                     }
                 }
                 ParsedMedia::Unrecognized => {}
@@ -450,7 +463,7 @@ impl CatalogIndex {
         parsed: &ParsedMovie,
         runtime_seconds: Option<i64>,
     ) -> CaramelResult<Uuid> {
-        let key = (parsed.title.to_ascii_lowercase(), parsed.year);
+        let key = (parsed.title.to_lowercase(), parsed.year);
         let now = Utc::now().trunc_subsecs(6);
 
         if let Some(existing) = self
@@ -507,7 +520,7 @@ impl CatalogIndex {
         let now = Utc::now().trunc_subsecs(6);
 
         // 1. Ensure Series exists
-        let series_key = parsed.show_title.to_ascii_lowercase();
+        let series_key = parsed.show_title.to_lowercase();
         let series_id = if let Some(existing) = self.series.get(&series_key) {
             *existing
         } else {

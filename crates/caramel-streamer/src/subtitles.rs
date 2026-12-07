@@ -17,6 +17,9 @@ use crate::remux::mp4_reader::{looks_like_mp4, read_subtitle_samples};
 /// How long a cue stays up when the container gives no duration.
 const DEFAULT_CUE_MS: u64 = 4_000;
 
+/// Read buffer for Matroska subtitle block scanning (256 KiB cuts HDD syscalls on 4K remuxes).
+const MKV_SUBTITLE_READ_BUF_BYTES: usize = 256 * 1024;
+
 /// One subtitle cue (times in milliseconds from the start of the film).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubtitleCue {
@@ -73,7 +76,7 @@ pub fn read_text_subtitle_cues(
             _ => return Ok(None),
         };
         let file = File::open(path)?;
-        let mut reader = BufReader::with_capacity(8 * 1024, file);
+        let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
         let samples =
             index.read_sparse_blocks(&mut reader, track.track_number, start_ms, end_ms)?;
         (format, samples)

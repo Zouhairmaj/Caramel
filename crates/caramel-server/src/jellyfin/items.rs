@@ -262,6 +262,22 @@ impl<'s> Catalog<'s> {
         detail: bool,
         sources: bool,
     ) -> ApiResult<BaseItemDto> {
+        let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
+        let loaded = if playable && (detail || sources) {
+            Some(load_media(self.state, item.id).await?)
+        } else {
+            None
+        };
+        let media = loaded.as_ref().map(|(f, t)| (&f[..], &t[..]));
+        self.dto_with_media(item, detail, media).await
+    }
+
+    async fn dto_with_media(
+        &mut self,
+        item: &MediaItem,
+        detail: bool,
+        media: Option<(&[MediaFile], &[MediaTrack])>,
+    ) -> ApiResult<BaseItemDto> {
         let mut season = None;
         let mut series = None;
         let mut child_count = None;
@@ -298,12 +314,6 @@ impl<'s> Catalog<'s> {
             }
         }
 
-        let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
-        let (files, tracks) = if playable && (detail || sources) {
-            load_media(self.state, item.id).await?
-        } else {
-            (Vec::new(), Vec::new())
-        };
         // Cast only on item details: in lists it would cost one query per item.
         let credits: Vec<PersonCredit> = if detail {
             self.state.db.list_media_credits(item.id).await?
@@ -320,15 +330,54 @@ impl<'s> Catalog<'s> {
             child_count,
             unplayed_count,
             episode_count,
-            media: (playable && (detail || sources)).then_some((&files[..], &tracks[..])),
+            media,
             credits: detail.then_some(&credits[..]),
         }))
     }
 
     async fn dtos(&mut self, items: &[MediaItem], sources: bool) -> ApiResult<Vec<BaseItemDto>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (files_by_item, tracks_by_file) = if sources {
+            let playable_ids: Vec<Uuid> = items
+                .iter()
+                .filter(|item| matches!(item.kind, MediaKind::Movie | MediaKind::Episode))
+                .map(|item| item.id)
+                .collect();
+            let files_by_item = self
+                .state
+                .db
+                .list_media_files_for_items(&playable_ids)
+                .await?;
+            let file_ids: Vec<Uuid> = files_by_item
+                .values()
+                .flat_map(|files| files.iter().map(|f| f.id))
+                .collect();
+            let tracks_by_file = self.state.db.list_media_tracks_for_files(&file_ids).await?;
+            (files_by_item, tracks_by_file)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            out.push(self.dto(item, false, sources).await?);
+            let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
+            if sources && playable {
+                let files = files_by_item.get(&item.id).map_or(&[][..], Vec::as_slice);
+                let mut tracks = Vec::new();
+                for file in files {
+                    if let Some(file_tracks) = tracks_by_file.get(&file.id) {
+                        tracks.extend(file_tracks.iter().cloned());
+                    }
+                }
+                out.push(
+                    self.dto_with_media(item, false, Some((files, &tracks)))
+                        .await?,
+                );
+            } else {
+                out.push(self.dto_with_media(item, false, None).await?);
+            }
         }
         Ok(out)
     }
@@ -600,15 +649,15 @@ pub async fn user_items(
 
 async fn views_impl(state: &AppState) -> ApiResult<QueryResult<BaseItemDto>> {
     let sid = server_id(state);
-    let mut out = Vec::new();
-    for library in state.db.list_libraries().await? {
-        let count = state.db.count_library_media_items(library.id).await?;
-        out.push(build_view(
-            &sid,
-            &library,
-            i32::try_from(count).unwrap_or(i32::MAX),
-        ));
-    }
+    let libraries = state.db.list_libraries().await?;
+    let counts = state.db.count_top_level_media_by_library().await?;
+    let out: Vec<BaseItemDto> = libraries
+        .iter()
+        .map(|library| {
+            let count = counts.get(&library.id).copied().unwrap_or(0);
+            build_view(&sid, library, i32::try_from(count).unwrap_or(i32::MAX))
+        })
+        .collect();
     let total = out.len();
     Ok(QueryResult {
         items: out,
