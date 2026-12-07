@@ -35,7 +35,7 @@ pub struct HeroInputs {
     pub watching: Vec<(MediaItem, HeroResumeDto)>,
     /// Latest additions the user has not finished, newest first.
     pub recent: Vec<MediaItem>,
-    /// Titles the user has not finished, best rated first.
+    /// Titles the user has never started, best rated first.
     pub top_rated: Vec<MediaItem>,
     /// Genres of every title above, in stored order (first = main genre).
     pub genres: HashMap<Uuid, Vec<String>>,
@@ -205,12 +205,21 @@ pub fn pick_hero_items(input: HeroInputs) -> Vec<(MediaItem, Option<HeroResumeDt
         if p.used_genres.contains(genre) {
             continue;
         }
-        let pool: Vec<&MediaItem> = others
+        // Titles whose main genre is this one first, then titles that only have it.
+        let mut pool: Vec<&MediaItem> = others
             .iter()
             .copied()
-            .filter(|i| p.fits(i) && p.has_genre(i, genre))
+            .filter(|i| p.fits(i) && p.main_genre(i).as_deref() == Some(genre.as_str()))
             .take(FOR_YOU_POOL)
             .collect();
+        if pool.is_empty() {
+            pool = others
+                .iter()
+                .copied()
+                .filter(|i| p.fits(i) && p.has_genre(i, genre))
+                .take(FOR_YOU_POOL)
+                .collect();
+        }
         if p.push_drawn(pool) {
             p.used_genres.insert(genre.clone());
             for_you += 1;
@@ -466,6 +475,23 @@ mod tests {
         let mut got = titles(&picked);
         got.sort();
         assert_eq!(got, ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn for_you_prefers_titles_whose_main_genre_is_the_favourite() {
+        // Action2 is better rated but its main genre is Action.
+        let l = lib(&[("Action2", &["Action", "Drama"]), ("Drama1", &["Drama"])]);
+        for seed in 0..20 {
+            let picked = pick_hero_items(HeroInputs {
+                watching: vec![],
+                recent: vec![],
+                top_rated: l.items.clone(),
+                genres: l.genres.clone(),
+                taste: vec!["drama".into()],
+                seed,
+            });
+            assert_eq!(titles(&picked)[0], "Drama1");
+        }
     }
 
     #[test]

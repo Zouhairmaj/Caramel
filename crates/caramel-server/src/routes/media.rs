@@ -372,25 +372,24 @@ pub async fn home_featured(
         .take(hero::HERO_SLIDES * 2)
         .collect();
 
-    let top_candidates = state.db.list_top_rated(HERO_CANDIDATE_WINDOW).await?;
-    let top_watched = match user_id {
-        Some(uid) => watched_item_ids(&state, uid, &top_candidates).await?,
-        None => HashSet::new(),
-    };
-    let top_rated: Vec<MediaItem> = top_candidates
-        .into_iter()
-        .filter(|item| hero::has_backdrop(item) && !top_watched.contains(&item.id))
-        .collect();
-
+    // Every title the user has started or finished: they shape the favourite genres and are
+    // never suggested in « For you » or « Random » (in progress ones have their own rail).
     let history = match user_id {
-        Some(uid) => {
-            state
-                .db
-                .list_watched_titles(uid, HERO_HISTORY_WINDOW)
-                .await?
-        }
+        Some(uid) => state.db.list_watched_titles(uid, u32::MAX).await?,
         None => Vec::new(),
     };
+    let started: HashSet<Uuid> = history.iter().copied().collect();
+    let top_rated: Vec<MediaItem> = state
+        .db
+        .list_top_rated(HERO_CANDIDATE_WINDOW)
+        .await?
+        .into_iter()
+        .filter(|item| hero::has_backdrop(item) && !started.contains(&item.id))
+        .collect();
+    let history: Vec<Uuid> = history
+        .into_iter()
+        .take(HERO_HISTORY_WINDOW as usize)
+        .collect();
     let genre_ids: Vec<Uuid> = history
         .iter()
         .copied()
