@@ -4,12 +4,15 @@
 //! for a time window, so the player can load them as playback advances without reading the
 //! whole file. Image subtitles (PGS, VobSub) answer `415`.
 
-use std::path::Path;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use caramel_core::TrackKind;
-use caramel_streamer::{read_text_subtitle_cues, resolve_safe_media_path};
+use caramel_streamer::{SubtitleCue, read_text_subtitle_cues, resolve_safe_media_path};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,6 +21,89 @@ use crate::state::AppState;
 
 /// Longest window one request may ask for (10 minutes).
 const MAX_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+/// Maximum number of extracted subtitle windows kept in memory.
+const SUBTITLE_CACHE_CAPACITY: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SubtitleCacheKey {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+}
+
+#[derive(Debug)]
+struct SubtitleWindowCache {
+    capacity: usize,
+    entries: VecDeque<(SubtitleCacheKey, Option<Vec<SubtitleCue>>)>,
+}
+
+impl SubtitleWindowCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: VecDeque::with_capacity(capacity),
+        }
+    }
+
+    fn get(&mut self, key: &SubtitleCacheKey) -> Option<Option<Vec<SubtitleCue>>> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos)?;
+        let value = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: SubtitleCacheKey, value: Option<Vec<SubtitleCue>>) {
+        if self.capacity == 0 {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        } else if self.entries.len() >= self.capacity {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, value));
+    }
+}
+
+fn subtitle_cache() -> &'static Mutex<SubtitleWindowCache> {
+    static CACHE: OnceLock<Mutex<SubtitleWindowCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SubtitleWindowCache::new(SUBTITLE_CACHE_CAPACITY)))
+}
+
+fn read_text_subtitle_cues_cached(
+    path: &Path,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> caramel_core::CaramelResult<Option<Vec<SubtitleCue>>> {
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let key = SubtitleCacheKey {
+        path: path.to_path_buf(),
+        mtime,
+        ordinal,
+        start_ms,
+        end_ms,
+    };
+
+    if let Some(hit) = subtitle_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return Ok(hit);
+    }
+
+    let cues = read_text_subtitle_cues(path, ordinal, start_ms, end_ms)?;
+    subtitle_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, cues.clone());
+    Ok(cues)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct SubtitleQuery {
@@ -90,7 +176,7 @@ pub async fn subtitle_cues(
         .map_err(|_| ApiError::not_found("media file not found"))?;
 
     let cues = tokio::task::spawn_blocking(move || {
-        read_text_subtitle_cues(&path, ordinal, start_ms, end_ms)
+        read_text_subtitle_cues_cached(&path, ordinal, start_ms, end_ms)
     })
     .await
     .map_err(|err| ApiError::internal(format!("subtitle task panicked: {err}")))?
@@ -111,4 +197,64 @@ pub async fn subtitle_cues(
             })
             .collect(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn key(name: &str, mtime_secs: u64, start_ms: u64) -> SubtitleCacheKey {
+        SubtitleCacheKey {
+            path: PathBuf::from(name),
+            mtime: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(mtime_secs)),
+            ordinal: 0,
+            start_ms,
+            end_ms: start_ms + 120_000,
+        }
+    }
+
+    fn cue(text: &str) -> Vec<SubtitleCue> {
+        vec![SubtitleCue {
+            start_ms: 1_000,
+            end_ms: 2_500,
+            text: text.to_owned(),
+        }]
+    }
+
+    #[test]
+    fn subtitle_cache_evicts_least_recently_used_entry() {
+        let mut cache = SubtitleWindowCache::new(2);
+        let k1 = key("/movies/a.mkv", 100, 0);
+        let k2 = key("/movies/b.mkv", 100, 0);
+        let k3 = key("/movies/c.mkv", 100, 0);
+
+        cache.insert(k1.clone(), Some(cue("one")));
+        cache.insert(k2.clone(), Some(cue("two")));
+
+        // Touch k1 so k2 becomes the least recently used entry.
+        assert_eq!(cache.get(&k1), Some(Some(cue("one"))));
+
+        // Inserting k3 should evict k2 while retaining k1.
+        cache.insert(k3.clone(), Some(cue("three")));
+        assert_eq!(cache.get(&k2), None);
+        assert_eq!(cache.get(&k1), Some(Some(cue("one"))));
+        assert_eq!(cache.get(&k3), Some(Some(cue("three"))));
+    }
+
+    #[test]
+    fn subtitle_cache_distinguishes_mtime_and_unsupported_tracks() {
+        let mut cache = SubtitleWindowCache::new(4);
+        let old_key = key("/movies/a.mkv", 100, 0);
+        let new_key = key("/movies/a.mkv", 200, 0);
+        let pgs_key = key("/movies/pgs.mkv", 100, 0);
+
+        cache.insert(old_key.clone(), Some(cue("v1")));
+        cache.insert(pgs_key.clone(), None);
+
+        assert_eq!(cache.get(&new_key), None);
+        assert_eq!(cache.get(&old_key), Some(Some(cue("v1"))));
+        assert_eq!(cache.get(&pgs_key), Some(None));
+    }
 }

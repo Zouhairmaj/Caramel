@@ -62,6 +62,7 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
             art={item.art}
             variant="backdrop"
             objectPosition="center 25%"
+            loading={i === active ? 'eager' : 'lazy'}
           />
         </div>
       ))}
