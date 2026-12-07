@@ -26,6 +26,7 @@
 | **Décodage AC-3 / E-AC-3 → Opus 5.1 à la volée dans le navigateur** | Pipeline pur Rust `filmcraft-ac3` + `opus-pure` zéro `unsafe` (`crates/caramel-streamer/src/remux/audio_transcode.rs`), vidéo intacte | Chrome/Firefox/Safari sont muets en AC-3/E-AC-3 ; Plex/Jellyfin lancent un processus FFmpeg complet | `v0.1.0` |
 | **Préservation Dolby Digital Plus + Atmos (E-AC-3 JOC) en HLS** | Détection du drapeau `complexity_index_type_a` / JOC au scan (`crates/caramel-probe/src/bitstream.rs`) et passthrough E-AC-3/Atmos en fMP4 HLS (`crates/caramel-streamer/src/remux/ac3.rs`, `fmp4.rs`) | Conserve l'Atmos en HLS sans lancer de transcodage audio, avec badge Dolby Atmos affiché sur la fiche | `v0.2.0-beta.6` |
 | **Direct Play intégral des pistes lossless (TrueHD Atmos, DTS-HD MA, DTS:X)** | Streaming HTTP Range pur zéro-copie avec tickets signés HMAC-SHA256 (`crates/caramel-server/src/routes/stream.rs`, `crates/caramel-streamer/src/stream.rs`) | Bitstream brut sans altération sur Infuse, Kodi, Android TV / Shield et Wholphin | `v0.1.0` |
+| **Extraction Core DTS 5.1 à la volée depuis DTS-HD MA / DTS:X (0 % CPU)** | Parser DTS Coherent Acoustics + découpage `EXSS` (`0x64582025`) et boîte ISO BMFF `ddts` / `dtsc` en pur Rust (`crates/caramel-streamer/src/remux/dts.rs`, `fmp4.rs`, `hls.rs`), détection auto `DeviceProfile` (`dts` sans `dtshd`) dans `PlaybackInfo` (`crates/caramel-server/src/jellyfin/playback.rs`, `routes/hls.rs`) | Permet aux TV / barres de son HDMI ARC & optique de jouer un DTS 5.1 pur à 0 % CPU et zéro transcodage audio, là où Plex/Jellyfin lancent FFmpeg | `v0.2.0` |
 
 ### Sous-titres
 
@@ -59,7 +60,6 @@
 ## 2. En cours & Roadmap *(NE PAS annoncer comme livré sur le site)*
 
 ### Prochaines livraisons `0.2.0`
-- **`CAR-88` — Extraction Core DTS 5.1 à la volée (0 % CPU)** : découpage pur du substream `EXSS` depuis DTS-HD MA / DTS:X pour TV / barres de son ARC & optique.
 - **`CAR-89` — Mode Nuit / Voix claires par session** : piste audio virtuelle unifiée (Web + tous clients Jellyfin) avec boost du canal central et compression dynamique (DRC) à la volée, 0 octet disque.
 
 ### Planifié `0.3.0`

@@ -92,6 +92,8 @@ pub enum MkvCodec {
     Aac,
     Ac3,
     Eac3,
+    /// DTS / DTS-HD MA / DTS:X (muxed as pure DTS Core `dtsc` only when explicitly enabled).
+    Dts,
     /// Opus produced by the server-side audio conversion (never read from an MKV track).
     Opus,
     Other(String),
@@ -106,17 +108,24 @@ impl MkvCodec {
             "A_AAC" => Self::Aac,
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
+            "A_DTS" => Self::Dts,
             other if other.starts_with("A_AAC/") => Self::Aac,
+            other if other.starts_with("A_DTS/") => Self::Dts,
             other => Self::Other(other.to_string()),
         }
     }
 
-    /// Returns `true` if this codec can be muxed directly into CMAF/fMP4.
+    /// Returns `true` if this codec can be muxed directly into CMAF/fMP4 for general players.
     pub fn is_fmp4_compatible(&self) -> bool {
         matches!(
             self,
             Self::H264 | Self::Hevc | Self::Aac | Self::Ac3 | Self::Eac3
         )
+    }
+
+    /// Returns `true` if this codec can be muxed into CMAF/fMP4 given `dts_core_passthrough`.
+    pub fn is_fmp4_compatible_with_dts(&self, dts_core_passthrough: bool) -> bool {
+        self.is_fmp4_compatible() || (dts_core_passthrough && matches!(self, Self::Dts))
     }
 }
 
@@ -479,13 +488,23 @@ impl MkvIndex {
 
     /// Returns the primary fMP4-compatible audio track, if any.
     pub fn primary_audio_track(&self) -> Option<&MkvTrack> {
+        self.primary_audio_track_with_dts(false)
+    }
+
+    /// Returns the primary fMP4-compatible audio track, optionally allowing DTS Core (`dtsc`).
+    pub fn primary_audio_track_with_dts(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
         self.tracks
             .iter()
-            .find(|t| t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible() && t.is_default)
+            .find(|t| {
+                t.kind == TrackKind::Audio
+                    && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                    && t.is_default
+            })
             .or_else(|| {
-                self.tracks
-                    .iter()
-                    .find(|t| t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible())
+                self.tracks.iter().find(|t| {
+                    t.kind == TrackKind::Audio
+                        && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                })
             })
     }
 
