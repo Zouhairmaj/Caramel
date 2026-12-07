@@ -5,6 +5,7 @@ import {
   compareByReleaseDateDesc,
   getMediaStreamSource,
   getOrderedCast,
+  getPlaybackItem,
   withOpusAudio,
   isTextSubtitle,
   subtitleTrackLabel,
@@ -165,5 +166,30 @@ describe('isTextSubtitle', () => {
       expect(isTextSubtitle(f)).toBe(true);
     for (const f of ['PGS', 'VOBSUB', 'DVD_SUBTITLE', '', undefined])
       expect(isTextSubtitle(f)).toBe(false);
+  });
+});
+
+describe('getPlaybackItem', () => {
+  const series = { ...base, id: 'series' } as MediaItem;
+  const episode = { ...base, id: 'episode' } as MediaItem;
+
+  it('plays a film itself', () => {
+    expect(getPlaybackItem(series, undefined, undefined, false)).toBe(series);
+  });
+
+  it("plays the chosen episode's own record, not the series", () => {
+    expect(getPlaybackItem(series, 'episode', episode, true)).toBe(episode);
+  });
+
+  it('plays nothing while the episode record loads', () => {
+    expect(getPlaybackItem(series, 'episode', undefined, false)).toBeUndefined();
+  });
+
+  it('falls back to the series when the episode record is missing (offline preview)', () => {
+    expect(getPlaybackItem(series, 'episode', null, true)).toBe(series);
+  });
+
+  it('plays nothing without a media item', () => {
+    expect(getPlaybackItem(undefined, undefined, undefined, true)).toBeUndefined();
   });
 });
