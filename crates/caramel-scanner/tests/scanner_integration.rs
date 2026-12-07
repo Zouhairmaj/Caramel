@@ -545,3 +545,37 @@ async fn pruning_an_empty_duplicate_keeps_its_watch_progress() {
         .expect("progress carried over");
     assert_eq!(progress.position_seconds, 1200);
 }
+
+/// Non-ASCII case differences (`É`/`é`, `À`/`à`, `Ç`/`ç`) must match the same catalog item.
+#[tokio::test]
+async fn catalog_index_matches_non_ascii_case_insensitively() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    write_fixture(root, "Étranger (2024).mkv", &mkv);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("French Movies", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+
+    scan_library(&db, &library).await.expect("initial scan");
+    let items_before = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items_before.len(), 1);
+    let original_id = items_before[0].id;
+
+    // Add a second version whose filename differs only in non-ASCII casing (`é` vs `É`).
+    write_fixture(root, "étranger (2024) 2160p.mkv", &mkv);
+    let report = scan_library(&db, &library).await.expect("rescan");
+    assert_eq!(report.added, 1);
+
+    let items_after = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(
+        items_after.len(),
+        1,
+        "expected 1 movie, got {items_after:?}"
+    );
+    assert_eq!(items_after[0].id, original_id);
+    assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 2);
+}
