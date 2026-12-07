@@ -56,6 +56,7 @@
 | :--- | :--- | :--- | :--- |
 | **API compatible Jellyfin 10.11.11 vérifiée en CI** | Suite de compatibilité automatisée (`tools/jellyfin-compat/`, `crates/caramel-server/src/jellyfin/`) | Compatible d'emblée avec **Infuse, Jellyfin Android TV, Wholphin, Swiftfin, Streamyfin, Fladder, Kodi** sans appli propriétaire payante | `v0.1.0` / durcie `v0.2.0-beta.4–beta.5` |
 | **Multi-utilisateurs simple (historique, favoris, langues séparés)** | Comptes locaux sécurisés (Argon2, rate-limiting login, tickets de stream HMAC-SHA256) | Gratuit et sans compte cloud (contrairement au Plex Pass / Plex Home) | `v0.2.0-beta.1` |
+| **« Skip Intro / Recap / Credits / Preview » sans analyse audio (`CAR-26`)** | Chapitres MKV titrés lus dans les en-têtes (`crates/caramel-probe/src/mkv.rs`, test différentiel `ffprobe -show_chapters`), reconnaissance FR/EN des titres (`crates/caramel-core/src/segments.rs`), complément TheIntroDB gratuit et désactivable (`crates/caramel-metadata/src/introdb.rs`), cache SQLite par fichier (`0011_media_segments.sql`, `crates/caramel-server/src/skip_segments.rs`), `GET /api/v1/media/{id}/segments` + `/MediaSegments/{id}` Jellyfin | Jellyfin exige le plugin Intro Skipper qui décode l'audio de toute la série (des heures sur un NAS ARM) ; ici 0 % CPU, bouton aussi dans les applis Jellyfin 10.10+ qui lisent `MediaSegments` (Swiftfin, web Jellyfin) | `v0.2.0` |
 
 ---
 

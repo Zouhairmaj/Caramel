@@ -21,6 +21,7 @@ export const queryKeys = {
   mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
   mediaSearch: (query: string) => ['media', 'search', query] as const,
   mediaItem: (id: string) => ['media', 'item', id] as const,
+  mediaSegments: (id: string) => ['media', 'segments', id] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
   homeDiscover: ['media', 'home-discover'] as const,
@@ -268,6 +269,27 @@ export function useUpdateMetadataSettings() {
     mutationFn: (tmdbApiKey: string) => caramelApi.updateMetadataSettings(tmdbApiKey),
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.metadataSettings, data);
+    },
+  });
+}
+
+/** "Skip Intro" / "Skip Credits" times of a movie or episode (computed once, then cached). */
+export function useMediaSegments(id: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.mediaSegments(id ?? ''),
+    queryFn: () => caramelApi.getMediaSegments(id ?? ''),
+    enabled: enabled && Boolean(id),
+    staleTime: 10 * 60_000,
+  });
+}
+
+export function useSetOnlineSkipTimes() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => caramelApi.setOnlineSkipTimes(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
+      void queryClient.invalidateQueries({ queryKey: ['media', 'segments'] });
     },
   });
 }
