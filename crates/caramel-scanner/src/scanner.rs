@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use caramel_core::{
@@ -102,6 +103,11 @@ enum ProbeOutcome {
 /// Perform a parallel incremental scan of `library`, persisting new/modified media into `db`
 /// and cleaning up vanished files and orphaned catalog entries.
 pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<ScanReport> {
+    // One scan per library at a time: the watcher, the tray and HTTP routes can all trigger
+    // scans, and two overlapping scans could create the same item twice or prune an item the
+    // other one has created but not yet attached its file to.
+    let lock = library_scan_lock(library.id);
+    let _guard = lock.lock().await;
     let started = Instant::now();
     let root = PathBuf::from(&library.root_path);
 
@@ -121,8 +127,8 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
     // 1. Load existing files for incremental diffing
     let existing_files_vec = db.list_library_files(library.id).await?;
     let existing_files: HashMap<String, MediaFile> = existing_files_vec
-        .into_iter()
-        .map(|f| (f.path.clone(), f))
+        .iter()
+        .map(|f| (f.path.clone(), f.clone()))
         .collect();
 
     // 2. Walk directory tree in parallel via jwalk (off the Tokio async executor)
@@ -175,7 +181,7 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
     .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
 
     // 5. Persist probed files and tracks into SQLite
-    let mut catalog = CatalogIndex::load(db, library.id).await?;
+    let mut catalog = CatalogIndex::load(db, library.id, &root, &existing_files_vec).await?;
 
     for outcome in outcomes {
         match outcome {
@@ -232,13 +238,25 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
         }
     }
 
-    if report.removed > 0 {
-        let pruned = db.delete_orphaned_media_items(library.id).await?;
+    // Always prune: a re-probed file can move to another item and leave the old one empty,
+    // even when no file vanished from disk.
+    let pruned = db.delete_orphaned_media_items(library.id).await?;
+    if pruned > 0 {
         debug!(library_id = %library.id, pruned, "pruned orphaned media items");
     }
 
     report.duration_ms = started.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+fn library_scan_lock(library_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(locks.entry(library_id).or_default())
 }
 
 fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
@@ -333,31 +351,46 @@ fn process_candidate(root: &Path, candidate: PendingProbe) -> ProbeOutcome {
 }
 
 /// In-memory lookup index of existing items in a library to avoid duplicate Movies/Series/Seasons/Episodes.
+///
+/// Movies and series are indexed both by their current title and by the title parsed from the
+/// files already attached to them. Metadata enrichment replaces the parsed title with TMDB's
+/// (`Avatar Fire And Ash` becomes `Avatar: Fire and Ash`), so a lookup by current title alone
+/// misses on the next re-probe and creates a duplicate item.
 struct CatalogIndex {
-    movies: HashMap<(String, Option<i32>), MediaItem>,
-    series: HashMap<String, MediaItem>,
+    movies: HashMap<(String, Option<i32>), Uuid>,
+    movie_items: HashMap<Uuid, MediaItem>,
+    series: HashMap<String, Uuid>,
     seasons: HashMap<(Uuid, i32), MediaItem>,
     episodes: HashMap<(Uuid, i32), MediaItem>,
 }
 
 impl CatalogIndex {
-    async fn load(db: &Database, library_id: Uuid) -> CaramelResult<Self> {
+    async fn load(
+        db: &Database,
+        library_id: Uuid,
+        root: &Path,
+        files: &[MediaFile],
+    ) -> CaramelResult<Self> {
         let items = db.list_library_media_items(library_id).await?;
         let mut idx = Self {
             movies: HashMap::new(),
+            movie_items: HashMap::new(),
             series: HashMap::new(),
             seasons: HashMap::new(),
             episodes: HashMap::new(),
         };
+        let mut parents: HashMap<Uuid, (MediaKind, Option<Uuid>)> = HashMap::new();
 
         for item in items {
+            parents.insert(item.id, (item.kind, item.parent_id));
             match item.kind {
                 MediaKind::Movie => {
                     idx.movies
-                        .insert((item.title.to_ascii_lowercase(), item.year), item);
+                        .insert((item.title.to_ascii_lowercase(), item.year), item.id);
+                    idx.movie_items.insert(item.id, item);
                 }
                 MediaKind::Series => {
-                    idx.series.insert(item.title.to_ascii_lowercase(), item);
+                    idx.series.insert(item.title.to_ascii_lowercase(), item.id);
                 }
                 MediaKind::Season => {
                     if let (Some(parent_id), Some(season_num)) =
@@ -374,6 +407,39 @@ impl CatalogIndex {
             }
         }
 
+        // Alias keys from the filenames already in the library, so a renamed item still matches.
+        // They override title keys: a file-backed item must win over an empty leftover that
+        // happens to carry the parsed title, or the file would move onto the leftover.
+        for file in files {
+            let path = Path::new(&file.path);
+            let rel = path.strip_prefix(root).unwrap_or(path);
+            match parse_media_path(rel) {
+                ParsedMedia::Movie(movie) => {
+                    if idx.movie_items.contains_key(&file.media_item_id) {
+                        idx.movies.insert(
+                            (movie.title.to_ascii_lowercase(), movie.year),
+                            file.media_item_id,
+                        );
+                    }
+                }
+                ParsedMedia::Episode(ep) => {
+                    let series_id = parents
+                        .get(&file.media_item_id)
+                        .and_then(|(_, season)| *season)
+                        .and_then(|season| parents.get(&season))
+                        .and_then(|(_, series)| *series)
+                        .filter(|series| {
+                            matches!(parents.get(series), Some((MediaKind::Series, _)))
+                        });
+                    if let Some(series_id) = series_id {
+                        idx.series
+                            .insert(ep.show_title.to_ascii_lowercase(), series_id);
+                    }
+                }
+                ParsedMedia::Unrecognized => {}
+            }
+        }
+
         Ok(idx)
     }
 
@@ -387,7 +453,11 @@ impl CatalogIndex {
         let key = (parsed.title.to_ascii_lowercase(), parsed.year);
         let now = Utc::now().trunc_subsecs(6);
 
-        if let Some(existing) = self.movies.get_mut(&key) {
+        if let Some(existing) = self
+            .movies
+            .get(&key)
+            .and_then(|id| self.movie_items.get_mut(id))
+        {
             if runtime_seconds.is_some() && existing.runtime_seconds != runtime_seconds {
                 existing.runtime_seconds = runtime_seconds;
                 existing.updated_at = now;
@@ -422,7 +492,8 @@ impl CatalogIndex {
         };
         db.upsert_media_item(&item).await?;
         let id = item.id;
-        self.movies.insert(key, item);
+        self.movies.insert(key, id);
+        self.movie_items.insert(id, item);
         Ok(id)
     }
 
@@ -438,7 +509,7 @@ impl CatalogIndex {
         // 1. Ensure Series exists
         let series_key = parsed.show_title.to_ascii_lowercase();
         let series_id = if let Some(existing) = self.series.get(&series_key) {
-            existing.id
+            *existing
         } else {
             let series = MediaItem {
                 id: Uuid::new_v4(),
@@ -466,7 +537,7 @@ impl CatalogIndex {
             };
             db.upsert_media_item(&series).await?;
             let id = series.id;
-            self.series.insert(series_key, series);
+            self.series.insert(series_key, id);
             id
         };
 

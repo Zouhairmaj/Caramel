@@ -335,3 +335,213 @@ async fn watcher_emits_debounced_library_id_on_file_creation() {
 
     watcher.unwatch_library(library_id).expect("unwatch");
 }
+
+/// Regression: metadata enrichment renames items to their TMDB title. A later re-probe of the
+/// same file (torrent finishing, file touched) or a new episode must reuse the renamed item,
+/// not create a duplicate (seen on the NAS: « Avatar: Fire and Ash » twice on the home page).
+#[tokio::test]
+async fn renamed_items_are_reused_and_leftover_empty_items_are_pruned() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+
+    write_fixture(root, "Avatar.Fire.And.Ash.2025.2160p.REMUX.mkv", &mkv);
+    write_fixture(
+        root,
+        "The Bear (2022)/Season 01/S01E01.System.1080p.mkv",
+        &mkv,
+    );
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    scan_library(&db, &library).await.expect("initial scan");
+
+    // Simulate metadata enrichment renaming both items.
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    let mut movie = items
+        .iter()
+        .find(|i| i.kind == MediaKind::Movie)
+        .unwrap()
+        .clone();
+    assert_eq!(movie.title, "Avatar Fire And Ash");
+    movie.title = "Avatar: Fire and Ash".to_owned();
+    db.upsert_media_item(&movie).await.unwrap();
+    let mut show = items
+        .iter()
+        .find(|i| i.kind == MediaKind::Series)
+        .unwrap()
+        .clone();
+    show.title = "The Bear (US)".to_owned();
+    db.upsert_media_item(&show).await.unwrap();
+
+    // The movie file grows (download finishing) and a new episode arrives.
+    let mut bigger = mkv.clone();
+    bigger.extend_from_slice(&[0u8; 64]);
+    write_fixture(root, "Avatar.Fire.And.Ash.2025.2160p.REMUX.mkv", &bigger);
+    write_fixture(
+        root,
+        "The Bear (2022)/Season 01/S01E02.Hands.1080p.mkv",
+        &mkv,
+    );
+
+    let report = scan_library(&db, &library).await.expect("rescan");
+    assert_eq!(report.updated, 1);
+    assert_eq!(report.added, 1);
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    let movies: Vec<_> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Movie)
+        .collect();
+    assert_eq!(movies.len(), 1, "duplicate movie: {movies:?}");
+    assert_eq!(movies[0].id, movie.id);
+    let series: Vec<_> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Series)
+        .collect();
+    assert_eq!(series.len(), 1, "duplicate series: {series:?}");
+    assert_eq!(series[0].id, show.id);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.kind == MediaKind::Episode)
+            .count(),
+        2
+    );
+
+    // A movie left without files by an older build is cleaned up on the next scan,
+    // even when no file vanished from disk.
+    let mut ghost = movie.clone();
+    ghost.id = uuid::Uuid::new_v4();
+    db.upsert_media_item(&ghost).await.unwrap();
+    let report = scan_library(&db, &library).await.expect("cleanup scan");
+    assert_eq!(report.removed, 0);
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert!(!items.iter().any(|i| i.id == ghost.id), "empty movie kept");
+    assert_eq!(
+        items.iter().filter(|i| i.kind == MediaKind::Movie).count(),
+        1
+    );
+}
+
+/// An empty leftover carrying the filename title must not steal the file from the renamed,
+/// file-backed item (which holds watch progress and collections).
+#[tokio::test]
+async fn reprobed_file_stays_on_its_item_when_an_empty_leftover_has_the_parsed_title() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    write_fixture(root, "Avatar.Fire.And.Ash.2025.2160p.REMUX.mkv", &mkv);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    scan_library(&db, &library).await.expect("initial scan");
+
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    let mut movie = items[0].clone();
+    let mut leftover = movie.clone();
+    leftover.id = uuid::Uuid::new_v4();
+    db.upsert_media_item(&leftover).await.unwrap(); // keeps "Avatar Fire And Ash"
+    movie.title = "Avatar: Fire and Ash".to_owned();
+    db.upsert_media_item(&movie).await.unwrap();
+
+    let mut bigger = mkv.clone();
+    bigger.extend_from_slice(&[0u8; 64]);
+    write_fixture(root, "Avatar.Fire.And.Ash.2025.2160p.REMUX.mkv", &bigger);
+    let report = scan_library(&db, &library).await.expect("rescan");
+    assert_eq!(report.updated, 1);
+
+    let files = db.list_library_files(library.id).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0].media_item_id, movie.id,
+        "file moved to the leftover"
+    );
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, movie.id);
+}
+
+/// Scans triggered at the same time (watcher + HTTP) must not create the same movie twice.
+#[tokio::test]
+async fn concurrent_scans_of_one_library_do_not_duplicate_items() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    for i in 0..8 {
+        write_fixture(root, &format!("Movie Number {i} (2020).mkv"), &mkv);
+    }
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+
+    let (a, b) = tokio::join!(scan_library(&db, &library), scan_library(&db, &library));
+    a.expect("scan a");
+    b.expect("scan b");
+
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 8, "items: {items:?}");
+    assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 8);
+}
+
+/// NAS case after upgrade: an older build left an empty duplicate (same TMDB id) that holds
+/// the watch progress. Pruning it must carry the progress over to the movie that has the file.
+#[tokio::test]
+async fn pruning_an_empty_duplicate_keeps_its_watch_progress() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    write_fixture(root, "Avatar.Fire.And.Ash.2025.2160p.REMUX.mkv", &mkv);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    scan_library(&db, &library).await.expect("initial scan");
+
+    let mut kept = db.list_library_media_items(library.id).await.unwrap()[0].clone();
+    kept.title = "Avatar: Fire and Ash".to_owned();
+    kept.tmdb_id = Some(83533);
+    db.upsert_media_item(&kept).await.unwrap();
+    let mut empty = kept.clone();
+    empty.id = uuid::Uuid::new_v4();
+    db.upsert_media_item(&empty).await.unwrap();
+
+    let user = db
+        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .await
+        .unwrap();
+    db.upsert_watch_progress(&caramel_core::WatchProgress {
+        user_id: user.id,
+        media_item_id: empty.id,
+        position_seconds: 1200,
+        duration_seconds: 11880,
+        completed: false,
+        last_watched_at: chrono::Utc::now(),
+    })
+    .await
+    .unwrap();
+
+    scan_library(&db, &library).await.expect("cleanup scan");
+
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, kept.id);
+    let progress = db
+        .get_watch_progress(user.id, kept.id)
+        .await
+        .unwrap()
+        .expect("progress carried over");
+    assert_eq!(progress.position_seconds, 1200);
+}
