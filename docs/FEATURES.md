@@ -36,7 +36,7 @@
 | Fonctionnalité (promesse produit) | Preuve technique (code) | Vs Plex / Jellyfin / Emby | Livré depuis |
 | :--- | :--- | :--- | :--- |
 | **Extraction instantanée des sous-titres texte embarqués MKV (SRT, ASS/SSA, WebVTT)** | Lecture directe MKV avec buffer 256 Ko + cache LRU 8 entrées en mémoire (`crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`) | Aucun `ffmpeg` lancé pour extraire les sous-titres, zéro écriture disque temporaire | `v0.2.0-beta.1` / opt. `beta.3` |
-| **Support des sous-titres externes (`.srt`, `.vtt`, `.ass`)** | Détection automatique au scan + service WebVTT direct sans re-scan | Affichage immédiat dans le lecteur web sans re-muxer la vidéo | `v0.2.0-beta.1` |
+| **Sous-titres externes `.srt` / `.vtt` posés à côté du film** | Détection au scan (`Film.fr.srt`, `Film.eng.forced.srt`, dossier `Subs/`, `Subs/<épisode>/`), langue et « forcé » lus dans le nom, ajout/suppression d'un `.srt` repéré sans re-sonder la vidéo (`crates/caramel-scanner/src/sidecar.rs`, `0012_external_subtitles.sql`), lecture UTF-8/UTF-16/Windows-1252 (`read_external_subtitle_cues`, `crates/caramel-streamer/src/subtitles.rs`) | Affichage immédiat dans le lecteur web sans re-muxer la vidéo (pas encore exposé aux clients Jellyfin, CAR-37 ; `.ass` externe à venir) | `v0.2.0-beta.8` |
 
 ### Performance, Empreinte & NAS *(taillé pour Synology ARM64 1 Go RAM)*
 
@@ -57,6 +57,7 @@
 | :--- | :--- | :--- | :--- |
 | **API compatible Jellyfin 10.11.11 vérifiée en CI** | Suite de compatibilité automatisée (`tools/jellyfin-compat/`, `crates/caramel-server/src/jellyfin/`) | Compatible d'emblée avec **Infuse, Jellyfin Android TV, Wholphin, Swiftfin, Streamyfin, Fladder, Kodi** sans appli propriétaire payante | `v0.1.0` / durcie `v0.2.0-beta.4–beta.5` |
 | **Multi-utilisateurs simple (historique, favoris, langues séparés)** | Comptes locaux sécurisés (Argon2, rate-limiting login, tickets de stream HMAC-SHA256) | Gratuit et sans compte cloud (contrairement au Plex Pass / Plex Home) | `v0.2.0-beta.1` |
+| **« Skip Intro / Recap / Credits / Preview » sans analyse audio (`CAR-26`)** | Chapitres MKV titrés lus dans les en-têtes (`crates/caramel-probe/src/mkv.rs`, test différentiel `ffprobe -show_chapters`), reconnaissance FR/EN des titres (`crates/caramel-core/src/segments.rs`), complément TheIntroDB gratuit et désactivable (`crates/caramel-metadata/src/introdb.rs`), cache SQLite par fichier (`0011_media_segments.sql`, `crates/caramel-server/src/skip_segments.rs`), `GET /api/v1/media/{id}/segments` + `/MediaSegments/{id}` Jellyfin | Jellyfin exige le plugin Intro Skipper qui décode l'audio de toute la série (des heures sur un NAS ARM) ; ici 0 % CPU, bouton aussi dans les applis Jellyfin 10.10+ qui lisent `MediaSegments` (Swiftfin, web Jellyfin) | `v0.2.0` |
 
 ---
 

@@ -210,6 +210,18 @@ export interface CreateLibraryPayload {
 
 export interface MetadataSettings {
   tmdbConfigured: boolean;
+  /** Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (on by default). */
+  onlineSkipTimes?: boolean;
+}
+
+/** A skippable part of a movie or episode (CAR-26). */
+export type SkipSegmentKind = 'recap' | 'intro' | 'credits' | 'preview';
+
+export interface SkipSegment {
+  kind: SkipSegmentKind;
+  startSeconds: number;
+  endSeconds: number;
+  source: 'chapters' | 'the_intro_db';
 }
 
 /**

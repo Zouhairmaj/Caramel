@@ -14,6 +14,7 @@ pub mod playback;
 pub mod prewake;
 pub mod request_log;
 pub mod routes;
+pub mod skip_segments;
 pub mod state;
 pub mod tray;
 
@@ -83,6 +84,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::trickplay::media_thumbnail),
         )
         .route("/media/{id}/progress", put(routes::media::update_progress))
+        .route(
+            "/media/{id}/segments",
+            get(routes::media::get_media_segments),
+        )
         .route("/progress/{id}", post(routes::media::update_progress))
         .route("/home", get(routes::media::home))
         .route("/home/featured", get(routes::media::home_featured))

@@ -87,6 +87,44 @@ pub async fn list_media(
     Ok(Json(out))
 }
 
+/// One skippable part of a video, as the web player uses it.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkipSegmentDto {
+    /// `recap`, `intro`, `credits` or `preview`.
+    pub kind: &'static str,
+    pub start_seconds: f64,
+    pub end_seconds: f64,
+    /// `chapters` (the file's own chapters) or `the_intro_db`.
+    pub source: caramel_core::SegmentSource,
+}
+
+/// `GET /api/v1/media/{id}/segments` — "Skip Intro" / "Skip Credits" times for a movie or
+/// episode (CAR-26). Empty when nothing is known.
+pub async fn get_media_segments(
+    State(state): State<AppState>,
+    AuthUser(_user): AuthUser,
+    AxumPath(id): AxumPath<Uuid>,
+) -> ApiResult<Json<Vec<SkipSegmentDto>>> {
+    let item = state
+        .db
+        .get_media_item(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("media item not found"))?;
+    let segments = crate::skip_segments::segments_for_item(&state, &item).await?;
+    Ok(Json(
+        segments
+            .into_iter()
+            .map(|s| SkipSegmentDto {
+                kind: s.kind.as_str(),
+                start_seconds: s.start_ms as f64 / 1000.0,
+                end_seconds: s.end_ms as f64 / 1000.0,
+                source: s.source,
+            })
+            .collect(),
+    ))
+}
+
 /// `GET /api/v1/media/{id}` — Full media item detail with files, tracks, credits (Director-first),
 /// watch progress, and episodes (for series).
 pub async fn get_media_detail(

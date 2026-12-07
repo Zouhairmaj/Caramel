@@ -257,6 +257,10 @@ pub struct MediaTrack {
     /// Dolby Atmos carried by this audio track (E-AC-3 JOC or TrueHD Atmos).
     #[serde(default)]
     pub atmos: bool,
+    /// Path of a subtitle file stored next to the video (`Movie.en.srt`); `None` for a stream
+    /// inside the video container.
+    #[serde(default)]
+    pub external_path: Option<String>,
 }
 
 /// User-curated or TMDB-backed collection of media items.

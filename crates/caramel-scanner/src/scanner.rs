@@ -26,6 +26,7 @@ use crate::is_supported_video;
 use crate::parser::{
     ParsedEpisode, ParsedMedia, ParsedMovie, compute_sort_title, parse_media_path,
 };
+use crate::sidecar::{SubtitleIndex, external_subtitle_tracks, is_subtitle_file, video_stem_key};
 
 /// Summary returned after scanning a library.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +76,8 @@ struct DiscoveredFile {
     path_str: String,
     size_bytes: i64,
     modified_at: DateTime<Utc>,
+    /// Subtitle files stored next to the video (see [`crate::sidecar`]).
+    sidecars: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -144,6 +147,9 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
         ..ScanReport::default()
     };
 
+    // Subtitle files next to the video can appear or vanish without the video changing.
+    let mut external_subtitles = db.list_library_external_subtitle_paths(library.id).await?;
+
     // 3. Diff discovered files against DB state
     let mut seen_paths: HashSet<String> = HashSet::with_capacity(discovered.len());
     let mut pending: Vec<PendingProbe> = Vec::new();
@@ -153,6 +159,27 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
         if let Some(existing) = existing_files.get(&file.path_str) {
             if existing.size_bytes == file.size_bytes && existing.modified_at == file.modified_at {
                 report.skipped_unchanged += 1;
+                let stored = external_subtitles.remove(&existing.id).unwrap_or_default();
+                let found: Vec<String> = file
+                    .sidecars
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                if stored != found {
+                    debug!(path = %file.path.display(), "refreshing external subtitles");
+                    let tracks = external_subtitle_tracks(existing.id, &file.path, &file.sidecars);
+                    if let Err(err) = db
+                        .replace_external_subtitle_tracks(existing.id, &tracks)
+                        .await
+                    {
+                        let msg = format!(
+                            "failed to update subtitles of {}: {err}",
+                            file.path.display()
+                        );
+                        warn!(error = %msg);
+                        report.errors.push(msg);
+                    }
+                }
                 continue;
             }
             pending.push(PendingProbe {
@@ -277,6 +304,7 @@ pub fn library_scan_lock(library_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
 
 fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
     let mut files = Vec::new();
+    let mut subtitles = Vec::new();
     let mut errors = Vec::new();
 
     let walker = WalkDir::new(root).skip_hidden(true).process_read_dir(
@@ -305,6 +333,10 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
         }
 
         let path = entry.path();
+        if is_subtitle_file(&path) {
+            subtitles.push(path);
+            continue;
+        }
         if !is_supported_video(&path) {
             continue;
         }
@@ -329,7 +361,29 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
             path_str,
             size_bytes,
             modified_at,
+            sidecars: Vec::new(),
         });
+    }
+
+    if !subtitles.is_empty() {
+        let index = SubtitleIndex::new(subtitles);
+        let mut stems_per_dir: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        for file in &files {
+            if let Some(dir) = file.path.parent() {
+                stems_per_dir
+                    .entry(dir.to_path_buf())
+                    .or_default()
+                    .push(video_stem_key(&file.path));
+            }
+        }
+        for file in &mut files {
+            let stems = file
+                .path
+                .parent()
+                .and_then(|d| stems_per_dir.get(d))
+                .map_or(&[][..], Vec::as_slice);
+            file.sidecars = index.for_video(&file.path, stems);
+        }
     }
 
     (files, errors)
@@ -716,7 +770,13 @@ async fn persist_probed_file(
             channels: t.channels,
             bitrate_bps: t.bitrate_bps,
             atmos: t.atmos,
+            external_path: None,
         })
+        .chain(external_subtitle_tracks(
+            media_file_id,
+            &file.path,
+            &file.sidecars,
+        ))
         .collect();
 
     db.replace_media_tracks(media_file_id, &tracks).await?;

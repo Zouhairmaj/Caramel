@@ -4,6 +4,9 @@
 //! `S_TEXT/SSA`, `S_TEXT/WEBVTT` and `S_TEXT/ASCII`. Image subtitles (PGS, VobSub, DVB) are
 //! not text and return `None`. Cue text is reduced to WebVTT-safe markup: `<i>`, `<b>` and
 //! `<u>` are kept, anything else is escaped.
+//!
+//! Subtitle files stored next to the video (`.srt`, `.vtt`) are read whole by
+//! [`read_external_subtitle_cues`].
 
 use std::fs::File;
 use std::io::BufReader;
@@ -97,6 +100,140 @@ pub fn read_text_subtitle_cues(
         .collect();
     cues.sort_by_key(|c| c.start_ms);
     Ok(Some(cues))
+}
+
+/// Largest external subtitle file read (a full film's SRT is usually under 200 KB).
+const MAX_EXTERNAL_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Reads the cues of a subtitle file stored next to the video (`.srt` or `.vtt`) that start
+/// in `[start_ms, end_ms)`.
+///
+/// Returns `Ok(None)` when the file is not a supported text format or is too large.
+pub fn read_external_subtitle_cues(
+    path: &Path,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<Vec<SubtitleCue>>> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if !matches!(ext.as_deref(), Some("srt" | "vtt")) {
+        return Ok(None);
+    }
+    if std::fs::metadata(path)?.len() > MAX_EXTERNAL_SUBTITLE_BYTES {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path)?;
+    let cues = parse_srt_or_vtt(&decode_subtitle_file(&bytes))
+        .into_iter()
+        .filter(|c| c.start_ms >= start_ms && c.start_ms < end_ms)
+        .collect();
+    Ok(Some(cues))
+}
+
+/// Text of a subtitle file: UTF-8 or UTF-16 (with BOM), else Windows-1252 (common for old
+/// French and Spanish SRT files).
+fn decode_subtitle_file(bytes: &[u8]) -> String {
+    match bytes {
+        [0xFE, 0xFF, ..] | [0xFF, 0xFE, ..] | [0xEF, 0xBB, 0xBF, ..] => decode_utf(bytes),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_owned(),
+            Err(_) => bytes.iter().map(|&b| windows_1252_char(b)).collect(),
+        },
+    }
+}
+
+/// Windows-1252 byte to char (0x80–0x9F hold curly quotes, dashes, `œ`, `€`…).
+fn windows_1252_char(byte: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    match byte {
+        0x80..=0x9F => HIGH[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
+}
+
+/// Parses SRT or WebVTT text line by line: each `start --> end` line opens a cue whose text
+/// runs until the next blank line or timing line (files with no blank line between cues, or
+/// with spaces on the separator line, are common). A cue number just before a timing line is
+/// dropped.
+fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut cues = Vec::new();
+    let mut current: Option<(u64, u64, Vec<&str>)> = None;
+    let flush = |cue: Option<(u64, u64, Vec<&str>)>, cues: &mut Vec<SubtitleCue>| {
+        if let Some((start_ms, end_ms, body)) = cue {
+            let text = sanitize(&body.join("\n"));
+            let text = text.trim();
+            if !text.is_empty() {
+                cues.push(SubtitleCue {
+                    start_ms,
+                    end_ms: end_ms.max(start_ms.saturating_add(1)),
+                    text: text.to_owned(),
+                });
+            }
+        }
+    };
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(timing) = parse_timing_line(line) {
+            flush(current.take(), &mut cues);
+            current = Some((timing.0, timing.1, Vec::new()));
+            continue;
+        }
+        if line.trim().is_empty() {
+            flush(current.take(), &mut cues);
+            continue;
+        }
+        let next_is_timing = lines
+            .get(i + 1)
+            .is_some_and(|next| parse_timing_line(next).is_some());
+        if next_is_timing && line.trim().chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if let Some((_, _, body)) = current.as_mut() {
+            body.push(line);
+        }
+    }
+    flush(current.take(), &mut cues);
+    cues.sort_by_key(|c| c.start_ms);
+    cues
+}
+
+/// `start --> end [settings]` to milliseconds.
+fn parse_timing_line(line: &str) -> Option<(u64, u64)> {
+    let (start, end) = line.split_once("-->")?;
+    Some((
+        parse_timestamp(start)?,
+        parse_timestamp(end.split_whitespace().next()?)?,
+    ))
+}
+
+/// `HH:MM:SS,mmm`, `HH:MM:SS.mmm` or `MM:SS.mmm` to milliseconds (`None` on overflow).
+fn parse_timestamp(raw: &str) -> Option<u64> {
+    let raw = raw.trim();
+    let (clock, frac) = raw.split_once([',', '.']).unwrap_or((raw, "0"));
+    let mut parts = clock.split(':').rev();
+    let secs: u64 = parts.next()?.trim().parse().ok()?;
+    let mins: u64 = parts.next().map_or(Some(0), |m| m.trim().parse().ok())?;
+    let hours: u64 = parts.next().map_or(Some(0), |h| h.trim().parse().ok())?;
+    let digits: String = frac
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(3)
+        .collect();
+    let millis: u64 = format!("{digits:0<3}").parse().ok()?;
+    hours
+        .checked_mul(60)?
+        .checked_add(mins)?
+        .checked_mul(60)?
+        .checked_add(secs)?
+        .checked_mul(1000)?
+        .checked_add(millis)
 }
 
 /// Decodes one sample to WebVTT-safe cue text; `None` for an empty (gap) sample.
@@ -291,5 +428,72 @@ mod tests {
             decode_text(TextFormat::Wvtt, &[0, 0, 0, 8, b'v', b't', b't', b'e']),
             None
         );
+    }
+
+    #[test]
+    fn parses_srt_file_with_windows_1252_text() {
+        let srt = b"1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>D\xe9j\xe0</i> vu\r\n\r\n2\r\n00:01:02,000 --> 00:01:04,250\r\nLine one\r\nline two\r\n";
+        let cues = parse_srt_or_vtt(&decode_subtitle_file(srt));
+        assert_eq!(
+            cues,
+            vec![
+                SubtitleCue {
+                    start_ms: 1_500,
+                    end_ms: 3_000,
+                    text: "<i>Déjà</i> vu".into()
+                },
+                SubtitleCue {
+                    start_ms: 62_000,
+                    end_ms: 64_250,
+                    text: "Line one\nline two".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_srt_without_blank_lines_and_rejects_huge_times() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nA\n2\n00:00:03,000 --> 00:00:04,000\nB\n  \n3\n99999999999999999:00:00,000 --> 99999999999999999:00:01,000\nC\n";
+        let cues = parse_srt_or_vtt(srt);
+        assert_eq!(
+            cues.iter()
+                .map(|c| (c.start_ms, c.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1_000, "A"), (3_000, "B")]
+        );
+    }
+
+    #[test]
+    fn parses_webvtt_file() {
+        let vtt =
+            "\u{feff}WEBVTT\n\nNOTE hello\n\nintro\n00:05.000 --> 00:06.500 line:90%\nHi & bye\n";
+        let cues = parse_srt_or_vtt(&decode_subtitle_file(vtt.as_bytes()));
+        assert_eq!(
+            cues,
+            vec![SubtitleCue {
+                start_ms: 5_000,
+                end_ms: 6_500,
+                text: "Hi &amp; bye".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn reads_external_file_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Movie.en.srt");
+        std::fs::write(
+            &path,
+            "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:02:01,000 --> 00:02:02,000\nB\n",
+        )
+        .unwrap();
+        let cues = read_external_subtitle_cues(&path, 120_000, 240_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "B");
+        let other = dir.path().join("Movie.sub");
+        std::fs::write(&other, "x").unwrap();
+        assert_eq!(read_external_subtitle_cues(&other, 0, 1).unwrap(), None);
     }
 }

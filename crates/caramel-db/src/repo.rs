@@ -13,6 +13,17 @@ use caramel_core::{
 };
 
 use crate::Database;
+
+/// One row of the skippable segments cache (CAR-26).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentsCacheRow {
+    /// JSON array of `caramel_core::MediaSegment`.
+    pub segments_json: String,
+    /// Unix seconds of the last TheIntroDB answer, if any.
+    pub online_checked_at: Option<i64>,
+    /// Unix seconds of the last failed TheIntroDB attempt, if any.
+    pub online_failed_at: Option<i64>,
+}
 use crate::auth::{hash_password, verify_password};
 
 /// Smallest number of items a collection needs before users see it.
@@ -161,6 +172,7 @@ fn row_to_media_track(row: &SqliteRow) -> CaramelResult<MediaTrack> {
         channels: row.try_get("channels").map_err(map_sqlx_err)?,
         bitrate_bps: row.try_get("bitrate_bps").map_err(map_sqlx_err)?,
         atmos: row.try_get::<i64, _>("atmos").map_err(map_sqlx_err)? != 0,
+        external_path: row.try_get("external_path").map_err(map_sqlx_err)?,
     })
 }
 
@@ -790,41 +802,63 @@ impl Database {
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
-
-        for track in tracks {
-            sqlx::query(
-                r#"
-                INSERT INTO media_tracks (
-                    id, media_file_id, stream_index, kind, codec, language, title,
-                    is_default, is_forced, width, height, hdr_format, dv_profile,
-                    channels, bitrate_bps, atmos
-                )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-                "#,
-            )
-            .bind(track.id.to_string())
-            .bind(media_file_id.to_string())
-            .bind(track.stream_index)
-            .bind(track.kind.as_str())
-            .bind(&track.codec)
-            .bind(&track.language)
-            .bind(&track.title)
-            .bind(i64::from(track.is_default))
-            .bind(i64::from(track.is_forced))
-            .bind(track.width)
-            .bind(track.height)
-            .bind(track.hdr_format.map(HdrFormat::as_str))
-            .bind(track.dv_profile)
-            .bind(track.channels)
-            .bind(track.bitrate_bps)
-            .bind(i64::from(track.atmos))
-            .execute(&mut *tx)
-            .await
-            .map_err(map_sqlx_err)?;
-        }
+        insert_media_tracks(&mut tx, media_file_id, tracks).await?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(())
+    }
+
+    /// Atomically replace only the external subtitle tracks (files next to the video) of a
+    /// media file, keeping the streams read from the container.
+    pub async fn replace_external_subtitle_tracks(
+        &self,
+        media_file_id: Uuid,
+        tracks: &[MediaTrack],
+    ) -> CaramelResult<()> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+
+        sqlx::query(
+            "DELETE FROM media_tracks WHERE media_file_id = ?1 AND external_path IS NOT NULL",
+        )
+        .bind(media_file_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+        insert_media_tracks(&mut tx, media_file_id, tracks).await?;
+
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// External subtitle paths of every file in a library, keyed by `media_files.id`.
+    pub async fn list_library_external_subtitle_paths(
+        &self,
+        library_id: Uuid,
+    ) -> CaramelResult<HashMap<Uuid, Vec<String>>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT t.media_file_id, t.external_path
+            FROM media_tracks t
+            JOIN media_files f ON f.id = t.media_file_id
+            JOIN media_items m ON m.id = f.media_item_id
+            WHERE m.library_id = ?1 AND t.external_path IS NOT NULL
+            ORDER BY t.stream_index ASC
+            "#,
+        )
+        .bind(library_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut out: HashMap<Uuid, Vec<String>> = HashMap::new();
+        for row in &rows {
+            let file_id: String = row.try_get("media_file_id").map_err(map_sqlx_err)?;
+            let path: String = row.try_get("external_path").map_err(map_sqlx_err)?;
+            out.entry(parse_uuid(&file_id, "media_tracks.media_file_id")?)
+                .or_default()
+                .push(path);
+        }
+        Ok(out)
     }
 
     /// Fetch one elementary stream by its ID.
@@ -834,7 +868,7 @@ impl Database {
             SELECT
                 id, media_file_id, stream_index, kind, codec, language, title,
                 is_default, is_forced, width, height, hdr_format, dv_profile,
-                channels, bitrate_bps, atmos
+                channels, bitrate_bps, atmos, external_path
             FROM media_tracks
             WHERE id = ?1
             "#,
@@ -854,7 +888,7 @@ impl Database {
             SELECT
                 id, media_file_id, stream_index, kind, codec, language, title,
                 is_default, is_forced, width, height, hdr_format, dv_profile,
-                channels, bitrate_bps, atmos
+                channels, bitrate_bps, atmos, external_path
             FROM media_tracks
             WHERE media_file_id = ?1
             ORDER BY stream_index ASC
@@ -886,7 +920,7 @@ impl Database {
                 SELECT
                     id, media_file_id, stream_index, kind, codec, language, title,
                     is_default, is_forced, width, height, hdr_format, dv_profile,
-                    channels, bitrate_bps, atmos
+                    channels, bitrate_bps, atmos, external_path
                 FROM media_tracks
                 WHERE media_file_id IN ({placeholders})
                 ORDER BY stream_index ASC
@@ -2416,4 +2450,114 @@ impl Database {
             .map_err(map_sqlx_err)?;
         Ok(())
     }
+
+    // -------------------------------------------------------------------------
+    // Skippable segments cache (CAR-26)
+    // -------------------------------------------------------------------------
+
+    /// Cached skippable segments for `media_file_id`, if the file is unchanged since they were
+    /// computed.
+    pub async fn get_media_segments_cache(
+        &self,
+        media_file_id: Uuid,
+        expected_mtime: i64,
+        expected_size: i64,
+    ) -> CaramelResult<Option<SegmentsCacheRow>> {
+        let row = sqlx::query(
+            r#"
+            SELECT segments_json, online_checked_at, online_failed_at
+            FROM media_segments_cache
+            WHERE media_file_id = ?1 AND file_mtime = ?2 AND file_size = ?3
+            "#,
+        )
+        .bind(media_file_id.to_string())
+        .bind(expected_mtime)
+        .bind(expected_size)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(SegmentsCacheRow {
+            segments_json: row.try_get("segments_json").map_err(map_sqlx_err)?,
+            online_checked_at: row.try_get("online_checked_at").map_err(map_sqlx_err)?,
+            online_failed_at: row.try_get("online_failed_at").map_err(map_sqlx_err)?,
+        }))
+    }
+
+    /// Store or replace the skippable segments computed for `media_file_id`.
+    pub async fn put_media_segments_cache(
+        &self,
+        media_file_id: Uuid,
+        file_mtime: i64,
+        file_size: i64,
+        row: &SegmentsCacheRow,
+    ) -> CaramelResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO media_segments_cache
+                (media_file_id, file_mtime, file_size, segments_json, online_checked_at,
+                 online_failed_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(media_file_id) DO UPDATE SET
+                file_mtime = excluded.file_mtime,
+                file_size = excluded.file_size,
+                segments_json = excluded.segments_json,
+                online_checked_at = excluded.online_checked_at,
+                online_failed_at = excluded.online_failed_at
+            "#,
+        )
+        .bind(media_file_id.to_string())
+        .bind(file_mtime)
+        .bind(file_size)
+        .bind(&row.segments_json)
+        .bind(row.online_checked_at)
+        .bind(row.online_failed_at)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+}
+
+/// Insert `tracks` for `media_file_id` inside an open transaction.
+async fn insert_media_tracks(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    media_file_id: Uuid,
+    tracks: &[MediaTrack],
+) -> CaramelResult<()> {
+    for track in tracks {
+        sqlx::query(
+            r#"
+            INSERT INTO media_tracks (
+                id, media_file_id, stream_index, kind, codec, language, title,
+                is_default, is_forced, width, height, hdr_format, dv_profile,
+                channels, bitrate_bps, atmos, external_path
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            "#,
+        )
+        .bind(track.id.to_string())
+        .bind(media_file_id.to_string())
+        .bind(track.stream_index)
+        .bind(track.kind.as_str())
+        .bind(&track.codec)
+        .bind(&track.language)
+        .bind(&track.title)
+        .bind(i64::from(track.is_default))
+        .bind(i64::from(track.is_forced))
+        .bind(track.width)
+        .bind(track.height)
+        .bind(track.hdr_format.map(HdrFormat::as_str))
+        .bind(track.dv_profile)
+        .bind(track.channels)
+        .bind(track.bitrate_bps)
+        .bind(i64::from(track.atmos))
+        .bind(&track.external_path)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_sqlx_err)?;
+    }
+    Ok(())
 }

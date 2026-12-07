@@ -271,7 +271,7 @@ pub fn router() -> Router<AppState> {
         .route("/movies/recommendations", get(extras::empty_list))
         .route("/movies/{id}/similar", get(extras::empty_result_for_item))
         .route("/shows/{id}/similar", get(extras::empty_result_for_item))
-        .route("/mediasegments/{id}", get(extras::empty_result_for_item))
+        .route("/mediasegments/{id}", get(extras::media_segments))
         .route(
             "/videos/{id}/additionalparts",
             get(extras::empty_result_for_item),

@@ -400,9 +400,10 @@ impl MediaSourceDto {
         tracks: &[MediaTrack],
         show_night_mode_tracks: bool,
     ) -> Self {
+        // Subtitle files next to the video are not served to Jellyfin clients yet (CAR-37).
         let mut file_tracks: Vec<&MediaTrack> = tracks
             .iter()
-            .filter(|t| t.media_file_id == file.id)
+            .filter(|t| t.media_file_id == file.id && t.external_path.is_none())
             .collect();
         file_tracks.sort_by_key(|t| t.stream_index);
         let audio: Vec<&&MediaTrack> = file_tracks
@@ -1004,6 +1005,7 @@ mod atmos_tests {
             channels: Some(channels),
             bitrate_bps: None,
             atmos,
+            external_path: None,
         }
     }
 
