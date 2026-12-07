@@ -78,3 +78,11 @@ jobs:
             echo "[sync] Échec du push sur beta." >&2
             exit 1
           done
+
+  # Then bring beta (now holding main) back into alpha (CAR-50).
+  sync-alpha:
+    needs: sync
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/sync-beta-to-alpha.yml

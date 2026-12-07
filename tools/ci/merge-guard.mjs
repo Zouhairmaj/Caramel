@@ -42,7 +42,7 @@ const prJson = JSON.parse(
     "view",
     prNumber,
     "--json",
-    "number,title,baseRefName,headRefOid,mergeable,statusCheckRollup,comments,files",
+    "number,title,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,comments,files",
   ])
 );
 
@@ -145,7 +145,10 @@ if (!["suite", "ciblés", "aucun"].includes(verifie)) {
   process.exit(2);
 }
 
-const strategy = expectedBase === "alpha" ? "--squash" : "--merge";
+// Task PRs are squashed into alpha. A `chore/sync-*` PR brings beta back into alpha:
+// it keeps a merge commit so alpha holds beta's history (CAR-50).
+const isSyncPr = (prJson.headRefName || "").startsWith("chore/sync-");
+const strategy = expectedBase === "alpha" && !isSyncPr ? "--squash" : "--merge";
 const body = `Vérifié: ${verifie}`;
 
 gh([
