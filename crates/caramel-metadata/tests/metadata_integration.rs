@@ -316,6 +316,12 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                                 { "id": 18, "name": "Drame" },
                                 { "id": 878, "name": "Science-Fiction" }
                             ],
+                            "keywords": {
+                                "keywords": [
+                                    { "id": 1, "name": "wormhole" },
+                                    { "id": 2, "name": "space travel" }
+                                ]
+                            },
                             "vote_average": 8.4,
                             "poster_path": "/interstellar_poster.jpg",
                             "backdrop_path": "/interstellar_backdrop.png",
@@ -436,6 +442,14 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                                 ]
                             },
                             "external_ids": { "imdb_id": "tt9253284" },
+                            "keywords": {
+                                "results": [
+                                    { "id": 1, "name": "space war" },
+                                    { "id": 2, "name": "space opera" },
+                                    { "id": 3, "name": "rebellion" },
+                                    { "id": 4, "name": "heist" }
+                                ]
+                            },
                             "created_by": [
                                 { "name": "Tony Gilroy", "profile_path": "/gilroy.jpg" }
                             ],
@@ -540,7 +554,11 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
     assert_eq!(resolved.runtime_seconds, Some(169 * 60));
 
     // Genres by TMDB id: the same English names whatever the answer's language.
-    assert_eq!(resolved.genres, ["Adventure", "Drama", "Science Fiction"]);
+    // Movie keywords come as {"keywords": [...]}: the Space theme follows the genres.
+    assert_eq!(
+        resolved.genres,
+        ["Adventure", "Drama", "Science Fiction", "Space"]
+    );
 
     let saga = resolved.collection.as_ref().expect("collection extracted");
     assert_eq!(saga.tmdb_id, Some(999_001));
@@ -638,17 +656,10 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
     assert_eq!(series.source, MetadataSource::TmdbOnly);
     assert_eq!(series.title, "Andor");
     assert_eq!(series.imdb_id.as_deref(), Some("tt9253284"));
-    // Combined series genres are split into the movie genres.
+    // Combined series genres keep the half their TMDB keywords back; themes come last.
     assert_eq!(
         series.genres,
-        [
-            "Science Fiction",
-            "Fantasy",
-            "Action",
-            "Adventure",
-            "War",
-            "Drama"
-        ]
+        ["Science Fiction", "Action", "War", "Drama", "Space"]
     );
     assert_eq!(series.credits.len(), 2);
     assert_eq!(series.credits[0].role, CreditRole::Creator);
