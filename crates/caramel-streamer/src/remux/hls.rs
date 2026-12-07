@@ -71,6 +71,27 @@ impl SourceIndex {
         }
     }
 
+    fn audio_track(
+        &self,
+        stream_index: Option<u32>,
+        dts_core_passthrough: bool,
+    ) -> Option<&MkvTrack> {
+        if let Some(idx) = stream_index {
+            let tracks = match self {
+                Self::Mkv(i) => i.tracks.as_slice(),
+                Self::Mp4(i) => i.tracks.as_slice(),
+            };
+            if let Some(track) = tracks.get(idx as usize)
+                && track.kind == caramel_core::TrackKind::Audio
+                && (track.codec.is_fmp4_compatible()
+                    || (dts_core_passthrough && track.codec == MkvCodec::Dts))
+            {
+                return Some(track);
+            }
+        }
+        self.primary_audio_track(dts_core_passthrough)
+    }
+
     fn cues(&self) -> &[CueEntry] {
         match self {
             Self::Mkv(i) => &i.cues,
@@ -190,6 +211,13 @@ pub struct HlsOptions {
     /// When `true`, an AC-3 / E-AC-3 primary audio track is converted to Opus on the fly
     /// (for browsers that cannot decode Dolby audio). The video is never re-encoded.
     pub audio_to_opus: bool,
+    /// When `true`, enables Night Mode / Clear Dialogue DSP (`CAR-89`): converts AC-3 / E-AC-3
+    /// audio on the fly into 2.0 stereo Opus with center-channel dialogue boost (+4.5 dB),
+    /// surround/LFE attenuation, and soft-knee DRC + limiter. Video is never re-encoded.
+    pub night_mode: bool,
+    /// Optional 0-based container stream index of the audio track to remux/transcode.
+    /// When `None`, the primary (default or first) fMP4-compatible audio track is selected.
+    pub audio_track: Option<u32>,
     /// When `true`, an HDR10+ HEVC track without Dolby Vision gets a Dolby Vision Profile 8.1
     /// RPU generated from its HDR10+ statistics on every frame (for Dolby Vision screens that
     /// cannot read HDR10+). The picture itself is never re-encoded. Ignored for a track that
@@ -208,6 +236,8 @@ impl Default for HlsOptions {
             convert_dv_p7_to_81: false,
             dv_sanitize: None,
             audio_to_opus: false,
+            night_mode: false,
+            audio_track: None,
             hdr10plus_to_dv81: false,
             dts_core_passthrough: false,
         }
@@ -229,6 +259,13 @@ pub struct HlsSegmentInfo {
     pub cluster_offset: u64,
 }
 
+/// State of an active on-the-fly Opus audio conversion inside an [`HlsSession`].
+struct OpusAudioState {
+    track_number: u64,
+    layout: OpusLayout,
+    night_mode: bool,
+}
+
 /// Pure-Rust on-the-fly MKV / MP4 → fMP4/HLS remuxing session.
 ///
 /// Opens an MKV file (reading its `Info`, `Tracks`, and `Cues`) or an MP4 file (reading its
@@ -241,10 +278,12 @@ pub struct HlsSession {
     tracks: Vec<Fmp4TrackConfig>,
     segments: Vec<HlsSegmentInfo>,
     transform: Arc<dyn FrameTransform>,
-    /// Set when the primary audio track is converted to Opus: its MKV track number and layout.
-    opus_audio: Option<(u64, OpusLayout)>,
-    /// Set when the primary audio track is a DTS / DTS-HD track stripped to pure DTS Core (`dtsc`).
+    /// Set when the selected audio track is converted to Opus on the fly.
+    opus_audio: Option<OpusAudioState>,
+    /// Set when the selected audio track is a DTS / DTS-HD track stripped to pure DTS Core (`dtsc`).
     dts_core_track: Option<u64>,
+    /// Whether the selected audio track can be served through the Night Mode DSP pipeline.
+    supports_night_mode: bool,
 }
 
 impl HlsSession {
@@ -300,6 +339,8 @@ impl HlsSession {
             transform,
             options.audio_to_opus,
             options.dts_core_passthrough,
+            options.night_mode,
+            options.audio_track,
             generated_dv_config,
         )
     }
@@ -325,10 +366,13 @@ impl HlsSession {
             config.transform,
             false,
             false,
+            false,
+            None,
             None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_index(
         path: &Path,
         index: SourceIndex,
@@ -336,6 +380,8 @@ impl HlsSession {
         transform: Arc<dyn FrameTransform>,
         audio_to_opus: bool,
         dts_core_passthrough: bool,
+        night_mode: bool,
+        audio_track: Option<u32>,
         generated_dv_config: Option<Vec<u8>>,
     ) -> CaramelResult<Self> {
         let mut tracks = Vec::new();
@@ -350,7 +396,7 @@ impl HlsSession {
             tracks.push(config);
             next_track_id += 1;
         }
-        if let Some(audio) = index.primary_audio_track(dts_core_passthrough) {
+        if let Some(audio) = index.audio_track(audio_track, dts_core_passthrough) {
             tracks.push(Fmp4TrackConfig::from_mkv_track(audio, next_track_id)?);
         }
 
@@ -369,6 +415,8 @@ impl HlsSession {
         )?;
 
         let mut opus_audio = None;
+        let mut supports_night_mode = false;
+        let transcode_to_opus = audio_to_opus || night_mode;
         if let Some(audio) = tracks
             .iter_mut()
             .find(|t| matches!(t.codec, MkvCodec::Ac3 | MkvCodec::Eac3))
@@ -387,15 +435,24 @@ impl HlsSession {
                     audio.codec_private.clone_from(&ac3.specific_box);
                 }
                 audio.channels = ac3.channels;
-                if audio_to_opus && ac3.sample_rate == OPUS_SAMPLE_RATE {
-                    let layout = OpusLayout::for_source(ac3.acmod, ac3.lfeon);
+                supports_night_mode = ac3.sample_rate == OPUS_SAMPLE_RATE && ac3.channels >= 2;
+                if transcode_to_opus && ac3.sample_rate == OPUS_SAMPLE_RATE {
+                    let layout = if night_mode {
+                        OpusLayout::stereo()
+                    } else {
+                        OpusLayout::for_source(ac3.acmod, ac3.lfeon)
+                    };
                     audio.codec = MkvCodec::Opus;
                     audio.codec_private = layout.dops();
                     audio.channels = u16::from(layout.channels);
                     audio.sample_rate = OPUS_SAMPLE_RATE;
                     audio.timescale = OPUS_SAMPLE_RATE;
                     audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
-                    opus_audio = Some((audio.mkv_track_number, layout));
+                    opus_audio = Some(OpusAudioState {
+                        track_number: audio.mkv_track_number,
+                        layout,
+                        night_mode,
+                    });
                 }
             }
         }
@@ -420,6 +477,7 @@ impl HlsSession {
             transform,
             opus_audio,
             dts_core_track,
+            supports_night_mode,
         })
     }
 
@@ -443,6 +501,19 @@ impl HlsSession {
 
     /// Builds an HLS v7 master playlist (`master.m3u8`).
     pub fn build_master_playlist(&self, media_playlist_uri: &str) -> String {
+        self.build_master_playlist_with_night_mode(media_playlist_uri, false, None, None)
+    }
+
+    /// Builds an HLS v7 master playlist (`master.m3u8`), optionally advertising a virtual
+    /// Night Mode / Clear Dialogue `#EXT-X-MEDIA:TYPE=AUDIO` rendition pointing to `?night=1`
+    /// so web HLS players surface it automatically in their native audio-track menu.
+    pub fn build_master_playlist_with_night_mode(
+        &self,
+        media_playlist_uri: &str,
+        advertise_night_mode: bool,
+        night_mode_label: Option<&str>,
+        night_mode_language: Option<&str>,
+    ) -> String {
         let codecs = self
             .tracks
             .iter()
@@ -472,15 +543,38 @@ impl HlsSession {
             })
             .unwrap_or_default();
 
-        let mut out = String::with_capacity(256);
+        let variant_uri = append_query_to_uri(media_playlist_uri, self.uri_query_params());
+        let include_night_rendition =
+            advertise_night_mode && self.supports_night_mode && !self.is_night_mode();
+
+        let mut out = String::with_capacity(384);
         out.push_str("#EXTM3U\n");
         out.push_str("#EXT-X-VERSION:7\n");
         out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
+        let audio_group_attr = if include_night_rendition {
+            let night_uri = append_query_to_uri(&variant_uri, "night=1");
+            let label = night_mode_label.unwrap_or("Audio — Mode Nuit (2.0)");
+            let lang_attr = night_mode_language
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("und"))
+                .map(|l| format!(",LANGUAGE=\"{l}\""))
+                .unwrap_or_default();
+            out.push_str(
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Original\",DEFAULT=YES,AUTOSELECT=YES\n",
+            );
+            let _ = writeln!(
+                out,
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{label}\"{lang_attr},DEFAULT=NO,AUTOSELECT=NO,URI=\"{night_uri}\""
+            );
+            ",AUDIO=\"audio\""
+        } else {
+            ""
+        };
         let _ = writeln!(
             out,
-            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{resolution_attr},CODECS=\"{codecs}\"{dolby_vision_attr}"
+            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{resolution_attr},CODECS=\"{codecs}\"{dolby_vision_attr}{audio_group_attr}"
         );
-        out.push_str(&append_session_query(media_playlist_uri, self.uri_query()));
+        out.push_str(&variant_uri);
         out.push('\n');
         out
     }
@@ -499,7 +593,7 @@ impl HlsSession {
         dolby_vision_hls_signal(&output)
     }
 
-    /// Returns `true` when this session converts its primary audio track to Opus.
+    /// Returns `true` when this session converts its selected audio track to Opus.
     #[must_use]
     pub fn converts_audio_to_opus(&self) -> bool {
         self.opus_audio.is_some()
@@ -511,14 +605,25 @@ impl HlsSession {
         self.dts_core_track.is_some()
     }
 
-    /// Query string to append to playlist URIs so relative requests keep this session's mode.
-    fn uri_query(&self) -> &'static str {
-        if self.opus_audio.is_some() {
-            OPUS_AUDIO_QUERY
-        } else if self.dts_core_track.is_some() {
-            DTS_CORE_QUERY
-        } else {
-            ""
+    /// Returns `true` when Night Mode / Clear Dialogue DSP is active on this session.
+    #[must_use]
+    pub fn is_night_mode(&self) -> bool {
+        self.opus_audio.as_ref().is_some_and(|a| a.night_mode)
+    }
+
+    /// Returns `true` when this session's audio track is eligible for Night Mode DSP.
+    #[must_use]
+    pub fn supports_night_mode(&self) -> bool {
+        self.supports_night_mode
+    }
+
+    /// Query key/value pairs (without leading `?`) to propagate in playlist URIs.
+    fn uri_query_params(&self) -> &'static str {
+        match &self.opus_audio {
+            Some(audio) if audio.night_mode => "night=1",
+            Some(_) => "audio=opus",
+            None if self.dts_core_track.is_some() => "dts_core=1",
+            None => "",
         }
     }
 
@@ -538,13 +643,15 @@ impl HlsSession {
         out.push_str("#EXT-X-MEDIA-SEQUENCE:0\n");
         out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
         out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
-        let query = self.uri_query();
-        let resolved_init = append_session_query(init_uri, query);
+        let query = self.uri_query_params();
+        let resolved_init = append_query_to_uri(init_uri, query);
         let _ = writeln!(out, "#EXT-X-MAP:URI=\"{resolved_init}\"");
 
         for seg in &self.segments {
             let _ = writeln!(out, "#EXTINF:{:.3},", seg.duration_secs);
-            let _ = writeln!(out, "{segment_uri_prefix}seg_{}.m4s{query}", seg.index);
+            let seg_uri =
+                append_query_to_uri(&format!("{segment_uri_prefix}seg_{}.m4s", seg.index), query);
+            let _ = writeln!(out, "{seg_uri}");
         }
 
         out.push_str("#EXT-X-ENDLIST\n");
@@ -571,7 +678,7 @@ impl HlsSession {
         // For the final segment, allow trailing frames slightly past header duration_ms.
         let read_end_ms = if is_last { u64::MAX } else { seg.end_ms };
 
-        let opus_track = self.opus_audio.as_ref().map(|(number, _)| *number);
+        let opus_track = self.opus_audio.as_ref().map(|a| a.track_number);
         let track_numbers: Vec<u64> = self
             .tracks
             .iter()
@@ -589,7 +696,7 @@ impl HlsSession {
             &track_numbers,
         )?;
 
-        if let Some((audio_number, layout)) = &self.opus_audio {
+        if let Some(opus) = &self.opus_audio {
             // Decode a little audio before the segment too, to warm the encoder up.
             let (src_start, src_end) = source_window_ms(seg.start_ms, read_end_ms);
             let offset = self
@@ -601,14 +708,15 @@ impl HlsSession {
                 offset,
                 src_start,
                 src_end,
-                &[*audio_number],
+                &[opus.track_number],
             )?;
             frames.extend(transcode_segment(
                 &source,
-                *audio_number,
-                layout,
+                opus.track_number,
+                &opus.layout,
                 seg.start_ms,
                 read_end_ms,
+                opus.night_mode,
             )?);
         }
 
@@ -626,20 +734,6 @@ impl HlsSession {
 
         build_media_segment(&self.tracks, frames, segment_index, self.transform.as_ref())
     }
-}
-
-/// Appends a session query string (e.g. `?dts_core=1` or `?audio=opus`) to `uri` without
-/// duplicating the parameter or introducing a second `?`.
-fn append_session_query(uri: &str, query: &str) -> String {
-    if query.is_empty() {
-        return uri.to_owned();
-    }
-    let param = query.trim_start_matches('?');
-    if uri.contains(param) {
-        return uri.to_owned();
-    }
-    let sep = if uri.contains('?') { '&' } else { '?' };
-    format!("{uri}{sep}{param}")
 }
 
 /// Reads the first access unit of a DTS / DTS-HD track and parses its DTS Core header to build
@@ -798,6 +892,35 @@ fn build_segment_table(
     }
 
     Ok(segments)
+}
+
+/// Appends `query` (e.g. `"night=1"` or `"audio=opus"`) to `uri` without producing duplicate
+/// `?` separators or duplicating a parameter key already present in `uri`.
+fn append_query_to_uri(uri: &str, query: &str) -> String {
+    if query.is_empty() {
+        return uri.to_owned();
+    }
+    let existing_keys: Vec<&str> = uri
+        .split_once('?')
+        .map(|(_, q)| {
+            q.split('&')
+                .filter_map(|pair| pair.split_once('=').map(|(k, _)| k))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut out = uri.to_owned();
+    let mut has_query = uri.contains('?');
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let key = pair.split_once('=').map_or(pair, |(k, _)| k);
+        if existing_keys.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+            continue;
+        }
+        out.push(if has_query { '&' } else { '?' });
+        out.push_str(pair);
+        has_query = true;
+    }
+    out
 }
 
 fn estimate_bandwidth_bps(file_size: u64, duration_ms: u64) -> u64 {
