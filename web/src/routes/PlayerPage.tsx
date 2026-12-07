@@ -25,6 +25,7 @@ import type { SubtitleCue } from '@/api/types';
 import {
   getMediaBackdropUrl,
   getMediaStreamSource,
+  getPlaybackItem,
   isTextSubtitle,
   subtitleTrackLabel,
 } from '@/lib/viewModel';
@@ -59,6 +60,15 @@ export function PlayerPage() {
     return media.episodes[0];
   }, [media, search.episode]);
 
+  // A series has no file: play the chosen episode's own record (stream, specs, tracks).
+  const episodeQuery = useMediaItem(activeEpisode?.id ?? '', Boolean(activeEpisode));
+  const playable = getPlaybackItem(
+    media,
+    activeEpisode?.id,
+    episodeQuery.data,
+    episodeQuery.isFetched || episodeQuery.isError,
+  );
+
   const totalDuration = activeEpisode?.durationSeconds ?? media?.durationSeconds ?? 5400;
   const initialTime = activeEpisode?.progressSeconds ?? media?.progressSeconds ?? 102;
   const totalDurationRef = useRef(totalDuration);
@@ -92,29 +102,29 @@ export function PlayerPage() {
   // Only initialize position and default tracks once per (media, episode) pair so background
   // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
   const initializedKeyRef = useRef<string | null>(null);
-  const initKey = media ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
+  const initKey = media && playable ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
 
   useEffect(() => {
-    if (!media || !initKey || initializedKeyRef.current === initKey) return;
+    if (!media || !playable || !initKey || initializedKeyRef.current === initKey) return;
     initializedKeyRef.current = initKey;
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
     setSelectedAudioId(
       search.audio ??
-        media.audioTracks.find((a) => a.isDefault)?.id ??
-        media.audioTracks[0]?.id ??
+        playable.audioTracks.find((a) => a.isDefault)?.id ??
+        playable.audioTracks[0]?.id ??
         '',
     );
     setSelectedSubId(
       search.sub ??
-        media.subtitleTracks.find((s) => s.isDefault)?.id ??
-        media.subtitleTracks[0]?.id ??
+        playable.subtitleTracks.find((s) => s.isDefault)?.id ??
+        playable.subtitleTracks[0]?.id ??
         'off',
     );
-  }, [initKey, media, activeEpisode, search.audio, search.sub]);
+  }, [initKey, media, playable, activeEpisode, search.audio, search.sub]);
 
   // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
   // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
-  const resolvedSource = media ? getMediaStreamSource(media) : { url: undefined, isHls: false };
+  const resolvedSource = playable ? getMediaStreamSource(playable) : { url: undefined, isHls: false };
   const streamUrl = resolvedSource.url;
   const streamIsHls = resolvedSource.isHls;
   const streamSource = useMemo(
@@ -221,7 +231,7 @@ export function PlayerPage() {
   const textTrackRef = useRef<TextTrack | null>(null);
   const [subtitleLines, setSubtitleLines] = useState<string[]>([]);
   const subtitleCacheRef = useRef(new Map<string, { windows: Set<number>; cues: SubtitleCue[] }>());
-  const subtitleTrack = media?.subtitleTracks.find((s) => s.id === selectedSubId);
+  const subtitleTrack = playable?.subtitleTracks.find((s) => s.id === selectedSubId);
   const textSubtitleId =
     subtitleTrack && subtitleTrack.id !== 'off' && isTextSubtitle(subtitleTrack.format)
       ? subtitleTrack.id
@@ -376,7 +386,7 @@ export function PlayerPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, navigate, id]);
 
-  if (!media) {
+  if (!media || !playable) {
     return <div className="fixed inset-0 bg-[#0A0A0B]" />;
   }
 
@@ -384,12 +394,12 @@ export function PlayerPage() {
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
   // No intro detection yet: the Skip Intro pill only belongs to the offline preview (Kite mock-up).
   const inIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
-  const activeSub = media.subtitleTracks.find((s) => s.id === selectedSubId);
+  const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
   const subtitleHeader = activeEpisode
     ? `S${activeEpisode.seasonNumber} · E${activeEpisode.episodeNumber} ${activeEpisode.title}`
-    : `${media.year} · ${media.specs.height}p ${media.specs.container === 'MKV' ? 'REMUX' : media.specs.container}`;
+    : `${media.year} · ${playable.specs.height}p ${playable.specs.container === 'MKV' ? 'REMUX' : playable.specs.container}`;
 
   return (
     <div
@@ -458,23 +468,23 @@ export function PlayerPage() {
                 <span className="font-mono text-[11px] font-semibold text-[#5BC883]">
                   {audioConvertedToOpus
                     ? 'Remux · Audio → Opus'
-                    : media.specs.directPlay
+                    : playable.specs.directPlay
                       ? 'Direct Play · 0% GPU'
                       : 'Hardware Transcode'}
                 </span>
               </div>
               <div className="mt-2.5 space-y-1 font-mono text-[11.5px] leading-[1.6] text-white/75">
                 <p>
-                  Video: {media.specs.videoCodec} Main 10 · {media.specs.width}×{media.specs.height}{' '}
+                  Video: {playable.specs.videoCodec} Main 10 · {playable.specs.width}×{playable.specs.height}{' '}
                   @ 23.976
                 </p>
                 <p>
-                  HDR: {media.specs.hdr}
-                  {media.specs.hdr === 'Dolby Vision' ? ' P8.1 (RPU active)' : ''}
+                  HDR: {playable.specs.hdr}
+                  {playable.specs.hdr === 'Dolby Vision' ? ' P8.1 (RPU active)' : ''}
                 </p>
                 <p>
-                  Audio: {media.specs.audioFormat} {media.specs.audioChannels} ·{' '}
-                  {media.specs.bitrateMbps.toFixed(1)} Mbps
+                  Audio: {playable.specs.audioFormat} {playable.specs.audioChannels} ·{' '}
+                  {playable.specs.bitrateMbps.toFixed(1)} Mbps
                 </p>
                 <p>Buffer: 18.4 s · Dropped frames: 0</p>
                 <p>Server: {serverStatus?.ramUsageMb ?? 18.2} MB RAM · 0.3% CPU</p>
@@ -490,29 +500,29 @@ export function PlayerPage() {
             <span>
               {audioConvertedToOpus
                 ? 'Audio → Opus'
-                : media.specs.directPlay
+                : playable.specs.directPlay
                   ? 'Direct Play'
                   : 'Transcoding'}
             </span>
           </span>
 
-          {media.specs.hdr !== 'SDR' && (
+          {playable.specs.hdr !== 'SDR' && (
             <>
               <span className="h-[14px] w-px bg-white/16" />
-              {media.specs.hdr === 'Dolby Vision' ? (
+              {playable.specs.hdr === 'Dolby Vision' ? (
                 <DolbyVisionLogo className="h-[13px] w-[88px]" />
               ) : (
-                <span className="text-[12px] font-semibold text-white/90">{media.specs.hdr}</span>
+                <span className="text-[12px] font-semibold text-white/90">{playable.specs.hdr}</span>
               )}
             </>
           )}
 
           <span className="h-[14px] w-px bg-white/16" />
-          {media.specs.audioFormat === 'Dolby Atmos' ? (
+          {playable.specs.audioFormat === 'Dolby Atmos' ? (
             <DolbyAtmosLogo className="h-[13px] w-[92px]" />
           ) : (
             <span className="text-[12px] font-semibold text-white/90">
-              {media.specs.audioFormat}
+              {playable.specs.audioFormat}
             </span>
           )}
         </div>
@@ -557,7 +567,7 @@ export function PlayerPage() {
                 Audio
               </p>
               <div className="mt-2 space-y-1">
-                {media.audioTracks.map((track) => {
+                {playable.audioTracks.map((track) => {
                   const selected = track.id === selectedAudioId;
                   return (
                     <button
@@ -586,7 +596,7 @@ export function PlayerPage() {
                 Subtitles
               </p>
               <div className="mt-2 space-y-1">
-                {media.subtitleTracks.map((track) => {
+                {playable.subtitleTracks.map((track) => {
                   const selected = track.id === selectedSubId;
                   return (
                     <button
