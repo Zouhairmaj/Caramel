@@ -520,6 +520,7 @@ fn parse_trak(
         channels: None,
         bit_depth: None,
         header_strip_bytes: Vec::new(),
+        zlib_compressed: false,
         dv_config: None,
     };
     parse_sample_entry(&entry.0, entry.1, &mut track);

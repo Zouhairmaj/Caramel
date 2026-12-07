@@ -24,7 +24,11 @@ pub use remux::{
     serve_hls_segment_with_options,
 };
 pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
-pub use subtitles::{SubtitleCue, read_external_subtitle_cues, read_text_subtitle_cues};
+pub use subtitles::{
+    EmbeddedFont, EmbeddedFontData, PgsSubtitleCue, SubtitleCue, decode_pgs_display_sets,
+    list_embedded_fonts, read_ass_subtitle_script, read_embedded_font, read_external_subtitle_cues,
+    read_pgs_subtitle_cues, read_pgs_sup_stream, read_text_subtitle_cues,
+};
 
 /// Playback strategy selected for a given client + media pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
