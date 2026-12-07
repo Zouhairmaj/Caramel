@@ -1747,3 +1747,109 @@ async fn genres_are_listed_filtered_and_shown_on_items() {
 fn movie_id_of(id: &Uuid) -> String {
     id.simple().to_string()
 }
+
+/// An HDR10+ film goes out as Dolby Vision 8.1 (HLS remux) only for a client whose screen
+/// decodes Dolby Vision and not HDR10+; every other client keeps Direct Play.
+#[tokio::test]
+async fn hdr10plus_film_is_offered_as_dolby_vision_to_dolby_vision_only_screens() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Video {
+            t.codec = "hevc".to_owned();
+            t.hdr_format = Some(HdrFormat::Hdr10Plus);
+            t.dv_profile = None;
+        }
+    }
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+
+    let profile = |condition: &str, value: &str| {
+        json!({
+            "DeviceProfile": {
+                "CodecProfiles": [{
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": condition,
+                        "Property": "VideoRangeType",
+                        "Value": value
+                    }]
+                }]
+            }
+        })
+        .to_string()
+    };
+
+    for (client, body, converted) in [
+        ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+        (
+            "Android TV, Dolby Vision without HDR10+ (Sony)",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|HDR10Plus",
+            ),
+            true,
+        ),
+        (
+            "Android TV with HDR10+",
+            profile("NotEquals", "DOVIInvalid|DOVIWithEL"),
+            false,
+        ),
+        (
+            "Android TV without Dolby Vision nor HDR10+",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10Plus|HDR10Plus",
+            ),
+            false,
+        ),
+        (
+            "allow-list with Dolby Vision, without HDR10+",
+            profile("EqualsAny", "SDR|HDR10|HLG|DOVI|DOVIWithHDR10"),
+            true,
+        ),
+        (
+            "Jellyfin web / LG webOS (always names HDR10Plus)",
+            profile(
+                "EqualsAny",
+                "SDR|HDR10|HDR10Plus|HLG|DOVIWithHDR10|DOVIWithHLG|DOVIWithSDR|DOVIWithHDR10Plus",
+            ),
+            false,
+        ),
+    ] {
+        let (status, bytes) = send(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                .header("X-Emby-Token", &token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{client}");
+        let info: Value = serde_json::from_slice(&bytes).unwrap();
+        let src = &info["MediaSources"][0];
+        if converted {
+            assert_eq!(src["SupportsDirectPlay"], false, "{client}");
+            assert_eq!(src["SupportsDirectStream"], false, "{client}");
+            assert_eq!(src["SupportsTranscoding"], true, "{client}");
+            assert_eq!(src["TranscodingSubProtocol"], "hls", "{client}");
+            let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+            assert!(
+                url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                    && url.ends_with("&dv=hdr10plus"),
+                "{client}: {url}"
+            );
+        } else {
+            assert_eq!(src["SupportsDirectPlay"], true, "{client}");
+            assert!(src.get("TranscodingUrl").is_none(), "{client}");
+        }
+    }
+}

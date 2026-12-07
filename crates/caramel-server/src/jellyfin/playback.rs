@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{MediaItem, MediaKind, TrackKind, WatchProgress};
+use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, WatchProgress};
 use caramel_streamer::remux::hls::{
     MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
 };
@@ -126,6 +126,90 @@ pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
     false
 }
 
+/// Query added to the HLS `TranscodingUrl` of an HDR10+ film served as Dolby Vision 8.1.
+const HDR10PLUS_TO_DV_QUERY: &str = "&dv=hdr10plus";
+
+/// The HEVC `VideoRangeType` conditions of a `DeviceProfile`: `(operator, values)` pairs.
+fn hevc_video_range_conditions(body: &Value) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    let Some(codec_profiles) = body_field(body, "DeviceProfile")
+        .and_then(|profile| body_field(profile, "CodecProfiles"))
+        .and_then(Value::as_array)
+    else {
+        return out;
+    };
+    for cp in codec_profiles {
+        let is_video = body_field(cp, "Type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("video"));
+        let matches_hevc = match body_field(cp, "Codec").and_then(Value::as_str) {
+            None | Some("") => true,
+            Some(codecs) => codecs.split(',').any(|c| {
+                let c = c.trim();
+                c.eq_ignore_ascii_case("hevc") || c.eq_ignore_ascii_case("h265")
+            }),
+        };
+        if !is_video || !matches_hevc {
+            continue;
+        }
+        let Some(conditions) = body_field(cp, "Conditions").and_then(Value::as_array) else {
+            continue;
+        };
+        for cond in conditions {
+            let is_range_type = body_field(cond, "Property")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case("VideoRangeType"));
+            let op = body_field(cond, "Condition").and_then(Value::as_str);
+            let value = body_field(cond, "Value").and_then(Value::as_str);
+            if let (true, Some(op), Some(value)) = (is_range_type, op, value) {
+                let tokens = value
+                    .split('|')
+                    .map(|t| t.trim().to_ascii_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                out.push((op.to_ascii_lowercase(), tokens));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the client's `DeviceProfile` says its screen decodes Dolby Vision (HDR10-compatible,
+/// profile 8) but not HDR10+ — the case of Sony and other Dolby Vision-only televisions. Such
+/// a client gets an HDR10+ film as Dolby Vision 8.1 generated on the fly, instead of plain
+/// HDR10 without the dynamic metadata.
+///
+/// Jellyfin for Android TV and Wholphin list what the device cannot play (`NotEquals`): the
+/// answer is yes when `HDR10Plus` is in that list and `DOVI` / `DOVIWithHDR10` are not.
+/// Clients that list what they can play (`EqualsAny`) must name `DOVIWithHDR10` and leave
+/// `HDR10Plus` out. The Jellyfin web client (LG webOS included) always names `HDR10Plus`
+/// when it plays HDR10, so it never matches. No `DeviceProfile` or no condition: `false`.
+pub(crate) fn device_profile_wants_hdr10plus_as_dv(body: &Value) -> bool {
+    let conditions = hevc_video_range_conditions(body);
+    let has = |tokens: &[String], name: &str| tokens.iter().any(|t| t == name);
+    let mut wanted = false;
+    for (op, tokens) in &conditions {
+        let hdr10_plus = has(tokens, "hdr10plus");
+        let dolby_vision = has(tokens, "dovi") || has(tokens, "doviwithhdr10");
+        match op.as_str() {
+            "notequals" => {
+                if dolby_vision {
+                    return false;
+                }
+                wanted |= hdr10_plus;
+            }
+            "equalsany" | "equals" => {
+                if hdr10_plus || !has(tokens, "doviwithhdr10") {
+                    return false;
+                }
+                wanted = true;
+            }
+            _ => {}
+        }
+    }
+    wanted
+}
+
 /// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item: Direct Play, or the
 /// HLS remux for a Dolby Vision Profile 7 file the client cannot decode.
 pub async fn playback_info(
@@ -154,6 +238,7 @@ pub async fn playback_info(
 
     let stream_ticket = issue_stream_ticket(&state, item.id, &user).await?;
     let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
+    let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
 
     let sources: Vec<MediaSourceDto> = order_files(&files, &tracks)
         .into_iter()
@@ -177,7 +262,19 @@ pub async fn playback_info(
             let has_audio = tracks
                 .iter()
                 .any(|t| t.media_file_id == f.id && t.kind == TrackKind::Audio);
-            if rejects_dv_p7 && is_mkv && is_dv_p7 && (remux_audio.is_some() || !has_audio) {
+            // An HDR10+ film (HEVC, no Dolby Vision of its own) for a Dolby Vision screen that
+            // cannot read HDR10+: the remux adds a Dolby Vision 8.1 RPU to every frame.
+            let is_hdr10plus = tracks.iter().any(|t| {
+                t.media_file_id == f.id
+                    && t.kind == TrackKind::Video
+                    && t.hdr_format == Some(HdrFormat::Hdr10Plus)
+                    && t.dv_profile.is_none()
+                    && matches!(t.codec.to_ascii_lowercase().as_str(), "hevc" | "h265")
+            });
+            let convert_p7 = rejects_dv_p7 && is_dv_p7;
+            let convert_hdr10plus = wants_hdr10plus_as_dv && is_hdr10plus;
+            if (convert_p7 || convert_hdr10plus) && is_mkv && (remux_audio.is_some() || !has_audio)
+            {
                 // Client DeviceProfile rejects Dolby Vision Profile 7 (DOVIWithEL): serve our
                 // zero-transcode pure-Rust DV P7 -> 8.1 CMAF/HLS remux instead of raw MKV.
                 //
@@ -191,9 +288,14 @@ pub async fn playback_info(
                 dto.supports_direct_stream = false;
                 dto.supports_transcoding = true;
                 dto.transcoding_url = Some(format!(
-                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}",
+                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{}",
                     jf_id(item.id),
                     jf_id(f.id),
+                    if convert_hdr10plus {
+                        HDR10PLUS_TO_DV_QUERY
+                    } else {
+                        ""
+                    },
                 ));
                 dto.transcoding_sub_protocol = "hls";
                 dto.transcoding_container = Some("mp4");
@@ -303,7 +405,11 @@ pub async fn video_hls(
 ) -> ApiResult<Response> {
     authorize_video_stream(&state, &id, &uri, &headers).await?;
     let target = stream_target(&state, &id, &uri).await?;
-    let session = crate::routes::hls::resolve_or_open_session(&state, target, false).await?;
+    // `dv=hdr10plus` comes from the `TranscodingUrl` of `PlaybackInfo` and is carried by
+    // every playlist line below, so the whole playback stays in the same mode.
+    let hdr10plus_to_dv = query_value(&uri, "dv").as_deref() == Some("hdr10plus");
+    let session =
+        crate::routes::hls::resolve_or_open_session(&state, target, false, hdr10plus_to_dv).await?;
     let suffix = uri
         .query()
         .filter(|q| !q.is_empty())

@@ -16,10 +16,16 @@ use crate::remux::ac3::{Ac3Config, parse_access_unit};
 use crate::remux::audio_transcode::{
     OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, source_window_ms, transcode_segment,
 };
-use crate::remux::dolby_vision::DvProfile7To81Transform;
+use crate::remux::dolby_vision::{
+    DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, parse_hvcc_nal_length_size,
+};
 use crate::remux::fmp4::{
     DolbyVisionHlsSignal, Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment,
     build_media_segment, dolby_vision_hls_signal,
+};
+use crate::remux::hdr10plus_dv::{
+    Hdr10PlusToDvTransform, access_unit_hdr10plus, access_unit_static_metadata,
+    dv_profile_81_config_record,
 };
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
 use crate::remux::mp4_reader::{Mp4Index, looks_like_mp4};
@@ -164,6 +170,11 @@ pub struct HlsOptions {
     /// When `true`, an AC-3 / E-AC-3 primary audio track is converted to Opus on the fly
     /// (for browsers that cannot decode Dolby audio). The video is never re-encoded.
     pub audio_to_opus: bool,
+    /// When `true`, an HDR10+ HEVC track without Dolby Vision gets a Dolby Vision Profile 8.1
+    /// RPU generated from its HDR10+ statistics on every frame (for Dolby Vision screens that
+    /// cannot read HDR10+). The picture itself is never re-encoded. Ignored for a track that
+    /// already carries Dolby Vision or is not HEVC.
+    pub hdr10plus_to_dv81: bool,
 }
 
 impl Default for HlsOptions {
@@ -172,6 +183,7 @@ impl Default for HlsOptions {
             target_segment_duration_secs: DEFAULT_TARGET_SEGMENT_DURATION_SECS,
             convert_dv_p7_to_81: false,
             audio_to_opus: false,
+            hdr10plus_to_dv81: false,
         }
     }
 }
@@ -225,11 +237,17 @@ impl HlsSession {
     /// Profile 7 → 8.1 conversion with automatic `hvcC` NAL length size detection).
     pub fn open_with_options(path: &Path, options: HlsOptions) -> CaramelResult<Self> {
         let index = SourceIndex::open(path)?;
+        let mut generated_dv_config = None;
         let transform: Arc<dyn FrameTransform> = if options.convert_dv_p7_to_81 {
             let dv_transform = index
                 .primary_video_track()
                 .map(|v| DvProfile7To81Transform::from_hvcc(&v.codec_private))
                 .unwrap_or_default();
+            Arc::new(dv_transform)
+        } else if options.hdr10plus_to_dv81
+            && let Some((dv_transform, record)) = hdr10plus_to_dv_setup(path, &index)
+        {
+            generated_dv_config = Some(record);
             Arc::new(dv_transform)
         } else {
             Arc::new(IdentityTransform)
@@ -240,6 +258,7 @@ impl HlsSession {
             options.target_segment_duration_secs,
             transform,
             options.audio_to_opus,
+            generated_dv_config,
         )
     }
 
@@ -263,6 +282,7 @@ impl HlsSession {
             config.target_segment_duration_secs,
             config.transform,
             false,
+            None,
         )
     }
 
@@ -272,12 +292,18 @@ impl HlsSession {
         target_segment_duration_secs: f64,
         transform: Arc<dyn FrameTransform>,
         audio_to_opus: bool,
+        generated_dv_config: Option<Vec<u8>>,
     ) -> CaramelResult<Self> {
         let mut tracks = Vec::new();
         let mut next_track_id = 1u32;
 
         if let Some(video) = index.primary_video_track() {
-            tracks.push(Fmp4TrackConfig::from_mkv_track(video, next_track_id)?);
+            let mut config = Fmp4TrackConfig::from_mkv_track(video, next_track_id)?;
+            if let Some(record) = generated_dv_config {
+                // The transform adds a Dolby Vision RPU to every frame: describe the output.
+                config.dv_config = Some(record);
+            }
+            tracks.push(config);
             next_track_id += 1;
         }
         if let Some(audio) = index.primary_audio_track() {
@@ -551,6 +577,48 @@ fn probe_first_ac3_access_unit(
         .iter()
         .take(8)
         .find_map(|f| parse_access_unit(&f.data, eac3))
+}
+
+/// Prepares the HDR10+ → Dolby Vision 8.1 conversion for the primary video track: the frame
+/// transform and the `DOVIDecoderConfigurationRecord` describing its output.
+///
+/// `None` (no conversion) unless the track is HEVC, has no Dolby Vision of its own, and its
+/// first frames really carry HDR10+ statistics. The static HDR10 metadata (mastering display,
+/// MaxCLL) is read from those first frames too.
+fn hdr10plus_to_dv_setup(
+    path: &Path,
+    index: &SourceIndex,
+) -> Option<(Hdr10PlusToDvTransform, Vec<u8>)> {
+    let video = index.primary_video_track()?;
+    if video.codec != MkvCodec::Hevc || video.dv_config.is_some() {
+        return None;
+    }
+    let nal_length_size =
+        parse_hvcc_nal_length_size(&video.codec_private).unwrap_or(DEFAULT_NAL_LENGTH_SIZE);
+
+    let offset = index.first_cluster_offset()?;
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let frames = index
+        .read_frames(&mut reader, offset, 0, 2_000, &[video.track_number])
+        .ok()?;
+    let head = || frames.iter().take(48);
+    if !head().any(|f| access_unit_hdr10plus(&f.data, nal_length_size).is_some()) {
+        return None;
+    }
+    let static_metadata = head()
+        .find_map(|f| access_unit_static_metadata(&f.data, nal_length_size))
+        .unwrap_or_default();
+
+    let transform = Hdr10PlusToDvTransform::new(&video.codec_private, static_metadata).ok()?;
+    let frames_per_second = video
+        .default_duration_ns
+        .filter(|ns| *ns > 0)
+        .map_or(24.0, |ns| 1_000_000_000.0 / ns as f64);
+    let width = u16::try_from(video.width.unwrap_or(0)).unwrap_or(u16::MAX);
+    let height = u16::try_from(video.height.unwrap_or(0)).unwrap_or(u16::MAX);
+    let record = dv_profile_81_config_record(width, height, frames_per_second);
+    Some((transform, record))
 }
 
 /// Builds a keyframe-aligned segment table from MKV Cues (or fallback Cluster index).

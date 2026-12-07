@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::response::Response;
-use caramel_core::{CaramelError, TrackKind};
+use caramel_core::{CaramelError, HdrFormat, TrackKind};
 use caramel_streamer::remux::hls::{
     HlsOptions, HlsSession, serve_hls_init_session, serve_hls_master_session,
     serve_hls_media_session, serve_hls_segment_session,
@@ -46,7 +46,7 @@ pub async fn hls_master(
     Query(query): Query<HlsQuery>,
     method: axum::http::Method,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), false).await?;
     // The master playlist is fetched once per playback (a HEAD probe is not one).
     if method != axum::http::Method::HEAD {
         tracing::info!(
@@ -65,7 +65,7 @@ pub async fn hls_media(
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), false).await?;
     Ok(serve_hls_media_session(&session))
 }
 
@@ -75,7 +75,7 @@ pub async fn hls_init(
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), false).await?;
     serve_hls_init_session(session).await.map_err(map_hls_error)
 }
 
@@ -86,7 +86,7 @@ pub async fn hls_segment(
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let segment_index = parse_segment_index(&segment)?;
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
+    let session = resolve_or_open_session(&state, id, query.audio_to_opus(), false).await?;
     serve_hls_segment_session(session, segment_index)
         .await
         .map_err(map_hls_error)
@@ -108,6 +108,7 @@ pub(crate) async fn resolve_or_open_session(
     state: &AppState,
     id: Uuid,
     audio_to_opus: bool,
+    hdr10plus_to_dv: bool,
 ) -> ApiResult<Arc<HlsSession>> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
     // For an item with several versions, play the one whose audio HLS can carry.
@@ -162,12 +163,22 @@ pub(crate) async fn resolve_or_open_session(
         .iter()
         .any(|t| t.kind == TrackKind::Video && t.dv_profile == Some(7));
 
+    // Only for a track the scan saw as HDR10+ without Dolby Vision; the session checks the
+    // frames again and stays a plain remux if they carry no HDR10+ statistics.
+    let hdr10plus_to_dv = hdr10plus_to_dv
+        && tracks.iter().any(|t| {
+            t.kind == TrackKind::Video
+                && t.hdr_format == Some(HdrFormat::Hdr10Plus)
+                && t.dv_profile.is_none()
+        });
+
     let cache_key = HlsSessionKey {
         file_id: file.id,
         size_bytes: metadata.len(),
         modified_nanos,
         convert_dv_p7_to_81,
         audio_to_opus,
+        hdr10plus_to_dv,
     };
 
     {
@@ -180,6 +191,7 @@ pub(crate) async fn resolve_or_open_session(
     let options = HlsOptions {
         convert_dv_p7_to_81,
         audio_to_opus,
+        hdr10plus_to_dv81: hdr10plus_to_dv,
         ..HlsOptions::default()
     };
     // Open in a task of its own: when a player gives up and closes the connection while a
