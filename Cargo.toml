@@ -26,11 +26,13 @@ chrono = { version = "0.4.45", features = ["serde"] }
 dolby_vision = "3.4.0"
 fast_image_resize = { version = "6.2.0", features = ["image"] }
 filmcraft-ac3 = "0.9.0"
+flate2 = "1.1.11"
 getrandom = "0.4.3"
 hmac = "0.13.0"
 http-body-util = "0.1.5"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 jwalk = "0.9.0"
+libpgs = "0.6.0"
 notify = "9.0.0"
 opus-pure = "0.2.6"
 quick-xml = "0.42.0"
@@ -52,6 +54,7 @@ tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["compression-gzip", "cors", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+ttf-parser = "0.25.1"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [workspace.lints.rust]

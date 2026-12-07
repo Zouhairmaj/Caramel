@@ -440,11 +440,15 @@ name = "caramel-streamer"
 version = "0.2.0-beta.7"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "caramel-core",
  "caramel-probe",
  "dolby_vision",
  "filmcraft-ac3",
+ "flate2",
  "http-body-util",
+ "image",
+ "libpgs",
  "opus-pure",
  "serde_json",
  "symphonia",
@@ -452,6 +456,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -1908,6 +1913,15 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libpgs"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aa4709d0e4f48ab8d5915a56133aac020d9938fc5aa94eed505da5e96886cbd"
+dependencies = [
+ "flate2",
+]
 
 [[package]]
 name = "libredox"
@@ -3946,6 +3960,12 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typenum"

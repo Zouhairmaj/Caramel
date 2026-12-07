@@ -1,17 +1,28 @@
-//! Text subtitles read straight from the container, for the web player.
+//! Subtitles & embedded font extraction straight from the container, for the web player.
 //!
-//! Supports MP4 `tx3g` (mov_text) and `wvtt`, and Matroska `S_TEXT/UTF8` (SRT), `S_TEXT/ASS`,
-//! `S_TEXT/SSA`, `S_TEXT/WEBVTT` and `S_TEXT/ASCII`. Image subtitles (PGS, VobSub, DVB) are
-//! not text and return `None`. Cue text is reduced to WebVTT-safe markup: `<i>`, `<b>` and
-//! `<u>` are kept, anything else is escaped.
+//! - Text subtitles: MP4 `tx3g` (mov_text) and `wvtt`, and Matroska `S_TEXT/UTF8` (SRT),
+//!   `S_TEXT/ASS`, `S_TEXT/SSA`, `S_TEXT/WEBVTT` and `S_TEXT/ASCII`.
+//! - Raw ASS/SSA script extraction (`S_TEXT/ASS`, `S_TEXT/SSA`) for client-side `jassub`/`libass` Wasm.
+//! - MKV embedded font extraction (`Attachments` -> `AttachedFile`) validated with `ttf-parser`.
+//! - Blu-ray PGS (`S_HDMV/PGS`) raw `.sup` extraction and pure-Rust RGBA PNG cue decoding via `libpgs`.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use caramel_core::{CaramelResult, TrackKind};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
+use libpgs::pgs::{
+    CompositionState, DisplaySet, DisplaySetAssembler, OdsData, PcsData, PdsData, PgsSegment,
+    SegmentType, SequenceFlag, decode_rle,
+};
+use ttf_parser::{Face, name_id};
 
-use crate::remux::mkv_reader::MkvIndex;
+use crate::remux::mkv_reader::{MkvAttachment, MkvIndex, read_mkv_attachments};
 use crate::remux::mp4_reader::{looks_like_mp4, read_subtitle_samples};
 
 /// How long a cue stays up when the container gives no duration.
@@ -244,6 +255,577 @@ fn sanitize(text: &str) -> String {
         rest = &rest[ch.len_utf8()..];
     }
     out
+}
+
+// =============================================================================
+// Raw ASS/SSA script extraction (for jassub / libass Wasm)
+// =============================================================================
+
+/// Extracts a complete `.ass` script (header from `CodecPrivate` + timed `Dialogue:` lines)
+/// for the `ordinal`-th subtitle track of an MKV file.
+///
+/// Returns `Ok(None)` when the file is not an MKV or the track is not ASS/SSA.
+pub fn read_ass_subtitle_script(path: &Path, ordinal: usize) -> CaramelResult<Option<String>> {
+    if looks_like_mp4(path) {
+        return Ok(None);
+    }
+    let index = MkvIndex::open(path)?;
+    let Some(track) = index
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle)
+        .nth(ordinal)
+    else {
+        return Ok(None);
+    };
+    let codec = track.codec_id.trim_end_matches('\0');
+    if !matches!(codec, "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA") {
+        return Ok(None);
+    }
+
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+    let samples = index.read_sparse_blocks(&mut reader, track.track_number, 0, u64::MAX)?;
+
+    let header = String::from_utf8_lossy(&track.codec_private)
+        .trim_end_matches('\0')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+
+    let mut out = String::with_capacity(header.len() + samples.len() * 96 + 128);
+    if !header.is_empty() {
+        out.push_str(header.trim_end());
+        out.push('\n');
+    } else {
+        out.push_str("[Script Info]\nScriptType: v4.00+\n");
+    }
+    if !out.contains("[Events]") {
+        out.push_str(
+            "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        );
+    }
+
+    let mut ordered: Vec<(u64, u64, String)> = samples
+        .into_iter()
+        .map(|(start_ns, duration_ns, data)| {
+            let start_ms = start_ns / 1_000_000;
+            let dur_ms = duration_ns.map_or(DEFAULT_CUE_MS, |d| d / 1_000_000).max(1);
+            let raw = decode_utf(&data);
+            (start_ms, start_ms.saturating_add(dur_ms), raw)
+        })
+        .collect();
+    ordered.sort_by_key(|(start_ms, _, _)| *start_ms);
+
+    for (start_ms, end_ms, raw) in ordered {
+        let line = raw.trim_end_matches(['\r', '\n', '\0']);
+        if line.is_empty() {
+            continue;
+        }
+        // MKV ASS block format: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+        let without_read_order = line.split_once(',').map_or(line, |(_, rest)| rest);
+        let (layer, rest) = without_read_order
+            .split_once(',')
+            .unwrap_or(("0", without_read_order));
+        out.push_str("Dialogue: ");
+        out.push_str(layer);
+        out.push(',');
+        out.push_str(&format_ass_timestamp(start_ms));
+        out.push(',');
+        out.push_str(&format_ass_timestamp(end_ms));
+        out.push(',');
+        out.push_str(rest);
+        out.push('\n');
+    }
+
+    Ok(Some(out))
+}
+
+fn format_ass_timestamp(ms: u64) -> String {
+    let total_cs = ms / 10;
+    let cs = total_cs % 100;
+    let total_s = total_cs / 100;
+    let s = total_s % 60;
+    let total_m = total_s / 60;
+    let m = total_m % 60;
+    let h = total_m / 60;
+    format!("{h}:{m:02}:{s:02}.{cs:02}")
+}
+
+// =============================================================================
+// MKV Embedded Font Extraction (validated with ttf-parser)
+// =============================================================================
+
+/// Metadata of one embedded font extracted from a Matroska `Attachments` element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedFont {
+    pub index: usize,
+    pub filename: String,
+    pub mime_type: String,
+    pub family: Option<String>,
+    pub subfamily: Option<String>,
+    pub weight: Option<u16>,
+    pub is_italic: Option<bool>,
+}
+
+/// Embedded font metadata together with its raw binary payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedFontData {
+    pub meta: EmbeddedFont,
+    pub bytes: Vec<u8>,
+}
+
+/// Lists all valid embedded fonts in an MKV file's `Attachments` without scanning Clusters.
+/// Returns an empty list for non-MKV files (e.g. MP4) or MKVs without font attachments.
+pub fn list_embedded_fonts(path: &Path) -> CaramelResult<Vec<EmbeddedFont>> {
+    if looks_like_mp4(path) {
+        return Ok(Vec::new());
+    }
+    let attachments = read_mkv_attachments(path)?;
+    Ok(extract_font_entries(attachments)
+        .into_iter()
+        .map(|f| f.meta)
+        .collect())
+}
+
+/// Reads a single embedded font by its `index` (matching [`list_embedded_fonts`]).
+pub fn read_embedded_font(path: &Path, index: usize) -> CaramelResult<Option<EmbeddedFontData>> {
+    if looks_like_mp4(path) {
+        return Ok(None);
+    }
+    let attachments = read_mkv_attachments(path)?;
+    Ok(extract_font_entries(attachments).into_iter().nth(index))
+}
+
+fn extract_font_entries(attachments: Vec<MkvAttachment>) -> Vec<EmbeddedFontData> {
+    let mut fonts = Vec::new();
+    for att in attachments {
+        let Some(kind) = classify_font_attachment(&att.filename, &att.mime_type) else {
+            continue;
+        };
+        let (family, subfamily, weight, is_italic) = match kind {
+            FontKind::Sfnt => {
+                // Validate TTF/OTF/TTC binary with ttf-parser and extract metadata.
+                let Ok(face) = Face::parse(&att.data, 0) else {
+                    continue;
+                };
+                (
+                    extract_face_name(&face, name_id::TYPOGRAPHIC_FAMILY)
+                        .or_else(|| extract_face_name(&face, name_id::FAMILY)),
+                    extract_face_name(&face, name_id::TYPOGRAPHIC_SUBFAMILY)
+                        .or_else(|| extract_face_name(&face, name_id::SUBFAMILY)),
+                    Some(face.weight().to_number()),
+                    Some(face.is_italic()),
+                )
+            }
+            FontKind::Woff => (None, None, None, None),
+        };
+        let mime_type = normalize_font_mime(&att.filename, &att.mime_type);
+        let index = fonts.len();
+        fonts.push(EmbeddedFontData {
+            meta: EmbeddedFont {
+                index,
+                filename: att.filename,
+                mime_type,
+                family,
+                subfamily,
+                weight,
+                is_italic,
+            },
+            bytes: att.data,
+        });
+    }
+    fonts
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FontKind {
+    Sfnt,
+    Woff,
+}
+
+fn classify_font_attachment(filename: &str, mime_type: &str) -> Option<FontKind> {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    let mime = mime_type.trim().to_ascii_lowercase();
+
+    match ext.as_deref() {
+        Some("ttf" | "otf" | "ttc") => return Some(FontKind::Sfnt),
+        Some("woff" | "woff2") => return Some(FontKind::Woff),
+        _ => {}
+    }
+
+    match mime.as_str() {
+        "application/x-truetype-font"
+        | "application/vnd.ms-opentype"
+        | "application/font-sfnt"
+        | "font/ttf"
+        | "font/otf"
+        | "font/sfnt"
+        | "font/collection" => Some(FontKind::Sfnt),
+        "application/font-woff" | "font/woff" | "font/woff2" => Some(FontKind::Woff),
+        _ => None,
+    }
+}
+
+fn normalize_font_mime(filename: &str, mime_type: &str) -> String {
+    let mime = mime_type.trim();
+    if !mime.is_empty() && !mime.eq_ignore_ascii_case("application/octet-stream") {
+        return mime.to_string();
+    }
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("otf") => "font/otf".to_string(),
+        Some("ttc") => "font/collection".to_string(),
+        Some("woff") => "font/woff".to_string(),
+        Some("woff2") => "font/woff2".to_string(),
+        _ => "font/ttf".to_string(),
+    }
+}
+
+fn extract_face_name(face: &Face<'_>, target_id: u16) -> Option<String> {
+    // Prefer English Unicode records first, then any Unicode record.
+    let mut fallback: Option<String> = None;
+    for name in face.names() {
+        if name.name_id != target_id || !name.is_unicode() {
+            continue;
+        }
+        let Some(text) = name.to_string() else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Windows English (US) = 0x0409, Mac/Unicode English = 0
+        if name.language_id == 0x0409 || name.language_id == 0 {
+            return Some(trimmed.to_string());
+        }
+        if fallback.is_none() {
+            fallback = Some(trimmed.to_string());
+        }
+    }
+    fallback
+}
+
+// =============================================================================
+// Blu-ray PGS (S_HDMV/PGS) Extraction (.sup) & Timed RGBA PNG Cue Decoding
+// =============================================================================
+
+/// One decoded Blu-ray PGS bitmap overlay cue, ready for browser `<canvas>` rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgsSubtitleCue {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub canvas_width: u16,
+    pub canvas_height: u16,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub png_base64: String,
+}
+
+/// Extracts a raw Blu-ray PGS `.sup` stream (`PG` magic + 90 kHz PTS/DTS + segments)
+/// for the `ordinal`-th subtitle track of an MKV file.
+///
+/// Returns `Ok(None)` when the file is not an MKV or the track is not `S_HDMV/PGS`.
+pub fn read_pgs_sup_stream(path: &Path, ordinal: usize) -> CaramelResult<Option<Vec<u8>>> {
+    let Some(segments) = read_pgs_segments(path, ordinal, u64::MAX)? else {
+        return Ok(None);
+    };
+    let mut sup = Vec::with_capacity(segments.len() * 64);
+    for seg in &segments {
+        sup.extend_from_slice(&seg.to_bytes());
+    }
+    Ok(Some(sup))
+}
+
+/// Decodes Blu-ray PGS display sets for the `ordinal`-th subtitle track of an MKV file
+/// into timed RGBA PNG bitmap cues overlapping `[start_ms, end_ms)`.
+///
+/// Returns `Ok(None)` when the file is not an MKV or the track is not `S_HDMV/PGS`.
+pub fn read_pgs_subtitle_cues(
+    path: &Path,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<Vec<PgsSubtitleCue>>> {
+    let Some(segments) = read_pgs_segments(path, ordinal, end_ms)? else {
+        return Ok(None);
+    };
+    let mut assembler = DisplaySetAssembler::new();
+    let mut display_sets = Vec::new();
+    for seg in segments {
+        if let Some(ds) = assembler.push(seg) {
+            display_sets.push(ds);
+        }
+    }
+    let cues = decode_pgs_display_sets(&display_sets)
+        .into_iter()
+        .filter(|c| c.end_ms > start_ms && c.start_ms < end_ms)
+        .collect();
+    Ok(Some(cues))
+}
+
+fn read_pgs_segments(
+    path: &Path,
+    ordinal: usize,
+    end_ms: u64,
+) -> CaramelResult<Option<Vec<PgsSegment>>> {
+    if looks_like_mp4(path) {
+        return Ok(None);
+    }
+    let index = MkvIndex::open(path)?;
+    let Some(track) = index
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle)
+        .nth(ordinal)
+    else {
+        return Ok(None);
+    };
+    if track.codec_id.trim_end_matches('\0') != "S_HDMV/PGS" {
+        return Ok(None);
+    }
+
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+    // Read from t=0 so epoch state (palettes & objects) is complete up to `end_ms`.
+    let blocks = index.read_sparse_blocks(&mut reader, track.track_number, 0, end_ms)?;
+
+    let mut segments = Vec::with_capacity(blocks.len() * 4);
+    for (start_ns, _duration_ns, data) in blocks {
+        let pts_90khz = ((u128::from(start_ns) * 90_000) / 1_000_000_000) as u64;
+        segments.extend(PgsSegment::parse_raw_segments(pts_90khz, 0, &data));
+    }
+    Ok(Some(segments))
+}
+
+#[derive(Debug, Clone)]
+struct DecodedPgsObject {
+    width: u16,
+    height: u16,
+    pixels: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+struct PartialPgsObject {
+    width: u16,
+    height: u16,
+    rle_data: Vec<u8>,
+}
+
+/// Decodes a sequence of assembled PGS [`DisplaySet`]s into timed RGBA PNG bitmap cues.
+pub fn decode_pgs_display_sets(display_sets: &[DisplaySet]) -> Vec<PgsSubtitleCue> {
+    let mut palettes: HashMap<u8, [[u8; 4]; 256]> = HashMap::new();
+    let mut objects: HashMap<u16, DecodedPgsObject> = HashMap::new();
+    let mut partial_objects: HashMap<u16, PartialPgsObject> = HashMap::new();
+
+    let mut cues: Vec<PgsSubtitleCue> = Vec::new();
+    let mut open_indices: Vec<usize> = Vec::new();
+
+    for ds in display_sets {
+        let start_ms = ds.pts_ms.round().max(0.0) as u64;
+
+        // Every new display set closes the previous display set's visible cues.
+        for idx in open_indices.drain(..) {
+            let cue = &mut cues[idx];
+            cue.end_ms = start_ms.max(cue.start_ms.saturating_add(1));
+        }
+
+        let mut pcs: Option<PcsData> = None;
+        for seg in &ds.segments {
+            if seg.segment_type == SegmentType::PresentationComposition {
+                pcs = PcsData::parse(&seg.payload);
+                break;
+            }
+        }
+        let Some(pcs) = pcs else {
+            continue;
+        };
+
+        if pcs.composition_state == CompositionState::EpochStart {
+            palettes.clear();
+            objects.clear();
+            partial_objects.clear();
+        }
+
+        let is_hd = pcs.video_height >= 720;
+
+        for seg in &ds.segments {
+            match seg.segment_type {
+                SegmentType::PaletteDefinition => {
+                    if let Some(pds) = PdsData::parse(&seg.payload) {
+                        let table = palettes.entry(pds.id).or_insert([[0u8; 4]; 256]);
+                        for entry in &pds.entries {
+                            table[usize::from(entry.id)] = ycbcr_to_rgba(
+                                entry.luminance,
+                                entry.cb,
+                                entry.cr,
+                                entry.alpha,
+                                is_hd,
+                            );
+                        }
+                    }
+                }
+                SegmentType::ObjectDefinition => {
+                    if let Some(ods) = OdsData::parse(&seg.payload) {
+                        match ods.sequence {
+                            SequenceFlag::Complete => {
+                                if let (Some(w), Some(h)) = (ods.width, ods.height)
+                                    && let Some(pixels) = decode_rle(&ods.rle_data, w, h)
+                                {
+                                    objects.insert(
+                                        ods.id,
+                                        DecodedPgsObject {
+                                            width: w,
+                                            height: h,
+                                            pixels,
+                                        },
+                                    );
+                                }
+                                partial_objects.remove(&ods.id);
+                            }
+                            SequenceFlag::First => {
+                                if let (Some(w), Some(h)) = (ods.width, ods.height) {
+                                    partial_objects.insert(
+                                        ods.id,
+                                        PartialPgsObject {
+                                            width: w,
+                                            height: h,
+                                            rle_data: ods.rle_data,
+                                        },
+                                    );
+                                }
+                            }
+                            SequenceFlag::Continuation => {
+                                if let Some(part) = partial_objects.get_mut(&ods.id) {
+                                    part.rle_data.extend_from_slice(&ods.rle_data);
+                                }
+                            }
+                            SequenceFlag::Last => {
+                                if let Some(mut part) = partial_objects.remove(&ods.id) {
+                                    part.rle_data.extend_from_slice(&ods.rle_data);
+                                    if let Some(pixels) =
+                                        decode_rle(&part.rle_data, part.width, part.height)
+                                    {
+                                        objects.insert(
+                                            ods.id,
+                                            DecodedPgsObject {
+                                                width: part.width,
+                                                height: part.height,
+                                                pixels,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if pcs.objects.is_empty() {
+            continue;
+        }
+        let Some(palette) = palettes.get(&pcs.palette_id) else {
+            continue;
+        };
+
+        for comp in &pcs.objects {
+            let Some(obj) = objects.get(&comp.object_id) else {
+                continue;
+            };
+            let (crop_x, crop_y, out_w, out_h) = match &comp.crop {
+                Some(crop) => {
+                    let cx = crop.x.min(obj.width);
+                    let cy = crop.y.min(obj.height);
+                    let cw = crop.width.min(obj.width.saturating_sub(cx));
+                    let ch = crop.height.min(obj.height.saturating_sub(cy));
+                    (cx, cy, cw, ch)
+                }
+                None => (0, 0, obj.width, obj.height),
+            };
+            if out_w == 0 || out_h == 0 {
+                continue;
+            }
+
+            let mut rgba = Vec::with_capacity(usize::from(out_w) * usize::from(out_h) * 4);
+            let stride = usize::from(obj.width);
+            for row in usize::from(crop_y)..usize::from(crop_y) + usize::from(out_h) {
+                let row_start = row * stride + usize::from(crop_x);
+                for col in 0..usize::from(out_w) {
+                    let pal_idx = obj.pixels.get(row_start + col).copied().unwrap_or(0);
+                    rgba.extend_from_slice(&palette[usize::from(pal_idx)]);
+                }
+            }
+
+            let Some(png_bytes) = encode_rgba_png(&rgba, u32::from(out_w), u32::from(out_h)) else {
+                continue;
+            };
+
+            let cue_idx = cues.len();
+            cues.push(PgsSubtitleCue {
+                start_ms,
+                end_ms: start_ms.saturating_add(DEFAULT_CUE_MS),
+                canvas_width: pcs.video_width,
+                canvas_height: pcs.video_height,
+                x: comp.x,
+                y: comp.y,
+                width: out_w,
+                height: out_h,
+                png_base64: BASE64_STANDARD.encode(&png_bytes),
+            });
+            open_indices.push(cue_idx);
+        }
+    }
+
+    cues
+}
+
+fn ycbcr_to_rgba(y: u8, cb: u8, cr: u8, alpha: u8, is_hd: bool) -> [u8; 4] {
+    let yf = (f64::from(y) - 16.0) * (255.0 / 219.0);
+    let cbf = (f64::from(cb) - 128.0) * (255.0 / 224.0);
+    let crf = (f64::from(cr) - 128.0) * (255.0 / 224.0);
+
+    let (r, g, b) = if is_hd {
+        // BT.709 (Blu-ray HD)
+        (
+            yf + 1.5748 * crf,
+            yf - 0.187_324 * cbf - 0.468_124 * crf,
+            yf + 1.8556 * cbf,
+        )
+    } else {
+        // BT.601 (SD)
+        (
+            yf + 1.402 * crf,
+            yf - 0.344_136 * cbf - 0.714_136 * crf,
+            yf + 1.772 * cbf,
+        )
+    };
+
+    [
+        r.clamp(0.0, 255.0).round() as u8,
+        g.clamp(0.0, 255.0).round() as u8,
+        b.clamp(0.0, 255.0).round() as u8,
+        alpha,
+    ]
+}
+
+fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let encoder = PngEncoder::new(&mut out);
+    encoder
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(out)
 }
 
 #[cfg(test)]
