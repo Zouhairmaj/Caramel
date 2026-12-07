@@ -78,6 +78,7 @@ describe('category helpers', () => {
     expect(genreColor('science fiction')).toBe('#17697A');
     expect(genreColor('Anime')).toBe(genreColor(' anime '));
     expect(genreColor('Anime')).toMatch(/^#[0-9A-F]{6}$/);
+    expect(genreColor('Samurai')).toBe('#9A2B2B');
   });
 
   it('builds URL slugs', () => {
