@@ -27,11 +27,14 @@ pub struct CreateLibraryRequest {
 /// `GET /api/v1/libraries` — List all configured media libraries with item counts.
 pub async fn list_libraries(State(state): State<AppState>) -> ApiResult<Json<Vec<LibraryDto>>> {
     let libraries = state.db.list_libraries().await?;
-    let mut out = Vec::with_capacity(libraries.len());
-    for lib in &libraries {
-        let count = state.db.count_library_media_items(lib.id).await?;
-        out.push(LibraryDto::from_library(lib, count));
-    }
+    let counts = state.db.count_top_level_media_by_library().await?;
+    let out = libraries
+        .iter()
+        .map(|lib| {
+            let count = counts.get(&lib.id).copied().unwrap_or(0);
+            LibraryDto::from_library(lib, count)
+        })
+        .collect();
     Ok(Json(out))
 }
 

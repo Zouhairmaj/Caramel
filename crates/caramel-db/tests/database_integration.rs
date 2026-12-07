@@ -824,3 +824,310 @@ async fn series_counts_as_watched_only_when_every_episode_is() {
             .expect("empty")
     );
 }
+
+#[tokio::test]
+async fn batch_queries_handle_empty_slices_and_multi_item_hydration() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let movies_lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/movies")
+        .await
+        .expect("create movies lib");
+    let shows_lib = db
+        .create_library("Shows", LibraryKind::Shows, "/media/shows")
+        .await
+        .expect("create shows lib");
+    let user = db
+        .create_user("claire", "Claire", "secret-pass", UserRole::Member)
+        .await
+        .expect("create user");
+
+    // Empty slices return empty collections without touching SQLite IN () syntax.
+    assert!(
+        db.list_media_files_for_items(&[])
+            .await
+            .expect("empty files")
+            .is_empty()
+    );
+    assert!(
+        db.list_media_tracks_for_files(&[])
+            .await
+            .expect("empty tracks")
+            .is_empty()
+    );
+    assert!(
+        db.list_media_credits_for_items(&[])
+            .await
+            .expect("empty credits")
+            .is_empty()
+    );
+    assert!(
+        db.list_collection_ids_for_items(&[])
+            .await
+            .expect("empty collections")
+            .is_empty()
+    );
+    assert!(
+        db.get_watch_progress_for_items(user.id, &[])
+            .await
+            .expect("empty progress")
+            .is_empty()
+    );
+    assert!(
+        db.are_series_watched(user.id, &[])
+            .await
+            .expect("empty series")
+            .is_empty()
+    );
+    assert!(
+        db.list_distinct_years(None, &[])
+            .await
+            .expect("empty kinds years")
+            .is_empty()
+    );
+
+    let m1 = sample_movie(movies_lib.id, "Dune", 2021, "Part one");
+    let m2 = sample_movie(movies_lib.id, "Dune: Part Two", 2024, "Part two");
+    let mut m3 = sample_movie(movies_lib.id, "No Year Film", 2024, "No year");
+    m3.year = None;
+    for m in [&m1, &m2, &m3] {
+        db.upsert_media_item(m).await.expect("insert movie");
+    }
+
+    let now = Utc::now();
+    let f1 = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: m1.id,
+        path: "/media/movies/dune1.mkv".to_owned(),
+        size_bytes: 1_000,
+        container: "matroska".to_owned(),
+        duration_seconds: Some(9000.0),
+        bitrate_bps: Some(10_000_000),
+        modified_at: now,
+        created_at: now - Duration::seconds(10),
+    };
+    let f2 = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: m2.id,
+        path: "/media/movies/dune2.mkv".to_owned(),
+        size_bytes: 2_000,
+        container: "matroska".to_owned(),
+        duration_seconds: Some(9500.0),
+        bitrate_bps: Some(12_000_000),
+        modified_at: now,
+        created_at: now,
+    };
+    db.upsert_media_file(&f1).await.expect("upsert f1");
+    db.upsert_media_file(&f2).await.expect("upsert f2");
+
+    let make_track = |file_id: Uuid, idx: i32, kind: TrackKind, codec: &str| MediaTrack {
+        id: Uuid::new_v4(),
+        media_file_id: file_id,
+        stream_index: idx,
+        kind,
+        codec: codec.to_owned(),
+        language: Some("eng".to_owned()),
+        title: None,
+        is_default: idx == 0,
+        is_forced: false,
+        width: (kind == TrackKind::Video).then_some(3840),
+        height: (kind == TrackKind::Video).then_some(2160),
+        hdr_format: None,
+        dv_profile: None,
+        channels: (kind == TrackKind::Audio).then_some(6),
+        bitrate_bps: None,
+    };
+    db.replace_media_tracks(
+        f1.id,
+        &[
+            make_track(f1.id, 1, TrackKind::Audio, "aac"),
+            make_track(f1.id, 0, TrackKind::Video, "hevc"),
+        ],
+    )
+    .await
+    .expect("tracks f1");
+    db.replace_media_tracks(f2.id, &[make_track(f2.id, 0, TrackKind::Video, "h264")])
+        .await
+        .expect("tracks f2");
+
+    // Batch files & tracks (including duplicate IDs in input)
+    let files_map = db
+        .list_media_files_for_items(&[m1.id, m2.id, m3.id, m1.id])
+        .await
+        .expect("batch files");
+    assert_eq!(files_map.len(), 2);
+    assert_eq!(files_map[&m1.id].len(), 1);
+    assert_eq!(files_map[&m2.id].len(), 1);
+    assert!(!files_map.contains_key(&m3.id));
+
+    let tracks_map = db
+        .list_media_tracks_for_files(&[f1.id, f2.id, f1.id])
+        .await
+        .expect("batch tracks");
+    assert_eq!(tracks_map[&f1.id].len(), 2);
+    assert_eq!(tracks_map[&f1.id][0].stream_index, 0);
+    assert_eq!(tracks_map[&f1.id][1].stream_index, 1);
+    assert_eq!(tracks_map[&f2.id].len(), 1);
+
+    // Batch credits (director before actor)
+    db.replace_media_credits(
+        m1.id,
+        &[
+            PersonCredit {
+                id: Uuid::new_v4(),
+                media_item_id: m1.id,
+                person_name: "Actor A".to_owned(),
+                role: CreditRole::Actor,
+                character_name: None,
+                profile_path: None,
+                display_order: 0,
+            },
+            PersonCredit {
+                id: Uuid::new_v4(),
+                media_item_id: m1.id,
+                person_name: "Director D".to_owned(),
+                role: CreditRole::Director,
+                character_name: None,
+                profile_path: None,
+                display_order: 5,
+            },
+        ],
+    )
+    .await
+    .expect("credits m1");
+    let credits_map = db
+        .list_media_credits_for_items(&[m1.id, m2.id])
+        .await
+        .expect("batch credits");
+    assert_eq!(credits_map.len(), 1);
+    assert_eq!(credits_map[&m1.id][0].role, CreditRole::Director);
+    assert_eq!(credits_map[&m1.id][1].role, CreditRole::Actor);
+
+    // Batch collection IDs (visible collection with >= 2 items vs hidden single-item collection)
+    let visible_col = db
+        .upsert_collection("Dune Saga", None, None)
+        .await
+        .expect("visible col");
+    let hidden_col = db
+        .upsert_collection("Solo Saga", None, None)
+        .await
+        .expect("hidden col");
+    db.add_item_to_collection(visible_col.id, m1.id, 0)
+        .await
+        .expect("link m1");
+    db.add_item_to_collection(visible_col.id, m2.id, 1)
+        .await
+        .expect("link m2");
+    db.add_item_to_collection(hidden_col.id, m3.id, 0)
+        .await
+        .expect("link m3");
+
+    let cols_map = db
+        .list_collection_ids_for_items(&[m1.id, m2.id, m3.id])
+        .await
+        .expect("batch col ids");
+    assert_eq!(cols_map.get(&m1.id), Some(&vec![visible_col.id]));
+    assert_eq!(cols_map.get(&m2.id), Some(&vec![visible_col.id]));
+    assert!(!cols_map.contains_key(&m3.id));
+
+    let listed_cols = db.list_collections().await.expect("list collections");
+    assert_eq!(listed_cols.len(), 1);
+    assert_eq!(listed_cols[0].0.id, visible_col.id);
+    assert_eq!(listed_cols[0].1, vec![m1.id, m2.id]);
+
+    // Series watched batch check: one fully watched, one partial, one empty.
+    let mut s_done = sample_movie(shows_lib.id, "Done Show", 2020, "");
+    s_done.kind = MediaKind::Series;
+    let mut s_part = sample_movie(shows_lib.id, "Partial Show", 2021, "");
+    s_part.kind = MediaKind::Series;
+    let mut s_empty = sample_movie(shows_lib.id, "Empty Show", 2022, "");
+    s_empty.kind = MediaKind::Series;
+
+    let mut sea_done = sample_movie(shows_lib.id, "S1", 2020, "");
+    sea_done.kind = MediaKind::Season;
+    sea_done.parent_id = Some(s_done.id);
+    let mut ep_done = sample_movie(shows_lib.id, "E1", 2020, "");
+    ep_done.kind = MediaKind::Episode;
+    ep_done.parent_id = Some(sea_done.id);
+
+    let mut sea_part = sample_movie(shows_lib.id, "S1", 2021, "");
+    sea_part.kind = MediaKind::Season;
+    sea_part.parent_id = Some(s_part.id);
+    let mut ep_part1 = sample_movie(shows_lib.id, "E1", 2021, "");
+    ep_part1.kind = MediaKind::Episode;
+    ep_part1.parent_id = Some(sea_part.id);
+    let mut ep_part2 = sample_movie(shows_lib.id, "E2", 2021, "");
+    ep_part2.kind = MediaKind::Episode;
+    ep_part2.parent_id = Some(sea_part.id);
+
+    for item in [
+        &s_done, &s_part, &s_empty, &sea_done, &ep_done, &sea_part, &ep_part1, &ep_part2,
+    ] {
+        db.upsert_media_item(item).await.expect("insert tv item");
+    }
+
+    let mark = |id: Uuid, completed: bool, pos: i64| WatchProgress {
+        user_id: user.id,
+        media_item_id: id,
+        position_seconds: pos,
+        duration_seconds: 3600,
+        completed,
+        last_watched_at: now,
+    };
+    db.upsert_watch_progress(&mark(m1.id, true, 3600))
+        .await
+        .expect("wp m1");
+    db.upsert_watch_progress(&mark(ep_done.id, true, 3600))
+        .await
+        .expect("wp ep_done");
+    db.upsert_watch_progress(&mark(ep_part1.id, true, 3600))
+        .await
+        .expect("wp ep_part1");
+
+    let wp_map = db
+        .get_watch_progress_for_items(user.id, &[m1.id, m2.id, ep_done.id])
+        .await
+        .expect("batch wp");
+    assert_eq!(wp_map.len(), 2);
+    assert!(wp_map[&m1.id].completed);
+    assert!(wp_map[&ep_done.id].completed);
+
+    let watched_series = db
+        .are_series_watched(user.id, &[s_done.id, s_part.id, s_empty.id])
+        .await
+        .expect("are_series_watched");
+    assert_eq!(watched_series.len(), 1);
+    assert!(watched_series.contains(&s_done.id));
+
+    // Counts & distinct years
+    let by_kind = db.count_media_by_kind(None).await.expect("count by kind");
+    assert_eq!(by_kind.get(&MediaKind::Movie), Some(&3));
+    assert_eq!(by_kind.get(&MediaKind::Series), Some(&3));
+    assert_eq!(by_kind.get(&MediaKind::Season), Some(&2));
+    assert_eq!(by_kind.get(&MediaKind::Episode), Some(&3));
+
+    let movies_only_kind = db
+        .count_media_by_kind(Some(movies_lib.id))
+        .await
+        .expect("count movies lib");
+    assert_eq!(movies_only_kind.get(&MediaKind::Movie), Some(&3));
+    assert_eq!(movies_only_kind.get(&MediaKind::Series), None);
+
+    let by_lib = db
+        .count_top_level_media_by_library()
+        .await
+        .expect("count by lib");
+    assert_eq!(by_lib.get(&movies_lib.id), Some(&3));
+    assert_eq!(by_lib.get(&shows_lib.id), Some(&3));
+
+    let movie_years = db
+        .list_distinct_years(Some(movies_lib.id), &[MediaKind::Movie])
+        .await
+        .expect("movie years");
+    assert_eq!(movie_years, vec![2021, 2024]);
+
+    let all_top_years = db
+        .list_distinct_years(None, &[MediaKind::Movie, MediaKind::Series])
+        .await
+        .expect("all top years");
+    assert_eq!(all_top_years, vec![2020, 2021, 2022, 2024]);
+}

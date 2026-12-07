@@ -1,5 +1,7 @@
 //! Async repository methods on [`Database`].
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::{Row, sqlite::SqliteRow};
 use uuid::Uuid;
@@ -18,6 +20,22 @@ use crate::auth::{hash_password, verify_password};
 /// Automatic collections come from TMDB `belongs_to_collection`: with a single
 /// film in the library, the collection adds nothing.
 pub const MIN_VISIBLE_COLLECTION_ITEMS: usize = 2;
+
+/// Maximum number of IDs bound in a single `IN (...)` query, staying well below
+/// SQLite's `SQLITE_MAX_VARIABLE_NUMBER` limit.
+const BATCH_CHUNK_SIZE: usize = 500;
+
+fn bind_placeholders(count: usize, start_index: usize) -> String {
+    (0..count)
+        .map(|i| format!("?{}", i + start_index))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn unique_ids(ids: &[Uuid]) -> Vec<Uuid> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    ids.iter().copied().filter(|id| seen.insert(*id)).collect()
+}
 
 fn fmt_ts(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Micros, true)
@@ -844,6 +862,44 @@ impl Database {
         rows.iter().map(row_to_media_track).collect()
     }
 
+    /// Batch-load all elementary streams for multiple media files, grouped by `media_file_id`
+    /// and ordered by `stream_index` within each file.
+    pub async fn list_media_tracks_for_files(
+        &self,
+        file_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<MediaTrack>>> {
+        if file_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(file_ids);
+        let mut out: HashMap<Uuid, Vec<MediaTrack>> = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 1);
+            let sql = format!(
+                r#"
+                SELECT
+                    id, media_file_id, stream_index, kind, codec, language, title,
+                    is_default, is_forced, width, height, hdr_format, dv_profile,
+                    channels, bitrate_bps
+                FROM media_tracks
+                WHERE media_file_id IN ({placeholders})
+                ORDER BY stream_index ASC
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let track = row_to_media_track(row)?;
+                out.entry(track.media_file_id).or_default().push(track);
+            }
+        }
+        Ok(out)
+    }
+
     // -------------------------------------------------------------------------
     // Credits (Director / Creator always first)
     // -------------------------------------------------------------------------
@@ -914,6 +970,48 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_credit).collect()
+    }
+
+    /// Batch-load credits for multiple media items, grouped by `media_item_id`, with Directors
+    /// and Creators always sorted first followed by Actors ordered by `display_order`.
+    pub async fn list_media_credits_for_items(
+        &self,
+        item_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<PersonCredit>>> {
+        if item_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(item_ids);
+        let mut out: HashMap<Uuid, Vec<PersonCredit>> = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 1);
+            let sql = format!(
+                r#"
+                SELECT id, media_item_id, person_name, role, character_name, profile_path, display_order
+                FROM media_credits
+                WHERE media_item_id IN ({placeholders})
+                ORDER BY
+                    CASE role
+                        WHEN 'director' THEN 0
+                        WHEN 'creator' THEN 1
+                        ELSE 2
+                    END ASC,
+                    display_order ASC,
+                    person_name COLLATE NOCASE ASC
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let credit = row_to_credit(row)?;
+                out.entry(credit.media_item_id).or_default().push(credit);
+            }
+        }
+        Ok(out)
     }
 
     /// Whether any credit references the TMDB image `file_name` (e.g. `abc123.jpg`), either as a
@@ -1132,6 +1230,41 @@ impl Database {
         row.as_ref().map(row_to_watch_progress).transpose()
     }
 
+    /// Batch-load watch progress for a user across multiple media items, keyed by `media_item_id`.
+    pub async fn get_watch_progress_for_items(
+        &self,
+        user_id: Uuid,
+        item_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, WatchProgress>> {
+        if item_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(item_ids);
+        let user_id_str = user_id.to_string();
+        let mut out: HashMap<Uuid, WatchProgress> = HashMap::new();
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 2);
+            let sql = format!(
+                r#"
+                SELECT user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at
+                FROM watch_progress
+                WHERE user_id = ?1 AND media_item_id IN ({placeholders})
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&user_id_str);
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let wp = row_to_watch_progress(row)?;
+                out.insert(wp.media_item_id, wp);
+            }
+        }
+        Ok(out)
+    }
+
     /// Whether a user has watched every episode of a series (and the series has at least one).
     pub async fn is_series_watched(&self, user_id: Uuid, series_id: Uuid) -> CaramelResult<bool> {
         let row = sqlx::query(
@@ -1155,6 +1288,48 @@ impl Database {
         let total: i64 = row.try_get("total").map_err(map_sqlx_err)?;
         let watched: i64 = row.try_get("watched").map_err(map_sqlx_err)?;
         Ok(total > 0 && watched == total)
+    }
+
+    /// Batch version of [`Self::is_series_watched`]: returns the subset of `series_ids`
+    /// where the user has watched every episode (and the series has at least one episode).
+    pub async fn are_series_watched(
+        &self,
+        user_id: Uuid,
+        series_ids: &[Uuid],
+    ) -> CaramelResult<HashSet<Uuid>> {
+        if series_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let ids = unique_ids(series_ids);
+        let user_id_str = user_id.to_string();
+        let mut out = HashSet::new();
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 2);
+            let sql = format!(
+                r#"
+                SELECT season.parent_id AS series_id
+                FROM media_items ep
+                JOIN media_items season ON season.id = ep.parent_id
+                LEFT JOIN watch_progress wp
+                    ON wp.media_item_id = ep.id AND wp.user_id = ?1
+                WHERE season.parent_id IN ({placeholders}) AND ep.kind = 'episode'
+                GROUP BY season.parent_id
+                HAVING COUNT(*) > 0
+                   AND COALESCE(SUM(CASE WHEN wp.completed != 0 THEN 1 ELSE 0 END), 0) = COUNT(*)
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&user_id_str);
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let id_str: String = row.try_get("series_id").map_err(map_sqlx_err)?;
+                out.insert(parse_uuid(&id_str, "media_items.parent_id")?);
+            }
+        }
+        Ok(out)
     }
 
     /// List every watch progress row of a user (used to fill per-item user data in bulk).
@@ -1265,6 +1440,86 @@ impl Database {
         .fetch_one(&self.pool)
         .await
         .map_err(map_sqlx_err)
+    }
+
+    /// Count top-level media items (`movie` and `series`) grouped by `library_id`.
+    pub async fn count_top_level_media_by_library(&self) -> CaramelResult<HashMap<Uuid, i64>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT library_id, COUNT(*) AS cnt
+            FROM media_items
+            WHERE kind IN ('movie', 'series')
+            GROUP BY library_id
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut out = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let id_str: String = row.try_get("library_id").map_err(map_sqlx_err)?;
+            let count: i64 = row.try_get("cnt").map_err(map_sqlx_err)?;
+            out.insert(parse_uuid(&id_str, "media_items.library_id")?, count);
+        }
+        Ok(out)
+    }
+
+    /// Count media items grouped by [`MediaKind`], optionally restricted to one library.
+    pub async fn count_media_by_kind(
+        &self,
+        library_id: Option<Uuid>,
+    ) -> CaramelResult<HashMap<MediaKind, i64>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT kind, COUNT(*) AS cnt
+            FROM media_items
+            WHERE (?1 IS NULL OR library_id = ?1)
+            GROUP BY kind
+            "#,
+        )
+        .bind(library_id.map(|id| id.to_string()))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut out = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let kind_str: String = row.try_get("kind").map_err(map_sqlx_err)?;
+            let count: i64 = row.try_get("cnt").map_err(map_sqlx_err)?;
+            out.insert(kind_str.parse::<MediaKind>()?, count);
+        }
+        Ok(out)
+    }
+
+    /// List distinct non-null release years for media items of the given kinds,
+    /// optionally restricted to one library, sorted ascending.
+    pub async fn list_distinct_years(
+        &self,
+        library_id: Option<Uuid>,
+        kinds: &[MediaKind],
+    ) -> CaramelResult<Vec<i32>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = bind_placeholders(kinds.len(), 2);
+        let sql = format!(
+            r#"
+            SELECT DISTINCT year
+            FROM media_items
+            WHERE (?1 IS NULL OR library_id = ?1)
+              AND kind IN ({placeholders})
+              AND year IS NOT NULL
+            ORDER BY year ASC
+            "#
+        );
+        // Only generated `?N` placeholders are interpolated; every value is bound.
+        let mut query =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(library_id.map(|id| id.to_string()));
+        for kind in kinds {
+            query = query.bind(kind.as_str());
+        }
+        query.fetch_all(&self.pool).await.map_err(map_sqlx_err)
     }
 
     /// List media items optionally filtered by [`MediaKind`], ordered by `sort_title`.
@@ -1378,6 +1633,43 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_media_file).collect()
+    }
+
+    /// Batch-load all physical media files for multiple media items, grouped by `media_item_id`
+    /// and ordered by `created_at ASC` within each item.
+    pub async fn list_media_files_for_items(
+        &self,
+        item_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<MediaFile>>> {
+        if item_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(item_ids);
+        let mut out: HashMap<Uuid, Vec<MediaFile>> = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 1);
+            let sql = format!(
+                r#"
+                SELECT
+                    id, media_item_id, path, size_bytes, container,
+                    duration_seconds, bitrate_bps, modified_at, created_at
+                FROM media_files
+                WHERE media_item_id IN ({placeholders})
+                ORDER BY created_at ASC
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let file = row_to_media_file(row)?;
+                out.entry(file.media_item_id).or_default().push(file);
+            }
+        }
+        Ok(out)
     }
 
     /// Look up a user by ID.
@@ -1541,43 +1833,43 @@ impl Database {
     pub async fn list_collections(&self) -> CaramelResult<Vec<(Collection, Vec<Uuid>)>> {
         let rows = sqlx::query(
             r#"
-            SELECT id, name, overview, poster_path, created_at, updated_at
-            FROM collections
-            ORDER BY name COLLATE NOCASE ASC
+            SELECT
+                c.id, c.name, c.overview, c.poster_path, c.created_at, c.updated_at,
+                ci.media_item_id
+            FROM collections c
+            LEFT JOIN collection_items ci ON ci.collection_id = c.id
+            ORDER BY c.name COLLATE NOCASE ASC, c.id ASC, ci.position ASC, ci.added_at ASC
             "#,
         )
         .fetch_all(&self.pool)
         .await
         .map_err(map_sqlx_err)?;
 
-        let mut results = Vec::with_capacity(rows.len());
+        let mut grouped: Vec<(Collection, Vec<Uuid>)> = Vec::new();
         for row in &rows {
-            let collection = row_to_collection(row)?;
-            let item_rows = sqlx::query(
-                r#"
-                SELECT media_item_id
-                FROM collection_items
-                WHERE collection_id = ?1
-                ORDER BY position ASC, added_at ASC
-                "#,
-            )
-            .bind(collection.id.to_string())
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_err)?;
+            let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
+            let col_id = parse_uuid(&id_str, "collections.id")?;
+            let item_id_str: Option<String> = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+            let item_id = parse_opt_uuid(item_id_str, "collection_items.media_item_id")?;
 
-            let mut item_ids = Vec::with_capacity(item_rows.len());
-            for item_row in &item_rows {
-                let id_str: String = item_row.try_get("media_item_id").map_err(map_sqlx_err)?;
-                item_ids.push(parse_uuid(&id_str, "collection_items.media_item_id")?);
+            if let Some((last_col, last_items)) = grouped.last_mut()
+                && last_col.id == col_id
+            {
+                if let Some(mid) = item_id {
+                    last_items.push(mid);
+                }
+            } else {
+                let collection = row_to_collection(row)?;
+                let mut items = Vec::new();
+                if let Some(mid) = item_id {
+                    items.push(mid);
+                }
+                grouped.push((collection, items));
             }
-            if item_ids.len() < MIN_VISIBLE_COLLECTION_ITEMS {
-                continue;
-            }
-            results.push((collection, item_ids));
         }
 
-        Ok(results)
+        grouped.retain(|(_, ids)| ids.len() >= MIN_VISIBLE_COLLECTION_ITEMS);
+        Ok(grouped)
     }
 
     /// List all top-level media items (`movie` and `series`) belonging to a specific library.
@@ -1768,5 +2060,50 @@ impl Database {
             ids.push(parse_uuid(&id_str, "collection_items.collection_id")?);
         }
         Ok(ids)
+    }
+
+    /// Batch version of [`Self::list_collection_ids_for_item`]: returns visible collection IDs
+    /// grouped by `media_item_id`, ordered by `added_at ASC` within each item.
+    pub async fn list_collection_ids_for_items(
+        &self,
+        item_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<Uuid>>> {
+        if item_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(item_ids);
+        let mut out: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 2);
+            let sql = format!(
+                r#"
+                SELECT media_item_id, collection_id
+                FROM collection_items
+                WHERE media_item_id IN ({placeholders})
+                  AND collection_id IN (
+                      SELECT collection_id
+                      FROM collection_items
+                      GROUP BY collection_id
+                      HAVING COUNT(*) >= ?1
+                  )
+                ORDER BY added_at ASC
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query =
+                sqlx::query(sqlx::AssertSqlSafe(sql)).bind(MIN_VISIBLE_COLLECTION_ITEMS as i64);
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let item_id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+                let col_id_str: String = row.try_get("collection_id").map_err(map_sqlx_err)?;
+                let item_id = parse_uuid(&item_id_str, "collection_items.media_item_id")?;
+                let col_id = parse_uuid(&col_id_str, "collection_items.collection_id")?;
+                out.entry(item_id).or_default().push(col_id);
+            }
+        }
+        Ok(out)
     }
 }

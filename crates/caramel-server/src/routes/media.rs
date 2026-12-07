@@ -1,5 +1,7 @@
 //! Media catalog, home feed, FTS5 search, collections, and watch progress endpoints.
 
+use std::collections::{HashMap, HashSet};
+
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -79,10 +81,7 @@ pub async fn list_media(
     };
 
     let user_id = user.map(|u| u.id);
-    let mut out = Vec::with_capacity(items.len());
-    for item in &items {
-        out.push(hydrate_summary(&state, item, user_id).await?);
-    }
+    let out = hydrate_summaries(&state, &items, user_id).await?;
 
     Ok(Json(out))
 }
@@ -101,9 +100,13 @@ pub async fn get_media_detail(
         .ok_or_else(|| ApiError::not_found("media item not found"))?;
 
     let files = state.db.list_media_files_for_item(item.id).await?;
+    let file_ids: Vec<Uuid> = files.iter().map(|f| f.id).collect();
+    let tracks_by_file = state.db.list_media_tracks_for_files(&file_ids).await?;
     let mut tracks = Vec::new();
     for file in &files {
-        tracks.extend(state.db.list_media_tracks(file.id).await?);
+        if let Some(file_tracks) = tracks_by_file.get(&file.id) {
+            tracks.extend(file_tracks.iter().cloned());
+        }
     }
 
     let credits = state.db.list_media_credits(item.id).await?;
@@ -126,30 +129,35 @@ pub async fn get_media_detail(
     let mut episodes = Vec::new();
     if item.kind == MediaKind::Series {
         let seasons = state.db.list_child_media_items(item.id).await?;
+        let mut season_episodes: Vec<(Option<i32>, MediaItem)> = Vec::new();
         for season in seasons {
             let eps = state.db.list_child_media_items(season.id).await?;
             for ep in eps {
-                let ep_progress = match user_id {
-                    Some(uid) => state.db.get_watch_progress(uid, ep.id).await?,
-                    None => None,
-                };
-                episodes.push(EpisodeDto {
-                    id: ep.id,
-                    season_number: ep
-                        .season_number
-                        .unwrap_or(season.season_number.unwrap_or(1)),
-                    episode_number: ep.episode_number.unwrap_or(1),
-                    title: ep.title.clone(),
-                    synopsis: ep.overview.clone().unwrap_or_default(),
-                    duration_seconds: ep.runtime_seconds.unwrap_or(0),
-                    progress_seconds: ep_progress.as_ref().map(|p| p.position_seconds),
-                    watched: ep_progress.as_ref().is_some_and(|p| p.completed),
-                    still_url: ep
-                        .backdrop_path
-                        .as_deref()
-                        .and_then(crate::metadata::normalize_artwork_url),
-                });
+                season_episodes.push((season.season_number, ep));
             }
+        }
+        let ep_ids: Vec<Uuid> = season_episodes.iter().map(|(_, ep)| ep.id).collect();
+        let ep_progress_map = match user_id {
+            Some(uid) => state.db.get_watch_progress_for_items(uid, &ep_ids).await?,
+            None => HashMap::new(),
+        };
+        episodes.reserve(season_episodes.len());
+        for (season_num, ep) in season_episodes {
+            let ep_progress = ep_progress_map.get(&ep.id);
+            episodes.push(EpisodeDto {
+                id: ep.id,
+                season_number: ep.season_number.unwrap_or(season_num.unwrap_or(1)),
+                episode_number: ep.episode_number.unwrap_or(1),
+                title: ep.title.clone(),
+                synopsis: ep.overview.clone().unwrap_or_default(),
+                duration_seconds: ep.runtime_seconds.unwrap_or(0),
+                progress_seconds: ep_progress.map(|p| p.position_seconds),
+                watched: ep_progress.is_some_and(|p| p.completed),
+                still_url: ep
+                    .backdrop_path
+                    .as_deref()
+                    .and_then(crate::metadata::normalize_artwork_url),
+            });
         }
     }
 
@@ -182,10 +190,7 @@ pub async fn search_media(
 
     let items = state.db.search_media_fts(q, limit).await?;
     let user_id = user.map(|u| u.id);
-    let mut out = Vec::with_capacity(items.len());
-    for item in &items {
-        out.push(hydrate_summary(&state, item, user_id).await?);
-    }
+    let out = hydrate_summaries(&state, &items, user_id).await?;
 
     Ok(Json(out))
 }
@@ -197,25 +202,31 @@ pub async fn home(
 ) -> ApiResult<Json<HomeResponse>> {
     let user_id = user.map(|u| u.id);
 
-    let recent_raw = state.db.list_recent_media(24).await?;
-    let mut recently_added = Vec::new();
-    for item in &recent_raw {
-        if matches!(item.kind, MediaKind::Movie | MediaKind::Series) {
-            recently_added.push(hydrate_summary(&state, item, user_id).await?);
-        }
-    }
+    let recent_raw: Vec<MediaItem> = state
+        .db
+        .list_recent_media(24)
+        .await?
+        .into_iter()
+        .filter(|item| matches!(item.kind, MediaKind::Movie | MediaKind::Series))
+        .collect();
+    let recently_added = hydrate_summaries(&state, &recent_raw, user_id).await?;
 
     let mut continue_watching = Vec::new();
     if let Some(uid) = user_id {
         let progress_rows = state.db.list_continue_watching(uid, 12).await?;
+        let mut cw_pairs = Vec::with_capacity(progress_rows.len());
         for progress in progress_rows {
             if let Some(item) = state.db.get_media_item(progress.media_item_id).await? {
-                let summary = hydrate_summary(&state, &item, Some(uid)).await?;
-                continue_watching.push(ContinueWatchingItemDto {
-                    item: summary,
-                    watch_progress: progress,
-                });
+                cw_pairs.push((item, progress));
             }
+        }
+        let cw_items: Vec<MediaItem> = cw_pairs.iter().map(|(item, _)| item.clone()).collect();
+        let summaries = hydrate_summaries(&state, &cw_items, Some(uid)).await?;
+        for (summary, (_, progress)) in summaries.into_iter().zip(cw_pairs) {
+            continue_watching.push(ContinueWatchingItemDto {
+                item: summary,
+                watch_progress: progress,
+            });
         }
     }
 
@@ -290,30 +301,28 @@ pub async fn home_featured(
 
     // Titles the user has already finished never get a slide: look further back so
     // the carousel stays full when the latest additions are all watched.
-    let mut recent = Vec::with_capacity(HERO_SLIDES * 2);
-    for item in state
+    let recent_candidates = state
         .db
         .list_recent_with_backdrop(HERO_RECENT_WINDOW)
-        .await?
-    {
-        if recent.len() >= HERO_SLIDES * 2 {
-            break;
-        }
-        if let Some(uid) = user_id
-            && is_watched(&state, uid, &item).await?
-        {
-            continue;
-        }
-        recent.push(item);
-    }
+        .await?;
+    let watched_ids = match user_id {
+        Some(uid) => watched_item_ids(&state, uid, &recent_candidates).await?,
+        None => HashSet::new(),
+    };
+    let recent: Vec<MediaItem> = recent_candidates
+        .into_iter()
+        .filter(|item| !watched_ids.contains(&item.id))
+        .take(HERO_SLIDES * 2)
+        .collect();
 
-    let mut out = Vec::with_capacity(HERO_SLIDES);
-    for (item, resume) in pick_hero_items(watching, recent) {
-        out.push(HeroItemDto {
-            item: hydrate_summary(&state, &item, user_id).await?,
-            resume,
-        });
-    }
+    let picked = pick_hero_items(watching, recent);
+    let picked_items: Vec<MediaItem> = picked.iter().map(|(item, _)| item.clone()).collect();
+    let summaries = hydrate_summaries(&state, &picked_items, user_id).await?;
+    let out: Vec<HeroItemDto> = summaries
+        .into_iter()
+        .zip(picked.into_iter().map(|(_, resume)| resume))
+        .map(|(item, resume)| HeroItemDto { item, resume })
+        .collect();
     Ok(Json(out))
 }
 
@@ -329,18 +338,17 @@ pub async fn home_discover(
     OptionalAuthUser(user): OptionalAuthUser,
 ) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
     let user_id = user.map(|u| u.id);
-    let mut out = Vec::with_capacity(DISCOVER_ITEMS);
-    for item in state.db.list_top_rated(DISCOVER_WINDOW).await? {
-        if out.len() >= DISCOVER_ITEMS {
-            break;
-        }
-        if let Some(uid) = user_id
-            && is_watched(&state, uid, &item).await?
-        {
-            continue;
-        }
-        out.push(hydrate_summary(&state, &item, user_id).await?);
-    }
+    let candidates = state.db.list_top_rated(DISCOVER_WINDOW).await?;
+    let watched_ids = match user_id {
+        Some(uid) => watched_item_ids(&state, uid, &candidates).await?,
+        None => HashSet::new(),
+    };
+    let selected: Vec<MediaItem> = candidates
+        .into_iter()
+        .filter(|item| !watched_ids.contains(&item.id))
+        .take(DISCOVER_ITEMS)
+        .collect();
+    let out = hydrate_summaries(&state, &selected, user_id).await?;
     Ok(Json(out))
 }
 
@@ -371,17 +379,42 @@ fn is_resumable(position_seconds: i64, duration_seconds: i64) -> bool {
     ratio > 0.02 && ratio < 0.94
 }
 
-/// Whether the user has finished this movie, or every episode of this series
-/// (same rule as the « déjà vu » badge).
-async fn is_watched(state: &AppState, user_id: Uuid, item: &MediaItem) -> ApiResult<bool> {
-    Ok(match item.kind {
-        MediaKind::Series => state.db.is_series_watched(user_id, item.id).await?,
-        _ => state
+/// Batch check of which items the user has finished: movies by `watch_progress.completed`,
+/// series when every episode is completed (same rule as the « déjà vu » badge).
+async fn watched_item_ids(
+    state: &AppState,
+    user_id: Uuid,
+    items: &[MediaItem],
+) -> ApiResult<HashSet<Uuid>> {
+    if items.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut series_ids = Vec::new();
+    let mut other_ids = Vec::new();
+    for item in items {
+        if item.kind == MediaKind::Series {
+            series_ids.push(item.id);
+        } else {
+            other_ids.push(item.id);
+        }
+    }
+    let mut watched = if series_ids.is_empty() {
+        HashSet::new()
+    } else {
+        state.db.are_series_watched(user_id, &series_ids).await?
+    };
+    if !other_ids.is_empty() {
+        let progress = state
             .db
-            .get_watch_progress(user_id, item.id)
-            .await?
-            .is_some_and(|p| p.completed),
-    })
+            .get_watch_progress_for_items(user_id, &other_ids)
+            .await?;
+        for (id, wp) in progress {
+            if wp.completed {
+                watched.insert(id);
+            }
+        }
+    }
+    Ok(watched)
 }
 
 fn has_backdrop(item: &MediaItem) -> bool {
@@ -481,37 +514,70 @@ pub async fn update_progress(
     Ok((StatusCode::OK, Json(progress)))
 }
 
-async fn hydrate_summary(
+async fn hydrate_summaries(
     state: &AppState,
-    item: &MediaItem,
+    items: &[MediaItem],
     user_id: Option<Uuid>,
-) -> ApiResult<MediaSummaryDto> {
-    let files = state.db.list_media_files_for_item(item.id).await?;
-    let mut tracks = Vec::new();
-    for file in &files {
-        tracks.extend(state.db.list_media_tracks(file.id).await?);
+) -> ApiResult<Vec<MediaSummaryDto>> {
+    if items.is_empty() {
+        return Ok(Vec::new());
     }
-    let credits = state.db.list_media_credits(item.id).await?;
-    let collection_ids = state.db.list_collection_ids_for_item(item.id).await?;
-    let progress = match user_id {
-        Some(uid) => state.db.get_watch_progress(uid, item.id).await?,
-        None => None,
+
+    let item_ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
+    let files_by_item = state.db.list_media_files_for_items(&item_ids).await?;
+    let file_ids: Vec<Uuid> = files_by_item
+        .values()
+        .flat_map(|files| files.iter().map(|f| f.id))
+        .collect();
+    let tracks_by_file = state.db.list_media_tracks_for_files(&file_ids).await?;
+    let credits_by_item = state.db.list_media_credits_for_items(&item_ids).await?;
+    let collections_by_item = state.db.list_collection_ids_for_items(&item_ids).await?;
+    let progress_by_item = match user_id {
+        Some(uid) => {
+            state
+                .db
+                .get_watch_progress_for_items(uid, &item_ids)
+                .await?
+        }
+        None => HashMap::new(),
+    };
+    let series_ids: Vec<Uuid> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Series)
+        .map(|i| i.id)
+        .collect();
+    let watched_series = match user_id {
+        Some(uid) if !series_ids.is_empty() => {
+            state.db.are_series_watched(uid, &series_ids).await?
+        }
+        _ => HashSet::new(),
     };
 
-    let mut summary = build_media_summary(
-        item,
-        &files,
-        &tracks,
-        &credits,
-        collection_ids,
-        progress.as_ref(),
-    );
-    if item.kind == MediaKind::Series
-        && let Some(uid) = user_id
-    {
-        summary.watched = state.db.is_series_watched(uid, item.id).await?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let files = files_by_item.get(&item.id).map_or(&[][..], Vec::as_slice);
+        let mut tracks = Vec::new();
+        for file in files {
+            if let Some(file_tracks) = tracks_by_file.get(&file.id) {
+                tracks.extend(file_tracks.iter().cloned());
+            }
+        }
+        let credits = credits_by_item.get(&item.id).map_or(&[][..], Vec::as_slice);
+        let collection_ids = collections_by_item
+            .get(&item.id)
+            .cloned()
+            .unwrap_or_default();
+        let progress = progress_by_item.get(&item.id);
+
+        let mut summary =
+            build_media_summary(item, files, &tracks, credits, collection_ids, progress);
+        if item.kind == MediaKind::Series && user_id.is_some() {
+            summary.watched = watched_series.contains(&item.id);
+        }
+        out.push(summary);
     }
-    Ok(summary)
+
+    Ok(out)
 }
 
 #[cfg(test)]
