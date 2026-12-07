@@ -11,7 +11,7 @@ use caramel_probe::{ContainerFormat, detect_container_by_ext};
 pub use parser::{
     ParsedEpisode, ParsedMedia, ParsedMovie, compute_sort_title, parse_filename, parse_media_path,
 };
-pub use scanner::{ScanReport, scan_library};
+pub use scanner::{ScanReport, library_scan_lock, scan_library};
 pub use watcher::{DEFAULT_DEBOUNCE, LibraryWatcher};
 
 const EXTRA_VIDEO_EXTENSIONS: &[&str] = &[
