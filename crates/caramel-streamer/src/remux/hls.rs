@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use caramel_core::{CaramelError, CaramelResult};
+use caramel_core::{CaramelError, CaramelResult, MkvCuePoint};
 
 use crate::path::resolve_safe_media_path;
 use crate::remux::ac3::{Ac3Config, parse_access_unit};
@@ -39,10 +39,20 @@ enum SourceIndex {
 
 impl SourceIndex {
     fn open(path: &Path) -> CaramelResult<Self> {
+        Self::open_with_cached_cues(path, None)
+    }
+
+    fn open_with_cached_cues(
+        path: &Path,
+        cached_cues: Option<&[MkvCuePoint]>,
+    ) -> CaramelResult<Self> {
         if looks_like_mp4(path) {
             Ok(Self::Mp4(Mp4Index::open(path)?))
         } else {
-            Ok(Self::Mkv(MkvIndex::open(path)?))
+            Ok(Self::Mkv(MkvIndex::open_with_cached_cues(
+                path,
+                cached_cues,
+            )?))
         }
     }
 
@@ -242,7 +252,17 @@ impl HlsSession {
     /// Opens an MKV file with high-level [`HlsOptions`] (such as on-the-fly Dolby Vision
     /// Profile 7 → 8.1 conversion with automatic `hvcC` NAL length size detection).
     pub fn open_with_options(path: &Path, options: HlsOptions) -> CaramelResult<Self> {
-        let index = SourceIndex::open(path)?;
+        Self::open_with_options_and_cues(path, options, None)
+    }
+
+    /// Opens an MKV/MP4 file with high-level [`HlsOptions`] and optional pre-loaded MKV `Cues`
+    /// from SQLite so multi-gigabyte MKV files skip tail seeks on playback start.
+    pub fn open_with_options_and_cues(
+        path: &Path,
+        options: HlsOptions,
+        cached_cues: Option<&[MkvCuePoint]>,
+    ) -> CaramelResult<Self> {
+        let index = SourceIndex::open_with_cached_cues(path, cached_cues)?;
         let mut generated_dv_config = None;
         let dv_sanitize = options
             .dv_sanitize

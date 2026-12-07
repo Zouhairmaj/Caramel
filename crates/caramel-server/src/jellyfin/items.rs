@@ -804,7 +804,13 @@ async fn item_impl(state: &AppState, user_id: Uuid, raw_id: &str) -> ApiResult<B
     let id = parse_id(raw_id)?;
     if let Some(item) = state.db.get_media_item(id).await? {
         let mut catalog = Catalog::load(state, user_id).await?;
-        return catalog.dto(&item, true, true).await;
+        let dto = catalog.dto(&item, true, true).await?;
+        if matches!(item.kind, MediaKind::Movie | MediaKind::Episode)
+            && let Some(path) = dto.path.as_deref()
+        {
+            state.prewake.trigger(path);
+        }
+        return Ok(dto);
     }
     if let Some(library) = state.db.get_library(id).await? {
         let count = state.db.count_library_media_items(library.id).await?;

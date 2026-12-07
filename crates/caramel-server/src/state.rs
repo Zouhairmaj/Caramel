@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::auth::{MAX_CONCURRENT_PASSWORD_CHECKS, generate_secret};
 use crate::login_limit::LoginLimiter;
+use crate::prewake::HddPreWaker;
 
 /// Maximum number of parsed MKV [`HlsSession`] instances kept warm in memory.
 const HLS_SESSION_CACHE_CAPACITY: usize = 4;
@@ -122,6 +123,8 @@ pub struct AppState {
     pub login_limiter: Arc<LoginLimiter>,
     /// Slots for concurrent sign-in password checks (see `auth::password_sign_in`).
     pub password_checks: Arc<Semaphore>,
+    /// Predictive NAS HDD pre-wake coordinator triggered on single-item detail pages.
+    pub prewake: Arc<HddPreWaker>,
 }
 
 impl AppState {
@@ -143,6 +146,7 @@ impl AppState {
             log_file: None,
             login_limiter: Arc::new(LoginLimiter::default()),
             password_checks: Arc::new(Semaphore::new(MAX_CONCURRENT_PASSWORD_CHECKS)),
+            prewake: Arc::new(HddPreWaker::default()),
         }
     }
 

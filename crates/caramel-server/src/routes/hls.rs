@@ -307,16 +307,33 @@ pub(crate) async fn resolve_or_open_session(
         hdr10plus_to_dv81,
         ..HlsOptions::default()
     };
+    let modified_secs = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let cached_cues = state
+        .db
+        .get_media_seek_index(
+            file.id,
+            modified_secs,
+            i64::try_from(metadata.len()).unwrap_or(i64::MAX),
+        )
+        .await
+        .ok()
+        .flatten();
+
     // Open in a task of its own: when a player gives up and closes the connection while a
     // big file is being indexed, the work still ends in the cache for its next try instead
     // of being thrown away and started again from zero.
     let sessions = Arc::clone(&state.hls_sessions);
     tokio::spawn(async move {
-        let opened =
-            tokio::task::spawn_blocking(move || HlsSession::open_with_options(&safe_path, options))
-                .await
-                .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
-                .map_err(map_hls_error)?;
+        let opened = tokio::task::spawn_blocking(move || {
+            HlsSession::open_with_options_and_cues(&safe_path, options, cached_cues.as_deref())
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
+        .map_err(map_hls_error)?;
         let session = Arc::new(opened);
         sessions
             .lock()

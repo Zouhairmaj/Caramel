@@ -5,7 +5,9 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use caramel_core::{CaramelError, CaramelResult, HdrFormat, TrackKind};
+use caramel_core::{
+    CaramelError, CaramelResult, HdrFormat, MAX_CACHED_MKV_CUES, MkvCuePoint, TrackKind,
+};
 
 use crate::{
     ProbeResult, ProbedTrack, classify_hdr, compute_bitrate_bps, normalize_language,
@@ -24,7 +26,15 @@ const ID_INFO: u32 = 0x1549_A966;
 const ID_TIMESTAMP_SCALE: u32 = 0x002A_D7B1;
 const ID_DURATION: u32 = 0x4489;
 const ID_TRACKS: u32 = 0x1654_AE6B;
+const ID_CUES: u32 = 0x1C53_BB6B;
 const ID_CLUSTER: u32 = 0x1F43_B675;
+
+// Cues & children IDs
+const ID_CUE_POINT: u32 = 0xBB;
+const ID_CUE_TIME: u32 = 0xB3;
+const ID_CUE_TRACK_POSITIONS: u32 = 0xB7;
+const ID_CUE_TRACK: u32 = 0xF7;
+const ID_CUE_CLUSTER_POSITION: u32 = 0xF1;
 
 // TrackEntry & children IDs
 const ID_TRACK_ENTRY: u32 = 0xAE;
@@ -61,6 +71,9 @@ const DV_BLOCK_ADD_DVWC: u64 = 0x6476_7743; // "dvwC"
 const MAX_LEAF_BYTES: u64 = 64 * 1024;
 /// Maximum number of sibling elements to scan in a single container loop to prevent DoS.
 const MAX_ELEMENTS_PER_LEVEL: usize = 4096;
+/// Maximum `CuePoint` elements scanned when extracting `Cues` during probe.
+/// Higher than `MAX_CACHED_MKV_CUES` so interleaved audio/subtitle cues do not crowd out video cues.
+const MAX_PROBED_CUE_POINTS: usize = MAX_CACHED_MKV_CUES * 4;
 
 #[derive(Debug, Clone, Copy)]
 struct EbmlHeader {
@@ -132,16 +145,18 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
 
     let mut info_parsed = false;
     let mut tracks_parsed = false;
+    let mut cues_parsed = false;
     let mut timestamp_scale: u64 = 1_000_000;
     let mut raw_duration: Option<f64> = None;
     let mut tracks: Vec<ProbedTrack> = Vec::new();
     let mut hints: Vec<FrameHint> = Vec::new();
+    let mut raw_cues: Vec<(u64, u64, u64)> = Vec::new();
     let mut first_cluster: Option<u64> = None;
     let mut seek_targets: Vec<(u32, u64)> = Vec::new();
 
     for _ in 0..MAX_ELEMENTS_PER_LEVEL {
         let pos = reader.stream_position()?;
-        if pos >= segment_end || (info_parsed && tracks_parsed) {
+        if pos >= segment_end || (info_parsed && tracks_parsed && cues_parsed) {
             break;
         }
         let Ok(header) = read_element_header(reader, segment_end) else {
@@ -167,6 +182,15 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
                 tracks_parsed = true;
                 reader.seek(SeekFrom::Start(end))?;
             }
+            ID_CUES => {
+                let end = header.data_end(segment_end).unwrap_or(segment_end);
+                if let Ok(parsed) = parse_cues_raw(reader, end, segment_data_start, timestamp_scale)
+                {
+                    raw_cues = parsed;
+                    cues_parsed = true;
+                }
+                reader.seek(SeekFrom::Start(end))?;
+            }
             ID_SEEK_HEAD => {
                 let end = header.data_end(segment_end).unwrap_or(segment_end);
                 parse_seek_head(reader, end, segment_data_start, &mut seek_targets)?;
@@ -177,7 +201,10 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
                 // SeekHead offsets (e.g., muxers that place Tracks/Info at the end of Segment).
                 first_cluster = Some(pos);
                 if !info_parsed || !tracks_parsed {
-                    for &(target_id, abs_offset) in &seek_targets {
+                    let mut idx = 0;
+                    while idx < seek_targets.len() && idx < 64 {
+                        let (target_id, abs_offset) = seek_targets[idx];
+                        idx += 1;
                         if abs_offset >= segment_end {
                             continue;
                         }
@@ -234,6 +261,49 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
         }
     }
 
+    // Best-effort MKV Cues extraction via SeekHead (including secondary SeekHeads) so
+    // caramel-scanner can cache the seek index in SQLite without ever scanning Clusters.
+    if !cues_parsed && !seek_targets.is_empty() {
+        let mut visited_seek_heads = Vec::new();
+        let mut idx = 0;
+        while idx < seek_targets.len() && idx < 64 && !cues_parsed {
+            let (target_id, abs_offset) = seek_targets[idx];
+            idx += 1;
+            if abs_offset >= segment_end {
+                continue;
+            }
+            match target_id {
+                ID_SEEK_HEAD if !visited_seek_heads.contains(&abs_offset) => {
+                    visited_seek_heads.push(abs_offset);
+                    if reader.seek(SeekFrom::Start(abs_offset)).is_ok()
+                        && let Ok(h) = read_element_header(reader, segment_end)
+                        && h.id == ID_SEEK_HEAD
+                    {
+                        let end = h.data_end(segment_end).unwrap_or(segment_end);
+                        let _ = parse_seek_head(reader, end, segment_data_start, &mut seek_targets);
+                    }
+                }
+                ID_CUES => {
+                    if reader.seek(SeekFrom::Start(abs_offset)).is_ok()
+                        && let Ok(h) = read_element_header(reader, segment_end)
+                        && h.id == ID_CUES
+                    {
+                        let end = h.data_end(segment_end).unwrap_or(segment_end);
+                        if let Ok(parsed) =
+                            parse_cues_raw(reader, end, segment_data_start, timestamp_scale)
+                        {
+                            raw_cues = parsed;
+                            cues_parsed = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let cues = normalize_probed_cues(raw_cues, &tracks, &hints);
+
     let duration_seconds = raw_duration.and_then(|d| {
         if d.is_finite() && d > 0.0 && timestamp_scale > 0 {
             Some(d * (timestamp_scale as f64) / 1_000_000_000.0)
@@ -249,6 +319,7 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
         duration_seconds,
         bitrate_bps,
         tracks,
+        cues,
     })
 }
 
@@ -307,7 +378,7 @@ fn parse_seek_head<R: Read + Seek>(
                 reader.seek(SeekFrom::Start(sub_end))?;
             }
             if let (Some(id), Some(rel)) = (seek_id, seek_pos)
-                && (id == ID_INFO || id == ID_TRACKS)
+                && matches!(id, ID_INFO | ID_TRACKS | ID_CUES | ID_SEEK_HEAD)
                 && let Some(abs) = segment_data_start.checked_add(rel)
             {
                 targets.push((id, abs));
@@ -1039,6 +1110,153 @@ fn read_string<R: Read>(reader: &mut R, len: u64) -> CaramelResult<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+fn parse_cues_raw<R: Read + Seek>(
+    reader: &mut R,
+    end: u64,
+    segment_data_start: u64,
+    timestamp_scale: u64,
+) -> CaramelResult<Vec<(u64, u64, u64)>> {
+    let mut cues = Vec::new();
+    for _ in 0..MAX_PROBED_CUE_POINTS {
+        let pos = reader.stream_position()?;
+        if pos >= end {
+            break;
+        }
+        let Ok(header) = read_element_header(reader, end) else {
+            break;
+        };
+        let elem_end = header.data_end(end).unwrap_or(end);
+        if header.id == ID_CUE_POINT {
+            let mut cue_time_ticks: Option<u64> = None;
+            let mut track_positions: Vec<(u64, u64)> = Vec::new();
+
+            for _ in 0..64 {
+                let sub_pos = reader.stream_position()?;
+                if sub_pos >= elem_end {
+                    break;
+                }
+                let Ok(sub) = read_element_header(reader, elem_end) else {
+                    break;
+                };
+                let sub_end = sub.data_end(elem_end).unwrap_or(elem_end);
+                let len = sub_end.saturating_sub(sub.data_start);
+                match sub.id {
+                    ID_CUE_TIME if len <= 8 => {
+                        cue_time_ticks = Some(read_uint(reader, len)?);
+                    }
+                    ID_CUE_TRACK_POSITIONS => {
+                        let mut cue_track: u64 = 0;
+                        let mut cluster_rel: Option<u64> = None;
+                        for _ in 0..32 {
+                            let tp_pos = reader.stream_position()?;
+                            if tp_pos >= sub_end {
+                                break;
+                            }
+                            let Ok(tp) = read_element_header(reader, sub_end) else {
+                                break;
+                            };
+                            let tp_end = tp.data_end(sub_end).unwrap_or(sub_end);
+                            let tp_len = tp_end.saturating_sub(tp.data_start);
+                            match tp.id {
+                                ID_CUE_TRACK if tp_len <= 8 => {
+                                    cue_track = read_uint(reader, tp_len)?;
+                                }
+                                ID_CUE_CLUSTER_POSITION if tp_len <= 8 => {
+                                    cluster_rel = Some(read_uint(reader, tp_len)?);
+                                }
+                                _ => {}
+                            }
+                            if tp_end <= tp_pos {
+                                break;
+                            }
+                            reader.seek(SeekFrom::Start(tp_end))?;
+                        }
+                        if let Some(rel) = cluster_rel
+                            && let Some(abs) = segment_data_start.checked_add(rel)
+                        {
+                            track_positions.push((cue_track, abs));
+                        }
+                    }
+                    _ => {}
+                }
+                if sub_end <= sub_pos {
+                    break;
+                }
+                reader.seek(SeekFrom::Start(sub_end))?;
+            }
+
+            if let Some(ticks) = cue_time_ticks {
+                let timestamp_ms = ticks.saturating_mul(timestamp_scale) / 1_000_000;
+                for (track_number, cluster_offset) in track_positions {
+                    cues.push((timestamp_ms, cluster_offset, track_number));
+                }
+            }
+        }
+        if elem_end <= pos {
+            break;
+        }
+        reader.seek(SeekFrom::Start(elem_end))?;
+    }
+    Ok(cues)
+}
+
+fn normalize_probed_cues(
+    raw_cues: Vec<(u64, u64, u64)>,
+    tracks: &[ProbedTrack],
+    hints: &[FrameHint],
+) -> Vec<MkvCuePoint> {
+    if raw_cues.is_empty() {
+        return Vec::new();
+    }
+
+    let primary_video_track = tracks
+        .iter()
+        .zip(hints.iter())
+        .find(|(t, _)| t.kind == TrackKind::Video && t.is_default)
+        .or_else(|| {
+            tracks
+                .iter()
+                .zip(hints.iter())
+                .find(|(t, _)| t.kind == TrackKind::Video)
+        })
+        .map(|(_, h)| h.track_number);
+
+    let mut cues: Vec<MkvCuePoint> = if let Some(v_num) = primary_video_track {
+        let filtered: Vec<MkvCuePoint> = raw_cues
+            .iter()
+            .filter(|&&(_, _, trk)| trk == v_num || trk == 0)
+            .map(|&(timestamp_ms, cluster_offset, _)| MkvCuePoint {
+                timestamp_ms,
+                cluster_offset,
+            })
+            .collect();
+        if filtered.is_empty() {
+            raw_cues
+                .into_iter()
+                .map(|(timestamp_ms, cluster_offset, _)| MkvCuePoint {
+                    timestamp_ms,
+                    cluster_offset,
+                })
+                .collect()
+        } else {
+            filtered
+        }
+    } else {
+        raw_cues
+            .into_iter()
+            .map(|(timestamp_ms, cluster_offset, _)| MkvCuePoint {
+                timestamp_ms,
+                cluster_offset,
+            })
+            .collect()
+    };
+
+    cues.sort_by_key(|c| (c.timestamp_ms, c.cluster_offset));
+    cues.dedup_by(|a, b| a.cluster_offset == b.cluster_offset);
+    cues.truncate(MAX_CACHED_MKV_CUES);
+    cues
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1343,6 +1561,88 @@ mod tests {
         assert!(
             elapsed.as_millis() < 5,
             "expected < 5ms latency on 2 GiB MKV, got {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn extracts_cues_via_seekhead_at_tail_without_scanning_clusters() {
+        // Build an MKV with SeekHead -> Cues located after a Cluster,
+        // containing interleaved video (track 1) and audio (track 2) cues.
+        let mut info = elem_uint(ID_TIMESTAMP_SCALE, 1_000_000);
+        info.extend(elem(ID_DURATION, &12_000.0_f64.to_be_bytes()));
+        let info_el = elem(ID_INFO, &info);
+
+        let mut v_track = elem_uint(ID_TRACK_NUMBER, 1);
+        v_track.extend(elem_uint(ID_TRACK_TYPE, 1));
+        v_track.extend(elem(ID_CODEC_ID, b"V_MPEGH/ISO/HEVC"));
+        let mut a_track = elem_uint(ID_TRACK_NUMBER, 2);
+        a_track.extend(elem_uint(ID_TRACK_TYPE, 2));
+        a_track.extend(elem(ID_CODEC_ID, b"A_AC3"));
+        let mut tracks_payload = elem(ID_TRACK_ENTRY, &v_track);
+        tracks_payload.extend(elem(ID_TRACK_ENTRY, &a_track));
+        let tracks_el = elem(ID_TRACKS, &tracks_payload);
+
+        let cluster1 = elem(ID_CLUSTER, &[0u8; 64]);
+        let cluster2 = elem(ID_CLUSTER, &[0u8; 64]);
+
+        // Pre-compute SeekHead with a placeholder offset, then fill exact relative offset to Cues.
+        let make_seek_head = |cues_rel_offset: u64| {
+            let mut seek_entry = elem(ID_SEEK_ID, &ID_CUES.to_be_bytes());
+            seek_entry.extend(elem(ID_SEEK_POSITION, &cues_rel_offset.to_be_bytes()));
+            elem(ID_SEEK_HEAD, &elem(ID_SEEK, &seek_entry))
+        };
+
+        let seek_head_len = make_seek_head(0).len();
+        let cluster1_rel = (seek_head_len + info_el.len() + tracks_el.len()) as u64;
+        let cluster2_rel = cluster1_rel + cluster1.len() as u64;
+        let cues_rel = cluster2_rel + cluster2.len() as u64;
+
+        let seek_head_el = make_seek_head(cues_rel);
+        assert_eq!(seek_head_el.len(), seek_head_len);
+
+        let make_cue = |time_ms: u64, track: u64, rel_pos: u64| {
+            let mut tp = elem_uint(ID_CUE_TRACK, track);
+            tp.extend(elem_uint(ID_CUE_CLUSTER_POSITION, rel_pos));
+            let mut pt = elem_uint(ID_CUE_TIME, time_ms);
+            pt.extend(elem(ID_CUE_TRACK_POSITIONS, &tp));
+            elem(ID_CUE_POINT, &pt)
+        };
+
+        let mut cues_payload = Vec::new();
+        cues_payload.extend(make_cue(0, 1, cluster1_rel));
+        cues_payload.extend(make_cue(0, 2, cluster1_rel + 10)); // audio cue should be filtered out
+        cues_payload.extend(make_cue(4000, 1, cluster2_rel));
+        let cues_el = elem(ID_CUES, &cues_payload);
+
+        let mut seg_payload = Vec::new();
+        seg_payload.extend(&seek_head_el);
+        seg_payload.extend(&info_el);
+        seg_payload.extend(&tracks_el);
+        seg_payload.extend(&cluster1);
+        seg_payload.extend(&cluster2);
+        seg_payload.extend(&cues_el);
+
+        let ebml_el = elem(ID_EBML, &elem(ID_DOC_TYPE, b"matroska"));
+        let seg_el = elem(ID_SEGMENT, &seg_payload);
+        let segment_data_start = (ebml_el.len() + (seg_el.len() - seg_payload.len())) as u64;
+
+        let mut mkv = Vec::new();
+        mkv.extend(&ebml_el);
+        mkv.extend(&seg_el);
+
+        let res = probe_bytes(&mkv).expect("probe MKV with SeekHead -> Cues");
+        assert_eq!(
+            res.cues,
+            vec![
+                MkvCuePoint {
+                    timestamp_ms: 0,
+                    cluster_offset: segment_data_start + cluster1_rel,
+                },
+                MkvCuePoint {
+                    timestamp_ms: 4000,
+                    cluster_offset: segment_data_start + cluster2_rel,
+                },
+            ]
         );
     }
 }

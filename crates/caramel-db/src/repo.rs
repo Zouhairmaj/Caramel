@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use caramel_core::{
     CaramelError, CaramelResult, Collection, CreditRole, HdrFormat, Library, LibraryKind,
-    MediaFile, MediaItem, MediaKind, MediaTrack, PersonCredit, TrackKind, User, UserRole,
-    WatchProgress,
+    MediaFile, MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User,
+    UserRole, WatchProgress, decode_mkv_cues, encode_mkv_cues,
 };
 
 use crate::Database;
@@ -2297,5 +2297,89 @@ impl Database {
             }
         }
         Ok(out)
+    }
+
+    // -------------------------------------------------------------------------
+    // MKV Cues Seek Index Cache (CAR-90)
+    // -------------------------------------------------------------------------
+
+    /// Store or refresh the compact binary MKV `Cues` seek index for a media file.
+    ///
+    /// When `cues` is empty, any stale cached index for `media_file_id` is removed instead.
+    pub async fn upsert_media_seek_index(
+        &self,
+        media_file_id: Uuid,
+        file_mtime: i64,
+        file_size: i64,
+        cues: &[MkvCuePoint],
+    ) -> CaramelResult<()> {
+        if cues.is_empty() {
+            return self.delete_media_seek_index(media_file_id).await;
+        }
+        let blob = encode_mkv_cues(cues);
+        sqlx::query(
+            r#"
+            INSERT INTO media_seek_index (media_file_id, file_mtime, file_size, cues_blob)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(media_file_id) DO UPDATE SET
+                file_mtime = excluded.file_mtime,
+                file_size = excluded.file_size,
+                cues_blob = excluded.cues_blob
+            "#,
+        )
+        .bind(media_file_id.to_string())
+        .bind(file_mtime)
+        .bind(file_size)
+        .bind(blob)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// Retrieve cached MKV `Cues` for `media_file_id` when `(file_mtime, file_size)` still match.
+    ///
+    /// Returns `Ok(None)` if no index is cached, the file was modified since indexing, or the
+    /// stored blob is corrupt.
+    pub async fn get_media_seek_index(
+        &self,
+        media_file_id: Uuid,
+        expected_mtime: i64,
+        expected_size: i64,
+    ) -> CaramelResult<Option<Vec<MkvCuePoint>>> {
+        let row = sqlx::query(
+            r#"
+            SELECT file_mtime, file_size, cues_blob
+            FROM media_seek_index
+            WHERE media_file_id = ?1
+            "#,
+        )
+        .bind(media_file_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        let cached_mtime: i64 = row.try_get("file_mtime").map_err(map_sqlx_err)?;
+        let cached_size: i64 = row.try_get("file_size").map_err(map_sqlx_err)?;
+        if cached_mtime != expected_mtime || cached_size != expected_size {
+            return Ok(None);
+        }
+
+        let blob: Vec<u8> = row.try_get("cues_blob").map_err(map_sqlx_err)?;
+        Ok(decode_mkv_cues(&blob))
+    }
+
+    /// Delete any cached MKV `Cues` seek index for `media_file_id`.
+    pub async fn delete_media_seek_index(&self, media_file_id: Uuid) -> CaramelResult<()> {
+        sqlx::query("DELETE FROM media_seek_index WHERE media_file_id = ?1")
+            .bind(media_file_id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
     }
 }

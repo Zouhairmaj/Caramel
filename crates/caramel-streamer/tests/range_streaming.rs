@@ -403,3 +403,71 @@ async fn path_traversal_and_symlink_escapes_are_rejected() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(collect_body(response).await, b"valid-media");
 }
+
+#[tokio::test]
+async fn ring_buffer_streams_large_full_partial_and_early_drop_cleanly() {
+    use http_body_util::BodyExt;
+
+    let dir = tempdir().unwrap();
+    // 2.5 MiB > READAHEAD_MIN_RANGE_BYTES (2 MiB), so this exercises RingBufferReader.
+    let payload = deterministic_payload(2 * 1024 * 1024 + 512 * 1024 + 19);
+    let file_path = dir.path().join("4k_remux.mkv");
+    fs::write(&file_path, &payload).unwrap();
+
+    // 1. Full 200 OK stream via bounded read-ahead ring buffer.
+    let full = test_router(file_path.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/stream")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(collect_body(full).await, payload);
+
+    // 2. Partial 206 Range >= 2 MiB via bounded read-ahead ring buffer.
+    let start = 123_456usize;
+    let end = payload.len() - 1;
+    let partial = test_router(file_path.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/stream")
+                .header(header::RANGE, format!("bytes={start}-{end}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(collect_body(partial).await, &payload[start..=end]);
+
+    // 3. Early client disconnect: read first frame then drop the body.
+    let mut response = test_router(file_path)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/stream")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let first_frame = response
+        .body_mut()
+        .frame()
+        .await
+        .expect("at least one frame")
+        .expect("valid frame")
+        .into_data()
+        .expect("data frame");
+    assert!(!first_frame.is_empty());
+    assert_eq!(first_frame.as_ref(), &payload[..first_frame.len()]);
+    drop(response);
+    // Yield briefly so the background reader observes channel closure and exits cleanly.
+    tokio::task::yield_now().await;
+}
