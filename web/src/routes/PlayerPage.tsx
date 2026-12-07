@@ -310,6 +310,21 @@ export function PlayerPage() {
   const isScrubbingRef = useRef(false);
   // Time under the pointer on the scrubber (hover or drag), for the frame preview.
   const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const scrubberRef = useRef<HTMLDivElement | null>(null);
+  // A drag that ends outside the scrubber never sends it a pointerleave: hide the preview
+  // on any pointer release that does not happen over the scrubber.
+  useEffect(() => {
+    if (hoverTime === null) return;
+    const onRelease = () => {
+      if (!scrubberRef.current?.matches(':hover')) setHoverTime(null);
+    };
+    window.addEventListener('pointerup', onRelease);
+    window.addEventListener('pointercancel', onRelease);
+    return () => {
+      window.removeEventListener('pointerup', onRelease);
+      window.removeEventListener('pointercancel', onRelease);
+    };
+  }, [hoverTime === null]);
 
   const previewSeek = useCallback(
     (next: number) => {
@@ -660,6 +675,7 @@ export function PlayerPage() {
           }`}
         >
           <div
+            ref={scrubberRef}
             className="relative flex h-4 w-full items-center"
             onPointerMove={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();

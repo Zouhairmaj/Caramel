@@ -25,7 +25,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
 use uuid::Uuid;
 
-use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvIndex, MkvTrack};
+use crate::remux::mkv_reader::{MkvCodec, MkvIndex, MkvTrack};
 use crate::remux::mp4_reader::Mp4Index;
 
 /// Spacing of the scrubbing thumbnail grid: one image per 10 s of video.
@@ -172,6 +172,10 @@ impl TrickplayCache {
     }
 }
 
+/// Largest video frame (in pixels) Caramel will decode for a thumbnail: 4096×2304.
+/// A decoded 10-bit 8K frame needs hundreds of MiB, which a 1 GiB NAS cannot spare.
+pub const MAX_THUMBNAIL_SOURCE_PIXELS: u64 = 4096 * 2304;
+
 /// Extracts, decodes, tone-maps (if HDR10), downscales, and encodes a single keyframe thumbnail
 /// from an MKV or MP4 media file at or before `ts_ms`.
 pub fn extract_keyframe_thumbnail(
@@ -180,77 +184,117 @@ pub fn extract_keyframe_thumbnail(
     ts_ms: u64,
     options: ThumbnailOptions,
 ) -> CaramelResult<ExtractedThumbnail> {
-    let (track, keyframe) = read_single_keyframe(path, cached_cues, ts_ms)?;
-    let decoded = match track.codec {
-        MkvCodec::H264 => decode_h264_keyframe(&track.codec_private, &keyframe.data)?,
-        MkvCodec::Hevc => decode_hevc_keyframe(&track.codec_private, &keyframe.data)?,
-        ref other => {
-            return Err(CaramelError::Validation(format!(
-                "trickplay thumbnail extraction does not support video codec {other:?}"
-            )));
-        }
-    };
-
-    let color_space = select_color_space(&decoded, options.hdr_hint);
-    let target_width = options
-        .width
-        .clamp(MIN_THUMBNAIL_WIDTH, MAX_THUMBNAIL_WIDTH);
-    // Box-average the YUV planes down to ~2× the target width first, so the per-pixel
-    // colour conversion (and the PQ tone mapping for HDR10) runs on ~16× fewer pixels
-    // for a 4K source. This matters on the 4× Cortex-A55 NAS CPUs Caramel targets.
-    let decoded = decimate_yuv(decoded, target_width);
-    let rgb = yuv_to_rgb8(&decoded, color_space);
-    let (scaled_rgb, out_w, out_h) = resize_rgb8(rgb, decoded.width, decoded.height, target_width)?;
-    let bytes = encode_rgb8(&scaled_rgb, out_w, out_h, options.format)?;
-
-    Ok(ExtractedThumbnail {
-        bytes,
-        content_type: options.format.content_type(),
-        width: out_w,
-        height: out_h,
-        keyframe_ts_ms: keyframe.pts_ns / 1_000_000,
-    })
+    KeyframeReader::open(path, cached_cues)?.thumbnail_at(ts_ms, options)
 }
 
-/// Opens an MKV or MP4 file and reads ONLY the single nearest video keyframe packet.
-fn read_single_keyframe(
-    path: &Path,
-    cached_cues: Option<&[MkvCuePoint]>,
-    ts_ms: u64,
-) -> CaramelResult<(MkvTrack, MkvFrame)> {
-    let file = File::open(path)?;
-    let file_size = file.metadata()?.len();
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+enum ContainerIndex {
+    Mkv(MkvIndex),
+    Mp4(Mp4Index),
+}
 
-    let mut magic = [0u8; 4];
-    reader.read_exact(&mut magic)?;
-    reader.seek(SeekFrom::Start(0))?;
+/// An opened media file whose container index has been parsed once, so many thumbnails
+/// (for example a whole film's warm-up) can be read without re-parsing it for each one.
+pub struct KeyframeReader {
+    reader: BufReader<File>,
+    index: ContainerIndex,
+    track: MkvTrack,
+}
 
-    // EBML magic header `1A 45 DF A3` → Matroska / WebM.
-    if magic == [0x1A, 0x45, 0xDF, 0xA3] {
-        let index = MkvIndex::parse_with_cached_cues(&mut reader, file_size, cached_cues)?;
-        let track = index
-            .primary_video_track()
-            .cloned()
-            .ok_or_else(|| CaramelError::Validation("MKV contains no video track".into()))?;
-        let frame = index
-            .read_nearest_keyframe(&mut reader, track.track_number, ts_ms)?
-            .ok_or_else(|| {
-                CaramelError::Validation("no decodable video keyframe found in MKV".into())
-            })?;
-        Ok((track, frame))
-    } else {
-        let index = Mp4Index::parse(&mut reader, file_size)?;
-        let track = index
-            .primary_video_track()
-            .cloned()
-            .ok_or_else(|| CaramelError::Validation("MP4 contains no video track".into()))?;
-        let frame = index
-            .read_nearest_keyframe(&mut reader, track.track_number, ts_ms)?
-            .ok_or_else(|| {
-                CaramelError::Validation("no decodable video keyframe found in MP4".into())
-            })?;
-        Ok((track, frame))
+impl KeyframeReader {
+    /// Opens `path` (MKV or MP4) and parses its index and primary video track.
+    ///
+    /// # Errors
+    /// Fails when the file cannot be read, has no video track, or its video frame is larger
+    /// than [`MAX_THUMBNAIL_SOURCE_PIXELS`].
+    pub fn open(path: &Path, cached_cues: Option<&[MkvCuePoint]>) -> CaramelResult<Self> {
+        let file = File::open(path)?;
+        let file_size = file.metadata()?.len();
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+
+        let mut magic = [0u8; 4];
+        reader.read_exact(&mut magic)?;
+        reader.seek(SeekFrom::Start(0))?;
+
+        // EBML magic header `1A 45 DF A3` → Matroska / WebM.
+        let (index, track) =
+            if magic == [0x1A, 0x45, 0xDF, 0xA3] {
+                let index = MkvIndex::parse_with_cached_cues(&mut reader, file_size, cached_cues)?;
+                let track = index.primary_video_track().cloned().ok_or_else(|| {
+                    CaramelError::Validation("MKV contains no video track".into())
+                })?;
+                (ContainerIndex::Mkv(index), track)
+            } else {
+                let index = Mp4Index::parse(&mut reader, file_size)?;
+                let track = index.primary_video_track().cloned().ok_or_else(|| {
+                    CaramelError::Validation("MP4 contains no video track".into())
+                })?;
+                (ContainerIndex::Mp4(index), track)
+            };
+
+        if let (Some(w), Some(h)) = (track.width, track.height)
+            && u64::from(w) * u64::from(h) > MAX_THUMBNAIL_SOURCE_PIXELS
+        {
+            return Err(CaramelError::Validation(format!(
+                "video frame {w}x{h} is too large for thumbnails"
+            )));
+        }
+        Ok(Self {
+            reader,
+            index,
+            track,
+        })
+    }
+
+    /// Decodes the keyframe at or before `ts_ms` and encodes it as a thumbnail.
+    ///
+    /// # Errors
+    /// Fails when no keyframe is found, the codec is not H.264/HEVC, or decoding fails.
+    pub fn thumbnail_at(
+        &mut self,
+        ts_ms: u64,
+        options: ThumbnailOptions,
+    ) -> CaramelResult<ExtractedThumbnail> {
+        let track_number = self.track.track_number;
+        let keyframe = match &self.index {
+            ContainerIndex::Mkv(index) => {
+                index.read_nearest_keyframe(&mut self.reader, track_number, ts_ms)?
+            }
+            ContainerIndex::Mp4(index) => {
+                index.read_nearest_keyframe(&mut self.reader, track_number, ts_ms)?
+            }
+        }
+        .ok_or_else(|| CaramelError::Validation("no decodable video keyframe found".into()))?;
+
+        let decoded = match self.track.codec {
+            MkvCodec::H264 => decode_h264_keyframe(&self.track.codec_private, &keyframe.data)?,
+            MkvCodec::Hevc => decode_hevc_keyframe(&self.track.codec_private, &keyframe.data)?,
+            ref other => {
+                return Err(CaramelError::Validation(format!(
+                    "trickplay thumbnail extraction does not support video codec {other:?}"
+                )));
+            }
+        };
+
+        let color_space = select_color_space(&decoded, options.hdr_hint);
+        let target_width = options
+            .width
+            .clamp(MIN_THUMBNAIL_WIDTH, MAX_THUMBNAIL_WIDTH);
+        // Box-average the YUV planes down to ~2× the target width first, so the per-pixel
+        // colour conversion (and the PQ tone mapping for HDR10) runs on ~16× fewer pixels
+        // for a 4K source. This matters on the 4× Cortex-A55 NAS CPUs Caramel targets.
+        let decoded = decimate_yuv(decoded, target_width);
+        let rgb = yuv_to_rgb8(&decoded, color_space);
+        let (scaled_rgb, out_w, out_h) =
+            resize_rgb8(rgb, decoded.width, decoded.height, target_width)?;
+        let bytes = encode_rgb8(&scaled_rgb, out_w, out_h, options.format)?;
+
+        Ok(ExtractedThumbnail {
+            bytes,
+            content_type: options.format.content_type(),
+            width: out_w,
+            height: out_h,
+            keyframe_ts_ms: keyframe.pts_ns / 1_000_000,
+        })
     }
 }
 

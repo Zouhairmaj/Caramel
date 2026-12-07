@@ -19,7 +19,7 @@ use crate::prewake::HddPreWaker;
 const HLS_SESSION_CACHE_CAPACITY: usize = 4;
 /// Maximum number of concurrent pure-Rust keyframe decodes for scrubbing thumbnails (`CAR-71`),
 /// keeping NAS CPU free for active streaming sessions.
-pub const MAX_CONCURRENT_TRICKPLAY_DECODES: usize = 2;
+pub const MAX_CONCURRENT_TRICKPLAY_DECODES: usize = 1;
 
 /// Dolby Vision processing mode for a cached [`HlsSession`] (`CAR-12`, `CAR-86`, `CAR-87`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -133,10 +133,10 @@ pub struct AppState {
     pub prewake: Arc<HddPreWaker>,
     /// Bounded in-memory LRU cache of decoded scrubbing thumbnails (`CAR-71`, ~2–3 MiB max RAM).
     pub trickplay_cache: Arc<Mutex<TrickplayCache>>,
-    /// Concurrency cap (2) for on-demand keyframe thumbnail decoding so scrubbing never starves streaming.
+    /// Concurrency cap (1) for on-demand keyframe thumbnail decoding so scrubbing never starves streaming.
     pub trickplay_permits: Arc<Semaphore>,
     /// File whose thumbnails are being prepared in the background (only one at a time).
-    pub trickplay_warm_target: Arc<std::sync::Mutex<Option<(Uuid, i64)>>>,
+    pub trickplay_warm_target: Arc<std::sync::Mutex<Option<crate::routes::trickplay::WarmTarget>>>,
     /// One background thumbnail decode at a time, separate from on-demand decodes.
     pub trickplay_warm_permit: Arc<Semaphore>,
 }

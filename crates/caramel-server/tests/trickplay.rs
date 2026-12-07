@@ -232,6 +232,35 @@ async fn media_thumbnail_endpoint_serves_cached_jpeg_and_enforces_auth() {
     let body2 = res.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(body1, body2);
 
+    // 3b. A time past the end of the film reuses the last slot instead of adding files.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/media/{item_id}/thumbnail?t=99999&w=320"))
+                .header(header::AUTHORIZATION, &auth_header)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let jpg_count: usize = std::fs::read_dir(&set_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|set| {
+            std::fs::read_dir(set.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|f| f.file_name().to_string_lossy().ends_with(".jpg"))
+                .count()
+        })
+        .sum();
+    assert_eq!(
+        jpg_count, 3,
+        "no thumbnail may be written past the end of the film"
+    );
+
     // 4. Negative timestamp is rejected with 400 Bad Request.
     let res = app
         .clone()

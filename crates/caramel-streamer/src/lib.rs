@@ -27,9 +27,10 @@ pub use remux::{
 pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
 pub use subtitles::{SubtitleCue, read_text_subtitle_cues};
 pub use trickplay::{
-    DEFAULT_THUMBNAIL_WIDTH, ExtractedThumbnail, MAX_THUMBNAIL_WIDTH, MIN_THUMBNAIL_WIDTH,
-    TRICKPLAY_CACHE_CAPACITY, TRICKPLAY_INTERVAL_SECS, ThumbnailFormat, ThumbnailOptions,
-    TrickplayCache, TrickplayCacheKey, YuvColorSpace, extract_keyframe_thumbnail,
+    DEFAULT_THUMBNAIL_WIDTH, ExtractedThumbnail, KeyframeReader, MAX_THUMBNAIL_SOURCE_PIXELS,
+    MAX_THUMBNAIL_WIDTH, MIN_THUMBNAIL_WIDTH, TRICKPLAY_CACHE_CAPACITY, TRICKPLAY_INTERVAL_SECS,
+    ThumbnailFormat, ThumbnailOptions, TrickplayCache, TrickplayCacheKey, YuvColorSpace,
+    extract_keyframe_thumbnail,
 };
 
 /// Playback strategy selected for a given client + media pair.
