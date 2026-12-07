@@ -89,8 +89,14 @@ export function PlayerPage() {
   }, [search.stats]);
   const [selectedSubId, setSelectedSubId] = useState<string>(search.sub ?? '');
 
+  // Only initialize position and default tracks once per (media, episode) pair so background
+  // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
+  const initializedKeyRef = useRef<string | null>(null);
+  const initKey = media ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
+
   useEffect(() => {
-    if (!media) return;
+    if (!media || !initKey || initializedKeyRef.current === initKey) return;
+    initializedKeyRef.current = initKey;
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
     setSelectedAudioId(
       search.audio ??
@@ -104,7 +110,7 @@ export function PlayerPage() {
         media.subtitleTracks[0]?.id ??
         'off',
     );
-  }, [media, activeEpisode, search.audio, search.sub]);
+  }, [initKey, media, activeEpisode, search.audio, search.sub]);
 
   // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
   // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
@@ -286,23 +292,42 @@ export function PlayerPage() {
     }, 4000);
   }, [showTracksPopover, showStats]);
 
-  const seekTo = useCallback(
+  const isScrubbingRef = useRef(false);
+
+  const previewSeek = useCallback(
     (next: number) => {
       const clamped = Math.max(0, Math.min(totalDuration, next));
       setCurrentTime(clamped);
       if (videoRef.current && streamSource.url) {
         videoRef.current.currentTime = clamped;
       }
-      if (media) {
-        lastSavedRef.current = Math.floor(clamped);
-        updateProgress.mutate({
-          mediaId: media.id,
-          progressSeconds: clamped,
-          episodeId: activeEpisode?.id,
-        });
-      }
+      return clamped;
     },
-    [totalDuration, streamSource.url, media, activeEpisode, updateProgress],
+    [totalDuration, streamSource.url],
+  );
+
+  const commitProgress = useCallback(
+    (seconds: number) => {
+      if (!media) return;
+      const clamped = Math.max(0, Math.min(totalDuration, seconds));
+      const rounded = Math.floor(clamped);
+      if (rounded === lastSavedRef.current) return;
+      lastSavedRef.current = rounded;
+      updateProgress.mutate({
+        mediaId: media.id,
+        progressSeconds: rounded,
+        episodeId: activeEpisode?.id,
+      });
+    },
+    [media, totalDuration, activeEpisode?.id, updateProgress],
+  );
+
+  const seekTo = useCallback(
+    (next: number) => {
+      const clamped = previewSeek(next);
+      commitProgress(clamped);
+    },
+    [previewSeek, commitProgress],
   );
 
   const toggleFullscreen = useCallback(() => {
@@ -374,7 +399,11 @@ export function PlayerPage() {
           ref={videoRef}
           className="absolute inset-0 h-full w-full object-contain"
           playsInline
-          onTimeUpdate={(e) => setCurrentTime(Math.floor(e.currentTarget.currentTime))}
+          onTimeUpdate={(e) => {
+            if (!isScrubbingRef.current) {
+              setCurrentTime(Math.floor(e.currentTarget.currentTime));
+            }
+          }}
         />
       ) : (
         <div className="absolute inset-0">
@@ -629,7 +658,37 @@ export function PlayerPage() {
               min={0}
               max={totalDuration}
               value={currentTime}
-              onChange={(e) => seekTo(Number(e.target.value))}
+              onPointerDown={() => {
+                isScrubbingRef.current = true;
+              }}
+              onChange={(e) => previewSeek(Number(e.target.value))}
+              onPointerUp={(e) => {
+                isScrubbingRef.current = false;
+                commitProgress(Number(e.currentTarget.value));
+              }}
+              onPointerCancel={() => {
+                isScrubbingRef.current = false;
+              }}
+              onKeyUp={(e) => {
+                if (
+                  e.key === 'ArrowLeft' ||
+                  e.key === 'ArrowRight' ||
+                  e.key === 'ArrowUp' ||
+                  e.key === 'ArrowDown' ||
+                  e.key === 'Home' ||
+                  e.key === 'End' ||
+                  e.key === 'PageUp' ||
+                  e.key === 'PageDown'
+                ) {
+                  commitProgress(Number(e.currentTarget.value));
+                }
+              }}
+              onBlur={(e) => {
+                if (isScrubbingRef.current) {
+                  isScrubbingRef.current = false;
+                  commitProgress(Number(e.currentTarget.value));
+                }
+              }}
               aria-label="Seek timeline"
               className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
             />

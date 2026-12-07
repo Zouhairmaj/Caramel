@@ -17,7 +17,11 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 const DEFAULT_LIMIT: u32 = 100;
-const MAX_LIMIT: u32 = 500;
+const MAX_LIMIT: u32 = 2_000;
+
+fn resolve_list_limit(requested: Option<u32>) -> u32 {
+    requested.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct MediaListQuery {
@@ -50,7 +54,7 @@ pub async fn list_media(
     OptionalAuthUser(user): OptionalAuthUser,
     Query(query): Query<MediaListQuery>,
 ) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let limit = resolve_list_limit(query.limit);
     let kind_filter = match query
         .kind
         .as_deref()
@@ -603,5 +607,14 @@ mod tests {
         let series = item("S", true);
         let picked = pick_hero_items(vec![(series.clone(), resume()), (series, resume())], vec![]);
         assert_eq!(titles(&picked), ["S"]);
+    }
+
+    #[test]
+    fn list_limit_allows_up_to_2000_titles() {
+        assert_eq!(resolve_list_limit(None), DEFAULT_LIMIT);
+        assert_eq!(resolve_list_limit(Some(0)), 1);
+        assert_eq!(resolve_list_limit(Some(750)), 750);
+        assert_eq!(resolve_list_limit(Some(2_000)), 2_000);
+        assert_eq!(resolve_list_limit(Some(5_000)), 2_000);
     }
 }
