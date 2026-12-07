@@ -8,6 +8,7 @@ pub mod dto;
 pub mod error;
 pub mod jellyfin;
 pub mod logfile;
+pub mod login_limit;
 pub mod metadata;
 pub mod playback;
 pub mod request_log;
@@ -17,7 +18,7 @@ pub mod tray;
 
 use axum::Router;
 use axum::extract::Request;
-use axum::middleware::{from_fn, map_request};
+use axum::middleware::{from_fn, from_fn_with_state, map_request};
 use axum::routing::{delete, get, post, put};
 use tower_http::cors::CorsLayer;
 
@@ -27,11 +28,22 @@ pub use state::AppState;
 /// Direct Play streaming routes, pure-Rust MKV → fMP4/HLS remux routes,
 /// cached WebP artwork serving, and embedded static SPA fallback.
 pub fn build_router(state: AppState) -> Router {
-    let api_v1 = Router::new()
-        // System & health
+    // Reachable without a session: health, status (onboarding detection), onboarding,
+    // sign-in/out, and `/auth/me` (answers 401 itself).
+    let public_v1 = Router::new()
         .route("/health", get(routes::system::health))
         .route("/status", get(routes::system::status))
         .route("/system/status", get(routes::system::status))
+        .route("/onboarding", post(routes::auth::onboarding))
+        .route("/onboarding/complete", post(routes::auth::onboarding))
+        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/me", get(routes::auth::me));
+
+    // Everything else needs a signed-in user: once the server is reachable from the
+    // Internet (Tailscale Funnel), nothing in the library may be browsed or streamed
+    // anonymously. Admin-only handlers additionally check the role (`AdminUser`).
+    let private_v1 = Router::new()
         .route("/system/logs", get(routes::system::logs))
         // Settings
         .route(
@@ -39,13 +51,14 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::settings::get_metadata_settings)
                 .put(routes::settings::update_metadata_settings),
         )
-        // Onboarding & Auth
-        .route("/onboarding", post(routes::auth::onboarding))
-        .route("/onboarding/complete", post(routes::auth::onboarding))
-        .route("/auth/login", post(routes::auth::login))
-        .route("/auth/logout", post(routes::auth::logout))
-        .route("/auth/me", get(routes::auth::me))
         .route("/account/password", post(routes::auth::update_password))
+        // Users (admin)
+        .route(
+            "/users",
+            get(routes::users::list_users).post(routes::users::create_user),
+        )
+        .route("/users/{id}", delete(routes::users::delete_user))
+        .route("/users/{id}/password", put(routes::users::reset_password))
         // Libraries
         .route(
             "/libraries",
@@ -84,12 +97,19 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::subtitles::subtitle_cues),
         );
 
+    let legacy_stream = Router::new().route(
+        "/api/stream/{id}",
+        get(routes::stream::stream_get).head(routes::stream::stream_head),
+    );
+
+    let require_session = from_fn_with_state(state.clone(), auth::require_session);
+
     let app = Router::new()
-        .nest("/api/v1", api_v1)
-        .route(
-            "/api/stream/{id}",
-            get(routes::stream::stream_get).head(routes::stream::stream_head),
+        .nest(
+            "/api/v1",
+            public_v1.merge(private_v1.route_layer(require_session.clone())),
         )
+        .merge(legacy_stream.route_layer(require_session))
         // Jellyfin-compatible API at the server root (Infuse, Swiftfin, Findroid…)
         .merge(jellyfin::router())
         .fallback(routes::spa::serve_spa)

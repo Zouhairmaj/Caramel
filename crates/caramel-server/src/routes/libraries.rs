@@ -10,7 +10,7 @@ use serde::Deserialize;
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::auth::AuthUser;
+use crate::auth::AdminUser;
 use crate::dto::{LibraryDto, ScanLibraryResponse, parse_library_kind};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -38,7 +38,7 @@ pub async fn list_libraries(State(state): State<AppState>) -> ApiResult<Json<Vec
 /// `POST /api/v1/libraries` — Create a new media library.
 pub async fn create_library(
     State(state): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AdminUser(_admin): AdminUser,
     Json(payload): Json<CreateLibraryRequest>,
 ) -> ApiResult<(StatusCode, Json<LibraryDto>)> {
     let name = payload.name.trim();
@@ -72,7 +72,7 @@ pub async fn create_library(
 /// `DELETE /api/v1/libraries/{id}` — Delete a library and cascade-remove its items.
 pub async fn delete_library(
     State(state): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AdminUser(_admin): AdminUser,
     AxumPath(id): AxumPath<Uuid>,
 ) -> ApiResult<StatusCode> {
     let deleted = state.db.delete_library(id).await?;
@@ -93,7 +93,7 @@ pub async fn delete_library(
 /// `POST /api/v1/libraries/{id}/scan` — Trigger an incremental scan via `caramel-scanner`.
 pub async fn scan_library_handler(
     State(state): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AdminUser(_admin): AdminUser,
     AxumPath(id): AxumPath<Uuid>,
 ) -> ApiResult<Json<ScanLibraryResponse>> {
     let lib = state

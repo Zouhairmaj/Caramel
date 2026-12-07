@@ -12,7 +12,10 @@ use caramel_scanner::{ScanReport, scan_library};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::auth::{AuthUser, build_clear_session_cookie, build_session_cookie, sign_session_token};
+use crate::auth::{
+    AuthUser, ClientIp, build_clear_session_cookie, build_session_cookie, issue_session_token,
+    password_sign_in,
+};
 use crate::dto::{LibraryDto, ServerStatusDto, parse_library_kind};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::system::build_server_status;
@@ -153,8 +156,8 @@ pub async fn onboarding(
         created_library = Some(LibraryDto::from_library(&lib, count));
     }
 
-    let token = sign_session_token(&user, &state.secret)?;
-    let status = build_server_status(&state).await?;
+    let token = issue_session_token(&state, &user).await?;
+    let status = build_server_status(&state, Some(&user)).await?;
 
     let mut headers = HeaderMap::new();
     headers.insert(SET_COOKIE, build_session_cookie(&token));
@@ -173,17 +176,16 @@ pub async fn onboarding(
 }
 
 /// `POST /api/v1/auth/login` — Authenticate with username & Argon2id password.
+///
+/// Repeated failures for one username or client IP are refused with 429 for a while
+/// (see [`crate::login_limit`]).
 pub async fn login(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     Json(payload): Json<LoginRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let user = state
-        .db
-        .authenticate_user(&payload.username, &payload.password)
-        .await?
-        .ok_or_else(|| ApiError::unauthorized("invalid username or password"))?;
-
-    let token = sign_session_token(&user, &state.secret)?;
+    let user = password_sign_in(&state, &payload.username, &payload.password, client_ip).await?;
+    let token = issue_session_token(&state, &user).await?;
     let mut headers = HeaderMap::new();
     headers.insert(SET_COOKIE, build_session_cookie(&token));
 
@@ -207,16 +209,15 @@ pub async fn me(AuthUser(user): AuthUser) -> Json<MeResponse> {
 }
 
 /// `POST /api/v1/account/password` — Update the authenticated user's password via Argon2id.
+///
+/// Every other session of this user (other browsers, Infuse…) is signed out; this browser
+/// gets a fresh session cookie so it stays signed in.
 pub async fn update_password(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Json(payload): Json<UpdatePasswordRequest>,
-) -> ApiResult<StatusCode> {
-    if payload.next_password.len() < 4 {
-        return Err(ApiError::bad_request(
-            "new password must be at least 4 characters",
-        ));
-    }
+) -> ApiResult<impl IntoResponse> {
+    validate_new_password(&payload.next_password)?;
 
     let verified = state
         .db
@@ -231,5 +232,21 @@ pub async fn update_password(
         .update_user_password(user.id, &payload.next_password)
         .await?;
 
-    Ok(StatusCode::NO_CONTENT)
+    let token = issue_session_token(&state, &user).await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(SET_COOKIE, build_session_cookie(&token));
+    Ok((StatusCode::NO_CONTENT, headers))
+}
+
+/// Minimum length for passwords chosen after onboarding (account page, admin-created users).
+pub const MIN_PASSWORD_LEN: usize = 8;
+
+/// Reject passwords shorter than [`MIN_PASSWORD_LEN`] characters.
+pub fn validate_new_password(password: &str) -> ApiResult<()> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(ApiError::bad_request(format!(
+            "password must be at least {MIN_PASSWORD_LEN} characters"
+        )));
+    }
+    Ok(())
 }
