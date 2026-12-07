@@ -437,6 +437,106 @@ async fn fts5_handles_hyphens_apostrophes_and_survives_vacuum() {
 }
 
 #[tokio::test]
+async fn fts5_indexed_triggers_stay_consistent_after_vacuum_and_skip_non_text_updates() {
+    let dir = tempdir().expect("create temp dir");
+    let db_path = dir.path().join("fts_vacuum_mutations.db");
+    let url = format!("sqlite://{}", db_path.display());
+    let db = Database::connect(&url).await.expect("connect file db");
+
+    let lib = db
+        .create_library("Cinema", LibraryKind::Movies, "/media/cinema")
+        .await
+        .expect("create library");
+
+    let throwaway = sample_movie(lib.id, "Throwaway Film", 1999, "Deleted before vacuum.");
+    let mut dune = sample_movie(lib.id, "Dune: Part Two", 2024, "Desert epic on Arrakis.");
+    let blade = sample_movie(lib.id, "Blade Runner 2049", 2017, "Replicant mystery.");
+
+    for m in [&throwaway, &dune, &blade] {
+        db.upsert_media_item(m).await.expect("insert movie");
+    }
+
+    // Delete first row and run VACUUM to exercise FTS5 rowid stability across VACUUM.
+    sqlx::query("DELETE FROM media_items WHERE id = ?1")
+        .bind(throwaway.id.to_string())
+        .execute(db.pool())
+        .await
+        .expect("delete throwaway");
+    sqlx::query("VACUUM;")
+        .execute(db.pool())
+        .await
+        .expect("vacuum db");
+
+    // Record Dune's mapped FTS rowid right after VACUUM.
+    let dune_rowid_before: i64 =
+        sqlx::query_scalar("SELECT fts_rowid FROM media_items_fts_map WHERE media_item_id = ?1")
+            .bind(dune.id.to_string())
+            .fetch_one(db.pool())
+            .await
+            .expect("query fts_rowid before non-text update");
+
+    // Non-text column update must NOT fire media_items_fts_au (fts_rowid stays unchanged).
+    sqlx::query("UPDATE media_items SET rating = 9.5, poster_path = 'poster.webp' WHERE id = ?1")
+        .bind(dune.id.to_string())
+        .execute(db.pool())
+        .await
+        .expect("update non-text columns");
+
+    let dune_rowid_after_nontext: i64 =
+        sqlx::query_scalar("SELECT fts_rowid FROM media_items_fts_map WHERE media_item_id = ?1")
+            .bind(dune.id.to_string())
+            .fetch_one(db.pool())
+            .await
+            .expect("query fts_rowid after non-text update");
+    assert_eq!(dune_rowid_before, dune_rowid_after_nontext);
+
+    // Text column update AFTER VACUUM must delete the old FTS row and index the new text cleanly.
+    dune.title = "Dune: Messiah".to_owned();
+    dune.tagline = Some("Golden path unveiled.".to_owned());
+    db.upsert_media_item(&dune)
+        .await
+        .expect("update dune text after vacuum");
+
+    let old_search = db
+        .search_media_fts("Part Two", 10)
+        .await
+        .expect("search old title");
+    assert!(old_search.is_empty(), "old title must be removed from FTS5");
+
+    let new_search = db
+        .search_media_fts("Messiah", 10)
+        .await
+        .expect("search new title");
+    assert_eq!(new_search.len(), 1);
+    assert_eq!(new_search[0].id, dune.id);
+
+    // Delete a surviving item AFTER VACUUM and verify zero orphan rows in FTS5 or map.
+    sqlx::query("DELETE FROM media_items WHERE id = ?1")
+        .bind(blade.id.to_string())
+        .execute(db.pool())
+        .await
+        .expect("delete blade after vacuum");
+
+    assert!(
+        db.search_media_fts("Replicant", 10)
+            .await
+            .expect("search deleted blade")
+            .is_empty()
+    );
+
+    let fts_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_items_fts")
+        .fetch_one(db.pool())
+        .await
+        .expect("count media_items_fts");
+    let map_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_items_fts_map")
+        .fetch_one(db.pool())
+        .await
+        .expect("count media_items_fts_map");
+    assert_eq!(fts_count, 1);
+    assert_eq!(map_count, 1);
+}
+
+#[tokio::test]
 async fn argon2id_auth_and_users() {
     let hash = hash_password("correct-horse-battery-staple").expect("hash password");
     assert!(hash.starts_with("$argon2id$"));
