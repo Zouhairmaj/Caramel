@@ -43,7 +43,7 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
   return (
     <Link to="/collections/$id" params={{ id: collection.id }} className="group block w-full">
       <div
-        className="relative h-[176px] w-full overflow-hidden rounded-[14px] transition-transform duration-300 group-hover:scale-[1.015]"
+        className="relative h-[198px] w-full overflow-hidden rounded-[14px] transition-transform duration-300 group-hover:scale-[1.015]"
         style={{
           background: `linear-gradient(155deg, ${collection.art.mid} 0%, ${collection.art.base} 58%, #15130F 100%)`,
         }}
@@ -63,11 +63,11 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
           </span>
         )}
 
-        {/* Fanned posters — exact Kite geometry */}
+        {/* Fanned posters — Kite geometry, centred in the 16:9 card */}
         <div className="relative h-full w-full">
           {posters.length >= 3 ? (
             <>
-              <div className="absolute top-[38px] left-[calc(50%-100px)] h-[126px] w-[84px] -rotate-8 overflow-hidden rounded-[6px] shadow-[0_12px_28px_rgba(0,0,0,0.65)]">
+              <div className="absolute top-[49px] left-[calc(50%-100px)] h-[126px] w-[84px] -rotate-8 overflow-hidden rounded-[6px] shadow-[0_12px_28px_rgba(0,0,0,0.65)]">
                 <MediaArtwork
                   src={getMediaPosterUrl(posters[0])}
                   alt={posters[0].title}
@@ -76,7 +76,7 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
                   title={posters[0].title}
                 />
               </div>
-              <div className="absolute top-[38px] left-[calc(50%+16px)] h-[126px] w-[84px] rotate-8 overflow-hidden rounded-[6px] shadow-[0_12px_28px_rgba(0,0,0,0.65)]">
+              <div className="absolute top-[49px] left-[calc(50%+16px)] h-[126px] w-[84px] rotate-8 overflow-hidden rounded-[6px] shadow-[0_12px_28px_rgba(0,0,0,0.65)]">
                 <MediaArtwork
                   src={getMediaPosterUrl(posters[2])}
                   alt={posters[2].title}
@@ -85,7 +85,7 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
                   title={posters[2].title}
                 />
               </div>
-              <div className="absolute top-[22px] left-1/2 z-10 h-[138px] w-[92px] -translate-x-1/2 overflow-hidden rounded-[7px] shadow-[0_16px_36px_rgba(0,0,0,0.8)]">
+              <div className="absolute top-[33px] left-1/2 z-10 h-[138px] w-[92px] -translate-x-1/2 overflow-hidden rounded-[7px] shadow-[0_16px_36px_rgba(0,0,0,0.8)]">
                 <MediaArtwork
                   src={getMediaPosterUrl(posters[1])}
                   alt={posters[1].title}
@@ -97,7 +97,7 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
             </>
           ) : posters.length === 2 ? (
             <>
-              <div className="absolute top-[28px] left-[calc(50%-78px)] h-[140px] w-[94px] -rotate-6 overflow-hidden rounded-[7px] shadow-[0_12px_28px_rgba(0,0,0,0.65)]">
+              <div className="absolute top-[39px] left-[calc(50%-78px)] h-[140px] w-[94px] -rotate-6 overflow-hidden rounded-[7px] shadow-[0_12px_28px_rgba(0,0,0,0.65)]">
                 <MediaArtwork
                   src={getMediaPosterUrl(posters[0])}
                   alt={posters[0].title}
@@ -106,7 +106,7 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
                   title={posters[0].title}
                 />
               </div>
-              <div className="absolute top-[22px] left-[calc(50%-14px)] z-10 h-[140px] w-[94px] rotate-6 overflow-hidden rounded-[7px] shadow-[0_16px_36px_rgba(0,0,0,0.8)]">
+              <div className="absolute top-[33px] left-[calc(50%-14px)] z-10 h-[140px] w-[94px] rotate-6 overflow-hidden rounded-[7px] shadow-[0_16px_36px_rgba(0,0,0,0.8)]">
                 <MediaArtwork
                   src={getMediaPosterUrl(posters[1])}
                   alt={posters[1].title}
@@ -117,7 +117,7 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
               </div>
             </>
           ) : posters.length === 1 ? (
-            <div className="absolute top-[20px] left-1/2 z-10 h-[140px] w-[94px] -translate-x-1/2 overflow-hidden rounded-[7px] shadow-[0_16px_36px_rgba(0,0,0,0.8)]">
+            <div className="absolute top-[31px] left-1/2 z-10 h-[140px] w-[94px] -translate-x-1/2 overflow-hidden rounded-[7px] shadow-[0_16px_36px_rgba(0,0,0,0.8)]">
               <MediaArtwork
                 src={getMediaPosterUrl(posters[0])}
                 alt={posters[0].title}
