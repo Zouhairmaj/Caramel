@@ -237,9 +237,12 @@ pub async fn home(
 const HERO_SLIDES: usize = 5;
 /// At most this many slides go to titles being watched, so new additions always show.
 const HERO_MAX_RESUME: usize = 3;
+/// How many recent additions are looked at to find unwatched ones for the carousel.
+const HERO_RECENT_WINDOW: u32 = 60;
 
 /// `GET /api/v1/home/featured` — The home hero carousel: titles the user is watching
-/// (most recent first), then the latest additions, up to five, all with a backdrop image.
+/// (most recent first), then the latest additions the user has not finished yet, up to five,
+/// all with a backdrop image.
 pub async fn home_featured(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
@@ -281,10 +284,24 @@ pub async fn home_featured(
         }
     }
 
-    let recent = state
+    // Titles the user has already finished never get a slide: look further back so
+    // the carousel stays full when the latest additions are all watched.
+    let mut recent = Vec::with_capacity(HERO_SLIDES * 2);
+    for item in state
         .db
-        .list_recent_with_backdrop(HERO_SLIDES as u32 * 2)
-        .await?;
+        .list_recent_with_backdrop(HERO_RECENT_WINDOW)
+        .await?
+    {
+        if recent.len() >= HERO_SLIDES * 2 {
+            break;
+        }
+        if let Some(uid) = user_id
+            && is_watched(&state, uid, &item).await?
+        {
+            continue;
+        }
+        recent.push(item);
+    }
 
     let mut out = Vec::with_capacity(HERO_SLIDES);
     for (item, resume) in pick_hero_items(watching, recent) {
@@ -292,6 +309,33 @@ pub async fn home_featured(
             item: hydrate_summary(&state, &item, user_id).await?,
             resume,
         });
+    }
+    Ok(Json(out))
+}
+
+/// Number of titles in the home « Discover » rail.
+const DISCOVER_ITEMS: usize = 30;
+/// How many best-rated titles are looked at to find unwatched ones for « Discover ».
+const DISCOVER_WINDOW: u32 = 300;
+
+/// `GET /api/v1/home/discover` — The home « Discover » rail: movies and series from the
+/// whole library, best rated first, without the titles the user has already finished.
+pub async fn home_discover(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
+    let user_id = user.map(|u| u.id);
+    let mut out = Vec::with_capacity(DISCOVER_ITEMS);
+    for item in state.db.list_top_rated(DISCOVER_WINDOW).await? {
+        if out.len() >= DISCOVER_ITEMS {
+            break;
+        }
+        if let Some(uid) = user_id
+            && is_watched(&state, uid, &item).await?
+        {
+            continue;
+        }
+        out.push(hydrate_summary(&state, &item, user_id).await?);
     }
     Ok(Json(out))
 }
@@ -321,6 +365,19 @@ fn is_resumable(position_seconds: i64, duration_seconds: i64) -> bool {
     }
     let ratio = position_seconds as f64 / duration_seconds as f64;
     ratio > 0.02 && ratio < 0.94
+}
+
+/// Whether the user has finished this movie, or every episode of this series
+/// (same rule as the « déjà vu » badge).
+async fn is_watched(state: &AppState, user_id: Uuid, item: &MediaItem) -> ApiResult<bool> {
+    Ok(match item.kind {
+        MediaKind::Series => state.db.is_series_watched(user_id, item.id).await?,
+        _ => state
+            .db
+            .get_watch_progress(user_id, item.id)
+            .await?
+            .is_some_and(|p| p.completed),
+    })
 }
 
 fn has_backdrop(item: &MediaItem) -> bool {

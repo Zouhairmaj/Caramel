@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { Play } from 'lucide-react';
 import { useMemo } from 'react';
-import { useCollections, useHomeFeatured, useMediaList } from '@/api/queries';
+import { useCollections, useHomeDiscover, useHomeFeatured, useMediaList } from '@/api/queries';
 import type { HeroItem } from '@/api/types';
 import { CollectionCard } from '@/components/CollectionCard';
 import { HeroCarousel } from '@/components/HeroCarousel';
@@ -13,11 +13,16 @@ export function HomePage() {
   const { data: media = [], isLoading } = useMediaList();
   const { data: collections = [] } = useCollections();
   const { data: featured = [], isPending: featuredPending } = useHomeFeatured();
+  // Best rated titles of the whole library (not only the first page of `media`).
+  const { data: discover = [] } = useHomeDiscover();
 
   // If the carousel request fails or finds nothing, keep a single slide from the catalog.
   const heroItems: HeroItem[] = useMemo(() => {
     if (featured.length > 0) return featured;
-    const first = media.find((item) => item.featured) ?? media[0];
+    const first =
+      media.find((item) => item.featured && !item.watched) ??
+      media.find((item) => !item.watched) ??
+      media[0];
     return first ? [first] : [];
   }, [featured, media]);
   const hero = heroItems[0];
@@ -100,16 +105,16 @@ export function HomePage() {
           </MediaRail>
         )}
 
-        {/* 2. Recently Added */}
-        {recentlyAdded.length > 0 && (
-          <MediaRail title="Recently Added" seeAllTo="/movies">
-            {recentlyAdded.map((item) => (
+        {/* 2. Discover: best rated titles not watched yet (movies + series) */}
+        {discover.length > 0 && (
+          <MediaRail title="Discover" seeAllTo="/movies">
+            {discover.map((item) => (
               <MediaCard key={item.id} item={item} variant="poster" />
             ))}
           </MediaRail>
         )}
 
-        {/* 3. Collections (right after Recently Added — exact Kite order) */}
+        {/* 3. Collections (right after Discover — exact Kite order) */}
         {collections.length > 0 && (
           <section className="w-full">
             <div className="mb-4 flex items-baseline justify-between">

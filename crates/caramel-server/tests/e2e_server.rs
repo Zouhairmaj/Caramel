@@ -912,6 +912,87 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         json!("Dune Collection")
     );
 
+    // Home hero carousel: a film the user already finished never gets a slide.
+    let hero_film = |title: &str| caramel_core::MediaItem {
+        id: Uuid::new_v4(),
+        title: title.to_owned(),
+        sort_title: title.to_lowercase(),
+        backdrop_path: Some(format!("/art/{title}.jpg")),
+        ..part_one.clone()
+    };
+    let seen = hero_film("Seen");
+    let unseen = hero_film("Unseen");
+    for film in [&seen, &unseen] {
+        db_handle
+            .upsert_media_item(film)
+            .await
+            .expect("insert hero film");
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/v1/media/{}/progress", seen.id))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "progressSeconds": 7000, "durationSeconds": 7200, "completed": true })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let featured_json = get_json(&app, "/api/v1/home/featured", &token).await;
+    let featured_ids: Vec<String> = featured_json
+        .as_array()
+        .expect("featured array")
+        .iter()
+        .map(|slide| slide["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert!(featured_ids.contains(&unseen.id.to_string()));
+    assert!(
+        !featured_ids.contains(&seen.id.to_string()),
+        "a film already watched must not be in the hero"
+    );
+
+    // Home « Discover »: whole library, best rated first, without titles already watched.
+    let top = caramel_core::MediaItem {
+        rating: Some(9.1),
+        ..hero_film("Zz Top Rated")
+    };
+    db_handle
+        .upsert_media_item(&top)
+        .await
+        .expect("insert top rated film");
+    let seen_top = caramel_core::MediaItem {
+        id: seen.id,
+        rating: Some(9.9),
+        ..seen.clone()
+    };
+    db_handle
+        .upsert_media_item(&seen_top)
+        .await
+        .expect("rate the watched film");
+    let discover_json = get_json(&app, "/api/v1/home/discover", &token).await;
+    let discover_ids: Vec<String> = discover_json
+        .as_array()
+        .expect("discover array")
+        .iter()
+        .map(|item| item["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        discover_ids.first(),
+        Some(&top.id.to_string()),
+        "best rated unwatched title comes first"
+    );
+    assert!(
+        !discover_ids.contains(&seen.id.to_string()),
+        "a film already watched must not be in Discover"
+    );
+
     // Pure-Rust MKV -> fMP4/HLS master & media playlists + init.mp4 return 200 OK.
     let res = app
         .clone()

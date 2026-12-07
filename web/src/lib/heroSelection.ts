@@ -29,7 +29,7 @@ function resumeFor(item: MediaItem): HeroItem['resume'] {
 
 /**
  * Offline preview only (the real server picks the slides): titles being watched first,
- * then the latest additions, five at most, without duplicates.
+ * then the latest additions not watched yet, five at most, without duplicates.
  */
 export function pickPreviewHeroItems(items: MediaItem[]): HeroItem[] {
   const out: HeroItem[] = [];
@@ -41,6 +41,7 @@ export function pickPreviewHeroItems(items: MediaItem[]): HeroItem[] {
   const recent = [...items].sort((a, b) => b.addedAt.localeCompare(a.addedAt));
   for (const item of recent) {
     if (out.length >= HERO_SLIDES) break;
+    if (item.watched) continue;
     if (!out.some((o) => o.id === item.id)) out.push(item);
   }
   return out;
