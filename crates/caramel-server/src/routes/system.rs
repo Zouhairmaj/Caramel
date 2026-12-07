@@ -5,10 +5,10 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use caramel_core::UserRole;
+use caramel_core::{User, UserRole};
 use serde::Deserialize;
 
-use crate::auth::AuthUser;
+use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::dto::{AdminAccountDto, HealthResponse, ServerStatusDto, format_uptime};
 use crate::error::{ApiError, ApiResult};
 use crate::logfile::read_tail;
@@ -78,11 +78,24 @@ pub async fn health() -> Json<HealthResponse> {
 }
 
 /// Build the full [`ServerStatusDto`] from current database and runtime state.
-pub async fn build_server_status(state: &AppState) -> ApiResult<ServerStatusDto> {
+///
+/// `viewer` is the signed-in user asking, if any. The `account` block describes that user
+/// only: anonymous callers (the sign-in page, anyone on the Internet) get it empty, so the
+/// admin's username is never handed out to strangers.
+pub async fn build_server_status(
+    state: &AppState,
+    viewer: Option<&User>,
+) -> ApiResult<ServerStatusDto> {
     let has_user = state.db.has_any_user().await?;
-    let library_count = state.db.count_libraries().await?;
-    let media_count = state.db.count_media_items().await?;
-    let admin = state.db.get_primary_admin().await?;
+    // Library size is nobody's business before signing in.
+    let (library_count, media_count) = if viewer.is_some() {
+        (
+            state.db.count_libraries().await?,
+            state.db.count_media_items().await?,
+        )
+    } else {
+        (0, 0)
+    };
     let uptime_seconds = state.uptime_seconds();
 
     Ok(ServerStatusDto {
@@ -100,13 +113,16 @@ pub async fn build_server_status(state: &AppState) -> ApiResult<ServerStatusDto>
         api_connected: true,
         library_count,
         media_count,
-        account: AdminAccountDto::from_user(admin.as_ref()),
+        account: AdminAccountDto::from_user(viewer),
     })
 }
 
 /// `GET /api/v1/status` and `GET /api/v1/system/status` — Server overview & onboarding status.
-pub async fn status(State(state): State<AppState>) -> ApiResult<Json<ServerStatusDto>> {
-    Ok(Json(build_server_status(&state).await?))
+pub async fn status(
+    State(state): State<AppState>,
+    OptionalAuthUser(viewer): OptionalAuthUser,
+) -> ApiResult<Json<ServerStatusDto>> {
+    Ok(Json(build_server_status(&state, viewer.as_ref()).await?))
 }
 
 /// Best-effort current RSS in MiB (Linux `/proc/self/statm`, 0 on platforms without procfs).

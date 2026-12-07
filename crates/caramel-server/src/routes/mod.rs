@@ -10,3 +10,4 @@ pub mod spa;
 pub mod stream;
 pub mod subtitles;
 pub mod system;
+pub mod users;
