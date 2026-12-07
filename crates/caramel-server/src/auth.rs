@@ -187,12 +187,30 @@ pub fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Build the `Set-Cookie` header value storing the signed session token.
+///
+/// `secure` adds the `Secure` flag (cookie only sent over HTTPS): set it when the browser
+/// reached Caramel over HTTPS (see [`forwarded_https`]). Plain-HTTP LAN access must not
+/// get it, or the browser would drop the cookie.
 #[must_use]
-pub fn build_session_cookie(token: &str) -> HeaderValue {
+pub fn build_session_cookie(token: &str, secure: bool) -> HeaderValue {
+    let secure_flag = if secure { "; Secure" } else { "" };
     let raw = format!(
-        "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECONDS}"
+        "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECONDS}{secure_flag}"
     );
     HeaderValue::from_str(&raw).expect("session token is URL-safe ASCII")
+}
+
+/// Whether the browser reached Caramel over HTTPS through a local reverse proxy
+/// (Tailscale Funnel/Serve, Caddy…): `X-Forwarded-Proto: https`, trusted only when the TCP
+/// peer is loopback. Anyone on the LAN could send that header themselves.
+#[must_use]
+pub fn forwarded_https(headers: &HeaderMap, client_ip: Option<IpAddr>) -> bool {
+    client_ip.is_some_and(|ip| ip.is_loopback())
+        && headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
 }
 
 /// Build the `Set-Cookie` header value that clears the session cookie.
@@ -343,5 +361,31 @@ impl FromRequestParts<AppState> for OptionalAuthUser {
             return Ok(Self(None));
         };
         Ok(Self(resolve_session_user(state, &token).await.ok()))
+    }
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn secure_flag_only_for_https_through_a_local_proxy() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        let loopback = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let lan = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 9)));
+        assert!(forwarded_https(&headers, loopback));
+        assert!(!forwarded_https(&headers, lan), "spoofable from the LAN");
+        assert!(!forwarded_https(&HeaderMap::new(), loopback));
+
+        let cookie = build_session_cookie("a.b", true);
+        assert!(cookie.to_str().unwrap().ends_with("; Secure"));
+        assert!(
+            !build_session_cookie("a.b", false)
+                .to_str()
+                .unwrap()
+                .contains("Secure")
+        );
     }
 }

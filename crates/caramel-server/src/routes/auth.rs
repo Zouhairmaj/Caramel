@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::auth::{
-    AuthUser, ClientIp, build_clear_session_cookie, build_session_cookie, issue_session_token,
-    password_sign_in,
+    AuthUser, ClientIp, build_clear_session_cookie, build_session_cookie, forwarded_https,
+    issue_session_token, password_sign_in,
 };
 use crate::dto::{LibraryDto, ServerStatusDto, parse_library_kind};
 use crate::error::{ApiError, ApiResult};
@@ -81,6 +81,8 @@ pub struct UpdatePasswordRequest {
 /// (and scans it when `scan_now` is `true`), and issues a signed HttpOnly session cookie + bearer token.
 pub async fn onboarding(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
+    request_headers: HeaderMap,
     Json(payload): Json<OnboardingRequest>,
 ) -> ApiResult<impl IntoResponse> {
     if state.db.has_any_user().await? {
@@ -160,7 +162,10 @@ pub async fn onboarding(
     let status = build_server_status(&state, Some(&user)).await?;
 
     let mut headers = HeaderMap::new();
-    headers.insert(SET_COOKIE, build_session_cookie(&token));
+    headers.insert(
+        SET_COOKIE,
+        build_session_cookie(&token, forwarded_https(&request_headers, client_ip)),
+    );
 
     Ok((
         StatusCode::CREATED,
@@ -182,12 +187,16 @@ pub async fn onboarding(
 pub async fn login(
     State(state): State<AppState>,
     ClientIp(client_ip): ClientIp,
+    request_headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let user = password_sign_in(&state, &payload.username, &payload.password, client_ip).await?;
     let token = issue_session_token(&state, &user).await?;
     let mut headers = HeaderMap::new();
-    headers.insert(SET_COOKIE, build_session_cookie(&token));
+    headers.insert(
+        SET_COOKIE,
+        build_session_cookie(&token, forwarded_https(&request_headers, client_ip)),
+    );
 
     Ok((StatusCode::OK, headers, Json(AuthResponse { token, user })))
 }
@@ -215,6 +224,7 @@ pub async fn me(AuthUser(user): AuthUser) -> Json<MeResponse> {
 pub async fn update_password(
     State(state): State<AppState>,
     ClientIp(client_ip): ClientIp,
+    request_headers: HeaderMap,
     AuthUser(user): AuthUser,
     Json(payload): Json<UpdatePasswordRequest>,
 ) -> ApiResult<impl IntoResponse> {
@@ -238,7 +248,10 @@ pub async fn update_password(
 
     let token = issue_session_token(&state, &user).await?;
     let mut headers = HeaderMap::new();
-    headers.insert(SET_COOKIE, build_session_cookie(&token));
+    headers.insert(
+        SET_COOKIE,
+        build_session_cookie(&token, forwarded_https(&request_headers, client_ip)),
+    );
     Ok((StatusCode::NO_CONTENT, headers))
 }
 
