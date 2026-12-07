@@ -25,6 +25,7 @@ pub struct HlsSessionKey {
     pub modified_nanos: u128,
     pub convert_dv_p7_to_81: bool,
     pub audio_to_opus: bool,
+    pub hdr10plus_to_dv: bool,
 }
 
 /// Small bounded LRU cache of opened [`HlsSession`] instances so consecutive segment

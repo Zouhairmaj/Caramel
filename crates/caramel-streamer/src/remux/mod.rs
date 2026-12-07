@@ -6,6 +6,7 @@ pub mod ac3;
 pub mod audio_transcode;
 pub mod dolby_vision;
 pub mod fmp4;
+pub mod hdr10plus_dv;
 pub mod hls;
 pub mod mkv_reader;
 pub mod mp4_reader;
