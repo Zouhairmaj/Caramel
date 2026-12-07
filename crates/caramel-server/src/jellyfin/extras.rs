@@ -176,15 +176,7 @@ pub async fn filters_legacy(
         None => None,
     };
     let kinds = requested_kinds(&q).unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series]);
-    let mut years: Vec<i32> = state
-        .db
-        .list_media_items_of_kinds(library, &kinds)
-        .await?
-        .iter()
-        .filter_map(|item| item.year)
-        .collect();
-    years.sort_unstable();
-    years.dedup();
+    let years = state.db.list_distinct_years(library, &kinds).await?;
     Ok(Json(
         json!({ "Genres": [], "Tags": [], "OfficialRatings": [], "Years": years }),
     ))
@@ -200,21 +192,11 @@ pub async fn item_counts(
     State(state): State<AppState>,
     JellyfinUser(_user): JellyfinUser,
 ) -> ApiResult<Json<Value>> {
-    let mut counts = [0usize; 3];
-    for (slot, kind) in [MediaKind::Movie, MediaKind::Series, MediaKind::Episode]
-        .into_iter()
-        .enumerate()
-    {
-        counts[slot] = state
-            .db
-            .list_media_items_of_kinds(None, &[kind])
-            .await?
-            .len();
-    }
+    let counts = state.db.count_media_by_kind(None).await?;
     Ok(Json(json!({
-        "MovieCount": counts[0],
-        "SeriesCount": counts[1],
-        "EpisodeCount": counts[2],
+        "MovieCount": counts.get(&MediaKind::Movie).copied().unwrap_or(0),
+        "SeriesCount": counts.get(&MediaKind::Series).copied().unwrap_or(0),
+        "EpisodeCount": counts.get(&MediaKind::Episode).copied().unwrap_or(0),
         "ArtistCount": 0,
         "ProgramCount": 0,
         "TrailerCount": 0,
