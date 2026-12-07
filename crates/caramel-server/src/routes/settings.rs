@@ -39,5 +39,13 @@ pub async fn update_metadata_settings(
     Json(payload): Json<UpdateMetadataSettingsRequest>,
 ) -> ApiResult<Json<MetadataSettingsResponse>> {
     let tmdb_configured = save_tmdb_api_key(&state.data_dir, &payload.tmdb_api_key)?;
+    if tmdb_configured {
+        // Titles left without genre (no key until now, or a refused one) are asked again.
+        let db = state.db.clone();
+        let data_dir = state.data_dir.clone();
+        tokio::spawn(async move {
+            crate::metadata::restart_genre_backfill_after_key_change(&db, &data_dir).await;
+        });
+    }
     Ok(Json(MetadataSettingsResponse { tmdb_configured }))
 }

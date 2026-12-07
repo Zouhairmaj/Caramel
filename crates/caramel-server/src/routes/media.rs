@@ -117,7 +117,7 @@ pub async fn get_media_detail(
         None => None,
     };
 
-    let summary = build_media_summary(
+    let mut summary = build_media_summary(
         &item,
         &files,
         &tracks,
@@ -125,6 +125,12 @@ pub async fn get_media_detail(
         collection_ids,
         watch_progress.as_ref(),
     );
+    summary.genres = state
+        .db
+        .list_media_genres_for_items(&[item.id])
+        .await?
+        .remove(&item.id)
+        .unwrap_or_default();
 
     let mut episodes = Vec::new();
     if item.kind == MediaKind::Series {
@@ -161,7 +167,6 @@ pub async fn get_media_detail(
         }
     }
 
-    let mut summary = summary;
     if item.kind == MediaKind::Series {
         summary.watched = !episodes.is_empty() && episodes.iter().all(|ep| ep.watched);
     }
@@ -532,6 +537,7 @@ async fn hydrate_summaries(
     let tracks_by_file = state.db.list_media_tracks_for_files(&file_ids).await?;
     let credits_by_item = state.db.list_media_credits_for_items(&item_ids).await?;
     let collections_by_item = state.db.list_collection_ids_for_items(&item_ids).await?;
+    let mut genres_by_item = state.db.list_media_genres_for_items(&item_ids).await?;
     let progress_by_item = match user_id {
         Some(uid) => {
             state
@@ -571,6 +577,7 @@ async fn hydrate_summaries(
 
         let mut summary =
             build_media_summary(item, files, &tracks, credits, collection_ids, progress);
+        summary.genres = genres_by_item.remove(&item.id).unwrap_or_default();
         if item.kind == MediaKind::Series && user_id.is_some() {
             summary.watched = watched_series.contains(&item.id);
         }

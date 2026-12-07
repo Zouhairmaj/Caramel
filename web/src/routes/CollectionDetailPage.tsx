@@ -161,7 +161,7 @@ export function CollectionDetailPage() {
                   <span className="w-5 text-center text-[14px] font-medium text-white/38">
                     {idx + 1}
                   </span>
-                  <div className="h-[84px] w-[56px] shrink-0 overflow-hidden rounded-[6px] bg-[#141416]">
+                  <div className="squircle squircle-xs h-[84px] w-[56px] shrink-0 overflow-hidden bg-[#141416]">
                     <MediaArtwork
                       src={getMediaPosterUrl(item)}
                       alt={item.title}

@@ -1647,3 +1647,103 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     assert_eq!(src["SupportsTranscoding"], false);
     assert!(src.get("TranscodingUrl").is_none());
 }
+
+#[tokio::test]
+async fn genres_are_listed_filtered_and_shown_on_items() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+    let genres = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    fx.db
+        .replace_media_genres(fx.movie, &genres(&["Science Fiction", "Adventure"]))
+        .await
+        .unwrap();
+    fx.db
+        .replace_media_genres(fx.series, &genres(&["Drama", "Adventure"]))
+        .await
+        .unwrap();
+
+    // An item carries its genres, with the id of each genre's by-name item.
+    let movie = get_json(&fx.app, &format!("/Items/{}", fx.movie), &token).await;
+    assert_eq!(movie["Genres"], json!(["Science Fiction", "Adventure"]));
+    let adventure = get_json(&fx.app, "/Genres/Adventure", &token).await;
+    assert_eq!(movie["GenreItems"][1]["Name"], "Adventure");
+    assert_eq!(movie["GenreItems"][1]["Id"], adventure["Id"]);
+    // Episodes have no genres of their own.
+    let episode = get_json(&fx.app, &format!("/Items/{}", fx.episodes[0]), &token).await;
+    assert_eq!(episode["Genres"], json!([]));
+
+    // `/Genres`: every genre by name; a library or a type narrows the list.
+    let names = |list: &Value| -> Vec<String> {
+        list["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["Name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = get_json(&fx.app, "/Genres", &token).await;
+    assert_eq!(names(&all), ["Adventure", "Drama", "Science Fiction"]);
+    assert_eq!(all["TotalRecordCount"], 3);
+    assert_eq!(all["Items"][0]["Type"], "Genre");
+    let movies_only = get_json(
+        &fx.app,
+        &format!("/Genres?ParentId={}", fx.movies_library),
+        &token,
+    )
+    .await;
+    assert_eq!(names(&movies_only), ["Adventure", "Science Fiction"]);
+    let series_only = get_json(&fx.app, "/Genres?IncludeItemTypes=Series", &token).await;
+    assert_eq!(names(&series_only), ["Adventure", "Drama"]);
+    let paged = get_json(&fx.app, "/Genres?StartIndex=1&Limit=1", &token).await;
+    assert_eq!(names(&paged), ["Drama"]);
+    assert_eq!(paged["TotalRecordCount"], 3);
+
+    // `/Items/Filters` and `/Items/Filters2` offer the same genres.
+    let legacy = get_json(
+        &fx.app,
+        &format!("/Items/Filters?ParentId={}", fx.shows_library),
+        &token,
+    )
+    .await;
+    assert_eq!(legacy["Genres"], json!(["Adventure", "Drama"]));
+    let filters = get_json(&fx.app, "/Items/Filters2", &token).await;
+    assert_eq!(filters["Genres"][0]["Name"], "Adventure");
+    assert_eq!(filters["Genres"][0]["Id"], adventure["Id"]);
+
+    // Filtering items: by name (any of the names, any letter case) or by genre id.
+    let titles = |list: &Value| -> Vec<String> {
+        let mut out: Vec<String> = list["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Name"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    let base = "/Items?Recursive=true&IncludeItemTypes=Movie,Series";
+    let drama = get_json(&fx.app, &format!("{base}&Genres=drama"), &token).await;
+    assert_eq!(drama["TotalRecordCount"], 1);
+    assert_eq!(drama["Items"][0]["Id"], movie_id_of(&fx.series));
+    let either = get_json(
+        &fx.app,
+        &format!("{base}&Genres=Drama%7CScience%20Fiction"),
+        &token,
+    )
+    .await;
+    assert_eq!(titles(&either).len(), 2);
+    let by_id = get_json(
+        &fx.app,
+        &format!("{base}&GenreIds={}", adventure["Id"].as_str().unwrap()),
+        &token,
+    )
+    .await;
+    assert_eq!(titles(&by_id).len(), 2);
+    let none = get_json(&fx.app, &format!("{base}&Genres=Western"), &token).await;
+    assert_eq!(none["TotalRecordCount"], 0);
+}
+
+/// Jellyfin form of an item id (32 hex digits, no dashes).
+fn movie_id_of(id: &Uuid) -> String {
+    id.simple().to_string()
+}

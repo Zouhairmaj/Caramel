@@ -119,6 +119,8 @@ pub struct NfoMetadata {
     pub imdb_id: Option<String>,
     pub collection_name: Option<String>,
     pub collection_overview: Option<String>,
+    /// `<genre>` entries under the names shared by movies and series (see [`crate::genres`]).
+    pub genres: Vec<String>,
     pub credits: Vec<MetadataCredit>,
 }
 
@@ -192,7 +194,9 @@ pub fn parse_nfo_str(xml: &str) -> CaramelResult<NfoMetadata> {
     }
 
     let mut reader = Reader::from_str(trimmed);
-    reader.config_mut().trim_text(true);
+    // Text is not trimmed piece by piece: that would glue the words around an entity
+    // (`Sci-Fi &amp; Fantasy` → `Sci-Fi&Fantasy`). Each value is trimmed once, when its tag ends.
+    reader.config_mut().trim_text(false);
 
     let mut meta = NfoMetadata::default();
     let mut plot: Option<String> = None;
@@ -206,6 +210,7 @@ pub fn parse_nfo_str(xml: &str) -> CaramelResult<NfoMetadata> {
     let mut current_uniqueid_type: Option<String> = None;
     let mut current_actor: Option<PendingActor> = None;
     let mut credits: Vec<MetadataCredit> = Vec::new();
+    let mut genres: Vec<String> = Vec::new();
     let mut director_seq: i32 = 0;
     let mut creator_seq: i32 = 0;
     let mut actor_seq: i32 = 0;
@@ -292,6 +297,7 @@ pub fn parse_nfo_str(xml: &str) -> CaramelResult<NfoMetadata> {
                                 actor.thumb = Some(value);
                             }
                         }
+                        (Some(root), "genre") if is_root_tag(root) => genres.push(value),
                         (Some("set"), "name") => {
                             if meta.collection_name.is_none() {
                                 meta.collection_name = Some(value);
@@ -452,6 +458,7 @@ pub fn parse_nfo_str(xml: &str) -> CaramelResult<NfoMetadata> {
         meta.rating = nested_rating;
     }
     meta.credits = normalize_credits(credits);
+    meta.genres = crate::genres::genres_from_names(genres);
 
     Ok(meta)
 }

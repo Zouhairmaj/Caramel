@@ -238,7 +238,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                           }`}
                         >
                           <div className="flex min-w-0 items-center gap-3.5">
-                            <div className="h-[56px] w-[38px] shrink-0 overflow-hidden rounded-[6px] bg-[#141416]">
+                            <div className="squircle squircle-xs h-[56px] w-[38px] shrink-0 overflow-hidden bg-[#141416]">
                               <MediaArtwork
                                 src={getMediaPosterUrl(item)}
                                 alt={item.title}

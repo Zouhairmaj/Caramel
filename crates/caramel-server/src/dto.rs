@@ -665,6 +665,7 @@ pub fn build_media_summary(
         watched: progress.is_some_and(|p| p.completed),
         rating: "NR".to_owned(),
         score: item.rating.unwrap_or(0.0),
+        // Filled by the caller from `media_genres` (one batch query for a whole list).
         genres: Vec::new(),
         synopsis: item.overview.clone().unwrap_or_default(),
         overview: item.overview.clone(),

@@ -51,7 +51,7 @@ export function MediaCard({
         search={activeEp ? { episode: activeEp.id } : {}}
         className="group block w-[300px] shrink-0"
       >
-        <div className="relative h-[169px] w-[300px] overflow-hidden rounded-[11px] bg-[#141416] transition-transform duration-300 group-hover:scale-[1.02]">
+        <div className="squircle squircle-landscape relative h-[169px] w-[300px] overflow-hidden bg-[#141416] transition-transform duration-300 group-hover:scale-[1.02]">
           <MediaArtwork
             src={getMediaBackdropUrl(item)}
             alt={item.title}
@@ -91,7 +91,7 @@ export function MediaCard({
       params={{ id: item.id }}
       className={`group block ${fluid ? 'w-full' : 'w-[168px] shrink-0'}`}
     >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[10px] bg-[#141416] transition-transform duration-300 group-hover:scale-[1.02]">
+      <div className="squircle relative aspect-[2/3] w-full overflow-hidden bg-[#141416] transition-transform duration-300 group-hover:scale-[1.02]">
         <MediaArtwork
           src={getMediaPosterUrl(item)}
           alt={item.title}
