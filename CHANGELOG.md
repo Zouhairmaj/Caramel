@@ -3,6 +3,21 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 — 2026-12-07 — Caramel 0.1 : vos films et séries, du NAS à tous vos écrans
+
+La première version stable de Caramel : un serveur multimédia léger qui scanne votre bibliothèque, lit vos fichiers tels quels et fonctionne avec Infuse et les autres apps Jellyfin. Elle réunit tout ce qui a été testé pendant les treize bêtas.
+
+### Nouveautés
+
+- Ajoutez vos dossiers de films et de séries : Caramel les scanne vite, reconnaît titres, saisons et épisodes à partir des noms de fichiers, et repère les fichiers ajoutés, renommés ou supprimés. Il lit lui-même les détails des MKV et MP4 (résolution, codecs, pistes audio et sous-titres, HDR), sans logiciel en plus.
+- Titres, résumés, affiches, logos, photos des acteurs et images d'épisodes viennent d'abord de vos fichiers .nfo, puis de TMDB, et sont gardés sur votre serveur.
+- Une app web façon cinéma : un bandeau d'accueil qui ignore ce que vous avez déjà vu, « Continuer », une rangée « Discover » avec vos titres non vus les mieux notés, les collections, le tri par date de sortie, une recherche rapide et un badge « déjà vu » sur les affiches.
+- La lecture directe envoie les fichiers tels quels. Les MKV se lisent dans le navigateur en HLS sans réencodage, le Dolby Vision profil 7 est converti à la volée en profil 8.1, et le son Dolby Digital (Plus) est converti pour être lu dans Chrome, en 5.1.
+- Le lecteur web affiche les sous-titres texte nommés par langue, enregistre votre position toutes les 15 secondes et reprend là où vous vous êtes arrêté.
+- Infuse, Swiftfin et les autres apps Jellyfin peuvent se connecter, parcourir la bibliothèque et lire vos fichiers en direct. Caramel leur répond comme un vrai serveur Jellyfin 10.11, et les titres vus et les positions sont partagés avec l'app web.
+- Un paquet Synology DSM 7 natif, mis à jour dans le Centre de paquets depuis caramel.video/synology. Sur le NAS, Caramel tient son propre journal, lisible par les admins depuis Caramel.
+- Des comptes avec mot de passe, et aucune donnée envoyée nulle part : Caramel n'a aucune télémétrie.
+
 ## 0.1.0 bêta 13 — 2026-12-07 — Un accueil qui propose ce que vous n'avez pas vu, et plus de films en double
 
 La grande bannière et la nouvelle rangée « Discover » ignorent les titres déjà vus, et un film renommé par TMDB n'apparaît plus deux fois.
