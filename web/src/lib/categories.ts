@@ -2,7 +2,8 @@ import type { MediaItem, MediaType } from '@/api/types';
 
 /**
  * Categories = genres, shared by movies and series (the server already merges the TMDB
- * series genres into the movie ones). Rules from the Kite frame "Categories — Rules":
+ * series genres into the movie ones), mixed with the themes the server reads from the TMDB
+ * keywords (Samurai, Superheroes…). Rules from the Kite frame "Categories — Rules":
  * sorted by number of titles (largest first, ties by name), empty genres hidden, and the
  * poster of a card is the best rated title of the genre (ties: most recently added).
  */
@@ -33,6 +34,13 @@ const GENRE_COLORS: Record<string, string> = {
   'tv movie': '#4A4F7A',
   war: '#4E5A34',
   western: '#8F5526',
+  // Themes read from the TMDB keywords (server `genres::THEMES`).
+  samurai: '#9A2B2B',
+  superheroes: '#2B4FA0',
+  'true story': '#6B5B45',
+  space: '#1E2F6B',
+  dystopia: '#55504A',
+  anime: '#C0457A',
 };
 
 /** Colours for a genre outside the TMDB list (a local .nfo can name anything). */

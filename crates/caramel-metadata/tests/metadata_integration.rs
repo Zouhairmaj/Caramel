@@ -436,6 +436,14 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                                 ]
                             },
                             "external_ids": { "imdb_id": "tt9253284" },
+                            "keywords": {
+                                "results": [
+                                    { "id": 1, "name": "space war" },
+                                    { "id": 2, "name": "space opera" },
+                                    { "id": 3, "name": "rebellion" },
+                                    { "id": 4, "name": "heist" }
+                                ]
+                            },
                             "created_by": [
                                 { "name": "Tony Gilroy", "profile_path": "/gilroy.jpg" }
                             ],
@@ -638,17 +646,10 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
     assert_eq!(series.source, MetadataSource::TmdbOnly);
     assert_eq!(series.title, "Andor");
     assert_eq!(series.imdb_id.as_deref(), Some("tt9253284"));
-    // Combined series genres are split into the movie genres.
+    // Combined series genres keep the half their TMDB keywords back; themes come last.
     assert_eq!(
         series.genres,
-        [
-            "Science Fiction",
-            "Fantasy",
-            "Action",
-            "Adventure",
-            "War",
-            "Drama"
-        ]
+        ["Science Fiction", "Action", "War", "Drama", "Space"]
     );
     assert_eq!(series.credits.len(), 2);
     assert_eq!(series.credits[0].role, CreditRole::Creator);
