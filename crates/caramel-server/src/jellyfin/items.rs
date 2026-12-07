@@ -594,6 +594,39 @@ async fn query_items(
         items.retain(|i| kinds.contains(&i.kind));
     }
 
+    if let Some(raw_years) = q.get("years") {
+        let years: Vec<i32> = raw_years
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i32>().ok())
+            .collect();
+        if !years.is_empty() {
+            items.retain(|i| i.year.is_some_and(|y| years.contains(&y)));
+        }
+    }
+
+    if let Some(prefix) = q.get("namestartswith").filter(|s| !s.is_empty()) {
+        let prefix = prefix.to_lowercase();
+        items.retain(|i| {
+            i.sort_title.to_lowercase().starts_with(&prefix)
+                || i.title.to_lowercase().starts_with(&prefix)
+        });
+    }
+
+    if let Some(floor) = q.get("namestartswithorgreater").filter(|s| !s.is_empty()) {
+        let floor = floor.to_lowercase();
+        items.retain(|i| i.sort_title.to_lowercase() >= floor);
+    }
+
+    if let Some(raw_exclude) = q.get("excludeitemids") {
+        let excluded: std::collections::HashSet<Uuid> = raw_exclude
+            .split(',')
+            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+            .collect();
+        if !excluded.is_empty() {
+            items.retain(|i| !excluded.contains(&i.id));
+        }
+    }
+
     let filters = q.list("filters");
     let only_played = filters.iter().any(|f| f == "isplayed") || q.bool("isplayed") == Some(true);
     let only_unplayed =

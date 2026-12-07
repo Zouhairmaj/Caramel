@@ -3,9 +3,12 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
-use axum::response::Response;
-use caramel_core::{MediaItem, MediaKind, WatchProgress};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use caramel_core::{MediaItem, MediaKind, TrackKind, WatchProgress};
+use caramel_streamer::remux::hls::{
+    MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
+};
 use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -41,6 +44,87 @@ fn body_field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
         .map(|(_, v)| v)
 }
 
+/// Inspect `DeviceProfile.CodecProfiles` in a Jellyfin `PlaybackInfo` body to determine
+/// whether the client explicitly rejects Dolby Vision Profile 7 (`DOVIWithEL`).
+///
+/// Android TV (`deviceProfile.kt`) and Wholphin (`WholphinVideoRangeType.kt`) populate HEVC
+/// `VideoRangeType` conditions from Android's `MediaCodecList`:
+/// - `Condition: "NotEquals"` with `DOVIWithEL` / `DOVIWithELHDR10Plus` / `DOVI` in `Value`
+/// - or `Condition: "EqualsAny"` / `"Equals"` omitting `DOVIWithEL`
+///
+/// Clients that send no `DeviceProfile` or no HEVC `VideoRangeType` restriction (e.g. Infuse,
+/// Nvidia Shield Pro with EL support) return `false` and keep Direct Play.
+pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
+    let Some(profile) = body_field(body, "DeviceProfile") else {
+        return false;
+    };
+    let Some(codec_profiles) = body_field(profile, "CodecProfiles").and_then(Value::as_array)
+    else {
+        return false;
+    };
+
+    for cp in codec_profiles {
+        let is_video = body_field(cp, "Type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("video"));
+        if !is_video {
+            continue;
+        }
+
+        let matches_hevc = match body_field(cp, "Codec").and_then(Value::as_str) {
+            None | Some("") => true,
+            Some(codecs) => codecs.split(',').any(|c| {
+                let c = c.trim();
+                c.eq_ignore_ascii_case("hevc") || c.eq_ignore_ascii_case("h265")
+            }),
+        };
+        if !matches_hevc {
+            continue;
+        }
+
+        let Some(conditions) = body_field(cp, "Conditions").and_then(Value::as_array) else {
+            continue;
+        };
+
+        for cond in conditions {
+            let is_range_type = body_field(cond, "Property")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case("VideoRangeType"));
+            if !is_range_type {
+                continue;
+            }
+            let Some(op) = body_field(cond, "Condition").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(raw_val) = body_field(cond, "Value").and_then(Value::as_str) else {
+                continue;
+            };
+            let tokens: Vec<&str> = raw_val
+                .split('|')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            let has_el = tokens.iter().any(|t| {
+                t.eq_ignore_ascii_case("DOVIWithEL")
+                    || t.eq_ignore_ascii_case("DOVIWithELHDR10Plus")
+            });
+            let has_generic_dovi = tokens.iter().any(|t| t.eq_ignore_ascii_case("DOVI"));
+
+            if op.eq_ignore_ascii_case("NotEquals") && (has_el || has_generic_dovi) {
+                return true;
+            }
+            if (op.eq_ignore_ascii_case("EqualsAny") || op.eq_ignore_ascii_case("Equals"))
+                && !tokens.is_empty()
+                && !has_el
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 /// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item, Direct Play only.
 pub async fn playback_info(
     State(state): State<AppState>,
@@ -67,6 +151,7 @@ pub async fn playback_info(
         .and_then(|raw| Uuid::parse_str(&raw).ok());
 
     let stream_ticket = issue_stream_ticket(&state, item.id, &user).await?;
+    let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
 
     let sources: Vec<MediaSourceDto> = order_files(&files, &tracks)
         .into_iter()
@@ -76,6 +161,27 @@ pub async fn playback_info(
             // Jellyfin Android TV and Wholphin hand `getVideoStreamUrl(tag = source.eTag)` to
             // ExoPlayer without auth headers; signing `ETag` authorizes that item stream safely.
             dto.e_tag.clone_from(&stream_ticket);
+
+            let is_mkv = matches!(
+                f.container.trim().to_ascii_lowercase().as_str(),
+                "mkv" | "matroska"
+            );
+            let is_dv_p7 = tracks.iter().any(|t| {
+                t.media_file_id == f.id && t.kind == TrackKind::Video && t.dv_profile == Some(7)
+            });
+            if rejects_dv_p7 && is_mkv && is_dv_p7 {
+                // Client DeviceProfile rejects Dolby Vision Profile 7 (DOVIWithEL): serve our
+                // zero-transcode pure-Rust DV P7 -> 8.1 CMAF/HLS remux instead of raw MKV.
+                dto.supports_direct_play = false;
+                dto.supports_direct_stream = true;
+                dto.transcoding_url = Some(format!(
+                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}",
+                    jf_id(item.id),
+                    jf_id(f.id),
+                ));
+                dto.transcoding_sub_protocol = "hls";
+                dto.transcoding_container = Some("mp4");
+            }
             dto
         })
         .collect();
@@ -163,6 +269,72 @@ pub async fn video_stream_head(
 ) -> ApiResult<Response> {
     authorize_video_stream(&state, &id, &uri, &headers).await?;
     video_impl(&state, &id, &file, &uri, &headers, true).await
+}
+
+/// `GET|HEAD /Videos/{id}/hls/{file}` — pure-Rust CMAF/HLS remux (used for DV Profile 7 → 8.1
+/// conversion on clients whose `DeviceProfile` excludes `DOVIWithEL`), authorized via either
+/// Jellyfin session token or signed `?tag=…` stream ticket propagated through the playlists.
+pub async fn video_hls(
+    State(state): State<AppState>,
+    AxumPath((id, file)): AxumPath<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    authorize_video_stream(&state, &id, &uri, &headers).await?;
+    let target = stream_target(&state, &id, &uri).await?;
+    let session = crate::routes::hls::resolve_or_open_session(&state, target, false).await?;
+    let suffix = uri
+        .query()
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+
+    match file.as_str() {
+        "master.m3u8" => {
+            let playlist = session.build_master_playlist(&format!("media.m3u8{suffix}"));
+            Ok(hls_playlist_response(playlist))
+        }
+        "media.m3u8" => {
+            let raw = session.build_media_playlist(&format!("init.mp4{suffix}"), "");
+            let playlist = if suffix.is_empty() {
+                raw
+            } else {
+                raw.lines()
+                    .map(|line| {
+                        if line.ends_with(".m4s") {
+                            format!("{line}{suffix}")
+                        } else {
+                            line.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n"
+            };
+            Ok(hls_playlist_response(playlist))
+        }
+        "init.mp4" => serve_hls_init_session(session)
+            .await
+            .map_err(crate::routes::hls::map_hls_error),
+        segment => {
+            let idx = crate::routes::hls::parse_segment_index(segment)?;
+            serve_hls_segment_session(session, idx)
+                .await
+                .map_err(crate::routes::hls::map_hls_error)
+        }
+    }
+}
+
+fn hls_playlist_response(playlist: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, MIME_HLS_PLAYLIST),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        playlist,
+    )
+        .into_response()
 }
 
 /// `GET /Items/{id}/Download` — the original file.
