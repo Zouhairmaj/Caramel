@@ -1,13 +1,14 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { AlertCircle, Eye, EyeOff, Lock } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { sanitizeRedirect } from '@/api/auth';
 import { ApiHttpError } from '@/api/client';
-import { useLogin, useServerStatus } from '@/api/queries';
+import { useLogin } from '@/api/queries';
 
 function signInErrorMessage(err: unknown): string {
   if (err instanceof ApiHttpError) {
     if (err.status === 401) return 'Incorrect username or password.';
+    if (err.status === 429) return 'Too many failed attempts. Wait a few minutes, then try again.';
     return `Sign-in failed (HTTP ${err.status}). Try again.`;
   }
   return 'Caramel could not be reached. Check that the server is running.';
@@ -17,20 +18,12 @@ function signInErrorMessage(err: unknown): string {
 export function LoginPage() {
   const navigate = useNavigate();
   const search = useSearch({ from: '/login' });
-  const { data: status } = useServerStatus();
   const login = useLogin();
 
   const [username, setUsername] = useState('');
-  const [usernameTouched, setUsernameTouched] = useState(false);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Single-admin servers: prefill the known account name until the user types their own.
-  const knownUsername = status?.apiConnected ? status.account.username : '';
-  useEffect(() => {
-    if (!usernameTouched && knownUsername) setUsername(knownUsername);
-  }, [knownUsername, usernameTouched]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,12 +89,9 @@ export function LoginPage() {
               id="login-username"
               type="text"
               value={username}
-              onChange={(e) => {
-                setUsernameTouched(true);
-                setUsername(e.target.value);
-              }}
+              onChange={(e) => setUsername(e.target.value)}
               autoComplete="username"
-              autoFocus={!knownUsername}
+              autoFocus
               autoCapitalize="none"
               spellCheck={false}
               className="h-[46px] w-full rounded-[12px] border border-white/[0.08] bg-white/[0.06] px-4 text-[14px] text-white placeholder:text-white/30 focus:border-[#F0A04B]/55"
@@ -123,7 +113,6 @@ export function LoginPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
-                autoFocus={Boolean(knownUsername)}
                 aria-invalid={error ? true : undefined}
                 aria-describedby={error ? 'login-error' : undefined}
                 className="w-full bg-transparent pr-8 text-[14px] tracking-wider text-white/90 placeholder:text-white/30"

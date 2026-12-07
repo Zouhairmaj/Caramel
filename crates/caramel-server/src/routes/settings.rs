@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::AuthUser;
+use crate::auth::AdminUser;
 use crate::error::ApiResult;
 use crate::metadata::{is_tmdb_configured, save_tmdb_api_key};
 use crate::state::AppState;
@@ -25,7 +25,7 @@ pub struct UpdateMetadataSettingsRequest {
 /// `GET /api/v1/settings/metadata` — Return metadata configuration status without leaking raw keys.
 pub async fn get_metadata_settings(
     State(state): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AdminUser(_admin): AdminUser,
 ) -> ApiResult<Json<MetadataSettingsResponse>> {
     Ok(Json(MetadataSettingsResponse {
         tmdb_configured: is_tmdb_configured(&state.data_dir),
@@ -35,7 +35,7 @@ pub async fn get_metadata_settings(
 /// `PUT /api/v1/settings/metadata` — Persist or clear the TMDB API key in `<data_dir>/.tmdb_api_key`.
 pub async fn update_metadata_settings(
     State(state): State<AppState>,
-    AuthUser(_user): AuthUser,
+    AdminUser(_admin): AdminUser,
     Json(payload): Json<UpdateMetadataSettingsRequest>,
 ) -> ApiResult<Json<MetadataSettingsResponse>> {
     let tmdb_configured = save_tmdb_api_key(&state.data_dir, &payload.tmdb_api_key)?;

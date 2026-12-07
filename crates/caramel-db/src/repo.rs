@@ -161,6 +161,12 @@ fn row_to_credit(row: &SqliteRow) -> CaramelResult<PersonCredit> {
     })
 }
 
+/// A fixed Argon2id hash, computed once, checked against when the username is unknown.
+fn dummy_password_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| hash_password("caramel-timing-equalizer").unwrap_or_default())
+}
+
 fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
     let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
     let role_str: String = row.try_get("role").map_err(map_sqlx_err)?;
@@ -1025,6 +1031,13 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         let Some(row) = row else {
+            // Spend the same Argon2id time as a real check, so response timing does not
+            // reveal which usernames exist.
+            let password_owned = password.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                verify_password(&password_owned, dummy_password_hash())
+            })
+            .await;
             return Ok(None);
         };
 
@@ -1372,6 +1385,92 @@ impl Database {
         row.as_ref().map(row_to_user).transpose()
     }
 
+    /// Fetch a user together with their current session epoch (see migration 0004).
+    ///
+    /// A session token is only valid while the epoch it was signed with still matches.
+    pub async fn get_user_session(&self, id: Uuid) -> CaramelResult<Option<(User, i64)>> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, username, display_name, role, created_at, updated_at, session_epoch
+            FROM users
+            WHERE id = ?1
+            "#,
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let epoch: i64 = row.try_get("session_epoch").map_err(map_sqlx_err)?;
+        Ok(Some((row_to_user(&row)?, epoch)))
+    }
+
+    /// List every user account, oldest first (the first admin stays on top).
+    pub async fn list_users(&self) -> CaramelResult<Vec<User>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT id, username, display_name, role, created_at, updated_at
+            FROM users
+            ORDER BY created_at ASC, username ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_user).collect()
+    }
+
+    /// Number of admin accounts (used to never remove the last one).
+    pub async fn count_admins(&self) -> CaramelResult<i64> {
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = 'admin'")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_err)
+    }
+
+    /// Delete a user account. Their watch progress goes with it (`ON DELETE CASCADE`).
+    ///
+    /// Returns `false` when no such user exists. Refuses to delete the last admin.
+    pub async fn delete_user(&self, user_id: Uuid) -> CaramelResult<bool> {
+        // IMMEDIATE: take the write lock before counting admins, so two admins deleting each
+        // other at once cannot both pass the "not the last admin" check.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(map_sqlx_err)?;
+        let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = ?1")
+            .bind(user_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        let Some(role) = role else {
+            return Ok(false);
+        };
+        if role == UserRole::Admin.as_str() {
+            let admins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = 'admin'")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_err)?;
+            if admins <= 1 {
+                return Err(CaramelError::Validation(
+                    "the last admin account cannot be deleted".to_owned(),
+                ));
+            }
+        }
+        sqlx::query("DELETE FROM users WHERE id = ?1")
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(true)
+    }
+
     /// Fetch the earliest created admin user (used for server status overview).
     pub async fn get_primary_admin(&self) -> CaramelResult<Option<User>> {
         let row = sqlx::query(
@@ -1406,7 +1505,7 @@ impl Database {
         let res = sqlx::query(
             r#"
             UPDATE users
-            SET password_hash = ?1, updated_at = ?2
+            SET password_hash = ?1, updated_at = ?2, session_epoch = session_epoch + 1
             WHERE id = ?3
             "#,
         )

@@ -15,6 +15,7 @@ import {
   Subtitles,
   Trash2,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -26,9 +27,11 @@ import {
   useRemoveLibrary,
   useScanLibrary,
   useServerStatus,
+  useSession,
   useUpdateMetadataSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
+import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 
 type SettingsTab =
   | 'library'
@@ -36,6 +39,7 @@ type SettingsTab =
   | 'playback'
   | 'subtitles'
   | 'appearance'
+  | 'users'
   | 'account'
   | 'about';
 
@@ -72,14 +76,29 @@ export function SettingsPage() {
   const { data: libraries = [] } = useLibraries();
   const { data: media = [] } = useMediaList();
   const { data: status } = useServerStatus();
-  const { data: metadataSettings } = useMetadataSettings();
+  const { data: session, isPending: sessionPending } = useSession();
+  // Members only see their own settings: libraries, metadata and profiles are admin work
+  // (the server refuses it anyway). Nothing admin-only shows until the session is known.
+  // The offline preview signs in as admin.
+  const isAdmin = !sessionPending && session?.role === 'admin';
+  const { data: metadataSettings } = useMetadataSettings(isAdmin);
 
   const addLibrary = useAddLibrary();
   const scanLibrary = useScanLibrary();
   const removeLibrary = useRemoveLibrary();
   const updateMetadataSettings = useUpdateMetadataSettings();
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>('library');
+  const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(null);
+  const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
+  // `null` while the session loads: show no pane rather than one the user may not be allowed.
+  const activeTab: SettingsTab | null = sessionPending
+    ? null
+    : selectedTab && (isAdmin || !adminOnlyTabs.includes(selectedTab))
+      ? selectedTab
+      : isAdmin
+        ? 'library'
+        : 'account';
+  const setActiveTab = setSelectedTab;
   const [scanningId, setScanningId] = useState<string | null>(null);
 
   // Add folder modal state
@@ -148,21 +167,28 @@ export function SettingsPage() {
     }
   };
 
+  const accountName = session?.display_name || session?.username || status?.account.username || '';
+
   const movieCount = media.filter((m) => m.type === 'movie').length;
   const showCount = media.filter((m) => m.type === 'show').length;
 
-  const primaryTabs: { id: SettingsTab; label: string; icon: typeof Library }[] = [
-    { id: 'library', label: 'Library', icon: Library },
-    { id: 'metadata', label: 'Metadata', icon: Database },
-    { id: 'playback', label: 'Playback', icon: PlayCircle },
-    { id: 'subtitles', label: 'Subtitles & Audio', icon: Subtitles },
-    { id: 'appearance', label: 'Appearance', icon: Paintbrush },
-  ];
+  const primaryTabs = (
+    [
+      { id: 'library', label: 'Library', icon: Library },
+      { id: 'metadata', label: 'Metadata', icon: Database },
+      { id: 'playback', label: 'Playback', icon: PlayCircle },
+      { id: 'subtitles', label: 'Subtitles & Audio', icon: Subtitles },
+      { id: 'appearance', label: 'Appearance', icon: Paintbrush },
+    ] as { id: SettingsTab; label: string; icon: typeof Library }[]
+  ).filter((tab) => isAdmin || !adminOnlyTabs.includes(tab.id));
 
-  const secondaryTabs: { id: SettingsTab; label: string; icon: typeof User }[] = [
-    { id: 'account', label: 'Account', icon: User },
-    { id: 'about', label: 'About Caramel', icon: Info },
-  ];
+  const secondaryTabs = (
+    [
+      { id: 'users', label: 'Users & Family', icon: Users },
+      { id: 'account', label: 'Account', icon: User },
+      { id: 'about', label: 'About Caramel', icon: Info },
+    ] as { id: SettingsTab; label: string; icon: typeof User }[]
+  ).filter((tab) => isAdmin || !adminOnlyTabs.includes(tab.id));
 
   return (
     <div className="min-h-screen bg-[#0A0A0B] pt-[104px] pb-24">
@@ -752,35 +778,39 @@ export function SettingsPage() {
               </div>
             )}
 
+            {/* 8.1 USERS & FAMILY (admin) */}
+            {activeTab === 'users' && <UsersPanel currentUserId={session?.id} />}
+
             {/* 5.6 ACCOUNT */}
             {activeTab === 'account' && (
               <div className="space-y-5">
                 <div>
                   <h2 className="text-[22px] font-semibold tracking-[-0.3px] text-white">Account</h2>
                   <p className="mt-1 text-[13px] text-white/50">
-                    Local administrator credentials stored exclusively on this server.
+                    Your account, stored only on this server.
                   </p>
                 </div>
 
                 <div className="kite-settings-card flex flex-wrap items-center justify-between gap-4 p-5">
                   <div className="flex items-center gap-4">
                     <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#F0A04B]/60 bg-[#F0A04B]/12 text-[17px] font-semibold text-white">
-                      {(status?.account.username?.charAt(0) || 'Z').toUpperCase()}
+                      {(accountName.charAt(0) || '?').toUpperCase()}
                     </div>
                     <div>
-                      <p className="text-[16px] font-semibold text-white">
-                        {status?.account.username ?? 'zouhair'}
-                      </p>
+                      <p className="text-[16px] font-semibold text-white">{accountName}</p>
                       <p className="text-[13px] text-white/50">
-                        Owner · Local account · Since {status?.account.createdAt ?? '2026-12-01'}
+                        {session?.username ?? status?.account.username} · Local account · Since{' '}
+                        {(session?.created_at ?? status?.account.createdAt ?? '').slice(0, 10)}
                       </p>
                     </div>
                   </div>
 
                   <span className="rounded-full border border-white/14 bg-white/[0.04] px-4 py-1.5 text-[13px] font-medium text-white/85">
-                    Local Admin
+                    {isAdmin ? 'Local Admin' : 'Member'}
                   </span>
                 </div>
+
+                {session && session.id !== 'preview' && <ChangePasswordCard />}
               </div>
             )}
 

@@ -69,6 +69,29 @@ describe('caramelApi auth', () => {
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
+  it('reports a lost session when a read gets 401 (the library needs a session)', async () => {
+    mockServer({
+      'GET /api/v1/users': () => json(401, UNAUTHORIZED),
+      'GET /api/v1/auth/me': () => json(401, UNAUTHORIZED),
+    });
+
+    await expect(caramelApi.listUsers()).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces the server's own error sentence", async () => {
+    const client = await import('./client');
+    mockServer({
+      'POST /api/v1/users': () => json(409, { code: 'conflict', error: 'this username is already taken' }),
+    });
+
+    const err = await caramelApi
+      .createUser({ username: 'maman', displayName: 'Maman', password: 'password-1', role: 'member' })
+      .catch((e: unknown) => e);
+    expect(client.apiErrorMessage(err, 'fallback')).toBe('this username is already taken');
+    expect(client.apiErrorMessage(new Error('x'), 'fallback')).toBe('fallback');
+  });
+
   it('keeps the user in place when the session is still valid (e.g. wrong current password)', async () => {
     mockServer({
       'POST /api/v1/account/password': () =>

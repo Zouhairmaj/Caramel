@@ -2,7 +2,7 @@
 
 use caramel_core::{
     Collection, CreditRole, HdrFormat, Library, LibraryKind, MediaFile, MediaItem, MediaKind,
-    MediaTrack, PersonCredit, TrackKind, User, WatchProgress,
+    MediaTrack, PersonCredit, TrackKind, User, UserRole, WatchProgress,
 };
 use caramel_scanner::ScanReport;
 use chrono::{DateTime, Utc};
@@ -71,12 +71,15 @@ impl AdminAccountDto {
         match user {
             Some(u) => Self {
                 username: u.username.clone(),
-                role: "Administrator",
+                role: match u.role {
+                    UserRole::Admin => "Administrator",
+                    UserRole::Member => "Member",
+                },
                 created_at: u.created_at.format("%Y-%m-%d").to_string(),
             },
             None => Self {
                 username: String::new(),
-                role: "Administrator",
+                role: "",
                 created_at: String::new(),
             },
         }

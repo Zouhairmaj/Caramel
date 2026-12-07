@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::auth::JellyfinUser;
 use super::dto::{UserDto, jf_date, jf_id};
 use super::{JELLYFIN_COMPAT_VERSION, server_id};
-use crate::auth::sign_session_token;
+use crate::auth::{ClientIp, issue_session_token, password_sign_in};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
@@ -166,6 +166,7 @@ fn field<'a>(body: &'a Value, names: &[&str]) -> Option<&'a str> {
 /// holds a SHA-1 hash of the password. `Pw` holds the clear password and always wins.
 pub async fn authenticate_by_name(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
@@ -177,12 +178,8 @@ pub async fn authenticate_by_name(
         return Err(ApiError::bad_request("username is required"));
     }
 
-    let user = state
-        .db
-        .authenticate_user(username, password)
-        .await?
-        .ok_or_else(|| ApiError::unauthorized("invalid username or password"))?;
-    let token = sign_session_token(&user, &state.secret)?;
+    let user = password_sign_in(&state, username, password, client_ip).await?;
+    let token = issue_session_token(&state, &user).await?;
     let sid = server_id(&state);
 
     Ok(Json(json!({

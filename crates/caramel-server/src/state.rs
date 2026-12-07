@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::auth::generate_secret;
+use crate::login_limit::LoginLimiter;
 
 /// Maximum number of parsed MKV [`HlsSession`] instances kept warm in memory.
 const HLS_SESSION_CACHE_CAPACITY: usize = 4;
@@ -65,6 +66,8 @@ pub struct AppState {
     pub hls_sessions: Arc<Mutex<HlsSessionCache>>,
     /// Path of the rotating log file, when the server writes one (`CARAMEL_LOG_FILE`).
     pub log_file: Option<PathBuf>,
+    /// Failed sign-in counter (web and Jellyfin logins share it).
+    pub login_limiter: Arc<LoginLimiter>,
 }
 
 impl AppState {
@@ -84,6 +87,7 @@ impl AppState {
             watcher,
             hls_sessions: Arc::new(Mutex::new(HlsSessionCache::default())),
             log_file: None,
+            login_limiter: Arc::new(LoginLimiter::default()),
         }
     }
 
