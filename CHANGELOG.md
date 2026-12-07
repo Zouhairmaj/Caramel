@@ -3,6 +3,20 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 7 — 2026-12-07 — Caramel 0.2.0 bêta 7
+
+Version 0.2.0 bêta 7 de Caramel.
+
+### Nouveautés
+
+- Per-session Night Mode / Clear Dialogue virtual audio track (CAR-89) (#108)
+- Extract DTS 5.1 Core on the fly from DTS-HD MA / DTS:X (CAR-88) (#107)
+- On-the-fly Dolby Vision sanitizer (L5 crop, CMv4.0 -> CMv2.9, HDR10 fallback) (CAR-87) (#105)
+
+### Améliorations
+
+- Zero-spinup HDD pre-wake, SQLite MKV Cues cache & 4K ring buffer (CAR-90) (#106)
+
 ## 0.2.0 bêta 6 — 2026-12-07 — Parcourir par genre, badges Dolby Atmos et HDR10+ sur les écrans Dolby Vision
 
 Retrouvez films et séries par genre, voyez lesquels ont du Dolby Atmos ou du HDR10+, et lisez les films HDR10+ sur les écrans qui ne connaissent que le Dolby Vision.
