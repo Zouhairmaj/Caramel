@@ -483,7 +483,7 @@ async fn serves_embedded_fonts_pgs_and_ass_over_http() {
     assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "font/ttf");
     assert_eq!(
         headers.get(header::CACHE_CONTROL).unwrap(),
-        "public, max-age=31536000, immutable"
+        "private, max-age=86400"
     );
     assert_eq!(body, ttf_bytes);
 

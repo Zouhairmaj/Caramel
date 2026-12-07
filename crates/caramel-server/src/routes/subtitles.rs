@@ -358,7 +358,9 @@ pub async fn serve_embedded_font(
         .header(header::CONTENT_TYPE, content_type)
         .header(
             header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=31536000, immutable"),
+            // `private`: the route needs a session, so shared caches must not keep it. One day
+            // rather than `immutable`: a re-encoded MKV keeps the same file id and font URL.
+            HeaderValue::from_static("private, max-age=86400"),
         )
         .body(Body::from(font.bytes))
         .map_err(|err| ApiError::internal(format!("failed to build font response: {err}")))

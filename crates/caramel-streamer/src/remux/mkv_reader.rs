@@ -968,10 +968,15 @@ impl MkvIndex {
         let mut data = prefix.to_vec();
         data.extend_from_slice(&block[consumed + 3..]);
         if zlib_compressed {
-            let mut decoder = flate2::read::ZlibDecoder::new(data.as_slice()).take(MAX_BLOCK_BYTES);
+            // Read one byte past the limit so an oversized frame is rejected instead of
+            // silently truncated; a frame that fails to inflate is dropped, never passed on
+            // still compressed.
+            let mut decoder =
+                flate2::read::ZlibDecoder::new(data.as_slice()).take(MAX_BLOCK_BYTES + 1);
             let mut decompressed = Vec::new();
-            if decoder.read_to_end(&mut decompressed).is_ok() {
-                data = decompressed;
+            match decoder.read_to_end(&mut decompressed) {
+                Ok(n) if (n as u64) <= MAX_BLOCK_BYTES => data = decompressed,
+                _ => return,
             }
         }
         out.push((start_ns, duration_ns, data));
