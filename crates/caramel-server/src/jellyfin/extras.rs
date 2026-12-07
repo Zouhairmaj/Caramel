@@ -286,6 +286,21 @@ pub async fn user_item_data(
     Ok(Json(UserItemDataDto::from_progress(id, progress.as_ref())))
 }
 
+/// `POST|DELETE /Users/{user_id}/FavoriteItems/{id}` — favorites are not persisted yet;
+/// return current `UserItemData` (`200 OK`) instead of `404` so clients stay clean.
+pub async fn user_favorite_item(
+    State(state): State<AppState>,
+    JellyfinUser(user): JellyfinUser,
+    AxumPath((_user_id, id)): AxumPath<(String, String)>,
+) -> ApiResult<Json<UserItemDataDto>> {
+    user_item_data(State(state), JellyfinUser(user), AxumPath(id)).await
+}
+
+/// `GET /System/Configuration` and `GET /System/Configuration/{key}` — minimal valid JSON object.
+pub async fn empty_object(JellyfinUser(_user): JellyfinUser) -> Json<Value> {
+    Json(json!({}))
+}
+
 /// `GET /LiveTv/Info` — Live TV is not offered: no service, disabled.
 pub async fn live_tv_info(JellyfinUser(_user): JellyfinUser) -> Json<Value> {
     Json(json!({ "Services": [], "IsEnabled": false, "EnabledUsers": [] }))

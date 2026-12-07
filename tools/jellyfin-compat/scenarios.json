@@ -1091,15 +1091,11 @@
  },
  {
   "method": "POST",
-  "path": "/UserFavoriteItems/{movie}",
-  "caramelStatus": 404,
-  "why": "favorites are not offered yet"
+  "path": "/UserFavoriteItems/{movie}"
  },
  {
   "method": "DELETE",
-  "path": "/UserFavoriteItems/{movie}",
-  "caramelStatus": 404,
-  "why": "favorites are not offered yet"
+  "path": "/UserFavoriteItems/{movie}"
  },
  {
   "method": "POST",

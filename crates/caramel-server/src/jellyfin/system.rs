@@ -20,14 +20,23 @@ use crate::state::AppState;
 
 const SERVER_NAME: &str = "Caramel";
 
-/// `http://host:port` as seen by the client, for `LocalAddress`.
+/// `http://host:port` (or `https://…` behind an HTTPS reverse proxy / Tailscale Funnel)
+/// as seen by the client, for `LocalAddress`.
 fn local_address(headers: &HeaderMap) -> String {
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|s| s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http"))
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "http".to_owned());
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .filter(|h| !h.is_empty() && !h.contains(['/', ' ', '\\']))
         .unwrap_or("localhost");
-    format!("http://{host}")
+    format!("{scheme}://{host}")
 }
 
 fn public_info(state: &AppState, headers: &HeaderMap) -> Value {

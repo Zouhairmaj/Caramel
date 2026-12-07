@@ -355,7 +355,8 @@ impl MediaSourceDto {
             ignore_index: false,
             gen_pts_input: false,
             supports_direct_play: true,
-            supports_direct_stream: true,
+            // DirectStream in Jellyfin requires a TranscodingUrl; Caramel serves static Direct Play only.
+            supports_direct_stream: false,
             supports_transcoding: false,
             requires_opening: false,
             requires_closing: false,
