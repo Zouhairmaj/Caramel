@@ -3,6 +3,19 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.1.0 bêta 13 — 2026-12-07 — Un accueil qui propose ce que vous n'avez pas vu, et plus de films en double
+
+La grande bannière et la nouvelle rangée « Discover » ignorent les titres déjà vus, et un film renommé par TMDB n'apparaît plus deux fois.
+
+### Nouveautés
+
+- La grande bannière en haut de l'accueil ne montre plus les films terminés ni les séries dont tous les épisodes sont vus. Les titres en cours restent en premier. (#71)
+- « Recently Added » devient « Discover » : films et séries mélangés, choisis dans toute la bibliothèque, les mieux notés d'abord, sans ceux déjà vus. La rangée se met à jour dès qu'un titre est marqué vu ou non vu. « New Movies » et « New TV Shows » restent triés par date d'ajout. (#71, #72)
+
+### Corrections
+
+- Un film ou une série renommé par TMDB (par exemple « Avatar Fire And Ash » devenu « Avatar: Fire and Ash ») n'apparaît plus deux fois après un nouveau scan, et le doublon vide laissé par les versions précédentes est supprimé au scan suivant. (#73)
+
 ## 0.1.0 bêta 12 — 2026-12-06 — Un badge « déjà vu » sur les affiches, et « Continuer » garde votre position
 
 Les affiches portent une coche une fois le titre vu, et un film arrêté dans Infuse apparaît maintenant dans « Continuer ».
