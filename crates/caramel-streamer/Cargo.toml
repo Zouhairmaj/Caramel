@@ -11,9 +11,11 @@ caramel-probe = { path = "../caramel-probe" }
 dolby_vision.workspace = true
 filmcraft-ac3.workspace = true
 opus-pure.workspace = true
+oxideav-dts.workspace = true
 symphonia.workspace = true
 tokio = { workspace = true, default-features = false, features = ["fs", "io-util", "rt", "sync"] }
 tokio-util.workspace = true
+truehd.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

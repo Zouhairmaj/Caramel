@@ -1,5 +1,7 @@
 //! On-the-fly pure-Rust audio conversion to Opus (`CAR-89`):
 //! - AC-3 / E-AC-3 → Opus (5.1 or Night Mode 2.0) via `filmcraft-ac3`
+//! - DTS (the 5.1 Core of DTS, DTS-HD MA and DTS:X) → Opus via `oxideav-dts`
+//! - Dolby TrueHD / TrueHD Atmos (its 5.1 presentation) → Opus via `truehd`
 //! - AAC, FLAC, MP3, Vorbis, PCM → Night Mode 2.0 Opus via `symphonia`
 //! - Opus → Night Mode 2.0 Opus via `opus-pure`
 //!
@@ -424,12 +426,22 @@ pub struct AudioSourceConfig {
     pub sample_rate: u32,
     pub channels: u16,
     pub bit_depth: Option<u16>,
+    /// Timestamp of the track's first frame, for codecs whose frames do not last a whole number
+    /// of milliseconds (DTS: 512 samples, TrueHD: 1/1200 s). Matroska rounds their timestamps
+    /// to the millisecond, so a segment anchored on its first frame's timestamp could start up
+    /// to half a millisecond off and click against its neighbour. With an origin, each frame's
+    /// position is snapped to the exact frame grid that starts there.
+    pub timeline_origin_ns: Option<u64>,
 }
 
 /// Multi-codec pure-Rust audio decoder backend (`CAR-89`).
 enum AudioDecoderBackend {
     /// AC-3 / E-AC-3 via `filmcraft-ac3`.
     Ac3(Box<filmcraft_ac3::Decoder>),
+    /// DTS Core (also the core of DTS-HD MA / DTS:X) via `oxideav-dts`.
+    Dts(Box<DtsCoreBackend>),
+    /// Dolby TrueHD via `truehd`.
+    TrueHd(Box<TrueHdBackend>),
     /// AAC, FLAC, MP3, Vorbis, PCM via `symphonia`.
     Symphonia {
         decoder: Box<dyn AudioDecoder>,
@@ -449,6 +461,8 @@ impl AudioDecoderBackend {
             MkvCodec::Ac3 | MkvCodec::Eac3 => {
                 Ok(Self::Ac3(Box::new(filmcraft_ac3::Decoder::new())))
             }
+            MkvCodec::Dts => Ok(Self::Dts(Box::default())),
+            MkvCodec::TrueHd => Ok(Self::TrueHd(Box::new(TrueHdBackend::new(source.channels)?))),
             MkvCodec::Opus => {
                 let (channels, mapping_family) =
                     parse_opus_config(&source.codec_private, source.channels);
@@ -494,6 +508,8 @@ impl AudioDecoderBackend {
     fn decode_packet(&mut self, data: &[u8]) -> Option<(Vec<Vec<f32>>, SourceLayout, u32)> {
         match self {
             Self::Ac3(decoder) => decode_ac3_access_unit(decoder, data),
+            Self::Dts(backend) => backend.decode(data),
+            Self::TrueHd(backend) => backend.decode(data),
             Self::Symphonia {
                 decoder,
                 planar_scratch,
@@ -536,6 +552,155 @@ impl AudioDecoderBackend {
                 Some((chans, layout, OPUS_SAMPLE_RATE))
             }
         }
+    }
+}
+
+/// Full scale of the DTS Core decoder's `i32` output (same as FFmpeg's `s32`).
+const DTS_FULL_SCALE: f32 = 2_147_483_648.0;
+/// Full scale of the TrueHD decoder's `i32` output (24-bit samples).
+const TRUEHD_FULL_SCALE: f32 = 8_388_608.0;
+
+/// DTS Core decoder. Matroska `A_DTS` blocks hold one Core frame, followed in DTS-HD MA and
+/// DTS:X by an extension substream that is skipped: only the backward-compatible 5.1 Core is
+/// decoded. The decoder keeps its filter state from frame to frame and is rebuilt when the
+/// channel count changes.
+#[derive(Default)]
+struct DtsCoreBackend {
+    decoder: Option<oxideav_dts::CoreStreamDecoder>,
+}
+
+impl DtsCoreBackend {
+    fn decode(&mut self, packet: &[u8]) -> Option<(Vec<Vec<f32>>, SourceLayout, u32)> {
+        let core = crate::remux::dts::extract_dts_core(packet)?;
+        let info = crate::remux::dts::parse_core_header(core)?;
+        let header = oxideav_dts::parse_frame_header(core).ok()?;
+        let primary = usize::from(header.channel_count()?);
+        let (order, layout) = dts_wav_order(info.amode, info.lfe_present)?;
+        let samples = info.samples_per_frame as usize;
+        if self
+            .decoder
+            .as_ref()
+            .is_none_or(|d| d.channel_count() != primary)
+        {
+            self.decoder = Some(oxideav_dts::CoreStreamDecoder::new(primary));
+        }
+        let decoder = self.decoder.as_mut()?;
+        let decoded = decoder.decode_frame(core, &header).ok().and_then(|planes| {
+            let lfe = decoder.take_last_lfe_pcm();
+            (planes.len() == primary).then_some((planes, lfe))
+        });
+        let Some((mut planes, lfe)) = decoded else {
+            // Corrupt frame: silence of the right length keeps the timeline, and the filter
+            // state starts over.
+            self.decoder = None;
+            return Some((
+                vec![vec![0.0; samples]; order.len()],
+                layout,
+                info.sample_rate,
+            ));
+        };
+        if layout.lfeon {
+            planes.push(lfe);
+        }
+        // The downmix indexes every plane up to the first one's length.
+        let length = planes.first().map_or(samples, Vec::len);
+        for plane in &mut planes {
+            plane.resize(length, 0);
+        }
+        let chans = order
+            .iter()
+            .map(|&i| {
+                planes.get(i).map_or_else(
+                    || vec![0.0; samples],
+                    |p| p.iter().map(|&v| v as f32 / DTS_FULL_SCALE).collect(),
+                )
+            })
+            .collect();
+        Some((chans, layout, info.sample_rate))
+    }
+}
+
+/// For a DTS `AMODE` (ETSI TS 102 114 Table 5-4), the decoder planes to take, in WAV order
+/// (`L R [C] [LFE] [surrounds]`), and the matching AC-3 style layout. The decoder emits the
+/// primary channels in transmission order, then the LFE plane, which is pushed last.
+/// Arrangements beyond 5 channels (`AMODE` > 9) return `None`.
+fn dts_wav_order(amode: u8, lfe: bool) -> Option<(Vec<usize>, SourceLayout)> {
+    let (mut order, acmod, lfe_at): (Vec<usize>, u8, usize) = match amode {
+        0 => (vec![0], 1, 1),             // C
+        1..=4 => (vec![0, 1], 2, 2),      // A B / L R / L+R L-R / Lt Rt
+        5 => (vec![1, 2, 0], 3, 3),       // C L R
+        6 => (vec![0, 1, 2], 4, 2),       // L R S
+        7 => (vec![1, 2, 0, 3], 5, 3),    // C L R S
+        8 => (vec![0, 1, 2, 3], 6, 2),    // L R SL SR
+        9 => (vec![1, 2, 0, 3, 4], 7, 3), // C L R SL SR
+        _ => return None,
+    };
+    let primary = order.len();
+    if lfe {
+        order.insert(lfe_at, primary);
+    }
+    Some((order, SourceLayout { acmod, lfeon: lfe }))
+}
+
+/// Dolby TrueHD decoder. A 5.1, 7.1 or Atmos stream also carries a 6-channel presentation:
+/// that one is decoded (it is the cheapest that keeps the 5.1 mix), stereo streams use their
+/// 2-channel presentation. Decoding starts at the first major sync, a few milliseconds into a
+/// segment's warm-up audio.
+struct TrueHdBackend {
+    decoder: truehd::process::stream::StreamDecoder,
+    presentation: usize,
+}
+
+impl TrueHdBackend {
+    fn new(container_channels: u16) -> CaramelResult<Self> {
+        let presentation = if container_channels > 2 { 1 } else { 0 };
+        let decoder = truehd::process::stream::StreamDecoder::for_presentation(presentation)
+            .map_err(|err| CaramelError::Internal(format!("TrueHD decoder setup failed: {err}")))?;
+        Ok(Self {
+            decoder,
+            presentation,
+        })
+    }
+
+    fn decode(&mut self, packet: &[u8]) -> Option<(Vec<Vec<f32>>, SourceLayout, u32)> {
+        let frames = match self.decoder.push_bytes(packet) {
+            Ok(frames) => frames,
+            Err(_) => {
+                // An error is final until `reset`: start again at the next major sync.
+                self.decoder.reset();
+                return None;
+            }
+        };
+        let mut planes: Vec<Vec<f32>> = Vec::new();
+        let mut sample_rate = 0;
+        for frame in &frames {
+            let Some(presentation) = frame.presentations.get(self.presentation) else {
+                continue;
+            };
+            let decoded = presentation.decoded;
+            if decoded.is_duplicate || decoded.channel_count == 0 {
+                continue;
+            }
+            let channels = decoded.channel_count.min(16);
+            if planes.len() != channels {
+                // First access unit, or a layout change inside this packet: keep the latest.
+                planes = vec![Vec::with_capacity(decoded.sample_length * frames.len()); channels];
+            }
+            sample_rate = decoded.sampling_frequency;
+            let length = decoded.sample_length.min(decoded.pcm_data.len());
+            for row in &decoded.pcm_data[..length] {
+                for (plane, &sample) in planes.iter_mut().zip(row.iter()) {
+                    plane.push(sample as f32 / TRUEHD_FULL_SCALE);
+                }
+            }
+        }
+        if planes.first().is_none_or(Vec::is_empty) {
+            return None;
+        }
+        let count = u16::try_from(planes.len()).unwrap_or(2);
+        let (chans, layout) =
+            normalize_symphonia_channels(&planes, &symphonia_channels_for_count(count));
+        Some((chans, layout, sample_rate))
     }
 }
 
@@ -1062,6 +1227,10 @@ pub fn transcode_segment(
         OPUS_SAMPLE_RATE
     };
 
+    // How far each frame's timestamp is from where the decoded audio puts it, and the length of
+    // a frame on the source's grid (see [`AudioSourceConfig::timeline_origin_ns`]).
+    let mut rounding: Vec<i64> = Vec::new();
+    let mut grid_unit = 0u64;
     for frame in frames {
         let Some((chans, src_layout, frame_sr)) = decoder.decode_packet(&frame.data) else {
             continue;
@@ -1077,20 +1246,40 @@ pub fn transcode_segment(
         let at = (u128::from(frame.pts_ns) * u128::from(active_sr) / 1_000_000_000) as u64;
         let start = *raw_start_sample.get_or_insert(at);
         let cursor = start + (raw_pcm.len() / ch) as u64;
-        if at > cursor + frame_samples / 2 {
+        // Matroska timestamps are rounded to the millisecond: allow that much jitter (TrueHD
+        // access units last less than a millisecond).
+        let tolerance = (frame_samples / 2).max(u64::from(active_sr) / 500);
+        if at > cursor + tolerance {
             // Gap in the source timeline: keep it as silence so the grid stays in sync.
             let gap = (at - cursor) as usize * ch;
             raw_pcm.resize(raw_pcm.len() + gap, 0.0);
+        } else if source.timeline_origin_ns.is_some() {
+            rounding.push(at as i64 - cursor as i64);
         }
+        grid_unit = if source.codec == MkvCodec::TrueHd {
+            // A TrueHD access unit holds 40 samples at 44.1 / 48 kHz, 80 at 88.2 / 96 kHz…;
+            // a Matroska block may hold several of them.
+            let base = if active_sr.is_multiple_of(44_100) {
+                44_100
+            } else {
+                48_000
+            };
+            40 * u64::from(active_sr) / base
+        } else {
+            frame_samples
+        };
         if night_mode && layout.channels == 2 {
             push_night_mode_stereo(&mut raw_pcm, &chans, src_layout);
         } else {
             push_interleaved(&mut raw_pcm, &chans, src_layout, layout);
         }
     }
-    let Some(raw_start) = raw_start_sample else {
+    let Some(mut raw_start) = raw_start_sample else {
         return Ok(Vec::new());
     };
+    if let Some(origin_ns) = source.timeline_origin_ns {
+        raw_start = grid_start(raw_start, &mut rounding, origin_ns, active_sr, grid_unit);
+    }
     let (mut pcm, pcm_start) = if active_sr == OPUS_SAMPLE_RATE {
         (raw_pcm, raw_start)
     } else {
@@ -1166,6 +1355,30 @@ pub fn transcode_segment(
         }
     }
     Ok(out)
+}
+
+/// Exact start, in samples, of audio whose first frame was placed at `first_at` from its rounded
+/// timestamp. `rounding` holds, for every frame, its timestamp minus its position in the decoded
+/// audio: their median is the first frame's own rounding error, and the corrected start is then
+/// snapped to the grid of `grid`-sample frames that begins at `origin_ns`.
+fn grid_start(
+    first_at: u64,
+    rounding: &mut [i64],
+    origin_ns: u64,
+    sample_rate: u32,
+    grid: u64,
+) -> u64 {
+    let origin = (u128::from(origin_ns) * u128::from(sample_rate) / 1_000_000_000) as u64;
+    if grid == 0 || rounding.is_empty() {
+        return first_at;
+    }
+    rounding.sort_unstable();
+    let estimate = first_at.saturating_add_signed(rounding[rounding.len() / 2]);
+    if estimate < origin {
+        return first_at;
+    }
+    let index = (estimate - origin + grid / 2) / grid;
+    origin + index * grid
 }
 
 /// Decodes the primary syncframe of one Matroska AC-3 / E-AC-3 access unit. A frame that fails to
@@ -1442,6 +1655,7 @@ mod tests {
             sample_rate: sr,
             channels: 2,
             bit_depth: Some(16),
+            timeline_origin_ns: None,
         };
         let out = transcode_segment(&frames, 2, &source, &OpusLayout::stereo(), 0, 200, true)
             .expect("PCM 44.1 kHz Night Mode transcode must succeed");
@@ -1487,6 +1701,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 1,
             bit_depth: Some(16),
+            timeline_origin_ns: None,
         };
         let mono_out = transcode_segment(
             &mono_frames,
@@ -1534,6 +1749,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 6,
             bit_depth: None,
+            timeline_origin_ns: None,
         };
         let out = transcode_segment(&frames, 2, &source, &OpusLayout::stereo(), 0, 160, true)
             .expect("Opus 5.1 Night Mode transcode must succeed");
@@ -1580,5 +1796,49 @@ mod tests {
         // dOps (MP4 Opus)
         let dops = OpusLayout::for_source(7, true).dops();
         assert_eq!(parse_opus_config(&dops, 2), (6, 1));
+    }
+
+    #[test]
+    fn dts_amode_9_with_lfe_maps_to_wav_51() {
+        // Decoder planes: C L R SL SR, then LFE pushed last (index 5).
+        let (order, layout) = dts_wav_order(9, true).unwrap();
+        assert_eq!(order, vec![1, 2, 0, 5, 3, 4]);
+        assert_eq!(
+            layout,
+            SourceLayout {
+                acmod: 7,
+                lfeon: true
+            }
+        );
+        let (order, layout) = dts_wav_order(2, false).unwrap();
+        assert_eq!(order, vec![0, 1]);
+        assert_eq!(
+            layout,
+            SourceLayout {
+                acmod: 2,
+                lfeon: false
+            }
+        );
+        assert!(dts_wav_order(12, true).is_none());
+    }
+
+    #[test]
+    fn grid_start_cancels_millisecond_rounding() {
+        // TrueHD at 48 kHz: 40-sample access units, timestamps rounded to the ms. Access unit
+        // 4 really starts at 160 samples (3.33 ms) but its timestamp says 3 ms (144 samples).
+        let true_starts: Vec<u64> = (4..400).map(|k| k * 40).collect();
+        let rounded: Vec<u64> = true_starts
+            .iter()
+            .map(|&s| ((s as f64 / 48.0).round() * 48.0) as u64)
+            .collect();
+        let first_at = rounded[0];
+        let mut rounding: Vec<i64> = rounded
+            .iter()
+            .zip(&true_starts)
+            .map(|(&at, &t)| at as i64 - (first_at + (t - true_starts[0])) as i64)
+            .collect();
+        assert_eq!(grid_start(first_at, &mut rounding, 0, 48_000, 40), 160);
+        // No origin information: unchanged.
+        assert_eq!(grid_start(144, &mut [], 0, 48_000, 40), 144);
     }
 }
