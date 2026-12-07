@@ -281,6 +281,69 @@ impl Mp4Index {
         frames.sort_by_key(|&(slot, i, _)| (slot, i));
         Ok(frames.into_iter().map(|(_, _, f)| f).collect())
     }
+
+    /// Seeks directly to the nearest keyframe (sync sample) at or before `ts_ms` (or the first
+    /// sync sample if `ts_ms` precedes it) for `track_number`, reading ONLY that single sample.
+    pub fn read_nearest_keyframe<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        track_number: u64,
+        ts_ms: u64,
+    ) -> CaramelResult<Option<MkvFrame>> {
+        let Some(track) = self.samples.iter().find(|t| t.track_number == track_number) else {
+            return Ok(None);
+        };
+        if track.samples.is_empty() {
+            return Ok(None);
+        }
+
+        // Find the last sync sample with pts_ms <= ts_ms, or fall back to the first sync sample.
+        let mut best: Option<(usize, u64)> = None;
+        let mut first_sync: Option<usize> = None;
+        for (i, s) in track.samples.iter().enumerate() {
+            if !s.sync {
+                continue;
+            }
+            if first_sync.is_none() {
+                first_sync = Some(i);
+            }
+            let pts = track.pts_ms(s);
+            if pts <= ts_ms && best.is_none_or(|(_, best_pts)| pts >= best_pts) {
+                best = Some((i, pts));
+            }
+        }
+        let Some(idx) = best.map(|(i, _)| i).or(first_sync) else {
+            return Ok(None);
+        };
+
+        let s = track.samples[idx];
+        const MAX_SAMPLE_BYTES: u32 = 32 * 1024 * 1024;
+        if s.size == 0 || s.size > MAX_SAMPLE_BYTES {
+            return Err(CaramelError::Validation(
+                "MP4 keyframe sample size is out of bounds".into(),
+            ));
+        }
+        if s.offset
+            .checked_add(u64::from(s.size))
+            .is_none_or(|end| end > self.file_size)
+        {
+            return Err(CaramelError::Validation(
+                "MP4 sample points past end of file".into(),
+            ));
+        }
+        reader.seek(SeekFrom::Start(s.offset))?;
+        let mut data = vec![0u8; s.size as usize];
+        reader.read_exact(&mut data)?;
+
+        Ok(Some(MkvFrame {
+            track_number: track.track_number,
+            kind: track.kind,
+            pts_ns: track.pts_ns(&s),
+            duration_ns: track.duration_ns(idx),
+            is_keyframe: true,
+            data,
+        }))
+    }
 }
 
 /// Decode-order range of a video track for a segment window (see [`Mp4Index::read_frames`]).

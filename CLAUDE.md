@@ -22,6 +22,8 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `filmcraft-ac3` | `0.9.0` | Décodeur AC-3/E-AC-3 Rust pur, zéro `unsafe`, vérifié le 6/12/2026 (MSRV 1.95) | 2027-03 |
 | `opus-pure` | `0.2.6` | Encodeur & décodeur Opus Rust pur (multistream 5.1), zéro dépendance, vérifié le 6/12/2026 (MSRV 1.88) | 2027-03 |
 | `symphonia` | `0.6.1` | Décodeurs audio Rust pur (AAC, FLAC, MP3, Vorbis, PCM), zéro `unsafe`, vérifié le 7/12/2026 (MSRV 1.85) | 2027-03 |
+| `rust_h264` | `0.6.1` | Décodeur H.264/AVC Rust pur (8/10-bit), 0 dépendance par défaut, vérifié le 7/12/2026 (MSRV 1.89) | 2027-03 |
+| `rust_h265` | `0.4.1` | Décodeur H.265/HEVC Rust pur (Main & Main 10 10-bit), 0 dépendance, vérifié le 7/12/2026 (MSRV 1.88) | 2027-03 |
 | `ttf-parser` | `0.25.1` | Parser TrueType/OpenType Rust pur, zéro dépendance, vérifié le 7/12/2026 (MSRV 1.63) | 2027-03 |
 | `libpgs` | `0.6.0` | Extraction & décodage RLE sous-titres Blu-ray PGS (`.sup`) Rust pur, vérifié le 7/12/2026 | 2027-03 |
 | `flate2` | `1.1.11` | Décompression zlib (`miniz_oxide` Rust pur) pour pistes MKV compressées, vérifié le 7/12/2026 (MSRV 1.67) | 2027-03 |

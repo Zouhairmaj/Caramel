@@ -79,6 +79,10 @@ pub fn build_router(state: AppState) -> Router {
         // Media, Home, Search, Collections, Progress
         .route("/media", get(routes::media::list_media))
         .route("/media/{id}", get(routes::media::get_media_detail))
+        .route(
+            "/media/{id}/thumbnail",
+            get(routes::trickplay::media_thumbnail),
+        )
         .route("/media/{id}/progress", put(routes::media::update_progress))
         .route(
             "/media/{id}/segments",

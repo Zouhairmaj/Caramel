@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use caramel_db::Database;
 use caramel_scanner::LibraryWatcher;
-use caramel_streamer::HlsSession;
+use caramel_streamer::{HlsSession, TrickplayCache};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
@@ -17,6 +17,9 @@ use crate::prewake::HddPreWaker;
 
 /// Maximum number of parsed MKV [`HlsSession`] instances kept warm in memory.
 const HLS_SESSION_CACHE_CAPACITY: usize = 4;
+/// Maximum number of concurrent pure-Rust keyframe decodes for scrubbing thumbnails (`CAR-71`),
+/// keeping NAS CPU free for active streaming sessions.
+pub const MAX_CONCURRENT_TRICKPLAY_DECODES: usize = 1;
 
 /// Dolby Vision processing mode for a cached [`HlsSession`] (`CAR-12`, `CAR-86`, `CAR-87`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -128,6 +131,14 @@ pub struct AppState {
     pub password_checks: Arc<Semaphore>,
     /// Predictive NAS HDD pre-wake coordinator triggered on single-item detail pages.
     pub prewake: Arc<HddPreWaker>,
+    /// Bounded in-memory LRU cache of decoded scrubbing thumbnails (`CAR-71`, ~2–3 MiB max RAM).
+    pub trickplay_cache: Arc<Mutex<TrickplayCache>>,
+    /// Concurrency cap (1) for on-demand keyframe thumbnail decoding so scrubbing never starves streaming.
+    pub trickplay_permits: Arc<Semaphore>,
+    /// File whose thumbnails are being prepared in the background (only one at a time).
+    pub trickplay_warm_target: Arc<std::sync::Mutex<Option<crate::routes::trickplay::WarmTarget>>>,
+    /// One background thumbnail decode at a time, separate from on-demand decodes.
+    pub trickplay_warm_permit: Arc<Semaphore>,
     /// TheIntroDB API base URL ("Skip Intro" timestamps, CAR-26). Tests point it at a closed
     /// local port so they never reach the network.
     pub introdb_url: Arc<str>,
@@ -153,6 +164,10 @@ impl AppState {
             login_limiter: Arc::new(LoginLimiter::default()),
             password_checks: Arc::new(Semaphore::new(MAX_CONCURRENT_PASSWORD_CHECKS)),
             prewake: Arc::new(HddPreWaker::default()),
+            trickplay_cache: Arc::new(Mutex::new(TrickplayCache::default())),
+            trickplay_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_TRICKPLAY_DECODES)),
+            trickplay_warm_target: Arc::new(std::sync::Mutex::new(None)),
+            trickplay_warm_permit: Arc::new(Semaphore::new(1)),
             introdb_url: Arc::from(caramel_metadata::DEFAULT_INTRODB_BASE_URL),
         }
     }
