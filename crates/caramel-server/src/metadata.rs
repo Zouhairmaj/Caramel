@@ -398,9 +398,32 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
 /// stored, without a library scan: one TMDB lookup per title, once. Meant to run in the
 /// background when the server starts and when the TMDB key changes.
 ///
-/// It does not take the library scan lock: it only writes a title's genres and its
-/// "looked up" marker, never a media item read earlier, so a scan can run at the same time.
+/// It does not take the library scan lock, so a scan never waits for it: a title found
+/// without genre is only marked as looked up (genres saved meanwhile by a scan are kept).
+/// Only one run at a time: a second call waits for the first to end.
 pub async fn backfill_genres_for_all_libraries(db: &Database, data_dir: &Path) {
+    let _run = genre_backfill_lock().lock().await;
+    run_genre_backfill(db, data_dir).await;
+}
+
+/// After a TMDB key change: ask again for the titles left without genre, then run the
+/// backfill. Waits for a running backfill first, so a run started with the old key cannot
+/// mark those titles again behind this one.
+pub async fn restart_genre_backfill_after_key_change(db: &Database, data_dir: &Path) {
+    let _run = genre_backfill_lock().lock().await;
+    if let Err(err) = db.reset_genre_sync_for_items_without_genres().await {
+        warn!(error = %err, "failed to reset the genre lookup markers");
+    }
+    run_genre_backfill(db, data_dir).await;
+}
+
+/// Serialises the genre backfills of the whole server (not the library scan lock).
+fn genre_backfill_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn run_genre_backfill(db: &Database, data_dir: &Path) {
     let libraries = match db.list_libraries().await {
         Ok(list) => list,
         Err(err) => {
@@ -579,17 +602,21 @@ async fn backfill_genres(
                     error = %redact_secrets(&err.to_string()),
                     "TMDB genre lookup failed"
                 );
+                if matches!(err, CaramelError::Auth(_)) {
+                    return GenreLookup::TmdbRefused;
+                }
                 record_negative_cache(item.id, NegativeCacheKind::Genres);
-                return if matches!(err, CaramelError::Auth(_)) {
-                    GenreLookup::TmdbRefused
-                } else {
-                    GenreLookup::TmdbFailed
-                };
+                return GenreLookup::TmdbFailed;
             }
         }
     }
 
-    match db.replace_media_genres(item.id, &genres).await {
+    let saved = if genres.is_empty() {
+        db.mark_genres_looked_up(item.id).await
+    } else {
+        db.replace_media_genres(item.id, &genres).await
+    };
+    match saved {
         Ok(()) if genres.is_empty() => GenreLookup::NoGenre,
         Ok(()) => GenreLookup::Saved,
         Err(err) => {
@@ -996,6 +1023,9 @@ async fn persist_resolved_metadata(
     );
     if !resolved.genres.is_empty() || tmdb_answered {
         db.replace_media_genres(item.id, &resolved.genres).await?;
+    } else {
+        // The title may just have got its TMDB id from a local `.nfo`: ask again.
+        db.clear_genre_sync_if_no_genres(item.id).await?;
     }
 
     if !resolved.credits.is_empty() {

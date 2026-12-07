@@ -1012,6 +1012,31 @@ impl Database {
         Ok(out)
     }
 
+    /// Remember that a title's genres were looked up and none was found, without touching
+    /// its genres: a title whose genres were saved in the meantime keeps them.
+    pub async fn mark_genres_looked_up(&self, media_item_id: Uuid) -> CaramelResult<()> {
+        sqlx::query("UPDATE media_items SET genres_synced = 1 WHERE id = ?1 AND genres_synced = 0")
+            .bind(media_item_id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// Ask for a title's genres again at the next genre backfill, unless it has some.
+    pub async fn clear_genre_sync_if_no_genres(&self, media_item_id: Uuid) -> CaramelResult<()> {
+        sqlx::query(
+            "UPDATE media_items SET genres_synced = 0 \
+             WHERE id = ?1 AND genres_synced = 1 \
+               AND NOT EXISTS (SELECT 1 FROM media_genres g WHERE g.media_item_id = media_items.id)",
+        )
+        .bind(media_item_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
     /// How many movies and series of a library never had their genres looked up.
     pub async fn count_library_items_without_genre_sync(
         &self,

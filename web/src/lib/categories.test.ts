@@ -86,6 +86,7 @@ describe('category helpers', () => {
     expect(genreSlug(' Comédie ')).toBe('comedie');
     expect(genreSlug('Sci-Fi & Fantasy')).toBe('sci-fi-fantasy');
     expect(genreSlug('Драма')).toBe('драма');
+    expect(genreSlug('ドラマ')).toBe('ドラマ');
   });
 
   it('finds the titles of a category and its three best posters', () => {

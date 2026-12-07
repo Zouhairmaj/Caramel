@@ -203,12 +203,8 @@ impl<'s> Catalog<'s> {
                     .collect()
             })
             .unwrap_or_default();
-        if q.get("genres").is_none() && q.get("genreids").is_none() {
-            return Ok(());
-        }
         if names.is_empty() && ids.is_empty() {
-            // Only separators (`Genres=|`): no genre asked for, so no title matches.
-            items.clear();
+            // No genre asked for (`Genres=|` included): no filter, as in Jellyfin.
             return Ok(());
         }
         let genres = self.ensure_genres().await?;
