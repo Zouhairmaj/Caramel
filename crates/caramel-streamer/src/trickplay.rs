@@ -28,6 +28,8 @@ use uuid::Uuid;
 use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvIndex, MkvTrack};
 use crate::remux::mp4_reader::Mp4Index;
 
+/// Spacing of the scrubbing thumbnail grid: one image per 10 s of video.
+pub const TRICKPLAY_INTERVAL_SECS: u64 = 10;
 /// Default scrubbing thumbnail width in pixels.
 pub const DEFAULT_THUMBNAIL_WIDTH: u32 = 320;
 /// Minimum allowed thumbnail width in pixels.
@@ -190,10 +192,14 @@ pub fn extract_keyframe_thumbnail(
     };
 
     let color_space = select_color_space(&decoded, options.hdr_hint);
-    let rgb = yuv_to_rgb8(&decoded, color_space);
     let target_width = options
         .width
         .clamp(MIN_THUMBNAIL_WIDTH, MAX_THUMBNAIL_WIDTH);
+    // Box-average the YUV planes down to ~2× the target width first, so the per-pixel
+    // colour conversion (and the PQ tone mapping for HDR10) runs on ~16× fewer pixels
+    // for a 4K source. This matters on the 4× Cortex-A55 NAS CPUs Caramel targets.
+    let decoded = decimate_yuv(decoded, target_width);
+    let rgb = yuv_to_rgb8(&decoded, color_space);
     let (scaled_rgb, out_w, out_h) = resize_rgb8(rgb, decoded.width, decoded.height, target_width)?;
     let bytes = encode_rgb8(&scaled_rgb, out_w, out_h, options.format)?;
 
@@ -532,6 +538,72 @@ pub fn yuv_to_rgb8(frame: &DecodedYuvFrame, color_space: YuvColorSpace) -> Vec<u
     rgb
 }
 
+/// Integer box-filter decimation of a planar YUV frame so its luma width stays at least
+/// `2 × target_width`. Returns the frame untouched when it is already small enough.
+#[must_use]
+pub fn decimate_yuv(frame: DecodedYuvFrame, target_width: u32) -> DecodedYuvFrame {
+    let factor = (frame.width / target_width.max(1).saturating_mul(2)).max(1) as usize;
+    if factor < 2 {
+        return frame;
+    }
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let cw = (w + ((1 << frame.chroma_shift_x) - 1)) >> frame.chroma_shift_x;
+    let ch = (h + ((1 << frame.chroma_shift_y) - 1)) >> frame.chroma_shift_y;
+    let out_w = w.div_ceil(factor);
+    let out_h = h.div_ceil(factor);
+    let planes = match frame.planes {
+        YuvPlanes::U8 { y, u, v } => YuvPlanes::U8 {
+            y: box_decimate(&y, w, h, factor),
+            u: box_decimate(&u, cw, ch, factor),
+            v: box_decimate(&v, cw, ch, factor),
+        },
+        YuvPlanes::U16 { y, u, v } => YuvPlanes::U16 {
+            y: box_decimate(&y, w, h, factor),
+            u: box_decimate(&u, cw, ch, factor),
+            v: box_decimate(&v, cw, ch, factor),
+        },
+    };
+    DecodedYuvFrame {
+        width: out_w as u32,
+        height: out_h as u32,
+        planes,
+        ..frame
+    }
+}
+
+/// Averages `factor × factor` blocks of one plane (edge blocks average what exists).
+fn box_decimate<T>(plane: &[T], w: usize, h: usize, factor: usize) -> Vec<T>
+where
+    T: Copy + Into<u32> + TryFrom<u32>,
+{
+    let out_w = w.div_ceil(factor);
+    let out_h = h.div_ceil(factor);
+    let mut out = Vec::with_capacity(out_w * out_h);
+    for oy in 0..out_h {
+        let y0 = oy * factor;
+        let y1 = (y0 + factor).min(h);
+        for ox in 0..out_w {
+            let x0 = ox * factor;
+            let x1 = (x0 + factor).min(w);
+            let mut sum = 0u32;
+            let mut count = 0u32;
+            for yy in y0..y1 {
+                let row = yy * w;
+                for xx in x0..x1 {
+                    if let Some(&sample) = plane.get(row + xx) {
+                        sum += sample.into();
+                        count += 1;
+                    }
+                }
+            }
+            let avg = sum.checked_div(count).unwrap_or(0);
+            out.push(T::try_from(avg).unwrap_or_else(|_| unreachable!("average of T fits in T")));
+        }
+    }
+    out
+}
+
 #[inline]
 fn read_sample(planes: &YuvPlanes, plane_idx: usize, idx: usize) -> f32 {
     match planes {
@@ -857,6 +929,40 @@ mod tests {
             let val = pq_eotf_normalized(i as f32 / 1023.0);
             assert!(val.is_finite() && val >= 0.0);
         }
+    }
+
+    #[test]
+    fn decimate_yuv_box_averages_planes_and_keeps_small_frames() {
+        // 8×4 luma, 4:2:0 chroma 4×2; target width 2 → factor 2.
+        let y: Vec<u16> = (0..32).collect();
+        let frame = DecodedYuvFrame {
+            width: 8,
+            height: 4,
+            bit_depth: 10,
+            chroma_shift_x: 1,
+            chroma_shift_y: 1,
+            planes: YuvPlanes::U16 {
+                y,
+                u: vec![100, 200, 300, 400, 500, 600, 700, 800],
+                v: vec![512; 8],
+            },
+        };
+        let small = decimate_yuv(frame.clone(), 2);
+        assert_eq!((small.width, small.height), (4, 2));
+        let YuvPlanes::U16 { y, u, v } = small.planes else {
+            panic!("expected 16-bit planes");
+        };
+        // First block: (0 + 1 + 8 + 9) / 4 = 4.
+        assert_eq!(y, vec![4, 6, 8, 10, 20, 22, 24, 26]);
+        assert_eq!(
+            u,
+            vec![(100 + 200 + 500 + 600) / 4, (300 + 400 + 700 + 800) / 4]
+        );
+        assert_eq!(v, vec![512, 512]);
+
+        // Already at or below 2× the target width: untouched.
+        let same = decimate_yuv(frame, 4);
+        assert_eq!((same.width, same.height), (8, 4));
     }
 
     #[test]

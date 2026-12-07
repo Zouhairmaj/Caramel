@@ -135,6 +135,10 @@ pub struct AppState {
     pub trickplay_cache: Arc<Mutex<TrickplayCache>>,
     /// Concurrency cap (2) for on-demand keyframe thumbnail decoding so scrubbing never starves streaming.
     pub trickplay_permits: Arc<Semaphore>,
+    /// File whose thumbnails are being prepared in the background (only one at a time).
+    pub trickplay_warm_target: Arc<std::sync::Mutex<Option<(Uuid, i64)>>>,
+    /// One background thumbnail decode at a time, separate from on-demand decodes.
+    pub trickplay_warm_permit: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -159,6 +163,8 @@ impl AppState {
             prewake: Arc::new(HddPreWaker::default()),
             trickplay_cache: Arc::new(Mutex::new(TrickplayCache::default())),
             trickplay_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_TRICKPLAY_DECODES)),
+            trickplay_warm_target: Arc::new(std::sync::Mutex::new(None)),
+            trickplay_warm_permit: Arc::new(Semaphore::new(1)),
         }
     }
 

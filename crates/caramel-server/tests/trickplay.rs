@@ -32,7 +32,7 @@ fn generate_h264_mkv(out_path: &Path) {
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=640x360:rate=24:duration=1",
+            "testsrc2=size=640x360:rate=24:duration=25",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -58,6 +58,7 @@ async fn media_thumbnail_endpoint_serves_cached_jpeg_and_enforces_auth() {
 
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     let state = AppState::for_tests(db.clone());
+    let data_dir = state.data_dir.clone();
     let app = build_router(state);
 
     let tmp_lib = TempDir::new().expect("create temp library dir");
@@ -112,7 +113,7 @@ async fn media_thumbnail_endpoint_serves_cached_jpeg_and_enforces_auth() {
         episode_number: None,
         overview: None,
         tagline: None,
-        runtime_seconds: Some(1),
+        runtime_seconds: Some(25),
         rating: None,
         tmdb_id: None,
         imdb_id: None,
@@ -131,7 +132,7 @@ async fn media_thumbnail_endpoint_serves_cached_jpeg_and_enforces_auth() {
         path: mkv_path.to_string_lossy().into_owned(),
         size_bytes: file_size,
         container: "matroska".into(),
-        duration_seconds: Some(1.0),
+        duration_seconds: Some(25.0),
         bitrate_bps: None,
         modified_at: now,
         created_at: now,
@@ -183,12 +184,44 @@ async fn media_thumbnail_endpoint_serves_cached_jpeg_and_enforces_auth() {
         body1.len()
     );
 
-    // 3. Second request hits the in-memory LRU cache and returns identical bytes.
+    // 2b. The thumbnail is kept on disk, and the rest of the film is prepared in the
+    // background (one image per 10 s: slots 0, 1 and 2 for a 25 s video).
+    let set_dir = data_dir
+        .join("cache")
+        .join("trickplay")
+        .join(file_id.to_string());
+    let mut ready = 0;
+    for _ in 0..200 {
+        ready = std::fs::read_dir(&set_dir)
+            .ok()
+            .and_then(|mut sets| sets.next())
+            .and_then(Result::ok)
+            .and_then(|set| std::fs::read_dir(set.path()).ok())
+            .map_or(0, |files| {
+                files
+                    .filter_map(Result::ok)
+                    .filter(|f| f.file_name().to_string_lossy().ends_with(".jpg"))
+                    .count()
+            });
+        if ready == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        ready,
+        3,
+        "expected 3 prepared thumbnails under {}",
+        set_dir.display()
+    );
+
+    // 3. Second request hits the in-memory LRU cache and returns identical bytes,
+    // even for another time inside the same 10 s slot.
     let res = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/v1/media/{file_id}/thumbnail?t=0&w=320"))
+                .uri(format!("/api/v1/media/{file_id}/thumbnail?t=7.5&w=320"))
                 .header(header::AUTHORIZATION, &auth_header)
                 .body(Body::empty())
                 .unwrap(),

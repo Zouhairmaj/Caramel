@@ -18,6 +18,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMediaItem, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
+import { ScrubPreview } from '@/components/ScrubPreview';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
@@ -307,6 +308,8 @@ export function PlayerPage() {
   }, [showTracksPopover, showStats]);
 
   const isScrubbingRef = useRef(false);
+  // Time under the pointer on the scrubber (hover or drag), for the frame preview.
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
 
   const previewSeek = useCallback(
     (next: number) => {
@@ -656,7 +659,25 @@ export function PlayerPage() {
             controlsVisible || showStats || showTracksPopover ? 'opacity-100' : 'opacity-0'
           }`}
         >
-          <div className="relative flex h-4 w-full items-center">
+          <div
+            className="relative flex h-4 w-full items-center"
+            onPointerMove={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0 || totalDuration <= 0) return;
+              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              setHoverTime(ratio * totalDuration);
+            }}
+            onPointerLeave={() => {
+              if (!isScrubbingRef.current) setHoverTime(null);
+            }}
+          >
+            {hoverTime !== null && (
+              <ScrubPreview
+                mediaId={playable?.id}
+                seconds={hoverTime}
+                percent={totalDuration > 0 ? (hoverTime / totalDuration) * 100 : 0}
+              />
+            )}
             <div className="relative h-1 w-full rounded-[2px] bg-white/22">
               <div
                 className="h-full rounded-[2px] bg-[#F0A04B]"
@@ -678,10 +699,12 @@ export function PlayerPage() {
               onChange={(e) => previewSeek(Number(e.target.value))}
               onPointerUp={(e) => {
                 isScrubbingRef.current = false;
+                if (e.pointerType !== 'mouse') setHoverTime(null);
                 commitProgress(Number(e.currentTarget.value));
               }}
               onPointerCancel={() => {
                 isScrubbingRef.current = false;
+                setHoverTime(null);
               }}
               onKeyUp={(e) => {
                 if (
