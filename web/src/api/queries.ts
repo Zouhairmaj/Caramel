@@ -1,12 +1,25 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { caramelApi } from './client';
-import type { CreateLibraryPayload, CreateUserPayload, MediaType, OnboardingPayload } from './types';
+import type {
+  CreateLibraryPayload,
+  CreateUserPayload,
+  MediaItem,
+  MediaType,
+  OnboardingPayload,
+} from './types';
 
 export const queryKeys = {
   session: ['auth', 'session'] as const,
   status: ['system', 'status'] as const,
   mediaAll: ['media'] as const,
   mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
+  mediaSearch: (query: string) => ['media', 'search', query] as const,
   mediaItem: (id: string) => ['media', 'item', id] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
@@ -68,11 +81,23 @@ export function useLogout() {
   });
 }
 
-export function useMediaList(type?: MediaType) {
+export function useMediaList(type?: MediaType, enabled = true) {
   return useQuery({
     queryKey: queryKeys.mediaList(type),
     queryFn: () => caramelApi.getMediaList(type),
     staleTime: 30_000,
+    enabled,
+  });
+}
+
+export function useSearchMedia(query: string) {
+  const trimmed = query.trim();
+  return useQuery({
+    queryKey: queryKeys.mediaSearch(trimmed),
+    queryFn: () => caramelApi.searchMedia(trimmed, 50),
+    enabled: trimmed.length > 0,
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -170,8 +195,29 @@ export function useUpdateProgress() {
       episodeId?: string;
     }) => caramelApi.updatePlaybackProgress(mediaId, progressSeconds, episodeId),
     onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaAll });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(variables.mediaId) });
+      // Update cached progress in place and mark media queries stale without refetching
+      // active queries (like PlayerPage's mediaItem) mid-playback.
+      queryClient.setQueryData<MediaItem | null>(
+        queryKeys.mediaItem(variables.mediaId),
+        (prev) => {
+          if (!prev) return prev;
+          const rounded = Math.max(0, Math.floor(variables.progressSeconds));
+          if (variables.episodeId && prev.episodes) {
+            return {
+              ...prev,
+              progressSeconds: rounded,
+              episodes: prev.episodes.map((ep) =>
+                ep.id === variables.episodeId ? { ...ep, progressSeconds: rounded } : ep,
+              ),
+            };
+          }
+          return { ...prev, progressSeconds: rounded };
+        },
+      );
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.mediaAll,
+        refetchType: 'none',
+      });
     },
   });
 }

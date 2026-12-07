@@ -34,6 +34,11 @@ function RootLayout() {
   const hideChrome = pathname.startsWith('/play/') || isPublicPath(pathname);
 
   useEffect(() => {
+    if (hideChrome) {
+      setSearchOpen(false);
+      return;
+    }
+
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -43,7 +48,7 @@ function RootLayout() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [hideChrome]);
 
   return (
     <div className="min-h-screen bg-[#0A0A0B] text-white">
@@ -51,7 +56,9 @@ function RootLayout() {
       <main>
         <Outlet />
       </main>
-      <SearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+      {searchOpen && !hideChrome && (
+        <SearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+      )}
     </div>
   );
 }

@@ -22,6 +22,7 @@ import type {
 } from './types';
 
 const API_BASE = '/api/v1';
+const CATALOG_LIMIT = 2000;
 const REQUEST_TIMEOUT_MS = 8000;
 const LONG_REQUEST_TIMEOUT_MS = 300_000;
 const STORAGE_KEY_LIBRARIES = 'caramel.preview.libraries.v1';
@@ -299,14 +300,42 @@ export const caramelApi = {
     }
   },
 
-  async getMediaList(type?: MediaType): Promise<MediaItem[]> {
+  async getMediaList(type?: MediaType, limit = CATALOG_LIMIT): Promise<MediaItem[]> {
     try {
-      const query = type ? `?type=${encodeURIComponent(type)}` : '';
-      return await fetchJson<MediaItem[]>(`/media${query}`);
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (type) params.set('type', type);
+      return await fetchJson<MediaItem[]>(`/media?${params.toString()}`);
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       const items = applyPreviewProgress(MOCK_MEDIA);
       return type ? items.filter((item) => item.type === type) : items;
+    }
+  },
+
+  async searchMedia(query: string, limit = 50): Promise<MediaItem[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    try {
+      const params = new URLSearchParams({ q: trimmed, limit: String(limit) });
+      return await fetchJson<MediaItem[]>(`/search?${params.toString()}`);
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const needle = trimmed.toLowerCase();
+      return applyPreviewProgress(MOCK_MEDIA)
+        .filter((item) => {
+          const hay = [
+            item.title,
+            item.tagline,
+            String(item.year),
+            ...item.genres,
+            ...item.cast.map((c) => c.name),
+            ...item.cast.map((c) => c.character ?? ''),
+          ]
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(needle);
+        })
+        .slice(0, limit);
     }
   },
 
