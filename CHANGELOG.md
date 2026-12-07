@@ -9,7 +9,7 @@ Regardez tard le soir sans réveiller toute la maison, lisez les films DTS-HD et
 
 ### Nouveautés
 
-- Mode Nuit : les films et séries avec un son Dolby Digital ou Dolby Digital Plus reçoivent une piste audio en plus, par exemple « Français — Mode Nuit (2.0) ». Elle passe en stéréo, rend les voix plus claires et adoucit les scènes trop fortes. Elle se choisit comme une autre piste audio ; l'image n'est pas touchée. (#108)
+- Mode Nuit : les films et séries avec un son Dolby Digital ou Dolby Digital Plus reçoivent une piste audio en plus, nommée d'après le code de sa langue, par exemple « FRE — Mode Nuit (2.0) ». Elle passe en stéréo, rend les voix plus claires et adoucit les scènes trop fortes. Elle se choisit comme une autre piste audio ; l'image n'est pas touchée. (#108)
 - Les films DTS-HD MA et DTS:X se lisent maintenant sur les appareils qui acceptent le DTS simple mais pas le DTS-HD : Caramel leur envoie le cœur DTS 5.1 de la piste. Les appareils compatibles DTS-HD gardent la piste complète. (#107)
 - Les films Dolby Vision avec une base HDR10 se lisent en HDR10 propre sur les écrans qui acceptent le HDR10 mais pas le Dolby Vision. (#105)
 
