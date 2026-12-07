@@ -6,12 +6,15 @@ license.workspace = true
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
 caramel-core = { path = "../caramel-core" }
 caramel-probe = { path = "../caramel-probe" }
 dolby_vision.workspace = true
 fast_image_resize.workspace = true
 filmcraft-ac3.workspace = true
 image.workspace = true
+flate2.workspace = true
+libpgs.workspace = true
 opus-pure.workspace = true
 oxideav-dts.workspace = true
 symphonia.workspace = true
@@ -20,6 +23,7 @@ rust_h265.workspace = true
 tokio = { workspace = true, default-features = false, features = ["fs", "io-util", "rt", "sync"] }
 tokio-util.workspace = true
 uuid.workspace = true
+ttf-parser.workspace = true
 truehd.workspace = true
 
 [dev-dependencies]
