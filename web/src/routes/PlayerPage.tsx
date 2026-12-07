@@ -1,5 +1,5 @@
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import {
   Check,
   ChevronLeft,
@@ -143,19 +143,23 @@ export function PlayerPage() {
       if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
     };
 
+    let cancelled = false;
     let hls: Hls | null = null;
     if (streamSource.isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
-      if (Hls.isSupported()) {
+      const url = streamSource.url;
+      void import('hls.js').then(({ default: Hls }) => {
+        if (cancelled || !Hls.isSupported()) return;
         hls = new Hls({ enableWorker: true, startPosition: startAt > 0 ? startAt : -1 });
-        hls.loadSource(streamSource.url);
+        hls.loadSource(url);
         hls.attachMedia(video);
-      }
+      });
     } else {
       video.addEventListener('loadedmetadata', seekToStart, { once: true });
       video.src = streamSource.url;
     }
 
     return () => {
+      cancelled = true;
       video.removeEventListener('loadedmetadata', seekToStart);
       if (hls) {
         hls.destroy();

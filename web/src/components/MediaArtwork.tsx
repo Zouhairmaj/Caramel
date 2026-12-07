@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ArtPalette } from '@/api/types';
 
 interface MediaArtworkProps {
@@ -10,6 +10,7 @@ interface MediaArtworkProps {
   subtitle?: string;
   className?: string;
   objectPosition?: string;
+  loading?: 'eager' | 'lazy';
 }
 
 export function MediaArtwork({
@@ -21,15 +22,21 @@ export function MediaArtwork({
   subtitle,
   className = '',
   objectPosition,
+  loading,
 }: MediaArtworkProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (src && !failed) {
     return (
       <img
         src={src}
         alt={alt}
-        loading={variant === 'backdrop' ? 'eager' : 'lazy'}
+        loading={loading ?? (variant === 'backdrop' ? 'eager' : 'lazy')}
+        decoding="async"
         onError={() => setFailed(true)}
         style={objectPosition ? { objectPosition } : undefined}
         className={`h-full w-full object-cover ${className}`}

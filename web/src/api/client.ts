@@ -1,9 +1,3 @@
-import {
-  MOCK_COLLECTIONS,
-  MOCK_LIBRARIES,
-  MOCK_MEDIA,
-  MOCK_SERVER_STATUS,
-} from './mockData';
 import { pickDiscoverItems } from '@/lib/discover';
 import { pickPreviewHeroItems } from '@/lib/heroSelection';
 import type {
@@ -226,7 +220,16 @@ function applyPreviewProgress(items: MediaItem[]): MediaItem[] {
   });
 }
 
-function previewSessionUser(): SessionUser {
+type MockDataModule = typeof import('./mockData');
+let mockDataPromise: Promise<MockDataModule> | null = null;
+
+function loadMockData(): Promise<MockDataModule> {
+  mockDataPromise ??= import('./mockData');
+  return mockDataPromise;
+}
+
+async function previewSessionUser(): Promise<SessionUser> {
+  const { MOCK_SERVER_STATUS } = await loadMockData();
   const status = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
   return {
     id: 'preview',
@@ -263,7 +266,7 @@ export const caramelApi = {
       return data?.user ?? null;
     } catch (err) {
       if (err instanceof ApiHttpError && err.status === 401) return null;
-      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      if (isUnavailableError(err) && (await isOfflinePreview())) return await previewSessionUser();
       throw err;
     }
   },
@@ -276,7 +279,7 @@ export const caramelApi = {
       });
       return data.user;
     } catch (err) {
-      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      if (isUnavailableError(err) && (await isOfflinePreview())) return await previewSessionUser();
       throw err;
     }
   },
@@ -296,6 +299,7 @@ export const caramelApi = {
       return { ...data, apiConnected: true };
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_SERVER_STATUS } = await loadMockData();
       return readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
     }
   },
@@ -307,6 +311,7 @@ export const caramelApi = {
       return await fetchJson<MediaItem[]>(`/media?${params.toString()}`);
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       const items = applyPreviewProgress(MOCK_MEDIA);
       return type ? items.filter((item) => item.type === type) : items;
     }
@@ -320,6 +325,7 @@ export const caramelApi = {
       return await fetchJson<MediaItem[]>(`/search?${params.toString()}`);
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       const needle = trimmed.toLowerCase();
       return applyPreviewProgress(MOCK_MEDIA)
         .filter((item) => {
@@ -345,6 +351,7 @@ export const caramelApi = {
       return await fetchJson<HeroItem[]>('/home/featured');
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       return pickPreviewHeroItems(applyPreviewProgress(MOCK_MEDIA));
     }
   },
@@ -355,6 +362,7 @@ export const caramelApi = {
       return await fetchJson<MediaItem[]>('/home/discover');
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       return pickDiscoverItems(applyPreviewProgress(MOCK_MEDIA));
     }
   },
@@ -364,6 +372,7 @@ export const caramelApi = {
       return await fetchJson<MediaItem>(`/media/${encodeURIComponent(id)}`);
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       const items = applyPreviewProgress(MOCK_MEDIA);
       return items.find((item) => item.id === id) ?? null;
     }
@@ -375,6 +384,7 @@ export const caramelApi = {
     } catch (err) {
       // Sample collections are for the offline preview only, never for a real server that is down.
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_COLLECTIONS } = await loadMockData();
       return MOCK_COLLECTIONS;
     }
   },
@@ -384,6 +394,7 @@ export const caramelApi = {
       return await fetchJson<LibraryFolder[]>('/libraries');
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_LIBRARIES } = await loadMockData();
       return readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
     }
   },
@@ -396,6 +407,7 @@ export const caramelApi = {
       });
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_LIBRARIES } = await loadMockData();
       const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
       const created: LibraryFolder = {
         id: `lib-${Date.now()}`,
@@ -422,6 +434,7 @@ export const caramelApi = {
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
       await new Promise((resolve) => window.setTimeout(resolve, 750));
+      const { MOCK_LIBRARIES } = await loadMockData();
       const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
       const updated = libraries.map((lib) =>
         lib.id === id
@@ -448,6 +461,7 @@ export const caramelApi = {
       });
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_LIBRARIES } = await loadMockData();
       const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
       writeStored(
         STORAGE_KEY_LIBRARIES,
@@ -468,6 +482,7 @@ export const caramelApi = {
       );
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_LIBRARIES, MOCK_SERVER_STATUS } = await loadMockData();
       const currentStatus = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
       const nextStatus: ServerStatus = {
         ...currentStatus,
@@ -562,7 +577,7 @@ export const caramelApi = {
     try {
       return await fetchJson<SessionUser[]>('/users');
     } catch (err) {
-      if (isUnavailableError(err) && (await isOfflinePreview())) return [previewSessionUser()];
+      if (isUnavailableError(err) && (await isOfflinePreview())) return [await previewSessionUser()];
       throw err;
     }
   },
