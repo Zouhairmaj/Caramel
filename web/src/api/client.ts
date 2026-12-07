@@ -516,7 +516,6 @@ export const caramelApi = {
     }
   },
 
-  /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
   /** "Skip Intro" / "Skip Credits" times; empty when unknown or when the server is offline. */
   async getMediaSegments(mediaId: string): Promise<SkipSegment[]> {
     try {
@@ -531,6 +530,7 @@ export const caramelApi = {
     }
   },
 
+  /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
   async getSubtitleCues(trackId: string, startMs: number, endMs: number): Promise<SubtitleCue[]> {
     const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
     const body = await fetchJson<{ cues: SubtitleCue[] }>(

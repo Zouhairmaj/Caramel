@@ -87,7 +87,6 @@ pub async fn list_media(
     Ok(Json(out))
 }
 
-/// `GET /api/v1/media/{id}` — Full media item detail with files, tracks, credits (Director-first),
 /// One skippable part of a video, as the web player uses it.
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +125,7 @@ pub async fn get_media_segments(
     ))
 }
 
+/// `GET /api/v1/media/{id}` — Full media item detail with files, tracks, credits (Director-first),
 /// watch progress, and episodes (for series).
 pub async fn get_media_detail(
     State(state): State<AppState>,

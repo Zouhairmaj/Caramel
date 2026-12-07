@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use caramel_core::{
     CaramelResult, ChapterMark, MediaFile, MediaItem, MediaKind, MediaSegment, SegmentKind,
-    merge_segments, segments_from_chapters,
+    SegmentSource, merge_segments, segments_from_chapters,
 };
-use caramel_db::Database;
+use caramel_db::{Database, SegmentsCacheRow};
 use caramel_metadata::{IntroDbClient, IntroDbQuery};
 use chrono::Utc;
 use tracing::{debug, warn};
@@ -24,6 +24,8 @@ use crate::state::AppState;
 const ONLINE_OFF_FILENAME: &str = ".skip_times_offline";
 /// Ask TheIntroDB again after this long when it had no intro for a title (the base grows).
 const ONLINE_RECHECK_SECS: i64 = 14 * 24 * 3600;
+/// Wait this long after a failed lookup (offline NAS, blocked network) before trying again.
+const ONLINE_RETRY_AFTER_FAILURE_SECS: i64 = 3600;
 
 /// Whether TheIntroDB lookups are allowed (on by default).
 #[must_use]
@@ -92,69 +94,69 @@ pub(crate) async fn segments_for_item_with(
     let cached = db
         .get_media_segments_cache(file.id, mtime, file.size_bytes)
         .await?;
-    let (chapter_segments, cached_all, checked_at) = match &cached {
-        Some((json, checked_at)) => {
-            let all: Vec<MediaSegment> = serde_json::from_str(json).unwrap_or_default();
-            let from_chapters: Vec<MediaSegment> = all
-                .iter()
-                .copied()
-                .filter(|s| s.source == caramel_core::SegmentSource::Chapters)
-                .collect();
-            (from_chapters, Some(all), *checked_at)
+    let mut row = match cached {
+        Some(row) => row,
+        None => {
+            let from_chapters = chapter_segments_of(&file, duration_ms).await;
+            let row = SegmentsCacheRow {
+                segments_json: serde_json::to_string(&from_chapters)
+                    .unwrap_or_else(|_| "[]".into()),
+                online_checked_at: None,
+                online_failed_at: None,
+            };
+            db.put_media_segments_cache(file.id, mtime, file.size_bytes, &row)
+                .await?;
+            row
         }
-        None => (chapter_segments_of(&file, duration_ms).await, None, None),
     };
+    let all: Vec<MediaSegment> = serde_json::from_str(&row.segments_json).unwrap_or_default();
+    let (from_chapters, from_online): (Vec<MediaSegment>, Vec<MediaSegment>) = all
+        .iter()
+        .copied()
+        .partition(|s| s.source == SegmentSource::Chapters);
 
-    let query = if online {
-        introdb_query(db, item).await?
-    } else {
-        None
-    };
-    let needs_online = query.is_some()
-        && match (checked_at, &cached_all) {
-            (None, _) => true,
-            (Some(at), Some(all)) => {
+    if !online {
+        // Lookups turned off (possibly after some were made): only what the file itself says.
+        return Ok(from_chapters);
+    }
+    let recently_failed = row
+        .online_failed_at
+        .is_some_and(|at| now - at < ONLINE_RETRY_AFTER_FAILURE_SECS);
+    let needs_online = !recently_failed
+        && match row.online_checked_at {
+            None => true,
+            Some(at) => {
                 !all.iter().any(|s| s.kind == SegmentKind::Intro) && now - at > ONLINE_RECHECK_SECS
             }
-            (Some(_), None) => false,
         };
-
     if !needs_online {
-        if let Some(all) = cached_all {
-            // Online lookups turned off since: only keep what the file itself says.
-            return Ok(if online { all } else { chapter_segments });
-        }
-        let json = serde_json::to_string(&chapter_segments).unwrap_or_else(|_| "[]".into());
-        db.put_media_segments_cache(file.id, mtime, file.size_bytes, &json, None)
-            .await?;
-        return Ok(chapter_segments);
+        return Ok(all);
     }
+    let Some(query) = introdb_query(db, item).await? else {
+        return Ok(all);
+    };
 
-    let mut online_checked = checked_at;
-    let mut online_segments = cached_all
-        .as_ref()
-        .map(|all| {
-            all.iter()
-                .copied()
-                .filter(|s| s.source == caramel_core::SegmentSource::TheIntroDb)
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(q) = query {
-        match IntroDbClient::new(introdb_url) {
-            Ok(client) => match client.fetch(q, duration_ms).await {
-                Ok(found) => {
-                    online_segments = found;
-                    online_checked = Some(now);
-                }
-                Err(err) => debug!(media_id = %item.id, error = %err, "TheIntroDB lookup failed"),
-            },
-            Err(err) => warn!(error = %err, "TheIntroDB client unavailable"),
+    let mut online_segments = from_online;
+    match IntroDbClient::new(introdb_url) {
+        Ok(client) => match client.fetch(query, duration_ms).await {
+            Ok(found) => {
+                online_segments = found;
+                row.online_checked_at = Some(now);
+                row.online_failed_at = None;
+            }
+            Err(err) => {
+                debug!(media_id = %item.id, error = %err, "TheIntroDB lookup failed");
+                row.online_failed_at = Some(now);
+            }
+        },
+        Err(err) => {
+            warn!(error = %err, "TheIntroDB client unavailable");
+            row.online_failed_at = Some(now);
         }
     }
-    let all = merge_segments(chapter_segments, online_segments);
-    let json = serde_json::to_string(&all).unwrap_or_else(|_| "[]".into());
-    db.put_media_segments_cache(file.id, mtime, file.size_bytes, &json, online_checked)
+    let all = merge_segments(from_chapters, online_segments);
+    row.segments_json = serde_json::to_string(&all).unwrap_or_else(|_| "[]".into());
+    db.put_media_segments_cache(file.id, mtime, file.size_bytes, &row)
         .await?;
     Ok(all)
 }
@@ -214,7 +216,7 @@ mod tests {
     use super::*;
     use axum::Router;
     use axum::routing::get;
-    use caramel_core::{LibraryKind, SegmentSource};
+    use caramel_core::LibraryKind;
     use std::process::Command;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -363,6 +365,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again, all);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // An unreachable TheIntroDB is not asked again on every play.
+        let other = MediaItem {
+            id: Uuid::new_v4(),
+            ..item.clone()
+        };
+        db.upsert_media_item(&other).await.unwrap();
+        let other_path = dir.path().join("other.mkv");
+        std::fs::copy(&path, &other_path).unwrap();
+        db.upsert_media_file(&MediaFile {
+            id: Uuid::new_v4(),
+            media_item_id: other.id,
+            path: other_path.to_string_lossy().into_owned(),
+            size_bytes: i64::try_from(size).unwrap(),
+            container: "mkv".into(),
+            duration_seconds: Some(60.0),
+            bitrate_bps: None,
+            modified_at: now,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+        let down = segments_for_item_with(&db, &other, true, "http://127.0.0.1:9/v4")
+            .await
+            .unwrap();
+        assert_eq!(down, offline);
+        let later = segments_for_item_with(&db, &other, true, &url)
+            .await
+            .unwrap();
+        assert_eq!(later, offline, "no retry within the hour after a failure");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
         // Turned off afterwards: the online part is hidden again.

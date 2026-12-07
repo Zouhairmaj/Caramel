@@ -1381,6 +1381,8 @@ async fn user_night_mode_preference_defaults_true_and_round_trips() {
 
 #[tokio::test]
 async fn media_segments_cache_roundtrips_checks_freshness_and_cascades() {
+    use caramel_db::SegmentsCacheRow;
+
     let db = Database::connect_in_memory().await.unwrap();
     let lib = db
         .create_library("Movies", LibraryKind::Movies, "/media/segments")
@@ -1409,23 +1411,33 @@ async fn media_segments_cache_roundtrips_checks_freshness_and_cascades() {
             .unwrap(),
         None
     );
-    db.put_media_segments_cache(file.id, mtime, 1_000, "[]", None)
+    let first = SegmentsCacheRow {
+        segments_json: "[]".into(),
+        online_checked_at: None,
+        online_failed_at: Some(7),
+    };
+    db.put_media_segments_cache(file.id, mtime, 1_000, &first)
         .await
         .unwrap();
     assert_eq!(
         db.get_media_segments_cache(file.id, mtime, 1_000)
             .await
             .unwrap(),
-        Some(("[]".to_owned(), None))
+        Some(first)
     );
-    db.put_media_segments_cache(file.id, mtime, 1_000, "[1]", Some(42))
+    let second = SegmentsCacheRow {
+        segments_json: "[1]".into(),
+        online_checked_at: Some(42),
+        online_failed_at: None,
+    };
+    db.put_media_segments_cache(file.id, mtime, 1_000, &second)
         .await
         .unwrap();
     assert_eq!(
         db.get_media_segments_cache(file.id, mtime, 1_000)
             .await
             .unwrap(),
-        Some(("[1]".to_owned(), Some(42)))
+        Some(second)
     );
     // A changed file is a miss.
     assert_eq!(

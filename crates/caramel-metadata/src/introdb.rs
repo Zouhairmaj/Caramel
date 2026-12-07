@@ -12,6 +12,9 @@ use serde::Deserialize;
 /// Public read API.
 pub const DEFAULT_INTRODB_BASE_URL: &str = "https://api.theintrodb.org/v4";
 
+/// A real answer is a few hundred bytes; anything past this is refused.
+const MAX_BODY_BYTES: u64 = 256 * 1024;
+
 /// What to look up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntroDbQuery {
@@ -57,7 +60,7 @@ impl IntroDbClient {
     /// Returns [`CaramelError::Internal`] if the HTTP client cannot be built.
     pub fn new(base_url: &str) -> CaramelResult<Self> {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(3))
             .user_agent("caramel-media-server/0.2")
             .build()
             .map_err(|err| {
@@ -111,7 +114,29 @@ impl IntroDbClient {
                 "TheIntroDB answered HTTP {status}"
             )));
         }
-        let raw: RawMedia = response.json().await.map_err(|err| {
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_BODY_BYTES)
+        {
+            return Err(CaramelError::Internal(
+                "TheIntroDB answer is too large".into(),
+            ));
+        }
+        let mut body = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|err| CaramelError::Internal(format!("TheIntroDB read failed: {err}")))?
+        {
+            if body.len() + chunk.len() > MAX_BODY_BYTES as usize {
+                return Err(CaramelError::Internal(
+                    "TheIntroDB answer is too large".into(),
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let raw: RawMedia = serde_json::from_slice(&body).map_err(|err| {
             CaramelError::Internal(format!("TheIntroDB answer is not valid JSON: {err}"))
         })?;
         Ok(convert(raw, duration_ms))

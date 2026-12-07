@@ -13,6 +13,17 @@ use caramel_core::{
 };
 
 use crate::Database;
+
+/// One row of the skippable segments cache (CAR-26).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentsCacheRow {
+    /// JSON array of `caramel_core::MediaSegment`.
+    pub segments_json: String,
+    /// Unix seconds of the last TheIntroDB answer, if any.
+    pub online_checked_at: Option<i64>,
+    /// Unix seconds of the last failed TheIntroDB attempt, if any.
+    pub online_failed_at: Option<i64>,
+}
 use crate::auth::{hash_password, verify_password};
 
 /// Smallest number of items a collection needs before users see it.
@@ -2422,16 +2433,16 @@ impl Database {
     // -------------------------------------------------------------------------
 
     /// Cached skippable segments for `media_file_id`, if the file is unchanged since they were
-    /// computed. Returns `(segments_json, online_checked_at)`.
+    /// computed.
     pub async fn get_media_segments_cache(
         &self,
         media_file_id: Uuid,
         expected_mtime: i64,
         expected_size: i64,
-    ) -> CaramelResult<Option<(String, Option<i64>)>> {
+    ) -> CaramelResult<Option<SegmentsCacheRow>> {
         let row = sqlx::query(
             r#"
-            SELECT segments_json, online_checked_at
+            SELECT segments_json, online_checked_at, online_failed_at
             FROM media_segments_cache
             WHERE media_file_id = ?1 AND file_mtime = ?2 AND file_size = ?3
             "#,
@@ -2445,9 +2456,11 @@ impl Database {
         let Some(row) = row else {
             return Ok(None);
         };
-        let json: String = row.try_get("segments_json").map_err(map_sqlx_err)?;
-        let checked: Option<i64> = row.try_get("online_checked_at").map_err(map_sqlx_err)?;
-        Ok(Some((json, checked)))
+        Ok(Some(SegmentsCacheRow {
+            segments_json: row.try_get("segments_json").map_err(map_sqlx_err)?,
+            online_checked_at: row.try_get("online_checked_at").map_err(map_sqlx_err)?,
+            online_failed_at: row.try_get("online_failed_at").map_err(map_sqlx_err)?,
+        }))
     }
 
     /// Store or replace the skippable segments computed for `media_file_id`.
@@ -2456,26 +2469,28 @@ impl Database {
         media_file_id: Uuid,
         file_mtime: i64,
         file_size: i64,
-        segments_json: &str,
-        online_checked_at: Option<i64>,
+        row: &SegmentsCacheRow,
     ) -> CaramelResult<()> {
         sqlx::query(
             r#"
             INSERT INTO media_segments_cache
-                (media_file_id, file_mtime, file_size, segments_json, online_checked_at)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+                (media_file_id, file_mtime, file_size, segments_json, online_checked_at,
+                 online_failed_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(media_file_id) DO UPDATE SET
                 file_mtime = excluded.file_mtime,
                 file_size = excluded.file_size,
                 segments_json = excluded.segments_json,
-                online_checked_at = excluded.online_checked_at
+                online_checked_at = excluded.online_checked_at,
+                online_failed_at = excluded.online_failed_at
             "#,
         )
         .bind(media_file_id.to_string())
         .bind(file_mtime)
         .bind(file_size)
-        .bind(segments_json)
-        .bind(online_checked_at)
+        .bind(&row.segments_json)
+        .bind(row.online_checked_at)
+        .bind(row.online_failed_at)
         .execute(&self.pool)
         .await
         .map_err(map_sqlx_err)?;
