@@ -3,6 +3,25 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 6 — 2026-12-07 — Parcourir par genre, badges Dolby Atmos et HDR10+ sur les écrans Dolby Vision
+
+Retrouvez films et séries par genre, voyez lesquels ont du Dolby Atmos ou du HDR10+, et lisez les films HDR10+ sur les écrans qui ne connaissent que le Dolby Vision.
+
+### Nouveautés
+
+- Catégories : parcourez films et séries par genre depuis l'accueil, en bas de Movies et TV Shows, et sur une page par genre avec les onglets All / Movies / TV Shows / Unwatched et un tri. Les genres apparaissent aussi dans Infuse et les autres apps Jellyfin. (#99)
+- Les films en Dolby Atmos ou HDR10+ l'affichent sur leur fiche et dans les apps Jellyfin, et l'Atmos est gardé quand Caramel diffuse en HLS. (#101)
+- Les films HDR10+ se lisent en Dolby Vision 8.1 sur les appareils qui acceptent le Dolby Vision mais pas le HDR10+. L'image n'est jamais réencodée ; tous les autres appareils restent en lecture directe. (#102)
+
+### Améliorations
+
+- Les affiches et les cartes de catégories ont des coins arrondis « squircle ». (#99)
+
+### Corrections
+
+- Les films Dolby Vision profil 7 ne relancent plus la lecture en boucle dans Jellyfin pour Android TV. (#98)
+- Le lecteur web lit l'épisode choisi, avec ses propres pistes audio et sous-titres, et enregistre la position sur cet épisode et non sur la série. (#100)
+
 ## 0.2.0 bêta 5 — 2026-12-07 — Caramel 0.2.0 bêta 5
 
 Version 0.2.0 bêta 5 de Caramel.
