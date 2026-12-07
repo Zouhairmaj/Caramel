@@ -1378,3 +1378,68 @@ async fn user_night_mode_preference_defaults_true_and_round_trips() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn media_segments_cache_roundtrips_checks_freshness_and_cascades() {
+    let db = Database::connect_in_memory().await.unwrap();
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/segments")
+        .await
+        .unwrap();
+    let movie = sample_movie(lib.id, "Arrival", 2016, "Heptapods.");
+    db.upsert_media_item(&movie).await.unwrap();
+    let now = Utc::now();
+    let file = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: movie.id,
+        path: "/media/segments/Arrival.mkv".into(),
+        size_bytes: 1_000,
+        container: "mkv".into(),
+        duration_seconds: Some(6960.0),
+        bitrate_bps: None,
+        modified_at: now,
+        created_at: now,
+    };
+    db.upsert_media_file(&file).await.unwrap();
+    let mtime = now.timestamp();
+
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_000)
+            .await
+            .unwrap(),
+        None
+    );
+    db.put_media_segments_cache(file.id, mtime, 1_000, "[]", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_000)
+            .await
+            .unwrap(),
+        Some(("[]".to_owned(), None))
+    );
+    db.put_media_segments_cache(file.id, mtime, 1_000, "[1]", Some(42))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_000)
+            .await
+            .unwrap(),
+        Some(("[1]".to_owned(), Some(42)))
+    );
+    // A changed file is a miss.
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_001)
+            .await
+            .unwrap(),
+        None
+    );
+    // Deleting the file removes its cache row.
+    assert!(db.delete_media_file_by_path(&file.path).await.unwrap());
+    assert_eq!(
+        db.get_media_segments_cache(file.id, mtime, 1_000)
+            .await
+            .unwrap(),
+        None
+    );
+}

@@ -10,8 +10,8 @@ use caramel_core::{
 };
 
 use crate::{
-    ProbeResult, ProbedTrack, classify_hdr, compute_bitrate_bps, normalize_language,
-    normalize_title, parse_dv_profile,
+    ProbeResult, ProbedChapter, ProbedTrack, classify_hdr, compute_bitrate_bps, finish_chapters,
+    normalize_language, normalize_title, parse_dv_profile,
 };
 
 // Top-level & Segment EBML IDs
@@ -28,6 +28,21 @@ const ID_DURATION: u32 = 0x4489;
 const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_CUES: u32 = 0x1C53_BB6B;
 const ID_CLUSTER: u32 = 0x1F43_B675;
+
+// Chapters & children IDs
+const ID_CHAPTERS: u32 = 0x1043_A770;
+const ID_EDITION_ENTRY: u32 = 0x45B9;
+const ID_EDITION_FLAG_DEFAULT: u32 = 0x45DB;
+const ID_EDITION_FLAG_ORDERED: u32 = 0x45DD;
+const ID_CHAPTER_ATOM: u32 = 0xB6;
+const ID_CHAPTER_TIME_START: u32 = 0x91;
+const ID_CHAPTER_TIME_END: u32 = 0x92;
+const ID_CHAPTER_FLAG_HIDDEN: u32 = 0x98;
+const ID_CHAPTER_FLAG_ENABLED: u32 = 0x4598;
+const ID_CHAPTER_DISPLAY: u32 = 0x80;
+const ID_CHAP_STRING: u32 = 0x85;
+/// Maximum chapters kept per file (a feature film rarely has more than ~50).
+const MAX_CHAPTERS: usize = 512;
 
 // Cues & children IDs
 const ID_CUE_POINT: u32 = 0xBB;
@@ -146,6 +161,8 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
     let mut info_parsed = false;
     let mut tracks_parsed = false;
     let mut cues_parsed = false;
+    let mut chapters_parsed = false;
+    let mut chapters: Vec<ProbedChapter> = Vec::new();
     let mut timestamp_scale: u64 = 1_000_000;
     let mut raw_duration: Option<f64> = None;
     let mut tracks: Vec<ProbedTrack> = Vec::new();
@@ -156,7 +173,7 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
 
     for _ in 0..MAX_ELEMENTS_PER_LEVEL {
         let pos = reader.stream_position()?;
-        if pos >= segment_end || (info_parsed && tracks_parsed && cues_parsed) {
+        if pos >= segment_end || (info_parsed && tracks_parsed && cues_parsed && chapters_parsed) {
             break;
         }
         let Ok(header) = read_element_header(reader, segment_end) else {
@@ -188,6 +205,14 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
                 {
                     raw_cues = parsed;
                     cues_parsed = true;
+                }
+                reader.seek(SeekFrom::Start(end))?;
+            }
+            ID_CHAPTERS => {
+                let end = header.data_end(segment_end).unwrap_or(segment_end);
+                if let Ok(parsed) = parse_chapters(reader, end) {
+                    chapters = parsed;
+                    chapters_parsed = true;
                 }
                 reader.seek(SeekFrom::Start(end))?;
             }
@@ -263,10 +288,10 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
 
     // Best-effort MKV Cues extraction via SeekHead (including secondary SeekHeads) so
     // caramel-scanner can cache the seek index in SQLite without ever scanning Clusters.
-    if !cues_parsed && !seek_targets.is_empty() {
+    if (!cues_parsed || !chapters_parsed) && !seek_targets.is_empty() {
         let mut visited_seek_heads = Vec::new();
         let mut idx = 0;
-        while idx < seek_targets.len() && idx < 64 && !cues_parsed {
+        while idx < seek_targets.len() && idx < 64 && !(cues_parsed && chapters_parsed) {
             let (target_id, abs_offset) = seek_targets[idx];
             idx += 1;
             if abs_offset >= segment_end {
@@ -283,7 +308,19 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
                         let _ = parse_seek_head(reader, end, segment_data_start, &mut seek_targets);
                     }
                 }
-                ID_CUES => {
+                ID_CHAPTERS if !chapters_parsed => {
+                    if reader.seek(SeekFrom::Start(abs_offset)).is_ok()
+                        && let Ok(h) = read_element_header(reader, segment_end)
+                        && h.id == ID_CHAPTERS
+                    {
+                        let end = h.data_end(segment_end).unwrap_or(segment_end);
+                        if let Ok(parsed) = parse_chapters(reader, end) {
+                            chapters = parsed;
+                        }
+                    }
+                    chapters_parsed = true;
+                }
+                ID_CUES if !cues_parsed => {
                     if reader.seek(SeekFrom::Start(abs_offset)).is_ok()
                         && let Ok(h) = read_element_header(reader, segment_end)
                         && h.id == ID_CUES
@@ -312,6 +349,7 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
         }
     });
     let bitrate_bps = compute_bitrate_bps(size_bytes, duration_seconds);
+    let chapters = finish_chapters(chapters, duration_seconds);
 
     Ok(ProbeResult {
         container,
@@ -320,7 +358,121 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
         bitrate_bps,
         tracks,
         cues,
+        chapters,
     })
+}
+
+/// Parses `Chapters` and returns the visible top-level chapters of the edition to play: the
+/// first default, non-ordered edition, else the first non-ordered one. Ordered editions
+/// (segment linking) describe a virtual timeline and are ignored. `ChapterTimeStart` /
+/// `ChapterTimeEnd` are absolute nanoseconds, independent of `TimestampScale`.
+fn parse_chapters<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<Vec<ProbedChapter>> {
+    let mut chosen: Option<(bool, Vec<ProbedChapter>)> = None;
+    for _ in 0..MAX_ELEMENTS_PER_LEVEL {
+        let pos = reader.stream_position()?;
+        if pos >= end {
+            break;
+        }
+        let header = read_element_header(reader, end)?;
+        let elem_end = header.data_end(end).unwrap_or(end);
+        if header.id == ID_EDITION_ENTRY && chosen.as_ref().is_none_or(|(default, _)| !default) {
+            let (is_default, is_ordered, chapters) = parse_edition(reader, elem_end)?;
+            if !is_ordered && (chosen.is_none() || is_default) {
+                chosen = Some((is_default, chapters));
+            }
+        }
+        reader.seek(SeekFrom::Start(elem_end))?;
+    }
+    Ok(chosen.map(|(_, chapters)| chapters).unwrap_or_default())
+}
+
+fn parse_edition<R: Read + Seek>(
+    reader: &mut R,
+    end: u64,
+) -> CaramelResult<(bool, bool, Vec<ProbedChapter>)> {
+    let mut is_default = false;
+    let mut is_ordered = false;
+    let mut chapters = Vec::new();
+    for _ in 0..MAX_ELEMENTS_PER_LEVEL {
+        let pos = reader.stream_position()?;
+        if pos >= end {
+            break;
+        }
+        let header = read_element_header(reader, end)?;
+        let elem_end = header.data_end(end).unwrap_or(end);
+        let len = elem_end.saturating_sub(header.data_start);
+        match header.id {
+            ID_EDITION_FLAG_DEFAULT if len <= 8 => is_default = read_uint(reader, len)? != 0,
+            ID_EDITION_FLAG_ORDERED if len <= 8 => is_ordered = read_uint(reader, len)? != 0,
+            ID_CHAPTER_ATOM if chapters.len() < MAX_CHAPTERS => {
+                if let Some(chapter) = parse_chapter_atom(reader, elem_end)? {
+                    chapters.push(chapter);
+                }
+            }
+            _ => {}
+        }
+        reader.seek(SeekFrom::Start(elem_end))?;
+    }
+    Ok((is_default, is_ordered, chapters))
+}
+
+fn parse_chapter_atom<R: Read + Seek>(
+    reader: &mut R,
+    end: u64,
+) -> CaramelResult<Option<ProbedChapter>> {
+    let mut start_ns: Option<u64> = None;
+    let mut end_ns: Option<u64> = None;
+    let mut hidden = false;
+    let mut enabled = true;
+    let mut title: Option<String> = None;
+    for _ in 0..MAX_ELEMENTS_PER_LEVEL {
+        let pos = reader.stream_position()?;
+        if pos >= end {
+            break;
+        }
+        let header = read_element_header(reader, end)?;
+        let elem_end = header.data_end(end).unwrap_or(end);
+        let len = elem_end.saturating_sub(header.data_start);
+        match header.id {
+            ID_CHAPTER_TIME_START if len <= 8 => start_ns = Some(read_uint(reader, len)?),
+            ID_CHAPTER_TIME_END if len <= 8 => end_ns = Some(read_uint(reader, len)?),
+            ID_CHAPTER_FLAG_HIDDEN if len <= 8 => hidden = read_uint(reader, len)? != 0,
+            ID_CHAPTER_FLAG_ENABLED if len <= 8 => enabled = read_uint(reader, len)? != 0,
+            ID_CHAPTER_DISPLAY if title.is_none() => {
+                title = parse_chapter_display(reader, elem_end)?;
+            }
+            _ => {}
+        }
+        reader.seek(SeekFrom::Start(elem_end))?;
+    }
+    if hidden || !enabled {
+        return Ok(None);
+    }
+    Ok(start_ns.map(|start| ProbedChapter {
+        start_ms: start / 1_000_000,
+        end_ms: end_ns.map(|e| e / 1_000_000),
+        title,
+    }))
+}
+
+fn parse_chapter_display<R: Read + Seek>(
+    reader: &mut R,
+    end: u64,
+) -> CaramelResult<Option<String>> {
+    for _ in 0..64 {
+        let pos = reader.stream_position()?;
+        if pos >= end {
+            break;
+        }
+        let header = read_element_header(reader, end)?;
+        let elem_end = header.data_end(end).unwrap_or(end);
+        if header.id == ID_CHAP_STRING {
+            let len = elem_end.saturating_sub(header.data_start);
+            return Ok(normalize_title(&read_string(reader, len)?));
+        }
+        reader.seek(SeekFrom::Start(elem_end))?;
+    }
+    Ok(None)
 }
 
 fn parse_ebml_doc_type<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<Option<String>> {
@@ -378,7 +530,10 @@ fn parse_seek_head<R: Read + Seek>(
                 reader.seek(SeekFrom::Start(sub_end))?;
             }
             if let (Some(id), Some(rel)) = (seek_id, seek_pos)
-                && matches!(id, ID_INFO | ID_TRACKS | ID_CUES | ID_SEEK_HEAD)
+                && matches!(
+                    id,
+                    ID_INFO | ID_TRACKS | ID_CUES | ID_CHAPTERS | ID_SEEK_HEAD
+                )
                 && let Some(abs) = segment_data_start.checked_add(rel)
             {
                 targets.push((id, abs));

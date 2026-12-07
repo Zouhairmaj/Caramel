@@ -2416,4 +2416,69 @@ impl Database {
             .map_err(map_sqlx_err)?;
         Ok(())
     }
+
+    // -------------------------------------------------------------------------
+    // Skippable segments cache (CAR-26)
+    // -------------------------------------------------------------------------
+
+    /// Cached skippable segments for `media_file_id`, if the file is unchanged since they were
+    /// computed. Returns `(segments_json, online_checked_at)`.
+    pub async fn get_media_segments_cache(
+        &self,
+        media_file_id: Uuid,
+        expected_mtime: i64,
+        expected_size: i64,
+    ) -> CaramelResult<Option<(String, Option<i64>)>> {
+        let row = sqlx::query(
+            r#"
+            SELECT segments_json, online_checked_at
+            FROM media_segments_cache
+            WHERE media_file_id = ?1 AND file_mtime = ?2 AND file_size = ?3
+            "#,
+        )
+        .bind(media_file_id.to_string())
+        .bind(expected_mtime)
+        .bind(expected_size)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let json: String = row.try_get("segments_json").map_err(map_sqlx_err)?;
+        let checked: Option<i64> = row.try_get("online_checked_at").map_err(map_sqlx_err)?;
+        Ok(Some((json, checked)))
+    }
+
+    /// Store or replace the skippable segments computed for `media_file_id`.
+    pub async fn put_media_segments_cache(
+        &self,
+        media_file_id: Uuid,
+        file_mtime: i64,
+        file_size: i64,
+        segments_json: &str,
+        online_checked_at: Option<i64>,
+    ) -> CaramelResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO media_segments_cache
+                (media_file_id, file_mtime, file_size, segments_json, online_checked_at)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(media_file_id) DO UPDATE SET
+                file_mtime = excluded.file_mtime,
+                file_size = excluded.file_size,
+                segments_json = excluded.segments_json,
+                online_checked_at = excluded.online_checked_at
+            "#,
+        )
+        .bind(media_file_id.to_string())
+        .bind(file_mtime)
+        .bind(file_size)
+        .bind(segments_json)
+        .bind(online_checked_at)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
 }
