@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::auth::JellyfinUser;
 use super::dto::{UserDto, jf_date, jf_id};
 use super::{JELLYFIN_COMPAT_VERSION, server_id};
-use crate::auth::{ClientIp, issue_session_token, password_sign_in};
+use crate::auth::{ClientIp, password_sign_in, sign_session_token};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
@@ -178,8 +178,8 @@ pub async fn authenticate_by_name(
         return Err(ApiError::bad_request("username is required"));
     }
 
-    let user = password_sign_in(&state, username, password, client_ip).await?;
-    let token = issue_session_token(&state, &user).await?;
+    let (user, epoch) = password_sign_in(&state, username, password, client_ip).await?;
+    let token = sign_session_token(&user, epoch, &state.secret)?;
     let sid = server_id(&state);
 
     Ok(Json(json!({

@@ -1011,16 +1011,24 @@ impl Database {
 
     /// Authenticate a user by username and plaintext password via Argon2id.
     ///
-    /// Returns `Ok(Some(user))` on valid credentials, or `Ok(None)` if the user does not
-    /// exist or the password does not match.
-    pub async fn authenticate_user(
+    /// Returns `Ok(Some((user, session_epoch)))` on valid credentials, or `Ok(None)` if the
+    /// user does not exist or the password does not match. The epoch comes from the same row
+    /// as the verified hash, so a token signed with it dies with that password: a password
+    /// change that lands while Argon2 runs cannot hand the old password a fresh session.
+    ///
+    /// `guard` is moved into the blocking Argon2 task and dropped only when the hash is done,
+    /// even if the caller's future is dropped first (client gone). Pass a semaphore permit to
+    /// bound concurrent checks, or `()`.
+    pub async fn authenticate_user<G: Send + 'static>(
         &self,
         username: &str,
         password: &str,
-    ) -> CaramelResult<Option<User>> {
+        guard: G,
+    ) -> CaramelResult<Option<(User, i64)>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, password_hash, role, created_at, updated_at
+            SELECT id, username, display_name, password_hash, role, created_at, updated_at,
+                   session_epoch
             FROM users
             WHERE username = ?1
             "#,
@@ -1035,6 +1043,7 @@ impl Database {
             // reveal which usernames exist.
             let password_owned = password.to_owned();
             let _ = tokio::task::spawn_blocking(move || {
+                let _guard = guard;
                 verify_password(&password_owned, dummy_password_hash())
             })
             .await;
@@ -1043,17 +1052,20 @@ impl Database {
 
         let password_hash: String = row.try_get("password_hash").map_err(map_sqlx_err)?;
         let password_owned = password.to_owned();
-        let valid =
-            tokio::task::spawn_blocking(move || verify_password(&password_owned, &password_hash))
-                .await
-                .map_err(|err| {
-                    CaramelError::Internal(format!("password verification task panicked: {err}"))
-                })??;
+        let valid = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            verify_password(&password_owned, &password_hash)
+        })
+        .await
+        .map_err(|err| {
+            CaramelError::Internal(format!("password verification task panicked: {err}"))
+        })??;
         if !valid {
             return Ok(None);
         }
 
-        row_to_user(&row).map(Some)
+        let epoch: i64 = row.try_get("session_epoch").map_err(map_sqlx_err)?;
+        Ok(Some((row_to_user(&row)?, epoch)))
     }
 
     /// Returns `true` if at least one user account exists (used for first-run setup detection).
@@ -1489,12 +1501,13 @@ impl Database {
         row.as_ref().map(row_to_user).transpose()
     }
 
-    /// Update a user's password hash using Argon2id. Returns `true` if the user existed.
+    /// Update a user's password hash using Argon2id and end their sessions. Returns the new
+    /// session epoch, or `None` if the user does not exist.
     pub async fn update_user_password(
         &self,
         user_id: Uuid,
         new_password: &str,
-    ) -> CaramelResult<bool> {
+    ) -> CaramelResult<Option<i64>> {
         let password_owned = new_password.to_owned();
         let password_hash = tokio::task::spawn_blocking(move || hash_password(&password_owned))
             .await
@@ -1502,21 +1515,22 @@ impl Database {
                 CaramelError::Internal(format!("password hashing task panicked: {err}"))
             })??;
 
-        let res = sqlx::query(
+        let epoch: Option<i64> = sqlx::query_scalar(
             r#"
             UPDATE users
             SET password_hash = ?1, updated_at = ?2, session_epoch = session_epoch + 1
             WHERE id = ?3
+            RETURNING session_epoch
             "#,
         )
         .bind(password_hash)
         .bind(fmt_ts(Utc::now()))
         .bind(user_id.to_string())
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(map_sqlx_err)?;
 
-        Ok(res.rows_affected() > 0)
+        Ok(epoch)
     }
 
     /// List the collections shown to users, with their ordered member media item IDs.
