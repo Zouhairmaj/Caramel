@@ -3,6 +3,19 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 9 — 2026-12-07 — Un accueil choisi pour chaque compte, et une affiche différente par catégorie
+
+Le grand bandeau en haut de l'accueil change chaque jour et suit ce que chacun regarde, et les cartes de catégories ne répètent plus la même affiche.
+
+### Nouveautés
+
+- Le bandeau en haut de l'accueil est maintenant choisi pour chaque compte et change chaque jour : ce que vous regardez en ce moment, le dernier ajout pas encore vu, des titres tirés des genres que vous regardez le plus, et un titre au hasard. Jamais deux titres du même genre principal, et le même choix toute la journée. Un compte sans historique voit les titres les mieux notés qu'il n'a pas vus. (#122)
+
+### Améliorations
+
+- Chaque carte de catégorie a maintenant sa propre affiche : le même film ne revient plus sur plusieurs cartes. (#121)
+- Le logo du film dans le bandeau de l'accueil est plus grand, et la ligne « Film · année · durée » au-dessus a disparu. (#122)
+
 ## 0.2.0 bêta 8 — 2026-12-07 — Passer l'intro, DTS et TrueHD dans le navigateur, et aperçus sur la barre de lecture
 
 Passez les génériques, écoutez les films DTS et TrueHD dans le lecteur web, voyez une image en survolant la barre de lecture, et profitez des sous-titres rangés à côté de vos films.
