@@ -254,6 +254,9 @@ pub struct MediaTrack {
     pub dv_profile: Option<i32>,
     pub channels: Option<i32>,
     pub bitrate_bps: Option<i64>,
+    /// Dolby Atmos carried by this audio track (E-AC-3 JOC or TrueHD Atmos).
+    #[serde(default)]
+    pub atmos: bool,
 }
 
 /// User-curated or TMDB-backed collection of media items.

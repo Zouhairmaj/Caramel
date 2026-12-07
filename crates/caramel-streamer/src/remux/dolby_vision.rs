@@ -294,13 +294,13 @@ fn scan_for_dv_nalus(payload: &[u8], nal_length_size: usize) -> Option<bool> {
 }
 
 #[inline]
-fn hevc_nal_unit_type(nalu: &[u8]) -> u8 {
+pub(crate) fn hevc_nal_unit_type(nalu: &[u8]) -> u8 {
     // HEVC NAL header (ISO/IEC 23008-2 §7.3.1.2): forbidden_zero_bit(1) | nal_unit_type(6) | ...
     (nalu[0] >> 1) & 0x3F
 }
 
 #[inline]
-fn read_nal_length(buf: &[u8], nal_length_size: usize) -> usize {
+pub(crate) fn read_nal_length(buf: &[u8], nal_length_size: usize) -> usize {
     match nal_length_size {
         1 => usize::from(buf[0]),
         2 => usize::from(u16::from_be_bytes([buf[0], buf[1]])),
@@ -309,7 +309,11 @@ fn read_nal_length(buf: &[u8], nal_length_size: usize) -> usize {
     }
 }
 
-fn write_nal_length(out: &mut Vec<u8>, len: usize, nal_length_size: usize) -> CaramelResult<()> {
+pub(crate) fn write_nal_length(
+    out: &mut Vec<u8>,
+    len: usize,
+    nal_length_size: usize,
+) -> CaramelResult<()> {
     match nal_length_size {
         1 => {
             let v = u8::try_from(len).map_err(|_| {

@@ -153,6 +153,8 @@ struct Catalog<'s> {
     progress: ProgressMap,
     /// TV hierarchy, loaded once per request when needed.
     tv: Option<Tv>,
+    /// Genres of every movie and series, loaded once per request when needed.
+    genres: Option<HashMap<Uuid, Vec<String>>>,
 }
 
 impl<'s> Catalog<'s> {
@@ -169,7 +171,51 @@ impl<'s> Catalog<'s> {
             server_id: server_id(state),
             progress,
             tv: None,
+            genres: None,
         })
+    }
+
+    async fn ensure_genres(&mut self) -> ApiResult<&HashMap<Uuid, Vec<String>>> {
+        if self.genres.is_none() {
+            self.genres = Some(self.state.db.list_all_media_genres().await?);
+        }
+        Ok(self.genres.get_or_insert_default())
+    }
+
+    /// Keep the items that have one of the genres named in `Genres` (names separated by
+    /// `|`) or in `GenreIds` (ids of `/Genres` items), as Jellyfin does.
+    async fn retain_genres(&mut self, items: &mut Vec<MediaItem>, q: &JfQuery) -> ApiResult<()> {
+        let names: Vec<String> = q
+            .get("genres")
+            .map(|raw| {
+                raw.split('|')
+                    .map(|g| g.trim().to_lowercase())
+                    .filter(|g| !g.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ids: Vec<String> = q
+            .get("genreids")
+            .map(|raw| {
+                raw.split([',', '|'])
+                    .map(|id| id.trim().replace('-', "").to_lowercase())
+                    .filter(|id| !id.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() && ids.is_empty() {
+            // No genre asked for (`Genres=|` included): no filter, as in Jellyfin.
+            return Ok(());
+        }
+        let genres = self.ensure_genres().await?;
+        items.retain(|item| {
+            genres.get(&item.id).is_some_and(|own| {
+                own.iter().any(|g| {
+                    names.contains(&g.to_lowercase()) || ids.contains(&super::extras::genre_id(g))
+                })
+            })
+        });
+        Ok(())
     }
 
     async fn ensure_tv(&mut self) -> ApiResult<&Tv> {
@@ -321,6 +367,16 @@ impl<'s> Catalog<'s> {
             Vec::new()
         };
 
+        let genres: Vec<String> = if matches!(item.kind, MediaKind::Movie | MediaKind::Series) {
+            self.ensure_genres()
+                .await?
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         Ok(build_item(&ItemContext {
             server_id: &self.server_id,
             item,
@@ -332,6 +388,7 @@ impl<'s> Catalog<'s> {
             episode_count,
             media,
             credits: detail.then_some(&credits[..]),
+            genres: &genres,
         }))
     }
 
@@ -455,7 +512,7 @@ fn sort_items(items: &mut [MediaItem], q: &JfQuery, catalog: &Catalog<'_>) {
     }
 }
 
-/// Filters Caramel cannot honour (favorites, people, genres…) yield an empty result
+/// Filters Caramel cannot honour (favorites, people, studios…) yield an empty result
 /// rather than an unfiltered list.
 fn has_unsupported_filter(q: &JfQuery) -> bool {
     let filters = q.list("filters");
@@ -466,8 +523,6 @@ fn has_unsupported_filter(q: &JfQuery) -> bool {
         || [
             "personids",
             "person",
-            "genres",
-            "genreids",
             "studioids",
             "studios",
             "tags",
@@ -603,6 +658,8 @@ async fn query_items(
             items.retain(|i| i.year.is_some_and(|y| years.contains(&y)));
         }
     }
+
+    catalog.retain_genres(&mut items, q).await?;
 
     if let Some(prefix) = q.get("namestartswith").filter(|s| !s.is_empty()) {
         let prefix = prefix.to_lowercase();

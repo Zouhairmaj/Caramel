@@ -715,6 +715,7 @@ async fn persist_probed_file(
             dv_profile: t.dv_profile,
             channels: t.channels,
             bitrate_bps: t.bitrate_bps,
+            atmos: t.atmos,
         })
         .collect();
 

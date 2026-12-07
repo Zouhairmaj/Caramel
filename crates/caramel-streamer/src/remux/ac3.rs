@@ -20,7 +20,7 @@ const EAC3_BLOCKS: [u16; 4] = [1, 2, 3, 6];
 /// Audio description read from the first syncframes of an AC-3 / E-AC-3 track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ac3Config {
-    /// `dac3` (3 bytes) or `dec3` (5 bytes) payload, ready to embed in the sample entry.
+    /// `dac3` (3 bytes) or `dec3` (5 bytes or more) payload, ready to embed in the sample entry.
     pub specific_box: Vec<u8>,
     /// Total output channels (full bandwidth + LFE + dependent substream channels).
     pub channels: u16,
@@ -323,6 +323,16 @@ fn parse_eac3(data: &[u8]) -> Option<Ac3Config> {
     } else {
         out.push(0);
     }
+    // Dolby Atmos (Joint Object Coding): without this extension a player sees plain 5.1 / 7.1
+    // and never looks for the objects. reserved(7) flag_ec3_extension_type_a(1)
+    // complexity_index_type_a(8), ETSI TS 103 420 §C.3.1, written like FFmpeg's `movenc`.
+    if let Some(ext) = caramel_probe::bitstream::eac3_extension(data)
+        && ext.atmos
+        && ext.complexity_index > 0
+    {
+        out.push(0x01);
+        out.push(ext.complexity_index);
+    }
 
     let dep_channels: u16 = (0..9)
         .filter(|i| chan_loc & (1 << i) != 0)
@@ -409,6 +419,53 @@ mod tests {
         assert_eq!(cfg.specific_box[2], 16 << 1); // fscod 0, bsid 16
         assert_eq!(cfg.specific_box[3], (7 << 1) | 1); // acmod 3/2, LFE
         assert_eq!(cfg.specific_box.len(), 5);
+    }
+
+    /// A 5.1 E-AC-3 frame whose `addbsi` announces Dolby Atmos with `complexity` objects.
+    fn eac3_atmos_frame(complexity: u32, bytes: usize) -> Vec<u8> {
+        let mut w = W::new();
+        w.put(16, 0x0B77);
+        w.put(2, 0);
+        w.put(3, 0);
+        w.put(11, (bytes / 2 - 1) as u32);
+        w.put(2, 0); // 48 kHz
+        w.put(2, 3); // 6 blocks
+        w.put(3, 7); // 3/2
+        w.put(1, 1); // LFE
+        w.put(5, 16);
+        w.put(5, 31); // dialnorm
+        w.put(1, 0); // compre
+        w.put(1, 0); // mixmdate
+        w.put(1, 0); // infomdate
+        w.put(1, 1); // addbsie
+        w.put(6, 1); // addbsil: 2 bytes
+        w.put(7, 0);
+        w.put(1, 1); // flag_ec3_extension_type_a
+        w.put(8, complexity);
+        let mut out = w.bytes;
+        out.resize(bytes, 0);
+        out
+    }
+
+    #[test]
+    fn eac3_atmos_adds_the_joc_extension_to_dec3() {
+        let cfg = parse_access_unit(&eac3_atmos_frame(16, 1536), true).expect("valid E-AC-3");
+        assert_eq!(cfg.channels, 6);
+        // 5 bytes of 5.1 description, then flag_ec3_extension_type_a and 16 objects.
+        assert_eq!(cfg.specific_box.len(), 7);
+        assert_eq!(cfg.specific_box[3], (7 << 1) | 1);
+        assert_eq!(&cfg.specific_box[5..], &[0x01, 16]);
+    }
+
+    #[test]
+    fn eac3_atmos_71_keeps_chan_loc_before_the_extension() {
+        let mut au = eac3_atmos_frame(16, 1024);
+        au.extend(eac3_frame(1, 2, 0, Some(1 << (15 - 6)), 512));
+        let cfg = parse_access_unit(&au, true).expect("valid E-AC-3");
+        assert_eq!(cfg.channels, 8);
+        assert_eq!(cfg.specific_box.len(), 8);
+        assert_eq!(cfg.specific_box[5], 0x02); // chan_loc: Lrs/Rrs
+        assert_eq!(&cfg.specific_box[6..], &[0x01, 16]);
     }
 
     #[test]

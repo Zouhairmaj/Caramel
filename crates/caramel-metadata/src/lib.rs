@@ -5,6 +5,7 @@
 //! - Pure-Rust local WebP artwork cache with atomic writes
 
 pub mod cache;
+pub mod genres;
 pub mod local;
 pub mod nfo;
 pub mod tmdb;
@@ -82,6 +83,8 @@ pub struct ResolvedMetadata {
     /// Local cached transparent WebP title logo path (`<cache_dir>/artwork/<media_id>_logo.webp`).
     pub logo_path: Option<PathBuf>,
     pub collection: Option<ResolvedCollection>,
+    /// Genres under the names shared by movies and series (local `.nfo` first, then TMDB).
+    pub genres: Vec<String>,
     /// Cast and crew credits, ALWAYS ordered with Director / Creator first, then Actors.
     pub credits: Vec<MetadataCredit>,
     pub source: MetadataSource,
@@ -263,6 +266,11 @@ impl MetadataResolver {
             tmdb_movie.as_ref().map(|t| t.credits.as_slice()),
         );
 
+        let genres = merge_genres(
+            local_nfo.as_ref().map(|n| n.genres.as_slice()),
+            tmdb_movie.as_ref().map(|t| t.genres.as_slice()),
+        );
+
         let poster_path = self
             .resolve_artwork_slot(
                 media_id,
@@ -311,6 +319,7 @@ impl MetadataResolver {
             backdrop_path,
             logo_path,
             collection,
+            genres,
             credits,
             source,
         })
@@ -437,6 +446,11 @@ impl MetadataResolver {
             tmdb_tv.as_ref().map(|t| t.credits.as_slice()),
         );
 
+        let genres = merge_genres(
+            local_nfo.as_ref().map(|n| n.genres.as_slice()),
+            tmdb_tv.as_ref().map(|t| t.genres.as_slice()),
+        );
+
         let poster_path = self
             .resolve_artwork_slot(
                 media_id,
@@ -485,6 +499,7 @@ impl MetadataResolver {
             backdrop_path,
             logo_path,
             collection: None,
+            genres,
             credits,
             source,
         })
@@ -722,6 +737,16 @@ fn resolve_collection(
         overview: None,
         poster_path: c.poster_path.clone(),
     })
+}
+
+/// Genres of a title: the local `.nfo` list when it has one, else the TMDB list.
+#[must_use]
+pub fn merge_genres(local: Option<&[String]>, tmdb: Option<&[String]>) -> Vec<String> {
+    local
+        .filter(|genres| !genres.is_empty())
+        .or(tmdb)
+        .map(<[String]>::to_vec)
+        .unwrap_or_default()
 }
 
 fn merge_credits(

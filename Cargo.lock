@@ -440,6 +440,7 @@ version = "0.2.0-beta.5"
 dependencies = [
  "axum",
  "caramel-core",
+ "caramel-probe",
  "dolby_vision",
  "filmcraft-ac3",
  "http-body-util",

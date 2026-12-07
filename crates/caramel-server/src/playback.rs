@@ -66,6 +66,25 @@ fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     u8::from(video) * 4 + u8::from(audio) * 2 + u8::from(is_hls_container(file))
 }
 
+/// The audio track the HLS remuxer carries for a file, chosen as the remuxer chooses it: the
+/// first default track it can copy, else the first track it can copy. `None` when the file
+/// has no such track (the HLS stream would then be silent).
+#[must_use]
+pub fn hls_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&MediaTrack> {
+    let mut audio: Vec<&MediaTrack> = tracks
+        .iter()
+        .filter(|t| {
+            t.media_file_id == file_id && t.kind == TrackKind::Audio && is_hls_audio_codec(&t.codec)
+        })
+        .collect();
+    audio.sort_by_key(|t| t.stream_index);
+    audio
+        .iter()
+        .find(|t| t.is_default)
+        .or_else(|| audio.first())
+        .copied()
+}
+
 /// Picks the file to play for a media item that has several versions: the first file
 /// (in scan order) with the best HLS rank, so a version with a remuxable audio track
 /// wins over one that only carries DTS-HD MA or TrueHD, and Matroska wins between
@@ -124,6 +143,7 @@ mod tests {
             dv_profile: None,
             channels: None,
             bitrate_bps: None,
+            atmos: false,
         }
     }
 

@@ -10,6 +10,7 @@
 //! and codec configuration boxes without refactoring the remuxer.
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use std::fmt::Write as _;
 
 use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvTrack};
 
@@ -147,15 +148,8 @@ impl Fmp4TrackConfig {
                     "avc1.640028".to_string()
                 }
             }
-            MkvCodec::Hevc => {
-                if self.codec_private.len() >= 13 {
-                    let profile_idc = self.codec_private[1] & 0x1F;
-                    let level_idc = self.codec_private[12];
-                    format!("hvc1.{profile_idc}.4.L{level_idc}.B0")
-                } else {
-                    "hvc1.1.6.L120.90".to_string()
-                }
-            }
+            MkvCodec::Hevc => hevc_codec_string(&self.codec_private)
+                .unwrap_or_else(|| "hvc1.1.6.L120.90".to_string()),
             MkvCodec::Aac => {
                 let obj_type = self
                     .codec_private
@@ -171,6 +165,76 @@ impl Fmp4TrackConfig {
             MkvCodec::Other(ref s) => s.clone(),
         }
     }
+}
+
+/// RFC 6381 string for an HEVC track, read from its `hvcC` record (ISO/IEC 14496-15 §E.3):
+/// `hvc1.<profile>.<compatibility>.<tier><level>.<constraints>`, e.g. `hvc1.2.4.H153.B0` for
+/// a 4K Blu-ray (Main 10, High tier, level 5.1). Players pick a decoder from this string, so
+/// the tier and level must be the real ones.
+fn hevc_codec_string(hvcc: &[u8]) -> Option<String> {
+    // Only a real `hvcC` record (configurationVersion 1); Annex B start codes are not one.
+    if hvcc.len() < 13 || hvcc[0] != 1 {
+        return None;
+    }
+    let profile_space = match hvcc[1] >> 6 {
+        1 => "A",
+        2 => "B",
+        3 => "C",
+        _ => "",
+    };
+    let tier = if hvcc[1] & 0x20 == 0 { 'L' } else { 'H' };
+    let profile_idc = hvcc[1] & 0x1F;
+    // The compatibility flags are written in reverse bit order.
+    let compatibility = u32::from_be_bytes([hvcc[2], hvcc[3], hvcc[4], hvcc[5]]).reverse_bits();
+    let level_idc = hvcc[12];
+
+    let mut out = format!("hvc1.{profile_space}{profile_idc}.{compatibility:X}.{tier}{level_idc}");
+    // Constraint bytes, without the trailing zero bytes.
+    let constraints = &hvcc[6..12];
+    let used = constraints
+        .iter()
+        .rposition(|b| *b != 0)
+        .map_or(0, |last| last + 1);
+    for byte in &constraints[..used] {
+        let _ = write!(out, ".{byte:X}");
+    }
+    Some(out)
+}
+
+/// What an HLS master playlist says about a Dolby Vision track that an HDR10 or HLG player
+/// can also decode (profile 8): the `SUPPLEMENTAL-CODECS` value and the `VIDEO-RANGE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DolbyVisionHlsSignal {
+    /// E.g. `dvh1.08.06/db1p`.
+    pub supplemental_codecs: String,
+    /// `PQ` or `HLG`.
+    pub video_range: &'static str,
+}
+
+/// Reads a `DOVIDecoderConfigurationRecord` (the payload of `dvcC` / `dvvC`) and returns how
+/// to announce it in HLS. Only cross-compatible profile 8 streams are announced this way
+/// (8.1 over HDR10, 8.4 over HLG), as in Apple's HLS authoring specification; other profiles
+/// return `None`.
+#[must_use]
+pub fn dolby_vision_hls_signal(record: &[u8]) -> Option<DolbyVisionHlsSignal> {
+    if record.len() < 5 {
+        return None;
+    }
+    let profile = (record[2] >> 1) & 0x7F;
+    let level = ((record[2] & 0x01) << 5) | (record[3] >> 3);
+    let compatibility_id = record[4] >> 4;
+    if profile != 8 {
+        return None;
+    }
+    let (brand, video_range) = match compatibility_id {
+        1 => ("db1p", "PQ"),
+        4 => ("db4h", "HLG"),
+        _ => return None,
+    };
+    Some(DolbyVisionHlsSignal {
+        supplemental_codecs: format!("dvh1.{profile:02}.{level:02}/{brand}"),
+        video_range,
+    })
 }
 
 /// Builds a CMAF/fMP4 initialization segment (`ftyp` + `moov`).
@@ -875,6 +939,70 @@ mod tests {
         for i in 0..pts.len() {
             assert_eq!((dts[i] as i64 + i64::from(cto[i])) as u64, pts[i]);
         }
+    }
+
+    /// `hvcC` head of a 4K Blu-ray: Main 10, High tier, level 5.1 (general_level_idc 153).
+    fn uhd_bluray_hvcc() -> Vec<u8> {
+        let mut hvcc = vec![0u8; 23];
+        hvcc[0] = 1;
+        hvcc[1] = 0x20 | 2; // profile_space 0, High tier, profile_idc 2 (Main 10)
+        hvcc[2..6].copy_from_slice(&0x2000_0000u32.to_be_bytes());
+        hvcc[6] = 0xB0;
+        hvcc[12] = 153;
+        hvcc
+    }
+
+    #[test]
+    fn hevc_codec_string_carries_the_real_tier_level_and_flags() {
+        assert_eq!(
+            hevc_codec_string(&uhd_bluray_hvcc()).as_deref(),
+            Some("hvc1.2.4.H153.B0")
+        );
+
+        // Main profile, Main tier, level 4.0, constraint bytes 0x90 0x00...
+        let mut main = vec![0u8; 23];
+        main[0] = 1;
+        main[1] = 1;
+        main[2..6].copy_from_slice(&0x6000_0000u32.to_be_bytes());
+        main[6] = 0x90;
+        main[12] = 120;
+        assert_eq!(
+            hevc_codec_string(&main).as_deref(),
+            Some("hvc1.1.6.L120.90")
+        );
+
+        // No constraint byte set: the string stops after the level.
+        main[6] = 0;
+        assert_eq!(hevc_codec_string(&main).as_deref(), Some("hvc1.1.6.L120"));
+
+        assert_eq!(hevc_codec_string(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn dolby_vision_profile_8_is_announced_with_its_compatible_range() {
+        // dv_profile 8, dv_level 6, RPU + BL, compatibility id 1 (HDR10).
+        let p81 = [1u8, 0, 8 << 1, (6 << 3) | 0b101, 1 << 4];
+        assert_eq!(
+            dolby_vision_hls_signal(&p81),
+            Some(DolbyVisionHlsSignal {
+                supplemental_codecs: "dvh1.08.06/db1p".to_string(),
+                video_range: "PQ",
+            })
+        );
+
+        // Compatibility id 4 (HLG) is profile 8.4.
+        let p84 = [1u8, 0, 8 << 1, (6 << 3) | 0b101, 4 << 4];
+        assert_eq!(
+            dolby_vision_hls_signal(&p84).map(|s| (s.supplemental_codecs, s.video_range)),
+            Some(("dvh1.08.06/db4h".to_string(), "HLG"))
+        );
+
+        // Profile 7 (dual layer) and profile 5 are not cross-compatible streams.
+        let p7 = [1u8, 0, 7 << 1, (6 << 3) | 0b111, 6 << 4];
+        assert_eq!(dolby_vision_hls_signal(&p7), None);
+        let p5 = [1u8, 0, 5 << 1, (6 << 3) | 0b101, 0];
+        assert_eq!(dolby_vision_hls_signal(&p5), None);
+        assert_eq!(dolby_vision_hls_signal(&[1, 0]), None);
     }
 
     #[test]

@@ -17,6 +17,7 @@ import { queryKeys, sessionQueryOptions, statusQueryOptions } from '@/api/querie
 import { queryClient } from '@/api/queryClient';
 import type { ServerStatus, SessionUser } from '@/api/types';
 import { Navbar } from '@/components/Navbar';
+import { type CategoryTab, parseCategoryTab } from '@/lib/categories';
 import { SearchModal } from '@/components/SearchModal';
 
 const HomePage = lazyRouteComponent(() => import('@/routes/HomePage'), 'HomePage');
@@ -42,6 +43,11 @@ const CollectionDetailPage = lazyRouteComponent(
   () => import('@/routes/CollectionDetailPage'),
   'CollectionDetailPage',
 );
+const CategoriesPage = lazyRouteComponent(
+  () => import('@/routes/CategoriesPage'),
+  'CategoriesPage',
+);
+const CategoryPage = lazyRouteComponent(() => import('@/routes/CategoryPage'), 'CategoryPage');
 const MediaDetailPage = lazyRouteComponent(
   () => import('@/routes/MediaDetailPage'),
   'MediaDetailPage',
@@ -202,6 +208,26 @@ const collectionDetailRoute = createRoute({
   component: CollectionDetailPage,
 });
 
+const categoriesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/categories',
+  validateSearch: (search: Record<string, unknown>): { tab?: 'movies' | 'shows' } => {
+    const tab = parseCategoryTab(search.tab);
+    return tab && tab !== 'unwatched' ? { tab } : {};
+  },
+  component: CategoriesPage,
+});
+
+const categoryRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/categories/$slug',
+  validateSearch: (search: Record<string, unknown>): { tab?: CategoryTab } => {
+    const tab = parseCategoryTab(search.tab);
+    return tab ? { tab } : {};
+  },
+  component: CategoryPage,
+});
+
 const mediaDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/media/$id',
@@ -266,6 +292,8 @@ const routeTree = rootRoute.addChildren([
   showsRoute,
   collectionsRoute,
   collectionDetailRoute,
+  categoriesRoute,
+  categoryRoute,
   mediaDetailRoute,
   playerRoute,
   loginRoute,

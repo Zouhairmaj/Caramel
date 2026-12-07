@@ -117,11 +117,12 @@ export function useHomeDiscover() {
   });
 }
 
-export function useMediaItem(id: string) {
+export function useMediaItem(id: string, enabled: boolean = true) {
   return useQuery({
     queryKey: queryKeys.mediaItem(id),
     queryFn: () => caramelApi.getMediaById(id),
     staleTime: 30_000,
+    enabled,
   });
 }
 

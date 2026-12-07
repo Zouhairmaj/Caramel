@@ -186,6 +186,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             dv_profile: Some(7),
             channels: None,
             bitrate_bps: Some(28_000_000),
+            atmos: false,
         },
         MediaTrack {
             id: Uuid::new_v4(),
@@ -203,6 +204,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             dv_profile: None,
             channels: Some(8),
             bitrate_bps: Some(5_000_000),
+            atmos: true,
         },
     ];
     db.replace_media_tracks(file.id, &tracks)
@@ -214,6 +216,11 @@ async fn media_items_files_tracks_and_credits_director_first() {
     assert_eq!(listed_tracks[0].hdr_format, Some(HdrFormat::DolbyVision));
     assert_eq!(listed_tracks[0].dv_profile, Some(7));
     assert_eq!(listed_tracks[1].channels, Some(8));
+    assert!(!listed_tracks[0].atmos);
+    assert!(
+        listed_tracks[1].atmos,
+        "Dolby Atmos flag survives the round trip"
+    );
 
     // Credits: insert actors with lower display_order than director/creator to verify role priority
     let credits = vec![
@@ -935,6 +942,7 @@ async fn batch_queries_handle_empty_slices_and_multi_item_hydration() {
         dv_profile: None,
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
+        atmos: false,
     };
     db.replace_media_tracks(
         f1.id,
@@ -1130,4 +1138,107 @@ async fn batch_queries_handle_empty_slices_and_multi_item_hydration() {
         .await
         .expect("all top years");
     assert_eq!(all_top_years, vec![2020, 2021, 2022, 2024]);
+}
+
+#[tokio::test]
+async fn genres_are_replaced_listed_in_order_and_marked_as_synced() {
+    let db = Database::connect_in_memory().await.unwrap();
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/genres")
+        .await
+        .unwrap();
+    let dune = sample_movie(lib.id, "Dune", 2021, "Spice.");
+    let heat = sample_movie(lib.id, "Heat", 1995, "Crew.");
+    db.upsert_media_item(&dune).await.unwrap();
+    db.upsert_media_item(&heat).await.unwrap();
+
+    // Nothing looked up yet: both titles are waiting for their genres.
+    let waiting = db
+        .list_library_items_without_genre_sync(lib.id)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 2);
+    assert!(db.list_all_media_genres().await.unwrap().is_empty());
+
+    let genres = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    db.replace_media_genres(
+        dune.id,
+        &genres(&["Science Fiction", "Adventure", "adventure", " "]),
+    )
+    .await
+    .unwrap();
+    // A title with no genre at all still counts as looked up.
+    db.replace_media_genres(heat.id, &[]).await.unwrap();
+
+    let by_item = db
+        .list_media_genres_for_items(&[dune.id, heat.id])
+        .await
+        .unwrap();
+    assert_eq!(by_item[&dune.id], ["Science Fiction", "Adventure"]);
+    assert!(!by_item.contains_key(&heat.id));
+    assert!(
+        db.list_library_items_without_genre_sync(lib.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        db.count_library_items_without_genre_sync(lib.id)
+            .await
+            .unwrap(),
+        0
+    );
+    // A new TMDB key: only the title left without genre is asked again.
+    assert_eq!(
+        db.reset_genre_sync_for_items_without_genres()
+            .await
+            .unwrap(),
+        1
+    );
+    let waiting = db
+        .list_library_items_without_genre_sync(lib.id)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].id, heat.id);
+    // Marking "looked up, no genre" never removes genres, and a title that has genres is
+    // not asked again.
+    db.mark_genres_looked_up(heat.id).await.unwrap();
+    db.mark_genres_looked_up(dune.id).await.unwrap();
+    db.clear_genre_sync_if_no_genres(dune.id).await.unwrap();
+    assert_eq!(
+        db.count_library_items_without_genre_sync(lib.id)
+            .await
+            .unwrap(),
+        0
+    );
+    let by_item = db.list_media_genres_for_items(&[dune.id]).await.unwrap();
+    assert_eq!(by_item[&dune.id], ["Science Fiction", "Adventure"]);
+    db.clear_genre_sync_if_no_genres(heat.id).await.unwrap();
+    assert_eq!(
+        db.count_library_items_without_genre_sync(lib.id)
+            .await
+            .unwrap(),
+        1
+    );
+    db.mark_genres_looked_up(heat.id).await.unwrap();
+
+    // Replacing drops the old list; saving the item again keeps genres and the marker.
+    db.replace_media_genres(dune.id, &genres(&["Drama"]))
+        .await
+        .unwrap();
+    db.upsert_media_item(&dune).await.unwrap();
+    let all = db.list_all_media_genres().await.unwrap();
+    assert_eq!(all[&dune.id], ["Drama"]);
+    assert!(
+        db.list_library_items_without_genre_sync(lib.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Genres go away with their title.
+    db.delete_library(lib.id).await.unwrap();
+    assert!(db.list_all_media_genres().await.unwrap().is_empty());
 }

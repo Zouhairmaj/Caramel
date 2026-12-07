@@ -81,6 +81,7 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
         dv_profile: (kind == TrackKind::Video).then_some(8),
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
+        atmos: false,
     }
 }
 
@@ -1522,8 +1523,13 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     assert_eq!(status, StatusCode::OK);
     let info: Value = serde_json::from_slice(&body).unwrap();
     let src = &info["MediaSources"][0];
+    // Same three flags as Jellyfin 10.11 for an HLS stream. `SupportsDirectStream: true`
+    // with an HLS URL made Jellyfin for Android TV restart playback in a loop.
     assert_eq!(src["SupportsDirectPlay"], false);
-    assert_eq!(src["SupportsDirectStream"], true);
+    assert_eq!(src["SupportsDirectStream"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    // The one audio track the HLS stream carries.
+    assert_eq!(src["DefaultAudioStreamIndex"], 1);
     assert_eq!(src["TranscodingSubProtocol"], "hls");
     assert_eq!(src["TranscodingContainer"], "mp4");
     let transcoding_url = src["TranscodingUrl"]
@@ -1566,7 +1572,8 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     assert_eq!(status, StatusCode::OK);
     let info: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], false);
-    assert_eq!(info["MediaSources"][0]["SupportsDirectStream"], true);
+    assert_eq!(info["MediaSources"][0]["SupportsDirectStream"], false);
+    assert_eq!(info["MediaSources"][0]["SupportsTranscoding"], true);
 
     // 4. Unauthenticated /Videos/{id}/hls/master.m3u8 without tag is refused (401).
     let (status, _) = send(
@@ -1578,4 +1585,271 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 5. A 4K Blu-ray remux: TrueHD by default, then its AC-3 companion. The HLS stream
+    //    carries the AC-3 track, and the answer names that track.
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Audio {
+            t.codec = "truehd".to_owned();
+            t.is_default = true;
+        }
+        if t.kind == TrackKind::Subtitle {
+            t.stream_index = 3;
+        }
+    }
+    let mut ac3 = track(fx.movie_file, 2, TrackKind::Audio, "ac3");
+    ac3.is_default = false;
+    tracks.push(ac3);
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(android_tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["DefaultAudioStreamIndex"], 2);
+
+    // 6. Only audio the remux cannot copy (TrueHD alone): the HLS stream would be silent,
+    //    so the file stays on Direct Play.
+    tracks.retain(|t| t.codec != "ac3");
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(android_tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], true);
+    assert_eq!(src["SupportsTranscoding"], false);
+    assert!(src.get("TranscodingUrl").is_none());
+}
+
+#[tokio::test]
+async fn genres_are_listed_filtered_and_shown_on_items() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+    let genres = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    fx.db
+        .replace_media_genres(fx.movie, &genres(&["Science Fiction", "Adventure"]))
+        .await
+        .unwrap();
+    fx.db
+        .replace_media_genres(fx.series, &genres(&["Drama", "Adventure"]))
+        .await
+        .unwrap();
+
+    // An item carries its genres, with the id of each genre's by-name item.
+    let movie = get_json(&fx.app, &format!("/Items/{}", fx.movie), &token).await;
+    assert_eq!(movie["Genres"], json!(["Science Fiction", "Adventure"]));
+    let adventure = get_json(&fx.app, "/Genres/Adventure", &token).await;
+    assert_eq!(movie["GenreItems"][1]["Name"], "Adventure");
+    assert_eq!(movie["GenreItems"][1]["Id"], adventure["Id"]);
+    // Episodes have no genres of their own.
+    let episode = get_json(&fx.app, &format!("/Items/{}", fx.episodes[0]), &token).await;
+    assert_eq!(episode["Genres"], json!([]));
+
+    // `/Genres`: every genre by name; a library or a type narrows the list.
+    let names = |list: &Value| -> Vec<String> {
+        list["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["Name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = get_json(&fx.app, "/Genres", &token).await;
+    assert_eq!(names(&all), ["Adventure", "Drama", "Science Fiction"]);
+    assert_eq!(all["TotalRecordCount"], 3);
+    assert_eq!(all["Items"][0]["Type"], "Genre");
+    let movies_only = get_json(
+        &fx.app,
+        &format!("/Genres?ParentId={}", fx.movies_library),
+        &token,
+    )
+    .await;
+    assert_eq!(names(&movies_only), ["Adventure", "Science Fiction"]);
+    let series_only = get_json(&fx.app, "/Genres?IncludeItemTypes=Series", &token).await;
+    assert_eq!(names(&series_only), ["Adventure", "Drama"]);
+    let paged = get_json(&fx.app, "/Genres?StartIndex=1&Limit=1", &token).await;
+    assert_eq!(names(&paged), ["Drama"]);
+    assert_eq!(paged["TotalRecordCount"], 3);
+
+    // `/Items/Filters` and `/Items/Filters2` offer the same genres.
+    let legacy = get_json(
+        &fx.app,
+        &format!("/Items/Filters?ParentId={}", fx.shows_library),
+        &token,
+    )
+    .await;
+    assert_eq!(legacy["Genres"], json!(["Adventure", "Drama"]));
+    let filters = get_json(&fx.app, "/Items/Filters2", &token).await;
+    assert_eq!(filters["Genres"][0]["Name"], "Adventure");
+    assert_eq!(filters["Genres"][0]["Id"], adventure["Id"]);
+
+    // Filtering items: by name (any of the names, any letter case) or by genre id.
+    let titles = |list: &Value| -> Vec<String> {
+        let mut out: Vec<String> = list["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Name"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    let base = "/Items?Recursive=true&IncludeItemTypes=Movie,Series";
+    let drama = get_json(&fx.app, &format!("{base}&Genres=drama"), &token).await;
+    assert_eq!(drama["TotalRecordCount"], 1);
+    assert_eq!(drama["Items"][0]["Id"], movie_id_of(&fx.series));
+    let either = get_json(
+        &fx.app,
+        &format!("{base}&Genres=Drama%7CScience%20Fiction"),
+        &token,
+    )
+    .await;
+    assert_eq!(titles(&either).len(), 2);
+    let by_id = get_json(
+        &fx.app,
+        &format!("{base}&GenreIds={}", adventure["Id"].as_str().unwrap()),
+        &token,
+    )
+    .await;
+    assert_eq!(titles(&by_id).len(), 2);
+    let none = get_json(&fx.app, &format!("{base}&Genres=Western"), &token).await;
+    assert_eq!(none["TotalRecordCount"], 0);
+}
+
+/// Jellyfin form of an item id (32 hex digits, no dashes).
+fn movie_id_of(id: &Uuid) -> String {
+    id.simple().to_string()
+}
+
+/// An HDR10+ film goes out as Dolby Vision 8.1 (HLS remux) only for a client whose screen
+/// decodes Dolby Vision and not HDR10+; every other client keeps Direct Play.
+#[tokio::test]
+async fn hdr10plus_film_is_offered_as_dolby_vision_to_dolby_vision_only_screens() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Video {
+            t.codec = "hevc".to_owned();
+            t.hdr_format = Some(HdrFormat::Hdr10Plus);
+            t.dv_profile = None;
+        }
+    }
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+
+    let profile = |condition: &str, value: &str| {
+        json!({
+            "DeviceProfile": {
+                "CodecProfiles": [{
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": condition,
+                        "Property": "VideoRangeType",
+                        "Value": value
+                    }]
+                }]
+            }
+        })
+        .to_string()
+    };
+
+    for (client, body, converted) in [
+        ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+        (
+            "Android TV, Dolby Vision without HDR10+ (Sony)",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|HDR10Plus",
+            ),
+            true,
+        ),
+        (
+            "Android TV with HDR10+",
+            profile("NotEquals", "DOVIInvalid|DOVIWithEL"),
+            false,
+        ),
+        (
+            "Android TV without Dolby Vision nor HDR10+",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10Plus|HDR10Plus",
+            ),
+            false,
+        ),
+        (
+            "allow-list with Dolby Vision, without HDR10+",
+            profile("EqualsAny", "SDR|HDR10|HLG|DOVI|DOVIWithHDR10"),
+            true,
+        ),
+        (
+            "Jellyfin web / LG webOS (always names HDR10Plus)",
+            profile(
+                "EqualsAny",
+                "SDR|HDR10|HDR10Plus|HLG|DOVIWithHDR10|DOVIWithHLG|DOVIWithSDR|DOVIWithHDR10Plus",
+            ),
+            false,
+        ),
+    ] {
+        let (status, bytes) = send(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                .header("X-Emby-Token", &token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{client}");
+        let info: Value = serde_json::from_slice(&bytes).unwrap();
+        let src = &info["MediaSources"][0];
+        if converted {
+            assert_eq!(src["SupportsDirectPlay"], false, "{client}");
+            assert_eq!(src["SupportsDirectStream"], false, "{client}");
+            assert_eq!(src["SupportsTranscoding"], true, "{client}");
+            assert_eq!(src["TranscodingSubProtocol"], "hls", "{client}");
+            let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+            assert!(
+                url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                    && url.ends_with("&dv=hdr10plus"),
+                "{client}: {url}"
+            );
+        } else {
+            assert_eq!(src["SupportsDirectPlay"], true, "{client}");
+            assert!(src.get("TranscodingUrl").is_none(), "{client}");
+        }
+    }
 }
