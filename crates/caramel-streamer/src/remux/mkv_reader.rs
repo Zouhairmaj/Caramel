@@ -94,6 +94,8 @@ pub enum MkvCodec {
     Eac3,
     /// DTS / DTS-HD MA / DTS:X (muxed as pure DTS Core `dtsc` only when explicitly enabled).
     Dts,
+    /// Dolby TrueHD / TrueHD Atmos (`A_TRUEHD`): never muxed as is, only converted to Opus.
+    TrueHd,
     /// Opus (both read from MKV/MP4 for Night Mode and produced by server-side audio conversion).
     Opus,
     /// FLAC lossless audio (`A_FLAC` / `fLaC`) — decoded in pure Rust for Night Mode.
@@ -121,6 +123,7 @@ impl MkvCodec {
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
             "A_DTS" => Self::Dts,
+            "A_TRUEHD" => Self::TrueHd,
             "A_OPUS" => Self::Opus,
             "A_FLAC" => Self::Flac,
             "A_MPEG/L3" => Self::Mp3,
@@ -147,13 +150,22 @@ impl MkvCodec {
         self.is_fmp4_compatible() || (dts_core_passthrough && matches!(self, Self::Dts))
     }
 
+    /// Returns `true` for audio that no browser plays (DTS, TrueHD) but that the server can decode
+    /// in pure Rust and convert to Opus. Such a track is used when no fMP4-compatible track exists
+    /// or when the player asks for it by index.
+    pub fn needs_opus_conversion(&self) -> bool {
+        matches!(self, Self::Dts | Self::TrueHd)
+    }
+
     /// Returns `true` if this audio codec can be decoded in pure Rust by the Night Mode pipeline
-    /// (`CAR-89`: AC-3, E-AC-3, AAC, FLAC, MP3, Vorbis, PCM, Opus).
+    /// (`CAR-89`: AC-3, E-AC-3, DTS Core, TrueHD, AAC, FLAC, MP3, Vorbis, PCM, Opus).
     pub fn is_night_mode_decodable(&self) -> bool {
         matches!(
             self,
             Self::Ac3
                 | Self::Eac3
+                | Self::Dts
+                | Self::TrueHd
                 | Self::Aac
                 | Self::Flac
                 | Self::Mp3
@@ -549,6 +561,18 @@ impl MkvIndex {
             .iter()
             .find(|t| eligible(t) && t.is_default)
             .or_else(|| self.tracks.iter().find(eligible))
+            .or_else(|| self.opus_conversion_fallback_track())
+    }
+
+    /// The audio track to convert to Opus when the file has no other playable audio (a film with
+    /// only DTS or TrueHD sound). The default track wins.
+    fn opus_conversion_fallback_track(&self) -> Option<&MkvTrack> {
+        let convertible =
+            |t: &&MkvTrack| t.kind == TrackKind::Audio && t.codec.needs_opus_conversion();
+        self.tracks
+            .iter()
+            .find(|t| convertible(t) && t.is_default)
+            .or_else(|| self.tracks.iter().find(convertible))
     }
 
     /// Finds the best cluster byte offset to start reading for `start_ms`.

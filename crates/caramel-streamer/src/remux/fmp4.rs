@@ -93,6 +93,7 @@ impl Fmp4TrackConfig {
         allow_night_mode_transcode: bool,
     ) -> CaramelResult<Self> {
         if !track.codec.is_fmp4_compatible_with_dts(true)
+            && !track.codec.needs_opus_conversion()
             && !(allow_night_mode_transcode && track.codec.is_night_mode_decodable())
         {
             return Err(CaramelError::Validation(format!(
@@ -175,6 +176,7 @@ impl Fmp4TrackConfig {
             MkvCodec::Ac3 => "ac-3".to_string(),
             MkvCodec::Eac3 => "ec-3".to_string(),
             MkvCodec::Dts => "dtsc".to_string(),
+            MkvCodec::TrueHd => "mlpa".to_string(),
             MkvCodec::Opus => "opus".to_string(),
             MkvCodec::Flac => "fLaC".to_string(),
             MkvCodec::Mp3 => "mp4a.40.34".to_string(),
@@ -785,7 +787,8 @@ fn write_stsd_box(
                 write_raw_box(buf, *b"dOps", codec_config);
             });
         }
-        MkvCodec::Flac
+        MkvCodec::TrueHd
+        | MkvCodec::Flac
         | MkvCodec::Mp3
         | MkvCodec::Vorbis
         | MkvCodec::PcmIntLe

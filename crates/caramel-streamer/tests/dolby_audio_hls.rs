@@ -55,6 +55,9 @@ fn generate_dolby_mkv(out: &Path, codec: &str, bitrate: &str, secs: u32) {
         codec,
         "-b:a",
         bitrate,
+        // FFmpeg's DTS and TrueHD encoders are flagged experimental.
+        "-strict",
+        "-2",
     ]);
     cmd.arg(out);
     let output = cmd.output().expect("ffmpeg must be installed for tests");
@@ -641,5 +644,71 @@ fn aac_44100_and_symphonia_opus_codecs_produce_valid_night_mode_opus() {
         assert_eq!(remuxed["codec_name"], "opus", "{name}: {remuxed}");
         assert_eq!(remuxed["channels"], 2, "{name}: {remuxed}");
         assert_decodes_cleanly(&out);
+    }
+}
+
+#[test]
+fn dts_51_converts_to_seamless_opus_51() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("dts.mkv");
+    generate_dolby_mkv(&mkv, "dca", "1509k", 10);
+    assert_seamless_opus_51(&mkv, dir.path());
+}
+
+#[test]
+fn truehd_51_converts_to_seamless_opus_51() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("truehd.mkv");
+    generate_dolby_mkv(&mkv, "truehd", "0", 10);
+    assert_seamless_opus_51(&mkv, dir.path());
+}
+
+/// No browser plays DTS or TrueHD: their sound becomes Opus even when the player did not ask
+/// (Safari, which plays Dolby Digital, never adds `?audio=opus`). Night Mode still works.
+#[test]
+fn dts_and_truehd_always_convert_and_offer_night_mode() {
+    let dir = tempdir().unwrap();
+    for (codec, bitrate) in [("dca", "1509k"), ("truehd", "0")] {
+        let mkv = dir.path().join(format!("{codec}.mkv"));
+        generate_dolby_mkv(&mkv, codec, bitrate, 4);
+
+        let plain = HlsSession::open_with_options(
+            &mkv,
+            HlsOptions {
+                target_segment_duration_secs: 2.0,
+                ..HlsOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(plain.converts_audio_to_opus(), "{codec}");
+        assert!(plain.supports_night_mode(), "{codec}");
+        let out = dir.path().join(format!("{codec}_plain.mp4"));
+        write_joined_stream(&plain, &out);
+        let remuxed = audio_stream(&out);
+        assert_eq!(remuxed["codec_name"], "opus", "{codec}");
+        assert_eq!(remuxed["channels"], 6, "{codec}: {remuxed}");
+
+        let night = HlsSession::open_with_options(
+            &mkv,
+            HlsOptions {
+                target_segment_duration_secs: 2.0,
+                night_mode: true,
+                ..HlsOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(night.is_night_mode(), "{codec}");
+        let out = dir.path().join(format!("{codec}_night.mp4"));
+        write_joined_stream(&night, &out);
+        let remuxed = audio_stream(&out);
+        assert_eq!(remuxed["codec_name"], "opus", "{codec}");
+        assert_eq!(remuxed["channels"], 2, "{codec}: {remuxed}");
+        assert_decodes_cleanly(&out);
+        let pcm = decode_pcm(&out);
+        let peak = pcm.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(
+            peak > 0.05,
+            "{codec}: Night Mode output is silent (peak {peak})"
+        );
     }
 }
