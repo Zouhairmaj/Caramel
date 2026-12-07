@@ -187,6 +187,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             channels: None,
             bitrate_bps: Some(28_000_000),
             atmos: false,
+            external_path: None,
         },
         MediaTrack {
             id: Uuid::new_v4(),
@@ -205,6 +206,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             channels: Some(8),
             bitrate_bps: Some(5_000_000),
             atmos: true,
+            external_path: None,
         },
     ];
     db.replace_media_tracks(file.id, &tracks)
@@ -943,6 +945,7 @@ async fn batch_queries_handle_empty_slices_and_multi_item_hydration() {
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
         atmos: false,
+        external_path: None,
     };
     db.replace_media_tracks(
         f1.id,

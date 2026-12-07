@@ -221,6 +221,7 @@ mod tests {
             channels: None,
             bitrate_bps: None,
             atmos: false,
+            external_path: None,
         }
     }
 
