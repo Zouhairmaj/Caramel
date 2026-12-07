@@ -1175,6 +1175,27 @@ async fn genres_are_replaced_listed_in_order_and_marked_as_synced() {
             .is_empty()
     );
 
+    assert_eq!(
+        db.count_library_items_without_genre_sync(lib.id)
+            .await
+            .unwrap(),
+        0
+    );
+    // A new TMDB key: only the title left without genre is asked again.
+    assert_eq!(
+        db.reset_genre_sync_for_items_without_genres()
+            .await
+            .unwrap(),
+        1
+    );
+    let waiting = db
+        .list_library_items_without_genre_sync(lib.id)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].id, heat.id);
+    db.replace_media_genres(heat.id, &[]).await.unwrap();
+
     // Replacing drops the old list; saving the item again keeps genres and the marker.
     db.replace_media_genres(dune.id, &genres(&["Drama"]))
         .await

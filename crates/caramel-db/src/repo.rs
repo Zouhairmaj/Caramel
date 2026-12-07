@@ -1012,6 +1012,35 @@ impl Database {
         Ok(out)
     }
 
+    /// How many movies and series of a library never had their genres looked up.
+    pub async fn count_library_items_without_genre_sync(
+        &self,
+        library_id: Uuid,
+    ) -> CaramelResult<i64> {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media_items \
+             WHERE library_id = ?1 AND kind IN ('movie', 'series') AND genres_synced = 0",
+        )
+        .bind(library_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_err)
+    }
+
+    /// Forget that the genres of the titles left without any were looked up, so the next
+    /// genre backfill asks again (used when the TMDB key changes). Returns how many titles.
+    pub async fn reset_genre_sync_for_items_without_genres(&self) -> CaramelResult<u64> {
+        let result = sqlx::query(
+            "UPDATE media_items SET genres_synced = 0 \
+             WHERE genres_synced = 1 AND kind IN ('movie', 'series') \
+               AND NOT EXISTS (SELECT 1 FROM media_genres g WHERE g.media_item_id = media_items.id)",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(result.rows_affected())
+    }
+
     /// Movies and series of a library whose genres have never been looked up.
     pub async fn list_library_items_without_genre_sync(
         &self,

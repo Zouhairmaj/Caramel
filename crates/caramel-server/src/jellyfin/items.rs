@@ -206,6 +206,11 @@ impl<'s> Catalog<'s> {
         if q.get("genres").is_none() && q.get("genreids").is_none() {
             return Ok(());
         }
+        if names.is_empty() && ids.is_empty() {
+            // Only separators (`Genres=|`): no genre asked for, so no title matches.
+            items.clear();
+            return Ok(());
+        }
         let genres = self.ensure_genres().await?;
         items.retain(|item| {
             genres.get(&item.id).is_some_and(|own| {

@@ -66,7 +66,7 @@ export function CategoryPage() {
     [categories, media, slug],
   );
   const heroPosters = useMemo(
-    () => topCategoryItems(items).filter((item) => getMediaPosterUrl(item)),
+    () => topCategoryItems(items.filter((item) => getMediaPosterUrl(item))),
     [items],
   );
 
@@ -219,7 +219,7 @@ export function CategoryPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <label className="relative flex h-9 items-center rounded-[18px] border border-white/10 bg-white/[0.06] pr-9 pl-4 text-[14px] font-semibold whitespace-nowrap text-white transition hover:bg-white/[0.1]">
+            <label className="relative flex h-9 items-center rounded-[18px] border border-white/10 bg-white/[0.06] pr-9 pl-4 text-[14px] font-semibold whitespace-nowrap text-white transition focus-within:shadow-[0_0_0_2px_rgba(240,160,75,0.7)] hover:bg-white/[0.1]">
               <span>
                 Sort: {sortBy === 'shuffle' ? 'Shuffled' : SORT_LABELS[sortBy]}
               </span>

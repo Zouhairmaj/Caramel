@@ -84,6 +84,8 @@ describe('category helpers', () => {
     expect(genreSlug('Science Fiction')).toBe('science-fiction');
     expect(genreSlug('TV Movie')).toBe('tv-movie');
     expect(genreSlug(' Comédie ')).toBe('comedie');
+    expect(genreSlug('Sci-Fi & Fantasy')).toBe('sci-fi-fantasy');
+    expect(genreSlug('Драма')).toBe('драма');
   });
 
   it('finds the titles of a category and its three best posters', () => {
