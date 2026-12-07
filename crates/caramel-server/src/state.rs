@@ -77,6 +77,8 @@ pub struct HlsSessionKey {
     pub size_bytes: u64,
     pub modified_nanos: u128,
     pub audio_to_opus: bool,
+    pub night_mode: bool,
+    pub audio_track: Option<u32>,
     pub dv_mode: DvHlsMode,
     pub dts_core: bool,
 }

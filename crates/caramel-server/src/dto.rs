@@ -245,7 +245,8 @@ pub struct TechnicalSpecsDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTrackDto {
-    pub id: Uuid,
+    pub id: String,
+    pub stream_index: i32,
     pub language: String,
     pub language_code: String,
     pub codec: String,
@@ -253,6 +254,7 @@ pub struct AudioTrackDto {
     pub title: String,
     pub is_default: bool,
     pub direct_play: bool,
+    pub night_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -436,6 +438,9 @@ impl CollectionDto {
 }
 
 /// Build a [`MediaSummaryDto`] from a [`MediaItem`], its probed files/tracks, credits, and optional watch progress.
+///
+/// Includes virtual Night Mode audio tracks by default; use [`build_media_summary_with_options`]
+/// when respecting a specific user's `show_night_mode_tracks` preference.
 #[must_use]
 pub fn build_media_summary(
     item: &MediaItem,
@@ -444,6 +449,21 @@ pub fn build_media_summary(
     credits: &[PersonCredit],
     collection_ids: Vec<Uuid>,
     progress: Option<&WatchProgress>,
+) -> MediaSummaryDto {
+    build_media_summary_with_options(item, files, tracks, credits, collection_ids, progress, true)
+}
+
+/// Build a [`MediaSummaryDto`] with explicit control over whether virtual Night Mode / Clear
+/// Dialogue audio tracks are appended to `audioTracks`.
+#[must_use]
+pub fn build_media_summary_with_options(
+    item: &MediaItem,
+    files: &[MediaFile],
+    tracks: &[MediaTrack],
+    credits: &[PersonCredit],
+    collection_ids: Vec<Uuid>,
+    progress: Option<&WatchProgress>,
+    show_night_mode_tracks: bool,
 ) -> MediaSummaryDto {
     // With several versions of a title, describe the one the player will actually get.
     let primary_file = crate::playback::preferred_playback_file(files, tracks);
@@ -551,13 +571,14 @@ pub fn build_media_summary(
 
     let file_path = primary_file.map(|f| f.path.clone()).unwrap_or_default();
 
-    let audio_tracks = tracks
+    let mut audio_tracks: Vec<AudioTrackDto> = tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Audio)
         .map(|t| {
             let lang_code = t.language.clone().unwrap_or_else(|| "und".to_owned());
             AudioTrackDto {
-                id: t.id,
+                id: t.id.to_string(),
+                stream_index: t.stream_index,
                 language: lang_code.to_ascii_uppercase(),
                 language_code: lang_code,
                 codec: if t.atmos {
@@ -572,9 +593,32 @@ pub fn build_media_summary(
                 title: t.title.clone().unwrap_or_else(|| t.codec.clone()),
                 is_default: t.is_default,
                 direct_play: crate::playback::is_hls_audio_codec(&t.codec),
+                night_mode: false,
             }
         })
         .collect();
+
+    if show_night_mode_tracks {
+        for t in tracks
+            .iter()
+            .copied()
+            .filter(|t| crate::playback::supports_night_mode_track(t))
+        {
+            let lang_code = t.language.clone().unwrap_or_else(|| "und".to_owned());
+            audio_tracks.push(AudioTrackDto {
+                id: format!("{}:night", t.id),
+                stream_index: crate::playback::NIGHT_MODE_STREAM_INDEX_OFFSET + t.stream_index,
+                language: lang_code.to_ascii_uppercase(),
+                language_code: lang_code,
+                codec: "opus".to_owned(),
+                channels: "2.0".to_owned(),
+                title: crate::playback::night_mode_display_title(t.language.as_deref()),
+                is_default: false,
+                direct_play: false,
+                night_mode: true,
+            });
+        }
+    }
 
     let subtitle_tracks = tracks
         .iter()

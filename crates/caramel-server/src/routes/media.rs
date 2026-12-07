@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::dto::{
     CollectionDto, ContinueWatchingItemDto, EpisodeDto, HeroItemDto, HeroResumeDto, HomeResponse,
-    MediaDetailDto, MediaSummaryDto, build_media_summary, parse_media_kind,
+    MediaDetailDto, MediaSummaryDto, build_media_summary_with_options, parse_media_kind,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -80,8 +80,9 @@ pub async fn list_media(
         state.db.list_media_items(kind_filter, limit).await?
     };
 
+    let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
-    let out = hydrate_summaries(&state, &items, user_id).await?;
+    let out = hydrate_summaries(&state, &items, user_id, show_night_mode_tracks).await?;
 
     Ok(Json(out))
 }
@@ -116,19 +117,21 @@ pub async fn get_media_detail(
 
     let credits = state.db.list_media_credits(item.id).await?;
     let collection_ids = state.db.list_collection_ids_for_item(item.id).await?;
+    let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
     let watch_progress = match user_id {
         Some(uid) => state.db.get_watch_progress(uid, item.id).await?,
         None => None,
     };
 
-    let mut summary = build_media_summary(
+    let mut summary = build_media_summary_with_options(
         &item,
         &files,
         &tracks,
         &credits,
         collection_ids,
         watch_progress.as_ref(),
+        show_night_mode_tracks,
     );
     summary.genres = state
         .db
@@ -199,8 +202,9 @@ pub async fn search_media(
     }
 
     let items = state.db.search_media_fts(q, limit).await?;
+    let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
-    let out = hydrate_summaries(&state, &items, user_id).await?;
+    let out = hydrate_summaries(&state, &items, user_id, show_night_mode_tracks).await?;
 
     Ok(Json(out))
 }
@@ -210,6 +214,7 @@ pub async fn home(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
 ) -> ApiResult<Json<HomeResponse>> {
+    let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
 
     let recent_raw: Vec<MediaItem> = state
@@ -219,7 +224,8 @@ pub async fn home(
         .into_iter()
         .filter(|item| matches!(item.kind, MediaKind::Movie | MediaKind::Series))
         .collect();
-    let recently_added = hydrate_summaries(&state, &recent_raw, user_id).await?;
+    let recently_added =
+        hydrate_summaries(&state, &recent_raw, user_id, show_night_mode_tracks).await?;
 
     let mut continue_watching = Vec::new();
     if let Some(uid) = user_id {
@@ -231,7 +237,8 @@ pub async fn home(
             }
         }
         let cw_items: Vec<MediaItem> = cw_pairs.iter().map(|(item, _)| item.clone()).collect();
-        let summaries = hydrate_summaries(&state, &cw_items, Some(uid)).await?;
+        let summaries =
+            hydrate_summaries(&state, &cw_items, Some(uid), show_night_mode_tracks).await?;
         for (summary, (_, progress)) in summaries.into_iter().zip(cw_pairs) {
             continue_watching.push(ContinueWatchingItemDto {
                 item: summary,
@@ -272,6 +279,7 @@ pub async fn home_featured(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
 ) -> ApiResult<Json<Vec<HeroItemDto>>> {
+    let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
 
     let mut watching = Vec::new();
@@ -327,7 +335,8 @@ pub async fn home_featured(
 
     let picked = pick_hero_items(watching, recent);
     let picked_items: Vec<MediaItem> = picked.iter().map(|(item, _)| item.clone()).collect();
-    let summaries = hydrate_summaries(&state, &picked_items, user_id).await?;
+    let summaries =
+        hydrate_summaries(&state, &picked_items, user_id, show_night_mode_tracks).await?;
     let out: Vec<HeroItemDto> = summaries
         .into_iter()
         .zip(picked.into_iter().map(|(_, resume)| resume))
@@ -347,6 +356,7 @@ pub async fn home_discover(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
 ) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
+    let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
     let candidates = state.db.list_top_rated(DISCOVER_WINDOW).await?;
     let watched_ids = match user_id {
@@ -358,7 +368,7 @@ pub async fn home_discover(
         .filter(|item| !watched_ids.contains(&item.id))
         .take(DISCOVER_ITEMS)
         .collect();
-    let out = hydrate_summaries(&state, &selected, user_id).await?;
+    let out = hydrate_summaries(&state, &selected, user_id, show_night_mode_tracks).await?;
     Ok(Json(out))
 }
 
@@ -528,6 +538,7 @@ async fn hydrate_summaries(
     state: &AppState,
     items: &[MediaItem],
     user_id: Option<Uuid>,
+    show_night_mode_tracks: bool,
 ) -> ApiResult<Vec<MediaSummaryDto>> {
     if items.is_empty() {
         return Ok(Vec::new());
@@ -580,8 +591,15 @@ async fn hydrate_summaries(
             .unwrap_or_default();
         let progress = progress_by_item.get(&item.id);
 
-        let mut summary =
-            build_media_summary(item, files, &tracks, credits, collection_ids, progress);
+        let mut summary = build_media_summary_with_options(
+            item,
+            files,
+            &tracks,
+            credits,
+            collection_ids,
+            progress,
+            show_night_mode_tracks,
+        );
         summary.genres = genres_by_item.remove(&item.id).unwrap_or_default();
         if item.kind == MediaKind::Series && user_id.is_some() {
             summary.watched = watched_series.contains(&item.id);

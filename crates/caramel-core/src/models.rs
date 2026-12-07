@@ -387,6 +387,10 @@ impl FromStr for UserRole {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Local Caramel user account (password hashes are never exposed on this model).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
@@ -394,6 +398,9 @@ pub struct User {
     pub username: String,
     pub display_name: String,
     pub role: UserRole,
+    /// Whether virtual Night Mode / Clear Dialogue audio tracks are shown to this user.
+    #[serde(default = "default_true")]
+    pub show_night_mode_tracks: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

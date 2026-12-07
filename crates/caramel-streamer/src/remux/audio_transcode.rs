@@ -47,6 +47,19 @@ pub struct OpusLayout {
 }
 
 impl OpusLayout {
+    /// Fixed 2.0 stereo Opus layout (used for Night Mode / Clear Dialogue downmix).
+    #[must_use]
+    pub fn stereo() -> Self {
+        Self {
+            channels: 2,
+            mapping_family: 0,
+            stream_count: 1,
+            coupled_count: 1,
+            mapping: vec![0, 1],
+            bitrate: 160_000,
+        }
+    }
+
     /// Picks the Opus layout for an AC-3 audio coding mode (`acmod`, A/52 Table 5.8). 3/2 (5.0)
     /// and 3/2 + LFE (5.1) stay surround, mono stays mono, everything else becomes stereo.
     #[must_use]
@@ -191,6 +204,190 @@ impl SourceLayout {
     }
 }
 
+/// Pure-Rust stateful Night Mode / Clear Dialogue DSP (`CAR-89`):
+/// linked stereo Dynamic Range Compression (DRC) with soft knee + makeup gain + soft limiter.
+///
+/// Designed for 48 kHz stereo PCM (`f32` in `[-1.0, 1.0]`):
+/// - Attack ~5 ms, release ~120 ms (linked stereo envelope so imaging never shifts)
+/// - Threshold `-18 dBFS`, ratio `4:1`, soft knee `6 dB`
+/// - Makeup gain `+4 dB` (lifts quiet whispers/dialogue)
+/// - Soft `tanh` ceiling limiter at `-1 dBFS` (prevents clipping on explosions/transients)
+#[derive(Debug, Clone)]
+pub struct NightModeDsp {
+    envelope: f32,
+    attack_coeff: f32,
+    release_coeff: f32,
+    threshold_db: f32,
+    ratio: f32,
+    knee_db: f32,
+    makeup_linear: f32,
+    limiter_ceiling: f32,
+}
+
+impl Default for NightModeDsp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NightModeDsp {
+    /// Creates a new Night Mode DSP processor tuned for 48 kHz stereo audio.
+    #[must_use]
+    pub fn new() -> Self {
+        let sr = OPUS_SAMPLE_RATE as f32;
+        Self {
+            envelope: 0.0,
+            attack_coeff: (-1.0_f32 / (0.005 * sr)).exp(),
+            release_coeff: (-1.0_f32 / (0.120 * sr)).exp(),
+            threshold_db: -18.0,
+            ratio: 4.0,
+            knee_db: 6.0,
+            makeup_linear: 10.0_f32.powf(4.0 / 20.0), // +4.0 dB
+            limiter_ceiling: 10.0_f32.powf(-1.0 / 20.0), // -1.0 dBFS (~0.891)
+        }
+    }
+
+    /// Processes a single stereo sample pair `(l, r)` through the DRC and soft limiter.
+    #[must_use]
+    pub fn process_stereo_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let l = if l.is_finite() { l } else { 0.0 };
+        let r = if r.is_finite() { r } else { 0.0 };
+
+        // Linked stereo peak detector so L/R balance stays rock-solid.
+        let peak = l.abs().max(r.abs());
+        let coeff = if peak > self.envelope {
+            self.attack_coeff
+        } else {
+            self.release_coeff
+        };
+        self.envelope = coeff * self.envelope + (1.0 - coeff) * peak;
+
+        // Soft-knee gain computer in dB.
+        let gain_linear = if self.envelope > 1.0e-6 {
+            let level_db = 20.0 * self.envelope.log10();
+            let half_knee = self.knee_db * 0.5;
+            let slope = 1.0 - (1.0 / self.ratio);
+            let reduction_db = if level_db <= self.threshold_db - half_knee {
+                0.0
+            } else if level_db >= self.threshold_db + half_knee {
+                (level_db - self.threshold_db) * slope
+            } else {
+                let x = level_db - self.threshold_db + half_knee;
+                slope * x * x / (2.0 * self.knee_db)
+            };
+            10.0_f32.powf(-reduction_db / 20.0) * self.makeup_linear
+        } else {
+            self.makeup_linear
+        };
+
+        (
+            self.soft_limit(l * gain_linear),
+            self.soft_limit(r * gain_linear),
+        )
+    }
+
+    /// Processes an interleaved stereo PCM buffer in place.
+    pub fn process_buffer(&mut self, interleaved_stereo: &mut [f32]) {
+        for pair in interleaved_stereo.as_chunks_mut::<2>().0 {
+            let (l, r) = self.process_stereo_sample(pair[0], pair[1]);
+            pair[0] = l;
+            pair[1] = r;
+        }
+    }
+
+    /// Smooth `tanh` soft-knee limiter capping output strictly within `[-ceiling, +ceiling]`.
+    fn soft_limit(&self, sample: f32) -> f32 {
+        let ceiling = self.limiter_ceiling;
+        let knee_start = ceiling * 0.75;
+        let abs = sample.abs();
+        if abs <= knee_start {
+            sample
+        } else {
+            let headroom = ceiling - knee_start;
+            let excess = (abs - knee_start) / headroom;
+            let shaped = knee_start + headroom * excess.tanh();
+            sample.signum() * shaped.min(ceiling)
+        }
+    }
+}
+
+/// Center-boost stereo downmix for Night Mode (`CAR-89`).
+///
+/// For multi-channel surround (`>= 3` channels, WAV order `L R [C] [LFE] [S | Ls Rs]`):
+/// - Boosts the Center (dialogue) channel by `+4.5 dB` (`~1.68×` power) relative to L/R
+/// - Attenuates Surrounds (`-6 dB` relative to L/R) so ambient effects don't mask speech
+/// - Attenuates LFE (`-12 dB` folded into L/R, i.e. `-6 dB` below surrounds) to tame explosions
+///
+/// For stereo (`2` channels) or mono (`1` channel), passes through phase-coherently for DRC.
+fn downmix_night_mode(chans: &[Vec<f32>], src: SourceLayout, i: usize) -> (f32, f32) {
+    if chans.len() == 1 {
+        let m = chans[0][i];
+        return (m, m);
+    }
+    if chans.len() == 2 && !src.has_center() {
+        return (chans[0][i], chans[1][i]);
+    }
+
+    const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    // +4.5 dB center boost (10^(4.5/20) ≈ 1.6788), folded equally into L and R at K * boost.
+    const CENTER_BOOST: f32 = 1.678_804;
+    const CENTER_COEFF: f32 = K * CENTER_BOOST;
+    // Surrounds attenuated to -6 dB relative to fronts.
+    const SURROUND_COEFF: f32 = 0.5;
+    // LFE heavily tamed (-12 dB power) so explosions stay controlled.
+    const LFE_COEFF: f32 = K * 0.25;
+
+    let l = chans[0][i];
+    let r = chans.get(1).map_or(l, |c| c[i]);
+    let mut idx = 2;
+    let c = if src.has_center() {
+        idx += 1;
+        chans.get(idx - 1).map_or(0.0, |c| c[i])
+    } else {
+        0.0
+    };
+    let lfe = if src.lfeon {
+        idx += 1;
+        chans.get(idx - 1).map_or(0.0, |c| c[i])
+    } else {
+        0.0
+    };
+    let (sl, sr) = match src.surrounds() {
+        1 => {
+            let s = chans.get(idx).map_or(0.0, |c| c[i]);
+            (K * s, K * s)
+        }
+        2 => (
+            chans.get(idx).map_or(0.0, |c| c[i]),
+            chans.get(idx + 1).map_or(0.0, |c| c[i]),
+        ),
+        _ => (0.0, 0.0),
+    };
+
+    // Keep nominal level well-scaled before DRC + makeup gain.
+    let norm = 1.0
+        / (1.0
+            + K
+            + if src.surrounds() > 0 {
+                SURROUND_COEFF
+            } else {
+                0.0
+            });
+    let out_l = (l + CENTER_COEFF * c + SURROUND_COEFF * sl + LFE_COEFF * lfe) * norm;
+    let out_r = (r + CENTER_COEFF * c + SURROUND_COEFF * sr + LFE_COEFF * lfe) * norm;
+    (out_l, out_r)
+}
+
+/// Appends Night Mode center-boosted stereo samples to `out`.
+fn push_night_mode_stereo(out: &mut Vec<f32>, chans: &[Vec<f32>], src_layout: SourceLayout) {
+    let n = chans.first().map_or(0, Vec::len);
+    for i in 0..n {
+        let (l, r) = downmix_night_mode(chans, src_layout, i);
+        out.push(l);
+        out.push(r);
+    }
+}
+
 /// Range of source audio a segment needs, in milliseconds `[start, end)`.
 #[must_use]
 pub fn source_window_ms(start_ms: u64, end_ms: u64) -> (u64, u64) {
@@ -205,6 +402,10 @@ pub fn source_window_ms(start_ms: u64, end_ms: u64) -> (u64, u64) {
 /// Decodes the AC-3 / E-AC-3 `frames` (in timestamp order, covering at least
 /// [`source_window_ms`]) and encodes the Opus packets of the segment `[start_ms, end_ms)`.
 ///
+/// When `night_mode` is `true`, `layout` must be 2-channel stereo (`OpusLayout::stereo()`):
+/// multi-channel sources are downmixed with center-channel dialogue boost (`+4.5 dB`) and
+/// processed through [`NightModeDsp`] (DRC + soft limiter) before Opus encoding.
+///
 /// `end_ms == u64::MAX` means "up to the end of the decoded audio" (last segment).
 ///
 /// # Errors
@@ -215,6 +416,7 @@ pub fn transcode_segment(
     layout: &OpusLayout,
     start_ms: u64,
     end_ms: u64,
+    night_mode: bool,
 ) -> CaramelResult<Vec<MkvFrame>> {
     let ch = usize::from(layout.channels);
 
@@ -238,11 +440,19 @@ pub fn transcode_segment(
             let gap = (at - cursor) as usize * ch;
             pcm.resize(pcm.len() + gap, 0.0);
         }
-        push_interleaved(&mut pcm, &chans, src_layout, layout);
+        if night_mode && layout.channels == 2 {
+            push_night_mode_stereo(&mut pcm, &chans, src_layout);
+        } else {
+            push_interleaved(&mut pcm, &chans, src_layout, layout);
+        }
     }
     let Some(pcm_start) = pcm_start else {
         return Ok(Vec::new());
     };
+    if night_mode && layout.channels == 2 {
+        let mut dsp = NightModeDsp::new();
+        dsp.process_buffer(&mut pcm);
+    }
     let pcm_end = pcm_start + (pcm.len() / ch) as u64;
 
     // 2. Packet range of this segment on the global 20 ms grid.
@@ -402,5 +612,131 @@ mod tests {
         assert!(from <= 4_000 - WARMUP_PACKETS * 20);
         assert!(to >= 8_000);
         assert_eq!(source_window_ms(0, 4_000).0, 0);
+    }
+
+    #[test]
+    fn night_mode_downmix_boosts_center_over_surrounds_and_lfe() {
+        let surround = SourceLayout {
+            acmod: 7,
+            lfeon: true,
+        };
+        // WAV order: L R C LFE Ls Rs
+        let center_only = vec![
+            vec![0.0],
+            vec![0.0],
+            vec![0.4],
+            vec![0.0],
+            vec![0.0],
+            vec![0.0],
+        ];
+        let surround_only = vec![
+            vec![0.0],
+            vec![0.0],
+            vec![0.0],
+            vec![0.0],
+            vec![0.4],
+            vec![0.4],
+        ];
+        let lfe_only = vec![
+            vec![0.0],
+            vec![0.0],
+            vec![0.0],
+            vec![0.4],
+            vec![0.0],
+            vec![0.0],
+        ];
+        let front_l_only = vec![
+            vec![0.4],
+            vec![0.0],
+            vec![0.0],
+            vec![0.0],
+            vec![0.0],
+            vec![0.0],
+        ];
+
+        let (cl, cr) = downmix_night_mode(&center_only, surround, 0);
+        let (sl, sr) = downmix_night_mode(&surround_only, surround, 0);
+        let (bl, br) = downmix_night_mode(&lfe_only, surround, 0);
+        let (fl, fr) = downmix_night_mode(&front_l_only, surround, 0);
+
+        let center_power = cl * cl + cr * cr;
+        let surround_power = sl * sl + sr * sr;
+        let lfe_power = bl * bl + br * br;
+        let front_power = fl * fl + fr * fr;
+
+        // Center power is boosted +4.5 dB (~2.818x) over a single front channel.
+        let center_vs_front_db = 10.0 * (center_power / front_power).log10();
+        assert!(
+            (center_vs_front_db - 4.5).abs() < 0.2,
+            "expected ~+4.5 dB center boost, got {center_vs_front_db:.2} dB"
+        );
+        // Center is significantly louder than surrounds and LFE.
+        assert!(center_power > surround_power * 4.0);
+        assert!(center_power > lfe_power * 10.0);
+        // LFE is attenuated relative to surrounds.
+        assert!(lfe_power < surround_power);
+    }
+
+    #[test]
+    fn night_mode_dsp_lifts_quiet_dialogue_and_tames_loud_bursts() {
+        let mut dsp = NightModeDsp::new();
+
+        // Feed 200 ms of quiet speech (-30 dBFS ≈ 0.0316).
+        let quiet_in = 0.0316_f32;
+        let mut quiet_out = 0.0_f32;
+        for _ in 0..(48_000 / 5) {
+            let (l, _) = dsp.process_stereo_sample(quiet_in, quiet_in);
+            quiet_out = l;
+        }
+        // Below threshold (-18 dBFS), quiet speech gets ~+4 dB makeup gain (~1.58x).
+        let lift_ratio = quiet_out / quiet_in;
+        assert!(
+            lift_ratio > 1.45 && lift_ratio < 1.65,
+            "expected ~1.58x quiet lift, got {lift_ratio:.3}"
+        );
+
+        // Feed 200 ms of loud explosion (-2 dBFS ≈ 0.794).
+        let loud_in = 0.794_f32;
+        let mut loud_out = 0.0_f32;
+        for _ in 0..(48_000 / 5) {
+            let (l, _) = dsp.process_stereo_sample(loud_in, loud_in);
+            loud_out = l;
+        }
+        // Loud burst must be compressed well below its input level.
+        assert!(
+            loud_out < loud_in * 0.6,
+            "expected strong DRC peak reduction, in={loud_in:.3} out={loud_out:.3}"
+        );
+        // Dynamic range ratio (loud/quiet) is significantly narrowed compared to input.
+        let input_ratio = loud_in / quiet_in;
+        let output_ratio = loud_out / quiet_out;
+        assert!(
+            output_ratio < input_ratio * 0.4,
+            "expected narrowed dynamic range: in_ratio={input_ratio:.2} out_ratio={output_ratio:.2}"
+        );
+    }
+
+    #[test]
+    fn night_mode_dsp_never_clips_or_produces_nan() {
+        let mut dsp = NightModeDsp::new();
+        let test_samples = [
+            (0.0, 0.0),
+            (1.0, -1.0),
+            (4.5, -3.2),
+            (100.0, -100.0),
+            (f32::NAN, f32::INFINITY),
+            (f32::NEG_INFINITY, 0.5),
+        ];
+        for (l, r) in test_samples {
+            let (ol, or) = dsp.process_stereo_sample(l, r);
+            assert!(
+                ol.is_finite() && or.is_finite(),
+                "non-finite output: {ol}, {or}"
+            );
+            assert!(
+                (-1.0..=1.0).contains(&ol) && (-1.0..=1.0).contains(&or),
+                "output clipped beyond [-1, 1]: {ol}, {or}"
+            );
+        }
     }
 }

@@ -189,6 +189,9 @@ fn dummy_password_hash() -> &'static str {
 fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
     let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
     let role_str: String = row.try_get("role").map_err(map_sqlx_err)?;
+    let show_night_mode_tracks: i64 = row
+        .try_get("show_night_mode_tracks")
+        .map_err(map_sqlx_err)?;
     let created_str: String = row.try_get("created_at").map_err(map_sqlx_err)?;
     let updated_str: String = row.try_get("updated_at").map_err(map_sqlx_err)?;
 
@@ -197,6 +200,7 @@ fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
         username: row.try_get("username").map_err(map_sqlx_err)?,
         display_name: row.try_get("display_name").map_err(map_sqlx_err)?,
         role: role_str.parse::<UserRole>()?,
+        show_night_mode_tracks: show_night_mode_tracks != 0,
         created_at: parse_ts(&created_str, "users.created_at")?,
         updated_at: parse_ts(&updated_str, "users.updated_at")?,
     })
@@ -1258,14 +1262,15 @@ impl Database {
             username: username.to_owned(),
             display_name: display_name.to_owned(),
             role,
+            show_night_mode_tracks: true,
             created_at: now,
             updated_at: now,
         };
 
         sqlx::query(
             r#"
-            INSERT INTO users (id, username, display_name, password_hash, role, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO users (id, username, display_name, password_hash, role, show_night_mode_tracks, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             "#,
         )
         .bind(user.id.to_string())
@@ -1273,6 +1278,7 @@ impl Database {
         .bind(&user.display_name)
         .bind(password_hash)
         .bind(user.role.as_str())
+        .bind(i64::from(user.show_night_mode_tracks))
         .bind(fmt_ts(user.created_at))
         .bind(fmt_ts(user.updated_at))
         .execute(&self.pool)
@@ -1286,7 +1292,7 @@ impl Database {
     pub async fn get_user_by_username(&self, username: &str) -> CaramelResult<Option<User>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
             FROM users
             WHERE username = ?1
             "#,
@@ -1317,8 +1323,8 @@ impl Database {
     ) -> CaramelResult<Option<(User, i64)>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, password_hash, role, created_at, updated_at,
-                   session_epoch
+            SELECT id, username, display_name, password_hash, role, show_night_mode_tracks,
+                   created_at, updated_at, session_epoch
             FROM users
             WHERE username = ?1
             "#,
@@ -1868,7 +1874,7 @@ impl Database {
     pub async fn get_user_by_id(&self, id: Uuid) -> CaramelResult<Option<User>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
             FROM users
             WHERE id = ?1
             "#,
@@ -1887,7 +1893,8 @@ impl Database {
     pub async fn get_user_session(&self, id: Uuid) -> CaramelResult<Option<(User, i64)>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, created_at, updated_at, session_epoch
+            SELECT id, username, display_name, role, show_night_mode_tracks,
+                   created_at, updated_at, session_epoch
             FROM users
             WHERE id = ?1
             "#,
@@ -1908,7 +1915,7 @@ impl Database {
     pub async fn list_users(&self) -> CaramelResult<Vec<User>> {
         let rows = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
             FROM users
             ORDER BY created_at ASC, username ASC
             "#,
@@ -1971,7 +1978,7 @@ impl Database {
     pub async fn get_primary_admin(&self) -> CaramelResult<Option<User>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
             FROM users
             WHERE role = 'admin'
             ORDER BY created_at ASC
@@ -1983,6 +1990,33 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         row.as_ref().map(row_to_user).transpose()
+    }
+
+    /// Update per-user playback preferences (currently `show_night_mode_tracks`).
+    /// Returns the updated [`User`], or `None` if the user does not exist.
+    pub async fn update_user_preferences(
+        &self,
+        user_id: Uuid,
+        show_night_mode_tracks: bool,
+    ) -> CaramelResult<Option<User>> {
+        let res = sqlx::query(
+            r#"
+            UPDATE users
+            SET show_night_mode_tracks = ?1, updated_at = ?2
+            WHERE id = ?3
+            "#,
+        )
+        .bind(i64::from(show_night_mode_tracks))
+        .bind(fmt_ts(Utc::now()))
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.get_user_by_id(user_id).await
     }
 
     /// Update a user's password hash using Argon2id and end their sessions. Returns the new

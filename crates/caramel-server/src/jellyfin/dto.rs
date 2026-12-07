@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::metadata::normalize_artwork_url;
+use crate::playback::{
+    NIGHT_MODE_STREAM_INDEX_OFFSET, night_mode_display_title, supports_night_mode_track,
+};
 
 /// Jellyfin durations are expressed in 100-nanosecond ticks.
 pub const TICKS_PER_SECOND: i64 = 10_000_000;
@@ -286,6 +289,47 @@ impl MediaStreamDto {
             dv_profile: track.dv_profile,
         }
     }
+
+    /// Builds a virtual Night Mode / Clear Dialogue `MediaStreamDto` sibling for an eligible
+    /// AC-3 / E-AC-3 track (`CAR-89`). Its deterministic `Index` is
+    /// `NIGHT_MODE_STREAM_INDEX_OFFSET + track.stream_index`.
+    #[must_use]
+    pub fn night_mode_from_track(track: &MediaTrack) -> Self {
+        let language = language_label(track.language.as_deref());
+        let display_title = night_mode_display_title(track.language.as_deref());
+        Self {
+            index: NIGHT_MODE_STREAM_INDEX_OFFSET + track.stream_index,
+            kind: "Audio",
+            codec: "opus".to_owned(),
+            language,
+            title: Some(display_title.clone()),
+            display_title,
+            profile: None,
+            is_default: false,
+            is_forced: false,
+            is_external: false,
+            is_interlaced: false,
+            is_avc: false,
+            is_hearing_impaired: false,
+            audio_spatial_format: "None",
+            localized_default: Some("Default"),
+            localized_external: Some("External"),
+            localized_forced: None,
+            localized_undefined: None,
+            localized_hearing_impaired: None,
+            delivery_method: None,
+            is_text_subtitle_stream: false,
+            supports_external_stream: false,
+            width: None,
+            height: None,
+            channels: Some(2),
+            channel_layout: Some("stereo".to_owned()),
+            bit_rate: Some(160_000),
+            video_range: "Unknown",
+            video_range_type: "Unknown",
+            dv_profile: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -346,6 +390,16 @@ fn jf_container(container: &str) -> String {
 impl MediaSourceDto {
     #[must_use]
     pub fn from_file(item: &MediaItem, file: &MediaFile, tracks: &[MediaTrack]) -> Self {
+        Self::from_file_with_night_mode(item, file, tracks, true)
+    }
+
+    #[must_use]
+    pub fn from_file_with_night_mode(
+        item: &MediaItem,
+        file: &MediaFile,
+        tracks: &[MediaTrack],
+        show_night_mode_tracks: bool,
+    ) -> Self {
         let mut file_tracks: Vec<&MediaTrack> = tracks
             .iter()
             .filter(|t| t.media_file_id == file.id)
@@ -368,6 +422,20 @@ impl MediaSourceDto {
             .file_stem()
             .map_or_else(|| item.title.clone(), |s| s.to_string_lossy().into_owned());
         let container = jf_container(&file.container);
+        let mut media_streams: Vec<MediaStreamDto> = file_tracks
+            .iter()
+            .copied()
+            .map(MediaStreamDto::from_track)
+            .collect();
+        if show_night_mode_tracks {
+            media_streams.extend(
+                file_tracks
+                    .iter()
+                    .copied()
+                    .filter(|t| supports_night_mode_track(t))
+                    .map(MediaStreamDto::night_mode_from_track),
+            );
+        }
         Self {
             id: jf_id(file.id),
             protocol: "File",
@@ -404,10 +472,7 @@ impl MediaSourceDto {
             transcoding_url: None,
             transcoding_sub_protocol: "http",
             transcoding_container: None,
-            media_streams: file_tracks
-                .into_iter()
-                .map(MediaStreamDto::from_track)
-                .collect(),
+            media_streams,
             default_audio_stream_index: default_audio,
             default_subtitle_stream_index: default_subtitle,
         }
@@ -590,6 +655,8 @@ pub struct ItemContext<'a> {
     pub credits: Option<&'a [PersonCredit]>,
     /// Genres of the item itself (movies and series have some).
     pub genres: &'a [String],
+    /// Whether virtual Night Mode audio tracks should be appended to `MediaStreams`.
+    pub show_night_mode_tracks: bool,
 }
 
 #[must_use]
@@ -719,7 +786,14 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
     if let Some((files, tracks)) = ctx.media {
         let sources: Vec<MediaSourceDto> = order_files(files, tracks)
             .into_iter()
-            .map(|f| MediaSourceDto::from_file(item, f, tracks))
+            .map(|f| {
+                MediaSourceDto::from_file_with_night_mode(
+                    item,
+                    f,
+                    tracks,
+                    ctx.show_night_mode_tracks,
+                )
+            })
             .collect();
         if let Some(first) = sources.first() {
             dto.path = Some(first.path.clone());

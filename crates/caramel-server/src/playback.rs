@@ -44,6 +44,10 @@ pub fn is_mp4_container(file: &MediaFile) -> bool {
     )
 }
 
+/// Stream-index offset applied to virtual Night Mode / Clear Dialogue audio tracks in Jellyfin
+/// `MediaStreams` and `PlaybackInfo` (`virtual_index = NIGHT_MODE_STREAM_INDEX_OFFSET + real_stream_index`).
+pub const NIGHT_MODE_STREAM_INDEX_OFFSET: i32 = 1000;
+
 /// Returns `true` for Dolby Digital (AC-3) or Dolby Digital Plus (E-AC-3), which most
 /// browsers cannot decode: the HLS remuxer converts them to Opus for those browsers.
 #[must_use]
@@ -81,6 +85,25 @@ pub fn default_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option
         .find(|t| t.is_default)
         .or_else(|| audio.first())
         .copied()
+}
+
+/// Returns `true` if `track` is eligible for a virtual Night Mode / Clear Dialogue sibling track:
+/// an AC-3 / E-AC-3 audio track with at least 2 channels (or unknown channel count).
+#[must_use]
+pub fn supports_night_mode_track(track: &MediaTrack) -> bool {
+    track.kind == TrackKind::Audio
+        && is_dolby_audio_codec(&track.codec)
+        && track.channels.is_none_or(|c| c >= 2)
+}
+
+/// Human-readable display title for a virtual Night Mode audio track (`"{Lang} — Mode Nuit (2.0)"`).
+#[must_use]
+pub fn night_mode_display_title(language: Option<&str>) -> String {
+    let lang = language
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("und"))
+        .map_or_else(|| "Audio".to_owned(), str::to_ascii_uppercase);
+    format!("{lang} — Mode Nuit (2.0)")
 }
 
 /// Ranks how well a file plays through HLS: playable video counts most, then playable

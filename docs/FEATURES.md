@@ -27,6 +27,7 @@
 | **Préservation Dolby Digital Plus + Atmos (E-AC-3 JOC) en HLS** | Détection du drapeau `complexity_index_type_a` / JOC au scan (`crates/caramel-probe/src/bitstream.rs`) et passthrough E-AC-3/Atmos en fMP4 HLS (`crates/caramel-streamer/src/remux/ac3.rs`, `fmp4.rs`) | Conserve l'Atmos en HLS sans lancer de transcodage audio, avec badge Dolby Atmos affiché sur la fiche | `v0.2.0-beta.6` |
 | **Direct Play intégral des pistes lossless (TrueHD Atmos, DTS-HD MA, DTS:X)** | Streaming HTTP Range pur zéro-copie avec tickets signés HMAC-SHA256 (`crates/caramel-server/src/routes/stream.rs`, `crates/caramel-streamer/src/stream.rs`) | Bitstream brut sans altération sur Infuse, Kodi, Android TV / Shield et Wholphin | `v0.1.0` |
 | **Extraction Core DTS 5.1 à la volée depuis DTS-HD MA / DTS:X (0 % CPU)** | Parser DTS Coherent Acoustics + découpage `EXSS` (`0x64582025`) et boîte ISO BMFF `ddts` / `dtsc` en pur Rust (`crates/caramel-streamer/src/remux/dts.rs`, `fmp4.rs`, `hls.rs`), détection auto `DeviceProfile` (`dts` sans `dtshd`) dans `PlaybackInfo` (`crates/caramel-server/src/jellyfin/playback.rs`, `routes/hls.rs`) | Permet aux TV / barres de son HDMI ARC & optique de jouer un DTS 5.1 pur à 0 % CPU et zéro transcodage audio, là où Plex/Jellyfin lancent FFmpeg | `v0.2.0` |
+| **Mode Nuit / Voix claires par session (piste audio virtuelle unifiée Web + Jellyfin)** | DSP pur Rust zéro `unsafe` (`NightModeDsp` : downmix 2.0 avec boost canal central +4,5 dB, atténuation surrounds/LFE, compression dynamique DRC 4:1 + limiteur doux) dans `crates/caramel-streamer/src/remux/audio_transcode.rs` & `hls.rs`, piste virtuelle unifiée Web (`routes/media.rs`, `routes/hls.rs`) & Jellyfin (`jellyfin/dto.rs`, `jellyfin/playback.rs`), préférence par compte (`0009_user_night_mode.sql`, `PATCH /api/v1/users/me`) | Apparaît nativement dans le sélecteur de piste audio d'Infuse, Android TV, Wholphin et du lecteur web (0 UI custom, 0 transcodage vidéo, 0 octet disque) | `v0.2.0` |
 
 ### Sous-titres
 
@@ -58,9 +59,6 @@
 ---
 
 ## 2. En cours & Roadmap *(NE PAS annoncer comme livré sur le site)*
-
-### Prochaines livraisons `0.2.0`
-- **`CAR-89` — Mode Nuit / Voix claires par session** : piste audio virtuelle unifiée (Web + tous clients Jellyfin) avec boost du canal central et compression dynamique (DRC) à la volée, 0 octet disque.
 
 ### Planifié `0.3.0`
 - **`CAR-16` — Sous-titres PGS (canvas) & ASS avec polices MKV** : rendu fidèle sans jamais transcoder la vidéo + téléchargement par hash (remplace Bazarr).

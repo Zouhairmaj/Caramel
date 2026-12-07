@@ -15,15 +15,16 @@ use axum::response::{IntoResponse, Response};
 use caramel_core::{CaramelError, HdrFormat, TrackKind};
 use caramel_streamer::remux::dolby_vision::DvSanitizeConfig;
 use caramel_streamer::remux::hls::{
-    HlsOptions, HlsSession, MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_master_session,
-    serve_hls_media_session, serve_hls_segment_session,
+    HlsOptions, HlsSession, MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_media_session,
+    serve_hls_segment_session,
 };
 use caramel_streamer::resolve_safe_media_path;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::auth::OptionalAuthUser;
 use crate::error::{ApiError, ApiResult};
-use crate::playback::preferred_playback_file;
+use crate::playback::{night_mode_display_title, preferred_playback_file};
 use crate::state::{AppState, DvHlsMode, HlsSessionKey};
 
 /// Query parameters shared by every HLS endpoint.
@@ -33,6 +34,13 @@ pub struct HlsQuery {
     /// (Chrome, Firefox). The video is never re-encoded.
     #[serde(default)]
     audio: Option<String>,
+    /// `1` / `true`: enable Night Mode / Clear Dialogue DSP (`CAR-89`) — center-boosted 2.0
+    /// stereo downmix + soft-knee DRC + limiter in pure-Rust Opus. Video is never re-encoded.
+    #[serde(default)]
+    night: Option<String>,
+    /// Optional 0-based container stream index of the audio track to remux/transcode.
+    #[serde(default)]
+    audio_track: Option<u32>,
     /// Dolby Vision transform mode: `p81`, `cm29`, `hdr10`, or `hdr10plus`.
     #[serde(default)]
     dv: Option<String>,
@@ -56,8 +64,12 @@ pub(crate) fn is_truthy_query(value: Option<&str>) -> bool {
 }
 
 impl HlsQuery {
+    fn night_mode(&self) -> bool {
+        is_truthy_query(self.night.as_deref())
+    }
+
     fn audio_to_opus(&self) -> bool {
-        self.audio.as_deref() == Some("opus")
+        self.audio.as_deref() == Some("opus") || self.night_mode()
     }
 
     fn dv_mode(&self) -> DvHlsMode {
@@ -86,7 +98,8 @@ fn playlist_response(playlist: String) -> Response {
 }
 
 /// Appends an extra `key=value` query parameter to every playlist URI line (`media.m3u8`,
-/// `#EXT-X-MAP:URI="..."`, `seg_N.m4s`), respecting any existing `?audio=opus` query string.
+/// `#EXT-X-MAP:URI="..."`, `#EXT-X-MEDIA:...,URI="..."`, `seg_N.m4s`), respecting any existing
+/// query string.
 fn append_playlist_query_param(playlist: String, param: &str) -> String {
     let mut out = String::with_capacity(playlist.len() + 64);
     for line in playlist.lines() {
@@ -95,6 +108,17 @@ fn append_playlist_query_param(playlist: String, param: &str) -> String {
         {
             let sep = if uri.contains('?') { '&' } else { '?' };
             out.push_str("#EXT-X-MAP:URI=\"");
+            out.push_str(uri);
+            out.push(sep);
+            out.push_str(param);
+            out.push('"');
+        } else if line.starts_with("#EXT-X-MEDIA:")
+            && let Some((before, after)) = line.split_once(",URI=\"")
+            && let Some(uri) = after.strip_suffix('"')
+        {
+            let sep = if uri.contains('?') { '&' } else { '?' };
+            out.push_str(before);
+            out.push_str(",URI=\"");
             out.push_str(uri);
             out.push(sep);
             out.push_str(param);
@@ -115,32 +139,57 @@ fn append_playlist_query_param(playlist: String, param: &str) -> String {
 /// `GET /api/v1/hls/{id}/master.m3u8`
 pub async fn hls_master(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
     method: axum::http::Method,
 ) -> ApiResult<Response> {
     let dv_mode = query.dv_mode();
     let dts_core = query.dts_core_passthrough();
-    let session =
-        resolve_or_open_session(&state, id, query.audio_to_opus(), dv_mode, dts_core).await?;
+    let night_mode = query.night_mode();
+    let session = resolve_or_open_session(
+        &state,
+        id,
+        query.audio_to_opus(),
+        night_mode,
+        query.audio_track,
+        dv_mode,
+        dts_core,
+    )
+    .await?;
     // The master playlist is fetched once per playback (a HEAD probe is not one).
     if method != axum::http::Method::HEAD {
         tracing::info!(
             media_id = %id,
             mode = "hls",
             audio_opus = query.audio_to_opus(),
+            night_mode,
+            audio_track = ?query.audio_track,
             dv_mode = ?dv_mode,
             dts_core,
             "playback start"
         );
     }
-    if let Some(param) = dv_mode.query_param() {
-        let playlist =
-            append_playlist_query_param(session.build_master_playlist("media.m3u8"), param);
-        Ok(playlist_response(playlist))
-    } else {
-        Ok(serve_hls_master_session(&session))
+    let show_night_mode = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
+    let night_lang = session
+        .tracks()
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .and_then(|t| t.language.as_deref());
+    let night_label = night_mode_display_title(night_lang);
+    let mut playlist = session.build_master_playlist_with_night_mode(
+        "media.m3u8",
+        show_night_mode,
+        Some(&night_label),
+        night_lang,
+    );
+    if let Some(track_idx) = query.audio_track {
+        playlist = append_playlist_query_param(playlist, &format!("audio_track={track_idx}"));
     }
+    if let Some(param) = dv_mode.query_param() {
+        playlist = append_playlist_query_param(playlist, param);
+    }
+    Ok(playlist_response(playlist))
 }
 
 /// `GET /api/v1/hls/{id}/media.m3u8`
@@ -154,13 +203,22 @@ pub async fn hls_media(
         &state,
         id,
         query.audio_to_opus(),
+        query.night_mode(),
+        query.audio_track,
         dv_mode,
         query.dts_core_passthrough(),
     )
     .await?;
-    if let Some(param) = dv_mode.query_param() {
-        let playlist =
-            append_playlist_query_param(session.build_media_playlist("init.mp4", ""), param);
+    let extra_track = query.audio_track.map(|idx| format!("audio_track={idx}"));
+    let extra_dv = dv_mode.query_param();
+    if extra_track.is_some() || extra_dv.is_some() {
+        let mut playlist = session.build_media_playlist("init.mp4", "");
+        if let Some(param) = extra_track.as_deref() {
+            playlist = append_playlist_query_param(playlist, param);
+        }
+        if let Some(param) = extra_dv {
+            playlist = append_playlist_query_param(playlist, param);
+        }
         Ok(playlist_response(playlist))
     } else {
         Ok(serve_hls_media_session(&session))
@@ -177,6 +235,8 @@ pub async fn hls_init(
         &state,
         id,
         query.audio_to_opus(),
+        query.night_mode(),
+        query.audio_track,
         query.dv_mode(),
         query.dts_core_passthrough(),
     )
@@ -195,6 +255,8 @@ pub async fn hls_segment(
         &state,
         id,
         query.audio_to_opus(),
+        query.night_mode(),
+        query.audio_track,
         query.dv_mode(),
         query.dts_core_passthrough(),
     )
@@ -220,6 +282,8 @@ pub(crate) async fn resolve_or_open_session(
     state: &AppState,
     id: Uuid,
     audio_to_opus: bool,
+    night_mode: bool,
+    audio_track: Option<u32>,
     dv_mode: DvHlsMode,
     dts_core: bool,
 ) -> ApiResult<Arc<HlsSession>> {
@@ -320,7 +384,9 @@ pub(crate) async fn resolve_or_open_session(
         file_id: file.id,
         size_bytes: metadata.len(),
         modified_nanos,
-        audio_to_opus,
+        audio_to_opus: audio_to_opus || night_mode,
+        night_mode,
+        audio_track,
         dv_mode: effective_dv_mode,
         dts_core,
     };
@@ -335,7 +401,9 @@ pub(crate) async fn resolve_or_open_session(
     let options = HlsOptions {
         convert_dv_p7_to_81: false,
         dv_sanitize,
-        audio_to_opus,
+        audio_to_opus: audio_to_opus || night_mode,
+        night_mode,
+        audio_track,
         hdr10plus_to_dv81,
         dts_core_passthrough: dts_core,
         ..HlsOptions::default()

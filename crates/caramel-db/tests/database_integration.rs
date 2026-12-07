@@ -1333,3 +1333,48 @@ async fn media_seek_index_roundtrips_validates_freshness_and_cascades() {
         None
     );
 }
+
+#[tokio::test]
+async fn user_night_mode_preference_defaults_true_and_round_trips() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let user = db
+        .create_user("alice", "Alice", "secret-pass", UserRole::Admin)
+        .await
+        .expect("create user");
+    assert!(user.show_night_mode_tracks);
+
+    let fetched = db
+        .get_user_by_id(user.id)
+        .await
+        .expect("get by id")
+        .expect("user exists");
+    assert!(fetched.show_night_mode_tracks);
+
+    let updated = db
+        .update_user_preferences(user.id, false)
+        .await
+        .expect("disable night mode tracks")
+        .expect("user exists");
+    assert!(!updated.show_night_mode_tracks);
+
+    let (session_user, _) = db
+        .get_user_session(user.id)
+        .await
+        .expect("get session")
+        .expect("session exists");
+    assert!(!session_user.show_night_mode_tracks);
+
+    let re_enabled = db
+        .update_user_preferences(user.id, true)
+        .await
+        .expect("re-enable night mode tracks")
+        .expect("user exists");
+    assert!(re_enabled.show_night_mode_tracks);
+
+    assert!(
+        db.update_user_preferences(Uuid::new_v4(), false)
+            .await
+            .expect("missing user")
+            .is_none()
+    );
+}
