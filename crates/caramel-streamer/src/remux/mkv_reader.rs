@@ -22,6 +22,11 @@ const ID_TIMESTAMP_SCALE: u32 = 0x002A_D7B1;
 const ID_DURATION: u32 = 0x4489;
 const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_CUES: u32 = 0x1C53_BB6B;
+const ID_ATTACHMENTS: u32 = 0x1941_A469;
+const ID_ATTACHED_FILE: u32 = 0x61A7;
+const ID_FILE_NAME: u32 = 0x466E;
+const ID_FILE_MIME_TYPE: u32 = 0x4660;
+const ID_FILE_DATA: u32 = 0x465C;
 const ID_CLUSTER: u32 = 0x1F43_B675;
 
 // TrackEntry & children IDs
@@ -83,8 +88,40 @@ const MAX_HEADER_ELEMENTS: usize = 8192;
 const MAX_CUE_POINTS: usize = 200_000;
 /// Maximum clusters scanned when reading a segment range or building fallback index.
 const MAX_CLUSTERS_SCAN: usize = 200_000;
+/// Maximum number of `AttachedFile` entries parsed from `Attachments`.
+const MAX_ATTACHMENTS: usize = 512;
+/// Maximum bytes for a single embedded attachment (64 MiB).
+const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Supported codec identifiers for fMP4 remuxing.
+/// A single Matroska `AttachedFile` entry (typically an embedded font for ASS/SSA).
+///
+/// Only the location of `FileData` is kept: anime releases often carry dozens of fonts
+/// (CJK fonts weigh 10-20 MiB each), so payloads are read one at a time with
+/// [`read_attachment_data`] instead of all at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MkvAttachment {
+    pub filename: String,
+    pub mime_type: String,
+    /// Absolute file offset of the `FileData` payload.
+    pub data_offset: u64,
+    /// Length of the `FileData` payload in bytes (at most `MAX_ATTACHMENT_BYTES`).
+    pub data_len: u64,
+}
+
+/// Reads the `FileData` payload of one attachment found by [`parse_mkv_attachments`].
+pub fn read_attachment_data<R: Read + Seek>(
+    reader: &mut R,
+    attachment: &MkvAttachment,
+) -> CaramelResult<Vec<u8>> {
+    seek_to(reader, attachment.data_offset)?;
+    let len = usize::try_from(attachment.data_len.min(MAX_ATTACHMENT_BYTES))
+        .map_err(|_| CaramelError::Validation("attachment too large".into()))?;
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+/// Supported codec identifiers for fMP4 remuxing and pure-Rust Night Mode transcoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MkvCodec {
     H264,
@@ -94,8 +131,22 @@ pub enum MkvCodec {
     Eac3,
     /// DTS / DTS-HD MA / DTS:X (muxed as pure DTS Core `dtsc` only when explicitly enabled).
     Dts,
-    /// Opus produced by the server-side audio conversion (never read from an MKV track).
+    /// Dolby TrueHD / TrueHD Atmos (`A_TRUEHD`): never muxed as is, only converted to Opus.
+    TrueHd,
+    /// Opus (both read from MKV/MP4 for Night Mode and produced by server-side audio conversion).
     Opus,
+    /// FLAC lossless audio (`A_FLAC` / `fLaC`) — decoded in pure Rust for Night Mode.
+    Flac,
+    /// MPEG-1/2 Audio Layer 3 (`A_MPEG/L3` / `.mp3` / `mp4a`) — decoded in pure Rust for Night Mode.
+    Mp3,
+    /// Ogg Vorbis (`A_VORBIS`) — decoded in pure Rust for Night Mode.
+    Vorbis,
+    /// Uncompressed little-endian integer PCM (`A_PCM/INT/LIT`) — decoded in pure Rust for Night Mode.
+    PcmIntLe,
+    /// Uncompressed big-endian integer PCM (`A_PCM/INT/BIG`) — decoded in pure Rust for Night Mode.
+    PcmIntBe,
+    /// Uncompressed IEEE 754 floating-point PCM (`A_PCM/FLOAT/IEEE`) — decoded in pure Rust for Night Mode.
+    PcmFloatLe,
     Other(String),
 }
 
@@ -109,6 +160,14 @@ impl MkvCodec {
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
             "A_DTS" => Self::Dts,
+            "A_TRUEHD" => Self::TrueHd,
+            "A_OPUS" => Self::Opus,
+            "A_FLAC" => Self::Flac,
+            "A_MPEG/L3" => Self::Mp3,
+            "A_VORBIS" => Self::Vorbis,
+            "A_PCM/INT/LIT" => Self::PcmIntLe,
+            "A_PCM/INT/BIG" => Self::PcmIntBe,
+            "A_PCM/FLOAT/IEEE" => Self::PcmFloatLe,
             other if other.starts_with("A_AAC/") => Self::Aac,
             other if other.starts_with("A_DTS/") => Self::Dts,
             other => Self::Other(other.to_string()),
@@ -126,6 +185,33 @@ impl MkvCodec {
     /// Returns `true` if this codec can be muxed into CMAF/fMP4 given `dts_core_passthrough`.
     pub fn is_fmp4_compatible_with_dts(&self, dts_core_passthrough: bool) -> bool {
         self.is_fmp4_compatible() || (dts_core_passthrough && matches!(self, Self::Dts))
+    }
+
+    /// Returns `true` for audio that no browser plays (DTS, TrueHD) but that the server can decode
+    /// in pure Rust and convert to Opus. Such a track is used when no fMP4-compatible track exists
+    /// or when the player asks for it by index.
+    pub fn needs_opus_conversion(&self) -> bool {
+        matches!(self, Self::Dts | Self::TrueHd)
+    }
+
+    /// Returns `true` if this audio codec can be decoded in pure Rust by the Night Mode pipeline
+    /// (`CAR-89`: AC-3, E-AC-3, AAC, FLAC, MP3, Vorbis, PCM, Opus). DTS and TrueHD are decodable
+    /// too ([`Self::needs_opus_conversion`]) but are only picked as a last resort, so turning
+    /// Night Mode on keeps a cheaper compatibility track when the file has one.
+    pub fn is_night_mode_decodable(&self) -> bool {
+        matches!(
+            self,
+            Self::Ac3
+                | Self::Eac3
+                | Self::Aac
+                | Self::Flac
+                | Self::Mp3
+                | Self::Vorbis
+                | Self::Opus
+                | Self::PcmIntLe
+                | Self::PcmIntBe
+                | Self::PcmFloatLe
+        )
     }
 }
 
@@ -150,6 +236,8 @@ pub struct MkvTrack {
     pub bit_depth: Option<u16>,
     /// Optional prefix bytes stripped by Matroska ContentCompression (algo=3).
     pub header_strip_bytes: Vec<u8>,
+    /// True when Matroska ContentCompression uses zlib (algo=0), common for PGS/VobSub tracks.
+    pub zlib_compressed: bool,
     /// Optional raw `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC`) from `BlockAdditionMapping`.
     pub dv_config: Option<Vec<u8>>,
 }
@@ -486,26 +574,45 @@ impl MkvIndex {
             })
     }
 
-    /// Returns the primary fMP4-compatible audio track, if any.
+    /// Returns the primary audio track for HLS (fMP4-compatible, else DTS or TrueHD to convert).
     pub fn primary_audio_track(&self) -> Option<&MkvTrack> {
         self.primary_audio_track_with_dts(false)
     }
 
     /// Returns the primary fMP4-compatible audio track, optionally allowing DTS Core (`dtsc`).
     pub fn primary_audio_track_with_dts(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
+        self.primary_audio_track_with_options(dts_core_passthrough, false)
+    }
+
+    /// Returns the primary audio track eligible for HLS remuxing, optionally allowing DTS Core
+    /// (`dtsc`) passthrough or any pure-Rust Night Mode decodable audio codec. When none is
+    /// eligible, falls back to a DTS or TrueHD track, which is converted to Opus.
+    pub fn primary_audio_track_with_options(
+        &self,
+        dts_core_passthrough: bool,
+        night_mode: bool,
+    ) -> Option<&MkvTrack> {
+        let eligible = |t: &&MkvTrack| {
+            t.kind == TrackKind::Audio
+                && (t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                    || (night_mode && t.codec.is_night_mode_decodable()))
+        };
         self.tracks
             .iter()
-            .find(|t| {
-                t.kind == TrackKind::Audio
-                    && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
-                    && t.is_default
-            })
-            .or_else(|| {
-                self.tracks.iter().find(|t| {
-                    t.kind == TrackKind::Audio
-                        && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
-                })
-            })
+            .find(|t| eligible(t) && t.is_default)
+            .or_else(|| self.tracks.iter().find(eligible))
+            .or_else(|| self.opus_conversion_fallback_track())
+    }
+
+    /// The audio track to convert to Opus when the file has no other playable audio (a film with
+    /// only DTS or TrueHD sound). The default track wins.
+    fn opus_conversion_fallback_track(&self) -> Option<&MkvTrack> {
+        let convertible =
+            |t: &&MkvTrack| t.kind == TrackKind::Audio && t.codec.needs_opus_conversion();
+        self.tracks
+            .iter()
+            .find(|t| convertible(t) && t.is_default)
+            .or_else(|| self.tracks.iter().find(convertible))
     }
 
     /// Finds the best cluster byte offset to start reading for `start_ms`.
@@ -698,11 +805,11 @@ impl MkvIndex {
         let Some(offset) = self.seek_offset_for_ms(start_ms.saturating_sub(1)) else {
             return Ok(Vec::new());
         };
-        let prefix = self
+        let (prefix, zlib_compressed) = self
             .tracks
             .iter()
             .find(|t| t.track_number == track_number)
-            .map(|t| t.header_strip_bytes.clone())
+            .map(|t| (t.header_strip_bytes.clone(), t.zlib_compressed))
             .unwrap_or_default();
         seek_to(reader, offset)?;
         let mut out = Vec::new();
@@ -760,7 +867,14 @@ impl MkvIndex {
                     ID_SIMPLE_BLOCK => {
                         if let Some(block) = self.read_block_if_track(reader, len, track_number)? {
                             self.push_sparse(
-                                &block, cluster_ts, None, &prefix, start_ms, end_ms, &mut out,
+                                &block,
+                                cluster_ts,
+                                None,
+                                &prefix,
+                                zlib_compressed,
+                                start_ms,
+                                end_ms,
+                                &mut out,
                             );
                         }
                     }
@@ -797,7 +911,14 @@ impl MkvIndex {
                         }
                         if let Some(block) = block {
                             self.push_sparse(
-                                &block, cluster_ts, duration, &prefix, start_ms, end_ms, &mut out,
+                                &block,
+                                cluster_ts,
+                                duration,
+                                &prefix,
+                                zlib_compressed,
+                                start_ms,
+                                end_ms,
+                                &mut out,
                             );
                         }
                     }
@@ -816,6 +937,201 @@ impl MkvIndex {
             }
         }
         Ok(out)
+    }
+
+    /// Seeks directly to the nearest keyframe at or before `ts_ms` (or the first keyframe in
+    /// the file if `ts_ms` precedes the first cue) for `track_number`, reading ONLY that single
+    /// keyframe packet without scanning subsequent frames or other tracks.
+    pub fn read_nearest_keyframe<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        track_number: u64,
+        ts_ms: u64,
+    ) -> CaramelResult<Option<MkvFrame>> {
+        let Some(start_offset) = self.seek_offset_for_ms(ts_ms) else {
+            return Ok(None);
+        };
+        let Some(track) = self.tracks.iter().find(|t| t.track_number == track_number) else {
+            return Ok(None);
+        };
+        let kind = track.kind;
+        let prefix = track.header_strip_bytes.clone();
+        let default_dur = track.default_duration_ns;
+
+        seek_to(reader, start_offset)?;
+
+        // Bound cluster scan to avoid ever scanning a huge file if a cue is malformed.
+        const MAX_KEYFRAME_CLUSTERS: usize = 64;
+        for _ in 0..MAX_KEYFRAME_CLUSTERS {
+            let pos = reader.stream_position()?;
+            if pos >= self.segment_end {
+                break;
+            }
+            let Ok(header) = read_element_header(reader, self.segment_end) else {
+                break;
+            };
+            if header.id != ID_CLUSTER {
+                if header.id == ID_CUES {
+                    break;
+                }
+                match header.data_end(self.segment_end) {
+                    Some(end) if end > pos => {
+                        seek_to(reader, end)?;
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+
+            let cluster_end = header
+                .data_end(self.segment_end)
+                .unwrap_or(self.segment_end);
+            let mut cluster_ts: u64 = 0;
+
+            while reader.stream_position()? < cluster_end {
+                let sub_pos = reader.stream_position()?;
+                let Ok(sub) = read_element_header(reader, cluster_end) else {
+                    break;
+                };
+                if header.size.is_none()
+                    && matches!(
+                        sub.id,
+                        ID_CLUSTER | ID_CUES | ID_INFO | ID_TRACKS | ID_SEEK_HEAD
+                    )
+                {
+                    seek_to(reader, sub_pos)?;
+                    break;
+                }
+                let sub_end = sub.data_end(cluster_end).unwrap_or(cluster_end);
+                let len = sub_end.saturating_sub(sub.data_start);
+
+                match sub.id {
+                    ID_CLUSTER_TIMESTAMP if len <= 8 => {
+                        cluster_ts = read_uint(reader, len)?;
+                    }
+                    ID_SIMPLE_BLOCK => {
+                        if let Some(block) = self.read_block_if_track(reader, len, track_number)?
+                            && let Some(frame) = self.extract_keyframe_from_block(
+                                &block,
+                                cluster_ts,
+                                default_dur,
+                                None,
+                                track_number,
+                                kind,
+                                &prefix,
+                            )
+                        {
+                            return Ok(Some(frame));
+                        }
+                    }
+                    ID_BLOCK_GROUP => {
+                        let mut block = None;
+                        let mut duration = default_dur;
+                        let mut has_reference = false;
+                        while reader.stream_position()? < sub_end {
+                            let g_pos = reader.stream_position()?;
+                            let Ok(g) = read_element_header(reader, sub_end) else {
+                                break;
+                            };
+                            let g_end = g.data_end(sub_end).unwrap_or(sub_end);
+                            let g_len = g_end.saturating_sub(g.data_start);
+                            match g.id {
+                                ID_BLOCK => {
+                                    block =
+                                        self.read_block_if_track(reader, g_len, track_number)?;
+                                    if block.is_none() {
+                                        break;
+                                    }
+                                }
+                                ID_BLOCK_DURATION if g_len <= 8 => {
+                                    duration = Some(
+                                        read_uint(reader, g_len)?
+                                            .saturating_mul(self.timestamp_scale),
+                                    );
+                                }
+                                ID_REFERENCE_BLOCK => {
+                                    has_reference = true;
+                                }
+                                _ => {}
+                            }
+                            if g_end <= g_pos {
+                                break;
+                            }
+                            seek_to(reader, g_end)?;
+                        }
+                        if let Some(block) = block
+                            && let Some(frame) = self.extract_keyframe_from_block(
+                                &block,
+                                cluster_ts,
+                                duration,
+                                Some(!has_reference),
+                                track_number,
+                                kind,
+                                &prefix,
+                            )
+                        {
+                            return Ok(Some(frame));
+                        }
+                    }
+                    _ => {}
+                }
+
+                if sub_end <= sub_pos {
+                    break;
+                }
+                seek_to(reader, sub_end)?;
+            }
+
+            if header.size.is_some() {
+                seek_to(reader, cluster_end)?;
+            }
+        }
+
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_keyframe_from_block(
+        &self,
+        block: &[u8],
+        cluster_ts: u64,
+        duration_ns: Option<u64>,
+        block_group_keyframe: Option<bool>,
+        track_number: u64,
+        kind: TrackKind,
+        prefix: &[u8],
+    ) -> Option<MkvFrame> {
+        let (_, consumed) = read_slice_vint(block).ok()?;
+        if block.len() < consumed + 3 {
+            return None;
+        }
+        let rel = i16::from_be_bytes([block[consumed], block[consumed + 1]]);
+        let flags = block[consumed + 2];
+        let is_keyframe = block_group_keyframe.unwrap_or((flags & 0x80) != 0);
+        if !is_keyframe {
+            return None;
+        }
+        let ticks = (cluster_ts as i64).saturating_add(i64::from(rel)).max(0) as u64;
+        let pts_ns = ticks.saturating_mul(self.timestamp_scale);
+        let payload = &block[consumed + 3..];
+        let lacing = (flags >> 1) & 0x03;
+        let first_slice = if lacing == 0 {
+            payload
+        } else {
+            let slices = split_laced_frames(payload, lacing).ok()?;
+            *slices.first()?
+        };
+        let mut data = Vec::with_capacity(prefix.len() + first_slice.len());
+        data.extend_from_slice(prefix);
+        data.extend_from_slice(first_slice);
+        Some(MkvFrame {
+            track_number,
+            kind,
+            pts_ns,
+            duration_ns,
+            is_keyframe: true,
+            data,
+        })
     }
 
     /// Reads a (Simple)Block body of `len` bytes if it belongs to `track_number`; otherwise
@@ -851,6 +1167,7 @@ impl MkvIndex {
         cluster_ts: u64,
         duration_ns: Option<u64>,
         prefix: &[u8],
+        zlib_compressed: bool,
         start_ms: u64,
         end_ms: u64,
         out: &mut Vec<SparseBlock>,
@@ -870,6 +1187,18 @@ impl MkvIndex {
         }
         let mut data = prefix.to_vec();
         data.extend_from_slice(&block[consumed + 3..]);
+        if zlib_compressed {
+            // Read one byte past the limit so an oversized frame is rejected instead of
+            // silently truncated; a frame that fails to inflate is dropped, never passed on
+            // still compressed.
+            let mut decoder =
+                flate2::read::ZlibDecoder::new(data.as_slice()).take(MAX_BLOCK_BYTES + 1);
+            let mut decompressed = Vec::new();
+            match decoder.read_to_end(&mut decompressed) {
+                Ok(n) if (n as u64) <= MAX_BLOCK_BYTES => data = decompressed,
+                _ => return,
+            }
+        }
         out.push((start_ns, duration_ns, data));
     }
 
@@ -1287,7 +1616,10 @@ fn parse_seek_head<R: Read + Seek>(
                 seek_to(reader, sub_end)?;
             }
             if let (Some(id), Some(rel)) = (seek_id, seek_pos)
-                && matches!(id, ID_INFO | ID_TRACKS | ID_CUES | ID_SEEK_HEAD)
+                && matches!(
+                    id,
+                    ID_INFO | ID_TRACKS | ID_CUES | ID_ATTACHMENTS | ID_SEEK_HEAD
+                )
                 && let Some(abs) = segment_data_start.checked_add(rel)
             {
                 targets.push((id, abs));
@@ -1362,6 +1694,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
     let mut channels: Option<u16> = None;
     let mut bit_depth: Option<u16> = None;
     let mut header_strip_bytes: Vec<u8> = Vec::new();
+    let mut zlib_compressed = false;
     let mut dv_config: Option<Vec<u8>> = None;
 
     for _ in 0..MAX_HEADER_ELEMENTS {
@@ -1426,8 +1759,12 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
                 )?;
             }
             ID_CONTENT_ENCODINGS => {
-                if let Some(stripped) = parse_content_encodings(reader, elem_end)? {
-                    header_strip_bytes = stripped;
+                let (stripped, is_zlib) = parse_content_encodings(reader, elem_end)?;
+                if let Some(bytes) = stripped {
+                    header_strip_bytes = bytes;
+                }
+                if is_zlib {
+                    zlib_compressed = true;
                 }
             }
             ID_BLOCK_ADDITION_MAPPING => {
@@ -1488,6 +1825,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
             None
         },
         header_strip_bytes,
+        zlib_compressed,
         dv_config,
     }))
 }
@@ -1602,7 +1940,9 @@ fn parse_audio_element<R: Read + Seek>(
 fn parse_content_encodings<R: Read + Seek>(
     reader: &mut R,
     end: u64,
-) -> CaramelResult<Option<Vec<u8>>> {
+) -> CaramelResult<(Option<Vec<u8>>, bool)> {
+    let mut header_strip = None;
+    let mut zlib_compressed = false;
     for _ in 0..64 {
         let pos = reader.stream_position()?;
         if pos >= end {
@@ -1634,11 +1974,13 @@ fn parse_content_encodings<R: Read + Seek>(
                         }
                         seek_to(reader, c_end)?;
                     }
-                    // Algorithm 3 = Header Stripping
-                    if algo == 3
+                    // Algorithm 0 = zlib, Algorithm 3 = Header Stripping
+                    if algo == 0 {
+                        zlib_compressed = true;
+                    } else if algo == 3
                         && let Some(bytes) = settings
                     {
-                        return Ok(Some(bytes));
+                        header_strip = Some(bytes);
                     }
                 }
                 seek_to(reader, sub_end)?;
@@ -1646,7 +1988,214 @@ fn parse_content_encodings<R: Read + Seek>(
         }
         seek_to(reader, elem_end)?;
     }
-    Ok(None)
+    Ok((header_strip, zlib_compressed))
+}
+
+/// Parses Matroska `Attachments` from a seekable stream without scanning `Cluster` elements.
+pub fn parse_mkv_attachments<R: Read + Seek>(
+    reader: &mut R,
+    file_size: u64,
+) -> CaramelResult<Vec<MkvAttachment>> {
+    seek_to(reader, 0)?;
+
+    let mut found_ebml = false;
+    let mut segment_header: Option<EbmlHeader> = None;
+
+    for _ in 0..MAX_HEADER_ELEMENTS {
+        let pos = reader.stream_position()?;
+        if pos >= file_size {
+            break;
+        }
+        let Ok(header) = read_element_header(reader, file_size) else {
+            break;
+        };
+        match header.id {
+            ID_EBML => {
+                found_ebml = true;
+                let Some(end) = header.data_end(file_size) else {
+                    break;
+                };
+                seek_to(reader, end)?;
+            }
+            ID_SEGMENT => {
+                segment_header = Some(header);
+                break;
+            }
+            _ => {
+                let Some(end) = header.data_end(file_size) else {
+                    break;
+                };
+                if end <= pos {
+                    break;
+                }
+                seek_to(reader, end)?;
+            }
+        }
+    }
+
+    if !found_ebml {
+        return Ok(Vec::new());
+    }
+    let Some(seg) = segment_header else {
+        return Ok(Vec::new());
+    };
+    let segment_data_start = seg.data_start;
+    let segment_end = seg.data_end(file_size).unwrap_or(file_size);
+
+    let mut attachments = Vec::new();
+    let mut attachments_parsed = false;
+    let mut seek_targets: Vec<(u32, u64)> = Vec::new();
+
+    for _ in 0..MAX_HEADER_ELEMENTS {
+        let pos = reader.stream_position()?;
+        if pos >= segment_end {
+            break;
+        }
+        let Ok(header) = read_element_header(reader, segment_end) else {
+            break;
+        };
+        match header.id {
+            ID_ATTACHMENTS => {
+                let end = header.data_end(segment_end).unwrap_or(segment_end);
+                parse_attachments_container(reader, end, &mut attachments)?;
+                attachments_parsed = true;
+                seek_to(reader, end)?;
+            }
+            ID_SEEK_HEAD => {
+                let end = header.data_end(segment_end).unwrap_or(segment_end);
+                parse_seek_head(reader, end, segment_data_start, &mut seek_targets)?;
+                seek_to(reader, end)?;
+            }
+            ID_CLUSTER => {
+                // Never scan video Clusters: rely on SeekHead for trailing Attachments.
+                break;
+            }
+            _ => {
+                let Some(end) = header.data_end(segment_end) else {
+                    break;
+                };
+                if end <= pos {
+                    break;
+                }
+                seek_to(reader, end)?;
+            }
+        }
+    }
+
+    if !attachments_parsed {
+        let mut visited_seek_heads = Vec::new();
+        let mut visited_attachments = Vec::new();
+        let mut idx = 0;
+        while idx < seek_targets.len() && idx < 64 {
+            let (target_id, abs_offset) = seek_targets[idx];
+            idx += 1;
+            if abs_offset >= segment_end {
+                continue;
+            }
+            match target_id {
+                ID_SEEK_HEAD if !visited_seek_heads.contains(&abs_offset) => {
+                    visited_seek_heads.push(abs_offset);
+                    seek_to(reader, abs_offset)?;
+                    if let Ok(h) = read_element_header(reader, segment_end)
+                        && h.id == ID_SEEK_HEAD
+                    {
+                        let end = h.data_end(segment_end).unwrap_or(segment_end);
+                        parse_seek_head(reader, end, segment_data_start, &mut seek_targets)?;
+                    }
+                }
+                ID_ATTACHMENTS if !visited_attachments.contains(&abs_offset) => {
+                    visited_attachments.push(abs_offset);
+                    seek_to(reader, abs_offset)?;
+                    if let Ok(h) = read_element_header(reader, segment_end)
+                        && h.id == ID_ATTACHMENTS
+                    {
+                        let end = h.data_end(segment_end).unwrap_or(segment_end);
+                        parse_attachments_container(reader, end, &mut attachments)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(attachments)
+}
+
+fn parse_attachments_container<R: Read + Seek>(
+    reader: &mut R,
+    end: u64,
+    out: &mut Vec<MkvAttachment>,
+) -> CaramelResult<()> {
+    for _ in 0..MAX_ATTACHMENTS {
+        if out.len() >= MAX_ATTACHMENTS {
+            break;
+        }
+        let pos = reader.stream_position()?;
+        if pos >= end {
+            break;
+        }
+        let Ok(header) = read_element_header(reader, end) else {
+            break;
+        };
+        let elem_end = header.data_end(end).unwrap_or(end);
+        if header.id == ID_ATTACHED_FILE
+            && let Some(att) = parse_attached_file(reader, elem_end)?
+        {
+            out.push(att);
+        }
+        if elem_end <= pos {
+            break;
+        }
+        seek_to(reader, elem_end)?;
+    }
+    Ok(())
+}
+
+fn parse_attached_file<R: Read + Seek>(
+    reader: &mut R,
+    end: u64,
+) -> CaramelResult<Option<MkvAttachment>> {
+    let mut filename: Option<String> = None;
+    let mut mime_type: Option<String> = None;
+    let mut data: Option<(u64, u64)> = None;
+
+    for _ in 0..64 {
+        let pos = reader.stream_position()?;
+        if pos >= end {
+            break;
+        }
+        let Ok(header) = read_element_header(reader, end) else {
+            break;
+        };
+        let elem_end = header.data_end(end).unwrap_or(end);
+        let len = elem_end.saturating_sub(header.data_start);
+        match header.id {
+            ID_FILE_NAME => {
+                filename = Some(read_string(reader, len)?);
+            }
+            ID_FILE_MIME_TYPE => {
+                mime_type = Some(read_string(reader, len)?);
+            }
+            ID_FILE_DATA if len > 0 && len <= MAX_ATTACHMENT_BYTES => {
+                data = Some((header.data_start, len));
+            }
+            _ => {}
+        }
+        if elem_end <= pos {
+            break;
+        }
+        seek_to(reader, elem_end)?;
+    }
+
+    let (Some(filename), Some((data_offset, data_len))) = (filename, data) else {
+        return Ok(None);
+    };
+    Ok(Some(MkvAttachment {
+        filename: filename.trim().to_string(),
+        mime_type: mime_type.map(|m| m.trim().to_string()).unwrap_or_default(),
+        data_offset,
+        data_len,
+    }))
 }
 
 fn parse_cues<R: Read + Seek>(

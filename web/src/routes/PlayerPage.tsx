@@ -16,12 +16,19 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useMediaItem, useServerStatus, useUpdateProgress } from '@/api/queries';
+import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
+import { ScrubPreview } from '@/components/ScrubPreview';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
 import type { SubtitleCue } from '@/api/types';
+import {
+  activeSkipSegment,
+  isAutoSkippable,
+  readAutoSkipIntro,
+  skipLabel,
+} from '@/lib/skipSegments';
 import {
   getMediaBackdropUrl,
   getMediaStreamSource,
@@ -307,6 +314,23 @@ export function PlayerPage() {
   }, [showTracksPopover, showStats]);
 
   const isScrubbingRef = useRef(false);
+  // Time under the pointer on the scrubber (hover or drag), for the frame preview.
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const scrubberRef = useRef<HTMLDivElement | null>(null);
+  // A drag that ends outside the scrubber never sends it a pointerleave: hide the preview
+  // on any pointer release that does not happen over the scrubber.
+  useEffect(() => {
+    if (hoverTime === null) return;
+    const onRelease = () => {
+      if (!scrubberRef.current?.matches(':hover')) setHoverTime(null);
+    };
+    window.addEventListener('pointerup', onRelease);
+    window.addEventListener('pointercancel', onRelease);
+    return () => {
+      window.removeEventListener('pointerup', onRelease);
+      window.removeEventListener('pointercancel', onRelease);
+    };
+  }, [hoverTime === null]);
 
   const previewSeek = useCallback(
     (next: number) => {
@@ -343,6 +367,18 @@ export function PlayerPage() {
     },
     [previewSeek, commitProgress],
   );
+
+  // "Skip Intro" / "Skip Credits" times from the server (file chapters, then TheIntroDB).
+  const { data: skipSegments } = useMediaSegments(playable?.id, Boolean(streamSource.url));
+  const activeSegment = streamSource.url ? activeSkipSegment(skipSegments, currentTime) : undefined;
+  const autoSkippedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeSegment || !isAutoSkippable(activeSegment.kind) || !readAutoSkipIntro()) return;
+    const key = `${playable?.id}:${activeSegment.kind}:${activeSegment.startSeconds}`;
+    if (autoSkippedRef.current === key) return; // once: seeking back into it is a choice
+    autoSkippedRef.current = key;
+    seekTo(activeSegment.endSeconds);
+  }, [activeSegment, playable?.id, seekTo]);
 
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
@@ -392,8 +428,13 @@ export function PlayerPage() {
 
   const progressPct = totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0;
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
-  // No intro detection yet: the Skip Intro pill only belongs to the offline preview (Kite mock-up).
-  const inIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
+  // Offline preview (no server): the Kite mock-up's sample Skip Intro window.
+  const inPreviewIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
+  const skipPill = activeSegment
+    ? { label: skipLabel(activeSegment.kind), to: activeSegment.endSeconds }
+    : inPreviewIntroWindow || (showStats && !streamSource.url)
+      ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
+      : undefined;
   const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
@@ -549,13 +590,13 @@ export function PlayerPage() {
           )}
 
           {/* Skip Intro Pill — exact Kite 10.1 Player — Skip Intro & Stats */}
-          {(inIntroWindow || (showStats && !streamSource.url)) && !showTracksPopover && (
+          {skipPill && !showTracksPopover && (
             <button
               type="button"
-              onClick={() => seekTo(Math.max(currentTime + 85, 195))}
+              onClick={() => seekTo(skipPill.to)}
               className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#0A0A0B] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
             >
-              <span>Skip Intro</span>
+              <span>{skipPill.label}</span>
               <SkipForward className="h-4 w-4" />
             </button>
           )}
@@ -656,7 +697,26 @@ export function PlayerPage() {
             controlsVisible || showStats || showTracksPopover ? 'opacity-100' : 'opacity-0'
           }`}
         >
-          <div className="relative flex h-4 w-full items-center">
+          <div
+            ref={scrubberRef}
+            className="relative flex h-4 w-full items-center"
+            onPointerMove={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0 || totalDuration <= 0) return;
+              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              setHoverTime(ratio * totalDuration);
+            }}
+            onPointerLeave={() => {
+              if (!isScrubbingRef.current) setHoverTime(null);
+            }}
+          >
+            {hoverTime !== null && (
+              <ScrubPreview
+                mediaId={playable?.id}
+                seconds={hoverTime}
+                percent={totalDuration > 0 ? (hoverTime / totalDuration) * 100 : 0}
+              />
+            )}
             <div className="relative h-1 w-full rounded-[2px] bg-white/22">
               <div
                 className="h-full rounded-[2px] bg-[#F0A04B]"
@@ -678,10 +738,12 @@ export function PlayerPage() {
               onChange={(e) => previewSeek(Number(e.target.value))}
               onPointerUp={(e) => {
                 isScrubbingRef.current = false;
+                if (e.pointerType !== 'mouse') setHoverTime(null);
                 commitProgress(Number(e.currentTarget.value));
               }}
               onPointerCancel={() => {
                 isScrubbingRef.current = false;
+                setHoverTime(null);
               }}
               onKeyUp={(e) => {
                 if (
@@ -711,7 +773,7 @@ export function PlayerPage() {
           <div className="flex items-center justify-between font-mono text-[12px] text-white/65">
             <span>
               {formatDuration(currentTime)}
-              {inIntroWindow ? ' · Intro' : ''}
+              {activeSegment?.kind === 'intro' || inPreviewIntroWindow ? ' · Intro' : ''}
             </span>
             <span>-{formatDuration(remainingSeconds)}</span>
           </div>

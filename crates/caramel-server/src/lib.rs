@@ -14,6 +14,7 @@ pub mod playback;
 pub mod prewake;
 pub mod request_log;
 pub mod routes;
+pub mod skip_segments;
 pub mod state;
 pub mod tray;
 
@@ -78,7 +79,15 @@ pub fn build_router(state: AppState) -> Router {
         // Media, Home, Search, Collections, Progress
         .route("/media", get(routes::media::list_media))
         .route("/media/{id}", get(routes::media::get_media_detail))
+        .route(
+            "/media/{id}/thumbnail",
+            get(routes::trickplay::media_thumbnail),
+        )
         .route("/media/{id}/progress", put(routes::media::update_progress))
+        .route(
+            "/media/{id}/segments",
+            get(routes::media::get_media_segments),
+        )
         .route("/progress/{id}", post(routes::media::update_progress))
         .route("/home", get(routes::media::home))
         .route("/home/featured", get(routes::media::home_featured))
@@ -97,10 +106,26 @@ pub fn build_router(state: AppState) -> Router {
         .route("/hls/{id}/media.m3u8", get(routes::hls::hls_media))
         .route("/hls/{id}/init.mp4", get(routes::hls::hls_init))
         .route("/hls/{id}/{segment}", get(routes::hls::hls_segment))
-        // Text subtitles (MP4 mov_text / WebVTT, MKV SRT / ASS) by time window
+        // Subtitles & MKV embedded fonts (text cues, raw ASS, Blu-ray PGS .sup & RGBA PNG cues)
         .route(
             "/subtitles/{track_id}",
             get(routes::subtitles::subtitle_cues),
+        )
+        .route(
+            "/media/{id}/fonts",
+            get(routes::subtitles::list_embedded_fonts),
+        )
+        .route(
+            "/media/{id}/fonts/{index}",
+            get(routes::subtitles::serve_embedded_font),
+        )
+        .route(
+            "/media/{id}/subtitles/{track_spec}",
+            get(routes::subtitles::media_subtitle_file),
+        )
+        .route(
+            "/media/{id}/subtitles/{track_id}/pgs",
+            get(routes::subtitles::pgs_cues),
         );
 
     let legacy_stream = Router::new().route(

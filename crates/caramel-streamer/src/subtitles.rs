@@ -1,17 +1,34 @@
-//! Text subtitles read straight from the container, for the web player.
+//! Subtitles & embedded font extraction straight from the container, for the web player.
 //!
-//! Supports MP4 `tx3g` (mov_text) and `wvtt`, and Matroska `S_TEXT/UTF8` (SRT), `S_TEXT/ASS`,
-//! `S_TEXT/SSA`, `S_TEXT/WEBVTT` and `S_TEXT/ASCII`. Image subtitles (PGS, VobSub, DVB) are
-//! not text and return `None`. Cue text is reduced to WebVTT-safe markup: `<i>`, `<b>` and
-//! `<u>` are kept, anything else is escaped.
+//! - Text subtitles: MP4 `tx3g` (mov_text) and `wvtt`, and Matroska `S_TEXT/UTF8` (SRT),
+//!   `S_TEXT/ASS`, `S_TEXT/SSA`, `S_TEXT/WEBVTT` and `S_TEXT/ASCII`.
+//! - Raw ASS/SSA script extraction (`S_TEXT/ASS`, `S_TEXT/SSA`) for client-side `jassub`/`libass` Wasm.
+//! - MKV embedded font extraction (`Attachments` -> `AttachedFile`) validated with `ttf-parser`.
+//! - Blu-ray PGS (`S_HDMV/PGS`) raw `.sup` extraction and pure-Rust RGBA PNG cue decoding via `libpgs`.
+//! - Subtitle files stored next to the video (`.srt`, `.vtt`) are read whole by
+//!   [`read_external_subtitle_cues`].
+//!
+//! Text cue markup is reduced to WebVTT-safe `<i>`, `<b>` and `<u>`; anything else is escaped.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use caramel_core::{CaramelResult, TrackKind};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
+use libpgs::pgs::{
+    CompositionState, DisplaySet, DisplaySetAssembler, OdsData, PcsData, PdsData, PgsSegment,
+    SegmentType, SequenceFlag, decode_rle,
+};
+use ttf_parser::{Face, name_id};
 
-use crate::remux::mkv_reader::MkvIndex;
+use crate::remux::mkv_reader::{
+    MkvAttachment, MkvIndex, SparseBlock, parse_mkv_attachments, read_attachment_data,
+};
 use crate::remux::mp4_reader::{looks_like_mp4, read_subtitle_samples};
 
 /// How long a cue stays up when the container gives no duration.
@@ -97,6 +114,140 @@ pub fn read_text_subtitle_cues(
         .collect();
     cues.sort_by_key(|c| c.start_ms);
     Ok(Some(cues))
+}
+
+/// Largest external subtitle file read (a full film's SRT is usually under 200 KB).
+const MAX_EXTERNAL_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Reads the cues of a subtitle file stored next to the video (`.srt` or `.vtt`) that start
+/// in `[start_ms, end_ms)`.
+///
+/// Returns `Ok(None)` when the file is not a supported text format or is too large.
+pub fn read_external_subtitle_cues(
+    path: &Path,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<Vec<SubtitleCue>>> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if !matches!(ext.as_deref(), Some("srt" | "vtt")) {
+        return Ok(None);
+    }
+    if std::fs::metadata(path)?.len() > MAX_EXTERNAL_SUBTITLE_BYTES {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path)?;
+    let cues = parse_srt_or_vtt(&decode_subtitle_file(&bytes))
+        .into_iter()
+        .filter(|c| c.start_ms >= start_ms && c.start_ms < end_ms)
+        .collect();
+    Ok(Some(cues))
+}
+
+/// Text of a subtitle file: UTF-8 or UTF-16 (with BOM), else Windows-1252 (common for old
+/// French and Spanish SRT files).
+fn decode_subtitle_file(bytes: &[u8]) -> String {
+    match bytes {
+        [0xFE, 0xFF, ..] | [0xFF, 0xFE, ..] | [0xEF, 0xBB, 0xBF, ..] => decode_utf(bytes),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(text) => text.to_owned(),
+            Err(_) => bytes.iter().map(|&b| windows_1252_char(b)).collect(),
+        },
+    }
+}
+
+/// Windows-1252 byte to char (0x80–0x9F hold curly quotes, dashes, `œ`, `€`…).
+fn windows_1252_char(byte: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    match byte {
+        0x80..=0x9F => HIGH[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
+}
+
+/// Parses SRT or WebVTT text line by line: each `start --> end` line opens a cue whose text
+/// runs until the next blank line or timing line (files with no blank line between cues, or
+/// with spaces on the separator line, are common). A cue number just before a timing line is
+/// dropped.
+fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut cues = Vec::new();
+    let mut current: Option<(u64, u64, Vec<&str>)> = None;
+    let flush = |cue: Option<(u64, u64, Vec<&str>)>, cues: &mut Vec<SubtitleCue>| {
+        if let Some((start_ms, end_ms, body)) = cue {
+            let text = sanitize(&body.join("\n"));
+            let text = text.trim();
+            if !text.is_empty() {
+                cues.push(SubtitleCue {
+                    start_ms,
+                    end_ms: end_ms.max(start_ms.saturating_add(1)),
+                    text: text.to_owned(),
+                });
+            }
+        }
+    };
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(timing) = parse_timing_line(line) {
+            flush(current.take(), &mut cues);
+            current = Some((timing.0, timing.1, Vec::new()));
+            continue;
+        }
+        if line.trim().is_empty() {
+            flush(current.take(), &mut cues);
+            continue;
+        }
+        let next_is_timing = lines
+            .get(i + 1)
+            .is_some_and(|next| parse_timing_line(next).is_some());
+        if next_is_timing && line.trim().chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if let Some((_, _, body)) = current.as_mut() {
+            body.push(line);
+        }
+    }
+    flush(current.take(), &mut cues);
+    cues.sort_by_key(|c| c.start_ms);
+    cues
+}
+
+/// `start --> end [settings]` to milliseconds.
+fn parse_timing_line(line: &str) -> Option<(u64, u64)> {
+    let (start, end) = line.split_once("-->")?;
+    Some((
+        parse_timestamp(start)?,
+        parse_timestamp(end.split_whitespace().next()?)?,
+    ))
+}
+
+/// `HH:MM:SS,mmm`, `HH:MM:SS.mmm` or `MM:SS.mmm` to milliseconds (`None` on overflow).
+fn parse_timestamp(raw: &str) -> Option<u64> {
+    let raw = raw.trim();
+    let (clock, frac) = raw.split_once([',', '.']).unwrap_or((raw, "0"));
+    let mut parts = clock.split(':').rev();
+    let secs: u64 = parts.next()?.trim().parse().ok()?;
+    let mins: u64 = parts.next().map_or(Some(0), |m| m.trim().parse().ok())?;
+    let hours: u64 = parts.next().map_or(Some(0), |h| h.trim().parse().ok())?;
+    let digits: String = frac
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(3)
+        .collect();
+    let millis: u64 = format!("{digits:0<3}").parse().ok()?;
+    hours
+        .checked_mul(60)?
+        .checked_add(mins)?
+        .checked_mul(60)?
+        .checked_add(secs)?
+        .checked_mul(1000)?
+        .checked_add(millis)
 }
 
 /// Decodes one sample to WebVTT-safe cue text; `None` for an empty (gap) sample.
@@ -246,6 +397,658 @@ fn sanitize(text: &str) -> String {
     out
 }
 
+// =============================================================================
+// Raw ASS/SSA script extraction (for jassub / libass Wasm)
+// =============================================================================
+
+/// Extracts a complete `.ass` script (header from `CodecPrivate` + timed `Dialogue:` lines)
+/// for the `ordinal`-th subtitle track of an MKV file.
+///
+/// Returns `Ok(None)` when the file is not an MKV or the track is not ASS/SSA.
+pub fn read_ass_subtitle_script(path: &Path, ordinal: usize) -> CaramelResult<Option<String>> {
+    if looks_like_mp4(path) {
+        return Ok(None);
+    }
+    let index = MkvIndex::open(path)?;
+    let Some(track) = index
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle)
+        .nth(ordinal)
+    else {
+        return Ok(None);
+    };
+    let codec = track.codec_id.trim_end_matches('\0');
+    if !matches!(codec, "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA") {
+        return Ok(None);
+    }
+
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+    let samples = index.read_sparse_blocks(&mut reader, track.track_number, 0, u64::MAX)?;
+
+    let header = String::from_utf8_lossy(&track.codec_private)
+        .trim_end_matches('\0')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+
+    let mut out = String::with_capacity(header.len() + samples.len() * 96 + 128);
+    if !header.is_empty() {
+        out.push_str(header.trim_end());
+        out.push('\n');
+    } else {
+        out.push_str("[Script Info]\nScriptType: v4.00+\n");
+    }
+    if !out.contains("[Events]") {
+        out.push_str(
+            "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        );
+    }
+
+    let mut ordered: Vec<(u64, u64, String)> = samples
+        .into_iter()
+        .map(|(start_ns, duration_ns, data)| {
+            let start_ms = start_ns / 1_000_000;
+            let dur_ms = duration_ns.map_or(DEFAULT_CUE_MS, |d| d / 1_000_000).max(1);
+            let raw = decode_utf(&data);
+            (start_ms, start_ms.saturating_add(dur_ms), raw)
+        })
+        .collect();
+    ordered.sort_by_key(|(start_ms, _, _)| *start_ms);
+
+    for (start_ms, end_ms, raw) in ordered {
+        let line = raw.trim_end_matches(['\r', '\n', '\0']);
+        if line.is_empty() {
+            continue;
+        }
+        // MKV ASS block format: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+        let without_read_order = line.split_once(',').map_or(line, |(_, rest)| rest);
+        let (layer, rest) = without_read_order
+            .split_once(',')
+            .unwrap_or(("0", without_read_order));
+        out.push_str("Dialogue: ");
+        out.push_str(layer);
+        out.push(',');
+        out.push_str(&format_ass_timestamp(start_ms));
+        out.push(',');
+        out.push_str(&format_ass_timestamp(end_ms));
+        out.push(',');
+        out.push_str(rest);
+        out.push('\n');
+    }
+
+    Ok(Some(out))
+}
+
+fn format_ass_timestamp(ms: u64) -> String {
+    let total_cs = ms / 10;
+    let cs = total_cs % 100;
+    let total_s = total_cs / 100;
+    let s = total_s % 60;
+    let total_m = total_s / 60;
+    let m = total_m % 60;
+    let h = total_m / 60;
+    format!("{h}:{m:02}:{s:02}.{cs:02}")
+}
+
+// =============================================================================
+// MKV Embedded Font Extraction (validated with ttf-parser)
+// =============================================================================
+
+/// Metadata of one embedded font extracted from a Matroska `Attachments` element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedFont {
+    pub index: usize,
+    pub filename: String,
+    pub mime_type: String,
+    pub family: Option<String>,
+    pub subfamily: Option<String>,
+    pub weight: Option<u16>,
+    pub is_italic: Option<bool>,
+}
+
+/// Embedded font metadata together with its raw binary payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedFontData {
+    pub meta: EmbeddedFont,
+    pub bytes: Vec<u8>,
+}
+
+/// Lists all valid embedded fonts in an MKV file's `Attachments` without scanning Clusters.
+/// Returns an empty list for non-MKV files (e.g. MP4) or MKVs without font attachments.
+///
+/// Fonts are read and validated one at a time, so peak memory is the largest font, not the
+/// sum of all of them (anime releases can embed hundreds of MiB of fonts).
+pub fn list_embedded_fonts(path: &Path) -> CaramelResult<Vec<EmbeddedFont>> {
+    if looks_like_mp4(path) {
+        return Ok(Vec::new());
+    }
+    let (fonts, _) = scan_embedded_fonts(path, None)?;
+    Ok(fonts)
+}
+
+/// Reads a single embedded font by its `index` (matching [`list_embedded_fonts`]).
+pub fn read_embedded_font(path: &Path, index: usize) -> CaramelResult<Option<EmbeddedFontData>> {
+    if looks_like_mp4(path) {
+        return Ok(None);
+    }
+    let (mut fonts, bytes) = scan_embedded_fonts(path, Some(index))?;
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let Some(meta) = fonts.pop() else {
+        return Ok(None);
+    };
+    Ok(Some(EmbeddedFontData { meta, bytes }))
+}
+
+/// Walks the font attachments in order. With `want = Some(i)`, stops at the `i`-th valid
+/// font and returns its bytes too; otherwise returns every font's metadata only.
+fn scan_embedded_fonts(
+    path: &Path,
+    want: Option<usize>,
+) -> CaramelResult<(Vec<EmbeddedFont>, Option<Vec<u8>>)> {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let attachments = parse_mkv_attachments(&mut reader, size)?;
+
+    let mut fonts = Vec::new();
+    for att in attachments {
+        let Some(kind) = classify_font_attachment(&att.filename, &att.mime_type) else {
+            continue;
+        };
+        let index = fonts.len();
+        let data = read_attachment_data(&mut reader, &att)?;
+        // The served Content-Type comes from the payload's own magic bytes, never from the
+        // file-declared FileMimeType, and anything that is not really a font is skipped.
+        let Some(mime_type) = sniff_font_mime(&data) else {
+            continue;
+        };
+        let is_sfnt = !matches!(mime_type, "font/woff" | "font/woff2");
+        if is_sfnt != (kind == FontKind::Sfnt) {
+            continue;
+        }
+        let face_info = match kind {
+            FontKind::Sfnt => {
+                // Validate TTF/OTF/TTC binary with ttf-parser and extract metadata.
+                let Ok(face) = Face::parse(&data, 0) else {
+                    continue;
+                };
+                Some((
+                    extract_face_name(&face, name_id::TYPOGRAPHIC_FAMILY)
+                        .or_else(|| extract_face_name(&face, name_id::FAMILY)),
+                    extract_face_name(&face, name_id::TYPOGRAPHIC_SUBFAMILY)
+                        .or_else(|| extract_face_name(&face, name_id::SUBFAMILY)),
+                    Some(face.weight().to_number()),
+                    Some(face.is_italic()),
+                ))
+            }
+            FontKind::Woff => None,
+        };
+        fonts.push(font_meta(index, &att, mime_type, face_info));
+        if want == Some(index) {
+            return Ok((fonts, Some(data)));
+        }
+    }
+    if want.is_some() {
+        return Ok((Vec::new(), None));
+    }
+    Ok((fonts, None))
+}
+
+type FaceInfo = (Option<String>, Option<String>, Option<u16>, Option<bool>);
+
+/// Font MIME type from the payload's signature (TrueType, OpenType CFF, collection, WOFF).
+fn sniff_font_mime(data: &[u8]) -> Option<&'static str> {
+    match data.get(..4)? {
+        [0x00, 0x01, 0x00, 0x00] | b"true" => Some("font/ttf"),
+        b"OTTO" => Some("font/otf"),
+        b"ttcf" => Some("font/collection"),
+        b"wOFF" => Some("font/woff"),
+        b"wOF2" => Some("font/woff2"),
+        _ => None,
+    }
+}
+
+fn font_meta(
+    index: usize,
+    att: &MkvAttachment,
+    mime_type: &str,
+    face_info: Option<FaceInfo>,
+) -> EmbeddedFont {
+    let (family, subfamily, weight, is_italic) = face_info.unwrap_or((None, None, None, None));
+    EmbeddedFont {
+        index,
+        filename: att.filename.clone(),
+        mime_type: mime_type.to_string(),
+        family,
+        subfamily,
+        weight,
+        is_italic,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FontKind {
+    Sfnt,
+    Woff,
+}
+
+fn classify_font_attachment(filename: &str, mime_type: &str) -> Option<FontKind> {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    let mime = mime_type.trim().to_ascii_lowercase();
+
+    match ext.as_deref() {
+        Some("ttf" | "otf" | "ttc") => return Some(FontKind::Sfnt),
+        Some("woff" | "woff2") => return Some(FontKind::Woff),
+        _ => {}
+    }
+
+    match mime.as_str() {
+        "application/x-truetype-font"
+        | "application/vnd.ms-opentype"
+        | "application/font-sfnt"
+        | "font/ttf"
+        | "font/otf"
+        | "font/sfnt"
+        | "font/collection" => Some(FontKind::Sfnt),
+        "application/font-woff" | "font/woff" | "font/woff2" => Some(FontKind::Woff),
+        _ => None,
+    }
+}
+
+fn extract_face_name(face: &Face<'_>, target_id: u16) -> Option<String> {
+    // Prefer English Unicode records first, then any Unicode record.
+    let mut fallback: Option<String> = None;
+    for name in face.names() {
+        if name.name_id != target_id || !name.is_unicode() {
+            continue;
+        }
+        let Some(text) = name.to_string() else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Windows English (US) = 0x0409, Mac/Unicode English = 0
+        if name.language_id == 0x0409 || name.language_id == 0 {
+            return Some(trimmed.to_string());
+        }
+        if fallback.is_none() {
+            fallback = Some(trimmed.to_string());
+        }
+    }
+    fallback
+}
+
+// =============================================================================
+// Blu-ray PGS (S_HDMV/PGS) Extraction (.sup) & Timed RGBA PNG Cue Decoding
+// =============================================================================
+
+/// One decoded Blu-ray PGS bitmap overlay cue, ready for browser `<canvas>` rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgsSubtitleCue {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub canvas_width: u16,
+    pub canvas_height: u16,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub png_base64: String,
+}
+
+/// Extracts a raw Blu-ray PGS `.sup` stream (`PG` magic + 90 kHz PTS/DTS + segments)
+/// for the `ordinal`-th subtitle track of an MKV file.
+///
+/// Returns `Ok(None)` when the file is not an MKV or the track is not `S_HDMV/PGS`.
+pub fn read_pgs_sup_stream(path: &Path, ordinal: usize) -> CaramelResult<Option<Vec<u8>>> {
+    let Some(blocks) = read_pgs_blocks(path, ordinal, 0, u64::MAX)? else {
+        return Ok(None);
+    };
+    // Serialize block by block: each block's buffer is freed as soon as it is written,
+    // so peak memory stays close to one copy of the track instead of three.
+    let mut sup = Vec::new();
+    for (start_ns, _duration_ns, data) in blocks {
+        for seg in PgsSegment::parse_raw_segments(ns_to_90khz(start_ns), 0, &data) {
+            sup.extend_from_slice(&seg.to_bytes());
+        }
+    }
+    Ok(Some(sup))
+}
+
+/// Decodes Blu-ray PGS display sets for the `ordinal`-th subtitle track of an MKV file
+/// into timed RGBA PNG bitmap cues overlapping `[start_ms, end_ms)`.
+///
+/// Returns `Ok(None)` when the file is not an MKV or the track is not `S_HDMV/PGS`.
+pub fn read_pgs_subtitle_cues(
+    path: &Path,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<Vec<PgsSubtitleCue>>> {
+    // Blu-ray PGS refreshes its full state (palettes + objects) at every Epoch Start or
+    // Acquisition Point, i.e. at least once per subtitle in practice. Reading a short
+    // lookback before the window is enough, instead of every block since t=0.
+    let read_from = start_ms.saturating_sub(PGS_LOOKBACK_MS);
+    // Also read a little past the window: the display set that clears the last visible
+    // cue tells when it ends. Display sets past `end_ms` are never PNG-encoded.
+    let read_to = end_ms.saturating_add(PGS_LOOKAHEAD_MS);
+    let Some(blocks) = read_pgs_blocks(path, ordinal, read_from, read_to)? else {
+        return Ok(None);
+    };
+    let mut assembler = DisplaySetAssembler::new();
+    let mut display_sets = Vec::new();
+    for (start_ns, _duration_ns, data) in blocks {
+        for seg in PgsSegment::parse_raw_segments(ns_to_90khz(start_ns), 0, &data) {
+            if let Some(ds) = assembler.push(seg) {
+                display_sets.push(ds);
+            }
+        }
+    }
+    Ok(Some(decode_pgs_display_sets_in_window(
+        &display_sets,
+        start_ms,
+        end_ms,
+    )))
+}
+
+/// How far before a requested window PGS blocks are read to rebuild palettes and objects.
+const PGS_LOOKBACK_MS: u64 = 60_000;
+/// How far after a requested window PGS blocks are read to find when the last cue clears.
+const PGS_LOOKAHEAD_MS: u64 = 60_000;
+/// Largest PGS object accepted (UHD Blu-ray graphics plane, 3840 x 2160).
+const PGS_MAX_OBJECT_PIXELS: usize = 3840 * 2160;
+/// Total decoded pixels one request may produce, bounding memory and CPU per window.
+const PGS_MAX_DECODED_PIXELS_PER_REQUEST: usize = 64 * 1024 * 1024;
+
+fn ns_to_90khz(ns: u64) -> u64 {
+    ((u128::from(ns) * 90_000) / 1_000_000_000) as u64
+}
+
+fn read_pgs_blocks(
+    path: &Path,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<Vec<SparseBlock>>> {
+    if looks_like_mp4(path) {
+        return Ok(None);
+    }
+    let index = MkvIndex::open(path)?;
+    let Some(track) = index
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle)
+        .nth(ordinal)
+    else {
+        return Ok(None);
+    };
+    if track.codec_id.trim_end_matches('\0') != "S_HDMV/PGS" {
+        return Ok(None);
+    }
+
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+    let blocks = index.read_sparse_blocks(&mut reader, track.track_number, start_ms, end_ms)?;
+    Ok(Some(blocks))
+}
+
+/// A complete PGS object, kept RLE-encoded until a cue in the window actually needs it.
+#[derive(Debug, Clone)]
+struct PgsObject {
+    width: u16,
+    height: u16,
+    rle_data: Vec<u8>,
+}
+
+/// Decodes an object's RLE bitmap, refusing sizes no Blu-ray produces (a file-declared
+/// size is allocated up front by `decode_rle`) and charging the request's pixel budget.
+fn decode_pgs_object(obj: &PgsObject, budget: &mut usize) -> Option<Vec<u8>> {
+    let pixels = usize::from(obj.width) * usize::from(obj.height);
+    if pixels == 0 || pixels > PGS_MAX_OBJECT_PIXELS || pixels > *budget {
+        return None;
+    }
+    *budget -= pixels;
+    decode_rle(&obj.rle_data, obj.width, obj.height)
+}
+
+#[derive(Debug, Default)]
+struct PartialPgsObject {
+    width: u16,
+    height: u16,
+    rle_data: Vec<u8>,
+}
+
+/// Decodes a sequence of assembled PGS [`DisplaySet`]s into timed RGBA PNG bitmap cues.
+pub fn decode_pgs_display_sets(display_sets: &[DisplaySet]) -> Vec<PgsSubtitleCue> {
+    decode_pgs_display_sets_in_window(display_sets, 0, u64::MAX)
+}
+
+/// Like [`decode_pgs_display_sets`], but only builds (PNG-encodes) the cues overlapping
+/// `[window_start_ms, window_end_ms)`. Earlier display sets still update palettes and objects.
+fn decode_pgs_display_sets_in_window(
+    display_sets: &[DisplaySet],
+    window_start_ms: u64,
+    window_end_ms: u64,
+) -> Vec<PgsSubtitleCue> {
+    let mut palettes: HashMap<u8, [[u8; 4]; 256]> = HashMap::new();
+    let mut objects: HashMap<u16, PgsObject> = HashMap::new();
+    let mut pixel_budget = PGS_MAX_DECODED_PIXELS_PER_REQUEST;
+    let mut partial_objects: HashMap<u16, PartialPgsObject> = HashMap::new();
+
+    let mut cues: Vec<PgsSubtitleCue> = Vec::new();
+    let mut open_indices: Vec<usize> = Vec::new();
+
+    for (ds_idx, ds) in display_sets.iter().enumerate() {
+        let start_ms = ds.pts_ms.round().max(0.0) as u64;
+        // A cue stays up until the next display set (or DEFAULT_CUE_MS for the last one).
+        let visible_until = display_sets
+            .get(ds_idx + 1)
+            .map_or(start_ms.saturating_add(DEFAULT_CUE_MS), |next| {
+                (next.pts_ms.round().max(0.0) as u64).max(start_ms.saturating_add(1))
+            });
+        let in_window = visible_until > window_start_ms && start_ms < window_end_ms;
+
+        // Every new display set closes the previous display set's visible cues.
+        for idx in open_indices.drain(..) {
+            let cue = &mut cues[idx];
+            cue.end_ms = start_ms.max(cue.start_ms.saturating_add(1));
+        }
+
+        let mut pcs: Option<PcsData> = None;
+        for seg in &ds.segments {
+            if seg.segment_type == SegmentType::PresentationComposition {
+                pcs = PcsData::parse(&seg.payload);
+                break;
+            }
+        }
+        let Some(pcs) = pcs else {
+            continue;
+        };
+
+        if pcs.composition_state == CompositionState::EpochStart {
+            palettes.clear();
+            objects.clear();
+            partial_objects.clear();
+        }
+
+        let is_hd = pcs.video_height >= 720;
+
+        for seg in &ds.segments {
+            match seg.segment_type {
+                SegmentType::PaletteDefinition => {
+                    if let Some(pds) = PdsData::parse(&seg.payload) {
+                        let table = palettes.entry(pds.id).or_insert([[0u8; 4]; 256]);
+                        for entry in &pds.entries {
+                            table[usize::from(entry.id)] = ycbcr_to_rgba(
+                                entry.luminance,
+                                entry.cb,
+                                entry.cr,
+                                entry.alpha,
+                                is_hd,
+                            );
+                        }
+                    }
+                }
+                SegmentType::ObjectDefinition => {
+                    if let Some(ods) = OdsData::parse(&seg.payload) {
+                        match ods.sequence {
+                            SequenceFlag::Complete => {
+                                if let (Some(w), Some(h)) = (ods.width, ods.height) {
+                                    objects.insert(
+                                        ods.id,
+                                        PgsObject {
+                                            width: w,
+                                            height: h,
+                                            rle_data: ods.rle_data,
+                                        },
+                                    );
+                                }
+                                partial_objects.remove(&ods.id);
+                            }
+                            SequenceFlag::First => {
+                                if let (Some(w), Some(h)) = (ods.width, ods.height) {
+                                    partial_objects.insert(
+                                        ods.id,
+                                        PartialPgsObject {
+                                            width: w,
+                                            height: h,
+                                            rle_data: ods.rle_data,
+                                        },
+                                    );
+                                }
+                            }
+                            SequenceFlag::Continuation => {
+                                if let Some(part) = partial_objects.get_mut(&ods.id) {
+                                    part.rle_data.extend_from_slice(&ods.rle_data);
+                                }
+                            }
+                            SequenceFlag::Last => {
+                                if let Some(mut part) = partial_objects.remove(&ods.id) {
+                                    part.rle_data.extend_from_slice(&ods.rle_data);
+                                    objects.insert(
+                                        ods.id,
+                                        PgsObject {
+                                            width: part.width,
+                                            height: part.height,
+                                            rle_data: part.rle_data,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if pcs.objects.is_empty() || !in_window {
+            continue;
+        }
+        let Some(palette) = palettes.get(&pcs.palette_id) else {
+            continue;
+        };
+
+        for comp in &pcs.objects {
+            let Some(obj) = objects.get(&comp.object_id) else {
+                continue;
+            };
+            let (crop_x, crop_y, out_w, out_h) = match &comp.crop {
+                Some(crop) => {
+                    let cx = crop.x.min(obj.width);
+                    let cy = crop.y.min(obj.height);
+                    let cw = crop.width.min(obj.width.saturating_sub(cx));
+                    let ch = crop.height.min(obj.height.saturating_sub(cy));
+                    (cx, cy, cw, ch)
+                }
+                None => (0, 0, obj.width, obj.height),
+            };
+            if out_w == 0 || out_h == 0 {
+                continue;
+            }
+
+            let mut rgba = Vec::with_capacity(usize::from(out_w) * usize::from(out_h) * 4);
+            let Some(obj_pixels) = decode_pgs_object(obj, &mut pixel_budget) else {
+                continue;
+            };
+            let stride = usize::from(obj.width);
+            for row in usize::from(crop_y)..usize::from(crop_y) + usize::from(out_h) {
+                let row_start = row * stride + usize::from(crop_x);
+                for col in 0..usize::from(out_w) {
+                    let pal_idx = obj_pixels.get(row_start + col).copied().unwrap_or(0);
+                    rgba.extend_from_slice(&palette[usize::from(pal_idx)]);
+                }
+            }
+
+            let Some(png_bytes) = encode_rgba_png(&rgba, u32::from(out_w), u32::from(out_h)) else {
+                continue;
+            };
+
+            let cue_idx = cues.len();
+            cues.push(PgsSubtitleCue {
+                start_ms,
+                end_ms: start_ms.saturating_add(DEFAULT_CUE_MS),
+                canvas_width: pcs.video_width,
+                canvas_height: pcs.video_height,
+                x: comp.x,
+                y: comp.y,
+                width: out_w,
+                height: out_h,
+                png_base64: BASE64_STANDARD.encode(&png_bytes),
+            });
+            open_indices.push(cue_idx);
+        }
+    }
+
+    cues
+}
+
+fn ycbcr_to_rgba(y: u8, cb: u8, cr: u8, alpha: u8, is_hd: bool) -> [u8; 4] {
+    let yf = (f64::from(y) - 16.0) * (255.0 / 219.0);
+    let cbf = (f64::from(cb) - 128.0) * (255.0 / 224.0);
+    let crf = (f64::from(cr) - 128.0) * (255.0 / 224.0);
+
+    let (r, g, b) = if is_hd {
+        // BT.709 (Blu-ray HD)
+        (
+            yf + 1.5748 * crf,
+            yf - 0.187_324 * cbf - 0.468_124 * crf,
+            yf + 1.8556 * cbf,
+        )
+    } else {
+        // BT.601 (SD)
+        (
+            yf + 1.402 * crf,
+            yf - 0.344_136 * cbf - 0.714_136 * crf,
+            yf + 1.772 * cbf,
+        )
+    };
+
+    [
+        r.clamp(0.0, 255.0).round() as u8,
+        g.clamp(0.0, 255.0).round() as u8,
+        b.clamp(0.0, 255.0).round() as u8,
+        alpha,
+    ]
+}
+
+fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let encoder = PngEncoder::new(&mut out);
+    encoder
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +1094,72 @@ mod tests {
             decode_text(TextFormat::Wvtt, &[0, 0, 0, 8, b'v', b't', b't', b'e']),
             None
         );
+    }
+
+    #[test]
+    fn parses_srt_file_with_windows_1252_text() {
+        let srt = b"1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>D\xe9j\xe0</i> vu\r\n\r\n2\r\n00:01:02,000 --> 00:01:04,250\r\nLine one\r\nline two\r\n";
+        let cues = parse_srt_or_vtt(&decode_subtitle_file(srt));
+        assert_eq!(
+            cues,
+            vec![
+                SubtitleCue {
+                    start_ms: 1_500,
+                    end_ms: 3_000,
+                    text: "<i>Déjà</i> vu".into()
+                },
+                SubtitleCue {
+                    start_ms: 62_000,
+                    end_ms: 64_250,
+                    text: "Line one\nline two".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_srt_without_blank_lines_and_rejects_huge_times() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nA\n2\n00:00:03,000 --> 00:00:04,000\nB\n  \n3\n99999999999999999:00:00,000 --> 99999999999999999:00:01,000\nC\n";
+        let cues = parse_srt_or_vtt(srt);
+        assert_eq!(
+            cues.iter()
+                .map(|c| (c.start_ms, c.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1_000, "A"), (3_000, "B")]
+        );
+    }
+
+    #[test]
+    fn parses_webvtt_file() {
+        let vtt =
+            "\u{feff}WEBVTT\n\nNOTE hello\n\nintro\n00:05.000 --> 00:06.500 line:90%\nHi & bye\n";
+        let cues = parse_srt_or_vtt(&decode_subtitle_file(vtt.as_bytes()));
+        assert_eq!(
+            cues,
+            vec![SubtitleCue {
+                start_ms: 5_000,
+                end_ms: 6_500,
+                text: "Hi &amp; bye".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn reads_external_file_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Movie.en.srt");
+        std::fs::write(
+            &path,
+            "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:02:01,000 --> 00:02:02,000\nB\n",
+        )
+        .unwrap();
+        let cues = read_external_subtitle_cues(&path, 120_000, 240_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "B");
+        let other = dir.path().join("Movie.sub");
+        std::fs::write(&other, "x").unwrap();
+        assert_eq!(read_external_subtitle_cues(&other, 0, 1).unwrap(), None);
     }
 }

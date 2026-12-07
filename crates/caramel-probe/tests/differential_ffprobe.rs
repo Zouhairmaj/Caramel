@@ -747,3 +747,83 @@ fn differential_hevc_hdr10_plus() {
         }
     }
 }
+
+#[derive(Debug, Deserialize)]
+struct FfprobeChapters {
+    chapters: Vec<FfprobeChapter>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeChapter {
+    start_time: String,
+    end_time: String,
+    tags: Option<FfprobeChapterTags>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeChapterTags {
+    title: Option<String>,
+}
+
+fn run_ffprobe_chapters(path: &Path) -> FfprobeChapters {
+    let output = Command::new("ffprobe")
+        .args(["-v", "quiet", "-print_format", "json", "-show_chapters"])
+        .arg(path)
+        .output()
+        .expect("failed to execute ffprobe (ensure ffprobe is installed in PATH)");
+    assert!(output.status.success(), "ffprobe -show_chapters failed");
+    serde_json::from_slice(&output.stdout).expect("valid ffprobe chapters JSON")
+}
+
+#[test]
+fn differential_mkv_chapters_match_ffprobe() {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = dir.path().join("chapters.txt");
+    // Intro 0-1.5 s, Episode 1.5-4.25 s, Credits until the end (no explicit END on purpose
+    // would be invalid ffmetadata, so every chapter carries one).
+    std::fs::write(
+        &meta,
+        ";FFMETADATA1\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=Intro\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=4250\ntitle=Épisode\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=4250\nEND=5000\ntitle=Générique de fin\n",
+    )
+    .unwrap();
+    let mkv_path = dir.path().join("chapters.mkv");
+    run_ffmpeg(&[
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=5:size=160x120:rate=24",
+        "-i",
+        meta.to_str().unwrap(),
+        "-map_metadata",
+        "1",
+        "-map_chapters",
+        "1",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        mkv_path.to_str().unwrap(),
+    ]);
+
+    let probe = probe_file(&mkv_path).expect("probe MKV with chapters");
+    let ff = run_ffprobe_chapters(&mkv_path);
+    assert_eq!(probe.chapters.len(), ff.chapters.len(), "chapter count");
+    assert_eq!(probe.chapters.len(), 3);
+    for (ours, theirs) in probe.chapters.iter().zip(&ff.chapters) {
+        let ff_start: f64 = theirs.start_time.parse().unwrap();
+        let ff_end: f64 = theirs.end_time.parse().unwrap();
+        assert!((ours.start_ms as f64 / 1000.0 - ff_start).abs() < 0.002);
+        let end = ours.end_ms.expect("chapter end") as f64 / 1000.0;
+        assert!((end - ff_end).abs() < 0.05, "end {end} vs ffprobe {ff_end}");
+        assert_eq!(
+            ours.title.as_deref(),
+            theirs.tags.as_ref().and_then(|t| t.title.as_deref())
+        );
+    }
+}

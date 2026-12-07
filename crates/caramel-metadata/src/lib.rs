@@ -6,6 +6,7 @@
 
 pub mod cache;
 pub mod genres;
+pub mod introdb;
 pub mod local;
 pub mod nfo;
 pub mod tmdb;
@@ -22,6 +23,7 @@ pub use cache::{
     ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH,
     STILL_MAX_WIDTH,
 };
+pub use introdb::{DEFAULT_INTRODB_BASE_URL, IntroDbClient, IntroDbQuery};
 pub use local::{
     LocalArtwork, discover_episode_thumb, discover_episode_thumb_in_dir, discover_local_artwork,
     index_directory_files,

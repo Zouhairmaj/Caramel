@@ -12,6 +12,7 @@ import type {
   OnboardingPayload,
   ServerStatus,
   SessionUser,
+  SkipSegment,
   SubtitleCue,
 } from './types';
 
@@ -515,6 +516,20 @@ export const caramelApi = {
     }
   },
 
+  /** "Skip Intro" / "Skip Credits" times; empty when unknown or when the server is offline. */
+  async getMediaSegments(mediaId: string): Promise<SkipSegment[]> {
+    try {
+      return await fetchJson<SkipSegment[]>(
+        `/media/${encodeURIComponent(mediaId)}/segments`,
+        undefined,
+        20_000,
+      );
+    } catch (err) {
+      if (isUnavailableError(err)) return [];
+      throw err;
+    }
+  },
+
   /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
   async getSubtitleCues(trackId: string, startMs: number, endMs: number): Promise<SubtitleCue[]> {
     const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
@@ -620,6 +635,13 @@ export const caramelApi = {
       }
       return { tmdbConfigured: saved.trim().length > 0 };
     }
+  },
+
+  async setOnlineSkipTimes(enabled: boolean): Promise<MetadataSettings> {
+    return await fetchJson<MetadataSettings>('/settings/metadata', {
+      method: 'PUT',
+      body: JSON.stringify({ onlineSkipTimes: enabled }),
+    });
   },
 
   async updateMetadataSettings(tmdbApiKey: string): Promise<MetadataSettings> {

@@ -28,10 +28,12 @@ import {
   useScanLibrary,
   useServerStatus,
   useSession,
+  useSetOnlineSkipTimes,
   useUpdateMetadataSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
+import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
 
 type SettingsTab =
   | 'library'
@@ -87,6 +89,7 @@ export function SettingsPage() {
   const scanLibrary = useScanLibrary();
   const removeLibrary = useRemoveLibrary();
   const updateMetadataSettings = useUpdateMetadataSettings();
+  const setOnlineSkipTimes = useSetOnlineSkipTimes();
 
   const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(null);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
@@ -125,7 +128,12 @@ export function SettingsPage() {
 
   // Playback / Subtitles / Appearance toggles
   const [preferDirectPlay, setPreferDirectPlay] = useState(true);
-  const [skipIntroAuto, setSkipIntroAuto] = useState(false);
+  const [skipIntroAuto, setSkipIntroAutoState] = useState(readAutoSkipIntro);
+  const setSkipIntroAuto = (enabled: boolean) => {
+    writeAutoSkipIntro(enabled);
+    setSkipIntroAutoState(enabled);
+  };
+  const onlineSkipTimes = metadataSettings?.onlineSkipTimes ?? true;
   const [preferOriginalAudio, setPreferOriginalAudio] = useState(true);
   const [autoSubtitles, setAutoSubtitles] = useState(true);
 
@@ -699,6 +707,24 @@ export function SettingsPage() {
                       label="Auto skip intros"
                     />
                   </div>
+                  {isAdmin && (
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">
+                          Look up intro &amp; credits times online
+                        </p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          When a file has no chapters for them, ask TheIntroDB (sends the TMDB id
+                          of what is played, nothing else).
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={onlineSkipTimes}
+                        onChange={(enabled) => setOnlineSkipTimes.mutate(enabled)}
+                        label="Look up skip times online"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}

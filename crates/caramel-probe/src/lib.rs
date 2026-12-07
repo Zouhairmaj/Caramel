@@ -53,6 +53,44 @@ pub struct ProbeResult {
     /// Seekable keyframe `Cues` extracted from MKV headers (empty for MP4 or MKV without `Cues`).
     #[serde(default)]
     pub cues: Vec<MkvCuePoint>,
+    /// Chapters of the default edition, in time order (empty when the file has none).
+    #[serde(default)]
+    pub chapters: Vec<ProbedChapter>,
+}
+
+/// One chapter marker read from the container headers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbedChapter {
+    /// Start time in milliseconds.
+    pub start_ms: u64,
+    /// End time in milliseconds: the stored end, else the next chapter's start, else the
+    /// container duration. `None` only when none of those are known.
+    pub end_ms: Option<u64>,
+    /// Display title (first `ChapterDisplay` string), if any.
+    pub title: Option<String>,
+}
+
+/// Fills missing chapter ends from the next chapter start, then from the container duration,
+/// sorts by start time and drops chapters that would start after the end of the file.
+pub(crate) fn finish_chapters(
+    mut chapters: Vec<ProbedChapter>,
+    duration_seconds: Option<f64>,
+) -> Vec<ProbedChapter> {
+    chapters.sort_by_key(|c| c.start_ms);
+    let duration_ms = duration_seconds
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map(|d| (d * 1000.0).round() as u64);
+    let starts: Vec<u64> = chapters.iter().map(|c| c.start_ms).collect();
+    for (i, chapter) in chapters.iter_mut().enumerate() {
+        if chapter.end_ms.is_none_or(|end| end <= chapter.start_ms) {
+            chapter.end_ms = starts.get(i + 1).copied().or(duration_ms);
+        }
+        if let (Some(end), Some(total)) = (chapter.end_ms, duration_ms) {
+            chapter.end_ms = Some(end.min(total));
+        }
+    }
+    chapters.retain(|c| duration_ms.is_none_or(|total| c.start_ms < total));
+    chapters
 }
 
 /// Elementary video, audio, or subtitle stream parsed from container headers.

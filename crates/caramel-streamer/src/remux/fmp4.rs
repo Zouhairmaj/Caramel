@@ -82,7 +82,20 @@ pub struct Fmp4TrackConfig {
 impl Fmp4TrackConfig {
     /// Builds an [`Fmp4TrackConfig`] from a parsed [`MkvTrack`].
     pub fn from_mkv_track(track: &MkvTrack, track_id: u32) -> CaramelResult<Self> {
-        if !track.codec.is_fmp4_compatible_with_dts(true) {
+        Self::from_mkv_track_with_transcode(track, track_id, false)
+    }
+
+    /// Builds an [`Fmp4TrackConfig`] from a parsed [`MkvTrack`], optionally allowing codecs
+    /// that will be transcoded on the fly to Opus (Night Mode `CAR-89`).
+    pub fn from_mkv_track_with_transcode(
+        track: &MkvTrack,
+        track_id: u32,
+        allow_night_mode_transcode: bool,
+    ) -> CaramelResult<Self> {
+        if !track.codec.is_fmp4_compatible_with_dts(true)
+            && !track.codec.needs_opus_conversion()
+            && !(allow_night_mode_transcode && track.codec.is_night_mode_decodable())
+        {
             return Err(CaramelError::Validation(format!(
                 "codec {} is not directly fMP4-compatible",
                 track.codec_id
@@ -163,7 +176,12 @@ impl Fmp4TrackConfig {
             MkvCodec::Ac3 => "ac-3".to_string(),
             MkvCodec::Eac3 => "ec-3".to_string(),
             MkvCodec::Dts => "dtsc".to_string(),
+            MkvCodec::TrueHd => "mlpa".to_string(),
             MkvCodec::Opus => "opus".to_string(),
+            MkvCodec::Flac => "fLaC".to_string(),
+            MkvCodec::Mp3 => "mp4a.40.34".to_string(),
+            MkvCodec::Vorbis => "vorbis".to_string(),
+            MkvCodec::PcmIntLe | MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe => "lpcm".to_string(),
             MkvCodec::Other(ref s) => s.clone(),
         }
     }
@@ -768,6 +786,18 @@ fn write_stsd_box(
                 write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
                 write_raw_box(buf, *b"dOps", codec_config);
             });
+        }
+        MkvCodec::TrueHd
+        | MkvCodec::Flac
+        | MkvCodec::Mp3
+        | MkvCodec::Vorbis
+        | MkvCodec::PcmIntLe
+        | MkvCodec::PcmIntBe
+        | MkvCodec::PcmFloatLe => {
+            return Err(CaramelError::Validation(format!(
+                "codec {:?} must be transcoded to Opus before fMP4 muxing",
+                track.codec
+            )));
         }
         MkvCodec::Other(ref other) => {
             return Err(CaramelError::Validation(format!(

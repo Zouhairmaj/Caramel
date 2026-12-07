@@ -82,6 +82,7 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
         atmos: false,
+        external_path: None,
     }
 }
 
@@ -2270,5 +2271,145 @@ async fn night_mode_virtual_audio_track_in_jellyfin_and_user_preference() {
             .iter()
             .all(|t| t["nightMode"] != true),
         "virtual Night Mode track must be hidden in Web REST when user disabled preference"
+    );
+}
+
+#[tokio::test]
+async fn aac_movie_exposes_virtual_night_mode_track_and_routes_to_hls() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Seed a movie with H.264 + AAC 2.0 (not AC-3/E-AC-3) to verify multi-codec Night Mode.
+    let now = Utc::now();
+    let movie_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_item(&MediaItem {
+            id: movie_id,
+            library_id: fx.movies_library,
+            kind: MediaKind::Movie,
+            title: "AAC Night Mode Film".into(),
+            sort_title: "aac night mode film".into(),
+            original_title: None,
+            year: Some(2025),
+            overview: None,
+            tagline: None,
+            runtime_seconds: Some(5400),
+            rating: None,
+            release_date: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            parent_id: None,
+            season_number: None,
+            episode_number: None,
+            added_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    let file_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_file(&MediaFile {
+            id: file_id,
+            media_item_id: movie_id,
+            path: "/media/aac_night.mkv".into(),
+            size_bytes: 2_000_000_000,
+            container: "mkv".into(),
+            duration_seconds: Some(5400.0),
+            bitrate_bps: Some(3_000_000),
+            modified_at: now,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+    fx.db
+        .replace_media_tracks(
+            file_id,
+            &[
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 0,
+                    kind: TrackKind::Video,
+                    codec: "h264".into(),
+                    language: None,
+                    title: None,
+                    is_default: true,
+                    is_forced: false,
+                    width: Some(1920),
+                    height: Some(1080),
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: None,
+                    bitrate_bps: Some(2_500_000),
+                    atmos: false,
+                    external_path: None,
+                },
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 1,
+                    kind: TrackKind::Audio,
+                    codec: "aac".into(),
+                    language: Some("eng".into()),
+                    title: Some("English AAC 2.0".into()),
+                    is_default: true,
+                    is_forced: false,
+                    width: None,
+                    height: None,
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: Some(2),
+                    bitrate_bps: Some(192_000),
+                    atmos: false,
+                    external_path: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    // 1. PlaybackInfo exposes the virtual Night Mode track (`Index: 1001`) for the AAC track.
+    let info = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(movie_id)),
+        &token,
+    )
+    .await;
+    let streams = info["MediaSources"][0]["MediaStreams"].as_array().unwrap();
+    let virtual_stream = streams
+        .iter()
+        .find(|s| s["Index"] == 1001)
+        .expect("AAC movie must expose virtual Night Mode track 1001");
+    assert_eq!(virtual_stream["Codec"], "opus");
+    assert_eq!(virtual_stream["Channels"], 2);
+    assert_eq!(virtual_stream["DisplayTitle"], "ENG — Mode Nuit (2.0)");
+
+    // 2. Selecting `AudioStreamIndex: 1001` routes to HLS with `&audio_track=1&night=1`.
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(movie_id)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "AudioStreamIndex": 1001 }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let night_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let src = &night_info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["TranscodingSubProtocol"], "hls");
+    let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+    assert!(
+        url.contains("&audio_track=1&night=1"),
+        "expected &audio_track=1&night=1 in TranscodingUrl: {url}"
     );
 }
