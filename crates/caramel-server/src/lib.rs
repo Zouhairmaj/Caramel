@@ -17,9 +17,13 @@ pub mod state;
 pub mod tray;
 
 use axum::Router;
+use axum::body::HttpBody;
 use axum::extract::Request;
+use axum::http::{Response, StatusCode, header};
 use axum::middleware::{from_fn, from_fn_with_state, map_request};
 use axum::routing::{delete, get, post, put};
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::cors::CorsLayer;
 
 pub use state::AppState;
@@ -120,6 +124,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .fallback_service(app)
         .layer(map_request(jellyfin_path_layer))
+        .layer(CompressionLayer::new().compress_when(CaramelCompressionPredicate::default()))
         .layer(CorsLayer::permissive())
         // Outermost: one log line per request (path only, never the query string).
         .layer(from_fn(request_log::log_request))
@@ -127,4 +132,40 @@ pub fn build_router(state: AppState) -> Router {
 
 async fn jellyfin_path_layer(request: Request) -> Request {
     jellyfin::normalize_jellyfin_path(request)
+}
+
+/// Gzip-compress JSON API responses and embedded SPA assets while skipping
+/// already-compressed media streams, WebP artwork, and HTTP Range responses.
+#[derive(Clone, Default)]
+struct CaramelCompressionPredicate {
+    default: DefaultPredicate,
+}
+
+impl Predicate for CaramelCompressionPredicate {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool
+    where
+        B: HttpBody,
+    {
+        if response.status() == StatusCode::PARTIAL_CONTENT
+            || response.headers().contains_key(header::CONTENT_RANGE)
+        {
+            return false;
+        }
+        if let Some(ct) = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+        {
+            let ct = ct.trim().to_ascii_lowercase();
+            if ct.starts_with("video/")
+                || ct.starts_with("audio/")
+                || ct.starts_with("image/")
+                || ct.starts_with("application/octet-stream")
+                || ct.starts_with("font/woff2")
+            {
+                return false;
+            }
+        }
+        self.default.should_compress(response)
+    }
 }
