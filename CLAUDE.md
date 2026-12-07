@@ -24,6 +24,8 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `symphonia` | `0.6.1` | Décodeurs audio Rust pur (AAC, FLAC, MP3, Vorbis, PCM), zéro `unsafe`, vérifié le 7/12/2026 (MSRV 1.85) | 2027-03 |
 | `rust_h264` | `0.6.1` | Décodeur H.264/AVC Rust pur (8/10-bit), 0 dépendance par défaut, vérifié le 7/12/2026 (MSRV 1.89) | 2027-03 |
 | `rust_h265` | `0.4.1` | Décodeur H.265/HEVC Rust pur (Main & Main 10 10-bit), 0 dépendance, vérifié le 7/12/2026 (MSRV 1.88) | 2027-03 |
+| `oxideav-dts` | `0.0.3` | Décodeur DTS Core Rust pur (sans `oxideav-core`), vérifié le 7/12/2026 contre FFmpeg (MSRV 1.95) | 2027-03 |
+| `truehd` | `0.8.1` | Décodeur Dolby TrueHD Rust pur, vérifié le 7/12/2026 contre FFmpeg (MSRV 1.88) | 2027-03 |
 | Node.js / pnpm | `24.22.1` / `10.30.1` | Dernières stables locales | 2027-03 |
 | FFmpeg / ffprobe | `7.1` | Référence pour tests différentiels & fallback GPU | 2027-03 |
 

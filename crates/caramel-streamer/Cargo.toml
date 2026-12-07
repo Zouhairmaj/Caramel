@@ -13,12 +13,14 @@ fast_image_resize.workspace = true
 filmcraft-ac3.workspace = true
 image.workspace = true
 opus-pure.workspace = true
+oxideav-dts.workspace = true
 symphonia.workspace = true
 rust_h264.workspace = true
 rust_h265.workspace = true
 tokio = { workspace = true, default-features = false, features = ["fs", "io-util", "rt", "sync"] }
 tokio-util.workspace = true
 uuid.workspace = true
+truehd.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

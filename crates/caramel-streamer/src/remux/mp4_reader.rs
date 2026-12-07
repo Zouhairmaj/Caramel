@@ -200,11 +200,19 @@ impl Mp4Index {
         dts_core_passthrough: bool,
         night_mode: bool,
     ) -> Option<&MkvTrack> {
-        self.tracks.iter().find(|t| {
-            t.kind == TrackKind::Audio
-                && (t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
-                    || (night_mode && t.codec.is_night_mode_decodable()))
-        })
+        self.tracks
+            .iter()
+            .find(|t| {
+                t.kind == TrackKind::Audio
+                    && (t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                        || (night_mode && t.codec.is_night_mode_decodable()))
+            })
+            // No playable audio left (DTS only): convert it to Opus.
+            .or_else(|| {
+                self.tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Audio && t.codec.needs_opus_conversion())
+            })
     }
 
     /// Reads the frames of `track_numbers` for `[start_ms, end_ms)`.
