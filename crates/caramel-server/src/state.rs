@@ -8,10 +8,10 @@ use std::time::Instant;
 use caramel_db::Database;
 use caramel_scanner::LibraryWatcher;
 use caramel_streamer::HlsSession;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
-use crate::auth::generate_secret;
+use crate::auth::{MAX_CONCURRENT_PASSWORD_CHECKS, generate_secret};
 use crate::login_limit::LoginLimiter;
 
 /// Maximum number of parsed MKV [`HlsSession`] instances kept warm in memory.
@@ -68,6 +68,8 @@ pub struct AppState {
     pub log_file: Option<PathBuf>,
     /// Failed sign-in counter (web and Jellyfin logins share it).
     pub login_limiter: Arc<LoginLimiter>,
+    /// Slots for concurrent sign-in password checks (see `auth::password_sign_in`).
+    pub password_checks: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -88,6 +90,7 @@ impl AppState {
             hls_sessions: Arc::new(Mutex::new(HlsSessionCache::default())),
             log_file: None,
             login_limiter: Arc::new(LoginLimiter::default()),
+            password_checks: Arc::new(Semaphore::new(MAX_CONCURRENT_PASSWORD_CHECKS)),
         }
     }
 

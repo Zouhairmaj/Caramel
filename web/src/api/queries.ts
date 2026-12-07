@@ -227,6 +227,8 @@ export function useUpdateMetadataSettings() {
 
 export function useUsers(enabled: boolean) {
   return useQuery({
+    // The server is often on the LAN: don't wait for the browser to report "online".
+    networkMode: 'always',
     queryKey: queryKeys.users,
     queryFn: () => caramelApi.listUsers(),
     enabled,
@@ -236,6 +238,7 @@ export function useUsers(enabled: boolean) {
 export function useCreateUser() {
   const queryClient = useQueryClient();
   return useMutation({
+    networkMode: 'always',
     mutationFn: (payload: CreateUserPayload) => caramelApi.createUser(payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.users });
@@ -246,6 +249,7 @@ export function useCreateUser() {
 export function useDeleteUser() {
   const queryClient = useQueryClient();
   return useMutation({
+    networkMode: 'always',
     mutationFn: (id: string) => caramelApi.deleteUser(id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.users });
@@ -255,6 +259,7 @@ export function useDeleteUser() {
 
 export function useResetUserPassword() {
   return useMutation({
+    networkMode: 'always',
     mutationFn: ({ id, password }: { id: string; password: string }) =>
       caramelApi.resetUserPassword(id, password),
   });
@@ -262,6 +267,7 @@ export function useResetUserPassword() {
 
 export function useUpdatePassword() {
   return useMutation({
+    networkMode: 'always',
     mutationFn: ({ current, next }: { current: string; next: string }) =>
       caramelApi.updatePassword(current, next),
   });

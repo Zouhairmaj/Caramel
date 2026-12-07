@@ -438,3 +438,34 @@ async fn repeated_wrong_passwords_are_slowed_down() {
     let (status, _) = login(&app, "someone", "whatever-password").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn sign_ins_get_a_quick_503_when_password_checks_are_saturated() {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    db.create_user(
+        "zouhair",
+        "Zouhair",
+        ADMIN_PASSWORD,
+        caramel_core::UserRole::Admin,
+    )
+    .await
+    .expect("admin");
+    let state = AppState::for_tests(db);
+
+    // A closed semaphore stands for "no slot will free up in time".
+    let mut busy = state.clone();
+    busy.password_checks = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    busy.password_checks.close();
+    let busy_app = build_router(busy);
+    for _ in 0..caramel_server::login_limit::MAX_FAILURES * 2 {
+        let (status, body) = login(&busy_app, "zouhair", "wrong-password").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        let (status, _) = jellyfin_sign_in(&busy_app, "zouhair", "wrong-password").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    // Refused attempts were never checked, so they do not count toward the lock
+    // (the limiter is shared between both states).
+    let (status, body) = login(&build_router(state), "zouhair", ADMIN_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

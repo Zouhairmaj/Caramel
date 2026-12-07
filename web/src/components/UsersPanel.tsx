@@ -1,5 +1,5 @@
 import { AlertCircle, Plus, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { apiErrorMessage } from '@/api/client';
 import {
   useCreateUser,
@@ -50,19 +50,76 @@ function Modal({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  // Read during the first render, before an autoFocus field inside takes focus.
+  const [opener] = useState(() =>
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+
+  // Keep keyboard focus inside the dialog, close on Escape, give focus back on close.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const focusables = () =>
+      Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+    // An autoFocus field may already hold focus; otherwise start on the first control.
+    if (!dialog.contains(document.activeElement)) (focusables()[0] ?? dialog).focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = focusables();
+      if (items.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || !dialog.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      opener?.focus();
+    };
+  }, [opener]);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0B]/75 px-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        className="kite-glass-modal w-full max-w-[460px] rounded-[22px] p-6"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="kite-glass-modal w-full max-w-[460px] rounded-[22px] p-6 outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
-          {title}
+          <div id={titleId} className="min-w-0">
+            {title}
+          </div>
           <button
             type="button"
             aria-label="Close"

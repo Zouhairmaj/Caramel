@@ -5,6 +5,7 @@
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::time::Duration;
 
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
 use axum::http::header::{AUTHORIZATION, COOKIE};
@@ -234,22 +235,50 @@ pub async fn resolve_session_user(state: &AppState, token: &str) -> ApiResult<Us
     Ok(user)
 }
 
+/// Password checks (Argon2id, about 19 MiB each) allowed to run at the same time.
+/// Bounds the memory a burst of sign-ins can take, whatever usernames it uses.
+pub const MAX_CONCURRENT_PASSWORD_CHECKS: usize = 4;
+/// How long a sign-in waits for a free slot before giving up with 503.
+const PASSWORD_CHECK_QUEUE_WAIT: Duration = Duration::from_secs(5);
+
 /// Check a username and password for sign-in, with brute-force protection
-/// (see [`crate::login_limit`]). Shared by the web and Jellyfin sign-in routes.
+/// (see [`crate::login_limit`]) and a cap on concurrent Argon2 checks. Shared by the web and
+/// Jellyfin sign-in routes and the current-password check of `/account/password`.
+///
+/// Returns the user and the session epoch read with the verified hash: sign new tokens with
+/// that epoch, never with one read later.
 pub async fn password_sign_in(
     state: &AppState,
     username: &str,
     password: &str,
     client_ip: Option<IpAddr>,
-) -> ApiResult<User> {
+) -> ApiResult<(User, i64)> {
     let attempt = state
         .login_limiter
         .reserve(username, client_ip)
         .map_err(|wait| ApiError::too_many_requests(retry_message(wait)))?;
-    match state.db.authenticate_user(username, password).await? {
-        Some(user) => {
+    let permit = match tokio::time::timeout(
+        PASSWORD_CHECK_QUEUE_WAIT,
+        state.password_checks.acquire(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        _ => {
+            // Busy: the password was never checked, so the attempt does not count.
+            state.login_limiter.cancel(attempt);
+            warn!("sign-in refused: too many password checks in progress");
+            return Err(ApiError::service_unavailable(
+                "the server is busy, try again in a moment",
+            ));
+        }
+    };
+    let outcome = state.db.authenticate_user(username, password).await;
+    drop(permit);
+    match outcome? {
+        Some(found) => {
             state.login_limiter.succeeded(attempt);
-            Ok(user)
+            Ok(found)
         }
         None => {
             // The attempt stays counted.
@@ -265,7 +294,7 @@ pub async fn password_sign_in(
 pub fn peer_ip(parts_extensions: &axum::http::Extensions) -> Option<IpAddr> {
     parts_extensions
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip())
+        .map(|info| info.0.ip().to_canonical())
 }
 
 /// Axum extractor giving the client IP (`None` in tests without connect info).

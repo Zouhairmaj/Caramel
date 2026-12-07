@@ -1011,16 +1011,19 @@ impl Database {
 
     /// Authenticate a user by username and plaintext password via Argon2id.
     ///
-    /// Returns `Ok(Some(user))` on valid credentials, or `Ok(None)` if the user does not
-    /// exist or the password does not match.
+    /// Returns `Ok(Some((user, session_epoch)))` on valid credentials, or `Ok(None)` if the
+    /// user does not exist or the password does not match. The epoch comes from the same row
+    /// as the verified hash, so a token signed with it dies with that password: a password
+    /// change that lands while Argon2 runs cannot hand the old password a fresh session.
     pub async fn authenticate_user(
         &self,
         username: &str,
         password: &str,
-    ) -> CaramelResult<Option<User>> {
+    ) -> CaramelResult<Option<(User, i64)>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, password_hash, role, created_at, updated_at
+            SELECT id, username, display_name, password_hash, role, created_at, updated_at,
+                   session_epoch
             FROM users
             WHERE username = ?1
             "#,
@@ -1053,7 +1056,8 @@ impl Database {
             return Ok(None);
         }
 
-        row_to_user(&row).map(Some)
+        let epoch: i64 = row.try_get("session_epoch").map_err(map_sqlx_err)?;
+        Ok(Some((row_to_user(&row)?, epoch)))
     }
 
     /// Returns `true` if at least one user account exists (used for first-run setup detection).
