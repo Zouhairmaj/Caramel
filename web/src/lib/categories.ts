@@ -6,6 +6,8 @@ import type { MediaItem, MediaType } from '@/api/types';
  * keywords (Samurai, Superheroes…). Rules from the Kite frame "Categories — Rules":
  * sorted by number of titles (largest first, ties by name), empty genres hidden, and the
  * poster of a card is the best rated title of the genre (ties: most recently added).
+ * One poster per card: in display order, each card takes its best rated title that has a
+ * poster and is not already on an earlier card, so the same film doesn't show up three times.
  */
 
 /** One colour per genre (Kite "1.6 Categories — All"). */
@@ -76,7 +78,10 @@ export interface Category {
   showCount: number;
   /** Movies + series. */
   total: number;
-  /** Best rated title of the genre (ties: most recently added). */
+  /**
+   * Card poster: best rated title of the genre (ties: most recently added) that has a poster
+   * and is not already used by an earlier card of the same list.
+   */
   top: MediaItem;
 }
 
@@ -108,9 +113,10 @@ export function buildCategories(items: MediaItem[]): Category[] {
     }
   }
 
-  const categories: Category[] = [];
+  const categories: (Category & { ranked: MediaItem[] })[] = [];
   for (const [slug, { name, titles }] of bySlug) {
     const movieCount = titles.filter((t) => t.type === 'movie').length;
+    const ranked = [...titles].sort(compareForPoster);
     categories.push({
       name,
       slug,
@@ -118,10 +124,21 @@ export function buildCategories(items: MediaItem[]): Category[] {
       movieCount,
       showCount: titles.length - movieCount,
       total: titles.length,
-      top: [...titles].sort(compareForPoster)[0],
+      top: ranked[0],
+      ranked,
     });
   }
-  return categories.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  categories.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+
+  // In display order, each card takes a poster no earlier card took. Titles without a poster
+  // are skipped; when every title is taken, the card falls back to its best one.
+  const used = new Set<string>();
+  return categories.map(({ ranked, ...category }) => {
+    const withPoster = ranked.filter((t) => !!t.posterUrl);
+    const top = withPoster.find((t) => !used.has(t.id)) ?? withPoster[0] ?? ranked[0];
+    used.add(top.id);
+    return { ...category, top };
+  });
 }
 
 /** The best rated titles of a genre, for the three posters of its page banner. */
