@@ -457,7 +457,7 @@ async fn browse_libraries_and_shows() {
     let streams = source["MediaStreams"].as_array().unwrap();
     assert_eq!(streams[0]["Type"], "Video");
     assert_eq!(streams[0]["VideoRange"], "HDR");
-    assert_eq!(streams[0]["VideoRangeType"], "DOVI");
+    assert_eq!(streams[0]["VideoRangeType"], "DOVIWithHDR10");
     assert_eq!(streams[1]["Type"], "Audio");
     assert_eq!(streams[1]["Codec"], "eac3");
     assert_eq!(streams[1]["Channels"], 6);
@@ -1450,4 +1450,132 @@ async fn multi_client_compat_filters_routes_direct_stream_and_https_proto() {
         .await;
         assert_eq!(status, expected, "{uri}");
     }
+}
+
+#[tokio::test]
+async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Mark the fixture movie's video track as Dolby Vision Profile 7.
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Video {
+            t.hdr_format = Some(HdrFormat::DolbyVision);
+            t.dv_profile = Some(7);
+        }
+    }
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+
+    // 1. No DeviceProfile (e.g. Infuse) -> stays Direct Play and reports VideoRangeType=DOVIWithEL.
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], true);
+    assert_eq!(src["SupportsDirectStream"], false);
+    assert!(src.get("TranscodingUrl").is_none());
+    assert_eq!(src["MediaStreams"][0]["VideoRangeType"], "DOVIWithEL");
+
+    // 2. Android TV / Wholphin DeviceProfile excluding DOVIWithEL -> switches to DV P7->8.1 HLS remux!
+    let android_tv_profile = json!({
+        "DeviceProfile": {
+            "CodecProfiles": [
+                {
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [
+                        {
+                            "Condition": "NotEquals",
+                            "Property": "VideoRangeType",
+                            "Value": "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(android_tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], false);
+    assert_eq!(src["SupportsDirectStream"], true);
+    assert_eq!(src["TranscodingSubProtocol"], "hls");
+    assert_eq!(src["TranscodingContainer"], "mp4");
+    let transcoding_url = src["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl for DV P7->8.1 HLS");
+    assert!(
+        transcoding_url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie))),
+        "{transcoding_url}"
+    );
+
+    // 3. EqualsAny allow-list omitting DOVIWithEL also triggers HLS remux.
+    let allowlist_profile = json!({
+        "DeviceProfile": {
+            "CodecProfiles": [
+                {
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [
+                        {
+                            "Condition": "EqualsAny",
+                            "Property": "VideoRangeType",
+                            "Value": "SDR|HDR10|HLG|DOVIWithHDR10"
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(allowlist_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], false);
+    assert_eq!(info["MediaSources"][0]["SupportsDirectStream"], true);
+
+    // 4. Unauthenticated /Videos/{id}/hls/master.m3u8 without tag is refused (401).
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Videos/{}/hls/master.m3u8", jf(fx.movie)))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

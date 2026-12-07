@@ -92,7 +92,7 @@ pub async fn hls_segment(
         .map_err(map_hls_error)
 }
 
-fn parse_segment_index(segment: &str) -> ApiResult<u32> {
+pub(crate) fn parse_segment_index(segment: &str) -> ApiResult<u32> {
     let Some(rest) = segment.strip_prefix("seg_") else {
         return Err(ApiError::not_found("unknown HLS segment path"));
     };
@@ -104,7 +104,7 @@ fn parse_segment_index(segment: &str) -> ApiResult<u32> {
         .map_err(|_| ApiError::bad_request(format!("invalid HLS segment index '{segment}'")))
 }
 
-async fn resolve_or_open_session(
+pub(crate) async fn resolve_or_open_session(
     state: &AppState,
     id: Uuid,
     audio_to_opus: bool,
@@ -197,7 +197,7 @@ async fn resolve_or_open_session(
     Ok(session)
 }
 
-fn map_hls_error(err: CaramelError) -> ApiError {
+pub(crate) fn map_hls_error(err: CaramelError) -> ApiError {
     match err {
         CaramelError::Validation(msg) if msg.contains("escapes library root") => {
             ApiError::forbidden(msg)
