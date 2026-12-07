@@ -150,6 +150,127 @@ fn eac3_51_passthrough_announces_six_channels() {
     assert_decodes_cleanly(&out);
 }
 
+/// Rewrites FFmpeg-encoded 5.1 E-AC-3 so every syncframe announces Dolby Atmos: sets
+/// `addbsie` (bit 53 of the fixed header FFmpeg writes) and inserts a two-byte `addbsi` with
+/// `flag_ec3_extension_type_a` and 16 objects, dropping as many padding bits before the CRC.
+fn inject_eac3_atmos(stream: &[u8]) -> Vec<u8> {
+    const ADDBSIE_BIT: usize = 53;
+    let frame_bytes = ((usize::from(stream[2] & 0x07) << 8) | usize::from(stream[3])) * 2 + 2;
+    assert_eq!(stream.len() % frame_bytes, 0, "constant frame size");
+    let mut out = Vec::with_capacity(stream.len());
+    for frame in stream.chunks(frame_bytes) {
+        let bits: Vec<bool> = frame
+            .iter()
+            .flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1 == 1))
+            .collect();
+        assert!(!bits[50] && !bits[51] && !bits[52] && !bits[ADDBSIE_BIT]);
+        let mut patched = bits[..ADDBSIE_BIT].to_vec();
+        // addbsie, addbsil = 1, reserved(7), flag_ec3_extension_type_a, complexity 16.
+        for (n, value) in [(1u32, 1u32), (6, 1), (7, 0), (1, 1), (8, 16)] {
+            patched.extend((0..n).rev().map(|i| (value >> i) & 1 == 1));
+        }
+        let inserted = patched.len() - ADDBSIE_BIT - 1;
+        let crc_start = bits.len() - 16;
+        patched.extend_from_slice(&bits[ADDBSIE_BIT + 1..crc_start - inserted]);
+        patched.extend_from_slice(&bits[crc_start..]);
+        out.extend(
+            patched
+                .chunks(8)
+                .map(|c| c.iter().fold(0u8, |acc, &b| (acc << 1) | u8::from(b))),
+        );
+    }
+    out
+}
+
+fn run(cmd: &mut Command) {
+    let output = cmd.output().expect("ffmpeg must be installed for tests");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The `dec3` payload of the first `ec-3` sample entry in an fMP4 init segment.
+fn dec3_payload(init: &[u8]) -> &[u8] {
+    let at = init
+        .windows(4)
+        .position(|w| w == b"dec3")
+        .expect("init segment has a dec3 box");
+    let size = u32::from_be_bytes(init[at - 4..at].try_into().unwrap()) as usize;
+    &init[at + 4..at - 4 + size]
+}
+
+#[test]
+fn eac3_atmos_passthrough_keeps_the_joc_flag() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("source.mkv");
+    generate_dolby_mkv(&source, "eac3", "640k", 4);
+
+    // Same film, with and without the Atmos flag in its E-AC-3 frames.
+    let raw = dir.path().join("plain.eac3");
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&source)
+        .args(["-map", "0:a", "-c", "copy", "-f", "eac3"])
+        .arg(&raw));
+    let atmos_raw = dir.path().join("atmos.eac3");
+    fs::write(&atmos_raw, inject_eac3_atmos(&fs::read(&raw).unwrap())).unwrap();
+    let atmos = dir.path().join("atmos.mkv");
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&source)
+        .args(["-f", "eac3", "-i"])
+        .arg(&atmos_raw)
+        // Raw E-AC-3 has no timestamps: one 1536-sample frame every 32 ms.
+        .args(["-map", "0:v", "-map", "1:a", "-c", "copy", "-bsf:a"])
+        .arg("setts=ts=N*1536/48000/TB")
+        .arg(&atmos));
+
+    let plain_init = HlsSession::open(&source)
+        .unwrap()
+        .generate_init_segment()
+        .unwrap();
+    assert_eq!(
+        dec3_payload(&plain_init).len(),
+        5,
+        "plain 5.1: no extension"
+    );
+
+    let session = HlsSession::open(&atmos).unwrap();
+    let init = session.generate_init_segment().unwrap();
+    let dec3 = dec3_payload(&init);
+    // 5.1 description, then reserved(7) + flag_ec3_extension_type_a, then 16 objects.
+    assert_eq!(dec3.len(), 7);
+    assert_eq!(dec3[3], (7 << 1) | 1, "acmod 3/2 + LFE");
+    assert_eq!(&dec3[5..], &[0x01, 16]);
+
+    // The remuxed stream still decodes, as 5.1, and ffprobe reads it as Dolby Atmos.
+    let joined = dir.path().join("atmos.mp4");
+    write_joined_stream(&session, &joined);
+    assert_decodes_cleanly(&joined);
+    let stream = audio_stream(&joined);
+    assert_eq!(stream["codec_name"], "eac3");
+    assert_eq!(stream["channels"], 6);
+    // ffprobe names the profile from the frames themselves: read them back out of the fMP4.
+    let frames = dir.path().join("remuxed.eac3");
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&joined)
+        .args(["-map", "0:a", "-c", "copy", "-f", "eac3"])
+        .arg(&frames));
+    let probed = Command::new("ffprobe")
+        .args(["-v", "error", "-f", "eac3", "-show_streams", "-of", "json"])
+        .arg(&frames)
+        .output()
+        .expect("ffprobe must be installed for tests");
+    let json: serde_json::Value = serde_json::from_slice(&probed.stdout).unwrap();
+    assert_eq!(
+        json["streams"][0]["profile"],
+        "Dolby Digital Plus + Dolby Atmos"
+    );
+}
+
 #[test]
 fn ac3_51_passthrough_announces_six_channels() {
     let dir = tempdir().unwrap();

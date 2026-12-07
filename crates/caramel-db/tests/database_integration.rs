@@ -186,6 +186,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             dv_profile: Some(7),
             channels: None,
             bitrate_bps: Some(28_000_000),
+            atmos: false,
         },
         MediaTrack {
             id: Uuid::new_v4(),
@@ -203,6 +204,7 @@ async fn media_items_files_tracks_and_credits_director_first() {
             dv_profile: None,
             channels: Some(8),
             bitrate_bps: Some(5_000_000),
+            atmos: true,
         },
     ];
     db.replace_media_tracks(file.id, &tracks)
@@ -214,6 +216,11 @@ async fn media_items_files_tracks_and_credits_director_first() {
     assert_eq!(listed_tracks[0].hdr_format, Some(HdrFormat::DolbyVision));
     assert_eq!(listed_tracks[0].dv_profile, Some(7));
     assert_eq!(listed_tracks[1].channels, Some(8));
+    assert!(!listed_tracks[0].atmos);
+    assert!(
+        listed_tracks[1].atmos,
+        "Dolby Atmos flag survives the round trip"
+    );
 
     // Credits: insert actors with lower display_order than director/creator to verify role priority
     let credits = vec![
@@ -935,6 +942,7 @@ async fn batch_queries_handle_empty_slices_and_multi_item_hydration() {
         dv_profile: None,
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
+        atmos: false,
     };
     db.replace_media_tracks(
         f1.id,

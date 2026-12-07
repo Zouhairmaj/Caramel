@@ -81,6 +81,7 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
         dv_profile: (kind == TrackKind::Video).then_some(8),
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
+        atmos: false,
     }
 }
 

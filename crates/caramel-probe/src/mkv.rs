@@ -5,7 +5,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, HdrFormat, TrackKind};
 
 use crate::{
     ProbeResult, ProbedTrack, classify_hdr, compute_bitrate_bps, normalize_language,
@@ -28,6 +28,11 @@ const ID_CLUSTER: u32 = 0x1F43_B675;
 
 // TrackEntry & children IDs
 const ID_TRACK_ENTRY: u32 = 0xAE;
+const ID_TRACK_NUMBER: u32 = 0xD7;
+const ID_CODEC_PRIVATE: u32 = 0x63A2;
+const ID_SIMPLE_BLOCK: u32 = 0xA3;
+const ID_BLOCK_GROUP: u32 = 0xA0;
+const ID_BLOCK: u32 = 0xA1;
 const ID_TRACK_TYPE: u32 = 0x83;
 const ID_FLAG_DEFAULT: u32 = 0x88;
 const ID_FLAG_FORCED: u32 = 0x55AA;
@@ -130,6 +135,8 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
     let mut timestamp_scale: u64 = 1_000_000;
     let mut raw_duration: Option<f64> = None;
     let mut tracks: Vec<ProbedTrack> = Vec::new();
+    let mut hints: Vec<FrameHint> = Vec::new();
+    let mut first_cluster: Option<u64> = None;
     let mut seek_targets: Vec<(u32, u64)> = Vec::new();
 
     for _ in 0..MAX_ELEMENTS_PER_LEVEL {
@@ -156,7 +163,7 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
             }
             ID_TRACKS => {
                 let end = header.data_end(segment_end).unwrap_or(segment_end);
-                tracks = parse_tracks(reader, end)?;
+                (tracks, hints) = parse_tracks(reader, end)?;
                 tracks_parsed = true;
                 reader.seek(SeekFrom::Start(end))?;
             }
@@ -168,6 +175,7 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
             ID_CLUSTER => {
                 // Never scan Cluster payloads! If Info or Tracks are still missing, consult
                 // SeekHead offsets (e.g., muxers that place Tracks/Info at the end of Segment).
+                first_cluster = Some(pos);
                 if !info_parsed || !tracks_parsed {
                     for &(target_id, abs_offset) in &seek_targets {
                         if abs_offset >= segment_end {
@@ -194,7 +202,7 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
                                 && h.id == ID_TRACKS
                             {
                                 let end = h.data_end(segment_end).unwrap_or(segment_end);
-                                tracks = parse_tracks(reader, end)?;
+                                (tracks, hints) = parse_tracks(reader, end)?;
                                 tracks_parsed = true;
                             }
                         }
@@ -211,6 +219,18 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
                 }
                 reader.seek(SeekFrom::Start(end))?;
             }
+        }
+    }
+
+    // Dolby Atmos and HDR10+ are only signalled inside the coded frames: sample the first
+    // ones. Failures here never fail the probe, the header data above stays valid.
+    if hints.iter().any(|h| h.target.is_some()) {
+        let cluster = match first_cluster {
+            Some(pos) => Some(pos),
+            None => find_first_cluster(reader, segment_end).unwrap_or(None),
+        };
+        if let Some(cluster_pos) = cluster {
+            let _ = sample_first_frames(reader, cluster_pos, segment_end, &mut tracks, &mut hints);
         }
     }
 
@@ -326,8 +346,12 @@ fn parse_info<R: Read + Seek>(
     Ok((timestamp_scale, duration))
 }
 
-fn parse_tracks<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<Vec<ProbedTrack>> {
+fn parse_tracks<R: Read + Seek>(
+    reader: &mut R,
+    end: u64,
+) -> CaramelResult<(Vec<ProbedTrack>, Vec<FrameHint>)> {
     let mut tracks = Vec::new();
+    let mut hints = Vec::new();
     for _ in 0..MAX_ELEMENTS_PER_LEVEL {
         let pos = reader.stream_position()?;
         if pos >= end {
@@ -337,21 +361,24 @@ fn parse_tracks<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<Vec<P
         let elem_end = header.data_end(end).unwrap_or(end);
         if header.id == ID_TRACK_ENTRY {
             let stream_index = i32::try_from(tracks.len()).unwrap_or(i32::MAX);
-            if let Some(track) = parse_track_entry(reader, elem_end, stream_index)? {
+            if let Some((track, hint)) = parse_track_entry(reader, elem_end, stream_index)? {
                 tracks.push(track);
+                hints.push(hint);
             }
         }
         reader.seek(SeekFrom::Start(elem_end))?;
     }
-    Ok(tracks)
+    Ok((tracks, hints))
 }
 
 fn parse_track_entry<R: Read + Seek>(
     reader: &mut R,
     end: u64,
     stream_index: i32,
-) -> CaramelResult<Option<ProbedTrack>> {
+) -> CaramelResult<Option<(ProbedTrack, FrameHint)>> {
     let mut track_type: Option<u64> = None;
+    let mut track_number: Option<u64> = None;
+    let mut nal_length_size = 4usize;
     let mut codec_id: Option<String> = None;
     let mut language: Option<String> = None;
     let mut language_bcp47: Option<String> = None;
@@ -378,6 +405,15 @@ fn parse_track_entry<R: Read + Seek>(
         match header.id {
             ID_TRACK_TYPE if len <= 8 => {
                 track_type = Some(read_uint(reader, len)?);
+            }
+            ID_TRACK_NUMBER if len <= 8 => {
+                track_number = Some(read_uint(reader, len)?);
+            }
+            ID_CODEC_PRIVATE if len >= 22 => {
+                // HEVCDecoderConfigurationRecord: byte 21 ends with lengthSizeMinusOne.
+                let mut head = [0u8; 22];
+                reader.read_exact(&mut head)?;
+                nal_length_size = usize::from(head[21] & 0x03) + 1;
             }
             ID_FLAG_DEFAULT if len <= 8 => {
                 is_default = read_uint(reader, len)? != 0;
@@ -447,33 +483,270 @@ fn parse_track_entry<R: Read + Seek>(
         None
     };
 
-    Ok(Some(ProbedTrack {
-        stream_index,
-        kind,
-        codec,
-        language: language_bcp47.or(language),
-        title,
-        is_default,
-        is_forced,
-        width: if kind == TrackKind::Video {
-            width
-        } else {
-            None
+    let target = match (kind, codec.as_str(), hdr_format) {
+        (TrackKind::Audio, "eac3", _) => Some(FrameTarget::Eac3),
+        (TrackKind::Audio, "truehd", _) => Some(FrameTarget::TrueHd),
+        // HDR10+ rides on an HDR10 (PQ) base layer; Dolby Vision keeps its own label.
+        (TrackKind::Video, "hevc", Some(HdrFormat::Hdr10)) => {
+            Some(FrameTarget::Hevc { nal_length_size })
+        }
+        _ => None,
+    };
+    let hint = FrameHint {
+        track_number: track_number.unwrap_or(0),
+        target,
+        attempts: 0,
+    };
+
+    Ok(Some((
+        ProbedTrack {
+            stream_index,
+            kind,
+            codec,
+            language: language_bcp47.or(language),
+            title,
+            is_default,
+            is_forced,
+            width: if kind == TrackKind::Video {
+                width
+            } else {
+                None
+            },
+            height: if kind == TrackKind::Video {
+                height
+            } else {
+                None
+            },
+            hdr_format,
+            dv_profile: if kind == TrackKind::Video {
+                dv_profile
+            } else {
+                None
+            },
+            channels: resolved_channels,
+            bitrate_bps: None,
+            atmos: false,
         },
-        height: if kind == TrackKind::Video {
-            height
-        } else {
-            None
-        },
-        hdr_format,
-        dv_profile: if kind == TrackKind::Video {
-            dv_profile
-        } else {
-            None
-        },
-        channels: resolved_channels,
-        bitrate_bps: None,
-    }))
+        hint,
+    )))
+}
+
+/// What to look for in the first coded frames of a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameTarget {
+    /// Dolby Atmos (JOC) flag in the E-AC-3 `addbsi`.
+    Eac3,
+    /// Dolby Atmos 16-channel presentation in a TrueHD major sync.
+    TrueHd,
+    /// HDR10+ SEI in an HEVC access unit.
+    Hevc { nal_length_size: usize },
+}
+
+/// Per-track state of the first-frames sampling, parallel to the probed tracks.
+#[derive(Debug, Clone, Copy)]
+struct FrameHint {
+    track_number: u64,
+    /// `None` once answered (or when the track needs no sampling).
+    target: Option<FrameTarget>,
+    attempts: u32,
+}
+
+/// Bytes read from the start of a video frame: parameter sets and SEI come first.
+const VIDEO_SAMPLE_BYTES: u64 = 64 * 1024;
+/// Bytes read from the start of an audio frame: only its header matters.
+const AUDIO_SAMPLE_BYTES: u64 = 1024;
+/// Video frames checked for HDR10+ before giving up (every HDR10+ frame carries the SEI).
+const MAX_VIDEO_ATTEMPTS: u32 = 3;
+/// Audio frames checked before giving up (TrueHD restarts with a major sync every few frames).
+const MAX_AUDIO_ATTEMPTS: u32 = 64;
+/// Hard stop: never walk further than this into the media data.
+const MAX_SAMPLING_SPAN: u64 = 48 * 1024 * 1024;
+/// Hard stop on the number of elements visited while sampling.
+const MAX_SAMPLING_ELEMENTS: usize = 4096;
+
+/// Finds the first `Cluster` after the current position (Tracks parsed before any Cluster).
+fn find_first_cluster<R: Read + Seek>(
+    reader: &mut R,
+    segment_end: u64,
+) -> CaramelResult<Option<u64>> {
+    for _ in 0..MAX_ELEMENTS_PER_LEVEL {
+        let pos = reader.stream_position()?;
+        if pos >= segment_end {
+            break;
+        }
+        let header = read_element_header(reader, segment_end)?;
+        if header.id == ID_CLUSTER {
+            return Ok(Some(pos));
+        }
+        let Some(end) = header.data_end(segment_end) else {
+            break;
+        };
+        if end <= pos {
+            break;
+        }
+        reader.seek(SeekFrom::Start(end))?;
+    }
+    Ok(None)
+}
+
+/// Walks the first blocks of the file and reads the head of the first frames of the tracks
+/// that need it, seeking over everything else. Bounded in elements, bytes and attempts.
+fn sample_first_frames<R: Read + Seek>(
+    reader: &mut R,
+    cluster_pos: u64,
+    segment_end: u64,
+    tracks: &mut [ProbedTrack],
+    hints: &mut [FrameHint],
+) -> CaramelResult<()> {
+    let limit = segment_end.min(cluster_pos.saturating_add(MAX_SAMPLING_SPAN));
+    reader.seek(SeekFrom::Start(cluster_pos))?;
+
+    for _ in 0..MAX_SAMPLING_ELEMENTS {
+        if hints.iter().all(|h| h.target.is_none()) {
+            break;
+        }
+        let pos = reader.stream_position()?;
+        if pos >= limit {
+            break;
+        }
+        let header = read_element_header(reader, segment_end)?;
+        match header.id {
+            // Containers: step inside, their children are visited by this same loop.
+            ID_CLUSTER | ID_BLOCK_GROUP => {}
+            ID_SIMPLE_BLOCK | ID_BLOCK => {
+                let Some(end) = header.data_end(segment_end) else {
+                    break;
+                };
+                sample_block(reader, header.data_start, end, tracks, hints)?;
+                reader.seek(SeekFrom::Start(end))?;
+            }
+            _ => {
+                let Some(end) = header.data_end(segment_end) else {
+                    break;
+                };
+                if end <= pos {
+                    break;
+                }
+                reader.seek(SeekFrom::Start(end))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads the head of one (Simple)Block if its track is still waiting for an answer.
+fn sample_block<R: Read + Seek>(
+    reader: &mut R,
+    start: u64,
+    end: u64,
+    tracks: &mut [ProbedTrack],
+    hints: &mut [FrameHint],
+) -> CaramelResult<()> {
+    let block_len = end.saturating_sub(start);
+    if block_len < 5 {
+        return Ok(());
+    }
+    // Block header: track number (EBML varint), 16-bit timestamp, flags.
+    let mut first = [0u8; 1];
+    reader.read_exact(&mut first)?;
+    let vint_len = first[0].leading_zeros() as usize + 1;
+    if vint_len > 8 || (vint_len as u64) + 3 > block_len {
+        return Ok(());
+    }
+    let mut track_number = u64::from(first[0]) & (0xFFu64 >> vint_len);
+    let mut rest = [0u8; 7];
+    reader.read_exact(&mut rest[..vint_len - 1])?;
+    for &b in &rest[..vint_len - 1] {
+        track_number = (track_number << 8) | u64::from(b);
+    }
+
+    let Some(index) = hints
+        .iter()
+        .position(|h| h.track_number == track_number && h.target.is_some())
+    else {
+        return Ok(());
+    };
+    let Some(target) = hints[index].target else {
+        return Ok(());
+    };
+
+    let mut head = [0u8; 3];
+    reader.read_exact(&mut head)?;
+    let lacing = (head[2] >> 1) & 0x03;
+    let cap = match target {
+        FrameTarget::Hevc { .. } => VIDEO_SAMPLE_BYTES,
+        FrameTarget::Eac3 | FrameTarget::TrueHd => AUDIO_SAMPLE_BYTES,
+    };
+    let payload_len = block_len - vint_len as u64 - 3;
+    let mut buf = vec![0u8; payload_len.min(cap) as usize];
+    reader.read_exact(&mut buf)?;
+    let frame = buf.get(lace_header_len(&buf, lacing)..).unwrap_or(&[]);
+
+    let hint = &mut hints[index];
+    hint.attempts += 1;
+    match target {
+        FrameTarget::Eac3 => {
+            if let Some(ext) = crate::bitstream::eac3_extension(frame) {
+                tracks[index].atmos = ext.atmos;
+                hint.target = None;
+            }
+        }
+        FrameTarget::TrueHd => {
+            if let Some(atmos) = crate::bitstream::truehd_atmos(frame) {
+                tracks[index].atmos = atmos;
+                hint.target = None;
+            }
+        }
+        FrameTarget::Hevc { nal_length_size } => {
+            if crate::bitstream::hevc_has_hdr10_plus(frame, nal_length_size) {
+                tracks[index].hdr_format = Some(HdrFormat::Hdr10Plus);
+                hint.target = None;
+            }
+        }
+    }
+    let max_attempts = match target {
+        FrameTarget::Hevc { .. } => MAX_VIDEO_ATTEMPTS,
+        FrameTarget::Eac3 | FrameTarget::TrueHd => MAX_AUDIO_ATTEMPTS,
+    };
+    if hint.attempts >= max_attempts {
+        hint.target = None;
+    }
+    Ok(())
+}
+
+/// Size of the lacing header in front of the first frame of a block (0 without lacing).
+fn lace_header_len(payload: &[u8], lacing: u8) -> usize {
+    let Some(&count) = payload.first() else {
+        return 0;
+    };
+    // `count` is the number of frames minus one; all but the last frame have a coded size.
+    let sizes = usize::from(count);
+    let mut pos = 1usize;
+    match lacing {
+        // Xiph: each size is a run of 0xFF bytes ended by a smaller one.
+        1 => {
+            for _ in 0..sizes {
+                while payload.get(pos) == Some(&0xFF) {
+                    pos += 1;
+                }
+                pos += 1;
+            }
+            pos
+        }
+        // Fixed-size: only the frame count.
+        2 => 1,
+        // EBML: varints, whose length is given by the leading zeros of their first byte.
+        3 => {
+            for _ in 0..sizes {
+                let Some(&b) = payload.get(pos) else {
+                    return payload.len();
+                };
+                pos += b.leading_zeros() as usize + 1;
+            }
+            pos
+        }
+        _ => 0,
+    }
 }
 
 fn parse_video_element<R: Read + Seek>(
@@ -923,6 +1196,119 @@ mod tests {
         let hlg = probe_bytes(&build_synthetic_mkv("webm", Some(18), None)).unwrap();
         assert_eq!(hlg.container, "webm");
         assert_eq!(hlg.tracks[0].hdr_format, Some(HdrFormat::Hlg));
+    }
+
+    /// A SimpleBlock for `track` holding `frame`, optionally behind a lacing header.
+    fn simple_block(track: u8, lacing: u8, lace_header: &[u8], frame: &[u8]) -> Vec<u8> {
+        let mut payload = vec![0x80 | track, 0, 0, lacing << 1];
+        payload.extend_from_slice(lace_header);
+        payload.extend_from_slice(frame);
+        elem(ID_SIMPLE_BLOCK, &payload)
+    }
+
+    /// HEVC (HDR10) + audio MKV whose first Cluster holds the given blocks.
+    fn mkv_with_cluster(audio_codec: &[u8], blocks: &[Vec<u8>]) -> Vec<u8> {
+        let ebml = elem(ID_EBML, &elem(ID_DOC_TYPE, b"matroska"));
+        let mut colour = Vec::new();
+        colour.extend_from_slice(&elem_uint(ID_TRANSFER_CHARACTERISTICS, 16));
+        colour.extend_from_slice(&elem_uint(ID_PRIMARIES, 9));
+        let mut vtrack = Vec::new();
+        vtrack.extend_from_slice(&elem_uint(ID_TRACK_NUMBER, 1));
+        vtrack.extend_from_slice(&elem_uint(ID_TRACK_TYPE, 1));
+        vtrack.extend_from_slice(&elem(ID_CODEC_ID, b"V_MPEGH/ISO/HEVC"));
+        vtrack.extend_from_slice(&elem(ID_VIDEO, &elem(ID_COLOUR, &colour)));
+        let mut atrack = Vec::new();
+        atrack.extend_from_slice(&elem_uint(ID_TRACK_NUMBER, 2));
+        atrack.extend_from_slice(&elem_uint(ID_TRACK_TYPE, 2));
+        atrack.extend_from_slice(&elem(ID_CODEC_ID, audio_codec));
+        atrack.extend_from_slice(&elem(ID_AUDIO, &elem_uint(ID_CHANNELS, 6)));
+        let mut tracks = elem(ID_TRACK_ENTRY, &vtrack);
+        tracks.extend_from_slice(&elem(ID_TRACK_ENTRY, &atrack));
+
+        let mut cluster = elem_uint(0xE7, 0); // Cluster timestamp
+        for block in blocks {
+            cluster.extend_from_slice(block);
+        }
+        let mut seg = elem(ID_TRACKS, &tracks);
+        seg.extend_from_slice(&elem(ID_CLUSTER, &cluster));
+        let mut out = ebml;
+        out.extend_from_slice(&elem(ID_SEGMENT, &seg));
+        out
+    }
+
+    #[test]
+    fn detects_eac3_atmos_and_hdr10_plus_from_the_first_frames() {
+        use crate::bitstream::test_support::{eac3_frame, hevc_access_unit};
+
+        let atmos = mkv_with_cluster(
+            b"A_EAC3",
+            &[
+                simple_block(1, 0, &[], &hevc_access_unit(true)),
+                simple_block(2, 0, &[], &eac3_frame(Some(16))),
+            ],
+        );
+        let res = probe_bytes(&atmos).unwrap();
+        assert_eq!(res.tracks[0].hdr_format, Some(HdrFormat::Hdr10Plus));
+        assert!(!res.tracks[0].atmos);
+        assert!(res.tracks[1].atmos);
+
+        let plain = mkv_with_cluster(
+            b"A_EAC3",
+            &[
+                simple_block(1, 0, &[], &hevc_access_unit(false)),
+                simple_block(2, 0, &[], &eac3_frame(None)),
+            ],
+        );
+        let res = probe_bytes(&plain).unwrap();
+        assert_eq!(res.tracks[0].hdr_format, Some(HdrFormat::Hdr10));
+        assert!(!res.tracks[1].atmos);
+    }
+
+    #[test]
+    fn reads_the_first_frame_behind_lacing_and_inside_block_groups() {
+        use crate::bitstream::test_support::{eac3_frame, truehd_access_unit};
+
+        let frame = eac3_frame(Some(16));
+        // Xiph lacing, 2 frames: count - 1, then the first frame's size (64 bytes).
+        let xiph = mkv_with_cluster(b"A_EAC3", &[simple_block(2, 1, &[1, 64], &frame)]);
+        assert!(probe_bytes(&xiph).unwrap().tracks[1].atmos);
+        // EBML lacing, 2 frames: count - 1, then the first size as a 1-byte varint.
+        let ebml = mkv_with_cluster(b"A_EAC3", &[simple_block(2, 3, &[1, 0x80 | 64], &frame)]);
+        assert!(probe_bytes(&ebml).unwrap().tracks[1].atmos);
+        // Fixed-size lacing: only the count.
+        let fixed = mkv_with_cluster(b"A_EAC3", &[simple_block(2, 2, &[1], &frame)]);
+        assert!(probe_bytes(&fixed).unwrap().tracks[1].atmos);
+
+        // TrueHD Atmos in a BlockGroup, after an access unit without major sync.
+        let mut payload = vec![0x82, 0, 0, 0];
+        payload.extend_from_slice(&truehd_access_unit(true));
+        let group = elem(ID_BLOCK_GROUP, &elem(ID_BLOCK, &payload));
+        let truehd = mkv_with_cluster(b"A_TRUEHD", &[simple_block(2, 0, &[], &[0u8; 40]), group]);
+        assert!(probe_bytes(&truehd).unwrap().tracks[1].atmos);
+        let plain = mkv_with_cluster(
+            b"A_TRUEHD",
+            &[simple_block(2, 0, &[], &truehd_access_unit(false))],
+        );
+        assert!(!probe_bytes(&plain).unwrap().tracks[1].atmos);
+    }
+
+    #[test]
+    fn truncated_first_cluster_never_fails_the_probe() {
+        use crate::bitstream::test_support::{eac3_frame, hevc_access_unit};
+
+        let valid = mkv_with_cluster(
+            b"A_EAC3",
+            &[
+                simple_block(1, 0, &[], &hevc_access_unit(true)),
+                simple_block(2, 0, &[], &eac3_frame(Some(16))),
+            ],
+        );
+        let headers_only = probe_bytes(&valid).unwrap().tracks.len();
+        for cut in (valid.len() - 150)..valid.len() {
+            if let Ok(res) = probe_bytes(&valid[..cut]) {
+                assert_eq!(res.tracks.len(), headers_only);
+            }
+        }
     }
 
     #[test]

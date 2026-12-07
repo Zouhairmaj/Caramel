@@ -3,6 +3,7 @@
 //! Zero external process spawning, zero `unsafe` code, and seek-based payload skipping (`Cluster` /
 //! `mdat`) so local header probing completes in sub-millisecond time even on multi-gigabyte remuxes.
 
+pub mod bitstream;
 pub mod mkv;
 pub mod mp4;
 
@@ -67,6 +68,10 @@ pub struct ProbedTrack {
     pub dv_profile: Option<i32>,
     pub channels: Option<i32>,
     pub bitrate_bps: Option<i64>,
+    /// Dolby Atmos carried by this audio track (E-AC-3 JOC or TrueHD), read from its first
+    /// frames. Always `false` for video and subtitle tracks.
+    #[serde(default)]
+    pub atmos: bool,
 }
 
 /// Probes a media file on disk by reading only its binary container headers.

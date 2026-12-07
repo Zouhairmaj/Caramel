@@ -521,9 +521,16 @@ pub fn build_media_summary(
         .map(|t| format_video_codec(&t.codec))
         .unwrap_or_else(|| "HEVC".to_owned());
 
-    let audio_format = audio_track
-        .map(|t| format_audio_codec(&t.codec, t.channels))
-        .unwrap_or_else(|| "AAC 2.0".to_owned());
+    // The film page describes the file: one Dolby Atmos track is enough for the Atmos badge,
+    // even when the browser itself plays another track.
+    let has_atmos = audio_tracks_iter().any(|t| t.atmos);
+    let audio_format = if has_atmos {
+        "Dolby Atmos".to_owned()
+    } else {
+        audio_track
+            .map(|t| format_audio_codec(&t.codec, t.channels))
+            .unwrap_or_else(|| "AAC 2.0".to_owned())
+    };
     let audio_channels = audio_track
         .and_then(|t| t.channels)
         .map(format_channels)
@@ -553,7 +560,11 @@ pub fn build_media_summary(
                 id: t.id,
                 language: lang_code.to_ascii_uppercase(),
                 language_code: lang_code,
-                codec: format_audio_codec(&t.codec, t.channels),
+                codec: if t.atmos {
+                    format!("{} Atmos", format_audio_codec(&t.codec, t.channels))
+                } else {
+                    format_audio_codec(&t.codec, t.channels)
+                },
                 channels: t
                     .channels
                     .map(format_channels)
@@ -795,6 +806,7 @@ mod tests {
             dv_profile: None,
             channels: None,
             bitrate_bps: None,
+            atmos: false,
         }
     }
 
@@ -812,6 +824,37 @@ mod tests {
         let summary = build_media_summary(&item, &[mkv, mp4], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_none());
         assert_eq!(summary.specs.video_codec, "H.264");
+    }
+
+    #[test]
+    fn atmos_badge_shows_when_any_audio_track_carries_atmos() {
+        let item = item();
+        let mkv = file(&item, "/m/film.mkv");
+        let mut truehd = track(&mkv, TrackKind::Audio, "truehd", true);
+        truehd.atmos = true;
+        truehd.channels = Some(8);
+        let mut ac3 = track(&mkv, TrackKind::Audio, "ac3", false);
+        ac3.channels = Some(6);
+        let video = track(&mkv, TrackKind::Video, "hevc", true);
+
+        let with_atmos = vec![video.clone(), truehd.clone(), ac3.clone()];
+        let summary = build_media_summary(
+            &item,
+            std::slice::from_ref(&mkv),
+            &with_atmos,
+            &[],
+            Vec::new(),
+            None,
+        );
+        // The browser plays the AC-3 track, the file still has Dolby Atmos.
+        assert_eq!(summary.specs.audio_format, "Dolby Atmos");
+        assert_eq!(summary.audio_tracks[0].codec, "TrueHD 7.1 Atmos");
+        assert_eq!(summary.audio_tracks[1].codec, "AC3 5.1");
+
+        truehd.atmos = false;
+        let without = vec![video, truehd, ac3];
+        let summary = build_media_summary(&item, &[mkv], &without, &[], Vec::new(), None);
+        assert_eq!(summary.specs.audio_format, "AC3 5.1");
     }
 
     #[test]
