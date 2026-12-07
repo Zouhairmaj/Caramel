@@ -18,6 +18,7 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `rust-embed` | `8.14.0` | Dernière stable crates.io | 2027-03 |
 | `tray-icon` | `0.27.0` | Dernière stable crates.io | 2027-03 |
 | `dolby_vision` | `3.4.0` | Dernière stable crates.io (MSRV 1.88) | 2027-03 |
+| `fast_image_resize` | `6.2.0` | Redimensionnement d'images SIMD pur Rust (ARMv8 NEON / x86 AVX), zéro `unsafe` côté appelant, feature `image` | 2027-03 |
 | `filmcraft-ac3` | `0.9.0` | Décodeur AC-3/E-AC-3 Rust pur, zéro `unsafe`, vérifié le 6/12/2026 (MSRV 1.95) | 2027-03 |
 | `opus-pure` | `0.2.6` | Encodeur Opus Rust pur (multistream 5.1), zéro dépendance, vérifié le 6/12/2026 (MSRV 1.88) | 2027-03 |
 | Node.js / pnpm | `24.22.1` / `10.30.1` | Dernières stables locales | 2027-03 |
