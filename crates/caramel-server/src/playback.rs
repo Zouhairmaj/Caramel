@@ -87,13 +87,35 @@ pub fn default_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option
         .copied()
 }
 
+/// Returns `true` if `codec` (canonical probe name) can be decoded in pure Rust by the
+/// Night Mode / Clear Dialogue pipeline (`CAR-89`): AC-3, E-AC-3, AAC, FLAC, MP3, Vorbis,
+/// PCM, and Opus.
+#[must_use]
+pub fn is_night_mode_audio_codec(codec: &str) -> bool {
+    let c = codec.trim().to_ascii_lowercase();
+    matches!(
+        c.as_str(),
+        "ac3" | "eac3" | "ec3" | "aac" | "mp4a" | "flac" | "mp3" | "vorbis" | "opus" | "pcm"
+    ) || c.starts_with("pcm_")
+}
+
 /// Returns `true` if `track` is eligible for a virtual Night Mode / Clear Dialogue sibling track:
-/// an AC-3 / E-AC-3 audio track with at least 2 channels (or unknown channel count).
+/// - AC-3, E-AC-3, FLAC, MP3, Vorbis, PCM, Opus: any channel count (`>= 1` or unknown)
+/// - AAC: mono / stereo (`1..=2` or unknown; Symphonia's pure-Rust AAC-LC decoder is 1–2 ch)
 #[must_use]
 pub fn supports_night_mode_track(track: &MediaTrack) -> bool {
-    track.kind == TrackKind::Audio
-        && is_dolby_audio_codec(&track.codec)
-        && track.channels.is_none_or(|c| c >= 2)
+    if track.kind != TrackKind::Audio || !is_night_mode_audio_codec(&track.codec) {
+        return false;
+    }
+    let is_aac = matches!(
+        track.codec.trim().to_ascii_lowercase().as_str(),
+        "aac" | "mp4a"
+    );
+    if is_aac {
+        track.channels.is_none_or(|c| (1..=2).contains(&c))
+    } else {
+        track.channels.is_none_or(|c| c >= 1)
+    }
 }
 
 /// Human-readable display title for a virtual Night Mode audio track (`"{Lang} — Mode Nuit (2.0)"`).
@@ -297,5 +319,24 @@ mod tests {
         assert!(!is_hls_audio_codec("truehd"));
         assert!(is_hls_video_codec("hevc"));
         assert!(!is_hls_video_codec("av1"));
+
+        for codec in [
+            "ac3",
+            "eac3",
+            "aac",
+            "flac",
+            "mp3",
+            "vorbis",
+            "opus",
+            "pcm",
+            "pcm_s16le",
+        ] {
+            assert!(
+                is_night_mode_audio_codec(codec),
+                "expected {codec} to support night mode"
+            );
+        }
+        assert!(!is_night_mode_audio_codec("dts"));
+        assert!(!is_night_mode_audio_codec("truehd"));
     }
 }

@@ -190,8 +190,20 @@ impl Mp4Index {
 
     /// Returns the primary fMP4-compatible audio track, optionally allowing DTS Core (`dtsc`).
     pub fn primary_audio_track_with_dts(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
+        self.primary_audio_track_with_options(dts_core_passthrough, false)
+    }
+
+    /// Returns the primary audio track eligible for HLS remuxing, optionally allowing DTS Core
+    /// (`dtsc`) passthrough or any pure-Rust Night Mode decodable audio codec.
+    pub fn primary_audio_track_with_options(
+        &self,
+        dts_core_passthrough: bool,
+        night_mode: bool,
+    ) -> Option<&MkvTrack> {
         self.tracks.iter().find(|t| {
-            t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+            t.kind == TrackKind::Audio
+                && (t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                    || (night_mode && t.codec.is_night_mode_decodable()))
         })
     }
 
@@ -574,7 +586,8 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
                 .find_map(|k| child(children, k))
                 .map(<[u8]>::to_vec);
         }
-        b"mp4a" | b"ac-3" | b"ec-3" | b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" => {
+        b"mp4a" | b"ac-3" | b"ec-3" | b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" | b"fLaC"
+        | b"Opus" | b".mp3" => {
             let version = be16(body, 8).unwrap_or(0);
             track.channels = be16(body, 16);
             track.bit_depth = be16(body, 18);
@@ -587,11 +600,33 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
             let children = body.get(28 + extra..).unwrap_or_default();
             match fourcc {
                 b"mp4a" => {
-                    if let Some(asc) = child(children, b"esds").and_then(esds_decoder_specific_info)
+                    if let Some((obj_type, dsi)) =
+                        child(children, b"esds").and_then(esds_decoder_config)
                     {
-                        track.codec = MkvCodec::Aac;
-                        track.codec_private = asc;
+                        if matches!(obj_type, 0x69 | 0x6B) {
+                            track.codec = MkvCodec::Mp3;
+                        } else if let Some(asc) = dsi {
+                            track.codec = MkvCodec::Aac;
+                            track.codec_private = asc;
+                        }
                     }
+                }
+                b".mp3" => {
+                    track.codec = MkvCodec::Mp3;
+                }
+                b"fLaC" => {
+                    track.codec = MkvCodec::Flac;
+                    // `dfLa` is a FullBox (4-byte version+flags) followed by FLAC metadata blocks.
+                    track.codec_private = child(children, b"dfLa")
+                        .and_then(|b| b.get(4..))
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default();
+                }
+                b"Opus" => {
+                    track.codec = MkvCodec::Opus;
+                    track.codec_private = child(children, b"dOps")
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default();
                 }
                 b"ac-3" => {
                     track.codec = MkvCodec::Ac3;
@@ -617,8 +652,8 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
     }
 }
 
-/// Extracts `DecoderSpecificInfo` (the AAC `AudioSpecificConfig`) from an `esds` body.
-fn esds_decoder_specific_info(esds: &[u8]) -> Option<Vec<u8>> {
+/// Extracts `(objectTypeIndication, Option<DecoderSpecificInfo>)` from an `esds` body.
+fn esds_decoder_config(esds: &[u8]) -> Option<(u8, Option<Vec<u8>>)> {
     let mut d = esds.get(4..)?; // version + flags
     fn descriptor(d: &[u8]) -> Option<(u8, usize, usize)> {
         let tag = *d.first()?;
@@ -657,12 +692,15 @@ fn esds_decoder_specific_info(esds: &[u8]) -> Option<Vec<u8>> {
     if tag != 0x04 {
         return None;
     }
-    d = d.get(hdr + 13..)?;
-    let (tag, hdr, len) = descriptor(d)?;
-    if tag != 0x05 {
-        return None;
-    }
-    Some(d.get(hdr..hdr + len)?.to_vec())
+    let obj_type = *d.get(hdr)?;
+    let dsi = d.get(hdr + 13..).and_then(|rest| {
+        let (tag, hdr, len) = descriptor(rest)?;
+        if tag != 0x05 {
+            return None;
+        }
+        Some(rest.get(hdr..hdr + len)?.to_vec())
+    });
+    Some((obj_type, dsi))
 }
 
 /// Returns `(media_time, leading empty edit duration in movie ticks)`.

@@ -1,6 +1,11 @@
-//! On-the-fly AC-3 / E-AC-3 → Opus audio conversion for clients that cannot decode Dolby audio
-//! (Chrome, Firefox). The video is never touched: only the audio samples of each HLS segment are
-//! decoded and re-encoded, in pure Rust, inside the server process.
+//! On-the-fly pure-Rust audio conversion to Opus (`CAR-89`):
+//! - AC-3 / E-AC-3 → Opus (5.1 or Night Mode 2.0) via `filmcraft-ac3`
+//! - AAC, FLAC, MP3, Vorbis, PCM → Night Mode 2.0 Opus via `symphonia`
+//! - Opus → Night Mode 2.0 Opus via `opus-pure`
+//!
+//! The video is never touched: only the audio samples of each HLS segment are decoded,
+//! resampled to 48 kHz when needed, optionally processed through [`NightModeDsp`], and
+//! re-encoded in pure Rust inside the server process.
 //!
 //! # Timeline
 //!
@@ -15,9 +20,18 @@
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use opus_pure::Application;
-use opus_pure::multistream::OpusMSEncoder;
+use opus_pure::multistream::{OpusMSDecoder, OpusMSEncoder};
+use symphonia::core::audio::{Channels, Position};
+use symphonia::core::codecs::audio::well_known::{
+    CODEC_ID_AAC, CODEC_ID_FLAC, CODEC_ID_MP3, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE,
+    CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24LE,
+    CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
+};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
+use symphonia::core::packet::PacketRef;
+use symphonia::core::units::{Duration as SymphoniaDuration, Timestamp as SymphoniaTimestamp};
 
-use crate::remux::mkv_reader::MkvFrame;
+use crate::remux::mkv_reader::{MkvCodec, MkvFrame};
 
 /// Opus always runs at 48 kHz in ISOBMFF.
 pub const OPUS_SAMPLE_RATE: u32 = 48_000;
@@ -399,8 +413,623 @@ pub fn source_window_ms(start_ms: u64, end_ms: u64) -> (u64, u64) {
     )
 }
 
-/// Decodes the AC-3 / E-AC-3 `frames` (in timestamp order, covering at least
-/// [`source_window_ms`]) and encodes the Opus packets of the segment `[start_ms, end_ms)`.
+/// Maximum samples per channel in a single Opus packet (120 ms at 48 kHz).
+const MAX_OPUS_PACKET_SAMPLES: usize = 5760;
+
+/// Source audio track metadata used to initialize the pure-Rust decoder backend.
+#[derive(Debug, Clone)]
+pub struct AudioSourceConfig {
+    pub codec: MkvCodec,
+    pub codec_private: Vec<u8>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bit_depth: Option<u16>,
+}
+
+/// Multi-codec pure-Rust audio decoder backend (`CAR-89`).
+enum AudioDecoderBackend {
+    /// AC-3 / E-AC-3 via `filmcraft-ac3`.
+    Ac3(Box<filmcraft_ac3::Decoder>),
+    /// AAC, FLAC, MP3, Vorbis, PCM via `symphonia`.
+    Symphonia {
+        decoder: Box<dyn AudioDecoder>,
+        planar_scratch: Vec<Vec<f32>>,
+    },
+    /// Opus via `opus-pure` multistream decoder.
+    Opus {
+        decoder: OpusMSDecoder,
+        channels: usize,
+        interleaved_scratch: Vec<f32>,
+    },
+}
+
+impl AudioDecoderBackend {
+    fn new(source: &AudioSourceConfig) -> CaramelResult<Self> {
+        match source.codec {
+            MkvCodec::Ac3 | MkvCodec::Eac3 => {
+                Ok(Self::Ac3(Box::new(filmcraft_ac3::Decoder::new())))
+            }
+            MkvCodec::Opus => {
+                let (channels, mapping_family) =
+                    parse_opus_config(&source.codec_private, source.channels);
+                let decoder = OpusMSDecoder::new(OPUS_SAMPLE_RATE as i32, channels, mapping_family)
+                    .map_err(|err| {
+                        CaramelError::Internal(format!("Opus decoder setup failed: {err:?}"))
+                    })?;
+                Ok(Self::Opus {
+                    decoder,
+                    channels,
+                    interleaved_scratch: vec![0.0; MAX_OPUS_PACKET_SAMPLES * channels],
+                })
+            }
+            MkvCodec::Aac
+            | MkvCodec::Flac
+            | MkvCodec::Mp3
+            | MkvCodec::Vorbis
+            | MkvCodec::PcmIntLe
+            | MkvCodec::PcmIntBe
+            | MkvCodec::PcmFloatLe => {
+                let params = build_symphonia_params(source)?;
+                let decoder = symphonia::default::get_codecs()
+                    .make_audio_decoder(&params, &AudioDecoderOptions::default())
+                    .map_err(|err| {
+                        CaramelError::Internal(format!(
+                            "Symphonia decoder setup failed for {:?}: {err}",
+                            source.codec
+                        ))
+                    })?;
+                Ok(Self::Symphonia {
+                    decoder,
+                    planar_scratch: Vec::new(),
+                })
+            }
+            _ => Err(CaramelError::Validation(format!(
+                "unsupported audio codec for pure-Rust transcoding: {:?}",
+                source.codec
+            ))),
+        }
+    }
+
+    /// Decodes one container packet into `(wav_ordered_planar_channels, layout, sample_rate)`.
+    fn decode_packet(&mut self, data: &[u8]) -> Option<(Vec<Vec<f32>>, SourceLayout, u32)> {
+        match self {
+            Self::Ac3(decoder) => decode_ac3_access_unit(decoder, data),
+            Self::Symphonia {
+                decoder,
+                planar_scratch,
+            } => {
+                let pkt =
+                    PacketRef::new(0, SymphoniaTimestamp::ZERO, SymphoniaDuration::ZERO, data);
+                let decoded = match decoder.decode_ref(&pkt) {
+                    Ok(buf) => buf,
+                    Err(_) => {
+                        decoder.reset();
+                        return None;
+                    }
+                };
+                if decoded.is_empty() {
+                    return None;
+                }
+                let spec = decoded.spec().clone();
+                let sr = spec.rate();
+                decoded.copy_to_vecs_planar::<f32>(planar_scratch);
+                let (chans, layout) = normalize_symphonia_channels(planar_scratch, spec.channels());
+                Some((chans, layout, sr))
+            }
+            Self::Opus {
+                decoder,
+                channels,
+                interleaved_scratch,
+            } => {
+                let samples =
+                    match decoder.decode(data, MAX_OPUS_PACKET_SAMPLES, interleaved_scratch) {
+                        Ok(n) if n > 0 => n,
+                        _ => {
+                            let _ = decoder.reset_state();
+                            return None;
+                        }
+                    };
+                let (chans, layout) = deinterleave_opus_to_wav(
+                    &interleaved_scratch[..samples * *channels],
+                    *channels,
+                );
+                Some((chans, layout, OPUS_SAMPLE_RATE))
+            }
+        }
+    }
+}
+
+/// Builds Symphonia [`AudioCodecParameters`] for AAC, FLAC, MP3, Vorbis, or PCM.
+fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCodecParameters> {
+    let mut params = AudioCodecParameters::new();
+    let sr = if source.sample_rate > 0 {
+        source.sample_rate
+    } else {
+        OPUS_SAMPLE_RATE
+    };
+    let channels = source.channels.max(1);
+
+    match source.codec {
+        MkvCodec::Aac => {
+            params.for_codec(CODEC_ID_AAC).with_sample_rate(sr);
+            let asc = if source.codec_private.len() >= 2 {
+                source.codec_private.clone()
+            } else {
+                synthesize_aac_lc_asc(sr, channels)
+            };
+            params.with_extra_data(asc.into_boxed_slice());
+        }
+        MkvCodec::Flac => {
+            let streaminfo = extract_flac_streaminfo(&source.codec_private).ok_or_else(|| {
+                CaramelError::Validation(
+                    "FLAC track is missing valid STREAMINFO metadata in CodecPrivate".into(),
+                )
+            })?;
+            params
+                .for_codec(CODEC_ID_FLAC)
+                .with_extra_data(streaminfo.to_vec().into_boxed_slice());
+            if source.sample_rate > 0 {
+                params.with_sample_rate(source.sample_rate);
+            }
+        }
+        MkvCodec::Mp3 => {
+            params.for_codec(CODEC_ID_MP3).with_sample_rate(sr);
+        }
+        MkvCodec::Vorbis => {
+            if source.codec_private.is_empty() {
+                return Err(CaramelError::Validation(
+                    "Vorbis track is missing Xiph-laced headers in CodecPrivate".into(),
+                ));
+            }
+            params
+                .for_codec(CODEC_ID_VORBIS)
+                .with_extra_data(source.codec_private.clone().into_boxed_slice());
+        }
+        MkvCodec::PcmIntLe => {
+            let codec_id = match source.bit_depth.unwrap_or(16) {
+                8 => CODEC_ID_PCM_U8,
+                16 => CODEC_ID_PCM_S16LE,
+                24 => CODEC_ID_PCM_S24LE,
+                32 => CODEC_ID_PCM_S32LE,
+                other => {
+                    return Err(CaramelError::Validation(format!(
+                        "unsupported little-endian PCM bit depth: {other}"
+                    )));
+                }
+            };
+            params
+                .for_codec(codec_id)
+                .with_sample_rate(sr)
+                .with_channels(symphonia_channels_for_count(channels));
+        }
+        MkvCodec::PcmIntBe => {
+            let codec_id = match source.bit_depth.unwrap_or(16) {
+                8 => CODEC_ID_PCM_U8,
+                16 => CODEC_ID_PCM_S16BE,
+                24 => CODEC_ID_PCM_S24BE,
+                32 => CODEC_ID_PCM_S32BE,
+                other => {
+                    return Err(CaramelError::Validation(format!(
+                        "unsupported big-endian PCM bit depth: {other}"
+                    )));
+                }
+            };
+            params
+                .for_codec(codec_id)
+                .with_sample_rate(sr)
+                .with_channels(symphonia_channels_for_count(channels));
+        }
+        MkvCodec::PcmFloatLe => {
+            let codec_id = match source.bit_depth.unwrap_or(32) {
+                64 => CODEC_ID_PCM_F64LE,
+                _ => CODEC_ID_PCM_F32LE,
+            };
+            params
+                .for_codec(codec_id)
+                .with_sample_rate(sr)
+                .with_channels(symphonia_channels_for_count(channels));
+        }
+        _ => {
+            return Err(CaramelError::Validation(format!(
+                "codec {:?} is not handled by Symphonia backend",
+                source.codec
+            )));
+        }
+    }
+
+    Ok(params)
+}
+
+/// Extracts the raw 34-byte FLAC `STREAMINFO` body from MKV `CodecPrivate` (`fLaC` + metadata
+/// blocks), MP4 `dfLa` payload (metadata blocks), or a bare 34-byte `STREAMINFO` slice.
+fn extract_flac_streaminfo(codec_private: &[u8]) -> Option<&[u8]> {
+    const STREAMINFO_LEN: usize = 34;
+    if codec_private.len() == STREAMINFO_LEN && !codec_private.starts_with(b"fLaC") {
+        return Some(codec_private);
+    }
+    let mut rest = codec_private.strip_prefix(b"fLaC").unwrap_or(codec_private);
+    while rest.len() >= 4 {
+        let header = rest[0];
+        let is_last = (header & 0x80) != 0;
+        let block_type = header & 0x7F;
+        let block_len =
+            (usize::from(rest[1]) << 16) | (usize::from(rest[2]) << 8) | usize::from(rest[3]);
+        rest = &rest[4..];
+        if rest.len() < block_len {
+            return None;
+        }
+        if block_type == 0 && block_len == STREAMINFO_LEN {
+            return Some(&rest[..STREAMINFO_LEN]);
+        }
+        rest = &rest[block_len..];
+        if is_last {
+            break;
+        }
+    }
+    None
+}
+
+/// Parses `(channels, mapping_family)` from an RFC 7845 `OpusHead` (MKV `A_OPUS`), an ISOBMFF
+/// `dOps` box (MP4 `Opus`), or falls back to container channel count.
+fn parse_opus_config(codec_private: &[u8], fallback_channels: u16) -> (usize, u8) {
+    if codec_private.starts_with(b"OpusHead") && codec_private.len() >= 19 {
+        let ch = usize::from(codec_private[9]).max(1);
+        let family = codec_private[18];
+        return (ch, family);
+    }
+    if codec_private.len() >= 11 && codec_private[0] == 0 {
+        let ch = usize::from(codec_private[1]).max(1);
+        let family = codec_private[10];
+        return (ch, family);
+    }
+    let ch = usize::from(fallback_channels.max(1));
+    let family = if ch > 2 { 1 } else { 0 };
+    (ch, family)
+}
+
+/// Synthesizes a 2-byte ISO 14496-3 AAC-LC `AudioSpecificConfig` when `CodecPrivate` is absent.
+fn synthesize_aac_lc_asc(sample_rate: u32, channels: u16) -> Vec<u8> {
+    let freq_index: u8 = match sample_rate {
+        96_000 => 0,
+        88_200 => 1,
+        64_000 => 2,
+        48_000 => 3,
+        44_100 => 4,
+        32_000 => 5,
+        24_000 => 6,
+        22_050 => 7,
+        16_000 => 8,
+        12_000 => 9,
+        11_025 => 10,
+        8_000 => 11,
+        _ => 3,
+    };
+    let ch_cfg: u8 = match channels {
+        1..=6 => channels as u8,
+        8 => 7,
+        _ => 2,
+    };
+    // audioObjectType = 2 (AAC-LC, 5 bits), samplingFrequencyIndex (4 bits), channelConfiguration (4 bits)
+    let b0 = (2u8 << 3) | (freq_index >> 1);
+    let b1 = ((freq_index & 1) << 7) | (ch_cfg << 3);
+    vec![b0, b1]
+}
+
+/// Builds a Symphonia [`Channels`] descriptor from a channel count (WAVE speaker order).
+fn symphonia_channels_for_count(channels: u16) -> Channels {
+    match channels {
+        1 => Channels::Positioned(Position::FRONT_CENTER),
+        2 => Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT),
+        3 => Channels::Positioned(
+            Position::FRONT_LEFT | Position::FRONT_RIGHT | Position::FRONT_CENTER,
+        ),
+        4 => Channels::Positioned(
+            Position::FRONT_LEFT
+                | Position::FRONT_RIGHT
+                | Position::REAR_LEFT
+                | Position::REAR_RIGHT,
+        ),
+        5 => Channels::Positioned(
+            Position::FRONT_LEFT
+                | Position::FRONT_RIGHT
+                | Position::FRONT_CENTER
+                | Position::REAR_LEFT
+                | Position::REAR_RIGHT,
+        ),
+        6 => Channels::Positioned(
+            Position::FRONT_LEFT
+                | Position::FRONT_RIGHT
+                | Position::FRONT_CENTER
+                | Position::LFE1
+                | Position::REAR_LEFT
+                | Position::REAR_RIGHT,
+        ),
+        8 => Channels::Positioned(
+            Position::FRONT_LEFT
+                | Position::FRONT_RIGHT
+                | Position::FRONT_CENTER
+                | Position::LFE1
+                | Position::REAR_LEFT
+                | Position::REAR_RIGHT
+                | Position::SIDE_LEFT
+                | Position::SIDE_RIGHT,
+        ),
+        other => Channels::Discrete(other),
+    }
+}
+
+/// Normalizes Symphonia planar channels (already in canonical WAVE order for `Positioned`) into
+/// WAV-ordered `Vec<Vec<f32>>` + [`SourceLayout`] compatible with [`downmix_night_mode`].
+fn normalize_symphonia_channels(
+    planes: &[Vec<f32>],
+    channels: &Channels,
+) -> (Vec<Vec<f32>>, SourceLayout) {
+    match planes.len() {
+        0 => (
+            Vec::new(),
+            SourceLayout {
+                acmod: 2,
+                lfeon: false,
+            },
+        ),
+        1 => (
+            vec![planes[0].clone()],
+            SourceLayout {
+                acmod: 1,
+                lfeon: false,
+            },
+        ),
+        2 => (
+            vec![planes[0].clone(), planes[1].clone()],
+            SourceLayout {
+                acmod: 2,
+                lfeon: false,
+            },
+        ),
+        3 => (
+            planes[..3].to_vec(),
+            SourceLayout {
+                acmod: 3,
+                lfeon: false,
+            },
+        ),
+        4 => {
+            let has_center = matches!(
+                channels,
+                Channels::Positioned(pos) if pos.contains(Position::FRONT_CENTER)
+            );
+            let acmod = if has_center { 5 } else { 6 };
+            (
+                planes[..4].to_vec(),
+                SourceLayout {
+                    acmod,
+                    lfeon: false,
+                },
+            )
+        }
+        5 => (
+            planes[..5].to_vec(),
+            SourceLayout {
+                acmod: 7,
+                lfeon: false,
+            },
+        ),
+        6 => (
+            planes[..6].to_vec(),
+            SourceLayout {
+                acmod: 7,
+                lfeon: true,
+            },
+        ),
+        8 => {
+            // 7.1 WAVE order: L R C LFE RL RR SL SR → fold back+side surrounds into 5.1 WAV.
+            const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            let ls: Vec<f32> = planes[4]
+                .iter()
+                .zip(&planes[6])
+                .map(|(&rl, &sl)| K * (rl + sl))
+                .collect();
+            let rs: Vec<f32> = planes[5]
+                .iter()
+                .zip(&planes[7])
+                .map(|(&rr, &sr)| K * (rr + sr))
+                .collect();
+            (
+                vec![
+                    planes[0].clone(),
+                    planes[1].clone(),
+                    planes[2].clone(),
+                    planes[3].clone(),
+                    ls,
+                    rs,
+                ],
+                SourceLayout {
+                    acmod: 7,
+                    lfeon: true,
+                },
+            )
+        }
+        _ => (
+            vec![planes[0].clone(), planes[1].clone()],
+            SourceLayout {
+                acmod: 2,
+                lfeon: false,
+            },
+        ),
+    }
+}
+
+/// De-interleaves Opus multistream output (Vorbis channel order) into WAV-ordered planar channels.
+fn deinterleave_opus_to_wav(interleaved: &[f32], channels: usize) -> (Vec<Vec<f32>>, SourceLayout) {
+    let frames = interleaved.len().checked_div(channels).unwrap_or(0);
+    let mut vorbis = vec![Vec::with_capacity(frames); channels];
+    for frame in interleaved.chunks_exact(channels) {
+        for (ch, &sample) in frame.iter().enumerate() {
+            vorbis[ch].push(sample);
+        }
+    }
+    match channels {
+        1 => (
+            vorbis,
+            SourceLayout {
+                acmod: 1,
+                lfeon: false,
+            },
+        ),
+        2 => (
+            vorbis,
+            SourceLayout {
+                acmod: 2,
+                lfeon: false,
+            },
+        ),
+        // Vorbis 3ch: L C R → WAV L R C
+        3 => (
+            vec![
+                std::mem::take(&mut vorbis[0]),
+                std::mem::take(&mut vorbis[2]),
+                std::mem::take(&mut vorbis[1]),
+            ],
+            SourceLayout {
+                acmod: 3,
+                lfeon: false,
+            },
+        ),
+        // Vorbis 4ch: L R Ls Rs → WAV L R Ls Rs
+        4 => (
+            vorbis,
+            SourceLayout {
+                acmod: 6,
+                lfeon: false,
+            },
+        ),
+        // Vorbis 5ch: L C R Ls Rs → WAV L R C Ls Rs
+        5 => (
+            vec![
+                std::mem::take(&mut vorbis[0]),
+                std::mem::take(&mut vorbis[2]),
+                std::mem::take(&mut vorbis[1]),
+                std::mem::take(&mut vorbis[3]),
+                std::mem::take(&mut vorbis[4]),
+            ],
+            SourceLayout {
+                acmod: 7,
+                lfeon: false,
+            },
+        ),
+        // Vorbis 6ch: L C R Ls Rs LFE → WAV L R C LFE Ls Rs
+        6 => (
+            vec![
+                std::mem::take(&mut vorbis[0]),
+                std::mem::take(&mut vorbis[2]),
+                std::mem::take(&mut vorbis[1]),
+                std::mem::take(&mut vorbis[5]),
+                std::mem::take(&mut vorbis[3]),
+                std::mem::take(&mut vorbis[4]),
+            ],
+            SourceLayout {
+                acmod: 7,
+                lfeon: true,
+            },
+        ),
+        // Vorbis 8ch: L C R Ls Rs Lr Rr LFE → fold surrounds into 5.1 WAV
+        8 => {
+            const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            let ls: Vec<f32> = vorbis[3]
+                .iter()
+                .zip(&vorbis[5])
+                .map(|(&s, &r)| K * (s + r))
+                .collect();
+            let rs: Vec<f32> = vorbis[4]
+                .iter()
+                .zip(&vorbis[6])
+                .map(|(&s, &r)| K * (s + r))
+                .collect();
+            (
+                vec![
+                    std::mem::take(&mut vorbis[0]),
+                    std::mem::take(&mut vorbis[2]),
+                    std::mem::take(&mut vorbis[1]),
+                    std::mem::take(&mut vorbis[7]),
+                    ls,
+                    rs,
+                ],
+                SourceLayout {
+                    acmod: 7,
+                    lfeon: true,
+                },
+            )
+        }
+        _ => (
+            vec![
+                std::mem::take(&mut vorbis[0]),
+                std::mem::take(&mut vorbis[1]),
+            ],
+            SourceLayout {
+                acmod: 2,
+                lfeon: false,
+            },
+        ),
+    }
+}
+
+/// Pure-Rust Catmull-Rom cubic Hermite resampler for interleaved `f32` PCM buffers.
+///
+/// Converts any source sample rate (e.g. 44.1 kHz, 32 kHz, 96 kHz) cleanly to `dst_rate`
+/// (48 kHz for Opus) without packet-boundary clicks or external dependencies.
+#[must_use]
+pub fn resample_interleaved(
+    input: &[f32],
+    channels: usize,
+    src_rate: u32,
+    dst_rate: u32,
+) -> Vec<f32> {
+    if channels == 0 || src_rate == 0 || dst_rate == 0 || input.is_empty() {
+        return Vec::new();
+    }
+    if src_rate == dst_rate {
+        return input.to_vec();
+    }
+    let in_frames = input.len() / channels;
+    if in_frames == 0 {
+        return Vec::new();
+    }
+    let out_frames =
+        ((in_frames as u128 * u128::from(dst_rate)) / u128::from(src_rate)).max(1) as usize;
+    let mut out = Vec::with_capacity(out_frames * channels);
+    let step = f64::from(src_rate) / f64::from(dst_rate);
+    let max_idx = (in_frames - 1) as isize;
+
+    let sample_at = |frame: isize, c: usize| -> f32 {
+        let clamped = frame.clamp(0, max_idx) as usize;
+        input[clamped * channels + c]
+    };
+
+    for o in 0..out_frames {
+        let pos = (o as f64) * step;
+        let base = pos.floor() as isize;
+        let t = (pos - base as f64) as f32;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        for c in 0..channels {
+            let p0 = sample_at(base - 1, c);
+            let p1 = sample_at(base, c);
+            let p2 = sample_at(base + 1, c);
+            let p3 = sample_at(base + 2, c);
+            let val = 0.5
+                * ((2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+            out.push(val);
+        }
+    }
+    out
+}
+
+/// Decodes the audio `frames` (in timestamp order, covering at least [`source_window_ms`]) using
+/// the pure-Rust backend for `source`, resamples to 48 kHz if needed, and encodes the Opus packets
+/// of the segment `[start_ms, end_ms)`.
 ///
 /// When `night_mode` is `true`, `layout` must be 2-channel stereo (`OpusLayout::stereo()`):
 /// multi-channel sources are downmixed with center-channel dialogue boost (`+4.5 dB`) and
@@ -409,10 +1038,12 @@ pub fn source_window_ms(start_ms: u64, end_ms: u64) -> (u64, u64) {
 /// `end_ms == u64::MAX` means "up to the end of the decoded audio" (last segment).
 ///
 /// # Errors
-/// Returns [`CaramelError::Internal`] if the Opus encoder cannot be created or fails.
+/// Returns [`CaramelError::Internal`] or [`CaramelError::Validation`] if the decoder or Opus
+/// encoder cannot be created or fails.
 pub fn transcode_segment(
     frames: &[MkvFrame],
     track_number: u64,
+    source: &AudioSourceConfig,
     layout: &OpusLayout,
     start_ms: u64,
     end_ms: u64,
@@ -420,34 +1051,53 @@ pub fn transcode_segment(
 ) -> CaramelResult<Vec<MkvFrame>> {
     let ch = usize::from(layout.channels);
 
-    // 1. Decode into one contiguous 48 kHz buffer starting at `pcm_start` (sample index).
-    let mut decoder = filmcraft_ac3::Decoder::new();
-    let mut pcm: Vec<f32> = Vec::new();
-    let mut pcm_start: Option<u64> = None;
+    // 1. Decode into one contiguous buffer at the source sample rate, then resample to 48 kHz
+    //    if `src_sr != 48_000` (e.g. 44.1 kHz AAC/MP3/FLAC) so there are no packet-boundary clicks.
+    let mut decoder = AudioDecoderBackend::new(source)?;
+    let mut raw_pcm: Vec<f32> = Vec::new();
+    let mut raw_start_sample: Option<u64> = None;
+    let mut active_sr: u32 = if source.sample_rate > 0 {
+        source.sample_rate
+    } else {
+        OPUS_SAMPLE_RATE
+    };
+
     for frame in frames {
-        let Some((chans, src_layout)) = decode_access_unit(&mut decoder, &frame.data) else {
+        let Some((chans, src_layout, frame_sr)) = decoder.decode_packet(&frame.data) else {
             continue;
         };
         let frame_samples = chans.first().map_or(0, Vec::len) as u64;
         if frame_samples == 0 {
             continue;
         }
-        let at = frame.pts_ns.saturating_mul(48) / 1_000_000;
-        let start = *pcm_start.get_or_insert(at);
-        let cursor = start + (pcm.len() / ch) as u64;
+        let sr = if frame_sr > 0 { frame_sr } else { active_sr };
+        if raw_start_sample.is_none() {
+            active_sr = sr;
+        }
+        let at = (u128::from(frame.pts_ns) * u128::from(active_sr) / 1_000_000_000) as u64;
+        let start = *raw_start_sample.get_or_insert(at);
+        let cursor = start + (raw_pcm.len() / ch) as u64;
         if at > cursor + frame_samples / 2 {
             // Gap in the source timeline: keep it as silence so the grid stays in sync.
             let gap = (at - cursor) as usize * ch;
-            pcm.resize(pcm.len() + gap, 0.0);
+            raw_pcm.resize(raw_pcm.len() + gap, 0.0);
         }
         if night_mode && layout.channels == 2 {
-            push_night_mode_stereo(&mut pcm, &chans, src_layout);
+            push_night_mode_stereo(&mut raw_pcm, &chans, src_layout);
         } else {
-            push_interleaved(&mut pcm, &chans, src_layout, layout);
+            push_interleaved(&mut raw_pcm, &chans, src_layout, layout);
         }
     }
-    let Some(pcm_start) = pcm_start else {
+    let Some(raw_start) = raw_start_sample else {
         return Ok(Vec::new());
+    };
+    let (mut pcm, pcm_start) = if active_sr == OPUS_SAMPLE_RATE {
+        (raw_pcm, raw_start)
+    } else {
+        let resampled = resample_interleaved(&raw_pcm, ch, active_sr, OPUS_SAMPLE_RATE);
+        let start_48k =
+            (u128::from(raw_start) * u128::from(OPUS_SAMPLE_RATE) / u128::from(active_sr)) as u64;
+        (resampled, start_48k)
     };
     if night_mode && layout.channels == 2 {
         let mut dsp = NightModeDsp::new();
@@ -518,12 +1168,12 @@ pub fn transcode_segment(
     Ok(out)
 }
 
-/// Decodes the primary syncframe of one Matroska access unit. A frame that fails to decode
-/// (corrupt data, unsupported E-AC-3 tool) yields silence of the right length instead of a gap.
-fn decode_access_unit(
+/// Decodes the primary syncframe of one Matroska AC-3 / E-AC-3 access unit. A frame that fails to
+/// decode (corrupt data, unsupported E-AC-3 tool) yields silence of the right length instead of a gap.
+fn decode_ac3_access_unit(
     decoder: &mut filmcraft_ac3::Decoder,
     data: &[u8],
-) -> Option<(Vec<Vec<f32>>, SourceLayout)> {
+) -> Option<(Vec<Vec<f32>>, SourceLayout, u32)> {
     let mut offset = 0usize;
     while offset + 8 <= data.len() {
         let header = filmcraft_ac3::parse_header(&data[offset..]).ok()?;
@@ -543,7 +1193,7 @@ fn decode_access_unit(
                     vec![vec![0.0; header.samples()]; header.channels()]
                 }
             };
-            return Some((chans, src));
+            return Some((chans, src, header.sample_rate));
         }
         offset = end;
     }
@@ -738,5 +1388,197 @@ mod tests {
                 "output clipped beyond [-1, 1]: {ol}, {or}"
             );
         }
+    }
+
+    #[test]
+    fn resample_44100_to_48000_preserves_length_and_signal() {
+        let src_rate = 44_100u32;
+        let dst_rate = 48_000u32;
+        let src_frames = 4410usize; // 100 ms
+        let mut input = Vec::with_capacity(src_frames * 2);
+        for i in 0..src_frames {
+            let t = i as f32 / src_rate as f32;
+            let s = (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.5;
+            input.push(s);
+            input.push(-s);
+        }
+        let out = resample_interleaved(&input, 2, src_rate, dst_rate);
+        assert_eq!(out.len(), 4800 * 2);
+        assert!(out.iter().all(|s| s.is_finite()));
+        let peak = out.iter().fold(0.0_f32, |acc, &v| acc.max(v.abs()));
+        assert!(
+            (peak - 0.5).abs() < 0.05,
+            "expected resampled peak ~0.5, got {peak}"
+        );
+    }
+
+    #[test]
+    fn transcode_pcm_44100_stereo_and_mono_in_night_mode() {
+        // 200 ms of 44.1 kHz 16-bit LE stereo PCM sine wave split into 20 ms packets.
+        let sr = 44_100u32;
+        let samples_per_pkt = 882usize; // 20 ms at 44.1 kHz
+        let mut frames = Vec::new();
+        for p in 0..15u64 {
+            let mut data = Vec::with_capacity(samples_per_pkt * 4);
+            for i in 0..samples_per_pkt {
+                let sample_idx = p as usize * samples_per_pkt + i;
+                let t = sample_idx as f32 / sr as f32;
+                let v = ((2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.3 * 32767.0) as i16;
+                data.extend_from_slice(&v.to_le_bytes());
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            frames.push(MkvFrame {
+                track_number: 2,
+                kind: TrackKind::Audio,
+                pts_ns: p * 20_000_000,
+                duration_ns: Some(20_000_000),
+                is_keyframe: true,
+                data,
+            });
+        }
+        let source = AudioSourceConfig {
+            codec: MkvCodec::PcmIntLe,
+            codec_private: Vec::new(),
+            sample_rate: sr,
+            channels: 2,
+            bit_depth: Some(16),
+        };
+        let out = transcode_segment(&frames, 2, &source, &OpusLayout::stereo(), 0, 200, true)
+            .expect("PCM 44.1 kHz Night Mode transcode must succeed");
+        assert_eq!(out.len(), 10, "200 ms = 10 Opus 20 ms packets");
+
+        // Verify the encoded Opus packets decode cleanly back to non-silent 48 kHz stereo PCM.
+        let mut dec = opus_pure::OpusDecoder::new(48_000, 2).unwrap();
+        let mut pcm = vec![0.0_f32; 960 * 2];
+        let mut max_abs = 0.0_f32;
+        for pkt in &out {
+            let n = dec.decode(&pkt.data, 960, &mut pcm).unwrap();
+            assert_eq!(n, 960);
+            for &s in &pcm {
+                max_abs = max_abs.max(s.abs());
+            }
+        }
+        assert!(
+            max_abs > 0.1,
+            "expected audible signal after decode, peak={max_abs}"
+        );
+
+        // Mono 48 kHz PCM duplicates cleanly to stereo Opus in Night Mode.
+        let mut mono_frames = Vec::new();
+        for p in 0..8u64 {
+            let mut data = Vec::with_capacity(960 * 2);
+            for i in 0..960usize {
+                let t = (p as usize * 960 + i) as f32 / 48_000.0;
+                let v = ((2.0 * std::f32::consts::PI * 300.0 * t).sin() * 0.25 * 32767.0) as i16;
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            mono_frames.push(MkvFrame {
+                track_number: 2,
+                kind: TrackKind::Audio,
+                pts_ns: p * 20_000_000,
+                duration_ns: Some(20_000_000),
+                is_keyframe: true,
+                data,
+            });
+        }
+        let mono_src = AudioSourceConfig {
+            codec: MkvCodec::PcmIntLe,
+            codec_private: Vec::new(),
+            sample_rate: 48_000,
+            channels: 1,
+            bit_depth: Some(16),
+        };
+        let mono_out = transcode_segment(
+            &mono_frames,
+            2,
+            &mono_src,
+            &OpusLayout::stereo(),
+            0,
+            120,
+            true,
+        )
+        .expect("Mono PCM Night Mode transcode must succeed");
+        assert_eq!(mono_out.len(), 6);
+    }
+
+    #[test]
+    fn transcode_opus_51_to_night_mode_stereo_opus() {
+        // Encode 200 ms of 5.1 Opus (Vorbis order L C R Ls Rs LFE) using opus-pure,
+        // then feed it through Night Mode transcode_segment and verify stereo Opus output.
+        let layout_51 = OpusLayout::for_source(7, true);
+        let mut enc = OpusMSEncoder::new(48_000, 6, 1, Application::Audio).unwrap();
+        enc.set_bitrate(256_000);
+        let mut pkt_buf = vec![0u8; 4096];
+        let mut frames = Vec::new();
+        for p in 0..12u64 {
+            let mut input = vec![0.0_f32; 960 * 6];
+            for i in 0..960usize {
+                let t = (p as usize * 960 + i) as f32 / 48_000.0;
+                // Put dialogue tone on center channel (index 1 in Vorbis 5.1 order).
+                input[i * 6 + 1] = (2.0 * std::f32::consts::PI * 500.0 * t).sin() * 0.2;
+            }
+            let len = enc.encode(&input, 960, &mut pkt_buf).unwrap();
+            frames.push(MkvFrame {
+                track_number: 2,
+                kind: TrackKind::Audio,
+                pts_ns: p * 20_000_000,
+                duration_ns: Some(20_000_000),
+                is_keyframe: true,
+                data: pkt_buf[..len].to_vec(),
+            });
+        }
+
+        let source = AudioSourceConfig {
+            codec: MkvCodec::Opus,
+            codec_private: layout_51.dops(),
+            sample_rate: 48_000,
+            channels: 6,
+            bit_depth: None,
+        };
+        let out = transcode_segment(&frames, 2, &source, &OpusLayout::stereo(), 0, 160, true)
+            .expect("Opus 5.1 Night Mode transcode must succeed");
+        assert_eq!(out.len(), 8);
+
+        let mut dec = opus_pure::OpusDecoder::new(48_000, 2).unwrap();
+        let mut pcm = vec![0.0_f32; 960 * 2];
+        let mut peak = 0.0_f32;
+        for pkt in &out {
+            let n = dec.decode(&pkt.data, 960, &mut pcm).unwrap();
+            assert_eq!(n, 960);
+            for &s in &pcm {
+                peak = peak.max(s.abs());
+            }
+        }
+        assert!(peak > 0.1, "expected audible stereo output, peak={peak}");
+    }
+
+    #[test]
+    fn extract_flac_streaminfo_and_parse_opus_config_variants() {
+        let raw_si = [0x42u8; 34];
+        assert_eq!(extract_flac_streaminfo(&raw_si), Some(raw_si.as_slice()));
+
+        // MKV A_FLAC CodecPrivate: "fLaC" + 4-byte STREAMINFO header (last=1, type=0, len=34) + 34 bytes
+        let mut mkv_priv = b"fLaC".to_vec();
+        mkv_priv.extend_from_slice(&[0x80, 0x00, 0x00, 34]);
+        mkv_priv.extend_from_slice(&raw_si);
+        assert_eq!(extract_flac_streaminfo(&mkv_priv), Some(raw_si.as_slice()));
+
+        // MP4 dfLa payload (without version+flags): 4-byte header + 34 bytes
+        assert_eq!(
+            extract_flac_streaminfo(&mkv_priv[4..]),
+            Some(raw_si.as_slice())
+        );
+
+        // OpusHead (MKV A_OPUS)
+        let mut opus_head = b"OpusHead".to_vec();
+        opus_head.push(1); // version
+        opus_head.push(6); // channels
+        opus_head.extend_from_slice(&[0; 8]); // pre_skip, sr, gain
+        opus_head.push(1); // mapping_family
+        assert_eq!(parse_opus_config(&opus_head, 2), (6, 1));
+
+        // dOps (MP4 Opus)
+        let dops = OpusLayout::for_source(7, true).dops();
+        assert_eq!(parse_opus_config(&dops, 2), (6, 1));
     }
 }
