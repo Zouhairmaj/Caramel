@@ -12,8 +12,9 @@ pub mod mkv_reader;
 pub mod mp4_reader;
 
 pub use dolby_vision::{
-    DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, HEVC_NAL_UNSPEC62, HEVC_NAL_UNSPEC63,
-    parse_hvcc_nal_length_size, rewrite_dv_config_p7_to_81,
+    DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, DvSanitizeConfig, DvSanitizeTransform,
+    DvTransformMode, HEVC_NAL_UNSPEC62, HEVC_NAL_UNSPEC63, parse_hvcc_nal_length_size,
+    rewrite_dv_config_p7_to_81,
 };
 pub use fmp4::{
     Fmp4TrackConfig, FrameContext, FrameTransform, IdentityTransform, VIDEO_TIMESCALE,
