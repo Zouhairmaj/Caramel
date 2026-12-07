@@ -325,6 +325,10 @@ pub fn router() -> Router<AppState> {
             get(playback::playback_info).post(playback::playback_info),
         )
         .route(
+            "/videos/{id}/hls/{file}",
+            get(playback::video_hls).head(playback::video_hls),
+        )
+        .route(
             "/videos/{id}/{file}",
             get(playback::video_stream).head(playback::video_stream_head),
         )

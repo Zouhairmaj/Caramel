@@ -218,7 +218,11 @@ impl MediaStreamDto {
             }
         };
         let (video_range, video_range_type) = match (track.kind, track.hdr_format) {
-            (TrackKind::Video, Some(HdrFormat::DolbyVision)) => ("HDR", "DOVI"),
+            (TrackKind::Video, Some(HdrFormat::DolbyVision)) => match track.dv_profile {
+                Some(7) => ("HDR", "DOVIWithEL"),
+                Some(8) => ("HDR", "DOVIWithHDR10"),
+                _ => ("HDR", "DOVI"),
+            },
             (TrackKind::Video, Some(HdrFormat::Hdr10Plus)) => ("HDR", "HDR10Plus"),
             (TrackKind::Video, Some(HdrFormat::Hdr10)) => ("HDR", "HDR10"),
             (TrackKind::Video, Some(HdrFormat::Hlg)) => ("HDR", "HLG"),
@@ -296,7 +300,11 @@ pub struct MediaSourceDto {
     pub formats: Vec<String>,
     pub media_attachments: Vec<String>,
     pub required_http_headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcoding_url: Option<String>,
     pub transcoding_sub_protocol: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcoding_container: Option<&'static str>,
     pub media_streams: Vec<MediaStreamDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_audio_stream_index: Option<i32>,
@@ -370,7 +378,9 @@ impl MediaSourceDto {
             formats: Vec::new(),
             media_attachments: Vec::new(),
             required_http_headers: BTreeMap::new(),
+            transcoding_url: None,
             transcoding_sub_protocol: "http",
+            transcoding_container: None,
             media_streams: file_tracks
                 .into_iter()
                 .map(MediaStreamDto::from_track)
