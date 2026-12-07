@@ -160,6 +160,7 @@ fn row_to_media_track(row: &SqliteRow) -> CaramelResult<MediaTrack> {
         dv_profile: row.try_get("dv_profile").map_err(map_sqlx_err)?,
         channels: row.try_get("channels").map_err(map_sqlx_err)?,
         bitrate_bps: row.try_get("bitrate_bps").map_err(map_sqlx_err)?,
+        atmos: row.try_get::<i64, _>("atmos").map_err(map_sqlx_err)? != 0,
     })
 }
 
@@ -792,9 +793,9 @@ impl Database {
                 INSERT INTO media_tracks (
                     id, media_file_id, stream_index, kind, codec, language, title,
                     is_default, is_forced, width, height, hdr_format, dv_profile,
-                    channels, bitrate_bps
+                    channels, bitrate_bps, atmos
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                 "#,
             )
             .bind(track.id.to_string())
@@ -812,6 +813,7 @@ impl Database {
             .bind(track.dv_profile)
             .bind(track.channels)
             .bind(track.bitrate_bps)
+            .bind(i64::from(track.atmos))
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
@@ -828,7 +830,7 @@ impl Database {
             SELECT
                 id, media_file_id, stream_index, kind, codec, language, title,
                 is_default, is_forced, width, height, hdr_format, dv_profile,
-                channels, bitrate_bps
+                channels, bitrate_bps, atmos
             FROM media_tracks
             WHERE id = ?1
             "#,
@@ -848,7 +850,7 @@ impl Database {
             SELECT
                 id, media_file_id, stream_index, kind, codec, language, title,
                 is_default, is_forced, width, height, hdr_format, dv_profile,
-                channels, bitrate_bps
+                channels, bitrate_bps, atmos
             FROM media_tracks
             WHERE media_file_id = ?1
             ORDER BY stream_index ASC
@@ -880,7 +882,7 @@ impl Database {
                 SELECT
                     id, media_file_id, stream_index, kind, codec, language, title,
                     is_default, is_forced, width, height, hdr_format, dv_profile,
-                    channels, bitrate_bps
+                    channels, bitrate_bps, atmos
                 FROM media_tracks
                 WHERE media_file_id IN ({placeholders})
                 ORDER BY stream_index ASC

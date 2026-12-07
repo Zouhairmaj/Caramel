@@ -143,6 +143,7 @@ mod tests {
             dv_profile: None,
             channels: None,
             bitrate_bps: None,
+            atmos: false,
         }
     }
 

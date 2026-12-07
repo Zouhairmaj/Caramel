@@ -283,6 +283,33 @@ async fn start_library_watcher(
     let handle = Arc::new(Mutex::new(watcher));
     let db_bg = db;
     tokio::spawn(async move {
+        // A migration that teaches the probe something new (Dolby Atmos, HDR10+) resets the
+        // stored modification time of every file: read those files again once, right away,
+        // so the catalog is up to date without anyone having to start a scan.
+        for lib in &libraries {
+            let needs_reprobe = match db_bg.list_library_files(lib.id).await {
+                Ok(files) => files.iter().any(|f| f.modified_at.timestamp() == 0),
+                Err(err) => {
+                    warn!(library = %lib.name, error = %err, "failed to list library files");
+                    false
+                }
+            };
+            if !needs_reprobe || !Path::new(&lib.root_path).exists() {
+                continue;
+            }
+            info!(library = %lib.name, "re-reading media files after an upgrade");
+            match scan_library(&db_bg, lib).await {
+                Ok(report) => info!(
+                    library = %lib.name,
+                    updated = report.updated,
+                    errors = report.errors.len(),
+                    duration_ms = report.duration_ms,
+                    "upgrade scan complete"
+                ),
+                Err(err) => error!(library = %lib.name, error = %err, "upgrade scan failed"),
+            }
+        }
+
         while let Some(library_id) = rx.recv().await {
             match db_bg.get_library(library_id).await {
                 Ok(Some(lib)) => {

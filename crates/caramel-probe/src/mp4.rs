@@ -5,7 +5,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, HdrFormat, TrackKind};
 
 use crate::{
     ProbeResult, ProbedTrack, classify_hdr, compute_bitrate_bps, normalize_language,
@@ -192,6 +192,11 @@ struct TrackBuilder {
     dv_profile: Option<i32>,
     channels: Option<i32>,
     bitrate_bps: Option<i64>,
+    atmos: bool,
+    /// File offset of the track's first sample (first `stco` / `co64` entry).
+    first_sample_offset: Option<u64>,
+    /// NAL length prefix size from `hvcC` (`lengthSizeMinusOne + 1`).
+    nal_length_size: Option<usize>,
 }
 
 fn parse_trak<R: Read + Seek>(
@@ -226,11 +231,38 @@ fn parse_trak<R: Read + Seek>(
     };
 
     let codec = tb.codec.unwrap_or_else(|| "unknown".to_string());
-    let hdr_format = if kind == TrackKind::Video {
+    let mut hdr_format = if kind == TrackKind::Video {
         Some(classify_hdr(tb.dv_profile, tb.transfer, tb.primaries))
     } else {
         None
     };
+
+    // Dolby Atmos and HDR10+ are only signalled inside the coded frames (older muxers do not
+    // even copy the Atmos flag into `dec3`): read the head of the track's first sample.
+    // The caller seeks to the end of this `trak` afterwards. A failed read changes nothing.
+    if let Some(offset) = tb.first_sample_offset {
+        let wanted = match (kind, codec.as_str(), hdr_format) {
+            (TrackKind::Audio, "eac3", _) if !tb.atmos => 1024,
+            (TrackKind::Audio, "truehd", _) => 1024,
+            (TrackKind::Video, "hevc", Some(HdrFormat::Hdr10)) => 64 * 1024,
+            _ => 0,
+        };
+        if wanted > 0 {
+            let head = read_sample_head(reader, offset, wanted);
+            match kind {
+                TrackKind::Video => {
+                    if crate::bitstream::hevc_has_hdr10_plus(&head, tb.nal_length_size.unwrap_or(4))
+                    {
+                        hdr_format = Some(HdrFormat::Hdr10Plus);
+                    }
+                }
+                _ if codec == "eac3" => {
+                    tb.atmos = crate::bitstream::eac3_extension(&head).is_some_and(|e| e.atmos);
+                }
+                _ => tb.atmos = crate::bitstream::truehd_atmos(&head).unwrap_or(false),
+            }
+        }
+    }
 
     Ok(Some(ProbedTrack {
         stream_index,
@@ -262,7 +294,17 @@ fn parse_trak<R: Read + Seek>(
             None
         },
         bitrate_bps: tb.bitrate_bps,
+        atmos: kind == TrackKind::Audio && tb.atmos,
     }))
+}
+
+/// Reads up to `len` bytes at `offset`; returns what could be read (empty on any error).
+fn read_sample_head<R: Read + Seek>(reader: &mut R, offset: u64, len: u64) -> Vec<u8> {
+    let mut head = Vec::new();
+    if reader.seek(SeekFrom::Start(offset)).is_ok() {
+        let _ = reader.by_ref().take(len).read_to_end(&mut head);
+    }
+    head
 }
 
 fn parse_tkhd<R: Read + Seek>(
@@ -441,8 +483,20 @@ fn parse_stbl<R: Read + Seek>(
             break;
         }
         let header = read_box_header(reader, stbl_end)?;
-        if &header.fourcc == b"stsd" {
-            parse_stsd(reader, header, tb)?;
+        match &header.fourcc {
+            b"stsd" => parse_stsd(reader, header, tb)?,
+            // Chunk offsets: version+flags (4), entry_count (4), then 32- or 64-bit offsets.
+            b"stco" | b"co64" if header.payload_len() >= 8 => {
+                reader.seek(SeekFrom::Start(header.payload_start + 4))?;
+                let wide = &header.fourcc == b"co64";
+                let needed = if wide { 16 } else { 12 };
+                if read_u32_be(reader)? > 0 && header.payload_len() >= needed {
+                    let high = if wide { read_u32_be(reader)? } else { 0 };
+                    let low = read_u32_be(reader)?;
+                    tb.first_sample_offset = Some((u64::from(high) << 32) | u64::from(low));
+                }
+            }
+            _ => {}
         }
         if header.end <= pos {
             break;
@@ -513,6 +567,12 @@ fn parse_video_sample_entry<R: Read + Seek>(
         };
         match &child.fourcc {
             b"colr" => parse_colr(reader, child, tb)?,
+            b"hvcC" if child.payload_len() >= 22 => {
+                // HEVCDecoderConfigurationRecord: byte 21 ends with lengthSizeMinusOne.
+                let mut head = [0u8; 22];
+                reader.read_exact(&mut head)?;
+                tb.nal_length_size = Some(usize::from(head[21] & 0x03) + 1);
+            }
             b"dvcC" | b"dvvC" | b"dvwC" => {
                 let data = read_capped_bytes(reader, child.payload_len())?;
                 if let Some(prof) = parse_dv_profile(&data) {
@@ -654,6 +714,24 @@ fn parse_dec3<R: Read>(
     let acmod = (b3 >> 1) & 0x07;
     let lfeon = i32::from(b3 & 0x01);
     tb.channels = Some(ac3_acmod_channels(acmod) + lfeon);
+
+    // One independent substream (the only layout muxers write for films): the box ends with
+    // an optional Dolby Atmos extension, reserved(7) flag_ec3_extension_type_a(1)
+    // complexity_index_type_a(8) (ETSI TS 103 420 §C.3.1).
+    let num_ind_sub = buf[1] & 0x07;
+    let num_dep_sub = (buf[4] >> 1) & 0x0F;
+    if num_ind_sub == 0 {
+        let substream_len: u64 = if num_dep_sub > 0 { 4 } else { 3 };
+        let extension_at = 2 + substream_len;
+        if header.payload_len() >= extension_at + 2 {
+            let mut ext = [0u8; 1];
+            if extension_at > 5 {
+                reader.read_exact(&mut ext)?; // second chan_loc byte
+            }
+            reader.read_exact(&mut ext)?;
+            tb.atmos = ext[0] & 0x01 == 1;
+        }
+    }
     Ok(())
 }
 
