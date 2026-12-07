@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use caramel_core::{
@@ -102,6 +103,11 @@ enum ProbeOutcome {
 /// Perform a parallel incremental scan of `library`, persisting new/modified media into `db`
 /// and cleaning up vanished files and orphaned catalog entries.
 pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<ScanReport> {
+    // One scan per library at a time: the watcher, the tray and HTTP routes can all trigger
+    // scans, and two overlapping scans could create the same item twice or prune an item the
+    // other one has created but not yet attached its file to.
+    let lock = library_scan_lock(library.id);
+    let _guard = lock.lock().await;
     let started = Instant::now();
     let root = PathBuf::from(&library.root_path);
 
@@ -241,6 +247,16 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
 
     report.duration_ms = started.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+fn library_scan_lock(library_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(locks.entry(library_id).or_default())
 }
 
 fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
@@ -392,15 +408,18 @@ impl CatalogIndex {
         }
 
         // Alias keys from the filenames already in the library, so a renamed item still matches.
+        // They override title keys: a file-backed item must win over an empty leftover that
+        // happens to carry the parsed title, or the file would move onto the leftover.
         for file in files {
             let path = Path::new(&file.path);
             let rel = path.strip_prefix(root).unwrap_or(path);
             match parse_media_path(rel) {
                 ParsedMedia::Movie(movie) => {
                     if idx.movie_items.contains_key(&file.media_item_id) {
-                        idx.movies
-                            .entry((movie.title.to_ascii_lowercase(), movie.year))
-                            .or_insert(file.media_item_id);
+                        idx.movies.insert(
+                            (movie.title.to_ascii_lowercase(), movie.year),
+                            file.media_item_id,
+                        );
                     }
                 }
                 ParsedMedia::Episode(ep) => {
@@ -414,8 +433,7 @@ impl CatalogIndex {
                         });
                     if let Some(series_id) = series_id {
                         idx.series
-                            .entry(ep.show_title.to_ascii_lowercase())
-                            .or_insert(series_id);
+                            .insert(ep.show_title.to_ascii_lowercase(), series_id);
                     }
                 }
                 ParsedMedia::Unrecognized => {}

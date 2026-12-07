@@ -427,3 +427,69 @@ async fn renamed_items_are_reused_and_leftover_empty_items_are_pruned() {
         1
     );
 }
+
+/// An empty leftover carrying the filename title must not steal the file from the renamed,
+/// file-backed item (which holds watch progress and collections).
+#[tokio::test]
+async fn reprobed_file_stays_on_its_item_when_an_empty_leftover_has_the_parsed_title() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    write_fixture(root, "Avatar.Fire.And.Ash.2025.2160p.REMUX.mkv", &mkv);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    scan_library(&db, &library).await.expect("initial scan");
+
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    let mut movie = items[0].clone();
+    let mut leftover = movie.clone();
+    leftover.id = uuid::Uuid::new_v4();
+    db.upsert_media_item(&leftover).await.unwrap(); // keeps "Avatar Fire And Ash"
+    movie.title = "Avatar: Fire and Ash".to_owned();
+    db.upsert_media_item(&movie).await.unwrap();
+
+    let mut bigger = mkv.clone();
+    bigger.extend_from_slice(&[0u8; 64]);
+    write_fixture(root, "Avatar.Fire.And.Ash.2025.2160p.REMUX.mkv", &bigger);
+    let report = scan_library(&db, &library).await.expect("rescan");
+    assert_eq!(report.updated, 1);
+
+    let files = db.list_library_files(library.id).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0].media_item_id, movie.id,
+        "file moved to the leftover"
+    );
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, movie.id);
+}
+
+/// Scans triggered at the same time (watcher + HTTP) must not create the same movie twice.
+#[tokio::test]
+async fn concurrent_scans_of_one_library_do_not_duplicate_items() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    for i in 0..8 {
+        write_fixture(root, &format!("Movie Number {i} (2020).mkv"), &mkv);
+    }
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+
+    let (a, b) = tokio::join!(scan_library(&db, &library), scan_library(&db, &library));
+    a.expect("scan a");
+    b.expect("scan b");
+
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 8, "items: {items:?}");
+    assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 8);
+}
