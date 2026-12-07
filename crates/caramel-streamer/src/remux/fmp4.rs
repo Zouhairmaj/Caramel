@@ -172,7 +172,8 @@ impl Fmp4TrackConfig {
 /// a 4K Blu-ray (Main 10, High tier, level 5.1). Players pick a decoder from this string, so
 /// the tier and level must be the real ones.
 fn hevc_codec_string(hvcc: &[u8]) -> Option<String> {
-    if hvcc.len() < 13 {
+    // Only a real `hvcC` record (configurationVersion 1); Annex B start codes are not one.
+    if hvcc.len() < 13 || hvcc[0] != 1 {
         return None;
     }
     let profile_space = match hvcc[1] >> 6 {
