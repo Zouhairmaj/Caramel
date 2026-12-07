@@ -157,42 +157,63 @@ fn windows_1252_char(byte: u8) -> char {
     }
 }
 
-/// Parses SRT or WebVTT text: blocks separated by blank lines, each with a
-/// `start --> end` timing line followed by the cue text.
+/// Parses SRT or WebVTT text line by line: each `start --> end` line opens a cue whose text
+/// runs until the next blank line or timing line (files with no blank line between cues, or
+/// with spaces on the separator line, are common). A cue number just before a timing line is
+/// dropped.
 fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = text.lines().collect();
     let mut cues = Vec::new();
-    for block in text.split("\n\n") {
-        let mut lines = block.lines().skip_while(|l| !l.contains("-->"));
-        let Some(timing) = lines.next() else {
-            continue;
-        };
-        let Some((start, end)) = timing.split_once("-->") else {
-            continue;
-        };
-        let (Some(start_ms), Some(end_ms)) = (
-            parse_timestamp(start),
-            parse_timestamp(end.split_whitespace().next().unwrap_or("")),
-        ) else {
-            continue;
-        };
-        let body: Vec<&str> = lines.collect();
-        let text = sanitize(&body.join("\n"));
-        let text = text.trim();
-        if text.is_empty() {
+    let mut current: Option<(u64, u64, Vec<&str>)> = None;
+    let flush = |cue: Option<(u64, u64, Vec<&str>)>, cues: &mut Vec<SubtitleCue>| {
+        if let Some((start_ms, end_ms, body)) = cue {
+            let text = sanitize(&body.join("\n"));
+            let text = text.trim();
+            if !text.is_empty() {
+                cues.push(SubtitleCue {
+                    start_ms,
+                    end_ms: end_ms.max(start_ms.saturating_add(1)),
+                    text: text.to_owned(),
+                });
+            }
+        }
+    };
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(timing) = parse_timing_line(line) {
+            flush(current.take(), &mut cues);
+            current = Some((timing.0, timing.1, Vec::new()));
             continue;
         }
-        cues.push(SubtitleCue {
-            start_ms,
-            end_ms: end_ms.max(start_ms + 1),
-            text: text.to_owned(),
-        });
+        if line.trim().is_empty() {
+            flush(current.take(), &mut cues);
+            continue;
+        }
+        let next_is_timing = lines
+            .get(i + 1)
+            .is_some_and(|next| parse_timing_line(next).is_some());
+        if next_is_timing && line.trim().chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if let Some((_, _, body)) = current.as_mut() {
+            body.push(line);
+        }
     }
+    flush(current.take(), &mut cues);
     cues.sort_by_key(|c| c.start_ms);
     cues
 }
 
-/// `HH:MM:SS,mmm`, `HH:MM:SS.mmm` or `MM:SS.mmm` to milliseconds.
+/// `start --> end [settings]` to milliseconds.
+fn parse_timing_line(line: &str) -> Option<(u64, u64)> {
+    let (start, end) = line.split_once("-->")?;
+    Some((
+        parse_timestamp(start)?,
+        parse_timestamp(end.split_whitespace().next()?)?,
+    ))
+}
+
+/// `HH:MM:SS,mmm`, `HH:MM:SS.mmm` or `MM:SS.mmm` to milliseconds (`None` on overflow).
 fn parse_timestamp(raw: &str) -> Option<u64> {
     let raw = raw.trim();
     let (clock, frac) = raw.split_once([',', '.']).unwrap_or((raw, "0"));
@@ -206,7 +227,13 @@ fn parse_timestamp(raw: &str) -> Option<u64> {
         .take(3)
         .collect();
     let millis: u64 = format!("{digits:0<3}").parse().ok()?;
-    Some(((hours * 60 + mins) * 60 + secs) * 1000 + millis)
+    hours
+        .checked_mul(60)?
+        .checked_add(mins)?
+        .checked_mul(60)?
+        .checked_add(secs)?
+        .checked_mul(1000)?
+        .checked_add(millis)
 }
 
 /// Decodes one sample to WebVTT-safe cue text; `None` for an empty (gap) sample.
@@ -421,6 +448,18 @@ mod tests {
                     text: "Line one\nline two".into()
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn parses_srt_without_blank_lines_and_rejects_huge_times() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nA\n2\n00:00:03,000 --> 00:00:04,000\nB\n  \n3\n99999999999999999:00:00,000 --> 99999999999999999:00:01,000\nC\n";
+        let cues = parse_srt_or_vtt(srt);
+        assert_eq!(
+            cues.iter()
+                .map(|c| (c.start_ms, c.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1_000, "A"), (3_000, "B")]
         );
     }
 

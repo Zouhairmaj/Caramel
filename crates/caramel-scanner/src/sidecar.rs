@@ -104,10 +104,13 @@ impl SubtitleIndex {
         Self { dirs }
     }
 
-    /// Subtitle files that belong to `video`, sorted by path. `videos_in_dir` is the number of
-    /// videos in the video's folder.
+    /// Subtitle files that belong to `video`, sorted by path. `dir_video_stems` holds the
+    /// lowercased stems of every video in the video's folder (this one included).
+    ///
+    /// When several stems prefix a subtitle name (`Movie` and `Movie.Part2`), only the
+    /// longest one gets it.
     #[must_use]
-    pub fn for_video(&self, video: &Path, videos_in_dir: usize) -> Vec<PathBuf> {
+    pub fn for_video(&self, video: &Path, dir_video_stems: &[String]) -> Vec<PathBuf> {
         let Some(dir) = video.parent() else {
             return Vec::new();
         };
@@ -115,11 +118,17 @@ impl SubtitleIndex {
             return Vec::new();
         };
         let stem = lower_stem(video);
-        let alone = videos_in_dir <= 1;
+        let alone = dir_video_stems.len() <= 1;
+        let prefixes = |name: &str, s: &str| {
+            name.strip_prefix(s)
+                .is_some_and(|rest| rest.starts_with('.'))
+        };
         let belongs = |p: &PathBuf| {
             let name = lower_name(p);
-            name.strip_prefix(&stem)
-                .is_some_and(|rest| rest.starts_with('.'))
+            prefixes(&name, &stem)
+                && !dir_video_stems
+                    .iter()
+                    .any(|other| other.len() > stem.len() && prefixes(&name, other))
         };
 
         let mut out: Vec<PathBuf> = entry
@@ -136,6 +145,12 @@ impl SubtitleIndex {
         out.dedup();
         out
     }
+}
+
+/// Lowercased file stem, as [`SubtitleIndex::for_video`] expects for `dir_video_stems`.
+#[must_use]
+pub fn video_stem_key(video: &Path) -> String {
+    lower_stem(video)
 }
 
 /// Builds the subtitle tracks of `media_file_id` for `files` (from [`SubtitleIndex::for_video`]).
@@ -193,6 +208,26 @@ pub struct SubtitleLabel {
     pub is_default: bool,
 }
 
+/// `text` without its leading `prefix_lower` (compared lowercased, char by char, so a letter
+/// whose lowercase form has another byte length does not shift the cut).
+fn strip_prefix_ignoring_case<'a>(text: &'a str, prefix_lower: &str) -> Option<&'a str> {
+    if prefix_lower.is_empty() {
+        return None;
+    }
+    let mut consumed = 0usize;
+    for (index, ch) in text.char_indices() {
+        if consumed == prefix_lower.len() {
+            return Some(&text[index..]);
+        }
+        let lower: String = ch.to_lowercase().collect();
+        if !prefix_lower[consumed..].starts_with(&lower) {
+            return None;
+        }
+        consumed += lower.len();
+    }
+    (consumed == prefix_lower.len()).then_some("")
+}
+
 const FORCED_WORDS: &[&str] = &["forced", "force", "forcé", "forces", "forcés"];
 const DEFAULT_WORDS: &[&str] = &["default"];
 const SDH_WORDS: &[&str] = &["sdh", "cc", "hi"];
@@ -204,12 +239,7 @@ pub fn parse_subtitle_name(video_stem_lower: &str, path: &Path) -> SubtitleLabel
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let rest = if stem.to_lowercase().starts_with(video_stem_lower) && !video_stem_lower.is_empty()
-    {
-        stem.get(video_stem_lower.len()..).unwrap_or("").to_owned()
-    } else {
-        stem
-    };
+    let rest = strip_prefix_ignoring_case(&stem, video_stem_lower).unwrap_or(&stem);
 
     let mut label = SubtitleLabel::default();
     let mut title_parts: Vec<String> = Vec::new();
@@ -316,7 +346,7 @@ mod tests {
             )),
             p("/lib/Other/Other.srt"),
         ]);
-        let found = index.for_video(&video, 1);
+        let found = index.for_video(&video, &[video_stem_key(&video)]);
         assert_eq!(
             found,
             vec![
@@ -338,17 +368,37 @@ mod tests {
             p("/tv/S01/Subs/random.srt"),
             p("/tv/S01/Show.S01E010.srt"),
         ]);
+        let stems = vec!["show.s01e01".to_owned(), "show.s01e02".to_owned()];
         assert_eq!(
-            index.for_video(Path::new("/tv/S01/Show.S01E01.mkv"), 2),
+            index.for_video(Path::new("/tv/S01/Show.S01E01.mkv"), &stems),
             vec![p("/tv/S01/Show.S01E01.en.srt")]
         );
         assert_eq!(
-            index.for_video(Path::new("/tv/S01/Show.S01E02.mkv"), 2),
+            index.for_video(Path::new("/tv/S01/Show.S01E02.mkv"), &stems),
             vec![
                 p("/tv/S01/Show.S01E02.en.srt"),
                 p("/tv/S01/Subs/Show.S01E02/2_English.srt"),
             ]
         );
+    }
+
+    #[test]
+    fn longest_video_name_wins_and_case_folding_keeps_the_cut() {
+        let index = SubtitleIndex::new(vec![p("/m/Movie.Part2.en.srt"), p("/m/Movie.fr.srt")]);
+        let stems = vec!["movie".to_owned(), "movie.part2".to_owned()];
+        assert_eq!(
+            index.for_video(Path::new("/m/Movie.mkv"), &stems),
+            vec![p("/m/Movie.fr.srt")]
+        );
+        assert_eq!(
+            index.for_video(Path::new("/m/Movie.Part2.mkv"), &stems),
+            vec![p("/m/Movie.Part2.en.srt")]
+        );
+        // `İ` lowercases to two chars (3 bytes instead of 2).
+        let stem = "İstanbul".to_lowercase();
+        let label = parse_subtitle_name(&stem, Path::new("İstanbul.fr.forced.srt"));
+        assert_eq!(label.language.as_deref(), Some("fra"));
+        assert!(label.is_forced);
     }
 
     #[test]

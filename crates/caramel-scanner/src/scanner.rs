@@ -26,7 +26,7 @@ use crate::is_supported_video;
 use crate::parser::{
     ParsedEpisode, ParsedMedia, ParsedMovie, compute_sort_title, parse_media_path,
 };
-use crate::sidecar::{SubtitleIndex, external_subtitle_tracks, is_subtitle_file};
+use crate::sidecar::{SubtitleIndex, external_subtitle_tracks, is_subtitle_file, video_stem_key};
 
 /// Summary returned after scanning a library.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,20 +367,22 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
 
     if !subtitles.is_empty() {
         let index = SubtitleIndex::new(subtitles);
-        let mut videos_per_dir: HashMap<PathBuf, usize> = HashMap::new();
+        let mut stems_per_dir: HashMap<PathBuf, Vec<String>> = HashMap::new();
         for file in &files {
             if let Some(dir) = file.path.parent() {
-                *videos_per_dir.entry(dir.to_path_buf()).or_default() += 1;
+                stems_per_dir
+                    .entry(dir.to_path_buf())
+                    .or_default()
+                    .push(video_stem_key(&file.path));
             }
         }
         for file in &mut files {
-            let count = file
+            let stems = file
                 .path
                 .parent()
-                .and_then(|d| videos_per_dir.get(d))
-                .copied()
-                .unwrap_or(1);
-            file.sidecars = index.for_video(&file.path, count);
+                .and_then(|d| stems_per_dir.get(d))
+                .map_or(&[][..], Vec::as_slice);
+            file.sidecars = index.for_video(&file.path, stems);
         }
     }
 
