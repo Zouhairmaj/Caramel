@@ -40,6 +40,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           open_conflict_pr() {
+            # One conflict PR at a time: a later release reuses the one still open.
+            OPEN="$(gh pr list --base alpha --state open --json headRefName \
+              --jq '[.[] | select(.headRefName | startswith("chore/sync-beta-to-alpha-"))] | length')"
+            if [ "$OPEN" != "0" ]; then
+              echo "[sync] Conflit : une PR de synchro beta → alpha est déjà ouverte, rien de plus." >&2
+              exit 1
+            fi
             # The `chore/sync-` prefix makes merge-guard use a merge commit, not a squash.
             BRANCH="chore/sync-beta-to-alpha-${GITHUB_RUN_ID}"
             git checkout -B "$BRANCH" origin/beta
