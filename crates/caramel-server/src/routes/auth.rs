@@ -214,18 +214,22 @@ pub async fn me(AuthUser(user): AuthUser) -> Json<MeResponse> {
 /// gets a fresh session cookie so it stays signed in.
 pub async fn update_password(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     AuthUser(user): AuthUser,
     Json(payload): Json<UpdatePasswordRequest>,
 ) -> ApiResult<impl IntoResponse> {
     validate_new_password(&payload.next_password)?;
 
-    let verified = state
-        .db
-        .authenticate_user(&user.username, &payload.current_password)
-        .await?;
-    if verified.is_none() {
-        return Err(ApiError::unauthorized("current password is incorrect"));
-    }
+    // Same brute-force limit as sign-in: a stolen session must not be able to guess the password.
+    password_sign_in(&state, &user.username, &payload.current_password, client_ip)
+        .await
+        .map_err(|err| {
+            if err.status == StatusCode::UNAUTHORIZED {
+                ApiError::unauthorized("current password is incorrect")
+            } else {
+                err
+            }
+        })?;
 
     state
         .db

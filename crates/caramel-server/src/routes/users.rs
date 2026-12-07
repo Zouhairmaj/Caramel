@@ -46,10 +46,12 @@ fn validate_username(raw: &str) -> ApiResult<String> {
     }
     if !username
         .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     {
+        // ASCII only: SQLite's `COLLATE NOCASE` folds ASCII case alone, so `Zoé` and `ZOÉ`
+        // would otherwise be two different accounts.
         return Err(ApiError::bad_request(
-            "username may only contain letters, digits, '.', '-' and '_'",
+            "username may only contain letters a-z, digits, '.', '-' and '_'",
         ));
     }
     Ok(username.to_owned())
@@ -143,7 +145,7 @@ mod tests {
     fn usernames_are_validated() {
         assert_eq!(validate_username("  mama ").unwrap(), "mama");
         assert!(validate_username("jean-luc_2.0").is_ok());
-        assert!(validate_username("Zoé").is_ok());
+        assert!(validate_username("Zoé").is_err());
         assert!(validate_username("").is_err());
         assert!(validate_username("a b").is_err());
         assert!(validate_username("<script>").is_err());

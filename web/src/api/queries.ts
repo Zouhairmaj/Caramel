@@ -206,11 +206,12 @@ export function useSetWatched() {
   });
 }
 
-export function useMetadataSettings() {
+export function useMetadataSettings(enabled = true) {
   return useQuery({
     queryKey: queryKeys.metadataSettings,
     queryFn: () => caramelApi.getMetadataSettings(),
     staleTime: 30_000,
+    enabled,
   });
 }
 

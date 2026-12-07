@@ -1436,7 +1436,13 @@ impl Database {
     ///
     /// Returns `false` when no such user exists. Refuses to delete the last admin.
     pub async fn delete_user(&self, user_id: Uuid) -> CaramelResult<bool> {
-        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+        // IMMEDIATE: take the write lock before counting admins, so two admins deleting each
+        // other at once cannot both pass the "not the last admin" check.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(map_sqlx_err)?;
         let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = ?1")
             .bind(user_id.to_string())
             .fetch_optional(&mut *tx)

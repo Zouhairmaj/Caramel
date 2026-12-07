@@ -1,21 +1,31 @@
-//! Brute-force protection for password sign-in (web `/api/v1/auth/login` and Jellyfin
-//! `/Users/AuthenticateByName`).
+//! Brute-force protection for password checks (web `/api/v1/auth/login`, Jellyfin
+//! `/Users/AuthenticateByName`, and the current-password check of `/account/password`).
 //!
-//! Failed attempts are counted per username and per client IP. After
-//! [`MAX_FAILURES`] failures inside [`WINDOW`], further attempts for that key are refused
-//! until the window ends, without checking the password. A success clears the username's
-//! counter. State lives in memory only: a restart forgets it, which is fine for a home server.
+//! Every attempt is counted *before* the password is checked, under one lock, so parallel
+//! requests cannot all slip past the limit while Argon2 runs. A success gives the attempt
+//! back. After [`MAX_FAILURES`] attempts inside [`WINDOW`], further attempts for that key are
+//! refused until the window ends, without checking the password.
 //!
-//! The IP key is skipped for loopback peers: behind a local reverse proxy (Tailscale
-//! Funnel, Caddy…) every request comes from 127.0.0.1, and blocking that address would
-//! lock everyone out. The username key still applies there.
+//! Keys:
+//! - **Client IP**, for every peer except loopback. Behind a local reverse proxy (Tailscale
+//!   Funnel, Caddy…) every request comes from 127.0.0.1, and blocking that address would
+//!   lock everyone out.
+//! - **Username**, for attempts from loopback (so from the Internet through Funnel) or from
+//!   public addresses. Attempts from the home network or the tailnet (private, CGNAT and
+//!   link-local addresses) skip it: a stranger hammering `zouhair` through Funnel can block
+//!   that name for strangers, but never for the owner at home. Those peers keep their own
+//!   per-IP limit.
+//!
+//! The table is bounded ([`MAX_TRACKED_KEYS`]): when full, the stalest entry is evicted. An
+//! attacker would need thousands of attempts to push one name out, each costing a full
+//! Argon2 check. State lives in memory only: a restart forgets it.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Failures allowed per key inside one [`WINDOW`].
+/// Attempts allowed per key inside one [`WINDOW`].
 pub const MAX_FAILURES: u32 = 5;
 /// Length of the counting window, and of the block once [`MAX_FAILURES`] is reached.
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
@@ -34,9 +44,37 @@ pub struct LoginLimiter {
     entries: Mutex<HashMap<String, Attempts>>,
 }
 
-/// Keys for one sign-in attempt.
+/// An attempt that was counted and may now check the password.
+#[derive(Debug)]
+#[must_use = "report the outcome with LoginLimiter::succeeded or drop it on failure"]
+pub struct Reservation {
+    keys: Vec<String>,
+}
+
+/// Home network or tailnet: RFC 1918 / CGNAT (Tailscale 100.64/10) / link-local / IPv6 ULA.
+fn is_private_peer(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private() || v4.is_link_local() || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn username_key(username: &str) -> String {
+    format!("u:{}", username.trim().to_ascii_lowercase())
+}
+
+/// Keys for one attempt (see the module docs).
 fn keys(username: &str, ip: Option<IpAddr>) -> Vec<String> {
-    let mut out = vec![format!("u:{}", username.trim().to_lowercase())];
+    let mut out = Vec::with_capacity(2);
+    if !ip.is_some_and(is_private_peer) {
+        out.push(username_key(username));
+    }
     if let Some(ip) = ip.filter(|ip| !ip.is_loopback()) {
         out.push(format!("ip:{ip}"));
     }
@@ -44,47 +82,62 @@ fn keys(username: &str, ip: Option<IpAddr>) -> Vec<String> {
 }
 
 impl LoginLimiter {
-    /// `Some(wait)` when this attempt must be refused, with the time left before retrying.
-    pub fn check(&self, username: &str, ip: Option<IpAddr>) -> Option<Duration> {
-        self.check_at(username, ip, Instant::now())
+    /// Count an attempt before checking the password. `Err(wait)` when it must be refused,
+    /// with the time left before retrying (nothing is counted then).
+    pub fn reserve(&self, username: &str, ip: Option<IpAddr>) -> Result<Reservation, Duration> {
+        self.reserve_at(username, ip, Instant::now())
     }
 
-    /// Record a failed attempt.
-    pub fn record_failure(&self, username: &str, ip: Option<IpAddr>) {
-        self.record_failure_at(username, ip, Instant::now());
-    }
-
-    /// Record a successful sign-in: the username's counter starts over.
-    pub fn record_success(&self, username: &str) {
-        let key = format!("u:{}", username.trim().to_lowercase());
-        if let Ok(mut map) = self.entries.lock() {
-            map.remove(&key);
+    /// The password was right: give the attempt back and clear the username's counter.
+    pub fn succeeded(&self, reservation: Reservation) {
+        let Ok(mut map) = self.entries.lock() else {
+            return;
+        };
+        for key in reservation.keys {
+            if key.starts_with("u:") {
+                map.remove(&key);
+            } else if let Some(entry) = map.get_mut(&key) {
+                entry.failures = entry.failures.saturating_sub(1);
+            }
         }
     }
 
-    fn check_at(&self, username: &str, ip: Option<IpAddr>, now: Instant) -> Option<Duration> {
-        let map = self.entries.lock().ok()?;
-        keys(username, ip)
+    fn reserve_at(
+        &self,
+        username: &str,
+        ip: Option<IpAddr>,
+        now: Instant,
+    ) -> Result<Reservation, Duration> {
+        let keys = keys(username, ip);
+        let Ok(mut map) = self.entries.lock() else {
+            // A poisoned lock only follows a panic elsewhere: fail closed.
+            return Err(WINDOW);
+        };
+
+        let wait = keys
             .iter()
             .filter_map(|key| map.get(key))
             .filter(|a| a.failures >= MAX_FAILURES)
             .filter_map(|a| (a.window_start + WINDOW).checked_duration_since(now))
             .filter(|wait| !wait.is_zero())
-            .max()
-    }
-
-    fn record_failure_at(&self, username: &str, ip: Option<IpAddr>, now: Instant) {
-        let Ok(mut map) = self.entries.lock() else {
-            return;
-        };
-        if map.len() >= MAX_TRACKED_KEYS {
-            map.retain(|_, a| now.duration_since(a.window_start) < WINDOW);
+            .max();
+        if let Some(wait) = wait {
+            return Err(wait);
         }
-        for key in keys(username, ip) {
-            if !map.contains_key(&key) && map.len() >= MAX_TRACKED_KEYS {
-                continue;
+
+        for key in &keys {
+            if !map.contains_key(key) && map.len() >= MAX_TRACKED_KEYS {
+                map.retain(|_, a| now.duration_since(a.window_start) < WINDOW);
+                if map.len() >= MAX_TRACKED_KEYS
+                    && let Some(oldest) = map
+                        .iter()
+                        .min_by_key(|(_, a)| a.window_start)
+                        .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest);
+                }
             }
-            let entry = map.entry(key).or_insert(Attempts {
+            let entry = map.entry(key.clone()).or_insert(Attempts {
                 failures: 0,
                 window_start: now,
             });
@@ -96,6 +149,12 @@ impl LoginLimiter {
             }
             entry.failures = entry.failures.saturating_add(1);
         }
+        Ok(Reservation { keys })
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.lock().map(|m| m.len()).unwrap_or_default()
     }
 }
 
@@ -109,28 +168,64 @@ pub fn retry_message(wait: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     const REMOTE: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)));
     const LOCAL: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    const LAN: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::new(192, 168, 31, 20)));
+    const TAILNET: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::new(100, 101, 102, 103)));
+
+    fn fail(limiter: &LoginLimiter, user: &str, ip: Option<IpAddr>, at: Instant) {
+        drop(limiter.reserve_at(user, ip, at).expect("not blocked yet"));
+    }
 
     #[test]
     fn blocks_a_username_after_max_failures_then_releases_it() {
         let limiter = LoginLimiter::default();
         let t0 = Instant::now();
         for _ in 0..MAX_FAILURES {
-            assert!(limiter.check_at("Alice", LOCAL, t0).is_none());
-            limiter.record_failure_at("Alice", LOCAL, t0);
+            fail(&limiter, "Alice", LOCAL, t0);
         }
         assert!(
-            limiter.check_at("alice", LOCAL, t0).is_some(),
+            limiter.reserve_at("alice", LOCAL, t0).is_err(),
             "case-insensitive"
         );
         assert!(
-            limiter.check_at("bob", LOCAL, t0).is_none(),
+            limiter.reserve_at("bob", LOCAL, t0).is_ok(),
             "loopback IP not blocked"
         );
-        assert!(limiter.check_at("alice", LOCAL, t0 + WINDOW).is_none());
+        assert!(limiter.reserve_at("alice", LOCAL, t0 + WINDOW).is_ok());
+    }
+
+    #[test]
+    fn parallel_attempts_are_counted_before_the_password_check() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        // Reservations still in flight (Argon2 running) already count.
+        let in_flight: Vec<_> = (0..MAX_FAILURES)
+            .map(|_| limiter.reserve_at("boss", LOCAL, t0).expect("within limit"))
+            .collect();
+        assert!(limiter.reserve_at("boss", LOCAL, t0).is_err());
+        drop(in_flight);
+    }
+
+    #[test]
+    fn home_network_and_tailnet_ignore_the_username_lock() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        for _ in 0..MAX_FAILURES {
+            fail(&limiter, "zouhair", LOCAL, t0);
+        }
+        assert!(limiter.reserve_at("zouhair", LOCAL, t0).is_err());
+        assert!(limiter.reserve_at("zouhair", LAN, t0).is_ok());
+        assert!(limiter.reserve_at("zouhair", TAILNET, t0).is_ok());
+        let ula = Some(IpAddr::V6(Ipv6Addr::new(0xfd7a, 0x115c, 0, 0, 0, 0, 0, 1)));
+        assert!(limiter.reserve_at("zouhair", ula, t0).is_ok());
+        // …but a LAN device guessing still hits its own per-IP limit.
+        for _ in 0..MAX_FAILURES - 1 {
+            fail(&limiter, "x", LAN, t0);
+        }
+        assert!(limiter.reserve_at("y", LAN, t0).is_err());
     }
 
     #[test]
@@ -138,10 +233,10 @@ mod tests {
         let limiter = LoginLimiter::default();
         let t0 = Instant::now();
         for i in 0..MAX_FAILURES {
-            limiter.record_failure_at(&format!("user{i}"), REMOTE, t0);
+            fail(&limiter, &format!("user{i}"), REMOTE, t0);
         }
-        assert!(limiter.check_at("someone-else", REMOTE, t0).is_some());
-        assert!(limiter.check_at("someone-else", None, t0).is_none());
+        assert!(limiter.reserve_at("someone-else", REMOTE, t0).is_err());
+        assert!(limiter.reserve_at("someone-else", None, t0).is_ok());
     }
 
     #[test]
@@ -149,11 +244,28 @@ mod tests {
         let limiter = LoginLimiter::default();
         let t0 = Instant::now();
         for _ in 0..MAX_FAILURES - 1 {
-            limiter.record_failure_at("carol", None, t0);
+            fail(&limiter, "carol", LOCAL, t0);
         }
-        limiter.record_success("carol");
-        limiter.record_failure_at("carol", None, t0);
-        assert!(limiter.check_at("carol", None, t0).is_none());
+        let ok = limiter.reserve_at("carol", LOCAL, t0).expect("last try");
+        limiter.succeeded(ok);
+        fail(&limiter, "carol", LOCAL, t0);
+        assert!(limiter.reserve_at("carol", LOCAL, t0).is_ok());
+    }
+
+    #[test]
+    fn a_full_table_still_limits_new_names() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        for i in 0..MAX_TRACKED_KEYS {
+            fail(&limiter, &format!("junk{i}"), LOCAL, t0);
+        }
+        assert_eq!(limiter.len(), MAX_TRACKED_KEYS);
+        let t1 = t0 + Duration::from_secs(1);
+        for _ in 0..MAX_FAILURES {
+            fail(&limiter, "target", LOCAL, t1);
+        }
+        assert!(limiter.reserve_at("target", LOCAL, t1).is_err());
+        assert!(limiter.len() <= MAX_TRACKED_KEYS);
     }
 
     #[test]

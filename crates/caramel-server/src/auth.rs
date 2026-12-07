@@ -224,16 +224,18 @@ pub async fn password_sign_in(
     password: &str,
     client_ip: Option<IpAddr>,
 ) -> ApiResult<User> {
-    if let Some(wait) = state.login_limiter.check(username, client_ip) {
-        return Err(ApiError::too_many_requests(retry_message(wait)));
-    }
+    let attempt = state
+        .login_limiter
+        .reserve(username, client_ip)
+        .map_err(|wait| ApiError::too_many_requests(retry_message(wait)))?;
     match state.db.authenticate_user(username, password).await? {
         Some(user) => {
-            state.login_limiter.record_success(username);
+            state.login_limiter.succeeded(attempt);
             Ok(user)
         }
         None => {
-            state.login_limiter.record_failure(username, client_ip);
+            // The attempt stays counted.
+            drop(attempt);
             warn!("failed sign-in attempt");
             Err(ApiError::unauthorized("invalid username or password"))
         }

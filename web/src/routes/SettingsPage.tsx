@@ -76,11 +76,12 @@ export function SettingsPage() {
   const { data: libraries = [] } = useLibraries();
   const { data: media = [] } = useMediaList();
   const { data: status } = useServerStatus();
-  const { data: session } = useSession();
+  const { data: session, isPending: sessionPending } = useSession();
   // Members only see their own settings: libraries, metadata and profiles are admin work
-  // (the server refuses it anyway). The offline preview acts as admin.
-  const isAdmin = session?.role !== 'member';
-  const { data: metadataSettings } = useMetadataSettings();
+  // (the server refuses it anyway). Nothing admin-only shows until the session is known.
+  // The offline preview signs in as admin.
+  const isAdmin = !sessionPending && session?.role === 'admin';
+  const { data: metadataSettings } = useMetadataSettings(isAdmin);
 
   const addLibrary = useAddLibrary();
   const scanLibrary = useScanLibrary();
@@ -89,8 +90,10 @@ export function SettingsPage() {
 
   const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(null);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
-  const activeTab: SettingsTab =
-    selectedTab && (isAdmin || !adminOnlyTabs.includes(selectedTab))
+  // `null` while the session loads: show no pane rather than one the user may not be allowed.
+  const activeTab: SettingsTab | null = sessionPending
+    ? null
+    : selectedTab && (isAdmin || !adminOnlyTabs.includes(selectedTab))
       ? selectedTab
       : isAdmin
         ? 'library'

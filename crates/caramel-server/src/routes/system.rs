@@ -87,8 +87,15 @@ pub async fn build_server_status(
     viewer: Option<&User>,
 ) -> ApiResult<ServerStatusDto> {
     let has_user = state.db.has_any_user().await?;
-    let library_count = state.db.count_libraries().await?;
-    let media_count = state.db.count_media_items().await?;
+    // Library size is nobody's business before signing in.
+    let (library_count, media_count) = if viewer.is_some() {
+        (
+            state.db.count_libraries().await?,
+            state.db.count_media_items().await?,
+        )
+    } else {
+        (0, 0)
+    };
     let uptime_seconds = state.uptime_seconds();
 
     Ok(ServerStatusDto {
