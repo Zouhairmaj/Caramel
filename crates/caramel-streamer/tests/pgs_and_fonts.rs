@@ -280,6 +280,13 @@ fn extracts_mkv_embedded_fonts_from_header_and_seekhead() {
     corrupt_font.extend_from_slice(&elem(ID_FILE_DATA, b"not-a-valid-ttf"));
     attachments_payload.extend_from_slice(&elem(ID_ATTACHED_FILE, &corrupt_font));
 
+    // A ".woff2" name with a non-font payload must not be listed nor served.
+    let mut fake_woff = Vec::new();
+    fake_woff.extend_from_slice(&elem(ID_FILE_NAME, b"fake.woff2"));
+    fake_woff.extend_from_slice(&elem(ID_FILE_MIME_TYPE, b"text/html"));
+    fake_woff.extend_from_slice(&elem(ID_FILE_DATA, b"<script>alert(1)</script>"));
+    attachments_payload.extend_from_slice(&elem(ID_ATTACHED_FILE, &fake_woff));
+
     let attachments = elem(ID_ATTACHMENTS, &attachments_payload);
     let ebml = elem(ID_EBML, &elem(ID_DOC_TYPE, b"matroska"));
     let info = elem(ID_INFO, &elem_uint(ID_TIMESTAMP_SCALE, 1_000_000));
@@ -297,7 +304,8 @@ fn extracts_mkv_embedded_fonts_from_header_and_seekhead() {
     assert_eq!(fonts_a.len(), 1);
     assert_eq!(fonts_a[0].index, 0);
     assert_eq!(fonts_a[0].filename, "CaramelSans-Regular.ttf");
-    assert_eq!(fonts_a[0].mime_type, "application/x-truetype-font");
+    // Content-Type comes from the font's signature, not from the declared FileMimeType.
+    assert_eq!(fonts_a[0].mime_type, "font/ttf");
     assert_eq!(fonts_a[0].family.as_deref(), Some("Caramel Sans"));
     assert_eq!(fonts_a[0].subfamily.as_deref(), Some("Regular"));
 

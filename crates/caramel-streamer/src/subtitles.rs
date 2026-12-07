@@ -23,7 +23,7 @@ use libpgs::pgs::{
 use ttf_parser::{Face, name_id};
 
 use crate::remux::mkv_reader::{
-    MkvAttachment, MkvIndex, parse_mkv_attachments, read_attachment_data,
+    MkvAttachment, MkvIndex, SparseBlock, parse_mkv_attachments, read_attachment_data,
 };
 use crate::remux::mp4_reader::{looks_like_mp4, read_subtitle_samples};
 
@@ -421,12 +421,16 @@ fn scan_embedded_fonts(
             continue;
         };
         let index = fonts.len();
-        if want.is_some_and(|w| w != index) && kind == FontKind::Woff {
-            // WOFF needs no validation read: count it without touching its payload.
-            fonts.push(font_meta(index, &att, None));
+        let data = read_attachment_data(&mut reader, &att)?;
+        // The served Content-Type comes from the payload's own magic bytes, never from the
+        // file-declared FileMimeType, and anything that is not really a font is skipped.
+        let Some(mime_type) = sniff_font_mime(&data) else {
+            continue;
+        };
+        let is_sfnt = !matches!(mime_type, "font/woff" | "font/woff2");
+        if is_sfnt != (kind == FontKind::Sfnt) {
             continue;
         }
-        let data = read_attachment_data(&mut reader, &att)?;
         let face_info = match kind {
             FontKind::Sfnt => {
                 // Validate TTF/OTF/TTC binary with ttf-parser and extract metadata.
@@ -444,7 +448,7 @@ fn scan_embedded_fonts(
             }
             FontKind::Woff => None,
         };
-        fonts.push(font_meta(index, &att, face_info));
+        fonts.push(font_meta(index, &att, mime_type, face_info));
         if want == Some(index) {
             return Ok((fonts, Some(data)));
         }
@@ -457,12 +461,29 @@ fn scan_embedded_fonts(
 
 type FaceInfo = (Option<String>, Option<String>, Option<u16>, Option<bool>);
 
-fn font_meta(index: usize, att: &MkvAttachment, face_info: Option<FaceInfo>) -> EmbeddedFont {
+/// Font MIME type from the payload's signature (TrueType, OpenType CFF, collection, WOFF).
+fn sniff_font_mime(data: &[u8]) -> Option<&'static str> {
+    match data.get(..4)? {
+        [0x00, 0x01, 0x00, 0x00] | b"true" => Some("font/ttf"),
+        b"OTTO" => Some("font/otf"),
+        b"ttcf" => Some("font/collection"),
+        b"wOFF" => Some("font/woff"),
+        b"wOF2" => Some("font/woff2"),
+        _ => None,
+    }
+}
+
+fn font_meta(
+    index: usize,
+    att: &MkvAttachment,
+    mime_type: &str,
+    face_info: Option<FaceInfo>,
+) -> EmbeddedFont {
     let (family, subfamily, weight, is_italic) = face_info.unwrap_or((None, None, None, None));
     EmbeddedFont {
         index,
         filename: att.filename.clone(),
-        mime_type: normalize_font_mime(&att.filename, &att.mime_type),
+        mime_type: mime_type.to_string(),
         family,
         subfamily,
         weight,
@@ -499,24 +520,6 @@ fn classify_font_attachment(filename: &str, mime_type: &str) -> Option<FontKind>
         | "font/collection" => Some(FontKind::Sfnt),
         "application/font-woff" | "font/woff" | "font/woff2" => Some(FontKind::Woff),
         _ => None,
-    }
-}
-
-fn normalize_font_mime(filename: &str, mime_type: &str) -> String {
-    let mime = mime_type.trim();
-    if !mime.is_empty() && !mime.eq_ignore_ascii_case("application/octet-stream") {
-        return mime.to_string();
-    }
-    let ext = Path::new(filename)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("otf") => "font/otf".to_string(),
-        Some("ttc") => "font/collection".to_string(),
-        Some("woff") => "font/woff".to_string(),
-        Some("woff2") => "font/woff2".to_string(),
-        _ => "font/ttf".to_string(),
     }
 }
 
@@ -568,12 +571,16 @@ pub struct PgsSubtitleCue {
 ///
 /// Returns `Ok(None)` when the file is not an MKV or the track is not `S_HDMV/PGS`.
 pub fn read_pgs_sup_stream(path: &Path, ordinal: usize) -> CaramelResult<Option<Vec<u8>>> {
-    let Some(segments) = read_pgs_segments(path, ordinal, 0, u64::MAX)? else {
+    let Some(blocks) = read_pgs_blocks(path, ordinal, 0, u64::MAX)? else {
         return Ok(None);
     };
-    let mut sup = Vec::with_capacity(segments.len() * 64);
-    for seg in &segments {
-        sup.extend_from_slice(&seg.to_bytes());
+    // Serialize block by block: each block's buffer is freed as soon as it is written,
+    // so peak memory stays close to one copy of the track instead of three.
+    let mut sup = Vec::new();
+    for (start_ns, _duration_ns, data) in blocks {
+        for seg in PgsSegment::parse_raw_segments(ns_to_90khz(start_ns), 0, &data) {
+            sup.extend_from_slice(&seg.to_bytes());
+        }
     }
     Ok(Some(sup))
 }
@@ -592,14 +599,19 @@ pub fn read_pgs_subtitle_cues(
     // Acquisition Point, i.e. at least once per subtitle in practice. Reading a short
     // lookback before the window is enough, instead of every block since t=0.
     let read_from = start_ms.saturating_sub(PGS_LOOKBACK_MS);
-    let Some(segments) = read_pgs_segments(path, ordinal, read_from, end_ms)? else {
+    // Also read a little past the window: the display set that clears the last visible
+    // cue tells when it ends. Display sets past `end_ms` are never PNG-encoded.
+    let read_to = end_ms.saturating_add(PGS_LOOKAHEAD_MS);
+    let Some(blocks) = read_pgs_blocks(path, ordinal, read_from, read_to)? else {
         return Ok(None);
     };
     let mut assembler = DisplaySetAssembler::new();
     let mut display_sets = Vec::new();
-    for seg in segments {
-        if let Some(ds) = assembler.push(seg) {
-            display_sets.push(ds);
+    for (start_ns, _duration_ns, data) in blocks {
+        for seg in PgsSegment::parse_raw_segments(ns_to_90khz(start_ns), 0, &data) {
+            if let Some(ds) = assembler.push(seg) {
+                display_sets.push(ds);
+            }
         }
     }
     Ok(Some(decode_pgs_display_sets_in_window(
@@ -611,13 +623,23 @@ pub fn read_pgs_subtitle_cues(
 
 /// How far before a requested window PGS blocks are read to rebuild palettes and objects.
 const PGS_LOOKBACK_MS: u64 = 60_000;
+/// How far after a requested window PGS blocks are read to find when the last cue clears.
+const PGS_LOOKAHEAD_MS: u64 = 60_000;
+/// Largest PGS object accepted (UHD Blu-ray graphics plane, 3840 x 2160).
+const PGS_MAX_OBJECT_PIXELS: usize = 3840 * 2160;
+/// Total decoded pixels one request may produce, bounding memory and CPU per window.
+const PGS_MAX_DECODED_PIXELS_PER_REQUEST: usize = 64 * 1024 * 1024;
 
-fn read_pgs_segments(
+fn ns_to_90khz(ns: u64) -> u64 {
+    ((u128::from(ns) * 90_000) / 1_000_000_000) as u64
+}
+
+fn read_pgs_blocks(
     path: &Path,
     ordinal: usize,
     start_ms: u64,
     end_ms: u64,
-) -> CaramelResult<Option<Vec<PgsSegment>>> {
+) -> CaramelResult<Option<Vec<SparseBlock>>> {
     if looks_like_mp4(path) {
         return Ok(None);
     }
@@ -637,20 +659,26 @@ fn read_pgs_segments(
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
     let blocks = index.read_sparse_blocks(&mut reader, track.track_number, start_ms, end_ms)?;
-
-    let mut segments = Vec::with_capacity(blocks.len() * 4);
-    for (start_ns, _duration_ns, data) in blocks {
-        let pts_90khz = ((u128::from(start_ns) * 90_000) / 1_000_000_000) as u64;
-        segments.extend(PgsSegment::parse_raw_segments(pts_90khz, 0, &data));
-    }
-    Ok(Some(segments))
+    Ok(Some(blocks))
 }
 
+/// A complete PGS object, kept RLE-encoded until a cue in the window actually needs it.
 #[derive(Debug, Clone)]
-struct DecodedPgsObject {
+struct PgsObject {
     width: u16,
     height: u16,
-    pixels: Vec<u8>,
+    rle_data: Vec<u8>,
+}
+
+/// Decodes an object's RLE bitmap, refusing sizes no Blu-ray produces (a file-declared
+/// size is allocated up front by `decode_rle`) and charging the request's pixel budget.
+fn decode_pgs_object(obj: &PgsObject, budget: &mut usize) -> Option<Vec<u8>> {
+    let pixels = usize::from(obj.width) * usize::from(obj.height);
+    if pixels == 0 || pixels > PGS_MAX_OBJECT_PIXELS || pixels > *budget {
+        return None;
+    }
+    *budget -= pixels;
+    decode_rle(&obj.rle_data, obj.width, obj.height)
 }
 
 #[derive(Debug, Default)]
@@ -673,7 +701,8 @@ fn decode_pgs_display_sets_in_window(
     window_end_ms: u64,
 ) -> Vec<PgsSubtitleCue> {
     let mut palettes: HashMap<u8, [[u8; 4]; 256]> = HashMap::new();
-    let mut objects: HashMap<u16, DecodedPgsObject> = HashMap::new();
+    let mut objects: HashMap<u16, PgsObject> = HashMap::new();
+    let mut pixel_budget = PGS_MAX_DECODED_PIXELS_PER_REQUEST;
     let mut partial_objects: HashMap<u16, PartialPgsObject> = HashMap::new();
 
     let mut cues: Vec<PgsSubtitleCue> = Vec::new();
@@ -734,15 +763,13 @@ fn decode_pgs_display_sets_in_window(
                     if let Some(ods) = OdsData::parse(&seg.payload) {
                         match ods.sequence {
                             SequenceFlag::Complete => {
-                                if let (Some(w), Some(h)) = (ods.width, ods.height)
-                                    && let Some(pixels) = decode_rle(&ods.rle_data, w, h)
-                                {
+                                if let (Some(w), Some(h)) = (ods.width, ods.height) {
                                     objects.insert(
                                         ods.id,
-                                        DecodedPgsObject {
+                                        PgsObject {
                                             width: w,
                                             height: h,
-                                            pixels,
+                                            rle_data: ods.rle_data,
                                         },
                                     );
                                 }
@@ -768,18 +795,14 @@ fn decode_pgs_display_sets_in_window(
                             SequenceFlag::Last => {
                                 if let Some(mut part) = partial_objects.remove(&ods.id) {
                                     part.rle_data.extend_from_slice(&ods.rle_data);
-                                    if let Some(pixels) =
-                                        decode_rle(&part.rle_data, part.width, part.height)
-                                    {
-                                        objects.insert(
-                                            ods.id,
-                                            DecodedPgsObject {
-                                                width: part.width,
-                                                height: part.height,
-                                                pixels,
-                                            },
-                                        );
-                                    }
+                                    objects.insert(
+                                        ods.id,
+                                        PgsObject {
+                                            width: part.width,
+                                            height: part.height,
+                                            rle_data: part.rle_data,
+                                        },
+                                    );
                                 }
                             }
                         }
@@ -815,11 +838,14 @@ fn decode_pgs_display_sets_in_window(
             }
 
             let mut rgba = Vec::with_capacity(usize::from(out_w) * usize::from(out_h) * 4);
+            let Some(obj_pixels) = decode_pgs_object(obj, &mut pixel_budget) else {
+                continue;
+            };
             let stride = usize::from(obj.width);
             for row in usize::from(crop_y)..usize::from(crop_y) + usize::from(out_h) {
                 let row_start = row * stride + usize::from(crop_x);
                 for col in 0..usize::from(out_w) {
-                    let pal_idx = obj.pixels.get(row_start + col).copied().unwrap_or(0);
+                    let pal_idx = obj_pixels.get(row_start + col).copied().unwrap_or(0);
                     rgba.extend_from_slice(&palette[usize::from(pal_idx)]);
                 }
             }
