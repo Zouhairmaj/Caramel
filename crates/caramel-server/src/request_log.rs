@@ -34,7 +34,18 @@ pub async fn log_request(request: Request, next: Next) -> Response {
         .map(|info| info.0.ip().to_string())
         .unwrap_or_else(|| "-".to_owned());
 
+    // A client that closes the connection before the answer is ready drops this future:
+    // without this guard such a request left no trace at all in the log.
+    let mut aborted = AbortedRequest {
+        armed: true,
+        start,
+        method: method.to_string(),
+        path: path.clone(),
+        ip: ip.clone(),
+        client: client.clone(),
+    };
     let response = next.run(request).await;
+    aborted.armed = false;
 
     let status = response.status().as_u16();
     let duration_ms = start.elapsed().as_millis();
@@ -44,6 +55,32 @@ pub async fn log_request(request: Request, next: Next) -> Response {
         tracing::info!(%method, %path, status, duration_ms, %ip, %client, "request");
     }
     response
+}
+
+/// Logs a request whose client went away before the response headers were ready.
+struct AbortedRequest {
+    armed: bool,
+    start: Instant,
+    method: String,
+    path: String,
+    ip: String,
+    client: String,
+}
+
+impl Drop for AbortedRequest {
+    fn drop(&mut self) {
+        if self.armed {
+            let duration_ms = self.start.elapsed().as_millis();
+            tracing::info!(
+                method = %self.method,
+                path = %self.path,
+                duration_ms,
+                ip = %self.ip,
+                client = %self.client,
+                "request aborted by client"
+            );
+        }
+    }
 }
 
 /// `Client/Version (Device)` from a Jellyfin `MediaBrowser` authorization header,

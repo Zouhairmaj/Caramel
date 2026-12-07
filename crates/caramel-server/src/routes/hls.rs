@@ -182,19 +182,25 @@ pub(crate) async fn resolve_or_open_session(
         audio_to_opus,
         ..HlsOptions::default()
     };
-    let opened =
-        tokio::task::spawn_blocking(move || HlsSession::open_with_options(&safe_path, options))
+    // Open in a task of its own: when a player gives up and closes the connection while a
+    // big file is being indexed, the work still ends in the cache for its next try instead
+    // of being thrown away and started again from zero.
+    let sessions = Arc::clone(&state.hls_sessions);
+    tokio::spawn(async move {
+        let opened =
+            tokio::task::spawn_blocking(move || HlsSession::open_with_options(&safe_path, options))
+                .await
+                .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
+                .map_err(map_hls_error)?;
+        let session = Arc::new(opened);
+        sessions
+            .lock()
             .await
-            .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
-            .map_err(map_hls_error)?;
-    let session = Arc::new(opened);
-
-    {
-        let mut cache = state.hls_sessions.lock().await;
-        cache.insert(cache_key, Arc::clone(&session));
-    }
-
-    Ok(session)
+            .insert(cache_key, Arc::clone(&session));
+        Ok(session)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("HLS open task failed: {err}")))?
 }
 
 pub(crate) fn map_hls_error(err: CaramelError) -> ApiError {
