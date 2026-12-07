@@ -179,7 +179,10 @@ pub fn router() -> Router<AppState> {
         .route("/branding/css", get(system::branding_css))
         .route("/branding/css.css", get(system::branding_css))
         .route("/quickconnect/enabled", get(system::quick_connect_enabled))
-        .route("/displaypreferences/{id}", get(system::display_preferences))
+        .route(
+            "/displaypreferences/{id}",
+            get(system::display_preferences).post(system::no_content),
+        )
         // Users & sessions
         .route(
             "/users/authenticatebyname",

@@ -1173,3 +1173,125 @@ async fn reading_routes_without_content_answer_empty_not_404() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn android_tv_and_wholphin_stream_via_playback_info_etag_and_display_prefs_post() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // 1. Authenticated PlaybackInfo returns a signed ETag per MediaSource.
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let etag = info["MediaSources"][0]["ETag"]
+        .as_str()
+        .expect("PlaybackInfo MediaSources[0].ETag")
+        .to_owned();
+    assert!(!etag.is_empty());
+
+    // 2. ExoPlayer (Android TV / Wholphin) requests /Videos/{id}/stream?static=true&tag=<ETag>
+    // WITHOUT any Authorization / X-Emby-Token / api_key header -> allowed (200 / 206).
+    let (status, stream_body) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!(
+                "/Videos/{}/stream?static=true&tag={etag}",
+                jf(fx.movie)
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!stream_body.is_empty());
+
+    // HEAD also succeeds with the signed tag.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::HEAD)
+            .uri(format!(
+                "/Videos/{}/stream?static=true&tag={etag}",
+                jf(fx.movie)
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. Without auth header and without tag -> 401 Unauthorized.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Videos/{}/stream?static=true", jf(fx.movie)))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 4. Forged tag -> 401 Unauthorized.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!(
+                "/Videos/{}/stream?static=true&tag=forged.ticket",
+                jf(fx.movie)
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 5. Valid tag for movie CANNOT be replayed for a different item (episode) -> 401.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!(
+                "/Videos/{}/stream?static=true&tag={etag}",
+                jf(fx.episodes[0])
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 6. Stream ticket CANNOT be used as a regular session token on /Users/Me -> 401.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/Users/Me")
+            .header("X-Emby-Token", &etag)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 7. POST /DisplayPreferences/usersettings returns 204 No Content (was 405 on Android TV).
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/DisplayPreferences/usersettings?client=androidtv")
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
