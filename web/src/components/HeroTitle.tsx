@@ -20,14 +20,14 @@ export function HeroTitle({ title, logoUrl, size = 'home' }: HeroTitleProps) {
 
   if (logoUrl && !logoFailed) {
     return (
-      <div className={size === 'home' ? 'mt-[18px]' : 'mt-1'}>
+      <div className={size === 'home' ? '' : 'mt-1'}>
         <img
           src={logoUrl}
           alt={title}
           onError={() => setLogoFailed(true)}
           className={
             size === 'home'
-              ? 'max-h-[180px] max-w-[min(456px,100%)] object-contain object-left drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]'
+              ? 'max-h-[230px] max-w-[min(580px,100%)] object-contain object-left drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]'
               : 'max-h-[140px] max-w-[380px] object-contain object-left drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]'
           }
         />
@@ -40,7 +40,7 @@ export function HeroTitle({ title, logoUrl, size = 'home' }: HeroTitleProps) {
     <h1
       className={
         size === 'home'
-          ? 'mt-3 text-[54px] leading-[1.02] font-extrabold tracking-[-0.04em] text-white sm:text-[64px]'
+          ? 'text-[54px] leading-[1.02] font-extrabold tracking-[-0.04em] text-white sm:text-[64px]'
           : 'text-[52px] leading-[1.03] font-extrabold tracking-[-0.04em] text-white sm:text-[62px]'
       }
     >

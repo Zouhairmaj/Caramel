@@ -18,6 +18,8 @@ use crate::dto::{
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
+use super::hero;
+
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 2_000;
 
@@ -303,16 +305,16 @@ pub async fn home(
     }))
 }
 
-/// Number of slides in the home hero carousel.
-const HERO_SLIDES: usize = 5;
-/// At most this many slides go to titles being watched, so new additions always show.
-const HERO_MAX_RESUME: usize = 3;
 /// How many recent additions are looked at to find unwatched ones for the carousel.
 const HERO_RECENT_WINDOW: u32 = 60;
+/// How many best rated titles the « For you » and « Random » slides are drawn from.
+const HERO_CANDIDATE_WINDOW: u32 = 500;
+/// How many titles of the user's history shape their favourite genres.
+const HERO_HISTORY_WINDOW: u32 = 50;
 
-/// `GET /api/v1/home/featured` — The home hero carousel: titles the user is watching
-/// (most recent first), then the latest additions the user has not finished yet, up to five,
-/// all with a backdrop image.
+/// `GET /api/v1/home/featured` — The home hero carousel, five slides with a backdrop:
+/// the title being watched, the latest addition, titles from the user's favourite genres and
+/// one random title, never twice the same genre, same choice all day (see [`super::hero`]).
 pub async fn home_featured(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
@@ -323,9 +325,8 @@ pub async fn home_featured(
     let mut watching = Vec::new();
     if let Some(uid) = user_id {
         for progress in state.db.list_continue_watching(uid, 30).await? {
-            // Enough titles to fill the resume slides (duplicates and art are checked later,
-            // so keep a small margin instead of resolving every row).
-            if watching.len() >= HERO_MAX_RESUME * 2 {
+            // Only the last one gets a slide; a small margin covers titles without art.
+            if watching.len() >= 3 {
                 break;
             }
             // Same window as the Continue Watching rail: barely started or nearly done is skipped.
@@ -368,10 +369,45 @@ pub async fn home_featured(
     let recent: Vec<MediaItem> = recent_candidates
         .into_iter()
         .filter(|item| !watched_ids.contains(&item.id))
-        .take(HERO_SLIDES * 2)
+        .take(hero::HERO_SLIDES * 2)
         .collect();
 
-    let picked = pick_hero_items(watching, recent);
+    // Every title the user has started or finished: they shape the favourite genres and are
+    // never suggested in « For you » or « Random » (in progress ones have their own rail).
+    let history = match user_id {
+        Some(uid) => state.db.list_watched_titles(uid, u32::MAX).await?,
+        None => Vec::new(),
+    };
+    let started: HashSet<Uuid> = history.iter().copied().collect();
+    let top_rated: Vec<MediaItem> = state
+        .db
+        .list_top_rated(HERO_CANDIDATE_WINDOW)
+        .await?
+        .into_iter()
+        .filter(|item| hero::has_backdrop(item) && !started.contains(&item.id))
+        .collect();
+    let history: Vec<Uuid> = history
+        .into_iter()
+        .take(HERO_HISTORY_WINDOW as usize)
+        .collect();
+    let genre_ids: Vec<Uuid> = history
+        .iter()
+        .copied()
+        .chain(watching.iter().map(|(i, _)| i.id))
+        .chain(recent.iter().map(|i| i.id))
+        .chain(top_rated.iter().map(|i| i.id))
+        .collect();
+    let genres = state.db.list_media_genres_for_items(&genre_ids).await?;
+    let taste = hero::favourite_genres(&history, &genres);
+
+    let picked = hero::pick_hero_items(hero::HeroInputs {
+        watching,
+        recent,
+        top_rated,
+        genres,
+        taste,
+        seed: hero::daily_seed(user_id, Utc::now().date_naive()),
+    });
     let picked_items: Vec<MediaItem> = picked.iter().map(|(item, _)| item.clone()).collect();
     let summaries =
         hydrate_summaries(&state, &picked_items, user_id, show_night_mode_tracks).await?;
@@ -473,38 +509,6 @@ async fn watched_item_ids(
         }
     }
     Ok(watched)
-}
-
-fn has_backdrop(item: &MediaItem) -> bool {
-    item.backdrop_path
-        .as_deref()
-        .is_some_and(|p| !p.trim().is_empty())
-}
-
-/// Pick the hero slides: titles being watched first (in the given order, at most
-/// [`HERO_MAX_RESUME`]), then recent additions, without duplicates, only titles with a backdrop.
-fn pick_hero_items(
-    watching: Vec<(MediaItem, HeroResumeDto)>,
-    recent: Vec<MediaItem>,
-) -> Vec<(MediaItem, Option<HeroResumeDto>)> {
-    let mut out: Vec<(MediaItem, Option<HeroResumeDto>)> = Vec::with_capacity(HERO_SLIDES);
-    for (item, resume) in watching {
-        if out.len() >= HERO_MAX_RESUME {
-            break;
-        }
-        if has_backdrop(&item) && !out.iter().any(|(i, _)| i.id == item.id) {
-            out.push((item, Some(resume)));
-        }
-    }
-    for item in recent {
-        if out.len() >= HERO_SLIDES {
-            break;
-        }
-        if has_backdrop(&item) && !out.iter().any(|(i, _)| i.id == item.id) {
-            out.push((item, None));
-        }
-    }
-    out
 }
 
 /// `GET /api/v1/collections` — List all curated collections.
@@ -651,96 +655,12 @@ async fn hydrate_summaries(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
-
-    fn item(name: &str, backdrop: bool) -> MediaItem {
-        MediaItem {
-            id: Uuid::new_v4(),
-            library_id: Uuid::nil(),
-            parent_id: None,
-            kind: MediaKind::Movie,
-            title: name.into(),
-            sort_title: name.into(),
-            original_title: None,
-            year: None,
-            season_number: None,
-            episode_number: None,
-            overview: None,
-            tagline: None,
-            runtime_seconds: None,
-            rating: None,
-            tmdb_id: None,
-            imdb_id: None,
-            poster_path: None,
-            backdrop_path: backdrop.then(|| format!("{name}.webp")),
-            logo_path: None,
-            release_date: None,
-            added_at: Utc::now(),
-            updated_at: Utc::now(),
-        }
-    }
-
-    fn resume() -> HeroResumeDto {
-        HeroResumeDto {
-            episode_id: None,
-            season_number: None,
-            episode_number: None,
-            episode_title: None,
-            position_seconds: 60,
-            duration_seconds: 600,
-        }
-    }
-
-    fn titles(picked: &[(MediaItem, Option<HeroResumeDto>)]) -> Vec<&str> {
-        picked.iter().map(|(i, _)| i.title.as_str()).collect()
-    }
-
-    #[test]
-    fn watching_first_then_recent_up_to_five() {
-        let w = item("W", true);
-        let recent = vec![
-            item("R1", true),
-            item("R2", true),
-            item("R3", true),
-            item("R4", true),
-            item("R5", true),
-        ];
-        let picked = pick_hero_items(vec![(w, resume())], recent);
-        assert_eq!(titles(&picked), ["W", "R1", "R2", "R3", "R4"]);
-        assert!(picked[0].1.is_some());
-        assert!(picked[1..].iter().all(|(_, r)| r.is_none()));
-    }
-
-    #[test]
-    fn skips_duplicates_and_titles_without_backdrop() {
-        let w = item("W", true);
-        let recent = vec![w.clone(), item("NoArt", false), item("R1", true)];
-        let picked = pick_hero_items(vec![(w, resume()), (item("W2", false), resume())], recent);
-        assert_eq!(titles(&picked), ["W", "R1"]);
-    }
-
-    #[test]
-    fn caps_titles_being_watched_so_new_additions_show() {
-        let watching = (0..5)
-            .map(|n| (item(&format!("W{n}"), true), resume()))
-            .collect();
-        let picked = pick_hero_items(watching, vec![item("R1", true), item("R2", true)]);
-        assert_eq!(titles(&picked), ["W0", "W1", "W2", "R1", "R2"]);
-    }
-
     #[test]
     fn resumable_window_matches_continue_watching_rail() {
         assert!(!is_resumable(5, 6000));
         assert!(is_resumable(3000, 6000));
         assert!(!is_resumable(5700, 6000));
         assert!(!is_resumable(300, 0));
-    }
-
-    #[test]
-    fn same_series_watched_twice_appears_once() {
-        let series = item("S", true);
-        let picked = pick_hero_items(vec![(series.clone(), resume()), (series, resume())], vec![]);
-        assert_eq!(titles(&picked), ["S"]);
     }
 
     #[test]

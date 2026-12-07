@@ -1619,6 +1619,47 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// Movies and series a user has started or finished, most recently watched first. An
+    /// episode counts for its series (each title appears once). Used to learn the user's
+    /// favourite genres for the home hero.
+    pub async fn list_watched_titles(&self, user_id: Uuid, limit: u32) -> CaramelResult<Vec<Uuid>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT title_id, MAX(last_watched_at) AS last_watched
+            FROM (
+                SELECT
+                    CASE
+                        WHEN m.kind IN ('movie', 'series') THEN m.id
+                        WHEN p.kind IN ('movie', 'series') THEN p.id
+                        WHEN g.kind IN ('movie', 'series') THEN g.id
+                    END AS title_id,
+                    wp.last_watched_at AS last_watched_at
+                FROM watch_progress wp
+                JOIN media_items m ON m.id = wp.media_item_id
+                LEFT JOIN media_items p ON p.id = m.parent_id
+                LEFT JOIN media_items g ON g.id = p.parent_id
+                WHERE wp.user_id = ?1 AND (wp.completed = 1 OR wp.position_seconds > 0)
+            )
+            WHERE title_id IS NOT NULL
+            GROUP BY title_id
+            ORDER BY last_watched DESC
+            LIMIT ?2
+            "#,
+        )
+        .bind(user_id.to_string())
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("title_id").map_err(map_sqlx_err)?;
+                parse_uuid(&id, "watch_progress.title_id")
+            })
+            .collect()
+    }
+
     /// List in-progress (not completed, `position_seconds > 0`) items for a user, most recent first.
     pub async fn list_continue_watching(
         &self,
