@@ -6,6 +6,7 @@ pub mod range;
 pub mod remux;
 pub mod stream;
 pub mod subtitles;
+pub mod trickplay;
 
 pub use headers::{
     compute_etag, compute_etag_from_parts, content_type_for_path, if_none_match_matches,
@@ -25,6 +26,11 @@ pub use remux::{
 };
 pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
 pub use subtitles::{SubtitleCue, read_text_subtitle_cues};
+pub use trickplay::{
+    DEFAULT_THUMBNAIL_WIDTH, ExtractedThumbnail, MAX_THUMBNAIL_WIDTH, MIN_THUMBNAIL_WIDTH,
+    TRICKPLAY_CACHE_CAPACITY, ThumbnailFormat, ThumbnailOptions, TrickplayCache, TrickplayCacheKey,
+    YuvColorSpace, extract_keyframe_thumbnail,
+};
 
 /// Playback strategy selected for a given client + media pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

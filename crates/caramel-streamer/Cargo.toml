@@ -9,11 +9,16 @@ axum.workspace = true
 caramel-core = { path = "../caramel-core" }
 caramel-probe = { path = "../caramel-probe" }
 dolby_vision.workspace = true
+fast_image_resize.workspace = true
 filmcraft-ac3.workspace = true
+image.workspace = true
 opus-pure.workspace = true
 symphonia.workspace = true
+rust_h264.workspace = true
+rust_h265.workspace = true
 tokio = { workspace = true, default-features = false, features = ["fs", "io-util", "rt", "sync"] }
 tokio-util.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

@@ -861,6 +861,201 @@ impl MkvIndex {
         Ok(out)
     }
 
+    /// Seeks directly to the nearest keyframe at or before `ts_ms` (or the first keyframe in
+    /// the file if `ts_ms` precedes the first cue) for `track_number`, reading ONLY that single
+    /// keyframe packet without scanning subsequent frames or other tracks.
+    pub fn read_nearest_keyframe<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        track_number: u64,
+        ts_ms: u64,
+    ) -> CaramelResult<Option<MkvFrame>> {
+        let Some(start_offset) = self.seek_offset_for_ms(ts_ms) else {
+            return Ok(None);
+        };
+        let Some(track) = self.tracks.iter().find(|t| t.track_number == track_number) else {
+            return Ok(None);
+        };
+        let kind = track.kind;
+        let prefix = track.header_strip_bytes.clone();
+        let default_dur = track.default_duration_ns;
+
+        seek_to(reader, start_offset)?;
+
+        // Bound cluster scan to avoid ever scanning a huge file if a cue is malformed.
+        const MAX_KEYFRAME_CLUSTERS: usize = 64;
+        for _ in 0..MAX_KEYFRAME_CLUSTERS {
+            let pos = reader.stream_position()?;
+            if pos >= self.segment_end {
+                break;
+            }
+            let Ok(header) = read_element_header(reader, self.segment_end) else {
+                break;
+            };
+            if header.id != ID_CLUSTER {
+                if header.id == ID_CUES {
+                    break;
+                }
+                match header.data_end(self.segment_end) {
+                    Some(end) if end > pos => {
+                        seek_to(reader, end)?;
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+
+            let cluster_end = header
+                .data_end(self.segment_end)
+                .unwrap_or(self.segment_end);
+            let mut cluster_ts: u64 = 0;
+
+            while reader.stream_position()? < cluster_end {
+                let sub_pos = reader.stream_position()?;
+                let Ok(sub) = read_element_header(reader, cluster_end) else {
+                    break;
+                };
+                if header.size.is_none()
+                    && matches!(
+                        sub.id,
+                        ID_CLUSTER | ID_CUES | ID_INFO | ID_TRACKS | ID_SEEK_HEAD
+                    )
+                {
+                    seek_to(reader, sub_pos)?;
+                    break;
+                }
+                let sub_end = sub.data_end(cluster_end).unwrap_or(cluster_end);
+                let len = sub_end.saturating_sub(sub.data_start);
+
+                match sub.id {
+                    ID_CLUSTER_TIMESTAMP if len <= 8 => {
+                        cluster_ts = read_uint(reader, len)?;
+                    }
+                    ID_SIMPLE_BLOCK => {
+                        if let Some(block) = self.read_block_if_track(reader, len, track_number)?
+                            && let Some(frame) = self.extract_keyframe_from_block(
+                                &block,
+                                cluster_ts,
+                                default_dur,
+                                None,
+                                track_number,
+                                kind,
+                                &prefix,
+                            )
+                        {
+                            return Ok(Some(frame));
+                        }
+                    }
+                    ID_BLOCK_GROUP => {
+                        let mut block = None;
+                        let mut duration = default_dur;
+                        let mut has_reference = false;
+                        while reader.stream_position()? < sub_end {
+                            let g_pos = reader.stream_position()?;
+                            let Ok(g) = read_element_header(reader, sub_end) else {
+                                break;
+                            };
+                            let g_end = g.data_end(sub_end).unwrap_or(sub_end);
+                            let g_len = g_end.saturating_sub(g.data_start);
+                            match g.id {
+                                ID_BLOCK => {
+                                    block =
+                                        self.read_block_if_track(reader, g_len, track_number)?;
+                                    if block.is_none() {
+                                        break;
+                                    }
+                                }
+                                ID_BLOCK_DURATION if g_len <= 8 => {
+                                    duration = Some(
+                                        read_uint(reader, g_len)?
+                                            .saturating_mul(self.timestamp_scale),
+                                    );
+                                }
+                                ID_REFERENCE_BLOCK => {
+                                    has_reference = true;
+                                }
+                                _ => {}
+                            }
+                            if g_end <= g_pos {
+                                break;
+                            }
+                            seek_to(reader, g_end)?;
+                        }
+                        if let Some(block) = block
+                            && let Some(frame) = self.extract_keyframe_from_block(
+                                &block,
+                                cluster_ts,
+                                duration,
+                                Some(!has_reference),
+                                track_number,
+                                kind,
+                                &prefix,
+                            )
+                        {
+                            return Ok(Some(frame));
+                        }
+                    }
+                    _ => {}
+                }
+
+                if sub_end <= sub_pos {
+                    break;
+                }
+                seek_to(reader, sub_end)?;
+            }
+
+            if header.size.is_some() {
+                seek_to(reader, cluster_end)?;
+            }
+        }
+
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_keyframe_from_block(
+        &self,
+        block: &[u8],
+        cluster_ts: u64,
+        duration_ns: Option<u64>,
+        block_group_keyframe: Option<bool>,
+        track_number: u64,
+        kind: TrackKind,
+        prefix: &[u8],
+    ) -> Option<MkvFrame> {
+        let (_, consumed) = read_slice_vint(block).ok()?;
+        if block.len() < consumed + 3 {
+            return None;
+        }
+        let rel = i16::from_be_bytes([block[consumed], block[consumed + 1]]);
+        let flags = block[consumed + 2];
+        let is_keyframe = block_group_keyframe.unwrap_or((flags & 0x80) != 0);
+        if !is_keyframe {
+            return None;
+        }
+        let ticks = (cluster_ts as i64).saturating_add(i64::from(rel)).max(0) as u64;
+        let pts_ns = ticks.saturating_mul(self.timestamp_scale);
+        let payload = &block[consumed + 3..];
+        let lacing = (flags >> 1) & 0x03;
+        let first_slice = if lacing == 0 {
+            payload
+        } else {
+            let slices = split_laced_frames(payload, lacing).ok()?;
+            *slices.first()?
+        };
+        let mut data = Vec::with_capacity(prefix.len() + first_slice.len());
+        data.extend_from_slice(prefix);
+        data.extend_from_slice(first_slice);
+        Some(MkvFrame {
+            track_number,
+            kind,
+            pts_ns,
+            duration_ns,
+            is_keyframe: true,
+            data,
+        })
+    }
+
     /// Reads a (Simple)Block body of `len` bytes if it belongs to `track_number`; otherwise
     /// reads only its track number and returns `None`.
     fn read_block_if_track<R: Read + Seek>(
