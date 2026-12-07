@@ -34,13 +34,14 @@ const GENRE_COLORS: Record<string, string> = {
   'tv movie': '#4A4F7A',
   war: '#4E5A34',
   western: '#8F5526',
-  // Themes read from the TMDB keywords (server `genres::THEMES`).
+  // Themes read from the TMDB keywords (server `genres::THEMES`); not in Kite, picked apart
+  // from the genre colours.
   samurai: '#9A2B2B',
   superheroes: '#2B4FA0',
   'true story': '#6B5B45',
   space: '#1E2F6B',
   dystopia: '#55504A',
-  anime: '#C0457A',
+  anime: '#7E4BB8',
 };
 
 /** Colours for a genre outside the TMDB list (a local .nfo can name anything). */

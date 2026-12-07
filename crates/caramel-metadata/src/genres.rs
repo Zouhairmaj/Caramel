@@ -140,9 +140,10 @@ pub fn genres_from_tmdb_with_keywords<S: AsRef<str>>(
     dedup_genres(names)
 }
 
-/// Keyword signals of one genre or theme. A keyword matches when it contains one of
-/// `contains`, or holds one of `words` as a whole word (`war` matches `civil war`, not
-/// `star wars` or `warrior`).
+/// Keyword signals of one genre or theme. A keyword matches when one of `contains` starts
+/// a word of it (`witch` matches `witch hunt`, not `switch`), or when it holds one of `words`
+/// as a whole word (`war` matches `civil war`, not `star wars` or `warrior`). A keyword
+/// holding one of `except` never counts (`custody battle` is not a battle).
 struct Signals {
     contains: &'static [&'static str],
     words: &'static [&'static str],
@@ -182,7 +183,14 @@ const FANTASY: Signals = Signals {
         "reincarnat",
     ],
     words: &["elf", "god", "gods", "ghost", "ghosts"],
-    except: &[],
+    except: &[
+        "demonstrat",
+        "ghost writer",
+        "ghostwriter",
+        "ghost town",
+        "playing god",
+        "god complex",
+    ],
 };
 
 const SCIENCE_FICTION: Signals = Signals {
@@ -218,7 +226,12 @@ const SCIENCE_FICTION: Signals = Signals {
         "nuclear war",
     ],
     words: &["alien", "aliens", "android", "androids"],
-    except: &[],
+    except: &[
+        "personal space",
+        "safe space",
+        "parking space",
+        "office space",
+    ],
 };
 
 const SUPERHERO: Signals = Signals {
@@ -255,12 +268,17 @@ const ACTION: Signals = Signals {
         "action hero",
     ],
     words: &[],
-    except: &[],
+    except: &[
+        "custody battle",
+        "legal battle",
+        "court battle",
+        "battle of the sexes",
+        "fight for custody",
+    ],
 };
 
 const ADVENTURE: Signals = Signals {
     contains: &[
-        "quest",
         "journey",
         "expedition",
         "treasure",
@@ -274,7 +292,7 @@ const ADVENTURE: Signals = Signals {
         "jungle",
         "lost world",
     ],
-    words: &[],
+    words: &["quest", "quests"],
     except: &[],
 };
 
@@ -283,7 +301,20 @@ const WAR: Signals = Signals {
         "battle", "soldier", "army", "military", "invasion", "siege", "warrior",
     ],
     words: &["war", "wartime"],
-    except: &["cold war"],
+    except: &[
+        "cold war",
+        "war on drugs",
+        "drug war",
+        "gang war",
+        "turf war",
+        "price war",
+        "class war",
+        "custody battle",
+        "legal battle",
+        "court battle",
+        "home invasion",
+        "battle of the sexes",
+    ],
 };
 
 /// Themes read from the keywords, in the order they are added after the genres.
@@ -364,22 +395,37 @@ pub const THEMES: [Theme; 6] = [
 fn signals(keywords: &[String], signals: &Signals) -> usize {
     keywords
         .iter()
-        .filter(|k| !signals.except.contains(&k.as_str()))
+        .filter(|k| !signals.except.iter().any(|e| k.contains(e)))
         .filter(|k| {
-            signals.contains.iter().any(|s| k.contains(s))
+            signals.contains.iter().any(|s| starts_a_word(k, s))
                 || k.split(|c: char| !c.is_alphanumeric())
                     .any(|w| signals.words.contains(&w))
         })
         .count()
 }
 
+/// Whether `pattern` appears in `text` at the start of a word.
+fn starts_a_word(text: &str, pattern: &str) -> bool {
+    text.match_indices(pattern).any(|(at, _)| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
+/// A half wins alone when the other has no signal, or when it has at least three times as
+/// many (The Witcher: 3 fantasy, 1 « mutant »). Closer counts keep both (Stranger Things).
 fn split_sci_fi_fantasy(keywords: &[String]) -> Vec<&'static str> {
     let fantasy = signals(keywords, &FANTASY);
     let science = signals(keywords, &SCIENCE_FICTION) + signals(keywords, &SUPERHERO);
-    match fantasy.cmp(&science) {
-        std::cmp::Ordering::Greater => vec!["Fantasy"],
-        std::cmp::Ordering::Less => vec!["Science Fiction"],
-        std::cmp::Ordering::Equal => vec!["Science Fiction", "Fantasy"],
+    let clearly = |winner: usize, loser: usize| winner > 0 && winner >= 3 * loser;
+    if clearly(fantasy, science) {
+        vec!["Fantasy"]
+    } else if clearly(science, fantasy) {
+        vec!["Science Fiction"]
+    } else {
+        vec!["Science Fiction", "Fantasy"]
     }
 }
 
@@ -598,6 +644,61 @@ mod tests {
         assert_eq!(
             with_keywords(&[(10768, "War & Politics")], &["star wars", "award"]),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn everyday_keywords_are_not_signals() {
+        // "switch", "controller", "demonstration", "personal space", "question"…
+        assert_eq!(
+            with_keywords(
+                &[(10765, "Sci-Fi & Fantasy"), (10759, "Action & Adventure")],
+                &[
+                    "body switch",
+                    "air traffic controller",
+                    "demonstration",
+                    "personal space",
+                    "question",
+                    "purchase",
+                    "firefighter",
+                    "custody battle",
+                    "ghost writer"
+                ]
+            ),
+            ["Science Fiction", "Fantasy", "Action", "Adventure"]
+        );
+        // A crime series: the war on drugs is not a war.
+        assert_eq!(
+            with_keywords(
+                &[(80, "Crime"), (10768, "War & Politics")],
+                &["drug cartel", "war on drugs", "gang war", "home invasion"]
+            ),
+            ["Crime"]
+        );
+    }
+
+    #[test]
+    fn close_counts_keep_both_halves() {
+        // Stranger Things (66732): 2 fantasy signals, 1 science fiction.
+        assert_eq!(
+            with_keywords(
+                &[(10765, "Sci-Fi & Fantasy")],
+                &[
+                    "supernatural",
+                    "supernatural horror",
+                    "parallel universe",
+                    "small town"
+                ]
+            ),
+            ["Science Fiction", "Fantasy"]
+        );
+        // The Witcher (71912): 3 fantasy signals against "mutant".
+        assert_eq!(
+            with_keywords(
+                &[(10765, "Sci-Fi & Fantasy")],
+                &["magic", "fantasy world", "dark fantasy", "mutant"]
+            ),
+            ["Fantasy"]
         );
     }
 

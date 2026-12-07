@@ -316,6 +316,12 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                                 { "id": 18, "name": "Drame" },
                                 { "id": 878, "name": "Science-Fiction" }
                             ],
+                            "keywords": {
+                                "keywords": [
+                                    { "id": 1, "name": "wormhole" },
+                                    { "id": 2, "name": "space travel" }
+                                ]
+                            },
                             "vote_average": 8.4,
                             "poster_path": "/interstellar_poster.jpg",
                             "backdrop_path": "/interstellar_backdrop.png",
@@ -548,7 +554,11 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
     assert_eq!(resolved.runtime_seconds, Some(169 * 60));
 
     // Genres by TMDB id: the same English names whatever the answer's language.
-    assert_eq!(resolved.genres, ["Adventure", "Drama", "Science Fiction"]);
+    // Movie keywords come as {"keywords": [...]}: the Space theme follows the genres.
+    assert_eq!(
+        resolved.genres,
+        ["Adventure", "Drama", "Science Fiction", "Space"]
+    );
 
     let saga = resolved.collection.as_ref().expect("collection extracted");
     assert_eq!(saga.tmdb_id, Some(999_001));
