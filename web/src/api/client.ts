@@ -10,6 +10,7 @@ import type {
   Collection,
   HeroItem,
   CreateLibraryPayload,
+  CreateUserPayload,
   LibraryFolder,
   MediaItem,
   MediaType,
@@ -45,11 +46,23 @@ export class ApiHttpError extends Error {
   }
 }
 
+/** The server's own error sentence (`{"error": "…"}`) from an [`ApiHttpError`], if any. */
+export function apiErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiHttpError) {
+    const body = err.message.replace(/^API \d+: /, '');
+    try {
+      const parsed = JSON.parse(body) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error;
+    } catch {
+      // Not JSON: fall through.
+    }
+  }
+  return fallback;
+}
+
 function isUnavailableError(err: unknown): boolean {
   return err instanceof ApiUnavailableError;
 }
-
-const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /** Set once any real Caramel API response arrives; the offline preview never sets it. */
 let realServerSeen = false;
@@ -88,10 +101,13 @@ function confirmSessionLost(): Promise<void> {
   return sessionCheck;
 }
 
-function isSessionLostCandidate(path: string, init: RequestInit | undefined, status: number): boolean {
+/**
+ * Since the whole library needs a session (reads included), any 401 outside `/auth/*` may
+ * mean the session ended (expired, password changed, account removed). `/auth/me` decides.
+ */
+function isSessionLostCandidate(path: string, status: number): boolean {
   if (status !== 401) return false;
-  if (path.startsWith('/auth/')) return false;
-  return WRITE_METHODS.has((init?.method ?? 'GET').toUpperCase());
+  return !path.startsWith('/auth/');
 }
 
 async function fetchJson<T>(
@@ -139,7 +155,7 @@ async function fetchJson<T>(
       }
       // Any HTTP error that is not "API missing" still came from a real Caramel server.
       realServerSeen = true;
-      if (isSessionLostCandidate(path, init, response.status)) {
+      if (isSessionLostCandidate(path, response.status)) {
         await confirmSessionLost();
       }
       throw new ApiHttpError(response.status, `API ${response.status}: ${detail}`);
@@ -510,6 +526,34 @@ export const caramelApi = {
       progressMap[episodeId ? `${mediaId}:${episodeId}` : mediaId] = progressSeconds;
       writeStored(STORAGE_KEY_PROGRESS, progressMap);
     }
+  },
+
+  /** Every account (admin only). The offline preview has just its own fake admin. */
+  async listUsers(): Promise<SessionUser[]> {
+    try {
+      return await fetchJson<SessionUser[]>('/users');
+    } catch (err) {
+      if (isUnavailableError(err) && (await isOfflinePreview())) return [previewSessionUser()];
+      throw err;
+    }
+  },
+
+  async createUser(payload: CreateUserPayload): Promise<SessionUser> {
+    return fetchJson<SessionUser>('/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteUser(id: string): Promise<void> {
+    await fetchJson<void>(`/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  async resetUserPassword(id: string, password: string): Promise<void> {
+    await fetchJson<void>(`/users/${encodeURIComponent(id)}/password`, {
+      method: 'PUT',
+      body: JSON.stringify({ password }),
+    });
   },
 
   async updatePassword(currentPassword: string, nextPassword: string): Promise<void> {

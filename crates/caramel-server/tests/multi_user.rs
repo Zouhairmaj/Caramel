@@ -75,7 +75,10 @@ async fn jellyfin_sign_in(app: &Router, username: &str, password: &str) -> (Stat
     let res = app.clone().oneshot(request).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 async fn jellyfin_get(app: &Router, uri: &str, token: &str) -> (StatusCode, Value) {
@@ -87,7 +90,10 @@ async fn jellyfin_get(app: &Router, uri: &str, token: &str) -> (StatusCode, Valu
     let res = app.clone().oneshot(request).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 async fn setup() -> (Router, Uuid) {
@@ -279,7 +285,11 @@ async fn library_is_private_without_a_session() {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {body}");
         // A forged or garbage token is no better.
         let (status, _) = send(&app, Method::GET, &uri, Some("e30.AAAA"), None).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} with a forged token");
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{uri} with a forged token"
+        );
     }
     let (status, _) = send(&app, Method::GET, "/api/v1/health", None, None).await;
     assert_eq!(status, StatusCode::OK);

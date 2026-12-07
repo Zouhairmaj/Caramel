@@ -1,6 +1,6 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { caramelApi } from './client';
-import type { CreateLibraryPayload, MediaType, OnboardingPayload } from './types';
+import type { CreateLibraryPayload, CreateUserPayload, MediaType, OnboardingPayload } from './types';
 
 export const queryKeys = {
   session: ['auth', 'session'] as const,
@@ -13,6 +13,7 @@ export const queryKeys = {
   homeDiscover: ['media', 'home-discover'] as const,
   libraries: ['libraries'] as const,
   metadataSettings: ['settings', 'metadata'] as const,
+  users: ['users'] as const,
 };
 
 export const statusQueryOptions = queryOptions({
@@ -220,5 +221,47 @@ export function useUpdateMetadataSettings() {
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.metadataSettings, data);
     },
+  });
+}
+
+export function useUsers(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.users,
+    queryFn: () => caramelApi.listUsers(),
+    enabled,
+  });
+}
+
+export function useCreateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: CreateUserPayload) => caramelApi.createUser(payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.users });
+    },
+  });
+}
+
+export function useDeleteUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => caramelApi.deleteUser(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.users });
+    },
+  });
+}
+
+export function useResetUserPassword() {
+  return useMutation({
+    mutationFn: ({ id, password }: { id: string; password: string }) =>
+      caramelApi.resetUserPassword(id, password),
+  });
+}
+
+export function useUpdatePassword() {
+  return useMutation({
+    mutationFn: ({ current, next }: { current: string; next: string }) =>
+      caramelApi.updatePassword(current, next),
   });
 }

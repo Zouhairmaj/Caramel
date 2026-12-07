@@ -158,9 +158,10 @@ export interface LibraryFolder {
   isScanning?: boolean;
 }
 
+/** The signed-in user as `/status` describes them (empty when nobody is signed in). */
 export interface AdminAccount {
   username: string;
-  role: 'Administrator';
+  role: 'Administrator' | 'Member' | '';
   createdAt: string;
 }
 
@@ -184,6 +185,13 @@ export interface SessionUser {
   role: 'admin' | 'member';
   created_at: string;
   updated_at: string;
+}
+
+export interface CreateUserPayload {
+  username: string;
+  displayName: string;
+  password: string;
+  role: 'admin' | 'member';
 }
 
 export interface OnboardingPayload {

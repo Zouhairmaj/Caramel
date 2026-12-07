@@ -122,8 +122,14 @@ mod tests {
             assert!(limiter.check_at("Alice", LOCAL, t0).is_none());
             limiter.record_failure_at("Alice", LOCAL, t0);
         }
-        assert!(limiter.check_at("alice", LOCAL, t0).is_some(), "case-insensitive");
-        assert!(limiter.check_at("bob", LOCAL, t0).is_none(), "loopback IP not blocked");
+        assert!(
+            limiter.check_at("alice", LOCAL, t0).is_some(),
+            "case-insensitive"
+        );
+        assert!(
+            limiter.check_at("bob", LOCAL, t0).is_none(),
+            "loopback IP not blocked"
+        );
         assert!(limiter.check_at("alice", LOCAL, t0 + WINDOW).is_none());
     }
 

@@ -79,7 +79,7 @@ impl AdminAccountDto {
             },
             None => Self {
                 username: String::new(),
-                role: "Administrator",
+                role: "",
                 created_at: String::new(),
             },
         }
