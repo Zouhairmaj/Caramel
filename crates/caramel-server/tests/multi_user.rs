@@ -469,3 +469,41 @@ async fn sign_ins_get_a_quick_503_when_password_checks_are_saturated() {
     let (status, body) = login(&build_router(state), "zouhair", ADMIN_PASSWORD).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn a_dropped_sign_in_keeps_its_slot_until_the_hash_finishes() {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    let mut state = AppState::for_tests(db);
+    state.password_checks = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+
+    // A client that hangs up mid-check: its future is dropped while Argon2 runs (unoptimised
+    // Argon2 takes far longer than the 20 ms we leave it to get going).
+    {
+        let attempt =
+            caramel_server::auth::password_sign_in(&state, "ghost", "some-password", None);
+        let started = async {
+            while state.password_checks.available_permits() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        tokio::select! {
+            _ = attempt => panic!("the password check finished before the client hung up"),
+            () = started => {}
+        }
+    }
+    assert_eq!(
+        state.password_checks.available_permits(),
+        0,
+        "the slot stays taken while the abandoned Argon2 check still runs"
+    );
+
+    let freed = async {
+        while state.password_checks.available_permits() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), freed)
+        .await
+        .expect("the slot comes back once the hash is done");
+}

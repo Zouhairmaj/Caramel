@@ -69,8 +69,12 @@ function Modal({
           'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
         ),
       );
-    // An autoFocus field may already hold focus; otherwise start on the first control.
-    if (!dialog.contains(document.activeElement)) (focusables()[0] ?? dialog).focus();
+    // Start on the field marked data-autofocus (React's autoFocus leaves no attribute),
+    // else on the first control.
+    if (!dialog.contains(document.activeElement)) {
+      const preferred = dialog.querySelector<HTMLElement>('[data-autofocus]');
+      (preferred ?? focusables()[0] ?? dialog).focus();
+    }
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -205,6 +209,7 @@ function AddProfileModal({ onClose }: { onClose: () => void }) {
             id="new-profile-name"
             type="text"
             autoFocus
+            data-autofocus
             value={displayName}
             onChange={(e) => onNameChange(e.target.value)}
             placeholder="Maman"

@@ -470,7 +470,7 @@ async fn argon2id_auth_and_users() {
 
     // Authenticate valid & invalid passwords
     let (authed, epoch) = db
-        .authenticate_user("zouhair", "super-secret-123")
+        .authenticate_user("zouhair", "super-secret-123", ())
         .await
         .expect("auth valid")
         .expect("should authenticate");
@@ -478,13 +478,13 @@ async fn argon2id_auth_and_users() {
     assert_eq!(epoch, 0, "a new account starts at session epoch 0");
 
     assert!(
-        db.authenticate_user("zouhair", "wrong-password")
+        db.authenticate_user("zouhair", "wrong-password", ())
             .await
             .expect("auth invalid")
             .is_none()
     );
     assert!(
-        db.authenticate_user("nobody", "super-secret-123")
+        db.authenticate_user("nobody", "super-secret-123", ())
             .await
             .expect("auth missing")
             .is_none()

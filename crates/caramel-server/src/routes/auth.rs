@@ -242,12 +242,13 @@ pub async fn update_password(
             }
         })?;
 
-    state
+    // Sign with the epoch this change produced, not one read later (another change may land).
+    let epoch = state
         .db
         .update_user_password(user.id, &payload.next_password)
-        .await?;
-
-    let token = issue_session_token(&state, &user).await?;
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("user account no longer exists"))?;
+    let token = sign_session_token(&user, epoch, &state.secret)?;
     let mut headers = HeaderMap::new();
     headers.insert(
         SET_COOKIE,

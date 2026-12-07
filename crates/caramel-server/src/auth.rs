@@ -5,6 +5,7 @@
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
@@ -259,7 +260,7 @@ pub async fn password_sign_in(
         .map_err(|wait| ApiError::too_many_requests(retry_message(wait)))?;
     let permit = match tokio::time::timeout(
         PASSWORD_CHECK_QUEUE_WAIT,
-        state.password_checks.acquire(),
+        Arc::clone(&state.password_checks).acquire_owned(),
     )
     .await
     {
@@ -273,9 +274,13 @@ pub async fn password_sign_in(
             ));
         }
     };
-    let outcome = state.db.authenticate_user(username, password).await;
-    drop(permit);
-    match outcome? {
+    // The permit rides along into the Argon2 task: it is released when the hash finishes,
+    // not when this future is dropped by a client that hung up.
+    match state
+        .db
+        .authenticate_user(username, password, permit)
+        .await?
+    {
         Some(found) => {
             state.login_limiter.succeeded(attempt);
             Ok(found)
