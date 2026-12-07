@@ -14,7 +14,8 @@ use caramel_core::{CaramelError, CaramelResult, MkvCuePoint};
 use crate::path::resolve_safe_media_path;
 use crate::remux::ac3::{Ac3Config, parse_access_unit};
 use crate::remux::audio_transcode::{
-    OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, source_window_ms, transcode_segment,
+    AudioSourceConfig, OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, source_window_ms,
+    transcode_segment,
 };
 use crate::remux::dolby_vision::{
     DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, DvSanitizeConfig, DvSanitizeTransform,
@@ -64,10 +65,14 @@ impl SourceIndex {
         }
     }
 
-    fn primary_audio_track(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
+    fn primary_audio_track(
+        &self,
+        dts_core_passthrough: bool,
+        night_mode: bool,
+    ) -> Option<&MkvTrack> {
         match self {
-            Self::Mkv(i) => i.primary_audio_track_with_dts(dts_core_passthrough),
-            Self::Mp4(i) => i.primary_audio_track_with_dts(dts_core_passthrough),
+            Self::Mkv(i) => i.primary_audio_track_with_options(dts_core_passthrough, night_mode),
+            Self::Mp4(i) => i.primary_audio_track_with_options(dts_core_passthrough, night_mode),
         }
     }
 
@@ -75,6 +80,7 @@ impl SourceIndex {
         &self,
         stream_index: Option<u32>,
         dts_core_passthrough: bool,
+        night_mode: bool,
     ) -> Option<&MkvTrack> {
         if let Some(idx) = stream_index {
             let tracks = match self {
@@ -84,12 +90,13 @@ impl SourceIndex {
             if let Some(track) = tracks.get(idx as usize)
                 && track.kind == caramel_core::TrackKind::Audio
                 && (track.codec.is_fmp4_compatible()
-                    || (dts_core_passthrough && track.codec == MkvCodec::Dts))
+                    || (dts_core_passthrough && track.codec == MkvCodec::Dts)
+                    || (night_mode && track.codec.is_night_mode_decodable()))
             {
                 return Some(track);
             }
         }
-        self.primary_audio_track(dts_core_passthrough)
+        self.primary_audio_track(dts_core_passthrough, night_mode)
     }
 
     fn cues(&self) -> &[CueEntry] {
@@ -262,6 +269,7 @@ pub struct HlsSegmentInfo {
 /// State of an active on-the-fly Opus audio conversion inside an [`HlsSession`].
 struct OpusAudioState {
     track_number: u64,
+    source: AudioSourceConfig,
     layout: OpusLayout,
     night_mode: bool,
 }
@@ -396,8 +404,14 @@ impl HlsSession {
             tracks.push(config);
             next_track_id += 1;
         }
-        if let Some(audio) = index.audio_track(audio_track, dts_core_passthrough) {
-            tracks.push(Fmp4TrackConfig::from_mkv_track(audio, next_track_id)?);
+        let mut audio_bit_depth: Option<u16> = None;
+        if let Some(audio) = index.audio_track(audio_track, dts_core_passthrough, night_mode) {
+            audio_bit_depth = audio.bit_depth;
+            tracks.push(Fmp4TrackConfig::from_mkv_track_with_transcode(
+                audio,
+                next_track_id,
+                night_mode,
+            )?);
         }
 
         if tracks.is_empty() {
@@ -419,24 +433,31 @@ impl HlsSession {
         let transcode_to_opus = audio_to_opus || night_mode;
         if let Some(audio) = tracks
             .iter_mut()
-            .find(|t| matches!(t.codec, MkvCodec::Ac3 | MkvCodec::Eac3))
+            .find(|t| t.kind == caramel_core::TrackKind::Audio && t.codec.is_night_mode_decodable())
         {
-            // Matroska carries no `dac3`/`dec3`: describe the real layout from the first
-            // syncframe, otherwise players assume stereo (5.1 shown as 2.0).
-            // If no syncframe is found early in the file, fall back to the container's
-            // channel count so the conversion still happens (decoding is per segment anyway).
-            let eac3 = audio.codec == MkvCodec::Eac3;
-            let ac3 =
-                probe_first_ac3_access_unit(path, &index, &segments, audio).unwrap_or_else(|| {
-                    Ac3Config::from_container(audio.channels, audio.sample_rate, eac3)
-                });
-            {
+            if matches!(audio.codec, MkvCodec::Ac3 | MkvCodec::Eac3) {
+                // Matroska carries no `dac3`/`dec3`: describe the real layout from the first
+                // syncframe, otherwise players assume stereo (5.1 shown as 2.0).
+                // If no syncframe is found early in the file, fall back to the container's
+                // channel count so the conversion still happens (decoding is per segment anyway).
+                let eac3 = audio.codec == MkvCodec::Eac3;
+                let ac3 = probe_first_ac3_access_unit(path, &index, &segments, audio)
+                    .unwrap_or_else(|| {
+                        Ac3Config::from_container(audio.channels, audio.sample_rate, eac3)
+                    });
                 if audio.codec_private.is_empty() {
                     audio.codec_private.clone_from(&ac3.specific_box);
                 }
                 audio.channels = ac3.channels;
-                supports_night_mode = ac3.sample_rate == OPUS_SAMPLE_RATE && ac3.channels >= 2;
-                if transcode_to_opus && ac3.sample_rate == OPUS_SAMPLE_RATE {
+                supports_night_mode = ac3.channels >= 1;
+                if night_mode || (transcode_to_opus && ac3.sample_rate == OPUS_SAMPLE_RATE) {
+                    let source = AudioSourceConfig {
+                        codec: audio.codec.clone(),
+                        codec_private: audio.codec_private.clone(),
+                        sample_rate: ac3.sample_rate,
+                        channels: ac3.channels,
+                        bit_depth: audio_bit_depth,
+                    };
                     let layout = if night_mode {
                         OpusLayout::stereo()
                     } else {
@@ -450,8 +471,37 @@ impl HlsSession {
                     audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
                     opus_audio = Some(OpusAudioState {
                         track_number: audio.mkv_track_number,
+                        source,
                         layout,
                         night_mode,
+                    });
+                }
+            } else {
+                // AAC (1–2 ch LC), FLAC, MP3, Vorbis, PCM, Opus: eligible for Night Mode 2.0 Opus DSP.
+                supports_night_mode = match audio.codec {
+                    MkvCodec::Aac => (1..=2).contains(&audio.channels),
+                    _ => audio.channels >= 1,
+                };
+                if night_mode && supports_night_mode {
+                    let source = AudioSourceConfig {
+                        codec: audio.codec.clone(),
+                        codec_private: audio.codec_private.clone(),
+                        sample_rate: audio.sample_rate,
+                        channels: audio.channels,
+                        bit_depth: audio_bit_depth,
+                    };
+                    let layout = OpusLayout::stereo();
+                    audio.codec = MkvCodec::Opus;
+                    audio.codec_private = layout.dops();
+                    audio.channels = u16::from(layout.channels);
+                    audio.sample_rate = OPUS_SAMPLE_RATE;
+                    audio.timescale = OPUS_SAMPLE_RATE;
+                    audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
+                    opus_audio = Some(OpusAudioState {
+                        track_number: audio.mkv_track_number,
+                        source,
+                        layout,
+                        night_mode: true,
                     });
                 }
             }
@@ -713,6 +763,7 @@ impl HlsSession {
             frames.extend(transcode_segment(
                 &source,
                 opus.track_number,
+                &opus.source,
                 &opus.layout,
                 seg.start_ms,
                 read_end_ms,

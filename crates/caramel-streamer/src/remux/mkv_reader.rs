@@ -84,7 +84,7 @@ const MAX_CUE_POINTS: usize = 200_000;
 /// Maximum clusters scanned when reading a segment range or building fallback index.
 const MAX_CLUSTERS_SCAN: usize = 200_000;
 
-/// Supported codec identifiers for fMP4 remuxing.
+/// Supported codec identifiers for fMP4 remuxing and pure-Rust Night Mode transcoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MkvCodec {
     H264,
@@ -94,8 +94,20 @@ pub enum MkvCodec {
     Eac3,
     /// DTS / DTS-HD MA / DTS:X (muxed as pure DTS Core `dtsc` only when explicitly enabled).
     Dts,
-    /// Opus produced by the server-side audio conversion (never read from an MKV track).
+    /// Opus (both read from MKV/MP4 for Night Mode and produced by server-side audio conversion).
     Opus,
+    /// FLAC lossless audio (`A_FLAC` / `fLaC`) — decoded in pure Rust for Night Mode.
+    Flac,
+    /// MPEG-1/2 Audio Layer 3 (`A_MPEG/L3` / `.mp3` / `mp4a`) — decoded in pure Rust for Night Mode.
+    Mp3,
+    /// Ogg Vorbis (`A_VORBIS`) — decoded in pure Rust for Night Mode.
+    Vorbis,
+    /// Uncompressed little-endian integer PCM (`A_PCM/INT/LIT`) — decoded in pure Rust for Night Mode.
+    PcmIntLe,
+    /// Uncompressed big-endian integer PCM (`A_PCM/INT/BIG`) — decoded in pure Rust for Night Mode.
+    PcmIntBe,
+    /// Uncompressed IEEE 754 floating-point PCM (`A_PCM/FLOAT/IEEE`) — decoded in pure Rust for Night Mode.
+    PcmFloatLe,
     Other(String),
 }
 
@@ -109,6 +121,13 @@ impl MkvCodec {
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
             "A_DTS" => Self::Dts,
+            "A_OPUS" => Self::Opus,
+            "A_FLAC" => Self::Flac,
+            "A_MPEG/L3" => Self::Mp3,
+            "A_VORBIS" => Self::Vorbis,
+            "A_PCM/INT/LIT" => Self::PcmIntLe,
+            "A_PCM/INT/BIG" => Self::PcmIntBe,
+            "A_PCM/FLOAT/IEEE" => Self::PcmFloatLe,
             other if other.starts_with("A_AAC/") => Self::Aac,
             other if other.starts_with("A_DTS/") => Self::Dts,
             other => Self::Other(other.to_string()),
@@ -126,6 +145,24 @@ impl MkvCodec {
     /// Returns `true` if this codec can be muxed into CMAF/fMP4 given `dts_core_passthrough`.
     pub fn is_fmp4_compatible_with_dts(&self, dts_core_passthrough: bool) -> bool {
         self.is_fmp4_compatible() || (dts_core_passthrough && matches!(self, Self::Dts))
+    }
+
+    /// Returns `true` if this audio codec can be decoded in pure Rust by the Night Mode pipeline
+    /// (`CAR-89`: AC-3, E-AC-3, AAC, FLAC, MP3, Vorbis, PCM, Opus).
+    pub fn is_night_mode_decodable(&self) -> bool {
+        matches!(
+            self,
+            Self::Ac3
+                | Self::Eac3
+                | Self::Aac
+                | Self::Flac
+                | Self::Mp3
+                | Self::Vorbis
+                | Self::Opus
+                | Self::PcmIntLe
+                | Self::PcmIntBe
+                | Self::PcmFloatLe
+        )
     }
 }
 
@@ -493,19 +530,25 @@ impl MkvIndex {
 
     /// Returns the primary fMP4-compatible audio track, optionally allowing DTS Core (`dtsc`).
     pub fn primary_audio_track_with_dts(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
+        self.primary_audio_track_with_options(dts_core_passthrough, false)
+    }
+
+    /// Returns the primary audio track eligible for HLS remuxing, optionally allowing DTS Core
+    /// (`dtsc`) passthrough or any pure-Rust Night Mode decodable audio codec.
+    pub fn primary_audio_track_with_options(
+        &self,
+        dts_core_passthrough: bool,
+        night_mode: bool,
+    ) -> Option<&MkvTrack> {
+        let eligible = |t: &&MkvTrack| {
+            t.kind == TrackKind::Audio
+                && (t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                    || (night_mode && t.codec.is_night_mode_decodable()))
+        };
         self.tracks
             .iter()
-            .find(|t| {
-                t.kind == TrackKind::Audio
-                    && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
-                    && t.is_default
-            })
-            .or_else(|| {
-                self.tracks.iter().find(|t| {
-                    t.kind == TrackKind::Audio
-                        && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
-                })
-            })
+            .find(|t| eligible(t) && t.is_default)
+            .or_else(|| self.tracks.iter().find(eligible))
     }
 
     /// Finds the best cluster byte offset to start reading for `start_ms`.
