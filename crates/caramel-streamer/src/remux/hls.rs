@@ -18,7 +18,8 @@ use crate::remux::audio_transcode::{
 };
 use crate::remux::dolby_vision::DvProfile7To81Transform;
 use crate::remux::fmp4::{
-    Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment, build_media_segment,
+    DolbyVisionHlsSignal, Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment,
+    build_media_segment, dolby_vision_hls_signal,
 };
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
 use crate::remux::mp4_reader::{Mp4Index, looks_like_mp4};
@@ -374,18 +375,46 @@ impl HlsSession {
             .map(|v| format!(",RESOLUTION={}x{}", v.width, v.height))
             .unwrap_or_default();
 
+        // Dolby Vision that an HDR10 / HLG decoder can also play (profile 8, after the
+        // transform if there is one) is announced as Apple's HLS specification and Jellyfin
+        // do: the base HEVC codec in CODECS, Dolby Vision in SUPPLEMENTAL-CODECS. A player
+        // with a Dolby Vision decoder then uses it; any other one plays the HDR base layer.
+        let dolby_vision_attr = self
+            .output_dolby_vision_signal()
+            .map(|dv| {
+                format!(
+                    ",SUPPLEMENTAL-CODECS=\"{}\",VIDEO-RANGE={}",
+                    dv.supplemental_codecs, dv.video_range
+                )
+            })
+            .unwrap_or_default();
+
         let mut out = String::with_capacity(256);
         out.push_str("#EXTM3U\n");
         out.push_str("#EXT-X-VERSION:7\n");
         out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
         let _ = writeln!(
             out,
-            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{resolution_attr},CODECS=\"{codecs}\""
+            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}{resolution_attr},CODECS=\"{codecs}\"{dolby_vision_attr}"
         );
         out.push_str(media_playlist_uri);
         out.push_str(self.uri_query());
         out.push('\n');
         out
+    }
+
+    /// How the Dolby Vision video track, as this session outputs it, is announced in HLS.
+    fn output_dolby_vision_signal(&self) -> Option<DolbyVisionHlsSignal> {
+        let video = self
+            .tracks
+            .iter()
+            .find(|t| t.kind == caramel_core::TrackKind::Video)?;
+        let source = video.dv_config.clone()?;
+        let output = self
+            .transform
+            .transform_codec_config(caramel_core::TrackKind::Video, source)
+            .ok()?;
+        dolby_vision_hls_signal(&output)
     }
 
     /// Returns `true` when this session converts its primary audio track to Opus.

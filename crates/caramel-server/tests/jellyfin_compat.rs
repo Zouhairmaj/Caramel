@@ -1522,8 +1522,13 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     assert_eq!(status, StatusCode::OK);
     let info: Value = serde_json::from_slice(&body).unwrap();
     let src = &info["MediaSources"][0];
+    // Same three flags as Jellyfin 10.11 for an HLS stream. `SupportsDirectStream: true`
+    // with an HLS URL made Jellyfin for Android TV restart playback in a loop.
     assert_eq!(src["SupportsDirectPlay"], false);
-    assert_eq!(src["SupportsDirectStream"], true);
+    assert_eq!(src["SupportsDirectStream"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    // The one audio track the HLS stream carries.
+    assert_eq!(src["DefaultAudioStreamIndex"], 1);
     assert_eq!(src["TranscodingSubProtocol"], "hls");
     assert_eq!(src["TranscodingContainer"], "mp4");
     let transcoding_url = src["TranscodingUrl"]
@@ -1566,7 +1571,8 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     assert_eq!(status, StatusCode::OK);
     let info: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], false);
-    assert_eq!(info["MediaSources"][0]["SupportsDirectStream"], true);
+    assert_eq!(info["MediaSources"][0]["SupportsDirectStream"], false);
+    assert_eq!(info["MediaSources"][0]["SupportsTranscoding"], true);
 
     // 4. Unauthenticated /Videos/{id}/hls/master.m3u8 without tag is refused (401).
     let (status, _) = send(
@@ -1578,4 +1584,65 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 5. A 4K Blu-ray remux: TrueHD by default, then its AC-3 companion. The HLS stream
+    //    carries the AC-3 track, and the answer names that track.
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Audio {
+            t.codec = "truehd".to_owned();
+            t.is_default = true;
+        }
+        if t.kind == TrackKind::Subtitle {
+            t.stream_index = 3;
+        }
+    }
+    let mut ac3 = track(fx.movie_file, 2, TrackKind::Audio, "ac3");
+    ac3.is_default = false;
+    tracks.push(ac3);
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(android_tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["DefaultAudioStreamIndex"], 2);
+
+    // 6. Only audio the remux cannot copy (TrueHD alone): the HLS stream would be silent,
+    //    so the file stays on Direct Play.
+    tracks.retain(|t| t.codec != "ac3");
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(android_tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], true);
+    assert_eq!(src["SupportsTranscoding"], false);
+    assert!(src.get("TranscodingUrl").is_none());
 }

@@ -19,6 +19,7 @@ use super::items::load_media;
 use super::parse_id;
 use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticket};
 use crate::error::{ApiError, ApiResult};
+use crate::playback::hls_audio_track;
 use crate::routes::stream::stream_impl;
 use crate::state::AppState;
 
@@ -125,7 +126,8 @@ pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
     false
 }
 
-/// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item, Direct Play only.
+/// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item: Direct Play, or the
+/// HLS remux for a Dolby Vision Profile 7 file the client cannot decode.
 pub async fn playback_info(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
@@ -169,11 +171,25 @@ pub async fn playback_info(
             let is_dv_p7 = tracks.iter().any(|t| {
                 t.media_file_id == f.id && t.kind == TrackKind::Video && t.dv_profile == Some(7)
             });
-            if rejects_dv_p7 && is_mkv && is_dv_p7 {
+            // The remux copies one audio track; a file whose only audio it cannot copy
+            // (TrueHD, DTS) would play silent, so that one stays on Direct Play.
+            let remux_audio = hls_audio_track(f.id, &tracks);
+            let has_audio = tracks
+                .iter()
+                .any(|t| t.media_file_id == f.id && t.kind == TrackKind::Audio);
+            if rejects_dv_p7 && is_mkv && is_dv_p7 && (remux_audio.is_some() || !has_audio) {
                 // Client DeviceProfile rejects Dolby Vision Profile 7 (DOVIWithEL): serve our
                 // zero-transcode pure-Rust DV P7 -> 8.1 CMAF/HLS remux instead of raw MKV.
+                //
+                // Announced exactly as Jellyfin 10.11 announces an HLS stream
+                // (`MediaInfoHelper.SetDeviceSpecificData`): no Direct Play, no Direct Stream,
+                // transcoding with a `TranscodingUrl`. Jellyfin never pairs
+                // `SupportsDirectStream` with an HLS URL, and Jellyfin for Android TV cannot
+                // play that pair: it treats the stream as a file, fails to find the audio
+                // track it wants among the HLS tracks and restarts playback, forever.
                 dto.supports_direct_play = false;
-                dto.supports_direct_stream = true;
+                dto.supports_direct_stream = false;
+                dto.supports_transcoding = true;
                 dto.transcoding_url = Some(format!(
                     "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}",
                     jf_id(item.id),
@@ -181,6 +197,11 @@ pub async fn playback_info(
                 ));
                 dto.transcoding_sub_protocol = "hls";
                 dto.transcoding_container = Some("mp4");
+                // The stream holds a single audio track: name it, as Jellyfin does, so the
+                // player shows the right one and does not try to switch to another.
+                if let Some(audio) = remux_audio {
+                    dto.default_audio_stream_index = Some(audio.stream_index);
+                }
             }
             dto
         })
