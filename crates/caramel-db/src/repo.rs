@@ -580,6 +580,53 @@ impl Database {
         let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
         let lib_id = library_id.to_string();
 
+        // An empty movie can be a duplicate left by older builds of the same TMDB title as a
+        // file-backed movie. Carry its watch progress and collection membership over before
+        // deleting it, so the user keeps them.
+        sqlx::query(
+            r#"
+            INSERT INTO watch_progress
+                (user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at)
+            SELECT wp.user_id, t.id, wp.position_seconds, wp.duration_seconds, wp.completed, wp.last_watched_at
+            FROM watch_progress wp
+            JOIN media_items o ON o.id = wp.media_item_id
+            JOIN media_items t ON t.library_id = o.library_id AND t.kind = 'movie'
+                AND t.id <> o.id AND t.tmdb_id = o.tmdb_id
+            WHERE o.library_id = ?1 AND o.kind = 'movie' AND o.tmdb_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = o.id)
+              AND EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = t.id)
+            ORDER BY wp.last_watched_at ASC
+            ON CONFLICT (user_id, media_item_id) DO UPDATE SET
+                position_seconds = excluded.position_seconds,
+                duration_seconds = excluded.duration_seconds,
+                completed = MAX(watch_progress.completed, excluded.completed),
+                last_watched_at = excluded.last_watched_at
+            WHERE excluded.last_watched_at > watch_progress.last_watched_at
+            "#,
+        )
+        .bind(&lib_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        sqlx::query(
+            r#"
+            INSERT OR IGNORE INTO collection_items (collection_id, media_item_id, position, added_at)
+            SELECT ci.collection_id, t.id, ci.position, ci.added_at
+            FROM collection_items ci
+            JOIN media_items o ON o.id = ci.media_item_id
+            JOIN media_items t ON t.library_id = o.library_id AND t.kind = 'movie'
+                AND t.id <> o.id AND t.tmdb_id = o.tmdb_id
+            WHERE o.library_id = ?1 AND o.kind = 'movie' AND o.tmdb_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = o.id)
+              AND EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = t.id)
+            "#,
+        )
+        .bind(&lib_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
         let leaf = sqlx::query(
             r#"
             DELETE FROM media_items

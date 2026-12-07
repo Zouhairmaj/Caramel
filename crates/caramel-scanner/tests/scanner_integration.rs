@@ -493,3 +493,55 @@ async fn concurrent_scans_of_one_library_do_not_duplicate_items() {
     assert_eq!(items.len(), 8, "items: {items:?}");
     assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 8);
 }
+
+/// NAS case after upgrade: an older build left an empty duplicate (same TMDB id) that holds
+/// the watch progress. Pruning it must carry the progress over to the movie that has the file.
+#[tokio::test]
+async fn pruning_an_empty_duplicate_keeps_its_watch_progress() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    write_fixture(root, "Avatar.Fire.And.Ash.2025.2160p.REMUX.mkv", &mkv);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    scan_library(&db, &library).await.expect("initial scan");
+
+    let mut kept = db.list_library_media_items(library.id).await.unwrap()[0].clone();
+    kept.title = "Avatar: Fire and Ash".to_owned();
+    kept.tmdb_id = Some(83533);
+    db.upsert_media_item(&kept).await.unwrap();
+    let mut empty = kept.clone();
+    empty.id = uuid::Uuid::new_v4();
+    db.upsert_media_item(&empty).await.unwrap();
+
+    let user = db
+        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .await
+        .unwrap();
+    db.upsert_watch_progress(&caramel_core::WatchProgress {
+        user_id: user.id,
+        media_item_id: empty.id,
+        position_seconds: 1200,
+        duration_seconds: 11880,
+        completed: false,
+        last_watched_at: chrono::Utc::now(),
+    })
+    .await
+    .unwrap();
+
+    scan_library(&db, &library).await.expect("cleanup scan");
+
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, kept.id);
+    let progress = db
+        .get_watch_progress(user.id, kept.id)
+        .await
+        .unwrap()
+        .expect("progress carried over");
+    assert_eq!(progress.position_seconds, 1200);
+}
