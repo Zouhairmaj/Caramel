@@ -431,10 +431,10 @@ impl HlsSession {
         let mut opus_audio = None;
         let mut supports_night_mode = false;
         let transcode_to_opus = audio_to_opus || night_mode;
-        if let Some(audio) = tracks
-            .iter_mut()
-            .find(|t| t.kind == caramel_core::TrackKind::Audio && t.codec.is_night_mode_decodable())
-        {
+        if let Some(audio) = tracks.iter_mut().find(|t| {
+            t.kind == caramel_core::TrackKind::Audio
+                && (t.codec.is_night_mode_decodable() || t.codec.needs_opus_conversion())
+        }) {
             if matches!(audio.codec, MkvCodec::Ac3 | MkvCodec::Eac3) {
                 // Matroska carries no `dac3`/`dec3`: describe the real layout from the first
                 // syncframe, otherwise players assume stereo (5.1 shown as 2.0).

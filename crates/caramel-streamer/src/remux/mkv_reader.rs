@@ -158,14 +158,14 @@ impl MkvCodec {
     }
 
     /// Returns `true` if this audio codec can be decoded in pure Rust by the Night Mode pipeline
-    /// (`CAR-89`: AC-3, E-AC-3, DTS Core, TrueHD, AAC, FLAC, MP3, Vorbis, PCM, Opus).
+    /// (`CAR-89`: AC-3, E-AC-3, AAC, FLAC, MP3, Vorbis, PCM, Opus). DTS and TrueHD are decodable
+    /// too ([`Self::needs_opus_conversion`]) but are only picked as a last resort, so turning
+    /// Night Mode on keeps a cheaper compatibility track when the file has one.
     pub fn is_night_mode_decodable(&self) -> bool {
         matches!(
             self,
             Self::Ac3
                 | Self::Eac3
-                | Self::Dts
-                | Self::TrueHd
                 | Self::Aac
                 | Self::Flac
                 | Self::Mp3
@@ -535,7 +535,7 @@ impl MkvIndex {
             })
     }
 
-    /// Returns the primary fMP4-compatible audio track, if any.
+    /// Returns the primary audio track for HLS (fMP4-compatible, else DTS or TrueHD to convert).
     pub fn primary_audio_track(&self) -> Option<&MkvTrack> {
         self.primary_audio_track_with_dts(false)
     }
@@ -546,7 +546,8 @@ impl MkvIndex {
     }
 
     /// Returns the primary audio track eligible for HLS remuxing, optionally allowing DTS Core
-    /// (`dtsc`) passthrough or any pure-Rust Night Mode decodable audio codec.
+    /// (`dtsc`) passthrough or any pure-Rust Night Mode decodable audio codec. When none is
+    /// eligible, falls back to a DTS or TrueHD track, which is converted to Opus.
     pub fn primary_audio_track_with_options(
         &self,
         dts_core_passthrough: bool,

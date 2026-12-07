@@ -602,6 +602,11 @@ impl DtsCoreBackend {
         if layout.lfeon {
             planes.push(lfe);
         }
+        // The downmix indexes every plane up to the first one's length.
+        let length = planes.first().map_or(samples, Vec::len);
+        for plane in &mut planes {
+            plane.resize(length, 0);
+        }
         let chans = order
             .iter()
             .map(|&i| {
@@ -679,7 +684,7 @@ impl TrueHdBackend {
             let channels = decoded.channel_count.min(16);
             if planes.len() != channels {
                 // First access unit, or a layout change inside this packet: keep the latest.
-                planes = vec![Vec::new(); channels];
+                planes = vec![Vec::with_capacity(decoded.sample_length * frames.len()); channels];
             }
             sample_rate = decoded.sampling_frequency;
             let length = decoded.sample_length.min(decoded.pcm_data.len());
@@ -1248,12 +1253,18 @@ pub fn transcode_segment(
             // Gap in the source timeline: keep it as silence so the grid stays in sync.
             let gap = (at - cursor) as usize * ch;
             raw_pcm.resize(raw_pcm.len() + gap, 0.0);
-        } else {
+        } else if source.timeline_origin_ns.is_some() {
             rounding.push(at as i64 - cursor as i64);
         }
         grid_unit = if source.codec == MkvCodec::TrueHd {
-            // TrueHD access units last 1/1200 s; a Matroska block may hold several of them.
-            u64::from(active_sr / 1200)
+            // A TrueHD access unit holds 40 samples at 44.1 / 48 kHz, 80 at 88.2 / 96 kHz…;
+            // a Matroska block may hold several of them.
+            let base = if active_sr.is_multiple_of(44_100) {
+                44_100
+            } else {
+                48_000
+            };
+            40 * u64::from(active_sr) / base
         } else {
             frame_samples
         };
