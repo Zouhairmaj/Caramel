@@ -3,6 +3,21 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.0 bêta 2 — 2026-12-08 — Les vidéos que le navigateur ne lit pas passent enfin, les films AV1 et VP9, et un nouveau look
+
+Quand le navigateur ne sait pas lire la vidéo d'un film, Caramel la convertit maintenant à la volée, sans FFmpeg. Les films AV1 et VP9 se lisent sans conversion, le bouton Retour va là où on l'attend, et Caramel change de look.
+
+### Nouveautés
+
+- Conversion vidéo de secours : quand le navigateur ne sait pas lire la vidéo d'un film (MPEG-2 de DVD, H.264 10 bits, HEVC dans Firefox, AV1 ou VP9 sur les vieux appareils), le lecteur web demande à Caramel de la convertir en H.264 à la volée, toujours sans FFmpeg. Elle est limitée au 720p sur un ordinateur ou un NAS Intel, et au 480p sur un NAS ARM comme le DS223j, qui ne convertit pas les films 4K. Un seul morceau de vidéo est converti à la fois, et les films que votre navigateur sait lire ne sont jamais convertis. (#137)
+- Les films AV1 et VP9 en MKV et MP4 se lisent dans le lecteur web sans conversion. Quand un appareil ne peut vraiment pas lire une vidéo, le lecteur le dit au lieu de rester noir. (#135)
+- Un nouveau look : nouveau logo et nouvelles icônes dans l'app web, la barre des menus, le Centre de paquets Synology et l'onglet du navigateur, et une nouvelle bannière dans le README. (#138)
+
+### Améliorations
+
+- Retour remonte à la page d'où vous venez : fiche film → lecteur → Retour → fiche film → Retour ramène maintenant à la liste au lieu de relancer le film. Échap dans le lecteur revient à la fiche, et le bouton Retour a le même style partout. (#136)
+- « TV Shows » s'appelle maintenant « Series » partout dans l'app web. (#136)
+
 ## 0.3.0 bêta 1 — 2026-12-08 — Sous-titres Blu-ray et animes stylés dans le navigateur, et fiches série justes
 
 Le lecteur web affiche maintenant les sous-titres image des Blu-ray et les sous-titres ASS stylés avec leurs propres polices, et les fiches série décrivent les vrais fichiers de leurs épisodes.
