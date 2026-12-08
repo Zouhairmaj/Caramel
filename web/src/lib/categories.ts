@@ -141,7 +141,7 @@ export function buildCategories(items: MediaItem[]): Category[] {
   });
 }
 
-/** The best rated titles of a genre, for the three posters of its page banner. */
+/** The best rated titles of a genre, for the posters of its page banner. */
 export function topCategoryItems(items: MediaItem[], limit = 3): MediaItem[] {
   return [...items].sort(compareForPoster).slice(0, limit);
 }
