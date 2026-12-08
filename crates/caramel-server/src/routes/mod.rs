@@ -2,6 +2,7 @@
 
 pub mod artwork;
 pub mod auth;
+pub mod filesystem;
 pub mod hero;
 pub mod hls;
 pub mod libraries;

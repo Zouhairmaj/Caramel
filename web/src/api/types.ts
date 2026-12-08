@@ -289,3 +289,17 @@ export function formatRemaining(durationSeconds: number, progressSeconds: number
 export interface HeroItem extends MediaItem {
   resume?: HeroResume;
 }
+
+/** One folder on the Caramel server, offered by the folder picker. */
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+}
+
+/** `GET /api/v1/filesystem/directories`: the roots (path null) or the subfolders of a folder. */
+export interface DirectoryListing {
+  path: string | null;
+  parent: string | null;
+  directories: DirectoryEntry[];
+  truncated: boolean;
+}
