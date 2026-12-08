@@ -70,7 +70,7 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
       <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
 
       {/* Text block centered between the navbar and the first rail. */}
-      <div className="relative flex h-full w-full flex-col justify-center px-6 pt-[80px] pb-[40px] md:px-12">
+      <div className="relative flex h-full w-full flex-col justify-center px-6 pt-[128px] md:pt-[80px] pb-[40px] md:px-12">
         <HeroSlide key={hero.id} hero={hero} />
 
         {count > 1 && (

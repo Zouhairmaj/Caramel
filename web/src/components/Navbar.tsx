@@ -79,7 +79,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
               <Link
                 key={item.to}
                 to={item.to}
-                className={`flex h-[34px] items-center rounded-[17px] px-3 text-[14px] sm:px-4 whitespace-nowrap transition ${
+                className={`flex h-[34px] items-center rounded-[17px] px-2 text-[13px] whitespace-nowrap sm:px-4 sm:text-[14px] transition ${
                   active
                     ? 'bg-white/[0.14] font-semibold text-white'
                     : 'font-medium text-white/[0.72] hover:text-white'
