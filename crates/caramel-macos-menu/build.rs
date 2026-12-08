@@ -28,15 +28,26 @@ fn main() {
     let lib = out.join("libcaramel_menu_swift.a");
 
     let mut cmd = Command::new(&swiftc);
-    cmd.args(["-parse-as-library", "-emit-library", "-static", "-module-name", "CaramelMenu"])
-        .args(["-target", &format!("{arch}-apple-macos{min_os}")])
-        .args(["-sdk", &sdk])
-        .arg(if profile_release { "-O" } else { "-Onone" })
-        .arg("-o")
-        .arg(&lib)
-        .arg("swift/CaramelMenu.swift");
-    let status = cmd.status().unwrap_or_else(|e| panic!("failed to run swiftc: {e}"));
-    assert!(status.success(), "swiftc failed to compile swift/CaramelMenu.swift");
+    cmd.args([
+        "-parse-as-library",
+        "-emit-library",
+        "-static",
+        "-module-name",
+        "CaramelMenu",
+    ])
+    .args(["-target", &format!("{arch}-apple-macos{min_os}")])
+    .args(["-sdk", &sdk])
+    .arg(if profile_release { "-O" } else { "-Onone" })
+    .arg("-o")
+    .arg(&lib)
+    .arg("swift/CaramelMenu.swift");
+    let status = cmd
+        .status()
+        .unwrap_or_else(|e| panic!("failed to run swiftc: {e}"));
+    assert!(
+        status.success(),
+        "swiftc failed to compile swift/CaramelMenu.swift"
+    );
 
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=caramel_menu_swift");
@@ -57,5 +68,8 @@ fn xcrun(args: &[&str]) -> String {
         .output()
         .unwrap_or_else(|e| panic!("xcrun not found (install the Xcode Command Line Tools): {e}"));
     assert!(output.status.success(), "xcrun {args:?} failed");
-    String::from_utf8(output.stdout).expect("xcrun output").trim().to_owned()
+    String::from_utf8(output.stdout)
+        .expect("xcrun output")
+        .trim()
+        .to_owned()
 }

@@ -37,12 +37,12 @@ use crate::tray::{
     TrayError, TrayRuntimeConfig, TrayServer, TrayStatus, copy_to_clipboard, open_in_browser,
     open_path,
 };
+use crate::tray_panel::{
+    MissingFolder, NowPlaying, PanelAction, PanelLibrary, PanelPhase, PanelState, RELEASES_URL,
+    TrayIconKind, episode_subtitle, lan_ip, local_url, missing_folders, percent,
+};
 #[cfg(target_os = "windows")]
 use crate::tray_panel::{PANEL_WIDTH, panel_page};
-use crate::tray_panel::{
-    MissingFolder, NowPlaying, PanelAction, PanelLibrary, PanelPhase, PanelState,
-    RELEASES_URL, TrayIconKind, episode_subtitle, lan_ip, local_url, missing_folders, percent,
-};
 
 /// How often the panel data (counts, now playing, folders, network) is refreshed.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
@@ -138,16 +138,16 @@ pub fn run(
     // if the drawn panel (left click) cannot be shown.
     #[cfg(target_os = "windows")]
     let builder = {
-    let fallback_menu = Menu::new();
-    fallback_menu
-        .append_items(&[
-            &MenuItem::with_id("open_ui", "Open Caramel", true, None),
-            &MenuItem::with_id("scan_all", "Scan All Libraries", true, None),
-            &MenuItem::with_id("show_logs", "Show Logs", true, None),
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("quit", "Quit Caramel", true, None),
-        ])
-        .map_err(|err| TrayError::Init(format!("failed to build the fallback menu: {err}")))?;
+        let fallback_menu = Menu::new();
+        fallback_menu
+            .append_items(&[
+                &MenuItem::with_id("open_ui", "Open Caramel", true, None),
+                &MenuItem::with_id("scan_all", "Scan All Libraries", true, None),
+                &MenuItem::with_id("show_logs", "Show Logs", true, None),
+                &PredefinedMenuItem::separator(),
+                &MenuItem::with_id("quit", "Quit Caramel", true, None),
+            ])
+            .map_err(|err| TrayError::Init(format!("failed to build the fallback menu: {err}")))?;
         builder
             .with_menu(Box::new(fallback_menu))
             .with_menu_on_left_click(false)
@@ -166,7 +166,9 @@ pub fn run(
             }
         });
         if !attached {
-            return Err(TrayError::Init("the menu bar item has no status item".to_owned()));
+            return Err(TrayError::Init(
+                "the menu bar item has no status item".to_owned(),
+            ));
         }
         caramel_macos_menu::update(&state.to_json());
     }

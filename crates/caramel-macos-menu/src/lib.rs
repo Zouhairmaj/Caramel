@@ -36,7 +36,9 @@ extern "C" fn on_action(raw: *const c_char) {
         return;
     }
     // SAFETY: Swift passes a NUL-terminated UTF-8 string that lives for the whole call.
-    let raw = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+    let raw = unsafe { CStr::from_ptr(raw) }
+        .to_string_lossy()
+        .into_owned();
     if let Some(handler) = HANDLER.get()
         && let Ok(handler) = handler.lock()
     {
