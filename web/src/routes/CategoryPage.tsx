@@ -24,8 +24,13 @@ const SORT_LABELS: Record<Exclude<SortKey, 'shuffle'>, string> = {
   rating: 'Top Rated',
 };
 
-/** Tilt and place of the three banner posters, back to front (Kite "1.7 Category"). */
+/**
+ * Tilt and place of the five banner posters, back to front (Kite "1.7 Category"). The two
+ * leftmost (`wide`) only show on wide screens, where they stay clear of the title.
+ */
 const HERO_POSTERS = [
+  { right: 760, top: -30, rotate: -10, wide: true },
+  { right: 570, top: 20, rotate: 4, wide: true },
   { right: 380, top: -40, rotate: -8 },
   { right: 190, top: 10, rotate: 5 },
   { right: 0, top: -60, rotate: 12 },
@@ -66,7 +71,11 @@ export function CategoryPage() {
     [categories, media, slug],
   );
   const heroPosters = useMemo(
-    () => topCategoryItems(items.filter((item) => getMediaPosterUrl(item))),
+    () =>
+      topCategoryItems(
+        items.filter((item) => getMediaPosterUrl(item)),
+        HERO_POSTERS.length,
+      ),
     [items],
   );
 
@@ -142,7 +151,9 @@ export function CategoryPage() {
             return (
               <div
                 key={item.id}
-                className="absolute h-[360px] w-[240px] drop-shadow-[0_20px_50px_rgba(0,0,0,0.55)]"
+                className={`absolute h-[360px] w-[240px] drop-shadow-[0_20px_50px_rgba(0,0,0,0.55)] ${
+                  'wide' in place ? 'hidden 2xl:block' : ''
+                }`}
                 style={{
                   right: place.right,
                   top: place.top,
