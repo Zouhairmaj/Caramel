@@ -155,6 +155,23 @@ impl CaramelConfig {
     }
 }
 
+impl CaramelConfig {
+    /// Move the data directory to `dir` when it is still the built-in `./data` default
+    /// (no config file or `CARAMEL_DATA_DIR` chose another one). The SQLite URL follows
+    /// unless it was set explicitly. Returns `true` when the directory was changed.
+    pub fn relocate_default_data_dir(&mut self, dir: PathBuf) -> bool {
+        let defaults = Self::default();
+        if self.data_dir != defaults.data_dir {
+            return false;
+        }
+        if self.database_url == defaults.database_url {
+            self.database_url = default_database_url(&dir);
+        }
+        self.data_dir = dir;
+        true
+    }
+}
+
 fn default_database_url(data_dir: &Path) -> String {
     let db_path = data_dir.join(DEFAULT_DB_FILENAME);
     format!("sqlite://{}", db_path.display())
@@ -178,6 +195,28 @@ mod tests {
         assert_eq!(cfg.log_level, "info");
         assert_eq!(cfg.log_file, None);
         assert_eq!(cfg.log_max_size_mb, DEFAULT_LOG_MAX_SIZE_MB);
+    }
+
+    #[test]
+    fn relocates_only_the_default_data_dir() {
+        let mut cfg = CaramelConfig::default();
+        assert!(cfg.relocate_default_data_dir(PathBuf::from(
+            "/Users/a/Library/Application Support/Caramel"
+        )));
+        assert_eq!(
+            cfg.database_url,
+            "sqlite:///Users/a/Library/Application Support/Caramel/caramel.db"
+        );
+
+        let env = HashMap::from([("CARAMEL_DATA_DIR", "/srv/caramel".to_owned())]);
+        let mut cfg = CaramelConfig::load_with_env(None, |k| env.get(k).cloned()).expect("load");
+        assert!(!cfg.relocate_default_data_dir(PathBuf::from("/elsewhere")));
+        assert_eq!(cfg.data_dir, PathBuf::from("/srv/caramel"));
+
+        let env = HashMap::from([("CARAMEL_DATABASE_URL", "sqlite::memory:".to_owned())]);
+        let mut cfg = CaramelConfig::load_with_env(None, |k| env.get(k).cloned()).expect("load");
+        assert!(cfg.relocate_default_data_dir(PathBuf::from("/new")));
+        assert_eq!(cfg.database_url, "sqlite::memory:");
     }
 
     #[test]

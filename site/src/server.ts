@@ -1,4 +1,5 @@
 import handler from "@tanstack/react-start/server-entry";
+import { handleInstallScript, isInstallPath } from "./install";
 import { handleSynologyFeed, isSynologyFeedPath } from "./synology";
 
 export default {
@@ -10,6 +11,9 @@ export default {
     }
     if (isSynologyFeedPath(url.pathname)) {
       return handleSynologyFeed(request, url);
+    }
+    if (isInstallPath(url.pathname)) {
+      return handleInstallScript(request);
     }
     return handler.fetch(request);
   },

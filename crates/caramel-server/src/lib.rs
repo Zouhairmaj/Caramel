@@ -9,6 +9,7 @@ pub mod error;
 pub mod jellyfin;
 pub mod logfile;
 pub mod login_limit;
+pub mod macos_app;
 pub mod metadata;
 pub mod playback;
 pub mod prewake;
