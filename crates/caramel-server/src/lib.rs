@@ -49,6 +49,11 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/filesystem/directories",
             get(routes::filesystem::list_directories),
+        )
+        // Native Finder/Explorer dialog: also checks the request comes from this computer.
+        .route(
+            "/filesystem/native-picker",
+            get(routes::native_picker::availability).post(routes::native_picker::open),
         );
 
     // Everything else needs a signed-in user: once the server is reachable from the

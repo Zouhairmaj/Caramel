@@ -35,7 +35,7 @@ import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
 import { CaramelIcon } from '@/components/BrandMarks';
-import { FolderPicker } from '@/components/FolderPicker';
+import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 
 type SettingsTab =
   | 'library'
@@ -108,10 +108,10 @@ export function SettingsPage() {
 
   // Add folder modal state
   const [addFolderOpen, setAddFolderOpen] = useState(false);
-  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [folderName, setFolderName] = useState('');
   const [folderType, setFolderType] = useState<MediaType>('movie');
   const [folderPath, setFolderPath] = useState('/Volumes/Media/4K Movies');
+  const folderBrowse = useBrowseFolder(setFolderPath);
 
   // Library toggles
   const [watchFolders, setWatchFolders] = useState(true);
@@ -973,11 +973,12 @@ export function SettingsPage() {
                   />
                   <button
                     type="button"
-                    onClick={() => setFolderPickerOpen(true)}
-                    className="flex h-[44px] shrink-0 items-center gap-1.5 rounded-[12px] border border-white/10 bg-white/[0.06] px-3.5 text-[13px] font-medium text-white/85 transition hover:bg-white/10 hover:text-white"
+                    onClick={() => void folderBrowse.browse()}
+                    disabled={folderBrowse.waitingForNative}
+                    className="flex h-[44px] shrink-0 items-center gap-1.5 rounded-[12px] border border-white/10 bg-white/[0.06] px-3.5 text-[13px] font-medium text-white/85 transition hover:bg-white/10 hover:text-white disabled:opacity-60"
                   >
                     <Folder className="h-4 w-4 text-[#F0854C]" />
-                    Browse…
+                    {folderBrowse.waitingForNative ? 'Choosing…' : 'Browse…'}
                   </button>
                 </div>
               </div>
@@ -1002,13 +1003,13 @@ export function SettingsPage() {
         </div>
       )}
 
-      {folderPickerOpen && (
+      {folderBrowse.pickerOpen && (
         <FolderPicker
           initialPath={folderPath}
-          onClose={() => setFolderPickerOpen(false)}
+          onClose={folderBrowse.closePicker}
           onSelect={(picked) => {
             setFolderPath(picked);
-            setFolderPickerOpen(false);
+            folderBrowse.closePicker();
           }}
         />
       )}
