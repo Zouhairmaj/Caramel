@@ -338,7 +338,7 @@ pub(crate) fn language_name(code: &str) -> Option<&'static str> {
 
 /// Audio or subtitle languages of the movies and episodes asked for, as Jellyfin 12
 /// lists them in `Filters2`: `{ "Name": "English (eng)", "Value": "eng" }`, the code as
-/// stored in the files. Without `IncludeItemTypes` the list is empty, as in Jellyfin 12.4.
+/// stored in the files, lowercased. Without `IncludeItemTypes` the list is empty, as in Jellyfin 12.4.
 async fn library_languages(
     state: &AppState,
     q: &JfQuery,
@@ -366,19 +366,10 @@ async fn library_languages(
         Some(raw) if !is_root_id(raw) => Some(parse_id(raw)?),
         _ => None,
     };
-    let items = state
+    let mut codes = state
         .db
-        .list_media_items_of_kinds(library, &playable)
+        .list_track_languages_of(kind.as_str(), library, &playable)
         .await?;
-    let ids: std::collections::HashSet<Uuid> = items.iter().map(|i| i.id).collect();
-    let by_item = state.db.list_item_track_languages(kind.as_str()).await?;
-    let mut codes: Vec<String> = by_item
-        .into_iter()
-        .filter(|(id, _)| ids.contains(id))
-        .flat_map(|(_, langs)| langs)
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
     codes.sort_by_key(|c| (language_name(c).unwrap_or(c).to_owned(), c.clone()));
     Ok(codes
         .into_iter()

@@ -898,7 +898,7 @@ async fn set_played(
             i32::try_from(episodes).unwrap_or(i32::MAX)
         });
         // Jellyfin 12 also sends the share of episodes watched (checked on 12.4).
-        data.played_percentage = Some(if played { 100.0 } else { 0.0 });
+        data.played_percentage = Some(if played && episodes > 0 { 100.0 } else { 0.0 });
     }
     Ok(Json(data))
 }

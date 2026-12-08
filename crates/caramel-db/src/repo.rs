@@ -1086,6 +1086,50 @@ impl Database {
         Ok(out)
     }
 
+    /// Distinct languages (lowercased, without `und` or empty ones) of the audio or subtitle
+    /// tracks (`kind` is `audio` or `subtitle`) of the titles of `item_kinds`, in one
+    /// library or in all of them. One query: no title is loaded.
+    pub async fn list_track_languages_of(
+        &self,
+        kind: &str,
+        library_id: Option<Uuid>,
+        item_kinds: &[MediaKind],
+    ) -> CaramelResult<Vec<String>> {
+        if item_kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..item_kinds.len())
+            .map(|i| format!("?{}", i + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            r#"
+            SELECT DISTINCT lower(trim(t.language)) AS language
+            FROM media_tracks t
+            JOIN media_files f ON f.id = t.media_file_id
+            JOIN media_items i ON i.id = f.media_item_id
+            WHERE t.kind = ?1
+              AND (?2 IS NULL OR i.library_id = ?2)
+              AND i.kind IN ({placeholders})
+              AND t.language IS NOT NULL
+              AND trim(t.language) <> ''
+              AND lower(trim(t.language)) <> 'und'
+            ORDER BY language
+            "#
+        );
+        // Only generated `?N` placeholders are interpolated; every value is bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(kind)
+            .bind(library_id.map(|id| id.to_string()));
+        for k in item_kinds {
+            query = query.bind(k.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+        rows.iter()
+            .map(|row| row.try_get("language").map_err(map_sqlx_err))
+            .collect()
+    }
+
     /// Remember that a title's genres were looked up and none was found, without touching
     /// its genres: a title whose genres were saved in the meantime keeps them.
     pub async fn mark_genres_looked_up(&self, media_item_id: Uuid) -> CaramelResult<()> {

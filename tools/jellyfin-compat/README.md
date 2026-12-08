@@ -58,6 +58,12 @@ Clients read the announced version: Streamyfin, for one, turns on the collection
 item, the language filters and the "original language" audio choice from 12 on. Announce
 a newer version only once what it switches on is in place and compared here.
 
+One exception, known: Caramel does not keep the user's audio and subtitle language
+preferences (`POST /Users/Configuration` is accepted and ignored), whatever the version.
+Picking "original language" in Streamyfin therefore changes nothing, like picking any
+language: the file's default track plays. `IsOriginal` is always `false`, as on a
+Jellyfin without metadata.
+
 ## Working on it
 
 ```sh
