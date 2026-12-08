@@ -67,15 +67,44 @@ pub fn clear_metadata_negative_cache() {
     map.clear();
 }
 
-/// Load the configured TMDB API key, preferring `<data_dir>/.tmdb_api_key` and falling back
-/// to `CARAMEL_TMDB_API_KEY` or `TMDB_API_KEY` environment variables.
+/// TMDB key of the Caramel project, built into release binaries (like Jellyfin does) so that
+/// posters and descriptions work with zero setup. Injected at compile time from the
+/// `CARAMEL_TMDB_DEFAULT_KEY` secret of the release workflows; never committed to the repo.
+/// Local and CI builds without that variable have no built-in key, as before.
+const BUILTIN_TMDB_API_KEY: Option<&str> = option_env!("CARAMEL_TMDB_DEFAULT_KEY");
+
+/// Where the TMDB key in use comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TmdbKeySource {
+    /// The user's own key, saved in Settings (`<data_dir>/.tmdb_api_key`).
+    Own,
+    /// `CARAMEL_TMDB_API_KEY` / `TMDB_API_KEY` environment variable.
+    Environment,
+    /// The Caramel key built into this binary.
+    BuiltIn,
+    /// No key at all: local `.nfo` and artwork only.
+    None,
+}
+
+/// The Caramel key built into this binary, if this build has one.
 #[must_use]
-pub fn load_tmdb_api_key(data_dir: &Path) -> Option<String> {
+pub fn builtin_tmdb_api_key() -> Option<&'static str> {
+    BUILTIN_TMDB_API_KEY
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+}
+
+/// Find the TMDB key to use and where it comes from: the user's own key first
+/// (`<data_dir>/.tmdb_api_key`), then the `CARAMEL_TMDB_API_KEY` / `TMDB_API_KEY` environment
+/// variables, then the Caramel key built into the binary.
+#[must_use]
+pub fn resolve_tmdb_api_key(data_dir: &Path) -> Option<(String, TmdbKeySource)> {
     let key_path = data_dir.join(TMDB_KEY_FILENAME);
     if let Ok(raw) = fs::read_to_string(&key_path) {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
+            return Some((trimmed.to_owned(), TmdbKeySource::Own));
         }
     }
 
@@ -83,15 +112,27 @@ pub fn load_tmdb_api_key(data_dir: &Path) -> Option<String> {
         if let Ok(raw) = std::env::var(env_var) {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
+                return Some((trimmed.to_owned(), TmdbKeySource::Environment));
             }
         }
     }
 
-    None
+    builtin_tmdb_api_key().map(|key| (key.to_owned(), TmdbKeySource::BuiltIn))
 }
 
-/// Returns `true` when a TMDB API key is configured (on disk or via environment).
+/// Load the TMDB API key to use (see [`resolve_tmdb_api_key`] for the order).
+#[must_use]
+pub fn load_tmdb_api_key(data_dir: &Path) -> Option<String> {
+    resolve_tmdb_api_key(data_dir).map(|(key, _)| key)
+}
+
+/// Where the TMDB key in use comes from ([`TmdbKeySource::None`] when there is none).
+#[must_use]
+pub fn tmdb_key_source(data_dir: &Path) -> TmdbKeySource {
+    resolve_tmdb_api_key(data_dir).map_or(TmdbKeySource::None, |(_, source)| source)
+}
+
+/// Returns `true` when a TMDB API key is available (own, environment or built-in).
 #[must_use]
 pub fn is_tmdb_configured(data_dir: &Path) -> bool {
     load_tmdb_api_key(data_dir).is_some()
@@ -100,7 +141,7 @@ pub fn is_tmdb_configured(data_dir: &Path) -> bool {
 /// Persist or clear the TMDB API key in `<data_dir>/.tmdb_api_key` with `0600` permissions on Unix.
 ///
 /// Passing an empty or whitespace-only string removes any stored key file.
-/// Returns `true` if a key is now persisted on disk (or configured via environment).
+/// Returns `true` if a key is now in use (own, environment or built-in).
 pub fn save_tmdb_api_key(data_dir: &Path, raw_key: &str) -> CaramelResult<bool> {
     let trimmed = raw_key.trim();
     let key_path = data_dir.join(TMDB_KEY_FILENAME);
@@ -1251,6 +1292,37 @@ mod tests {
             );
         }
         assert!(person_photo_url(None).is_none());
+    }
+
+    #[test]
+    fn own_tmdb_key_wins_over_every_other_source() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        assert!(save_tmdb_api_key(tmp.path(), "  my-own-key  ").expect("save"));
+        assert_eq!(
+            resolve_tmdb_api_key(tmp.path()),
+            Some(("my-own-key".to_owned(), TmdbKeySource::Own))
+        );
+        assert_eq!(tmdb_key_source(tmp.path()), TmdbKeySource::Own);
+    }
+
+    #[test]
+    fn clearing_own_tmdb_key_falls_back_to_environment_or_built_in_key() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        save_tmdb_api_key(tmp.path(), "my-own-key").expect("save");
+        let still_configured = save_tmdb_api_key(tmp.path(), "").expect("clear");
+
+        let env_key = ["CARAMEL_TMDB_API_KEY", "TMDB_API_KEY"]
+            .iter()
+            .find_map(|var| std::env::var(var).ok().filter(|v| !v.trim().is_empty()));
+        let expected = if env_key.is_some() {
+            TmdbKeySource::Environment
+        } else if builtin_tmdb_api_key().is_some() {
+            TmdbKeySource::BuiltIn
+        } else {
+            TmdbKeySource::None
+        };
+        assert_eq!(tmdb_key_source(tmp.path()), expected);
+        assert_eq!(still_configured, expected != TmdbKeySource::None);
     }
 
     #[test]

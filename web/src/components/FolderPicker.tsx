@@ -1,7 +1,7 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUp, ChevronRight, Folder, HardDrive, Loader2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { apiErrorMessage, caramelApi } from '@/api/client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiHttpError, apiErrorMessage, caramelApi } from '@/api/client';
 
 interface FolderPickerProps {
   /** Folder to open first (the field's current value); falls back to the roots if missing. */
@@ -172,4 +172,59 @@ export function FolderPicker({ initialPath, onSelect, onClose }: FolderPickerPro
       </div>
     </div>
   );
+}
+
+/**
+ * "Browse…" behaviour: when the browser runs on the same computer as Caramel (Caramel.app on
+ * a Mac, Windows), the server opens the system's own folder dialog (Finder, Explorer).
+ * Elsewhere (phone, other PC, NAS), or if that dialog fails, Caramel's folder browser opens.
+ */
+const nativeQuery = {
+  queryKey: ['filesystem', 'native-picker'],
+  queryFn: () => caramelApi.nativeFolderPickerAvailable(),
+  staleTime: Infinity,
+  retry: false,
+} as const;
+
+export function useBrowseFolder(onPicked: (path: string) => void) {
+  const queryClient = useQueryClient();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [nativeOpen, setNativeOpen] = useState(false);
+  // Asked in advance so the click opens the dialog at once.
+  useQuery(nativeQuery);
+
+  // A ref, not state: a double click must not send a second request before re-render.
+  const busy = useRef(false);
+
+  const browse = useCallback(async () => {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      // The cache may have been cleared since (sign-in, session check): ask again if so.
+      const native = await queryClient.fetchQuery(nativeQuery);
+      if (!native) {
+        setPickerOpen(true);
+        return;
+      }
+      setNativeOpen(true);
+      try {
+        const picked = await caramelApi.openNativeFolderPicker();
+        if (picked) onPicked(picked);
+      } catch (err) {
+        // 409: a system dialog is already open (another tab); leave it be.
+        if (!(err instanceof ApiHttpError && err.status === 409)) setPickerOpen(true);
+      }
+    } finally {
+      busy.current = false;
+      setNativeOpen(false);
+    }
+  }, [onPicked, queryClient]);
+
+  return {
+    browse,
+    /** The system dialog is open on this computer: show it on the button. */
+    waitingForNative: nativeOpen,
+    pickerOpen,
+    closePicker: () => setPickerOpen(false),
+  };
 }

@@ -99,6 +99,9 @@ jobs:
           tool: cargo-zigbuild
 
       - name: Cross-compile static Linux musl binary (${{ matrix.target }})
+        env:
+          # Caramel's own TMDB key, built into the binary (empty without the secret: no built-in key).
+          CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
         run: cargo zigbuild --release --target ${{ matrix.target }} -p caramel-server
 
       - name: Package Synology DSM 7 .spk

@@ -7,6 +7,7 @@ pub mod hero;
 pub mod hls;
 pub mod libraries;
 pub mod media;
+pub mod native_picker;
 pub mod settings;
 pub mod spa;
 pub mod stream;

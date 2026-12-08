@@ -118,3 +118,57 @@ async fn open_during_onboarding_then_admin_only() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// Native Finder/Explorer dialog (CAR-149): never for a request that is not from this computer.
+#[tokio::test]
+async fn native_dialog_only_for_this_computer() {
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+
+    let db = Database::connect_in_memory().await.unwrap();
+    db.create_user("admin", "Admin", "admin-password-1", UserRole::Admin)
+        .await
+        .unwrap();
+    let app = build_router(AppState::for_tests(db));
+    let admin = token_for(&app, "admin", "admin-password-1").await;
+
+    let call = |method: Method, peer: &'static str, host: &'static str, token: Option<String>| {
+        let app = app.clone();
+        async move {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri("/api/v1/filesystem/native-picker")
+                .header(header::HOST, host)
+                .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+            if let Some(token) = token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let res = app
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = res.status();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    };
+
+    // Anonymous once an account exists.
+    let (status, _) = call(Method::GET, "127.0.0.1:5000", "localhost:8096", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Admin from another device on the LAN, or through a proxy with a public host name.
+    for (peer, host) in [
+        ("192.168.1.20:5000", "192.168.1.10:8096"),
+        ("127.0.0.1:5000", "zounas.tail1234.ts.net"),
+    ] {
+        let (status, body) = call(Method::GET, peer, host, Some(admin.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["available"], false, "{peer} {host}");
+        let (status, _) = call(Method::POST, peer, host, Some(admin.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{peer} {host}");
+    }
+}
