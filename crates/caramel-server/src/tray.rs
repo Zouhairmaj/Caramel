@@ -363,11 +363,16 @@ pub fn run_tray_loop(
     })));
 
     // Notify the event loop if the server exits externally (e.g. SIGTERM / Ctrl+C).
+    // A plain thread, not a tokio task: the HTTP thread drops the runtime right after
+    // signalling, which would cancel a task before it could forward the event.
     let stop_proxy = event_loop.create_proxy();
-    rt_handle.spawn(async move {
-        let _ = server_done_rx.await;
-        let _ = stop_proxy.send_event(TrayUserEvent::ServerStopped);
-    });
+    std::thread::Builder::new()
+        .name("caramel-tray-stop".to_owned())
+        .spawn(move || {
+            let _ = server_done_rx.blocking_recv();
+            let _ = stop_proxy.send_event(TrayUserEvent::ServerStopped);
+        })
+        .map_err(|err| TrayError::Init(format!("failed to start the stop watcher: {err}")))?;
 
     // Periodically refresh the media count in the menu status line.
     let refresh_proxy = event_loop.create_proxy();

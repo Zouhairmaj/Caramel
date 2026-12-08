@@ -5,7 +5,7 @@
 # Usage: packaging/macos/build-app.sh <version> <caramel binary> <output dir>
 #   <caramel binary>  universal (lipo) or single-arch binary built with `--features tray`
 #
-# Output: <output dir>/Caramel.app and <output dir>/Caramel-<version>-macos-universal.zip (+ .sha256)
+# Output: <output dir>/Caramel.app (copy for local tests) and <output dir>/Caramel-<version>-macos-universal.zip (+ .sha256)
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
@@ -23,8 +23,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # CFBundleShortVersionString only accepts up to three integers: 0.3.0-beta.3 -> 0.3.0.
 SHORT_VERSION="${VERSION%%-*}"
 
-APP="$OUT_DIR/Caramel.app"
-rm -rf "$APP"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+# Assemble and sign outside the output folder: iCloud/File Provider folders (~/Documents)
+# put com.apple.FinderInfo back on the bundle, which codesign refuses.
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/caramel-app.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+APP="$WORK/Caramel.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
@@ -55,7 +60,14 @@ if command -v ditto >/dev/null 2>&1; then
   # ditto keeps the signature, permissions and extended attributes intact.
   ditto -c -k --keepParent "$APP" "$ZIP"
 else
-  (cd "$OUT_DIR" && zip -qry "$(basename "$ZIP")" Caramel.app)
+  (cd "$WORK" && zip -qry "$ZIP" Caramel.app)
+fi
+# Unsigned-by-Apple copy next to the zip, for local tests.
+rm -rf "$OUT_DIR/Caramel.app"
+if command -v ditto >/dev/null 2>&1; then
+  ditto "$APP" "$OUT_DIR/Caramel.app"
+else
+  cp -R "$APP" "$OUT_DIR/Caramel.app"
 fi
 
 if command -v shasum >/dev/null 2>&1; then
