@@ -1,10 +1,11 @@
 //! First-run onboarding, authentication, session cookies, and password management.
 
+use std::net::IpAddr;
 use std::path::Path;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::header::SET_COOKIE;
+use axum::http::header::{ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use caramel_core::{LibraryKind, User, UserRole};
@@ -18,6 +19,7 @@ use crate::auth::{
 };
 use crate::dto::{LibraryDto, ServerStatusDto, parse_library_kind};
 use crate::error::{ApiError, ApiResult};
+use crate::routes::native_picker::{has_proxy_headers, is_same_origin_post};
 use crate::routes::system::build_server_status;
 use crate::state::AppState;
 
@@ -74,6 +76,27 @@ pub struct UpdatePasswordRequest {
     pub next_password: String,
 }
 
+/// Onboarding is accepted from this computer or a private network address (home LAN,
+/// link-local, IPv6 ULA), never from a public address nor through a proxy. `None` (no
+/// connect info) only happens in in-process tests: `main` always serves with connect info.
+pub(crate) fn is_setup_network(client_ip: Option<IpAddr>, headers: &HeaderMap) -> bool {
+    if has_proxy_headers(headers) {
+        return false;
+    }
+    // A browser always sends `Origin` on this JSON POST: another website the owner visits
+    // (permissive CORS) must not create the admin account through their browser.
+    if headers.contains_key(ORIGIN) && !is_same_origin_post(headers) {
+        return false;
+    }
+    let Some(ip) = client_ip else {
+        return true;
+    };
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
 /// `POST /api/v1/onboarding` and `POST /api/v1/onboarding/complete`
 ///
 /// Only permitted when no user exists in the database yet.
@@ -87,6 +110,13 @@ pub async fn onboarding(
 ) -> ApiResult<impl IntoResponse> {
     if state.db.has_any_user().await? {
         return Err(ApiError::conflict("onboarding has already been completed"));
+    }
+    // Whoever completes onboarding becomes admin: never someone from the Internet (open port,
+    // Tailscale Funnel, reverse proxy), only this computer or the home network (CAR-153).
+    if !is_setup_network(client_ip, &request_headers) {
+        return Err(ApiError::forbidden(
+            "First-time setup only works from the network Caramel is on. Open Caramel from a device at home.",
+        ));
     }
 
     let username = payload.username.trim();
@@ -268,4 +298,55 @@ pub fn validate_new_password(password: &str) -> ApiResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod setup_network_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn ip(s: &str) -> Option<IpAddr> {
+        Some(s.parse().unwrap())
+    }
+
+    #[test]
+    fn home_network_may_set_up_internet_may_not() {
+        let none = HeaderMap::new();
+        for ok in [
+            "127.0.0.1",
+            "::1",
+            "192.168.31.20",
+            "10.0.0.5",
+            "172.20.1.2",
+            "169.254.3.4",
+            "fd12::1",
+            "fe80::1",
+            "::ffff:192.168.1.2",
+        ] {
+            assert!(is_setup_network(ip(ok), &none), "{ok}");
+        }
+        for bad in [
+            "203.0.113.9",
+            "8.8.8.8",
+            "100.101.102.103",
+            "2001:db8::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!is_setup_network(ip(bad), &none), "{bad}");
+        }
+        // Tailscale Funnel / reverse proxy on the same machine: loopback peer + proxy header.
+        let mut proxied = HeaderMap::new();
+        proxied.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        assert!(!is_setup_network(ip("127.0.0.1"), &proxied));
+        // Another website posting through the owner's browser.
+        let mut cross = HeaderMap::new();
+        cross.insert("host", HeaderValue::from_static("192.168.31.70:8096"));
+        cross.insert("origin", HeaderValue::from_static("https://evil.example"));
+        assert!(!is_setup_network(ip("192.168.31.20"), &cross));
+        cross.insert(
+            "origin",
+            HeaderValue::from_static("http://192.168.31.70:8096"),
+        );
+        assert!(is_setup_network(ip("192.168.31.20"), &cross));
+    }
 }

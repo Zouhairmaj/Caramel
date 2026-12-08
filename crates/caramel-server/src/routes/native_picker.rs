@@ -43,13 +43,19 @@ const DIALOG_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const PROMPT: &str = "Choose a media folder for Caramel";
 
 /// Headers a reverse proxy (Tailscale Funnel/Serve, Caddy, nginx…) adds for a remote visitor.
-const PROXY_HEADERS: [&str; 6] = [
+const PROXY_HEADERS: [&str; 12] = [
     "forwarded",
     "x-forwarded-for",
     "x-forwarded-host",
     "x-forwarded-proto",
+    "x-forwarded-server",
     "x-real-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "via",
     "tailscale-user-login",
+    "tailscale-funnel-request",
 ];
 
 static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
@@ -126,12 +132,17 @@ pub async fn open(
     Ok(Json(NativePickerResult { path }))
 }
 
+/// A reverse proxy (Tailscale Funnel/Serve, Caddy, nginx…) relayed this request.
+pub(crate) fn has_proxy_headers(headers: &HeaderMap) -> bool {
+    PROXY_HEADERS.iter().any(|h| headers.contains_key(*h))
+}
+
 /// The request comes from a browser on this computer, not through a proxy.
 pub(crate) fn is_same_computer(client_ip: Option<IpAddr>, headers: &HeaderMap) -> bool {
     if !client_ip.is_some_and(|ip| ip.is_loopback()) {
         return false;
     }
-    if PROXY_HEADERS.iter().any(|h| headers.contains_key(*h)) {
+    if has_proxy_headers(headers) {
         return false;
     }
     let host_ok = headers
