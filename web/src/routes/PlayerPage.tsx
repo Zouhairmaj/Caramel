@@ -19,6 +19,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
 import { ScrubPreview } from '@/components/ScrubPreview';
+import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
+import { subtitleRenderKind } from '@/lib/subtitleRender';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
@@ -239,8 +241,26 @@ export function PlayerPage() {
   const [subtitleLines, setSubtitleLines] = useState<string[]>([]);
   const subtitleCacheRef = useRef(new Map<string, { windows: Set<number>; cues: SubtitleCue[] }>());
   const subtitleTrack = playable?.subtitleTracks.find((s) => s.id === selectedSubId);
+  const subtitleKind =
+    subtitleTrack && subtitleTrack.id !== 'off' ? subtitleRenderKind(subtitleTrack.format) : 'none';
+  // ASS tracks whose styled renderer failed (old browser, no WebAssembly…) fall back to plain text.
+  const [assFallbackIds, setAssFallbackIds] = useState<ReadonlySet<string>>(() => new Set());
+  const assSubtitleId =
+    subtitleKind === 'ass' && subtitleTrack && !assFallbackIds.has(subtitleTrack.id)
+      ? subtitleTrack.id
+      : undefined;
+  // PGS tracks the server could not deliver: hidden, and marked as such in the track menu.
+  const [failedSubIds, setFailedSubIds] = useState<ReadonlySet<string>>(() => new Set());
+  const pgsSubtitleId =
+    subtitleKind === 'pgs' && subtitleTrack && !failedSubIds.has(subtitleTrack.id)
+      ? subtitleTrack.id
+      : undefined;
   const textSubtitleId =
-    subtitleTrack && subtitleTrack.id !== 'off' && isTextSubtitle(subtitleTrack.format)
+    subtitleTrack &&
+    subtitleTrack.id !== 'off' &&
+    !assSubtitleId &&
+    !pgsSubtitleId &&
+    isTextSubtitle(subtitleTrack.format)
       ? subtitleTrack.id
       : undefined;
   useEffect(() => {
@@ -482,6 +502,28 @@ export function PlayerPage() {
         }`}
       />
 
+      {/* Styled ASS and Blu-ray PGS subtitles, drawn over the picture above the scrims */}
+      {streamSource.url && assSubtitleId && (
+        <AssSubtitles
+          key={`ass:${playable.id}:${assSubtitleId}`}
+          videoRef={videoRef}
+          mediaId={playable.id}
+          trackId={assSubtitleId}
+          offsetSeconds={subOffset}
+          onFailure={() => setAssFallbackIds((ids) => new Set(ids).add(assSubtitleId))}
+        />
+      )}
+      {streamSource.url && pgsSubtitleId && (
+        <PgsSubtitles
+          key={`pgs:${playable.id}:${pgsSubtitleId}`}
+          videoRef={videoRef}
+          mediaId={playable.id}
+          trackId={pgsSubtitleId}
+          offsetSeconds={subOffset}
+          onFailure={() => setFailedSubIds((ids) => new Set(ids).add(pgsSubtitleId))}
+        />
+      )}
+
       {/* TOP HUD */}
       <div
         className={`relative z-10 flex items-start justify-between gap-4 transition-opacity duration-300 ${
@@ -655,7 +697,10 @@ export function PlayerPage() {
                     >
                       <span className="truncate">
                         {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
-                        {track.id !== 'off' && !isTextSubtitle(track.format) && (
+                        {failedSubIds.has(track.id) && (
+                          <span className="text-white/40"> · could not be loaded</span>
+                        )}
+                        {track.id !== 'off' && subtitleRenderKind(track.format) === 'none' && (
                           <span className="text-white/40">
                             {' '}
                             · {track.format}, not shown in the browser
