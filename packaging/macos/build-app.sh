@@ -42,6 +42,9 @@ fi
 # downloaded by a browser (quarantined) is still stopped by Gatekeeper; the
 # caramel.video/install script downloads with curl, which sets no quarantine.
 if command -v codesign >/dev/null 2>&1; then
+  # Finder/iCloud metadata (e.g. in ~/Documents) makes codesign fail with
+  # "resource fork, Finder information, or similar detritus not allowed".
+  xattr -cr "$APP"
   codesign --force --deep --sign - --timestamp=none "$APP"
   codesign --verify --strict --verbose=2 "$APP"
 fi
