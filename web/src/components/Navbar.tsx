@@ -1,6 +1,8 @@
-import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { ArrowLeft, ChevronLeft, Search } from 'lucide-react';
+import { Link, useRouterState } from '@tanstack/react-router';
+import { ArrowLeft, Search } from 'lucide-react';
+import { useMediaItem } from '@/api/queries';
 import { AccountMenu } from '@/components/AccountMenu';
+import { type BackFallback, useGoBack } from '@/lib/backNavigation';
 
 interface NavbarProps {
   onOpenSearch: () => void;
@@ -13,47 +15,40 @@ const NAV_ITEMS = [
   { label: 'Collections', to: '/collections' as const },
 ];
 
+/** Where Back goes when we don't know where the user came from (fresh tab, shared link). */
+function logicalParent(pathname: string, mediaType: string | undefined): BackFallback {
+  if (pathname.startsWith('/collections/')) return { to: '/collections' };
+  if (pathname.startsWith('/categories/')) return { to: '/categories' };
+  return { to: mediaType === 'show' ? '/shows' : '/movies' };
+}
+
 export function Navbar({ onOpenSearch }: NavbarProps) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const navigate = useNavigate();
+  const goBack = useGoBack();
 
-  const isDetail = pathname.startsWith('/media/') || pathname.startsWith('/collections/');
-  const backLabel = pathname.startsWith('/collections/') ? 'Collections' : 'Movies';
-  const backTo = pathname.startsWith('/collections/') ? '/collections' : '/movies';
-  // A category page (Kite "1.7 Category"): a "← Back" pill takes the place of the logo.
-  const isCategory = pathname.startsWith('/categories/');
-  const goBack = (fallback: '/collections' | '/movies' | '/categories') => {
-    if (window.history.length > 1) {
-      window.history.back();
-    } else {
-      void navigate({ to: fallback });
-    }
-  };
+  // Detail pages (film, show, collection, category) get the "← Back" pill (Kite "1.7 Category")
+  // in place of the logo.
+  const hasBack =
+    pathname.startsWith('/media/') ||
+    pathname.startsWith('/collections/') ||
+    pathname.startsWith('/categories/');
+  const mediaId = pathname.startsWith('/media/') ? pathname.split('/')[2] : '';
+  // Already cached by the page itself: only picks Movies vs TV Shows as the fallback.
+  const { data: media } = useMediaItem(mediaId, mediaId !== '');
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-6 z-40">
       <div className="flex h-[44px] w-full items-center justify-between px-6 md:px-12">
-        {/* Left: Caramel brand or Detail Back button */}
+        {/* Left: Caramel brand or the Back pill */}
         <div className="pointer-events-auto flex items-center">
-          {isCategory ? (
+          {hasBack ? (
             <button
               type="button"
-              onClick={() => goBack('/categories')}
+              onClick={() => goBack(logicalParent(pathname, media?.type))}
               className="kite-glass-nav flex h-10 items-center gap-2 rounded-[20px] pr-4 pl-3 text-[14px] font-semibold text-white transition hover:bg-white/15"
             >
               <ArrowLeft className="h-[18px] w-[18px]" strokeWidth={2} />
               Back
-            </button>
-          ) : isDetail ? (
-            <button
-              type="button"
-              onClick={() => goBack(backTo)}
-              className="group flex items-center gap-[10px] text-white/90 transition hover:text-white"
-            >
-              <span className="kite-glass-nav flex h-10 w-10 items-center justify-center rounded-full transition group-hover:bg-white/15">
-                <ChevronLeft className="h-[18px] w-[18px]" strokeWidth={2} />
-              </span>
-              <span className="text-[14px] font-medium">{backLabel}</span>
             </button>
           ) : (
             <Link to="/" className="group flex items-center gap-[11px]">

@@ -1,8 +1,8 @@
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useParams, useSearch } from '@tanstack/react-router';
 import type Hls from 'hls.js';
 import {
+  ArrowLeft,
   Check,
-  ChevronLeft,
   Info,
   Maximize,
   Minimize,
@@ -21,6 +21,7 @@ import { formatDuration } from '@/api/types';
 import { ScrubPreview } from '@/components/ScrubPreview';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
 import { subtitleRenderKind } from '@/lib/subtitleRender';
+import { useGoBack } from '@/lib/backNavigation';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
@@ -52,7 +53,14 @@ export function PlayerPage() {
     stats?: string;
     panel?: string;
   };
-  const navigate = useNavigate();
+  const goBack = useGoBack();
+  // Up to the film page: back through history when we came from it (so its own Back
+  // doesn't return here), otherwise replace the player with it.
+  const backToDetails = useCallback(
+    (mediaId: string) =>
+      goBack({ to: '/media/$id', params: { id: mediaId } }, { onlyTo: `/media/${mediaId}` }),
+    [goBack],
+  );
 
   const { data: media } = useMediaItem(id);
   const { data: serverStatus } = useServerStatus();
@@ -454,14 +462,14 @@ export function PlayerPage() {
         if (showTracksPopover) {
           setShowTracksPopover(false);
         } else {
-          void navigate({ to: '/media/$id', params: { id } });
+          backToDetails(id);
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, navigate, id]);
+  }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, backToDetails, id]);
 
   if (!media || !playable) {
     return <div className="fixed inset-0 bg-[#0A0A0B]" />;
@@ -561,11 +569,12 @@ export function PlayerPage() {
           <div className="flex items-center gap-4">
             <button
               type="button"
-              onClick={() => void navigate({ to: '/media/$id', params: { id: media.id } })}
+              onClick={() => backToDetails(media.id)}
               aria-label="Back to details"
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/12 text-white backdrop-blur-[24px] transition hover:bg-white/20"
+              className="kite-glass-nav flex h-10 items-center gap-2 rounded-[20px] pr-4 pl-3 text-[14px] font-semibold text-white transition hover:bg-white/15"
             >
-              <ChevronLeft className="h-5 w-5" />
+              <ArrowLeft className="h-[18px] w-[18px]" strokeWidth={2} />
+              Back
             </button>
             <div className="flex flex-col gap-0.5">
               <h1 className="text-[16px] leading-tight font-semibold text-white">{media.title}</h1>

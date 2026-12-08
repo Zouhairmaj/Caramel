@@ -19,6 +19,7 @@ import type { ServerStatus, SessionUser } from '@/api/types';
 import { Navbar } from '@/components/Navbar';
 import { type CategoryTab, parseCategoryTab } from '@/lib/categories';
 import { SearchModal } from '@/components/SearchModal';
+import { useRecordBackTrail } from '@/lib/backNavigation';
 
 const HomePage = lazyRouteComponent(() => import('@/routes/HomePage'), 'HomePage');
 const MoviesCatalogPage = lazyRouteComponent(() =>
@@ -62,7 +63,17 @@ const SettingsPage = lazyRouteComponent(() => import('@/routes/SettingsPage'), '
 
 function RootLayout() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const href = useRouterState({ select: (state) => state.location.href });
+  const historyIndex = useRouterState({
+    select: (state) => (state.location.state as { __TSR_index?: number }).__TSR_index,
+  });
   const [searchOpen, setSearchOpen] = useState(false);
+  const recordBackTrail = useRecordBackTrail();
+
+  // Remember where each history entry points, for the in-app Back buttons.
+  useEffect(() => {
+    recordBackTrail();
+  }, [href, historyIndex, recordBackTrail]);
 
   const hideChrome = pathname.startsWith('/play/') || isPublicPath(pathname);
 
