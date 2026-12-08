@@ -83,7 +83,7 @@ pub struct ResolvedMetadata {
     pub poster_path: Option<PathBuf>,
     /// Local cached WebP backdrop path (`<cache_dir>/artwork/<media_id>_backdrop.webp`).
     pub backdrop_path: Option<PathBuf>,
-    /// Local cached transparent WebP title logo path (`<cache_dir>/artwork/<media_id>_logo.webp`).
+    /// Local cached transparent WebP title logo path (`<cache_dir>/artwork/<media_id>_logo_v2.webp`).
     pub logo_path: Option<PathBuf>,
     pub collection: Option<ResolvedCollection>,
     /// Genres under the names shared by movies and series (local `.nfo` first, then TMDB).

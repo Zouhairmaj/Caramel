@@ -466,6 +466,14 @@ async fn upgrade_legacy_logo(
     let cache = resolver.artwork_cache().clone();
     let new_path = cache.artwork_path(item.id, ArtworkKind::Logo);
 
+    // An earlier pass already wrote the new file but could not save it: just point to it,
+    // without asking TMDB again on every scan.
+    if !tokio::fs::try_exists(old_path).await.unwrap_or(false)
+        && tokio::fs::try_exists(&new_path).await.unwrap_or(false)
+    {
+        return Some(new_path);
+    }
+
     let read_path = old_path.to_path_buf();
     let old_logo = tokio::task::spawn_blocking(move || {
         std::fs::read(&read_path)
@@ -1397,5 +1405,25 @@ mod tests {
 
         // Already upgraded: nothing left to do on the next scan.
         assert_eq!(upgrade_legacy_logos(&db, &resolver, &library).await, 0);
+
+        // New file written but the database still names the old one (interrupted pass):
+        // the item is pointed at the new file, its logo is not lost.
+        let mut stale = db
+            .get_media_item(black.id)
+            .await
+            .expect("load")
+            .expect("item");
+        stale.logo_path = Some(format!("/api/v1/artwork/{}_logo.webp", black.id));
+        db.upsert_media_item(&stale).await.expect("save");
+        assert_eq!(upgrade_legacy_logos(&db, &resolver, &library).await, 1);
+        let saved = db
+            .get_media_item(black.id)
+            .await
+            .expect("load")
+            .expect("item");
+        assert_eq!(
+            saved.logo_path.as_deref(),
+            Some(format!("/api/v1/artwork/{}_logo_v2.webp", black.id).as_str())
+        );
     }
 }

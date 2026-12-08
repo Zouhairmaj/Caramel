@@ -136,7 +136,10 @@ impl ArtworkCache {
     /// (see [`crate::logo_tone`]), then downscaled and written as WebP.
     pub fn cache_logo(&self, media_id: Uuid, logo: PreparedLogo) -> CaramelResult<PathBuf> {
         let webp_bytes = encode_image_webp(logo.into_readable(), ArtworkKind::Logo.max_width())?;
-        self.write_atomic(media_id, ArtworkKind::Logo, &webp_bytes)
+        let path = self.write_atomic(media_id, ArtworkKind::Logo, &webp_bytes)?;
+        // The logo cached under its name before `_v2` is now stale: drop it, best-effort.
+        let _ = fs::remove_file(self.artwork_dir.join(format!("{media_id}_logo.webp")));
+        Ok(path)
     }
 
     fn write_atomic(
