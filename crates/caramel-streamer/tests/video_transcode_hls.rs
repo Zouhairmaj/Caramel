@@ -116,24 +116,48 @@ fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> (f64, String) 
     )
 }
 
-/// `pts_time` of every video frame ffmpeg shows from `path`, for failure reports.
-fn frame_times(path: &Path) -> String {
+/// Pixel format, profile and colour tags of the first video stream, for failure reports.
+fn stream_colour(path: &Path) -> String {
     let out = Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0"])
         .args([
             "-show_entries",
-            "frame=pts_time,key_frame",
+            "stream=profile,pix_fmt,color_range,color_space,color_transfer,color_primaries,width,height",
             "-of",
             "csv=p=0",
         ])
         .arg(path)
         .output()
         .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Y/U/V min, average and max of the first three frames (8-bit scale), for failure reports.
+fn frame_levels(path: &Path) -> String {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "3",
+            "-vf",
+            "format=yuv420p,signalstats,metadata=print:file=-",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .take(24)
+        .filter(|l| {
+            ["YMIN", "YAVG", "YMAX", "UAVG", "VAVG"]
+                .iter()
+                .any(|k| l.contains(&format!("signalstats.{k}=")))
+        })
+        .map(|l| l.trim_start_matches("lavfi.signalstats."))
         .collect::<Vec<_>>()
-        .join(" | ")
+        .join(" ")
 }
 
 /// Presentation time (s) of the first video frame ffmpeg shows from `path`.
@@ -220,9 +244,11 @@ fn check_transcode(src: &Path, max_height: u32, size: (u32, u32), frames: usize)
     // About 38-41 dB here; a broken picture (wrong plane, a frame off, green screen) is far below.
     assert!(
         psnr > 32.0,
-        "picture must match the source (PSNR {psnr:.1} dB)\nper frame: {per_frame}\nsource: {}\noutput: {}\n{}",
-        frame_times(src),
-        frame_times(&all),
+        "picture must match the source (PSNR {psnr:.1} dB)\nper frame: {per_frame}\nsource: {}\n{}\noutput: {}\n{}\n{}",
+        stream_colour(src),
+        frame_levels(src),
+        stream_colour(&all),
+        frame_levels(&all),
         String::from_utf8_lossy(
             &Command::new("ffmpeg")
                 .arg("-version")
