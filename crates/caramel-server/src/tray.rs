@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use caramel_db::Database;
 use caramel_scanner::scan_library;
 use thiserror::Error;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 /// Menu item identifier for the disabled status summary row.
 pub const MENU_ID_STATUS: &str = "caramel.status";
@@ -239,7 +239,7 @@ pub fn open_in_browser(url: &str) -> std::io::Result<()> {
 /// Runtime parameters passed to [`run_tray_loop`].
 #[derive(Debug, Clone)]
 pub struct TrayRuntimeConfig {
-    /// Bound HTTP listen address of the running server.
+    /// HTTP listen address (bound address when the server runs, configured one otherwise).
     pub listen_addr: SocketAddr,
     /// Initial indexed media count for the status line.
     pub initial_media_count: i64,
@@ -249,267 +249,101 @@ pub struct TrayRuntimeConfig {
     pub port_override: Option<u16>,
     /// Current executable path used when installing the LaunchAgent plist.
     pub executable_path: PathBuf,
+    /// Log file opened by "Show Logs", when logs go to a file.
+    pub log_file: Option<PathBuf>,
+    /// Data folder, opened by "Show Logs" when there is no log file.
+    pub data_dir: PathBuf,
 }
 
-/// Run the native OS menu bar / system tray event loop on the main thread.
+/// The HTTP server running next to the menu bar app.
+pub struct TrayServer {
+    pub db: Database,
+    pub shutdown_tx: tokio::sync::oneshot::Sender<()>,
+    pub server_done_rx: tokio::sync::oneshot::Receiver<()>,
+    pub server_thread: std::thread::JoinHandle<()>,
+}
+
+/// Plain-words reason shown in the panel when the server could not start.
+#[must_use]
+pub fn stopped_reason(error: &str, port: u16) -> String {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("address already in use")
+        || lower.contains("addrinuse")
+        || lower.contains("os error 48")
+        || lower.contains("os error 98")
+        || lower.contains("os error 10048")
+    {
+        format!("port {port} is already used by another app")
+    } else if lower.contains("permission denied") {
+        "no permission to open the data folder".to_owned()
+    } else {
+        "the server could not start, see Show Logs".to_owned()
+    }
+}
+
+/// Copy text to the system clipboard (`pbcopy` on macOS, `clip` on Windows).
+pub fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let program = if cfg!(target_os = "windows") {
+        "clip"
+    } else {
+        "pbcopy"
+    };
+    let mut child = Command::new(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(stdin) = child.stdin.as_mut() {
+        stdin.write_all(text.as_bytes())?;
+    }
+    child.wait()?;
+    Ok(())
+}
+
+/// Open a file or folder with its default app (Console for `.log` on macOS).
+pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
+    let mut cmd = if cfg!(target_os = "windows") {
+        let mut c = Command::new("explorer");
+        c.arg(path);
+        c
+    } else {
+        let mut c = Command::new("open");
+        c.arg(path);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
+/// Run the menu bar / system tray event loop.
 ///
 /// On builds without desktop tray support (such as headless Linux / Synology NAS),
 /// this immediately returns [`TrayError::UnsupportedPlatform`].
 #[cfg(not(all(feature = "tray", any(target_os = "macos", target_os = "windows"))))]
 pub fn run_tray_loop(
     _config: TrayRuntimeConfig,
-    _db: Database,
+    _server: Option<TrayServer>,
+    _stopped: Option<String>,
     _rt_handle: tokio::runtime::Handle,
-    _shutdown_tx: tokio::sync::oneshot::Sender<()>,
-    _server_done_rx: tokio::sync::oneshot::Receiver<()>,
-    _server_thread: std::thread::JoinHandle<()>,
 ) -> Result<(), TrayError> {
-    warn!("--tray requested on a build without desktop tray support");
+    tracing::warn!("--tray requested on a build without desktop tray support");
     Err(TrayError::UnsupportedPlatform)
 }
 
-/// Run the native macOS / Windows menu bar & system tray event loop on the main thread.
+/// Run the native macOS menu bar / Windows notification area icon and its panel
+/// (CAR-147) on the main thread. Never returns while the app runs.
 #[cfg(all(feature = "tray", any(target_os = "macos", target_os = "windows")))]
 pub fn run_tray_loop(
     config: TrayRuntimeConfig,
-    db: Database,
+    server: Option<TrayServer>,
+    stopped: Option<String>,
     rt_handle: tokio::runtime::Handle,
-    shutdown_tx: tokio::sync::oneshot::Sender<()>,
-    server_done_rx: tokio::sync::oneshot::Receiver<()>,
-    server_thread: std::thread::JoinHandle<()>,
 ) -> Result<(), TrayError> {
-    use std::time::Duration;
-
-    use tao::event::{Event, StartCause};
-    use tao::event_loop::{ControlFlow, EventLoopBuilder};
-    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{Icon, TrayIconBuilder};
-
-    // macOS: black candy silhouette with the C cut out, drawn as a template image so the
-    // menu bar tints it for light and dark mode. Windows: the orange candy in colour.
-    #[cfg(target_os = "macos")]
-    const TRAY_ICON_RGBA: &[u8] = include_bytes!("../assets/tray_icon_template_70x44.rgba");
-    #[cfg(target_os = "macos")]
-    const TRAY_ICON_SIZE: (u32, u32) = (70, 44);
-    #[cfg(not(target_os = "macos"))]
-    const TRAY_ICON_RGBA: &[u8] = include_bytes!("../assets/tray_icon_64x64.rgba");
-    #[cfg(not(target_os = "macos"))]
-    const TRAY_ICON_SIZE: (u32, u32) = (64, 64);
-
-    #[derive(Debug)]
-    enum TrayUserEvent {
-        MenuClick(String),
-        StatusUpdated { media_count: i64, scanning: bool },
-        ServerStopped,
-    }
-
-    let icon = Icon::from_rgba(TRAY_ICON_RGBA.to_vec(), TRAY_ICON_SIZE.0, TRAY_ICON_SIZE.1)
-        .map_err(|err| TrayError::Init(format!("invalid tray icon RGBA buffer: {err}")))?;
-
-    #[cfg(target_os = "macos")]
-    let mut event_loop = EventLoopBuilder::<TrayUserEvent>::with_user_event().build();
-    #[cfg(not(target_os = "macos"))]
-    let event_loop = EventLoopBuilder::<TrayUserEvent>::with_user_event().build();
-
-    #[cfg(target_os = "macos")]
-    {
-        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
-        // Pure menu-bar accessory app: no Dock icon and no empty application menu.
-        event_loop.set_activation_policy(ActivationPolicy::Accessory);
-    }
-
-    let autostart_enabled = crate::autostart::is_enabled();
-    let mut status = TrayStatus::new(
-        config.listen_addr,
-        config.initial_media_count,
-        autostart_enabled,
-    );
-
-    let status_item = MenuItem::with_id(MENU_ID_STATUS, status.status_line(), false, None);
-    let open_ui_item = MenuItem::with_id(MENU_ID_OPEN_UI, "Open Web UI", true, None);
-    let scan_all_item = MenuItem::with_id(MENU_ID_SCAN_ALL, "Scan All Libraries", true, None);
-    let autostart_item = CheckMenuItem::with_id(
-        MENU_ID_AUTOSTART,
-        "Launch at Login",
-        true,
-        status.autostart_enabled,
-        None,
-    );
-    let quit_item = MenuItem::with_id(MENU_ID_QUIT, "Quit Caramel", true, None);
-
-    let menu = Menu::new();
-    menu.append_items(&[
-        &status_item,
-        &PredefinedMenuItem::separator(),
-        &open_ui_item,
-        &scan_all_item,
-        &autostart_item,
-        &PredefinedMenuItem::separator(),
-        &quit_item,
-    ])
-    .map_err(|err| TrayError::Init(format!("failed to build tray menu: {err}")))?;
-
-    let tray_icon = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip(status.tooltip())
-        .with_icon(icon)
-        .with_icon_as_template(cfg!(target_os = "macos"))
-        .build()
-        .map_err(|err| TrayError::Init(format!("failed to create tray icon: {err}")))?;
-
-    let menu_proxy = event_loop.create_proxy();
-    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        let _ = menu_proxy.send_event(TrayUserEvent::MenuClick(event.id.0));
-    })));
-
-    // Notify the event loop if the server exits externally (e.g. SIGTERM / Ctrl+C).
-    // A plain thread, not a tokio task: the HTTP thread drops the runtime right after
-    // signalling, which would cancel a task before it could forward the event.
-    let stop_proxy = event_loop.create_proxy();
-    std::thread::Builder::new()
-        .name("caramel-tray-stop".to_owned())
-        .spawn(move || {
-            let _ = server_done_rx.blocking_recv();
-            let _ = stop_proxy.send_event(TrayUserEvent::ServerStopped);
-        })
-        .map_err(|err| TrayError::Init(format!("failed to start the stop watcher: {err}")))?;
-
-    // Periodically refresh the media count in the menu status line.
-    let refresh_proxy = event_loop.create_proxy();
-    let refresh_db = db.clone();
-    rt_handle.spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(10));
-        interval.tick().await; // skip immediate tick
-        loop {
-            interval.tick().await;
-            if let Ok(count) = refresh_db.count_media_items().await
-                && refresh_proxy
-                    .send_event(TrayUserEvent::StatusUpdated {
-                        media_count: count,
-                        scanning: false,
-                    })
-                    .is_err()
-            {
-                break;
-            }
-        }
-    });
-
-    let scan_proxy = event_loop.create_proxy();
-    let mut shutdown_tx = Some(shutdown_tx);
-    let mut server_thread = Some(server_thread);
-    let mut tray_icon_slot = Some(tray_icon);
-
-    info!(
-        url = %status.web_ui_url(),
-        "Caramel system tray active"
-    );
-
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
-        match event {
-            Event::NewEvents(StartCause::Init) => {}
-            Event::UserEvent(TrayUserEvent::StatusUpdated {
-                media_count,
-                scanning,
-            }) => {
-                // Do not clobber an active scan indicator during a periodic tick.
-                if scanning || !status.scanning {
-                    status.media_count = media_count;
-                    status.scanning = scanning;
-                } else {
-                    status.media_count = media_count;
-                }
-                status_item.set_text(status.status_line());
-                if let Some(icon) = tray_icon_slot.as_ref() {
-                    let _ = icon.set_tooltip(Some(status.tooltip()));
-                }
-            }
-            Event::UserEvent(TrayUserEvent::MenuClick(id)) => {
-                let Some(action) = TrayAction::from_menu_id(&id) else {
-                    return;
-                };
-                match action {
-                    TrayAction::OpenWebUi => {
-                        let url = status.web_ui_url();
-                        if let Err(err) = open_in_browser(&url) {
-                            warn!(%url, error = %err, "failed to open Web UI in browser");
-                        }
-                    }
-                    TrayAction::ScanAllLibraries => {
-                        if status.scanning {
-                            return;
-                        }
-                        status.scanning = true;
-                        status_item.set_text(status.status_line());
-                        if let Some(icon) = tray_icon_slot.as_ref() {
-                            let _ = icon.set_tooltip(Some(status.tooltip()));
-                        }
-
-                        let db_scan = db.clone();
-                        let proxy = scan_proxy.clone();
-                        let fallback_count = status.media_count;
-                        rt_handle.spawn(async move {
-                            let new_count = match scan_all_libraries(&db_scan).await {
-                                Ok(summary) => summary.total_media_items,
-                                Err(err) => {
-                                    error!(error = %err, "failed to scan libraries from tray");
-                                    fallback_count
-                                }
-                            };
-                            let _ = proxy.send_event(TrayUserEvent::StatusUpdated {
-                                media_count: new_count,
-                                scanning: false,
-                            });
-                        });
-                    }
-                    TrayAction::ToggleLaunchAtLogin => {
-                        let desired = !status.autostart_enabled;
-                        match crate::autostart::set_enabled(
-                            desired,
-                            &config.executable_path,
-                            config.config_path.as_deref(),
-                            config.port_override,
-                        ) {
-                            Ok(actual) => {
-                                status.autostart_enabled = actual;
-                                autostart_item.set_checked(actual);
-                                info!(enabled = actual, "updated Launch at Login setting");
-                            }
-                            Err(err) => {
-                                warn!(error = %err, "failed to update Launch at Login");
-                                autostart_item.set_checked(status.autostart_enabled);
-                            }
-                        }
-                    }
-                    TrayAction::Quit => {
-                        info!("Quit requested from system tray, shutting down Caramel");
-                        if let Some(tx) = shutdown_tx.take() {
-                            let _ = tx.send(());
-                        }
-                        if let Some(handle) = server_thread.take() {
-                            let _ = handle.join();
-                        }
-                        // Drop tray icon before exiting so the OS removes it immediately.
-                        let _ = tray_icon_slot.take();
-                        *control_flow = ControlFlow::Exit;
-                    }
-                }
-            }
-            Event::UserEvent(TrayUserEvent::ServerStopped) => {
-                if let Some(handle) = server_thread.take() {
-                    let _ = handle.join();
-                }
-                let _ = tray_icon_slot.take();
-                info!("HTTP server stopped, quitting the menu bar app");
-                // In a LSUIElement app bundle, `ControlFlow::Exit` alone left the process
-                // (and its menu bar icon) alive after SIGTERM: exit explicitly.
-                std::process::exit(0);
-            }
-            _ => {}
-        }
-    });
+    crate::tray_native::run(config, server, stopped, rt_handle)
 }
 
 #[cfg(test)]

@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=340">
+<!-- Caramel menu bar panel (CAR-147). Copied from the Kite frames 9.1 to 9.8 (page MAC)
+     and W.1 to W.8 (page WINDOWS): same sizes, colours and spacing. -->
+<style>
+  /*FONTS*/
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; overflow: hidden; }
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    color: #FFFFFF; -webkit-user-select: none; user-select: none; cursor: default;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: 'JetBrains Mono', ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  /* Menu: Kite « Menu Caramel », opaque. */
+  #panel {
+    position: relative; width: 340px; padding: 5px; border-radius: 12px;
+    border: 0.5px solid rgba(255,255,255,0.16); background-color: #241D19;
+    display: flex; flex-direction: column;
+  }
+  body.windows #panel { border-radius: 8px; }
+  /* Header */
+  .head { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 10px 10px 8px; }
+  .logo { display: block; flex-shrink: 0; }
+  .logo.lsmall { width: 92px; height: 31.1px; margin-bottom: -9.5px; }
+  .logo.lbig { width: 120px; height: 40.6px; }
+  .logo.dim { opacity: 0.55; }
+  .htxt { display: flex; flex-direction: column; gap: 2px; flex-grow: 1; }
+  .hello { font-size: 14px; font-weight: 600; white-space: nowrap; }
+  .status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(255,255,255,0.6); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background-color: #5BC883; flex-shrink: 0; }
+  .dot.orange { background-color: #E25B13; } .dot.red { background-color: #FF6B5E; }
+  .loader { width: 12px; height: 12px; fill: none; stroke: #E25B13; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; animation: spin 1.2s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .scanbar { position: relative; height: 4px; border-radius: 2px; background-color: rgba(255,255,255,0.12); width: 250px; margin-top: 5px; overflow: hidden; }
+  .scanbar > i { position: absolute; top: 0; bottom: 0; width: 35%; border-radius: 2px; background-color: #E25B13; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { left: -35%; } to { left: 100%; } }
+  .sep { height: 1px; margin: 5px 10px; background-color: rgba(255,255,255,0.1); flex-shrink: 0; }
+  .label { white-space: nowrap; padding: 4px 10px 3px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.45); }
+  /* Addresses */
+  .addr { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 6px; }
+  .addr .txt { display: flex; flex-direction: column; gap: 1px; flex-grow: 1; min-width: 0; }
+  .addr .k { white-space: nowrap; font-size: 11px; color: rgba(255,255,255,0.45); }
+  .addr .v { white-space: nowrap; font-size: 12px; color: rgba(255,255,255,0.9); overflow: hidden; text-overflow: ellipsis; }
+  .copy { display: flex; align-items: center; justify-content: center; width: 24px; height: 22px; border-radius: 5px; background-color: rgba(255,255,255,0.08); flex-shrink: 0; border: 0; }
+  .copy:hover { background-color: rgba(255,255,255,0.16); }
+  .copy svg { width: 13px; height: 13px; fill: none; stroke: rgba(255,255,255,0.75); stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; }
+  .copy.done svg { stroke: #5BC883; }
+  /* Now playing */
+  .play { display: flex; align-items: center; gap: 10px; padding: 5px 10px; }
+  .avatar { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex-shrink: 0; border: 1.5px solid #E25B13; background-color: rgba(226,91,19,0.15); }
+  .play .txt { display: flex; flex-direction: column; gap: 3px; flex-grow: 1; min-width: 0; }
+  .play .t { white-space: nowrap; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+  .play .s { white-space: nowrap; font-size: 11px; color: rgba(255,255,255,0.5); overflow: hidden; text-overflow: ellipsis; }
+  .pbar { height: 3px; border-radius: 2px; background-color: rgba(255,255,255,0.12); width: 240px; }
+  .pbar > i { display: block; height: 3px; border-radius: 2px; background-color: #E25B13; }
+  /* Items */
+  .item { position: relative; height: 24px; padding: 0 10px; border-radius: 6px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: rgba(255,255,255,0.9); white-space: nowrap; border: 0; background: none; width: 100%; text-align: left; font-family: inherit; flex-shrink: 0; }
+  .item .grow { flex-grow: 1; overflow: hidden; text-overflow: ellipsis; }
+  .item .r { font-size: 12px; color: rgba(255,255,255,0.4); }
+  .item .r.orange { color: #E25B13; }
+  .item svg { width: 15px; height: 15px; fill: none; stroke: rgba(255,255,255,0.75); stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  .item svg.check { stroke: #FFFFFF; }
+  .item svg.chev { width: 12px; height: 12px; stroke: rgba(255,255,255,0.5); }
+  .item .sp { width: 15px; flex-shrink: 0; }
+  .item:not(.off):hover, .item.hl { background-color: #E25B13; }
+  .item:not(.off):hover .grow, .item.hl .grow, .item:not(.off):hover .r, .item.hl .r { color: #111111; }
+  .item:not(.off):hover svg, .item.hl svg { stroke: #111111; }
+  .item.off { color: rgba(255,255,255,0.3); }
+  .item.off svg { stroke: rgba(255,255,255,0.3); }
+  .item.off .r { color: rgba(255,255,255,0.2); }
+  /* Big orange button (9.4 Start Server, 9.5 Continue Setup) */
+  .big { height: 28px; margin: 4px 10px 6px; border-radius: 7px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; font-weight: 600; background-color: #E25B13; white-space: nowrap; color: #FFFFFF; border: 0; font-family: inherit; flex-shrink: 0; }
+  .big.top8 { margin-top: 8px; }
+  .big:hover { filter: brightness(1.08); }
+  .big svg { fill: none; stroke: #FFFFFF; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; }
+  /* 9.5 steps */
+  .step { display: flex; align-items: center; gap: 10px; padding: 5px 10px; }
+  .num { width: 20px; height: 20px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.25); color: rgba(255,255,255,0.8); }
+  .num.first { color: #E25B13; border-color: #E25B13; }
+  .step .txt { display: flex; flex-direction: column; gap: 1px; }
+  .step .t { white-space: nowrap; font-size: 13px; }
+  .step .s { white-space: nowrap; font-size: 11px; color: rgba(255,255,255,0.45); }
+  /* Alerts (9.7 offline, 9.8 folder not found) */
+  .alert { display: flex; align-items: flex-start; gap: 10px; margin: 2px 5px; padding: 9px 10px; border-radius: 8px; background-color: rgba(226,91,19,0.12); border: 0.5px solid rgba(226,91,19,0.35); flex-shrink: 0; }
+  .alert.red { background-color: rgba(255,107,94,0.12); border-color: rgba(255,107,94,0.4); }
+  .alert > svg { width: 16px; height: 16px; fill: none; stroke: #E25B13; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; margin-top: 1px; }
+  .alert.red > svg { stroke: #FF6B5E; }
+  .alert .txt { display: flex; flex-direction: column; gap: 2px; flex-grow: 1; min-width: 0; }
+  .alert .t { white-space: nowrap; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .alert .p { white-space: nowrap; font-size: 11px; color: rgba(255,255,255,0.6); overflow: hidden; text-overflow: ellipsis; }
+  .alert .d { white-space: pre-wrap; font-size: 11px; line-height: 15px; color: rgba(255,255,255,0.6); }
+  .alert .btns { display: flex; gap: 6px; margin-top: 6px; }
+  .mini { white-space: nowrap; height: 22px; padding: 0 9px; border-radius: 5px; display: flex; align-items: center; font-size: 12px; border: 0; background: none; color: rgba(255,255,255,0.7); font-family: inherit; }
+  .mini.solid { font-weight: 600; background-color: rgba(255,255,255,0.14); color: #FFFFFF; }
+  .mini:hover { background-color: rgba(255,255,255,0.2); }
+  /* Scan submenu (Kite « Sous-menu Scan », shown over the menu). */
+  .submenu { position: absolute; width: 176px; padding: 5px; border-radius: 12px; border: 0.5px solid rgba(255,255,255,0.16); background-color: #2E2622; box-shadow: 0 18px 50px rgba(0,0,0,0.55); display: flex; flex-direction: column; right: 8px; z-index: 2; }
+  body.windows .submenu { border-radius: 8px; }
+</style>
+</head>
+<body>
+<div id="panel"></div>
+<template id="logo"><svg class="logo" overflow="visible" aria-label="Caramel" role="img" viewBox="0 0 1328 449" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M1205 164C1209 233 1193 285 1125 315C1081 335 1037 345 990 355C896 376 801 393 705 406C612 419 519 430 426 437C368 442 304 446 246 440C222 437 191 429 171 415C128 382 120 313 120 263C121 231 131 197 151 172C187 126 247 111 301 99C357 87 413 78 469 69C588 48 707 31 826 17C915 6 1018 -8 1105 7C1172 20 1196 80 1203 139L1205 164Z" fill="#E25B13"/><path d="M902 45C912 44 918 47 919 58C924 149 930 241 931 333C932 340 883 349 875 346C874 344 873 343 873 341C872 310 875 280 872 250C868 260 860 288 849 290C839 285 831 263 826 253C827 286 831 323 831 355C822 359 785 367 776 361C772 355 773 316 773 306C771 253 768 200 766 148C765 132 760 77 762 64C769 55 806 53 815 57C822 64 840 138 845 155C847 135 853 66 860 52C868 45 891 46 902 45Z" fill="#FAF5EC"/><path d="M525 387C523 391 521 396 516 397C509 398 469 405 468 394C468 379 468 360 468 345C468 313 467 281 466 249C466 230 465 211 464 192C463 175 450 113 459 101C467 95 532 86 546 85C593 82 605 135 604 172C604 211 604 240 575 270C590 301 597 342 603 376C605 388 589 390 581 390C565 391 552 400 541 385C534 386 531 386 525 387Z" fill="#FAF5EC"/><path d="M523 293C536 299 541 328 541 360C542 372 543 380 542 387C535 387 531 388 525 389C522 372 520 325 523 293Z" fill="#E25B13"/><path d="M527 160C532 160 540 160 543 165C557 184 550 217 534 232C529 234 527 235 522 235C520 221 517 179 520 164C520 162 524 161 527 160Z" fill="#E25B13"/><path d="M707 61C707 61 708 61 708 61C710 61 714 63 716 65C728 78 760 326 760 360C754 371 717 374 706 371C700 365 701 330 700 319L679 323L675 325C662 349 700 387 622 385C615 385 614 377 614 372C621 299 628 225 633 151C634 126 635 100 639 75C652 63 688 63 707 61Z" fill="#FAF5EC"/><path d="M682 155C689 162 700 250 696 260L675 263C674 241 678 177 682 155Z" fill="#E25B13"/><path d="M400 109C403 109 407 109 410 111C417 115 421 148 423 156C428 182 459 389 451 398C448 403 441 404 436 405C427 406 406 409 400 403C392 396 395 366 394 354L373 357C372 357 369 359 368 359C356 381 391 414 325 411C317 411 315 413 309 406C305 396 312 368 313 354L324 196C326 179 327 140 332 126C342 117 384 112 400 109Z" fill="#FAF5EC"/><path d="M376 201C383 209 390 278 391 292C392 297 391 297 388 300C381 302 374 303 367 304C368 286 370 213 376 201Z" fill="#E25B13"/><path d="M1037 38C1043 39 1041 38 1046 41C1052 52 1056 99 1048 109C1039 112 1014 113 1003 114C1003 126 1004 133 1005 146C1015 144 1037 139 1045 143C1049 152 1051 189 1046 197C1038 201 1018 202 1008 204C1009 216 1009 229 1010 241C1021 239 1049 230 1058 233C1063 246 1064 284 1060 298C1058 304 1053 305 1048 307C1031 313 975 331 960 328C957 325 955 322 955 317C956 255 952 192 949 131C948 114 939 54 946 45C960 38 1020 38 1037 38Z" fill="#FAF5EC"/><path d="M266 141C277 142 280 144 283 155C287 168 288 181 291 194C294 211 296 234 271 231C223 225 217 275 224 310C231 341 257 338 280 331C285 329 288 329 293 332C299 344 295 380 294 395C294 401 286 405 281 408C258 413 228 408 209 395C150 353 150 245 187 191C207 162 232 148 266 141Z" fill="#FAF5EC"/><path d="M1067 38C1080 38 1108 39 1117 46C1125 59 1125 179 1127 205C1138 202 1150 194 1160 198C1166 206 1163 241 1163 253C1156 259 1145 265 1137 269C1126 275 1091 295 1079 290C1076 275 1076 244 1075 228C1074 204 1073 181 1072 157C1070 121 1066 86 1064 50C1064 45 1065 42 1067 38Z" fill="#FAF5EC"/><path d="M42 192C69 200 109 233 126 254C125 264 127 278 127 288C96 279 79 275 46 272C42 279 41 282 35 288C56 290 76 296 97 301C108 304 130 307 130 321C121 337 65 357 65 371C75 374 104 356 114 351L134 341C137 349 141 363 143 372C134 392 107 438 86 447C81 449 74 449 68 447C55 441 43 421 38 408C39 403 42 397 41 392C39 385 29 381 22 378C12 372 7 360 5 349C2 330 -4 303 7 286C12 280 17 278 22 271C21 265 12 259 11 255C10 234 19 196 42 192Z" fill="#E25B13"/><path d="M1257 8C1280 10 1293 36 1301 55C1291 84 1298 74 1316 90C1326 99 1328 142 1328 156C1327 170 1319 176 1309 184C1297 194 1313 197 1312 210C1305 295 1228 225 1201 196L1204 169L1239 178C1248 179 1274 185 1281 181C1276 168 1217 160 1204 150C1198 128 1275 104 1280 91C1268 73 1212 110 1198 119C1196 110 1193 98 1190 89C1200 65 1233 20 1257 8Z" fill="#E25B13"/></svg></template>
+<script>
+(function () {
+  const I = {
+    window: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M10 4v4M2 8h20M6 4v4"/>',
+    scan: '<path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3.128a4 4 0 0 1 0 7.744M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/>',
+    logs: '<path d="M15 12h-5m5-4h-5m9 9V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
+    download: '<path d="M12 15V3m9 12v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10l5 5l5-5"/>',
+    settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
+    check: '<path d="M20 6L9 17l-5-5"/>',
+    chev: '<path d="m9 18l6-6l-6-6"/>',
+    chevl: '<path d="m15 18l-6-6l6-6"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    loader: '<path d="M12 2v4m4.2 1.8l2.9-2.9M18 12h4m-5.8 4.2l2.9 2.9M12 18v4m-7.1-2.9l2.9-2.9M2 12h4M4.9 4.9l2.9 2.9"/>',
+    play: '<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>',
+    arrow: '<path d="M7 7h10v10M7 17L17 7"/>',
+    wifioff: '<path d="M12 20h.01M8.5 16.429a5 5 0 0 1 7 0M5 12.859a10 10 0 0 1 5.17-2.69m8.83 2.69a10 10 0 0 0-2.007-1.523M2 8.82a15 15 0 0 1 4.177-2.643M22 8.82a15 15 0 0 0-11.288-3.764M2 2l20 20"/>',
+    drive: '<path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"/>'
+  };
+  const svg = (name, cls, size) => '<svg viewBox="0 0 24 24"' + (cls ? ' class="' + cls + '"' : '') + (size ? ' width="' + size + '" height="' + size + '"' : '') + '>' + I[name] + '</svg>';
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const send = (msg) => { try { window.ipc.postMessage(JSON.stringify(msg)); } catch (e) {} };
+  const fmt = (n) => Number(n).toLocaleString('en-US');
+  let scanOpen = false;
+  let last = null;
+
+  function logo(cls) {
+    return document.getElementById('logo').innerHTML.replace('class="logo"', 'class="logo ' + cls + '"');
+  }
+
+  // One menu line: icon (or empty 15 px slot), label, optional right text and chevron.
+  function item(o) {
+    const cls = ['item'];
+    if (o.off) cls.push('off');
+    if (o.hl) cls.push('hl');
+    const icon = o.icon ? svg(o.icon, o.icon === 'check' ? 'check' : '') : (o.bare ? '' : '<span class="sp"></span>');
+    const right = o.right ? '<span class="r' + (o.rightClass ? ' ' + o.rightClass : '') + '">' + esc(o.right) + '</span>' : '';
+    const chev = o.chev ? svg('chev', 'chev') : '';
+    return '<button class="' + cls.join(' ') + '"' + (o.act ? ' data-act="' + esc(o.act) + '"' : '') + (o.arg ? ' data-arg="' + esc(o.arg) + '"' : '') + (o.off ? ' disabled' : '') + '>' + icon + '<span class="grow">' + esc(o.text) + '</span>' + right + chev + '</button>';
+  }
+
+  function header(s, mac, opts) {
+    return '<div class="head">' + logo('lsmall' + (opts.dim ? ' dim' : '')) + '<div class="htxt"><div class="status">' + opts.status + '</div>' + (opts.extra || '') + '</div></div>';
+  }
+
+  function address(label, url, copy) {
+    return '<div class="addr"><div class="txt"><div class="k">' + esc(label) + '</div><div class="v mono">' + esc(url) + '</div></div>' +
+      (copy ? '<button class="copy" data-copy="' + esc(url) + '" title="Copy">' + svg('copy') + '</button>' : '') + '</div>';
+  }
+
+  function render(s) {
+    last = s;
+    const mac = s.platform !== 'windows';
+    document.body.classList.toggle('windows', !mac);
+    const k = s.phase.kind;
+    const here = mac ? 'this Mac' : 'this PC';
+    const key = (c) => mac ? c : '';
+    const accounts = s.users === 1 ? '1 account' : fmt(s.users) + ' accounts';
+    const login = item({ icon: s.autostart ? 'check' : null, text: mac ? 'Launch at Login' : 'Start with Windows', act: 'toggle_autostart', right: s.first_run && k !== 'stopped' && k !== 'starting' ? 'Recommended' : '' });
+    const quit = item({ text: 'Quit Caramel', act: 'quit', right: key('⌘Q') });
+    const h = [];
+
+    if (k === 'stopped') {
+      // 9.4
+      h.push(header(s, mac, { dim: true, status: '<span class="dot red"></span>Stopped · ' + esc(s.phase.reason) }));
+      h.push('<button class="big" data-act="restart">' + svg('play', '', 13) + 'Start Server</button>');
+      h.push('<div class="sep"></div>');
+      h.push(item({ icon: 'window', text: 'Open Caramel', right: key('⌘O'), off: true }));
+      h.push(item({ icon: 'scan', text: 'Scan Libraries', off: true }));
+      h.push(item({ icon: 'users', text: 'Friends & Family…', off: true }));
+      h.push('<div class="sep"></div>');
+      h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs', right: 'See why' }));
+      h.push(item({ icon: 'settings', text: 'Settings…', act: 'open_path', arg: '/settings', right: key('⌘,') }));
+      h.push('<div class="sep"></div>', login, quit);
+    } else if (k === 'starting') {
+      // 9.6
+      h.push(header(s, mac, { status: svg('loader', 'loader') + 'Starting… opening the library' }));
+      h.push('<div class="sep"></div>');
+      h.push(item({ icon: 'window', text: 'Open Caramel', off: true }));
+      h.push(item({ icon: 'scan', text: 'Scan Libraries', off: true }));
+      h.push(item({ icon: 'users', text: 'Friends & Family…', off: true }));
+      h.push('<div class="sep"></div>');
+      h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs' }));
+      h.push(item({ icon: 'settings', text: 'Settings…', act: 'open_path', arg: '/settings', right: key('⌘,') }));
+      h.push('<div class="sep"></div>', login, quit);
+    } else if (s.first_run) {
+      // 9.5
+      h.push('<div class="head">' + logo('lbig') + '<div class="htxt"><div class="hello">Welcome! Caramel is ready.</div><div class="status"><span class="dot"></span>Your server is running on ' + here + '</div></div></div>');
+      h.push('<div class="sep"></div><div class="label">3 steps to start watching</div>');
+      const steps = [
+        ['Create your admin account', 'Stays on ' + here + ', no cloud sign-in'],
+        ['Add a Movies or TV folder', 'Caramel finds posters and details'],
+        ['Invite friends and family', 'Optional, you can do it later']
+      ];
+      steps.forEach((st, i) => {
+        h.push('<div class="step"><div class="num' + (i === 0 ? ' first' : '') + '">' + (i + 1) + '</div><div class="txt"><div class="t">' + st[0] + '</div><div class="s">' + st[1] + '</div></div></div>');
+      });
+      h.push('<button class="big top8" data-act="open_ui">' + svg('arrow', '', 14) + 'Continue Setup in Browser</button>');
+      h.push('<div class="sep"></div>', login, quit);
+    } else {
+      const scanning = k === 'scanning';
+      const missing = s.missing_folders || [];
+      const offline = !!s.offline;
+      // Header: 9.1 running, 9.2 scanning, 9.7 offline, 9.8 problem.
+      let status;
+      let extra = '';
+      if (scanning) {
+        status = '<span class="dot orange"></span>Scanning ' + esc(s.phase.library) + (s.phase.total > 1 ? ' · ' + s.phase.index + ' of ' + s.phase.total : '');
+        extra = '<div class="scanbar"><i></i></div>';
+      } else if (offline) {
+        status = '<span class="dot orange"></span>Running · ' + here + ' is offline';
+      } else if (missing.length) {
+        status = '<span class="dot"></span>Running · ' + (missing.length === 1 ? '1 problem' : missing.length + ' problems');
+      } else {
+        status = '<span class="dot"></span>Running · ' + fmt(s.media_count) + (s.media_count === 1 ? ' item' : ' items');
+      }
+      h.push(header(s, mac, { status: status, extra: extra }));
+
+      if (offline) {
+        h.push('<div class="alert">' + svg('wifioff') + '<div class="txt"><div class="t">Friends can’t reach Caramel</div><div class="d">No internet connection. You can still watch on ' + here + '. Caramel reconnects by itself.</div></div></div>');
+      }
+      missing.forEach((m) => {
+        h.push('<div class="alert red">' + svg('drive') + '<div class="txt"><div class="t">' + esc(m.library) + ' folder not found</div><div class="p mono">' + esc(m.path) + '</div>' +
+          '<div class="d">Plug the drive back in. Your ' + esc(m.library.toLowerCase()) + ' stay in Caramel meanwhile.</div>' +
+          '<div class="btns"><button class="mini solid" data-act="open_path" data-arg="/settings">Locate Folder…</button><button class="mini" data-act="ready">Retry</button></div></div></div>');
+      });
+
+      // Addresses
+      h.push('<div class="sep"></div>');
+      if (offline) {
+        h.push(address('On ' + here, 'http://localhost:' + s.port, false));
+      } else if (s.local_url) {
+        h.push(address('On this network', s.local_url, true));
+      }
+
+      // Now playing (9.1) or « Nobody is watching » (9.2)
+      if (!offline && !missing.length) {
+        h.push('<div class="sep"></div>');
+        if (s.now_playing.length) {
+          h.push('<div class="label">Now Playing · ' + s.now_playing.length + '</div>');
+          s.now_playing.forEach((p) => {
+            const initial = (p.user || '?').trim().charAt(0).toUpperCase();
+            const title = esc(p.user) + ' · ' + esc(p.title) + (p.subtitle ? ' · ' + esc(p.subtitle) : '');
+            const pct = Math.max(0, Math.min(100, p.percent));
+            h.push('<div class="play"><div class="avatar">' + esc(initial) + '</div><div class="txt"><div class="t">' + title + '</div>' +
+              '<div class="pbar"><i style="width:' + pct + '%"></i></div></div></div>');
+          });
+        } else {
+          h.push('<div class="label">Nobody is watching</div>');
+        }
+      }
+
+      // Actions
+      const canScan = !scanning && s.libraries.length > 0;
+      h.push('<div class="sep"></div>');
+      h.push(item({ icon: 'window', text: 'Open Caramel', act: 'open_ui', right: key('⌘O') }));
+      h.push(item({ icon: 'scan', text: 'Scan Libraries', act: 'toggle_scan', chev: !offline && !missing.length, hl: scanOpen, off: !canScan }));
+      h.push(item({ icon: 'users', text: 'Friends & Family…', act: 'open_path', arg: '/settings', right: accounts }));
+      h.push('<div class="sep"></div>');
+      h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs' }));
+      if (!offline && !missing.length) {
+        h.push(item({ icon: 'download', text: 'Check for Updates…', act: 'check_updates', right: s.version }));
+      }
+      h.push(item({ icon: 'settings', text: 'Settings…', act: 'open_path', arg: '/settings', right: key('⌘,') }));
+      h.push('<div class="sep"></div>', login);
+      if (!offline && !missing.length) h.push(item({ text: 'Restart Server', act: 'restart' }));
+      h.push(quit);
+    }
+
+    const panel = document.getElementById('panel');
+    panel.innerHTML = h.join('');
+
+    // Scan submenu, drawn over the menu like Kite « Sous-menu Scan ».
+    if (scanOpen && k === 'running' && !s.first_run) {
+      const anchor = panel.querySelector('[data-act="toggle_scan"]');
+      const sub = document.createElement('div');
+      sub.className = 'submenu';
+      sub.innerHTML = item({ text: 'Scan All', act: 'scan_all', right: key('⌘R'), bare: true }) + '<div class="sep"></div>' +
+        s.libraries.map((l) => item({ text: l.name, act: 'scan_library', arg: l.id, bare: true })).join('');
+      sub.style.top = (anchor.offsetTop + anchor.offsetHeight + 2) + 'px';
+      panel.appendChild(sub);
+    } else {
+      scanOpen = false;
+    }
+    // Not requestAnimationFrame: it never fires while the window is hidden.
+    setTimeout(() => {
+      let height = panel.getBoundingClientRect().height;
+      const sub = panel.querySelector('.submenu');
+      if (sub) height = Math.max(height, sub.offsetTop + sub.offsetHeight + 8);
+      send({ action: 'resize', height: Math.ceil(height) });
+    }, 0);
+  }
+
+  document.addEventListener('click', (e) => {
+    const copy = e.target.closest('[data-copy]');
+    if (copy) {
+      send({ action: 'copy', text: copy.getAttribute('data-copy') });
+      copy.classList.add('done');
+      copy.innerHTML = svg('check');
+      setTimeout(() => { copy.classList.remove('done'); copy.innerHTML = svg('copy'); }, 1200);
+      return;
+    }
+    const el = e.target.closest('[data-act]');
+    if (!el || el.disabled) {
+      if (scanOpen && !e.target.closest('.submenu')) { scanOpen = false; if (last) render(last); }
+      return;
+    }
+    const act = el.getAttribute('data-act');
+    const arg = el.getAttribute('data-arg');
+    if (act === 'toggle_scan') { scanOpen = !scanOpen; if (last) render(last); return; }
+    if (scanOpen) { scanOpen = false; }
+    if (act === 'scan_library') { send({ action: 'scan_library', id: arg }); return; }
+    if (act === 'open_path') { send({ action: 'open_path', path: arg }); return; }
+    if (act) send({ action: act });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (scanOpen) { scanOpen = false; if (last) render(last); return; }
+      send({ action: 'close' }); return;
+    }
+    if (!(e.metaKey || e.ctrlKey)) return;
+    const key = e.key.toLowerCase();
+    if (key === 'o') { e.preventDefault(); send({ action: 'open_ui' }); }
+    if (key === ',') { e.preventDefault(); send({ action: 'open_path', path: '/settings' }); }
+    if (key === 'q') { e.preventDefault(); send({ action: 'quit' }); }
+    if (key === 'r') { e.preventDefault(); send({ action: 'scan_all' }); }
+  });
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.caramel = { render };
+  // State embedded in the page (no race with page load), then ask for a fresh one.
+  if (window.__CARAMEL_STATE__) render(window.__CARAMEL_STATE__);
+  send({ action: 'ready' });
+})();
+</script>
+</body>
+</html>

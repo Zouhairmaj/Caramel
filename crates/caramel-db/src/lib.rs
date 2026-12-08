@@ -12,7 +12,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 pub use auth::{hash_password, verify_password};
 pub use caramel_core::DEFAULT_DB_FILENAME;
-pub use repo::{SegmentsCacheRow, SeriesEpisodeStat};
+pub use repo::{ActivePlayback, SegmentsCacheRow, SeriesEpisodeStat};
 
 /// Async SQLite database handle configured with WAL mode, foreign keys, and embedded migrations.
 #[derive(Debug, Clone)]
