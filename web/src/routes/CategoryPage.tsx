@@ -24,8 +24,13 @@ const SORT_LABELS: Record<Exclude<SortKey, 'shuffle'>, string> = {
   rating: 'Top Rated',
 };
 
-/** Tilt and place of the three banner posters, back to front (Kite "1.7 Category"). */
+/**
+ * Tilt and place of the five banner posters, back to front (Kite "1.7 Category"). The two
+ * leftmost (`wide`) only show on wide screens, where they stay clear of the title.
+ */
 const HERO_POSTERS = [
+  { right: 760, top: -30, rotate: -10, wide: true },
+  { right: 570, top: 20, rotate: 4, wide: true },
   { right: 380, top: -40, rotate: -8 },
   { right: 190, top: 10, rotate: 5 },
   { right: 0, top: -60, rotate: 12 },
@@ -65,10 +70,14 @@ export function CategoryPage() {
     () => relatedCategories(categories, media, slug),
     [categories, media, slug],
   );
-  const heroPosters = useMemo(
-    () => topCategoryItems(items.filter((item) => getMediaPosterUrl(item))),
-    [items],
-  );
+  // The three best rated keep the always visible places; the 4th and 5th go to the wide-only ones.
+  const heroPosters = useMemo(() => {
+    const top = topCategoryItems(
+      items.filter((item) => getMediaPosterUrl(item)),
+      HERO_POSTERS.length,
+    );
+    return [...top.slice(3), ...top.slice(0, 3)];
+  }, [items]);
 
   const movies = useMemo(() => items.filter((i) => i.type === 'movie'), [items]);
   const shows = useMemo(() => items.filter((i) => i.type === 'show'), [items]);
@@ -131,7 +140,7 @@ export function CategoryPage() {
 
   return (
     <div className="min-h-screen bg-[#141110] pb-[72px]">
-      {/* Colour banner: the genre colour and its three best rated posters, tinted. */}
+      {/* Colour banner: the genre colour and its five best rated posters, tinted. */}
       <section
         className="relative flex h-[400px] w-full flex-col justify-end overflow-hidden px-6 pb-10 md:px-12"
         style={{ backgroundColor: color }}
@@ -142,7 +151,9 @@ export function CategoryPage() {
             return (
               <div
                 key={item.id}
-                className="absolute h-[360px] w-[240px] drop-shadow-[0_20px_50px_rgba(0,0,0,0.55)]"
+                className={`absolute h-[360px] w-[240px] drop-shadow-[0_20px_50px_rgba(0,0,0,0.55)] ${
+                  'wide' in place ? 'hidden 2xl:block' : ''
+                }`}
                 style={{
                   right: place.right,
                   top: place.top,
@@ -174,7 +185,7 @@ export function CategoryPage() {
             backgroundImage: `linear-gradient(90deg, ${color}F2 30%, ${color}00 75%)`,
           }}
         />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[200px] bg-[linear-gradient(180deg,rgba(20, 17, 16,0)_0%,#141110_100%)]" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[200px] bg-[linear-gradient(180deg,rgba(20,17,16,0)_0%,#141110_100%)]" />
 
         <div className="relative flex flex-col gap-2.5">
           <p className="text-[13px] font-semibold text-white/65">
@@ -219,7 +230,7 @@ export function CategoryPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <label className="relative flex h-9 items-center rounded-[18px] border border-white/10 bg-white/[0.06] pr-9 pl-4 text-[14px] font-semibold whitespace-nowrap text-white transition focus-within:shadow-[0_0_0_2px_rgba(226, 91, 19,0.7)] hover:bg-white/[0.1]">
+            <label className="relative flex h-9 items-center rounded-[18px] border border-white/10 bg-white/[0.06] pr-9 pl-4 text-[14px] font-semibold whitespace-nowrap text-white transition focus-within:shadow-[0_0_0_2px_rgba(226,91,19,0.7)] hover:bg-white/[0.1]">
               <span>
                 Sort: {sortBy === 'shuffle' ? 'Shuffled' : SORT_LABELS[sortBy]}
               </span>
