@@ -78,7 +78,8 @@ fn decode_frames(path: &Path) -> usize {
 /// PSNR (dB) of the luma of `encoded` against `reference`, both scaled to `w`×`h`, frame `n`
 /// against frame `n` (the 90 kHz output rounds times by a few µs, which would pair the wrong
 /// frames if they were matched by timestamp).
-fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> f64 {
+fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> (f64, String) {
+    let stats = encoded.with_extension("psnr.log");
     let out = Command::new("ffmpeg")
         .args(["-v", "info", "-i"])
         .arg(encoded)
@@ -87,7 +88,8 @@ fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> f64 {
         .args([
             "-lavfi",
             &format!(
-                "[1:v]yadif,scale={w}:{h}:flags=bicubic,setsar=1,settb=1/25,setpts=N[r];[0:v]setsar=1,settb=1/25,setpts=N[e];[e][r]psnr",
+                "[1:v]yadif,scale={w}:{h}:flags=bicubic,setsar=1,settb=1/25,setpts=N[r];[0:v]setsar=1,settb=1/25,setpts=N[e];[e][r]psnr=stats_file={}",
+                stats.display()
             ),
             "-f",
             "null",
@@ -101,7 +103,37 @@ fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> f64 {
         .find(|l| l.contains("PSNR y:"))
         .unwrap_or_else(|| panic!("no PSNR line: {log}"));
     let y = line.split("PSNR y:").nth(1).unwrap();
-    y.split_whitespace().next().unwrap().parse().unwrap()
+    // Per-frame luma PSNR, to tell a shifted or reordered frame from a blurry one.
+    let per_frame = fs::read_to_string(&stats)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split("psnr_y:").nth(1)?.split_whitespace().next())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (
+        y.split_whitespace().next().unwrap().parse().unwrap(),
+        per_frame,
+    )
+}
+
+/// `pts_time` of every video frame ffmpeg shows from `path`, for failure reports.
+fn frame_times(path: &Path) -> String {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args([
+            "-show_entries",
+            "frame=pts_time,key_frame",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .take(24)
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// Presentation time (s) of the first video frame ffmpeg shows from `path`.
@@ -183,13 +215,24 @@ fn check_transcode(src: &Path, max_height: u32, size: (u32, u32), frames: usize)
         (src_t0 - out_t0).abs() < 0.002,
         "first picture at {out_t0}s, source at {src_t0}s"
     );
-    let psnr = luma_psnr(src, &all, size.0, size.1);
+    let (psnr, per_frame) = luma_psnr(src, &all, size.0, size.1);
     eprintln!("luma PSNR vs ffmpeg-scaled source: {psnr:.1} dB");
-    // testsrc2 is all sharp edges: ffmpeg's own bilinear scale + x264 CRF 23 scores 25.5 dB
-    // here too. A broken picture (wrong plane, shifted frame, green screen) falls far below.
+    // About 38-41 dB here; a broken picture (wrong plane, a frame off, green screen) is far below.
     assert!(
-        psnr > 23.0,
-        "picture must match the source (PSNR {psnr:.1} dB)"
+        psnr > 32.0,
+        "picture must match the source (PSNR {psnr:.1} dB)\nper frame: {per_frame}\nsource: {}\noutput: {}\n{}",
+        frame_times(src),
+        frame_times(&all),
+        String::from_utf8_lossy(
+            &Command::new("ffmpeg")
+                .arg("-version")
+                .output()
+                .unwrap()
+                .stdout
+        )
+        .lines()
+        .next()
+        .unwrap_or_default()
     );
 }
 
