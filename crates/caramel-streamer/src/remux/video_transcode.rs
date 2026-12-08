@@ -162,6 +162,13 @@ impl VideoTranscoder {
         params.extradata.clone_from(&track.codec_private);
         params.width = track.width;
         params.height = track.height;
+        // Checked on the track really read (the server only guesses which one an MP4 with
+        // several video tracks gives): Profile 5 has no HDR10 base, its colours would be wrong.
+        if is_dolby_vision_profile_5(track.dv_config.as_deref()) {
+            return Err(CaramelError::Validation(
+                "Dolby Vision Profile 5 video cannot be converted".into(),
+            ));
+        }
         // Refused before any picture is decoded: the decoder's own buffers are the problem.
         if let Some(height) = track.height.filter(|h| source_too_tall(*h)) {
             return Err(too_tall_error(height));
@@ -359,6 +366,12 @@ impl VideoTranscoder {
         }
         Ok(out)
     }
+}
+
+/// Whether a `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC` payload) announces Profile 5:
+/// `dv_profile` is the top 7 bits of its third byte.
+fn is_dolby_vision_profile_5(record: Option<&[u8]>) -> bool {
+    record.is_some_and(|r| r.len() >= 3 && r[2] >> 1 == 5)
 }
 
 fn too_tall_error(height: u32) -> CaramelError {
@@ -742,6 +755,28 @@ mod tests {
             sar,
             interlaced: false,
         }
+    }
+
+    #[test]
+    fn dolby_vision_profile_5_is_read_from_the_configuration_record() {
+        assert!(is_dolby_vision_profile_5(Some(&[1, 0, 5 << 1, 0x35, 0])));
+        // Profile 8.1 (HDR10 base) and Profile 7 can be converted.
+        assert!(!is_dolby_vision_profile_5(Some(&[
+            1,
+            0,
+            8 << 1,
+            0x35,
+            0x10
+        ])));
+        assert!(!is_dolby_vision_profile_5(Some(&[
+            1,
+            0,
+            (7 << 1) | 1,
+            0x35,
+            0
+        ])));
+        assert!(!is_dolby_vision_profile_5(Some(&[1, 0])));
+        assert!(!is_dolby_vision_profile_5(None));
     }
 
     #[test]
