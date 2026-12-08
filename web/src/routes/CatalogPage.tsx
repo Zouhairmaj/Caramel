@@ -2,9 +2,7 @@ import { ArrowUpDown, ChevronDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useMediaList } from '@/api/queries';
 import type { MediaType } from '@/api/types';
-import { CategoryRail } from '@/components/CategoryRail';
 import { MediaCard } from '@/components/MediaCard';
-import { buildCategories, tabForType } from '@/lib/categories';
 import { compareByReleaseDateDesc, getProgressRatio, isItemWatched } from '@/lib/viewModel';
 
 interface CatalogPageProps {
@@ -31,8 +29,6 @@ export function CatalogPage({ type }: CatalogPageProps) {
       .map(([g]) => g);
   }, [items]);
 
-  // Categories of this page only: a card counts the movies (or the series) alone.
-  const categories = useMemo(() => buildCategories(items), [items]);
 
   const filterChips = useMemo(
     () => ['All', 'Unwatched', 'In Progress', '4K Dolby Vision', ...topGenres],
@@ -157,15 +153,6 @@ export function CatalogPage({ type }: CatalogPageProps) {
             ))}
           </div>
         )}
-
-        {/* Categories, at the bottom of the page (Kite 2.1 Movies / 2.2 TV Shows) */}
-        <div className="mt-12">
-          <CategoryRail
-            categories={categories}
-            subtitle={`Browse ${unit} by genre`}
-            tab={tabForType(type)}
-          />
-        </div>
       </div>
     </div>
   );
