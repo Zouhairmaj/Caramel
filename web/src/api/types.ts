@@ -214,8 +214,13 @@ export interface CreateLibraryPayload {
   path: string;
 }
 
+/** Where the TMDB key in use comes from (the key itself is never sent to the browser). */
+export type TmdbKeySource = 'own' | 'environment' | 'builtIn' | 'none';
+
 export interface MetadataSettings {
   tmdbConfigured: boolean;
+  /** Absent on servers older than v0.3.0. */
+  tmdbKeySource?: TmdbKeySource;
   /** Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (on by default). */
   onlineSkipTimes?: boolean;
 }
