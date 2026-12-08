@@ -1151,3 +1151,91 @@ async fn system_logs_are_served_to_admins_only() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("not_found"));
 }
+
+/// A series has no file of its own: its page must describe its episodes' files, not defaults.
+#[tokio::test]
+async fn series_page_describes_its_episode_files() {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    let app = build_router(AppState::for_tests(db));
+
+    let tmp_lib = TempDir::new().expect("create temp library dir");
+    let season = tmp_lib.path().join("House of the Dragon").join("Season 3");
+    fs::create_dir_all(&season).expect("season dir");
+    let ep1 = build_synthetic_mkv(3_600_000.0, 3840, 2160);
+    let ep2 = build_synthetic_mkv(3_600_000.0, 1920, 1080);
+    let total_bytes = (ep1.len() + ep2.len()) as f64;
+    fs::write(season.join("House.of.the.Dragon.S03E01.2160p.mkv"), &ep1).expect("ep1");
+    fs::write(season.join("House.of.the.Dragon.S03E02.1080p.mkv"), &ep2).expect("ep2");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/onboarding")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "username": "zouhair",
+                        "password": "super-secret-password",
+                        "libraryName": "TV Shows",
+                        "libraryType": "shows",
+                        "libraryPath": tmp_lib.path().to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let onboard = read_json(res.into_body()).await;
+    let token = onboard["token"].as_str().expect("token").to_owned();
+    let library_id = onboard["library"]["id"]
+        .as_str()
+        .expect("library")
+        .to_owned();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/libraries/{library_id}/scan"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let found = get_json(&app, "/api/v1/search?q=Dragon", &token).await;
+    let series = found
+        .as_array()
+        .expect("search array")
+        .iter()
+        .find(|i| i["kind"] == json!("series"))
+        .expect("series in search")
+        .clone();
+    // The list/search card gets the same rollup as the page.
+    assert_eq!(series["specs"]["resolution"], json!("4K"));
+    assert_eq!(series["seasonCount"], json!(1));
+    assert_eq!(series["episodeCount"], json!(2));
+
+    let id = series["id"].as_str().expect("series id");
+    let detail = get_json(&app, &format!("/api/v1/media/{id}"), &token).await;
+    assert_eq!(detail["specs"]["resolution"], json!("4K"));
+    assert_eq!(detail["specs"]["resolutionRange"], json!("1080p–4K"));
+    assert_eq!(detail["specs"]["hdr"], json!("HDR10"));
+    assert_eq!(detail["specs"]["bitrateMbps"], json!(0.0));
+    let gb = (total_bytes / 1_073_741_824.0 * 100.0).round() / 100.0;
+    assert_eq!(detail["specs"]["fileSizeGb"], json!(gb));
+    assert_eq!(detail["seasonCount"], json!(1));
+    assert_eq!(detail["episodeCount"], json!(2));
+    assert_eq!(detail["audioTracks"][0]["channels"], json!("5.1"));
+    let episodes = detail["episodes"].as_array().expect("episodes");
+    assert_eq!(episodes[0]["seasonNumber"], json!(3));
+    assert_eq!(episodes[0]["resolution"], json!("4K"));
+    assert_eq!(episodes[1]["resolution"], json!("1080p"));
+}

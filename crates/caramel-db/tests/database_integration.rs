@@ -1529,3 +1529,46 @@ async fn watched_titles_group_episodes_under_their_series_newest_first() {
         vec![series.id]
     );
 }
+
+#[tokio::test]
+async fn lists_episodes_for_several_series_in_season_order() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let lib = db
+        .create_library("Shows", LibraryKind::Shows, "/media/shows")
+        .await
+        .expect("create library");
+
+    let mut series = sample_movie(lib.id, "Show", 2024, "");
+    series.kind = MediaKind::Series;
+    let mut other = sample_movie(lib.id, "Other", 2024, "");
+    other.kind = MediaKind::Series;
+    db.upsert_media_item(&series).await.expect("series");
+    db.upsert_media_item(&other).await.expect("other");
+
+    // Season 3 inserted before season 1: the query must still order by season.
+    let mut ep_ids = Vec::new();
+    for season_number in [3, 1] {
+        let mut season = sample_movie(lib.id, &format!("Season {season_number}"), 2024, "");
+        season.kind = MediaKind::Season;
+        season.parent_id = Some(series.id);
+        season.season_number = Some(season_number);
+        db.upsert_media_item(&season).await.expect("season");
+        let mut ep = sample_movie(lib.id, &format!("S{season_number}E1"), 2024, "");
+        ep.kind = MediaKind::Episode;
+        ep.parent_id = Some(season.id);
+        ep.episode_number = Some(1);
+        db.upsert_media_item(&ep).await.expect("episode");
+        ep_ids.push((season_number, ep.id));
+    }
+
+    let by_series = db
+        .list_episodes_for_series(&[series.id, other.id])
+        .await
+        .expect("list episodes");
+    let eps = by_series.get(&series.id).expect("series episodes");
+    assert_eq!(eps.len(), 2);
+    assert_eq!(eps[0].0, Some(1));
+    assert_eq!(eps[0].1.id, ep_ids[1].1);
+    assert_eq!(eps[1].0, Some(3));
+    assert!(!by_series.contains_key(&other.id));
+}

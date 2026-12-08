@@ -13,7 +13,8 @@ use uuid::Uuid;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::dto::{
     CollectionDto, ContinueWatchingItemDto, EpisodeDto, HeroItemDto, HeroResumeDto, HomeResponse,
-    MediaDetailDto, MediaSummaryDto, build_media_summary_with_options, parse_media_kind,
+    MediaDetailDto, MediaSummaryDto, apply_series_rollup, build_media_summary_with_options,
+    parse_media_kind,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -182,21 +183,16 @@ pub async fn get_media_detail(
 
     let mut episodes = Vec::new();
     if item.kind == MediaKind::Series {
-        let seasons = state.db.list_child_media_items(item.id).await?;
-        let mut season_episodes: Vec<(Option<i32>, MediaItem)> = Vec::new();
-        for season in seasons {
-            let eps = state.db.list_child_media_items(season.id).await?;
-            for ep in eps {
-                season_episodes.push((season.season_number, ep));
-            }
-        }
-        let ep_ids: Vec<Uuid> = season_episodes.iter().map(|(_, ep)| ep.id).collect();
+        let mut rollups = series_rollups(&state, &[item.id], show_night_mode_tracks).await?;
+        let rollup = rollups.remove(&item.id).unwrap_or_default();
+        rollup.apply(&mut summary);
+        let ep_ids: Vec<Uuid> = rollup.episodes.iter().map(|(_, ep)| ep.id).collect();
         let ep_progress_map = match user_id {
             Some(uid) => state.db.get_watch_progress_for_items(uid, &ep_ids).await?,
             None => HashMap::new(),
         };
-        episodes.reserve(season_episodes.len());
-        for (season_num, ep) in season_episodes {
+        episodes.reserve(rollup.episodes.len());
+        for (season_num, ep) in &rollup.episodes {
             let ep_progress = ep_progress_map.get(&ep.id);
             episodes.push(EpisodeDto {
                 id: ep.id,
@@ -211,6 +207,7 @@ pub async fn get_media_detail(
                     .backdrop_path
                     .as_deref()
                     .and_then(crate::metadata::normalize_artwork_url),
+                resolution: rollup.summaries.get(&ep.id).map(|s| s.specs.resolution),
             });
         }
     }
@@ -576,6 +573,89 @@ pub async fn update_progress(
     Ok((StatusCode::OK, Json(progress)))
 }
 
+/// A series' episodes and their files, used to describe the series (it has no file of its own).
+#[derive(Default)]
+struct SeriesRollup {
+    /// Every episode with its season's number, in season then episode order.
+    episodes: Vec<(Option<i32>, MediaItem)>,
+    /// The summary of each episode that has a file, keyed by episode ID.
+    summaries: HashMap<Uuid, MediaSummaryDto>,
+    /// Total size of every episode file.
+    total_size_bytes: i64,
+}
+
+impl SeriesRollup {
+    fn apply(&self, summary: &mut MediaSummaryDto) {
+        let seasons: HashSet<i32> = self
+            .episodes
+            .iter()
+            .map(|(season, ep)| ep.season_number.unwrap_or(season.unwrap_or(1)))
+            .collect();
+        // Keep episode order so the best-quality tie goes to the earliest episode.
+        let with_files: Vec<MediaSummaryDto> = self
+            .episodes
+            .iter()
+            .filter_map(|(_, ep)| self.summaries.get(&ep.id).cloned())
+            .collect();
+        apply_series_rollup(
+            summary,
+            &with_files,
+            self.total_size_bytes,
+            seasons.len() as i64,
+            self.episodes.len() as i64,
+        );
+    }
+}
+
+/// Load the episodes and episode files of several series in a few batch queries.
+async fn series_rollups(
+    state: &AppState,
+    series_ids: &[Uuid],
+    show_night_mode_tracks: bool,
+) -> ApiResult<HashMap<Uuid, SeriesRollup>> {
+    let episodes_by_series = state.db.list_episodes_for_series(series_ids).await?;
+    let ep_ids: Vec<Uuid> = episodes_by_series
+        .values()
+        .flat_map(|eps| eps.iter().map(|(_, ep)| ep.id))
+        .collect();
+    let files_by_ep = state.db.list_media_files_for_items(&ep_ids).await?;
+    let file_ids: Vec<Uuid> = files_by_ep
+        .values()
+        .flat_map(|files| files.iter().map(|f| f.id))
+        .collect();
+    let tracks_by_file = state.db.list_media_tracks_for_files(&file_ids).await?;
+
+    let mut out = HashMap::with_capacity(episodes_by_series.len());
+    for (series_id, episodes) in episodes_by_series {
+        let mut rollup = SeriesRollup::default();
+        for (_, ep) in &episodes {
+            let Some(files) = files_by_ep.get(&ep.id).filter(|f| !f.is_empty()) else {
+                continue;
+            };
+            rollup.total_size_bytes += files.iter().map(|f| f.size_bytes).sum::<i64>();
+            let tracks: Vec<_> = files
+                .iter()
+                .filter_map(|f| tracks_by_file.get(&f.id))
+                .flatten()
+                .cloned()
+                .collect();
+            let ep_summary = build_media_summary_with_options(
+                ep,
+                files,
+                &tracks,
+                &[],
+                Vec::new(),
+                None,
+                show_night_mode_tracks,
+            );
+            rollup.summaries.insert(ep.id, ep_summary);
+        }
+        rollup.episodes = episodes;
+        out.insert(series_id, rollup);
+    }
+    Ok(out)
+}
+
 async fn hydrate_summaries(
     state: &AppState,
     items: &[MediaItem],
@@ -617,6 +697,8 @@ async fn hydrate_summaries(
         _ => HashSet::new(),
     };
 
+    let mut rollups = series_rollups(state, &series_ids, show_night_mode_tracks).await?;
+
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let files = files_by_item.get(&item.id).map_or(&[][..], Vec::as_slice);
@@ -643,6 +725,9 @@ async fn hydrate_summaries(
             show_night_mode_tracks,
         );
         summary.genres = genres_by_item.remove(&item.id).unwrap_or_default();
+        if let Some(rollup) = rollups.remove(&item.id) {
+            rollup.apply(&mut summary);
+        }
         if item.kind == MediaKind::Series && user_id.is_some() {
             summary.watched = watched_series.contains(&item.id);
         }

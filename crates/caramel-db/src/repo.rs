@@ -1940,6 +1940,59 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// List the episodes of several series in one query, keyed by series ID.
+    ///
+    /// Each episode comes with its season's number (episodes are children of seasons, which are
+    /// children of the series), ordered by season then episode.
+    pub async fn list_episodes_for_series(
+        &self,
+        series_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<(Option<i32>, MediaItem)>>> {
+        if series_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(series_ids);
+        let mut out: HashMap<Uuid, Vec<(Option<i32>, MediaItem)>> =
+            HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 1);
+            let sql = format!(
+                r#"
+                SELECT
+                    s.parent_id AS series_id, s.season_number AS season_parent_number,
+                    e.id, e.library_id, e.parent_id, e.kind, e.title, e.sort_title,
+                    e.original_title, e.year, e.season_number, e.episode_number, e.overview,
+                    e.tagline, e.runtime_seconds, e.rating, e.tmdb_id, e.imdb_id,
+                    e.poster_path, e.backdrop_path, e.logo_path, e.release_date,
+                    e.added_at, e.updated_at
+                FROM media_items s
+                JOIN media_items e ON e.parent_id = s.id
+                WHERE s.parent_id IN ({placeholders})
+                ORDER BY
+                    COALESCE(s.season_number, 0) ASC,
+                    COALESCE(e.episode_number, 0) ASC,
+                    e.sort_title COLLATE NOCASE ASC
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let series_id: String = row.try_get("series_id").map_err(map_sqlx_err)?;
+                let series_id = parse_uuid(&series_id, "series_id")?;
+                let season: Option<i32> =
+                    row.try_get("season_parent_number").map_err(map_sqlx_err)?;
+                out.entry(series_id)
+                    .or_default()
+                    .push((season, row_to_media_item(row)?));
+            }
+        }
+        Ok(out)
+    }
+
     /// Fetch a single physical media file by its ID.
     pub async fn get_media_file(&self, id: Uuid) -> CaramelResult<Option<MediaFile>> {
         let row = sqlx::query(
