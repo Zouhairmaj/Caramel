@@ -120,8 +120,12 @@ struct Pill: View {
     var body: some View {
         HStack(spacing: 5) {
             Text(text).font(.system(size: 11, weight: .semibold)).foregroundColor(textColor)
+                .lineLimit(1).fixedSize()
             Circle().fill(color).frame(width: 6, height: 6)
         }
+        // The pill keeps its width; the grey text next to it is the one that shortens.
+        .fixedSize()
+        .layoutPriority(1)
         .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 2)
         .background(Capsule().fill(color.opacity(0.18)))
     }
@@ -222,7 +226,7 @@ struct UpdateCard: View {
                 Spacer(minLength: 4)
                 if u.stage != "installing" {
                     Button(action: u.stage == "downloading" ? onCancel : onInstall) {
-                        Text(label(u)).font(.system(size: 13, weight: .medium))
+                        Text(label(u)).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
                             .foregroundColor(u.stage == "downloading" ? .primary : .white)
                             .padding(.horizontal, 12).frame(height: 24)
                             .background(Capsule().fill(u.stage == "downloading"
