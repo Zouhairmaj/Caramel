@@ -2,7 +2,7 @@ const GITHUB_RELEASES_URL =
   "https://api.github.com/repos/Zouhairmaj/caramel/releases?per_page=30";
 
 const PACKAGE_DESCRIPTION =
-  "Fast, lightweight open-source media server in Rust (< 15 MB idle RAM, Direct Play, native MKV/MP4 probe, zero telemetry).";
+  "Fast, lightweight open-source media server in Rust (low memory footprint, Direct Play, native MKV/MP4 probe, zero telemetry).";
 
 const PACKAGE_THUMBNAIL = "https://caramel.video/caramel-icon.png";
 

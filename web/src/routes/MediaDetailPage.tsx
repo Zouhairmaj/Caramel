@@ -223,6 +223,7 @@ export function MediaDetailPage() {
             <div className="mt-4">
               <FormatStrip
                 resolution={media.specs.resolution}
+                resolutionLabel={media.specs.resolutionRange}
                 hdr={media.specs.hdr}
                 audio={media.specs.audioFormat}
                 extraText={
@@ -569,6 +570,7 @@ export function MediaDetailPage() {
                           epInProgress ? 'font-medium text-[#F0A04B]' : 'text-white/48'
                         }`}
                       >
+                        {ep.resolution ? `${ep.resolution} · ` : ''}
                         {epInProgress && ep.progressSeconds
                           ? formatRemaining(ep.durationSeconds, ep.progressSeconds)
                           : `${Math.round(ep.durationSeconds / 60)} min`}
@@ -808,8 +810,9 @@ export function MediaDetailPage() {
               </p>
               <div className="mt-2 space-y-1 text-[13px]">
                 <p className="text-white/90">
-                  {media.specs.container} · {media.specs.fileSizeGb.toFixed(1)} GB ·{' '}
-                  {media.specs.bitrateMbps.toFixed(1)} Mb/s
+                  {media.type === 'show'
+                    ? `${media.specs.container} · ${media.episodeCount ?? media.episodes?.length ?? 0} episodes · ${media.specs.fileSizeGb.toFixed(1)} GB`
+                    : `${media.specs.container} · ${media.specs.fileSizeGb.toFixed(1)} GB · ${media.specs.bitrateMbps.toFixed(1)} Mb/s`}
                 </p>
                 <p className="text-[12px] text-white/48">
                   Library &ldquo;{media.type === 'show' ? 'TV Shows' : '4K Movies'}&rdquo;
@@ -843,14 +846,16 @@ export function MediaDetailPage() {
             </div>
 
             <div className="mt-5 space-y-3 text-[13px]">
-              <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
-                <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
-                  Path
-                </p>
-                <p className="mt-1 font-mono text-[12px] break-all text-white/85">
-                  {media.specs.filePath}
-                </p>
-              </div>
+              {media.specs.filePath && (
+                <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
+                  <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
+                    Path
+                  </p>
+                  <p className="mt-1 font-mono text-[12px] break-all text-white/85">
+                    {media.specs.filePath}
+                  </p>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
                   <p className="text-[11px] text-white/45 uppercase">Video</p>
@@ -861,8 +866,9 @@ export function MediaDetailPage() {
                 <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
                   <p className="text-[11px] text-white/45 uppercase">Container</p>
                   <p className="mt-1 font-mono text-[12px] text-white">
-                    {media.specs.container} · {media.specs.fileSizeGb} GB ·{' '}
-                    {media.specs.bitrateMbps} Mb/s
+                    {media.type === 'show'
+                      ? `${media.specs.container} · ${media.specs.fileSizeGb} GB total`
+                      : `${media.specs.container} · ${media.specs.fileSizeGb} GB · ${media.specs.bitrateMbps} Mb/s`}
                   </p>
                 </div>
               </div>

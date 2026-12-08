@@ -15,6 +15,21 @@ use caramel_core::{
 use crate::Database;
 
 /// One row of the skippable segments cache (CAR-26).
+/// One episode of a series, summarised for list pages (see `list_series_episode_stats`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesEpisodeStat {
+    pub series_id: Uuid,
+    /// The episode's season number, else its season's.
+    pub season_number: Option<i32>,
+    pub episode_id: Uuid,
+    pub file_count: i64,
+    /// Total size of the episode's files.
+    pub size_bytes: i64,
+    /// Largest probed video track; `None` when no file has a probed video track.
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentsCacheRow {
     /// JSON array of `caramel_core::MediaSegment`.
@@ -1938,6 +1953,125 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_media_item).collect()
+    }
+
+    /// List the episodes of several series in one query, keyed by series ID.
+    ///
+    /// Each episode comes with its season's number (episodes are children of seasons, which are
+    /// children of the series), ordered by season then episode.
+    pub async fn list_episodes_for_series(
+        &self,
+        series_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<(Option<i32>, MediaItem)>>> {
+        if series_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(series_ids);
+        let mut out: HashMap<Uuid, Vec<(Option<i32>, MediaItem)>> =
+            HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 1);
+            let sql = format!(
+                r#"
+                SELECT
+                    s.parent_id AS series_id, s.season_number AS season_parent_number,
+                    e.id, e.library_id, e.parent_id, e.kind, e.title, e.sort_title,
+                    e.original_title, e.year, e.season_number, e.episode_number, e.overview,
+                    e.tagline, e.runtime_seconds, e.rating, e.tmdb_id, e.imdb_id,
+                    e.poster_path, e.backdrop_path, e.logo_path, e.release_date,
+                    e.added_at, e.updated_at
+                FROM media_items s
+                JOIN media_items e ON e.parent_id = s.id AND e.kind = 'episode'
+                WHERE s.parent_id IN ({placeholders}) AND s.kind = 'season'
+                ORDER BY
+                    COALESCE(s.season_number, 0) ASC,
+                    s.sort_title COLLATE NOCASE ASC,
+                    s.id ASC,
+                    COALESCE(e.episode_number, 0) ASC,
+                    e.sort_title COLLATE NOCASE ASC
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let series_id: String = row.try_get("series_id").map_err(map_sqlx_err)?;
+                let series_id = parse_uuid(&series_id, "series_id")?;
+                let season: Option<i32> =
+                    row.try_get("season_parent_number").map_err(map_sqlx_err)?;
+                out.entry(series_id)
+                    .or_default()
+                    .push((season, row_to_media_item(row)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// One light row per episode of several series: its files' total size and the largest
+    /// video track, without loading the episodes' tracks. Ordered like
+    /// [`Self::list_episodes_for_series`].
+    pub async fn list_series_episode_stats(
+        &self,
+        series_ids: &[Uuid],
+    ) -> CaramelResult<Vec<SeriesEpisodeStat>> {
+        if series_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = unique_ids(series_ids);
+        let mut out = Vec::new();
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 1);
+            let sql = format!(
+                r#"
+                SELECT
+                    s.parent_id AS series_id,
+                    COALESCE(e.season_number, s.season_number) AS season_number,
+                    e.id AS episode_id,
+                    (SELECT COUNT(*) FROM media_files f WHERE f.media_item_id = e.id)
+                        AS file_count,
+                    (SELECT COALESCE(SUM(f.size_bytes), 0) FROM media_files f
+                        WHERE f.media_item_id = e.id) AS size_bytes,
+                    (SELECT MAX(t.width) FROM media_files f
+                        JOIN media_tracks t ON t.media_file_id = f.id AND t.kind = 'video'
+                        WHERE f.media_item_id = e.id) AS width,
+                    (SELECT MAX(t.height) FROM media_files f
+                        JOIN media_tracks t ON t.media_file_id = f.id AND t.kind = 'video'
+                        WHERE f.media_item_id = e.id) AS height
+                FROM media_items s
+                JOIN media_items e ON e.parent_id = s.id AND e.kind = 'episode'
+                WHERE s.parent_id IN ({placeholders}) AND s.kind = 'season'
+                ORDER BY
+                    COALESCE(s.season_number, 0) ASC,
+                    s.sort_title COLLATE NOCASE ASC,
+                    s.id ASC,
+                    COALESCE(e.episode_number, 0) ASC,
+                    e.sort_title COLLATE NOCASE ASC
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let series_id: String = row.try_get("series_id").map_err(map_sqlx_err)?;
+                let episode_id: String = row.try_get("episode_id").map_err(map_sqlx_err)?;
+                out.push(SeriesEpisodeStat {
+                    series_id: parse_uuid(&series_id, "series_id")?,
+                    season_number: row.try_get("season_number").map_err(map_sqlx_err)?,
+                    episode_id: parse_uuid(&episode_id, "episode_id")?,
+                    file_count: row.try_get("file_count").map_err(map_sqlx_err)?,
+                    size_bytes: row.try_get("size_bytes").map_err(map_sqlx_err)?,
+                    width: row.try_get("width").map_err(map_sqlx_err)?,
+                    height: row.try_get("height").map_err(map_sqlx_err)?,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// Fetch a single physical media file by its ID.

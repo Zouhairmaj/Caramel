@@ -28,7 +28,7 @@ export function DolbyAtmosLogo({ className = 'h-4 w-[113px]' }: { className?: st
   );
 }
 
-export function ResolutionBox({ resolution }: { resolution: Resolution }) {
+export function ResolutionBox({ resolution }: { resolution: Resolution | string }) {
   return (
     <span className="inline-flex h-[22px] items-center rounded-[5px] border-[1.5px] border-white/85 px-[7px] text-[12px] font-bold tracking-[0.04em] text-white">
       {resolution}
@@ -38,18 +38,21 @@ export function ResolutionBox({ resolution }: { resolution: Resolution }) {
 
 export function FormatStrip({
   resolution,
+  resolutionLabel,
   hdr,
   audio,
   extraText,
 }: {
   resolution: Resolution;
+  /** Shown instead of `resolution`, e.g. a series' `1080p–4K` range. */
+  resolutionLabel?: string;
   hdr: HdrFormat;
   audio: AudioFormat;
   extraText?: string;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-[14px]">
-      <ResolutionBox resolution={resolution} />
+      <ResolutionBox resolution={resolutionLabel ?? resolution} />
 
       {hdr !== 'SDR' && (
         <>
