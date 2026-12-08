@@ -77,7 +77,33 @@ impl CaramelConfig {
     where
         F: Fn(&str) -> Option<String>,
     {
+        Self::load_with_base(config_path, None, get_env)
+    }
+
+    /// Like [`CaramelConfig::load`], but with `data_dir` as the built-in default data
+    /// directory instead of `./data` (used by Caramel.app, which Finder starts in `/`).
+    /// A config file or `CARAMEL_DATA_DIR` / `CARAMEL_DATABASE_URL` still win, even when
+    /// they name `./data` explicitly.
+    pub fn load_with_default_data_dir(
+        config_path: Option<&Path>,
+        data_dir: PathBuf,
+    ) -> CaramelResult<Self> {
+        Self::load_with_base(config_path, Some(data_dir), |key| std::env::var(key).ok())
+    }
+
+    fn load_with_base<F>(
+        config_path: Option<&Path>,
+        default_data_dir: Option<PathBuf>,
+        get_env: F,
+    ) -> CaramelResult<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         let mut config = Self::default();
+        if let Some(dir) = default_data_dir {
+            config.database_url = default_database_url(&dir);
+            config.data_dir = dir;
+        }
         let mut explicit_database_url = false;
 
         if let Some(path) = config_path {
@@ -178,6 +204,38 @@ mod tests {
         assert_eq!(cfg.log_level, "info");
         assert_eq!(cfg.log_file, None);
         assert_eq!(cfg.log_max_size_mb, DEFAULT_LOG_MAX_SIZE_MB);
+    }
+
+    #[test]
+    fn bundle_default_data_dir_yields_to_explicit_settings() {
+        let library = PathBuf::from("/Users/a/Library/Application Support/Caramel");
+
+        let cfg =
+            CaramelConfig::load_with_base(None, Some(library.clone()), |_| None).expect("load");
+        assert_eq!(cfg.data_dir, library);
+        assert_eq!(
+            cfg.database_url,
+            "sqlite:///Users/a/Library/Application Support/Caramel/caramel.db"
+        );
+
+        // An explicit `./data` is kept, even though it equals the plain default.
+        let env = HashMap::from([("CARAMEL_DATA_DIR", "./data".to_owned())]);
+        let cfg =
+            CaramelConfig::load_with_base(None, Some(library.clone()), |k| env.get(k).cloned())
+                .expect("load");
+        assert_eq!(cfg.data_dir, PathBuf::from("./data"));
+        assert_eq!(cfg.database_url, "sqlite://./data/caramel.db");
+
+        // Same for an explicit database URL equal to the plain default.
+        let env = HashMap::from([(
+            "CARAMEL_DATABASE_URL",
+            "sqlite://./data/caramel.db".to_owned(),
+        )]);
+        let cfg =
+            CaramelConfig::load_with_base(None, Some(library.clone()), |k| env.get(k).cloned())
+                .expect("load");
+        assert_eq!(cfg.data_dir, library);
+        assert_eq!(cfg.database_url, "sqlite://./data/caramel.db");
     }
 
     #[test]

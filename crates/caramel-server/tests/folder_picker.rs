@@ -1,0 +1,120 @@
+//! Folder picker (CAR-146): who may list the server's folders, and what is listed.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use caramel_core::UserRole;
+use caramel_db::Database;
+use caramel_server::{AppState, build_router};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+async fn get(app: &Router, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(Method::GET).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let res = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn token_for(app: &Router, username: &str, password: &str) -> String {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "username": username, "password": password }).to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    body["token"].as_str().unwrap().to_owned()
+}
+
+fn uri_for(path: &std::path::Path) -> String {
+    let encoded: String = url_encode(&path.to_string_lossy());
+    format!("/api/v1/filesystem/directories?path={encoded}")
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn open_during_onboarding_then_admin_only() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("Films")).unwrap();
+    std::fs::create_dir(dir.path().join("Séries")).unwrap();
+    std::fs::create_dir(dir.path().join("@eaDir")).unwrap();
+    std::fs::write(dir.path().join("secret.txt"), b"never listed").unwrap();
+
+    let db = Database::connect_in_memory().await.unwrap();
+    let app = build_router(AppState::for_tests(db.clone()));
+
+    // First run: no account yet, the onboarding screen may browse.
+    let (status, body) = get(&app, "/api/v1/filesystem/directories", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["path"].is_null());
+    assert!(!body["directories"].as_array().unwrap().is_empty());
+
+    let (status, body) = get(&app, &uri_for(dir.path()), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let names: Vec<&str> = body["directories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Films", "Séries"]);
+    assert!(!body.to_string().contains("secret.txt"));
+
+    // Once accounts exist: anonymous 401, member 403, admin 200.
+    db.create_user("admin", "Admin", "admin-password-1", UserRole::Admin)
+        .await
+        .unwrap();
+    db.create_user("maman", "Maman", "maman-password-1", UserRole::Member)
+        .await
+        .unwrap();
+    let (status, _) = get(&app, &uri_for(dir.path()), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let member = token_for(&app, "maman", "maman-password-1").await;
+    let (status, _) = get(&app, &uri_for(dir.path()), Some(&member)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let admin = token_for(&app, "admin", "admin-password-1").await;
+    let (status, body) = get(&app, &uri_for(dir.path()), Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["directories"].as_array().unwrap().len(), 2);
+
+    // Missing or relative folders are a 400 (the web client reads 404 as "API missing").
+    let (status, _) = get(&app, &uri_for(&dir.path().join("nope")), Some(&admin)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(
+        &app,
+        "/api/v1/filesystem/directories?path=relative",
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

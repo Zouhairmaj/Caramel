@@ -343,18 +343,18 @@ pub fn run(
 
         // Menu bar icon follows the state; the loading ring spins.
         let icon = state.icon();
-        if let Some(tray) = tray_slot.as_ref() {
-            if icon != shown_icon || icon == TrayIconKind::Loading {
-                if let Ok(image) = icon_for(icon, windows, spin_frame) {
-                    let _ = if windows {
-                        tray.set_icon(Some(image))
-                    } else {
-                        tray.set_icon_templated(Some(image))
-                    };
-                }
-                let _ = tray.set_tooltip(Some(state.tooltip()));
-                shown_icon = icon;
+        if let Some(tray) = tray_slot.as_ref()
+            && (icon != shown_icon || icon == TrayIconKind::Loading)
+        {
+            if let Ok(image) = icon_for(icon, windows, spin_frame) {
+                let _ = if windows {
+                    tray.set_icon(Some(image))
+                } else {
+                    tray.set_icon_templated(Some(image))
+                };
             }
+            let _ = tray.set_tooltip(Some(state.tooltip()));
+            shown_icon = icon;
         }
         if icon == TrayIconKind::Loading {
             *control_flow = ControlFlow::WaitUntil(Instant::now() + SPIN_FRAME);

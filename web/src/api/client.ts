@@ -6,6 +6,7 @@ import type {
   HeroItem,
   CreateLibraryPayload,
   CreateUserPayload,
+  DirectoryListing,
   LibraryFolder,
   MediaItem,
   MediaType,
@@ -405,6 +406,12 @@ export const caramelApi = {
       const { MOCK_LIBRARIES } = await loadMockData();
       return readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
     }
+  },
+
+  /** Folders on the server (roots when `path` is empty), for the folder picker. */
+  async listDirectories(path?: string): Promise<DirectoryListing> {
+    const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    return fetchJson<DirectoryListing>(`/filesystem/directories${query}`);
   },
 
   async addLibrary(payload: CreateLibraryPayload): Promise<LibraryFolder> {
