@@ -116,22 +116,14 @@ pub fn is_night_mode_audio_codec(codec: &str) -> bool {
 }
 
 /// Returns `true` if `track` is eligible for a virtual Night Mode / Clear Dialogue sibling track:
-/// - AC-3, E-AC-3, FLAC, MP3, Vorbis, PCM, Opus: any channel count (`>= 1` or unknown)
-/// - AAC: mono / stereo (`1..=2` or unknown; Symphonia's pure-Rust AAC-LC decoder is 1–2 ch)
+/// AC-3, E-AC-3, DTS, TrueHD, AAC (1..=8 ch via `rusty_aac`), FLAC, MP3, Vorbis, PCM, Opus
+/// with any channel count (`>= 1` or unknown).
 #[must_use]
 pub fn supports_night_mode_track(track: &MediaTrack) -> bool {
     if track.kind != TrackKind::Audio || !is_night_mode_audio_codec(&track.codec) {
         return false;
     }
-    let is_aac = matches!(
-        track.codec.trim().to_ascii_lowercase().as_str(),
-        "aac" | "mp4a"
-    );
-    if is_aac {
-        track.channels.is_none_or(|c| (1..=2).contains(&c))
-    } else {
-        track.channels.is_none_or(|c| c >= 1)
-    }
+    track.channels.is_none_or(|c| c >= 1)
 }
 
 /// Human-readable display title for a virtual Night Mode audio track (`"{Lang} — Mode Nuit (2.0)"`).

@@ -20,6 +20,8 @@ oxideav-dts.workspace = true
 symphonia.workspace = true
 rust_h264.workspace = true
 rust_h265.workspace = true
+rusty_aac.workspace = true
+rusty_flac.workspace = true
 tokio = { workspace = true, default-features = false, features = ["fs", "io-util", "rt", "sync"] }
 tokio-util.workspace = true
 uuid.workspace = true

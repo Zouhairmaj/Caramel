@@ -12,6 +12,7 @@ pub mod hls;
 pub mod mkv_reader;
 pub mod mp4_reader;
 
+pub use audio_transcode::AudioOutputCodec;
 pub use dolby_vision::{
     DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, DvSanitizeConfig, DvSanitizeTransform,
     DvTransformMode, HEVC_NAL_UNSPEC62, HEVC_NAL_UNSPEC63, parse_hvcc_nal_length_size,
