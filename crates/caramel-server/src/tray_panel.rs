@@ -56,6 +56,14 @@ pub enum PanelPhase {
     Stopped { reason: String },
 }
 
+impl PanelPhase {
+    /// `true` while the HTTP server answers, so a page of the web UI can be opened.
+    #[must_use]
+    pub fn serves_web_ui(&self) -> bool {
+        matches!(self, Self::Running | Self::Scanning { .. })
+    }
+}
+
 /// One person watching something right now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NowPlaying {
@@ -267,6 +275,9 @@ impl TrayIconKind {
 pub enum PanelAction {
     /// The page has loaded and can receive state updates.
     Ready,
+    /// « Retry »: read the libraries, folders and network again now, without waiting for
+    /// the next periodic refresh.
+    Refresh,
     /// The panel finished drawing and measures `height` logical pixels.
     Resize {
         height: f64,
@@ -524,6 +535,10 @@ mod tests {
         assert_eq!(
             PanelAction::parse(r#"{"action":"ready"}"#),
             Some(PanelAction::Ready)
+        );
+        assert_eq!(
+            PanelAction::parse(r#"{"action":"refresh"}"#),
+            Some(PanelAction::Refresh)
         );
         assert_eq!(PanelAction::parse(r#"{"action":"format_disk"}"#), None);
         assert_eq!(PanelAction::parse("not json"), None);

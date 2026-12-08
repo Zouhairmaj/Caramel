@@ -698,22 +698,20 @@ pub fn build_media_summary_with_options(
     // (MPEG-2 only from Matroska: the MP4 reader does not know it). Not offered for Dolby Vision
     // Profile 5 (IPT colours, no HDR10 base: the picture would come out wrong), nor above 1080p
     // on ARM boards and NAS, whose RAM cannot hold the decoder's 4K reference pictures.
-    let transcodable = |t: &&MediaTrack| crate::playback::is_transcodable_video_codec(&t.codec);
-    let transcode_track = video_tracks_iter()
-        .find(|t| t.is_default && transcodable(t))
-        .or_else(|| video_tracks_iter().find(transcodable));
-    let small_enough = |t: &MediaTrack| {
-        cfg!(any(target_arch = "x86_64", target_os = "macos")) || t.height.is_none_or(|h| h <= 1088)
-    };
-    let transcode_url = (transcode_track
-        .is_some_and(|t| t.dv_profile != Some(5) && small_enough(t))
-        && primary_file.is_some_and(|f| {
-            let mkv = crate::playback::is_hls_container(f)
-                || f.container.trim().eq_ignore_ascii_case("webm");
-            let mpeg2 =
-                transcode_track.is_some_and(|t| !crate::playback::is_hls_video_codec(&t.codec));
-            mkv || (crate::playback::is_mp4_container(f) && !mpeg2)
-        }))
+    // The HLS routes refuse the same cases (`playback::video_transcode_refusal`).
+    let transcode_track = crate::playback::transcode_video_track(video_tracks_iter());
+    let transcode_url = (transcode_track.is_some_and(|t| {
+        crate::playback::video_transcode_refusal(
+            t,
+            caramel_streamer::remux::video_transcode::max_source_height(),
+        )
+        .is_none()
+    }) && primary_file.is_some_and(|f| {
+        let mkv =
+            crate::playback::is_hls_container(f) || f.container.trim().eq_ignore_ascii_case("webm");
+        let mpeg2 = transcode_track.is_some_and(|t| !crate::playback::is_hls_video_codec(&t.codec));
+        mkv || (crate::playback::is_mp4_container(f) && !mpeg2)
+    }))
     .then(|| format!("/api/v1/hls/{}/master.m3u8?video=h264", item.id));
     let poster_url = item
         .poster_path

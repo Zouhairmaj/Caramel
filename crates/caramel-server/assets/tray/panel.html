@@ -286,7 +286,8 @@
       h.push(item({ icon: 'users', text: 'Friends & Family…', off: true }));
       h.push('<div class="sep"></div>');
       h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs', right: 'See why' }));
-      h.push(item({ icon: 'settings', text: 'Settings…', act: 'open_path', arg: '/settings', right: key('⌘,') }));
+      // Settings is a page of the web UI: nothing answers while the server is down.
+      h.push(item({ icon: 'settings', text: 'Settings…', right: key('⌘,'), off: true }));
       h.push('<div class="sep"></div>', login, quit);
     } else if (k === 'starting') {
       // 9.6
@@ -297,7 +298,7 @@
       h.push(item({ icon: 'users', text: 'Friends & Family…', off: true }));
       h.push('<div class="sep"></div>');
       h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs' }));
-      h.push(item({ icon: 'settings', text: 'Settings…', act: 'open_path', arg: '/settings', right: key('⌘,') }));
+      h.push(item({ icon: 'settings', text: 'Settings…', right: key('⌘,'), off: true }));
       h.push('<div class="sep"></div>', login, quit);
     } else if (s.first_run) {
       // 9.5
@@ -338,7 +339,7 @@
       missing.forEach((m) => {
         h.push('<div class="alert red">' + svg('drive') + '<span class="sev">' + svg('x') + '</span><div class="txt"><div class="t">' + esc(m.library) + ' folder not found</div><div class="p mono">' + esc(m.path) + '</div>' +
           '<div class="d">Plug the drive back in. Your ' + esc(m.library.toLowerCase()) + ' stay in Caramel meanwhile.</div>' +
-          '<div class="btns"><button class="mini solid" data-act="open_path" data-arg="/settings">Locate Folder…</button><button class="mini" data-act="ready">Retry</button></div></div></div>');
+          '<div class="btns"><button class="mini solid" data-act="open_path" data-arg="/settings">Locate Folder…</button><button class="mini" data-act="refresh">Retry</button></div></div></div>');
       });
 
       // Addresses

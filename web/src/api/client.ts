@@ -769,6 +769,13 @@ export const caramelApi = {
     });
   },
 
+  async setTmdbEnabled(enabled: boolean): Promise<MetadataSettings> {
+    return await fetchJson<MetadataSettings>('/settings/metadata', {
+      method: 'PUT',
+      body: JSON.stringify({ tmdbEnabled: enabled }),
+    });
+  },
+
   async updateMetadataSettings(tmdbApiKey: string): Promise<MetadataSettings> {
     const trimmed = tmdbApiKey.trim();
     try {

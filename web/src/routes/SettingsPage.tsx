@@ -29,6 +29,7 @@ import {
   useServerStatus,
   useSession,
   useSetOnlineSkipTimes,
+  useSetTmdbEnabled,
   useUpdateMetadataSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
@@ -92,6 +93,7 @@ export function SettingsPage() {
   const removeLibrary = useRemoveLibrary();
   const updateMetadataSettings = useUpdateMetadataSettings();
   const setOnlineSkipTimes = useSetOnlineSkipTimes();
+  const setTmdbEnabled = useSetTmdbEnabled();
 
   const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(null);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
@@ -151,7 +153,13 @@ export function SettingsPage() {
         ? 'Built-in Key'
         : tmdbKeySource === 'environment'
           ? 'Key Configured'
-          : 'Needs Key';
+          : tmdbKeySource === 'disabled'
+            ? 'Turned Off'
+            : 'Needs Key';
+  // Older servers cannot turn TMDB off: it is always on there.
+  const tmdbEnabled = metadataSettings?.tmdbEnabled ?? true;
+  const tmdbLockedOff = metadataSettings?.tmdbDisabledByEnvironment ?? false;
+  const canToggleTmdb = metadataSettings?.tmdbEnabled !== undefined && !tmdbLockedOff;
 
   const handleClearTmdb = async () => {
     setTmdbError(null);
@@ -476,7 +484,9 @@ export function SettingsPage() {
                         TMDB Metadata Enrichment
                       </p>
                       <p className="text-[12.5px] text-white/55">
-                        {tmdbKeySource === 'none'
+                        {tmdbKeySource === 'disabled'
+                          ? 'TMDB is turned off. Caramel contacts no metadata service and only uses the .nfo files and pictures next to your films.'
+                          : tmdbKeySource === 'none'
                           ? 'Add a TMDB API key to fetch posters, backdrops and cast photos automatically.'
                           : tmdbKeySource === 'builtIn'
                             ? "Posters, backdrops and cast photos come from TMDB with Caramel's built-in key. Nothing to set up."
@@ -490,7 +500,9 @@ export function SettingsPage() {
                     className={`rounded-full px-3 py-1 text-[12px] font-semibold ${
                       tmdbConfigured
                         ? 'bg-[#5BC883]/15 text-[#5BC883]'
-                        : 'bg-[#E25B13] text-white'
+                        : tmdbKeySource === 'disabled'
+                          ? 'bg-white/[0.08] text-white/70'
+                          : 'bg-[#E25B13] text-white'
                     }`}
                   >
                     {tmdbBadge}
@@ -574,14 +586,26 @@ export function SettingsPage() {
 
                     <div className="flex items-center justify-between gap-4 px-5 py-4">
                       <div>
-                        <p className="text-[14px] font-medium text-white">Metadata source</p>
+                        <p className="text-[14px] font-medium text-white">
+                          Get posters and details from TMDB
+                        </p>
                         <p className="mt-0.5 text-[12.5px] text-white/45">
-                          Posters, descriptions, cast and ratings.
+                          {tmdbLockedOff
+                            ? 'Turned off on the server (CARAMEL_TMDB_DISABLED). Only the .nfo files and pictures next to your films are used.'
+                            : 'Posters, descriptions, cast and ratings. Turn off to stay offline: only the .nfo files and pictures next to your films are used.'}
                         </p>
                       </div>
-                      <span className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white">
-                        TMDB
-                      </span>
+                      {canToggleTmdb ? (
+                        <ToggleSwitch
+                          checked={tmdbEnabled}
+                          onChange={(enabled) => setTmdbEnabled.mutate(enabled)}
+                          label="Get posters and details from TMDB"
+                        />
+                      ) : (
+                        <span className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white">
+                          {tmdbLockedOff ? 'Off' : 'TMDB'}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between gap-4 px-5 py-4">

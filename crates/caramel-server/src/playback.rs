@@ -41,6 +41,47 @@ pub fn is_transcodable_video_codec(codec: &str) -> bool {
         )
 }
 
+/// The video track a fallback transcode (`?video=h264`) works on, like the streamer picks it:
+/// the default track the decoders know, else the first one.
+#[must_use]
+pub fn transcode_video_track<'a>(
+    tracks: impl IntoIterator<Item = &'a MediaTrack> + Clone,
+) -> Option<&'a MediaTrack> {
+    let usable =
+        |t: &&MediaTrack| t.kind == TrackKind::Video && is_transcodable_video_codec(&t.codec);
+    tracks
+        .clone()
+        .into_iter()
+        .find(|t| t.is_default && usable(t))
+        .or_else(|| tracks.into_iter().find(usable))
+}
+
+/// Why this server must not transcode `track`, in words for the player; `None` when it may.
+///
+/// - Dolby Vision Profile 5 (IPT colours, no HDR10 base): the picture would come out wrong.
+/// - Taller than `max_source_height` (1088 lines on ARM boards and NAS, see
+///   `caramel_streamer::remux::video_transcode::max_source_height`): the decoder's 4K
+///   reference pictures do not fit in the RAM of a small NAS, which would kill the server.
+///
+/// The media DTO uses it to offer `transcodeUrl` or not, and the HLS routes to refuse a
+/// `?video=h264` typed by hand or sent by a client that ignores the DTO.
+#[must_use]
+pub fn video_transcode_refusal(
+    track: &MediaTrack,
+    max_source_height: Option<u32>,
+) -> Option<&'static str> {
+    if track.dv_profile == Some(5) {
+        return Some("Dolby Vision Profile 5 video cannot be converted");
+    }
+    let too_tall = max_source_height
+        .zip(track.height)
+        .is_some_and(|(max, height)| i64::from(height) > i64::from(max));
+    if too_tall {
+        return Some("this video is too big to convert on this machine (1080p at most)");
+    }
+    None
+}
+
 /// Returns `true` if `codec` (canonical probe name) can be copied directly into fMP4/HLS
 /// without server-side Opus decoding (AAC, AC-3, E-AC-3).
 #[must_use]
@@ -267,6 +308,45 @@ mod tests {
             atmos: false,
             external_path: None,
         }
+    }
+
+    #[test]
+    fn transcode_is_refused_for_dolby_vision_5_and_for_4k_on_small_machines() {
+        let f = file("/m/film.mkv");
+        let nas = Some(1088);
+        let mut video = track(&f, TrackKind::Video, "hevc");
+        video.height = Some(1080);
+        assert_eq!(video_transcode_refusal(&video, nas), None);
+        // 1920x1088 is how some encoders store 1080p.
+        video.height = Some(1088);
+        assert_eq!(video_transcode_refusal(&video, nas), None);
+        video.height = Some(2160);
+        assert!(video_transcode_refusal(&video, nas).is_some());
+        // A desktop-class machine has no limit.
+        assert_eq!(video_transcode_refusal(&video, None), None);
+        // Unknown height: the streamer checks the decoded picture itself.
+        video.height = None;
+        assert_eq!(video_transcode_refusal(&video, nas), None);
+        video.dv_profile = Some(5);
+        assert!(video_transcode_refusal(&video, None).is_some());
+        video.dv_profile = Some(8);
+        assert_eq!(video_transcode_refusal(&video, None), None);
+    }
+
+    #[test]
+    fn transcode_picks_the_default_decodable_video_track() {
+        let f = file("/m/film.mkv");
+        let mut cover = track(&f, TrackKind::Video, "mjpeg");
+        cover.is_default = true;
+        let mut first = track(&f, TrackKind::Video, "mpeg2video");
+        first.is_default = false;
+        let mut main = track(&f, TrackKind::Video, "hevc");
+        main.is_default = true;
+        let audio = track(&f, TrackKind::Audio, "ac3");
+        let tracks = vec![cover.clone(), first.clone(), main.clone(), audio];
+        assert_eq!(transcode_video_track(&tracks).map(|t| t.id), Some(main.id));
+        let tracks = vec![cover, first.clone()];
+        assert_eq!(transcode_video_track(&tracks).map(|t| t.id), Some(first.id));
     }
 
     #[test]

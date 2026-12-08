@@ -283,6 +283,16 @@ export function useMediaSegments(id: string | undefined, enabled = true) {
   });
 }
 
+export function useSetTmdbEnabled() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => caramelApi.setTmdbEnabled(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
+    },
+  });
+}
+
 export function useSetOnlineSkipTimes() {
   const queryClient = useQueryClient();
   return useMutation({

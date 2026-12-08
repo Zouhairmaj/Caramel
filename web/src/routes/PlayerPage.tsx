@@ -305,6 +305,12 @@ export function PlayerPage() {
     subtitleKind === 'pgs' && subtitleTrack && !failedSubIds.has(subtitleTrack.id)
       ? subtitleTrack.id
       : undefined;
+  // A new film or episode starts clean: each failure belongs to one playback.
+  const playableId = playable?.id;
+  useEffect(() => {
+    setAssFallbackIds((ids) => (ids.size ? new Set() : ids));
+    setFailedSubIds((ids) => (ids.size ? new Set() : ids));
+  }, [playableId]);
   const textSubtitleId =
     subtitleTrack &&
     subtitleTrack.id !== 'off' &&

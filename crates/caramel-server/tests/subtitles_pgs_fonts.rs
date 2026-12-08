@@ -311,7 +311,15 @@ async fn send_req(
     cookie: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-    let mut builder = Request::builder().method(method).uri(uri);
+    // First-run setup is only accepted from a known home-network address.
+    let mut builder =
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                40000,
+            ))));
     if let Some(c) = cookie {
         builder = builder.header(header::COOKIE, c);
     }

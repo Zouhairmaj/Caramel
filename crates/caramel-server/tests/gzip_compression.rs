@@ -81,6 +81,11 @@ async fn gzip_compresses_json_and_spa_but_skips_artwork_and_video_streams() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({

@@ -173,21 +173,47 @@ async fn bootstrap_server(
     })
 }
 
+/// How long open connections get to finish once the server is asked to stop.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 async fn serve_until_shutdown(
     server: BootstrappedServer,
     external_shutdown: Option<oneshot::Receiver<()>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Connect info gives the request log the client's IP address.
-    axum::serve(
+    let (asked_tx, asked_rx) = oneshot::channel::<()>();
+    let serve = axum::serve(
         server.listener,
         server
             .app
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(external_shutdown))
-    .await?;
+    .with_graceful_shutdown(async move {
+        shutdown_signal(external_shutdown).await;
+        let _ = asked_tx.send(());
+    });
+    // A graceful shutdown waits for every open connection, and a film being streamed (or an
+    // idle keep-alive) can hold one for hours: Quit, Restart and `systemctl stop` must not.
+    let grace = async {
+        if asked_rx.await.is_ok() {
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
 
-    info!("Caramel Media Server shut down cleanly");
+    tokio::select! {
+        result = std::future::IntoFuture::into_future(serve) => {
+            result?;
+            info!("Caramel Media Server shut down cleanly");
+        }
+        () = grace => {
+            warn!(
+                grace_secs = SHUTDOWN_GRACE.as_secs(),
+                "connections still open after the shutdown grace period, stopping anyway"
+            );
+        }
+    }
     Ok(())
 }
 

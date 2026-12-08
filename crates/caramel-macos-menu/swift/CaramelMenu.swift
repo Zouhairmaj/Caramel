@@ -429,7 +429,8 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             items.append(action("Friends & Family…", nil))
             sep()
             items.append(action("Show Logs", ["action": "show_logs"], right: kind == "stopped" ? "See why" : nil))
-            items.append(action("Settings…", settings, key: ","))
+            // Settings is a page of the web UI: nothing answers while the server is down.
+            items.append(action("Settings…", settings, key: ",", enabled: false))
             sep()
             items += [login, quit]
         } else if s.first_run {
@@ -456,7 +457,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             }
             if !s.missing_folders.isEmpty {
                 items.append(action("Locate Folder…", settings))
-                items.append(action("Retry", ["action": "ready"]))
+                items.append(action("Retry", ["action": "refresh"]))
             }
 
             sep()
