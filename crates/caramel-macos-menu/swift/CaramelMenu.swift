@@ -39,6 +39,22 @@ struct MissingFolder: Decodable, Equatable {
     var path: String
 }
 
+/// A newer Caramel (Rust `UpdateView`).
+struct UpdateInfo: Decodable, Equatable {
+    var stage: String      // available, downloading, installing, failed
+    var version: String
+    var percent: Int
+    var can_install: Bool
+    var message: String?
+
+    var busy: Bool { stage == "downloading" || stage == "installing" }
+    /// « beta.7 » for « 0.1.0-beta.7 », the whole version for a stable.
+    var shortName: String {
+        if let dash = version.firstIndex(of: "-") { return String(version[version.index(after: dash)...]) }
+        return version
+    }
+}
+
 struct MenuState: Decodable, Equatable {
     var phase: Phase
     var version: String
@@ -52,11 +68,13 @@ struct MenuState: Decodable, Equatable {
     var now_playing: [NowPlaying]
     var libraries: [Library]
     var missing_folders: [MissingFolder]
+    var update: UpdateInfo?
+    var update_note: String?
 
     static let empty = MenuState(
         phase: Phase(kind: "starting"), version: "", media_count: 0, local_url: nil, port: 0,
         offline: false, first_run: false, users: 0, autostart: false, now_playing: [],
-        libraries: [], missing_folders: [])
+        libraries: [], missing_folders: [], update: nil, update_note: nil)
 }
 
 /// Shared by the hosted views, so an open menu follows the 5-second refresh live.
@@ -128,7 +146,12 @@ struct HeaderView: View {
                 }
                 Pill(text: h.pill, color: h.color, textColor: h.text)
             }
-            if s.phase.kind == "scanning" {
+            if let u = s.update, u.busy, s.phase.kind == "running" {
+                // 27.9: download progress under the header.
+                ProgressView(value: Double(min(max(u.percent, 0), 100)), total: 100)
+                    .progressViewStyle(LinearProgressViewStyle(tint: Palette.accent))
+                    .frame(height: 4)
+            } else if s.phase.kind == "scanning" {
                 // Caramel does not know yet how many files a scan will read: indeterminate bar.
                 ProgressView().progressViewStyle(LinearProgressViewStyle(tint: Palette.accent))
                     .frame(height: 4)
@@ -150,6 +173,10 @@ struct HeaderView: View {
             if let t = s.phase.total, t > 1, let i = s.phase.index { sub += " · \(i) of \(t)" }
             return ("Scanning", sub, Palette.accent, Palette.accentText)
         default:
+            if let u = s.update, u.busy {
+                let sub = u.stage == "installing" ? "\(u.version) · Installing" : "\(u.version) · \(u.percent)%"
+                return ("Updating", sub, Palette.accent, Palette.accentText)
+            }
             if s.offline { return ("Offline", "This Mac is offline", Palette.accent, Palette.accentText) }
             let n = s.missing_folders.count
             if n > 0 { return (n == 1 ? "1 problem" : "\(n) problems", items, Palette.red, Palette.redText) }
@@ -164,6 +191,75 @@ extension Int {
         f.numberStyle = .decimal
         f.locale = Locale(identifier: "en_US")
         return f.string(from: NSNumber(value: self)) ?? String(self)
+    }
+}
+
+// MARK: - Update card (27.3): « 0.3.0-beta.5 Is Ready » + Update button
+
+struct UpdateCard: View {
+    @ObservedObject var model: Model
+    let onInstall: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        if let u = model.state.update {
+            HStack(spacing: 10) {
+                Image(nsImage: symbol("sparkles")).renderingMode(.template)
+                    .foregroundColor(Palette.accentText)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(u.busy ? "Updating to \(u.version)" : "\(u.version) Is Ready")
+                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(detail(u)).font(.system(size: 11))
+                        .foregroundColor(u.stage == "failed" ? Palette.redText : Palette.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // Always laid out, hidden until the download starts: the menu sizes
+                    // this row once, when it opens.
+                    ProgressView(value: Double(min(max(u.percent, 0), 100)), total: 100)
+                        .progressViewStyle(LinearProgressViewStyle(tint: Palette.accent))
+                        .frame(height: 4)
+                        .opacity(u.busy ? 1 : 0)
+                }
+                Spacer(minLength: 4)
+                if u.stage != "installing" {
+                    Button(action: u.stage == "downloading" ? onCancel : onInstall) {
+                        Text(label(u)).font(.system(size: 13, weight: .medium))
+                            .foregroundColor(u.stage == "downloading" ? .primary : .white)
+                            .padding(.horizontal, 12).frame(height: 24)
+                            .background(Capsule().fill(u.stage == "downloading"
+                                ? Color.primary.opacity(0.12) : Palette.accent))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+            }
+            .padding(.horizontal, 7).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Palette.accent.opacity(0.2)))
+            .padding(.leading, leading - 7).padding(.trailing, trailing - 7).padding(.vertical, 2)
+            .frame(minWidth: rowWidth, maxWidth: .infinity, alignment: .leading)
+        } else {
+            // Gone while the menu was open: keep nothing visible until it closes.
+            Color.clear.frame(minWidth: rowWidth, maxWidth: .infinity, minHeight: 1, maxHeight: 1)
+        }
+    }
+
+    func label(_ u: UpdateInfo) -> String {
+        if u.stage == "downloading" { return "Cancel" }
+        if !u.can_install { return "Download" }
+        return u.stage == "failed" ? "Try Again" : "Update"
+    }
+
+    func detail(_ u: UpdateInfo) -> String {
+        switch u.stage {
+        case "downloading": return "Downloading · \(u.percent)%"
+        case "installing": return "Installing, Caramel restarts by itself"
+        case "failed": return u.message ?? "The update failed"
+        default:
+            if !u.can_install { return "Get it from the release page" }
+            return model.state.now_playing.isEmpty
+                ? "Caramel restarts in a few seconds"
+                : "Playback stops for a few seconds"
+        }
     }
 }
 
@@ -441,7 +537,14 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
         } else {
             let scanning = kind == "scanning"
             let healthy = !s.offline && s.missing_folders.isEmpty
+            let updating = s.update?.busy ?? false
             items.append(hosted(HeaderView(model: model, logo: logo)))
+            if s.update != nil && !updating && !s.offline {
+                items.append(hosted(UpdateCard(
+                    model: model,
+                    onInstall: { [weak self] in self?.send(["action": "install_update"]) },
+                    onCancel: { [weak self] in self?.send(["action": "cancel_update"]) })))
+            }
 
             if s.offline {
                 items.append(hosted(AlertView(
@@ -467,7 +570,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
                 items.append(hosted(AddressView(label: "On This Network", url: url, canCopy: true)))
             }
 
-            if healthy {
+            if healthy && !updating {
                 sep()
                 if s.now_playing.isEmpty {
                     items.append(section("Nobody is watching"))
@@ -494,7 +597,15 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
                                 right: s.users == 1 ? "1 account" : "\(s.users.grouped()) accounts"))
             sep()
             items.append(action("Show Logs", ["action": "show_logs"]))
-            if healthy { items.append(action("Check for Updates…", ["action": "check_updates"], right: s.version)) }
+            if let u = s.update, updating {
+                // 27.9
+                items.append(action("What’s New in \(u.shortName)", ["action": "update_notes"]))
+                items.append(action("Cancel Update", ["action": "cancel_update"], enabled: u.stage == "downloading"))
+            } else if healthy {
+                let note = s.update_note
+                items.append(action("Check for Updates…", ["action": "check_updates"], right: note ?? s.version,
+                                    enabled: note != "Checking…"))
+            }
             items.append(action("Settings…", settings, key: ","))
             sep()
             items.append(login)
