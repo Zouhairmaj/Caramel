@@ -13,6 +13,23 @@ use serde::{Deserialize, Serialize};
 /// Panel HTML (inline CSS and JS), loaded in the webview each time the panel opens.
 pub const PANEL_HTML: &str = include_str!("../assets/tray/panel.html");
 
+/// Fonts of the Kite mock-ups (SIL OFL 1.1, latin subset from Fontsource), inlined in the
+/// page so the panel looks the same on a Mac without them installed.
+const FONT_SANS: &[u8] = include_bytes!("../assets/tray/fonts/PlusJakartaSans-latin.woff2");
+const FONT_MONO: &[u8] = include_bytes!("../assets/tray/fonts/JetBrainsMono-latin.woff2");
+
+/// `@font-face` rules for the two inlined fonts.
+fn font_faces() -> String {
+    use base64::Engine;
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!(
+        "@font-face{{font-family:'Plus Jakarta Sans';font-weight:200 800;src:url(data:font/woff2;base64,{})format('woff2');}}\
+         @font-face{{font-family:'JetBrains Mono';font-weight:100 800;src:url(data:font/woff2;base64,{})format('woff2');}}",
+        b64(FONT_SANS),
+        b64(FONT_MONO)
+    )
+}
+
 /// Width of the panel in logical pixels (the Kite menu frame).
 pub const PANEL_WIDTH: f64 = 340.0;
 
@@ -69,6 +86,8 @@ pub struct PanelState {
     pub media_count: i64,
     /// Address to open on this network, e.g. `http://192.168.1.20:8096`.
     pub local_url: Option<String>,
+    /// Port Caramel listens on, for the `localhost` address shown when offline.
+    pub port: u16,
     /// No network route at all: the Mac/PC is offline.
     pub offline: bool,
     /// No account yet: first launch, show the three setup steps.
@@ -94,6 +113,7 @@ impl PanelState {
             version: env!("CARGO_PKG_VERSION"),
             media_count: 0,
             local_url: None,
+            port: 0,
             offline: false,
             first_run: false,
             users: 0,
@@ -287,7 +307,7 @@ pub fn panel_page(state: &PanelState, windows: bool) -> String {
     let class = if windows { "windows" } else { "macos" };
     // `</` would end the inline script early: JSON allows `<\/` instead.
     let json = state.to_json().replace("</", "<\\/");
-    PANEL_HTML.replacen(
+    PANEL_HTML.replacen("/*FONTS*/", &font_faces(), 1).replacen(
         "<body>",
         &format!("<body class=\"{class}\"><script>window.__CARAMEL_STATE__ = {json};</script>"),
         1,
@@ -428,6 +448,8 @@ mod tests {
         assert!(page.contains("<body class=\"macos\"><script>window.__CARAMEL_STATE__ = {"));
         assert!(!page.contains("</script><b>"));
         assert!(panel_page(&state, true).contains("<body class=\"windows\">"));
+        assert!(page.contains("font-family:'Plus Jakarta Sans'"));
+        assert!(!page.contains("/*FONTS*/"));
     }
 
     #[test]

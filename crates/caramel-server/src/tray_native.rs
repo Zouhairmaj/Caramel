@@ -105,6 +105,7 @@ pub fn run(
     let mut state = PanelState::new(phase, crate::autostart::is_enabled());
     state.media_count = config.initial_media_count;
     state.local_url = local_url(config.listen_addr, lan_ip());
+    state.port = config.listen_addr.port();
     state.offline = lan_ip().is_none();
 
     let first_icon = icon_for(state.icon(), windows, 0)?;
