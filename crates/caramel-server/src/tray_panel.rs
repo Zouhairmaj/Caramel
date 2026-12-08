@@ -240,6 +240,8 @@ impl TrayIconKind {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum PanelAction {
+    /// The page has loaded and can receive state updates.
+    Ready,
     /// The panel finished drawing and measures `height` logical pixels.
     Resize {
         height: f64,
@@ -276,6 +278,20 @@ impl PanelAction {
             _ => Some(action),
         }
     }
+}
+
+/// The panel page for one platform, with `state` embedded so the first drawing does not
+/// depend on a script sent before the page has finished loading.
+#[must_use]
+pub fn panel_page(state: &PanelState, windows: bool) -> String {
+    let class = if windows { "windows" } else { "macos" };
+    // `</` would end the inline script early: JSON allows `<\/` instead.
+    let json = state.to_json().replace("</", "<\\/");
+    PANEL_HTML.replacen(
+        "<body>",
+        &format!("<body class=\"{class}\"><script>window.__CARAMEL_STATE__ = {json};</script>"),
+        1,
+    )
 }
 
 /// Where the GitHub releases (and so updates) are listed.
@@ -402,6 +418,19 @@ mod tests {
     }
 
     #[test]
+    fn panel_page_embeds_state_safely() {
+        let mut state = PanelState::new(PanelPhase::Running, false);
+        state.libraries.push(PanelLibrary {
+            id: "1".to_owned(),
+            name: "</script><b>".to_owned(),
+        });
+        let page = panel_page(&state, false);
+        assert!(page.contains("<body class=\"macos\"><script>window.__CARAMEL_STATE__ = {"));
+        assert!(!page.contains("</script><b>"));
+        assert!(panel_page(&state, true).contains("<body class=\"windows\">"));
+    }
+
+    #[test]
     fn parses_panel_actions_and_rejects_unsafe_ones() {
         assert_eq!(
             PanelAction::parse(r#"{"action":"open_ui"}"#),
@@ -428,6 +457,10 @@ mod tests {
         assert_eq!(
             PanelAction::parse(r#"{"action":"open_path","path":"//evil.example"}"#),
             None
+        );
+        assert_eq!(
+            PanelAction::parse(r#"{"action":"ready"}"#),
+            Some(PanelAction::Ready)
         );
         assert_eq!(PanelAction::parse(r#"{"action":"format_disk"}"#), None);
         assert_eq!(PanelAction::parse("not json"), None);

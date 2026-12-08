@@ -234,6 +234,9 @@
   document.addEventListener('contextmenu', (e) => e.preventDefault());
 
   window.caramel = { render };
+  // State embedded in the page (no race with page load), then ask for a fresh one.
+  if (window.__CARAMEL_STATE__) render(window.__CARAMEL_STATE__);
+  send({ action: 'ready' });
 })();
 </script>
 </body>

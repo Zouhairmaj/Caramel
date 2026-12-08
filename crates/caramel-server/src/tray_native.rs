@@ -26,8 +26,8 @@ use crate::tray::{
     open_path,
 };
 use crate::tray_panel::{
-    MissingFolder, NowPlaying, PANEL_HTML, PANEL_WIDTH, PanelAction, PanelLibrary, PanelPhase,
-    PanelState, RELEASES_URL, TrayIconKind, episode_subtitle, lan_ip, local_url, missing_folders,
+    MissingFolder, NowPlaying, PANEL_WIDTH, PanelAction, PanelLibrary, PanelPhase, PanelState,
+    RELEASES_URL, TrayIconKind, episode_subtitle, lan_ip, local_url, missing_folders, panel_page,
     percent,
 };
 
@@ -192,7 +192,7 @@ pub fn run(
                     if state.first_run
                         && let Some(rect) = tray_slot.as_ref().and_then(TrayIcon::rect)
                     {
-                        panel = open_panel(target, &proxy, rect, windows);
+                        panel = open_panel(target, &proxy, rect, windows, &state);
                     }
                 }
                 push_state(panel.as_ref(), &state);
@@ -221,6 +221,7 @@ pub fn run(
                 button_state: MouseButtonState::Up,
                 ..
             })) => {
+                info!(open = panel.is_some(), "menu bar icon clicked");
                 // The click that closed the panel (focus lost) must not reopen it.
                 let just_closed =
                     closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(350));
@@ -228,8 +229,7 @@ pub fn run(
                     panel = None;
                     closed_at = Some(Instant::now());
                 } else if !just_closed {
-                    panel = open_panel(target, &proxy, rect, windows);
-                    push_state(panel.as_ref(), &state);
+                    panel = open_panel(target, &proxy, rect, windows, &state);
                 }
             }
             Event::UserEvent(UserEvent::Tray(_)) => {}
@@ -243,6 +243,7 @@ pub fn run(
                 }
             }
             Event::UserEvent(UserEvent::Panel(action)) => match action {
+                PanelAction::Ready => push_state(panel.as_ref(), &state),
                 PanelAction::Resize { height } => {
                     if let Some(p) = panel.as_mut() {
                         place_panel(p, height, windows);
@@ -405,7 +406,13 @@ fn open_panel(
     proxy: &EventLoopProxy<UserEvent>,
     anchor: tray_icon::Rect,
     windows: bool,
+    state: &PanelState,
 ) -> Option<Panel> {
+    info!(
+        x = anchor.position.x,
+        y = anchor.position.y,
+        "opening the menu bar panel"
+    );
     let builder = WindowBuilder::new()
         .with_title("Caramel")
         .with_decorations(false)
@@ -435,8 +442,7 @@ fn open_panel(
     };
 
     let ipc_proxy = proxy.clone();
-    let platform_class = if windows { "windows" } else { "macos" };
-    let html = PANEL_HTML.replacen("<body>", &format!("<body class=\"{platform_class}\">"), 1);
+    let html = panel_page(state, windows);
     let webview = match WebViewBuilder::new()
         .with_html(html)
         .with_transparent(true)
