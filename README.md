@@ -39,7 +39,7 @@ Everything in this section exists in the code of the current release. The detail
 
 - **Embedded text subtitles** (SRT, ASS/SSA, WebVTT) read straight from the MKV, no extraction step.
 - **External `.srt` / `.vtt` files** next to the film or in a `Subs/` folder, with language and "forced" read from the file name.
-- **Server API for Blu-ray PGS and ASS with embedded fonts** — the web player does not display them yet (see below).
+- **Blu-ray PGS and styled ASS/SSA subtitles in the web player**, using the fonts stored in the MKV, without re-encoding the video.
 
 ### Library & metadata
 
@@ -74,7 +74,6 @@ Everything in this section exists in the code of the current release. The detail
 These are planned but **not** in Caramel today:
 
 - **Video transcoding** — a file whose video codec the device can't play does not start. Fallback transcoding is planned.
-- **PGS and ASS subtitles in the web player** — the server side is ready, the player is next.
 - **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
 - **Ready-made builds for macOS, Windows, Linux, Docker and Raspberry Pi** — today only the Synology package is published; other systems build from source.
 - **One-line installer** on caramel.video.
