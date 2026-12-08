@@ -472,7 +472,7 @@ export function PlayerPage() {
   }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, backToDetails, id]);
 
   if (!media || !playable) {
-    return <div className="fixed inset-0 bg-[#0A0A0B]" />;
+    return <div className="fixed inset-0 bg-[#141110]" />;
   }
 
   const progressPct = totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0;
@@ -497,7 +497,7 @@ export function PlayerPage() {
     <div
       ref={containerRef}
       onMouseMove={bumpHud}
-      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#0A0A0B] p-8 text-white select-none md:p-10"
+      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#141110] p-8 text-white select-none md:p-10"
     >
       {/* Video / Backdrop Surface */}
       {streamSource.url ? (
@@ -655,7 +655,7 @@ export function PlayerPage() {
         <div className="relative flex min-h-[220px] items-end justify-center">
           {/* Subtitle Pill (exact Kite 3.4 Player): the active cues of the chosen text track */}
           {streamSource.url && subtitleLines.length > 0 && (
-            <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] md:text-[24px]">
+            <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[22px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] md:text-[24px]">
               {subtitleLines.map((line, i) => (
                 <div key={i}>
                   <CueText text={line} />
@@ -667,14 +667,14 @@ export function PlayerPage() {
           {playbackMessage && (
             <div
               role="alert"
-              className="max-w-[640px] rounded-[10px] bg-[#0A0A0B]/72 px-5 py-3 text-center text-[17px] leading-[1.4] font-medium text-white backdrop-blur-[8px]"
+              className="max-w-[640px] rounded-[10px] bg-[#141110]/72 px-5 py-3 text-center text-[17px] leading-[1.4] font-medium text-white backdrop-blur-[8px]"
             >
               {playbackMessage}
             </div>
           )}
           {/* Offline preview only: the mock-up's sample subtitle. */}
           {subtitlesEnabled && !showStats && !streamSource.url && !playbackMessage && (
-            <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
+            <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
               {media.tagline || 'May thy knife chip and shatter.'}
             </div>
           )}
@@ -684,7 +684,7 @@ export function PlayerPage() {
             <button
               type="button"
               onClick={() => seekTo(skipPill.to)}
-              className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#0A0A0B] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
+              className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#141110] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
             >
               <span>{skipPill.label}</span>
               <SkipForward className="h-4 w-4" />
@@ -693,7 +693,7 @@ export function PlayerPage() {
 
           {/* Audio & Subtitles Popover — exact Kite 3.4 Player */}
           {showTracksPopover && (
-            <div className="absolute right-0 bottom-0 w-[320px] rounded-[18px] border border-white/10 bg-[#141416]/88 p-4 shadow-[0_24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px]">
+            <div className="absolute right-0 bottom-0 w-[320px] rounded-[18px] border border-white/10 bg-[#1E1916]/88 p-4 shadow-[0_24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px]">
               <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
                 Audio
               </p>
@@ -715,7 +715,7 @@ export function PlayerPage() {
                         {track.language} · {track.codec}
                         {track.codec.includes(track.channels) ? '' : ` ${track.channels}`}
                       </span>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0A04B]" />}
+                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0854C]" />}
                     </button>
                   );
                 })}
@@ -752,7 +752,7 @@ export function PlayerPage() {
                           </span>
                         )}
                       </span>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0A04B]" />}
+                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0854C]" />}
                     </button>
                   );
                 })}
@@ -812,7 +812,7 @@ export function PlayerPage() {
             )}
             <div className="relative h-1 w-full rounded-[2px] bg-white/22">
               <div
-                className="h-full rounded-[2px] bg-[#F0A04B]"
+                className="h-full rounded-[2px] bg-[#E25B13]"
                 style={{ width: `${progressPct}%` }}
               />
               <div
@@ -883,7 +883,7 @@ export function PlayerPage() {
               type="button"
               onClick={() => setIsPlaying((p) => !p)}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#0A0A0B] transition hover:bg-white/92"
+              className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#141110] transition hover:bg-white/92"
             >
               {isPlaying ? (
                 <Pause className="h-5 w-5 fill-current" />

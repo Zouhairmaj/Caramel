@@ -58,7 +58,7 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
         )}
 
         {allWatched && (
-          <span className="absolute top-3 right-3 z-20 flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#F0A04B] text-[#0A0A0B] shadow-md">
+          <span className="absolute top-3 right-3 z-20 flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#E25B13] text-white shadow-md">
             <Check className="h-3 w-3" strokeWidth={3} />
           </span>
         )}
@@ -132,7 +132,7 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
         {/* Bottom progress bar */}
         <div className="absolute inset-x-3 bottom-3 z-20 h-[3px] overflow-hidden rounded-[2px] bg-white/18">
           <div
-            className="h-full rounded-[2px] bg-[#F0A04B]"
+            className="h-full rounded-[2px] bg-[#E25B13]"
             style={{ width: `${Math.min(100, progressPct)}%` }}
           />
         </div>

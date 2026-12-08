@@ -87,7 +87,7 @@ function RootLayout() {
   }, [hideChrome]);
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] text-white">
+    <div className="min-h-screen bg-[#141110] text-white">
       {!hideChrome && <Navbar onOpenSearch={() => setSearchOpen(true)} />}
       <main>
         <Outlet />
@@ -101,11 +101,11 @@ function RootLayout() {
 
 function NotFoundView() {
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#0A0A0B] px-6 text-center">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-[#141110] px-6 text-center">
       {/* Exact Kite 7.2 Not Found Film Strip */}
       <div className="flex h-[220px] items-center justify-center gap-3.5">
         <div className="h-[165px] w-[110px] -rotate-8 rounded-[8px] bg-white/[0.04]" />
-        <div className="flex h-[195px] w-[130px] items-center justify-center rounded-[10px] border border-dashed border-[#F0A04B]/50 bg-white/[0.06] text-[44px] font-extrabold tracking-[-1px] text-[#F0A04B]">
+        <div className="flex h-[195px] w-[130px] items-center justify-center rounded-[10px] border border-dashed border-[#E25B13]/50 bg-white/[0.06] text-[44px] font-extrabold tracking-[-1px] text-[#F0854C]">
           404
         </div>
         <div className="h-[165px] w-[110px] rotate-8 rounded-[8px] bg-white/[0.04]" />
@@ -121,7 +121,7 @@ function NotFoundView() {
       <div className="mt-6 flex items-center gap-2.5">
         <Link
           to="/"
-          className="flex h-[44px] items-center rounded-[22px] bg-white px-[22px] text-[14px] font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+          className="flex h-[44px] items-center rounded-[22px] bg-white px-[22px] text-[14px] font-semibold text-[#141110] transition hover:bg-white/90"
         >
           Go Home
         </Link>

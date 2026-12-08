@@ -3,6 +3,7 @@ import { ArrowLeft, Search } from 'lucide-react';
 import { useMediaItem } from '@/api/queries';
 import { AccountMenu } from '@/components/AccountMenu';
 import { type BackFallback, useGoBack } from '@/lib/backNavigation';
+import { CaramelLogo } from './BrandMarks';
 
 interface NavbarProps {
   onOpenSearch: () => void;
@@ -53,15 +54,8 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
               Back
             </button>
           ) : (
-            <Link to="/" className="group flex items-center gap-[11px]">
-              <img
-                src="/caramel-icon.png"
-                alt="Caramel"
-                className="h-[30px] w-[30px] rounded-[7px] object-contain"
-              />
-              <span className="text-[18px] font-semibold tracking-[-0.5px] text-white">
-                Caramel
-              </span>
+            <Link to="/" aria-label="Caramel home" className="group flex items-center">
+              <CaramelLogo className="h-[40px] w-auto" />
             </Link>
           )}
         </div>

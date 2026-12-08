@@ -19,7 +19,7 @@ export function CollectionsPage() {
   }, [collections, sortBy]);
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pt-[104px] pb-20">
+    <div className="min-h-screen bg-[#141110] pt-[104px] pb-20">
       <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
         {/* Header Row — exact Kite 4.1 Grid */}
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -41,10 +41,10 @@ export function CollectionsPage() {
                 aria-label="Sort collections"
                 className="cursor-pointer appearance-none bg-transparent pr-5 text-[13px] font-medium text-white"
               >
-                <option value="updated" className="bg-[#141416] text-white">
+                <option value="updated" className="bg-[#1E1916] text-white">
                   Recently Updated
                 </option>
-                <option value="title" className="bg-[#141416] text-white">
+                <option value="title" className="bg-[#1E1916] text-white">
                   Title A–Z
                 </option>
               </select>

@@ -145,7 +145,7 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
         <div className="mt-[22px] flex items-center gap-3">
           <div className="h-1 w-[180px] overflow-hidden rounded-[2px] bg-white/22">
             <div
-              className="h-full rounded-[2px] bg-[#F0A04B]"
+              className="h-full rounded-[2px] bg-[#E25B13]"
               style={{ width: `${Math.max(5, Math.round(ratio * 100))}%` }}
             />
           </div>
@@ -158,7 +158,7 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
           to="/play/$id"
           params={{ id: hero.id }}
           search={resume?.episodeId ? { episode: resume.episodeId } : {}}
-          className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[15px] font-semibold text-[#0A0A0B] transition hover:bg-white/92"
+          className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[15px] font-semibold text-[#141110] transition hover:bg-white/92"
         >
           <Play className="h-[17px] w-[17px] fill-current" />
           <span>{resume ? 'Resume' : 'Play'}</span>
@@ -178,7 +178,7 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
           onClick={() => setInMyList((v) => !v)}
           aria-label={inMyList ? 'Remove from My List' : 'Add to My List'}
           className={`kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full transition ${
-            inMyList ? 'border-[#F0A04B]/60 text-[#F0A04B]' : 'text-white'
+            inMyList ? 'border-[#E25B13]/60 text-[#F0854C]' : 'text-white'
           }`}
         >
           {inMyList ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
