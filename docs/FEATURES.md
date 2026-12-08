@@ -45,7 +45,7 @@
 
 | Fonctionnalité (promesse produit) | Preuve technique (code) | Vs Plex / Jellyfin / Emby | Livré depuis |
 | :--- | :--- | :--- | :--- |
-| **< 30 Mo RAM au repos, démarrage < 1 s, 1 seul binaire autonome** | 100 % Rust (`#![forbid(unsafe_code)]`), UI web React embarquée via `rust-embed`, zéro OpenSSL, zéro Node.js, zéro .NET, zéro FFmpeg au runtime | Jellyfin (.NET) consomme 250–600 Mo RAM ; Plex 200–500 Mo + processus annexes | `v0.1.0` |
+| **Faible empreinte mémoire (objectif interne < 30 Mo au repos, varie selon la médiathèque et l’usage), 1 seul binaire autonome** | 100 % Rust (`#![forbid(unsafe_code)]`), UI web React embarquée via `rust-embed`, zéro OpenSSL, zéro Node.js, zéro .NET, zéro FFmpeg au runtime | Jellyfin (.NET) consomme 250–600 Mo RAM ; Plex 200–500 Mo + processus annexes | `v0.1.0` |
 | **Zéro `ffprobe` au scan** | Parsers binaires MKV (EBML) et MP4 (ISOBMFF) natifs en Rust (`crates/caramel-probe`) | Un scan Jellyfin/Plex lance un processus `ffprobe` par fichier, saturant le CPU et les disques d'un petit NAS | `v0.1.0` |
 | **SQLite + FTS5 indexé O(log N) & requêtes SQL groupées (zéro N+1)** | Migration `0005_fts5_indexed_updates.sql`, hydratation par lots de 500 IDs sur REST et Jellyfin (`crates/caramel-db/src/repo.rs`), compression gzip (`tower-http`) | Catalogue fluide même avec plusieurs milliers de films/épisodes sur un Cortex-A55 | `v0.2.0-beta.3` |
 | **Traitement d'images & NFO non-bloquant** | Redimensionnement WebP SIMD ARMv8 NEON / x86 AVX (`fast_image_resize`, filtre `CatmullRom`) hors thread async (`spawn_blocking`), cache négatif TMDB 24 h, vignettes d'épisodes O(E) (`crates/caramel-metadata`) | L'interface et le streaming restent fluides pendant un scan ou un enrichissement complet | `v0.2.0-beta.3` |
