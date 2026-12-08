@@ -53,7 +53,7 @@ Everything in this section exists in the code of the current release. The detail
 
 - **Several accounts** (admin and members) with their own progress and preferences; the admin creates members and resets their passwords.
 - Passwords hashed with Argon2, login rate limiting.
-- **Every page and stream requires a signed-in user**, so the server can safely be exposed through a reverse proxy or Tailscale Funnel.
+- **Every library page, API call and stream requires a signed-in user**, so the server can safely be exposed through a reverse proxy or Tailscale Funnel.
 
 ### Apps
 
@@ -93,7 +93,7 @@ The `.spk` files (ARMv8 and x86_64) are also attached to each [GitHub release](h
 
 ### From source (macOS, Linux, Windows)
 
-Requires Rust 1.99+ and Node.js 24 with pnpm (for the web UI).
+Requires a recent stable Rust (1.95 or later) and Node.js 24 with pnpm (for the web UI).
 
 ```bash
 git clone https://github.com/Zouhairmaj/caramel && cd caramel
@@ -112,7 +112,7 @@ Then open http://localhost:8096 and follow the first-run setup. On macOS and Win
 | `CARAMEL_LISTEN_ADDR` | Address to listen on (default `0.0.0.0:8096`) |
 | `CARAMEL_DATA_DIR` | Where the database and caches live |
 | `CARAMEL_LOG_LEVEL`, `CARAMEL_LOG_FILE` | Logging |
-| `CARAMEL_DISABLE_WATCHER` | Turn off automatic rescans |
+| `CARAMEL_DISABLE_WATCHER=1` | Turn off automatic rescans |
 
 ---
 
