@@ -461,6 +461,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "caramel-macos-menu"
+version = "0.3.0-beta.2"
+dependencies = [
+ "tray-icon",
+]
+
+[[package]]
 name = "caramel-metadata"
 version = "0.3.0-beta.2"
 dependencies = [
@@ -515,6 +522,7 @@ dependencies = [
  "base64 0.23.1",
  "caramel-core",
  "caramel-db",
+ "caramel-macos-menu",
  "caramel-metadata",
  "caramel-probe",
  "caramel-scanner",

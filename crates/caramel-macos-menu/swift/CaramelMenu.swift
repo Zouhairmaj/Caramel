@@ -1,0 +1,516 @@
+// Caramel menu bar menu for macOS (Kite page « MAC — style macOS 27 », frames 27.1 to 27.9).
+//
+// A real NSMenu: frame, glass, corners, shadow, highlight, keyboard and submenus all come
+// from macOS. Only three parts are drawn here, as SwiftUI views hosted in NSMenuItem.view:
+// the header (logo + « Live ● » pill), the addresses (with a copy button) and Now Playing.
+//
+// Rust owns every piece of logic. It sends the same JSON state as the Windows web panel
+// (`PanelState` in tray_panel.rs) with `caramel_menu_update`, and receives the same JSON
+// actions (`PanelAction`) through the handler given to `caramel_menu_init`.
+
+import AppKit
+import SwiftUI
+
+// MARK: - State sent by Rust (mirror of tray_panel.rs, only the fields used here)
+
+struct Phase: Decodable, Equatable {
+    var kind: String
+    var library: String?
+    var index: Int?
+    var total: Int?
+    var reason: String?
+}
+
+struct NowPlaying: Decodable, Equatable, Identifiable {
+    var user: String
+    var title: String
+    var subtitle: String
+    var percent: Int
+    var id: String { user + "\u{1F}" + title + "\u{1F}" + subtitle }
+}
+
+struct Library: Decodable, Equatable {
+    var id: String
+    var name: String
+}
+
+struct MissingFolder: Decodable, Equatable {
+    var library: String
+    var path: String
+}
+
+struct MenuState: Decodable, Equatable {
+    var phase: Phase
+    var version: String
+    var media_count: Int
+    var local_url: String?
+    var port: Int
+    var offline: Bool
+    var first_run: Bool
+    var users: Int
+    var autostart: Bool
+    var now_playing: [NowPlaying]
+    var libraries: [Library]
+    var missing_folders: [MissingFolder]
+
+    static let empty = MenuState(
+        phase: Phase(kind: "starting"), version: "", media_count: 0, local_url: nil, port: 0,
+        offline: false, first_run: false, users: 0, autostart: false, now_playing: [],
+        libraries: [], missing_folders: [])
+}
+
+/// Shared by the hosted views, so an open menu follows the 5-second refresh live.
+final class Model: ObservableObject {
+    @Published var state = MenuState.empty
+}
+
+// MARK: - Colours and fonts (Kite variables, SF Pro / SF Mono)
+
+enum Palette {
+    static let accent = Color(red: 0xE2 / 255, green: 0x5B / 255, blue: 0x13 / 255)
+    static let accentText = Color(red: 0xF0 / 255, green: 0x85 / 255, blue: 0x4C / 255)
+    static let green = Color(red: 0x5B / 255, green: 0xC8 / 255, blue: 0x83 / 255)
+    static let greenText = Color(red: 0x3F / 255, green: 0xA8 / 255, blue: 0x66 / 255)
+    static let red = Color(red: 0xFF / 255, green: 0x6B / 255, blue: 0x5E / 255)
+    static let redText = Color(red: 0xE5 / 255, green: 0x4B / 255, blue: 0x3F / 255)
+    static let secondary = Color.secondary
+}
+
+/// Width of the drawn rows. The menu is as wide as its widest item, like Kite (320 px).
+let rowWidth: CGFloat = 310
+/// Horizontal inset of menu text in macOS menus, so drawn rows line up with native ones.
+let inset: CGFloat = 14
+
+// MARK: - Header: logo on the left, grey text + status pill on the right (Kite « version C »)
+
+struct Pill: View {
+    let text: String
+    let color: Color
+    let textColor: Color
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(text).font(.system(size: 11, weight: .semibold)).foregroundColor(textColor)
+            Circle().fill(color).frame(width: 6, height: 6)
+        }
+        .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 2)
+        .background(Capsule().fill(color.opacity(0.18)))
+    }
+}
+
+struct HeaderView: View {
+    @ObservedObject var model: Model
+    let logo: NSImage
+
+    var body: some View {
+        let s = model.state
+        let h = header(s)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(nsImage: logo).resizable().interpolation(.high)
+                    .frame(width: 92, height: 31.1)
+                    .opacity(s.phase.kind == "stopped" ? 0.55 : 1)
+                Spacer(minLength: 8)
+                if !h.sub.isEmpty {
+                    Text(h.sub).font(.system(size: 11)).foregroundColor(Palette.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                Pill(text: h.pill, color: h.color, textColor: h.text)
+            }
+            if s.phase.kind == "scanning" {
+                // Caramel does not know yet how many files a scan will read: indeterminate bar.
+                ProgressView().progressViewStyle(LinearProgressViewStyle(tint: Palette.accent))
+                    .frame(height: 4)
+            }
+        }
+        .padding(.horizontal, inset).padding(.top, 6).padding(.bottom, 4)
+        .frame(width: rowWidth, alignment: .leading)
+    }
+
+    func header(_ s: MenuState) -> (pill: String, sub: String, color: Color, text: Color) {
+        let items = s.media_count.grouped() + (s.media_count == 1 ? " item" : " items")
+        switch s.phase.kind {
+        case "stopped":
+            return ("Stopped", s.phase.reason ?? "", Palette.red, Palette.redText)
+        case "starting":
+            return ("Starting", "Opening the library", Palette.accent, Palette.accentText)
+        case "scanning":
+            var sub = s.phase.library ?? ""
+            if let t = s.phase.total, t > 1, let i = s.phase.index { sub += " · \(i) of \(t)" }
+            return ("Scanning", sub, Palette.accent, Palette.accentText)
+        default:
+            if s.offline { return ("Offline", "This Mac is offline", Palette.accent, Palette.accentText) }
+            let n = s.missing_folders.count
+            if n > 0 { return (n == 1 ? "1 problem" : "\(n) problems", items, Palette.red, Palette.redText) }
+            return ("Live", items, Palette.green, Palette.greenText)
+        }
+    }
+}
+
+extension Int {
+    func grouped() -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "en_US")
+        return f.string(from: NSNumber(value: self)) ?? String(self)
+    }
+}
+
+// MARK: - First launch (27.5)
+
+struct WelcomeView: View {
+    let logo: NSImage
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(nsImage: logo).resizable().interpolation(.high).frame(width: 92, height: 31.1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Welcome! Caramel is ready.").font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Circle().fill(Palette.green).frame(width: 6, height: 6)
+                        Text("Running on this Mac").font(.system(size: 11)).foregroundColor(Palette.secondary)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                step(1, "Create your admin account", "Stays on this Mac, no cloud sign-in")
+                step(2, "Add a Movies or TV folder", "Caramel finds posters and details")
+                step(3, "Invite friends and family", "Optional, you can do it later")
+            }
+        }
+        .padding(.horizontal, inset).padding(.vertical, 6)
+        .frame(width: rowWidth, alignment: .leading)
+    }
+
+    func step(_ n: Int, _ title: String, _ sub: String) -> some View {
+        HStack(spacing: 10) {
+            Text("\(n)").font(.system(size: 11, weight: .semibold))
+                .foregroundColor(n == 1 ? .white : Palette.accentText)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(n == 1 ? Palette.accent : Palette.accent.opacity(0.22)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13))
+                Text(sub).font(.system(size: 11)).foregroundColor(Palette.secondary)
+            }
+        }
+    }
+}
+
+// MARK: - Alerts: offline (27.7) and missing folder (27.8)
+
+struct AlertView: View {
+    let title: String
+    let path: String?
+    let detail: String
+    let color: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(color)
+            if let path = path {
+                Text(path).font(.system(size: 11, design: .monospaced)).foregroundColor(Palette.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Text(detail).font(.system(size: 11)).foregroundColor(Palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, inset).padding(.vertical, 4)
+        .frame(width: rowWidth, alignment: .leading)
+    }
+}
+
+// MARK: - Addresses (label + SF Mono URL + copy button)
+
+struct AddressView: View {
+    let label: String
+    let url: String
+    let canCopy: Bool
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label).font(.system(size: 11)).foregroundColor(Palette.secondary)
+                Text(url).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+            if canCopy {
+                Button(action: copy) {
+                    Image(nsImage: symbol(copied ? "checkmark" : "doc.on.doc"))
+                        .renderingMode(.template)
+                        .foregroundColor(copied ? Palette.green : Palette.secondary)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("Copy")
+            }
+        }
+        .padding(.horizontal, inset).padding(.vertical, 3)
+        .frame(width: rowWidth, alignment: .leading)
+    }
+
+    func copy() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url, forType: .string)
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+    }
+}
+
+func symbol(_ name: String) -> NSImage {
+    NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage()
+}
+
+// MARK: - Now Playing: avatar, « User · Title · S1 E4 », progress bar
+
+struct PlayingView: View {
+    @ObservedObject var model: Model
+    let id: String
+
+    var body: some View {
+        if let p = model.state.now_playing.first(where: { $0.id == id }) {
+            HStack(spacing: 10) {
+                Text(String((p.user.trimmingCharacters(in: .whitespaces).first ?? "?")).uppercased())
+                    .font(.system(size: 12, weight: .semibold)).foregroundColor(Palette.accentText)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Palette.accent.opacity(0.28)))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text([p.user, p.title, p.subtitle].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.16))
+                            Capsule().fill(Palette.accent)
+                                .frame(width: g.size.width * CGFloat(min(max(p.percent, 0), 100)) / 100)
+                        }
+                    }
+                    .frame(height: 3)
+                }
+            }
+            .padding(.horizontal, inset).padding(.vertical, 4)
+            .frame(width: rowWidth, alignment: .leading)
+        } else {
+            // Finished while the menu was open: keep the row's height until the menu closes.
+            Color.clear.frame(width: rowWidth, height: 38)
+        }
+    }
+}
+
+// MARK: - Menu
+
+typealias Handler = @convention(c) (UnsafePointer<CChar>) -> Void
+
+final class CaramelMenu: NSObject, NSMenuDelegate {
+    let menu = NSMenu()
+    let model = Model()
+    let logo: NSImage
+    let handler: Handler?
+    var statusItem: NSStatusItem?
+
+    init(logo: NSImage, handler: Handler?) {
+        self.logo = logo
+        self.handler = handler
+        super.init()
+        menu.delegate = self
+        menu.autoenablesItems = false
+    }
+
+    func send(_ action: [String: String]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: action),
+              let json = String(data: data, encoding: .utf8) else { return }
+        json.withCString { handler?($0) }
+    }
+
+    @objc func perform(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? [String: String] else { return }
+        send(action)
+    }
+
+    // Native menus open on mouse down and under the icon: same trick as tray-icon.
+    func show() {
+        guard let item = statusItem, let button = item.button else { return }
+        item.menu = menu
+        button.performClick(nil)
+        item.menu = nil
+        button.highlight(false)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) { rebuild() }
+
+    // MARK: Items
+
+    func hosted<V: View>(_ view: V) -> NSMenuItem {
+        let item = NSMenuItem()
+        let host = NSHostingView(rootView: view)
+        host.frame.size = host.fittingSize
+        host.autoresizingMask = [.width]
+        item.view = host
+        return item
+    }
+
+    func action(_ title: String, _ act: [String: String]?, key: String = "", right: String? = nil,
+                enabled: Bool = true) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: act == nil ? nil : #selector(perform(_:)), keyEquivalent: key)
+        item.target = self
+        item.representedObject = act
+        item.isEnabled = enabled && act != nil
+        if let right = right, !right.isEmpty {
+            item.attributedTitle = withRightText(title, right, enabled: item.isEnabled)
+        }
+        return item
+    }
+
+    /// « Friends & Family…        3 accounts »: grey text aligned on the right with a tab stop.
+    func withRightText(_ title: String, _ right: String, enabled: Bool) -> NSAttributedString {
+        let font = NSFont.menuFont(ofSize: 0)
+        let p = NSMutableParagraphStyle()
+        p.tabStops = [NSTextTab(textAlignment: .right, location: rowWidth - 2 * inset - 4)]
+        let s = NSMutableAttributedString(string: title + "\t", attributes: [
+            .font: font, .paragraphStyle: p,
+            .foregroundColor: enabled ? NSColor.labelColor : NSColor.disabledControlTextColor,
+        ])
+        s.append(NSAttributedString(string: right, attributes: [
+            .font: font, .paragraphStyle: p, .foregroundColor: NSColor.tertiaryLabelColor,
+        ]))
+        return s
+    }
+
+    func section(_ title: String) -> NSMenuItem {
+        if #available(macOS 14.0, *) { return NSMenuItem.sectionHeader(title: title) }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor,
+        ])
+        item.isEnabled = false
+        return item
+    }
+
+    func rebuild() {
+        let s = model.state
+        let kind = s.phase.kind
+        menu.removeAllItems()
+        var items: [NSMenuItem] = []
+        let sep = { items.append(.separator()) }
+        let open = ["action": "open_ui"]
+        let settings = ["action": "open_path", "path": "/settings"]
+        let login = action("Launch at Login", ["action": "toggle_autostart"],
+                           right: s.first_run && kind != "stopped" && kind != "starting" ? "Recommended" : nil)
+        login.state = s.autostart ? .on : .off
+        let quit = action("Quit Caramel", ["action": "quit"], key: "q")
+
+        if kind == "stopped" || kind == "starting" {
+            items.append(hosted(HeaderView(model: model, logo: logo)))
+            if kind == "stopped" { items.append(action("Start Server", ["action": "restart"])) }
+            sep()
+            items.append(action("Open Caramel", open, key: "o", enabled: false))
+            items.append(action("Scan Libraries", nil))
+            items.append(action("Friends & Family…", nil))
+            sep()
+            items.append(action("Show Logs", ["action": "show_logs"], right: kind == "stopped" ? "See why" : nil))
+            items.append(action("Settings…", settings, key: ","))
+            sep()
+            items += [login, quit]
+        } else if s.first_run {
+            items.append(hosted(WelcomeView(logo: logo)))
+            items.append(action("Continue Setup in Browser", open))
+            sep()
+            items += [login, quit]
+        } else {
+            let scanning = kind == "scanning"
+            let healthy = !s.offline && s.missing_folders.isEmpty
+            items.append(hosted(HeaderView(model: model, logo: logo)))
+
+            if s.offline {
+                items.append(hosted(AlertView(
+                    title: "Friends can’t reach Caramel", path: nil,
+                    detail: "No internet connection. You can still watch on this Mac. Caramel reconnects by itself.",
+                    color: Palette.accentText)))
+            }
+            for m in s.missing_folders {
+                items.append(hosted(AlertView(
+                    title: "\(m.library) folder not found", path: m.path,
+                    detail: "Plug the drive back in. Your \(m.library.lowercased()) stay in Caramel meanwhile.",
+                    color: Palette.redText)))
+            }
+            if !s.missing_folders.isEmpty {
+                items.append(action("Locate Folder…", settings))
+                items.append(action("Retry", ["action": "ready"]))
+            }
+
+            sep()
+            if s.offline {
+                items.append(hosted(AddressView(label: "On This Mac", url: "http://localhost:\(s.port)", canCopy: false)))
+            } else if let url = s.local_url {
+                items.append(hosted(AddressView(label: "On This Network", url: url, canCopy: true)))
+            }
+
+            if healthy {
+                sep()
+                if s.now_playing.isEmpty {
+                    items.append(section("Nobody is watching"))
+                } else {
+                    items.append(section("Now Playing"))
+                    for p in s.now_playing { items.append(hosted(PlayingView(model: model, id: p.id))) }
+                }
+            }
+
+            sep()
+            items.append(action("Open Caramel", open, key: "o"))
+            let scan = action("Scan Libraries", ["action": "scan_all"], enabled: !scanning && !s.libraries.isEmpty)
+            if scan.isEnabled {
+                let sub = NSMenu()
+                sub.autoenablesItems = false
+                sub.addItem(action("Scan All", ["action": "scan_all"], key: "r"))
+                sub.addItem(.separator())
+                for l in s.libraries { sub.addItem(action(l.name, ["action": "scan_library", "id": l.id])) }
+                scan.action = nil
+                scan.submenu = sub
+            }
+            items.append(scan)
+            items.append(action("Friends & Family…", ["action": "open_path", "path": "/settings"],
+                                right: s.users == 1 ? "1 account" : "\(s.users.grouped()) accounts"))
+            sep()
+            items.append(action("Show Logs", ["action": "show_logs"]))
+            if healthy { items.append(action("Check for Updates…", ["action": "check_updates"], right: s.version)) }
+            items.append(action("Settings…", settings, key: ","))
+            sep()
+            items.append(login)
+            if healthy { items.append(action("Restart Server", ["action": "restart"])) }
+            items.append(quit)
+        }
+        items.forEach(menu.addItem)
+    }
+}
+
+// MARK: - C entry points called from Rust (tray_macos.rs). Main thread only.
+
+private var shared: CaramelMenu?
+
+/// `status_item`: the NSStatusItem created by tray-icon (unretained pointer).
+/// `logo`: PNG bytes of the CARAMEL logo. `handler`: receives PanelAction JSON.
+@_cdecl("caramel_menu_init")
+public func caramel_menu_init(_ statusItem: UnsafeMutableRawPointer, _ logo: UnsafePointer<UInt8>,
+                              _ logoLen: Int, _ handler: Handler?) {
+    let data = Data(bytes: logo, count: logoLen)
+    let image = NSImage(data: data) ?? NSImage()
+    image.size = NSSize(width: 120, height: 41)
+    let menu = CaramelMenu(logo: image, handler: handler)
+    menu.statusItem = Unmanaged<NSStatusItem>.fromOpaque(statusItem).takeUnretainedValue()
+    shared = menu
+}
+
+/// New PanelState JSON. An open menu updates its drawn rows at once; the native lines are
+/// rebuilt the next time it opens.
+@_cdecl("caramel_menu_update")
+public func caramel_menu_update(_ json: UnsafePointer<CChar>) {
+    guard let menu = shared,
+          let state = try? JSONDecoder().decode(MenuState.self, from: Data(String(cString: json).utf8)),
+          state != menu.model.state else { return }
+    menu.model.state = state
+}
+
+/// Open the menu under the icon (on the next turn of the run loop, after the click's own
+/// mouse-down handling has finished).
+@_cdecl("caramel_menu_show")
+public func caramel_menu_show() {
+    DispatchQueue.main.async { shared?.show() }
+}

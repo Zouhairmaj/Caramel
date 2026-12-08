@@ -154,7 +154,7 @@ impl PanelState {
                 "Caramel — a library folder is missing".to_owned()
             }
             PanelPhase::Running if self.offline => "Caramel — offline".to_owned(),
-            PanelPhase::Running => format!("Caramel — running · {} items", self.media_count),
+            PanelPhase::Running => format!("Caramel — live · {} items", self.media_count),
         }
     }
 }

@@ -18,6 +18,8 @@ on:
     branches: [alpha, beta, main]
     paths:
       - "packaging/macos/**"
+      - "crates/caramel-macos-menu/**"
+      - "crates/caramel-server/src/tray*.rs"
       - "site/src/install.sh"
       - ".github/workflows/build-macos.yml"
 
