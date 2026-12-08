@@ -29,8 +29,20 @@ PROMPT_PATH = os.path.join(os.path.dirname(__file__), "notes-prompt.md")
 REPO_SLUG = "Zouhairmaj/caramel"
 
 SECTIONS = {
-    "en": [("new", "New"), ("improved", "Improved"), ("fixed", "Fixed")],
-    "fr": [("new", "Nouveautés"), ("improved", "Améliorations"), ("fixed", "Corrections")],
+    "en": [
+        ("new", "New"),
+        ("improved", "Improved"),
+        ("fixed", "Fixed"),
+        ("security", "Security"),
+        ("notes", "Good to know"),
+    ],
+    "fr": [
+        ("new", "Nouveautés"),
+        ("improved", "Améliorations"),
+        ("fixed", "Corrections"),
+        ("security", "Sécurité"),
+        ("notes", "Bon à savoir"),
+    ],
 }
 
 # Mots techniques internes bannis des notes utilisateur
@@ -442,7 +454,8 @@ def parse(version):
     for m in re.finditer(r"<!-- lang: (\w+) -->\n([\s\S]*?)(?=<!-- lang: |\Z)", s):
         lang, text = m.group(1), m.group(2)
         names = {n.lower(): k for k, n in SECTIONS.get(lang, SECTIONS["en"])}
-        x = {"title": "", "intro": [], "new": [], "improved": [], "fixed": [], "extra": []}
+        x = {"title": "", "intro": [], "extra": []}
+        x.update({k: [] for k, _ in SECTIONS["en"]})
         cur = None
         for line in text.splitlines():
             t = line.rstrip()
