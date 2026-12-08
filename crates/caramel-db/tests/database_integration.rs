@@ -1832,9 +1832,15 @@ async fn an_account_write_ends_even_when_nobody_waits_for_it() {
         .expect("remembered");
 
     // The request goes away right after it started (client gone): the future is polled
-    // once and dropped.
-    let gone = tokio::time::timeout(std::time::Duration::ZERO, db.delete_user(user.id)).await;
-    assert!(gone.is_err(), "nobody waited for the answer");
+    // once and dropped. The write runs in its own task, which cannot have finished within
+    // that single step on this one-thread runtime.
+    {
+        let mut delete = std::pin::pin!(db.delete_user(user.id));
+        let done_at_once =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(delete.as_mut().poll(cx).is_ready()))
+                .await;
+        assert!(!done_at_once, "nobody waited for the answer");
+    }
 
     // The account is deleted all the same, and never answered from memory afterwards.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
