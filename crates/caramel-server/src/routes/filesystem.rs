@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::{ClientIp, OptionalAuthUser};
 use crate::error::{ApiError, ApiResult};
-use crate::routes::native_picker::is_same_computer;
+use crate::routes::native_picker::{is_same_computer, is_same_origin_post};
 use crate::state::AppState;
 
 /// Upper bound on the folders returned for one listing (a huge download folder must not
@@ -69,12 +69,18 @@ pub(crate) async fn require_browse_access(
             }
             Some(_) => {}
         }
-    } else if !is_same_computer(client_ip, headers) {
+    } else if !is_same_computer(client_ip, headers) || !origin_absent_or_same(headers) {
         return Err(ApiError::forbidden(
             "Type the folder path for now. You can browse folders in Settings once your account is created.",
         ));
     }
     Ok(())
+}
+
+/// No `Origin` (plain navigation, same-origin GET) or exactly this server: another page on a
+/// different localhost port must not read the listing through the permissive CORS layer.
+fn origin_absent_or_same(headers: &HeaderMap) -> bool {
+    !headers.contains_key(axum::http::header::ORIGIN) || is_same_origin_post(headers)
 }
 
 /// `GET /api/v1/filesystem/directories?path=…`

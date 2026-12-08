@@ -45,7 +45,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/me", get(routes::auth::me))
-        // Folder picker: checks itself (open during first-run onboarding, admin-only after).
+        // Folder picker: checks itself (local-only during first-run onboarding, admin-only after).
         .route(
             "/filesystem/directories",
             get(routes::filesystem::list_directories),

@@ -15,6 +15,10 @@
 //! because Tailscale Funnel/Serve or a local reverse proxy also connect from loopback while
 //! carrying a remote visitor's request. Otherwise a remote admin could pop dialogs on the
 //! server's screen. One dialog at a time.
+//!
+//! Limit: a plain local forwarder that adds no proxy header and keeps `Host: 127.0.0.1`
+//! (bare nginx `proxy_pass`, `ssh -L`, socat) makes remote visitors look local. Caramel
+//! does not set one up; whoever adds one should also add `X-Forwarded-For`.
 
 use std::net::IpAddr;
 use std::process::{Command, Stdio};
