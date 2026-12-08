@@ -3,6 +3,34 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 — 2026-12-08 — Caramel 0.2 : des comptes pour la famille, un accueil pour chacun, et un son qui passe partout
+
+La deuxième version stable de Caramel. Elle réunit tout ce qui a été testé pendant les dix bêtas 0.2 : comptes pour les amis et la famille, navigation par genre, Passer l'intro, aperçus sur la barre de lecture, et son Dolby, DTS et TrueHD qui se lit dans le navigateur et sur plus de TV.
+
+### Nouveautés
+
+- Des comptes pour les amis et la famille : les admins les ajoutent dans Réglages › Users & Family. Chaque compte a ses propres « Continuer », positions et badges « déjà vu », dans l'app web et dans les apps Jellyfin, et chacun peut changer son mot de passe.
+- Un bandeau d'accueil choisi pour chaque compte, qui change chaque jour : ce que vous regardez, le dernier ajout, des titres de vos genres préférés et un titre au hasard.
+- Catégories : parcourez par genre et par thème (Samurai, Superheroes, True Story, Space…) depuis l'accueil, Films et Séries, chaque carte avec sa propre affiche.
+- Passer l'intro, le résumé et le générique dans le lecteur web et dans les apps Jellyfin qui le gèrent, grâce aux chapitres du fichier, et à TheIntroDB si un admin l'active.
+- Survolez la barre de lecture du lecteur web pour voir une image du film à cet endroit.
+- Les fichiers de sous-titres (.srt, .vtt) rangés à côté d'un film apparaissent dans le lecteur web.
+- Mode Nuit : une piste audio stéréo en plus, avec des voix plus claires et les scènes bruyantes adoucies, pour le Dolby, le DTS, le TrueHD, l'AAC et la plupart des autres formats.
+- Les films DTS, DTS-HD MA, DTS:X, TrueHD et Atmos ont du son dans le lecteur web, et sur l'Apple TV et les TV connectées qui ne savent pas les lire directement.
+- Badges Dolby Atmos et HDR10+ sur les fiches. Les films HDR10+ passent en Dolby Vision sur les écrans qui ne gèrent que le Dolby Vision, et les films Dolby Vision passent en HDR10 propre sur les écrans sans Dolby Vision.
+- Les apps Jellyfin voient Caramel comme un serveur Jellyfin 12.4, et Infuse et les apps plus anciennes marchent comme avant.
+
+### Améliorations
+
+- Connexion plus sûre : la bibliothèque demande toujours un compte, et trop de mots de passe faux mettent la connexion en pause un moment.
+- Plus rapide sur le NAS : requêtes groupées, pages web compressées, images redimensionnées plus vite, disque réveillé avant la lecture, et mémoire tampon pour la 4K.
+- La recherche couvre toute la bibliothèque, plus seulement les 100 premiers titres.
+
+### Corrections
+
+- Les épisodes d'une série se lisent avec leurs propres pistes audio et sous-titres dans le lecteur web.
+- Les films Dolby Vision profil 7 ne redémarrent plus en boucle dans Jellyfin pour Android TV, et n'ont plus de bandes teintées.
+
 ## 0.2.0 bêta 10 — 2026-12-08 — Caramel 0.2.0 bêta 10
 
 Version 0.2.0 bêta 10 de Caramel.
