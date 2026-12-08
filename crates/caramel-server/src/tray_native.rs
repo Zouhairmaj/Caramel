@@ -137,13 +137,13 @@ pub fn run(
         let _ = proxy.send_event(UserEvent::Tray(event));
     }));
     let menu_proxy = event_loop.create_proxy();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         let raw = format!(r#"{{"action":"{}"}}"#, event.id().0);
         if let Some(action) = PanelAction::parse(&raw) {
             info!(item = %event.id().0, "fallback menu item chosen");
             let _ = menu_proxy.send_event(UserEvent::Panel(action));
         }
-    }));
+    })));
 
     let db = server.as_ref().map(|s| s.db.clone());
     let mut shutdown_tx = None;
