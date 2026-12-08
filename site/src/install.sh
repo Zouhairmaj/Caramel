@@ -77,7 +77,8 @@ pick_release() {
   osascript -l JavaScript -e '
 function run(argv) {
   const raw = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
-  const releases = JSON.parse(ObjC.unwrap(raw));
+  const parsed = JSON.parse(ObjC.unwrap(raw));
+  const releases = Array.isArray(parsed) ? parsed : [parsed];
   const suffix = argv[1];
   const withZip = releases
     .filter((r) => !r.draft)
@@ -94,9 +95,16 @@ function run(argv) {
 }' "$1" "$ASSET_SUFFIX" "$CHANNEL"
 }
 
-curl -fsSL -o "$TMP/releases.json" "$API?per_page=50" ||
-  fail "cannot reach GitHub to find the latest Caramel (check your internet connection)."
-PICK="$(pick_release "$TMP/releases.json")" || fail "cannot read the GitHub releases list."
+PICK=""
+if [ "$CHANNEL" = "stable" ] && curl -fsSL -o "$TMP/latest.json" "$API/latest" 2>/dev/null; then
+  # GitHub's "latest" is the newest stable release, whatever the length of the list.
+  PICK="$(pick_release "$TMP/latest.json" || true)"
+fi
+if [ -z "$PICK" ]; then
+  curl -fsSL -o "$TMP/releases.json" "$API?per_page=100" ||
+    fail "cannot reach GitHub to find the latest Caramel (check your internet connection)."
+  PICK="$(pick_release "$TMP/releases.json")" || fail "cannot read the GitHub releases list."
+fi
 [ -n "$PICK" ] || fail "no Caramel for Mac download found in the GitHub releases of $REPO."
 URL="${PICK%% *}"
 if [ "$CHANNEL" = "stable" ] && [ "${PICK##* }" = "true" ]; then
