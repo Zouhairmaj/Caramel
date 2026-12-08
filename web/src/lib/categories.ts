@@ -175,7 +175,7 @@ export function categoryCountLabel(category: Category): string {
   return parts.join(' · ');
 }
 
-/** "87 titles" (Home, where movies and series are mixed). */
+/** "87 titles" (Collections, where movies and series are mixed). */
 export function categoryTitlesLabel(category: Category): string {
   return plural(category.total, 'title', 'titles');
 }

@@ -1,7 +1,9 @@
 import { ArrowUpDown, ChevronDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useCollections, useMediaList } from '@/api/queries';
+import { CategoryRail } from '@/components/CategoryRail';
 import { CollectionCard } from '@/components/CollectionCard';
+import { buildCategories } from '@/lib/categories';
 
 export function CollectionsPage() {
   const { data: collections = [], isPending, isError, refetch } = useCollections();
@@ -9,6 +11,8 @@ export function CollectionsPage() {
   const [sortBy, setSortBy] = useState<'updated' | 'title'>('updated');
 
   const mediaById = useMemo(() => new Map(media.map((m) => [m.id, m])), [media]);
+  // Genres of the whole library, movies and series mixed, largest first.
+  const categories = useMemo(() => buildCategories(media), [media]);
 
   const sortedCollections = useMemo(() => {
     if (sortBy === 'title') {
@@ -20,7 +24,7 @@ export function CollectionsPage() {
 
   return (
     <div className="min-h-screen bg-[#141110] pt-[104px] pb-20">
-      <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
+      <div className="w-full px-6 md:px-12">
         {/* Header Row — exact Kite 4.1 Grid */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -95,6 +99,11 @@ export function CollectionsPage() {
             )
           )}
         </section>
+
+        {/* Categories, last section of the page */}
+        <div className="mt-12">
+          <CategoryRail categories={categories} subtitle="Genres from your library" label="titles" />
+        </div>
       </div>
     </div>
   );
