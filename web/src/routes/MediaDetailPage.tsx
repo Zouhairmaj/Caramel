@@ -815,7 +815,7 @@ export function MediaDetailPage() {
                     : `${media.specs.container} · ${media.specs.fileSizeGb.toFixed(1)} GB · ${media.specs.bitrateMbps.toFixed(1)} Mb/s`}
                 </p>
                 <p className="text-[12px] text-white/48">
-                  Library &ldquo;{media.type === 'show' ? 'TV Shows' : '4K Movies'}&rdquo;
+                  Library &ldquo;{media.type === 'show' ? 'Series' : '4K Movies'}&rdquo;
                 </p>
                 <p className="text-[12px] text-white/42">Added {media.addedAt.slice(0, 10)}</p>
               </div>

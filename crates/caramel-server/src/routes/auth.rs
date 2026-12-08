@@ -128,7 +128,7 @@ pub async fn onboarding(
 
         let default_name = match kind {
             LibraryKind::Movies => "Movies",
-            LibraryKind::Shows => "TV Shows",
+            LibraryKind::Shows => "Series",
         };
         let lib_name = payload
             .library_name

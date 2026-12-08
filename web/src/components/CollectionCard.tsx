@@ -26,8 +26,8 @@ export function CollectionCard({ collection, items }: CollectionCardProps) {
 
   const countWord = items.every((i) => i.type === 'show')
     ? total === 1
-      ? 'show'
-      : 'shows'
+      ? 'series'
+      : 'series'
     : total === 1
       ? 'movie'
       : 'movies';

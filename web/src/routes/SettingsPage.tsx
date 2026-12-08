@@ -157,7 +157,7 @@ export function SettingsPage() {
     e.preventDefault();
     if (!folderPath.trim()) return;
     await addLibrary.mutateAsync({
-      name: folderName.trim() || (folderType === 'movie' ? 'Movies' : 'TV Shows'),
+      name: folderName.trim() || (folderType === 'movie' ? 'Movies' : 'Series'),
       type: folderType,
       path: folderPath.trim(),
     });
@@ -268,7 +268,7 @@ export function SettingsPage() {
                       Library
                     </h2>
                     <p className="mt-1 text-[13px] text-white/50">
-                      Choose the folders where Caramel finds your movies and TV shows.
+                      Choose the folders where Caramel finds your movies and series.
                     </p>
                   </div>
 
@@ -299,8 +299,8 @@ export function SettingsPage() {
                       <div>
                         <p className="text-[16px] font-semibold text-white">Media Folders</p>
                         <p className="text-[12.5px] text-white/48">
-                          Caramel sorts movies and TV shows automatically · {movieCount} movies ·{' '}
-                          {showCount} shows
+                          Caramel sorts movies and series automatically · {movieCount} movies ·{' '}
+                          {showCount} series
                         </p>
                       </div>
                     </div>
@@ -330,7 +330,7 @@ export function SettingsPage() {
                                 {lib.path}
                               </p>
                               <p className="mt-0.5 text-[12px] text-white/45">
-                                {lib.itemCount} {lib.type === 'show' ? 'shows' : 'movies'} ·{' '}
+                                {lib.itemCount} {lib.type === 'show' ? 'series' : 'movies'} ·{' '}
                                 {lib.lastScannedAt}
                               </p>
                             </div>
@@ -955,7 +955,7 @@ export function SettingsPage() {
                           : 'border-white/10 bg-white/[0.04] text-white/65'
                       }`}
                     >
-                      {t === 'movie' ? 'Movies' : 'TV Shows'}
+                      {t === 'movie' ? 'Movies' : 'Series'}
                     </button>
                   ))}
                 </div>

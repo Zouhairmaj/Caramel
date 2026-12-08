@@ -109,14 +109,14 @@ export function CategoryPage() {
   const color = genreColor(category.name);
   const scope =
     category.movieCount > 0 && category.showCount > 0
-      ? 'Movies & TV Shows'
+      ? 'Movies & Series'
       : category.movieCount > 0
         ? 'Movies'
-        : 'TV Shows';
+        : 'Series';
   const summary = [
     plural(items.length, 'title', 'titles'),
     movies.length > 0 ? plural(movies.length, 'movie', 'movies') : null,
-    shows.length > 0 ? plural(shows.length, 'show', 'shows') : null,
+    shows.length > 0 ? plural(shows.length, 'series', 'series') : null,
     `${unwatched.length} unwatched`,
   ]
     .filter(Boolean)
@@ -125,7 +125,7 @@ export function CategoryPage() {
   const tabs: { key: CategoryTab | undefined; label: string; count: number }[] = [
     { key: undefined, label: 'All', count: items.length },
     { key: 'movies', label: 'Movies', count: movies.length },
-    { key: 'shows', label: 'TV Shows', count: shows.length },
+    { key: 'shows', label: 'Series', count: shows.length },
     { key: 'unwatched', label: 'Unwatched', count: unwatched.length },
   ];
 

@@ -66,8 +66,8 @@ export function CatalogPage({ type }: CatalogPageProps) {
     });
   }, [items, activeFilter, sortBy]);
 
-  const heading = type === 'movie' ? 'Movies' : 'TV Shows';
-  const unit = type === 'movie' ? 'movies' : 'shows';
+  const heading = type === 'movie' ? 'Movies' : 'Series';
+  const unit = type === 'movie' ? 'movies' : 'series';
 
   return (
     <div className="min-h-screen bg-[#0A0A0B] pt-[104px] pb-20">
