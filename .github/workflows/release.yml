@@ -82,3 +82,5 @@ jobs:
     uses: ./.github/workflows/build-spk.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
+    # Passes CARAMEL_TMDB_DEFAULT_KEY (the built-in TMDB key) to the build.
+    secrets: inherit

@@ -46,7 +46,7 @@ Everything in this section exists in the code of the current release. The detail
 
 - **Native MKV/MP4 header parser**: no `ffprobe` process per file, so scans stay fast on a small NAS.
 - **Automatic rescan** when files are added or removed (file watcher).
-- **Metadata from local `.nfo` files and artwork**, and from **TMDB** when you add your own API key in Settings.
+- **Metadata from local `.nfo` files and artwork**, and from **TMDB** out of the box (Caramel ships with its own TMDB key, nothing to set up). You can use your own TMDB key in Settings instead.
 - Films, series (seasons and episodes), **collections** and **categories (genres)**, search, "continue watching" and watched status.
 - **Skip intro / recap / credits / preview** buttons, from the MKV chapter names (no audio analysis), plus the free TheIntroDB service if you turn it on.
 
