@@ -497,7 +497,10 @@ pub fn run_tray_loop(
                     let _ = handle.join();
                 }
                 let _ = tray_icon_slot.take();
-                *control_flow = ControlFlow::Exit;
+                info!("HTTP server stopped, quitting the menu bar app");
+                // In a LSUIElement app bundle, `ControlFlow::Exit` alone left the process
+                // (and its menu bar icon) alive after SIGTERM: exit explicitly.
+                std::process::exit(0);
             }
             _ => {}
         }
