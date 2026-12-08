@@ -1163,7 +1163,10 @@ async fn series_page_describes_its_episode_files() {
     fs::create_dir_all(&season).expect("season dir");
     let ep1 = build_synthetic_mkv(3_600_000.0, 3840, 2160);
     let ep2 = build_synthetic_mkv(3_600_000.0, 1920, 1080);
-    let total_bytes = (ep1.len() + ep2.len()) as f64;
+    // Episode 1 also has a 1080p version listed first: the series must describe the 4K file.
+    let ep1_hd = build_synthetic_mkv(3_600_000.0, 1920, 1080);
+    let total_bytes = (ep1.len() + ep1_hd.len() + ep2.len()) as f64;
+    fs::write(season.join("House.of.the.Dragon.S03E01.1080p.mkv"), &ep1_hd).expect("ep1 hd");
     fs::write(season.join("House.of.the.Dragon.S03E01.2160p.mkv"), &ep1).expect("ep1");
     fs::write(season.join("House.of.the.Dragon.S03E02.1080p.mkv"), &ep2).expect("ep2");
 
@@ -1226,6 +1229,7 @@ async fn series_page_describes_its_episode_files() {
     let id = series["id"].as_str().expect("series id");
     let detail = get_json(&app, &format!("/api/v1/media/{id}"), &token).await;
     assert_eq!(detail["specs"]["resolution"], json!("4K"));
+    assert_eq!(detail["specs"]["width"], json!(3840));
     assert_eq!(detail["specs"]["resolutionRange"], json!("1080p–4K"));
     assert_eq!(detail["specs"]["hdr"], json!("HDR10"));
     assert_eq!(detail["specs"]["bitrateMbps"], json!(0.0));
