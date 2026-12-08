@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findBackDelta, isBackTarget } from './backNavigation';
+import { findBackDelta, isBackTarget, recordLocation } from './backNavigation';
 
 describe('isBackTarget', () => {
   it('never goes from a film page to its own player or to itself', () => {
@@ -42,5 +42,17 @@ describe('findBackDelta', () => {
     const trail = { 0: '/collections', 1: '/collections/c1', 2: '/media/5' };
     expect(findBackDelta(trail, 2, '/media/5')).toBe(1);
     expect(findBackDelta(trail, 1, '/collections/c1')).toBe(1);
+  });
+});
+
+describe('recordLocation', () => {
+  it('forgets the entries after a push: they are gone from the browser history', () => {
+    const trail = { 0: '/movies', 1: '/media/42', 2: '/play/42' };
+    expect(recordLocation(trail, 1, '/media/7', true)).toEqual({ 0: '/movies', 1: '/media/7' });
+  });
+
+  it('keeps forward entries when moving through history', () => {
+    const trail = { 0: '/movies', 1: '/media/42', 2: '/play/42' };
+    expect(recordLocation(trail, 1, '/media/42', false)).toEqual(trail);
   });
 });

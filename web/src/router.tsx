@@ -63,17 +63,9 @@ const SettingsPage = lazyRouteComponent(() => import('@/routes/SettingsPage'), '
 
 function RootLayout() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const href = useRouterState({ select: (state) => state.location.href });
-  const historyIndex = useRouterState({
-    select: (state) => (state.location.state as { __TSR_index?: number }).__TSR_index,
-  });
   const [searchOpen, setSearchOpen] = useState(false);
-  const recordBackTrail = useRecordBackTrail();
-
   // Remember where each history entry points, for the in-app Back buttons.
-  useEffect(() => {
-    recordBackTrail();
-  }, [href, historyIndex, recordBackTrail]);
+  useRecordBackTrail();
 
   const hideChrome = pathname.startsWith('/play/') || isPublicPath(pathname);
 

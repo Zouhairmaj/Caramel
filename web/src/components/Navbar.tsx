@@ -19,7 +19,9 @@ const NAV_ITEMS = [
 function logicalParent(pathname: string, mediaType: string | undefined): BackFallback {
   if (pathname.startsWith('/collections/')) return { to: '/collections' };
   if (pathname.startsWith('/categories/')) return { to: '/categories' };
-  return { to: mediaType === 'show' ? '/shows' : '/movies' };
+  if (mediaType === 'show') return { to: '/shows' };
+  if (mediaType === 'movie') return { to: '/movies' };
+  return { to: '/' }; // title still loading: Home rather than a guess
 }
 
 export function Navbar({ onOpenSearch }: NavbarProps) {

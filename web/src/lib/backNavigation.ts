@@ -1,5 +1,5 @@
 import { useNavigate, useRouter } from '@tanstack/react-router';
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { isPublicPath } from '@/api/auth';
 
 /**
@@ -74,12 +74,19 @@ export function findBackDelta(trail: Trail, index: number, current: string): num
   return null;
 }
 
-/** Remember the entry the router now sits on. */
-export function recordLocation(index: number, href: string) {
-  const trail = readTrail();
-  if (trail[index] === href) return;
-  trail[index] = href;
-  writeTrail(trail);
+/**
+ * Remember the entry the router now sits on. `fresh` (a push, or a page load that lands on
+ * a slot we knew under another path) means every entry after it is gone from the browser
+ * history, so their old paths must not be read back later.
+ */
+export function recordLocation(trail: Trail, index: number, href: string, fresh: boolean): Trail {
+  const next: Trail = {};
+  for (const [key, value] of Object.entries(trail)) {
+    const i = Number(key);
+    if (!fresh || i < index) next[i] = value;
+  }
+  next[index] = href;
+  return next;
 }
 
 function currentIndex(state: unknown): number {
@@ -87,12 +94,19 @@ function currentIndex(state: unknown): number {
   return typeof value === 'number' ? value : 0;
 }
 
-/** Records every location the app visits, keyed by its history index. */
+/** Records every location the app visits, keyed by its history index. Mount once. */
 export function useRecordBackTrail() {
   const router = useRouter();
-  return useCallback(() => {
-    const { location } = router.history;
-    recordLocation(currentIndex(location.state), location.href);
+  useEffect(() => {
+    const save = (fresh: (trail: Trail, index: number, href: string) => boolean) => {
+      const { location } = router.history;
+      const index = currentIndex(location.state);
+      const trail = readTrail();
+      writeTrail(recordLocation(trail, index, location.href, fresh(trail, index, location.href)));
+    };
+    // Page load: a slot that held another path means a new visit replaced the old entries.
+    save((trail, index, href) => trail[index] !== undefined && trail[index] !== href);
+    return router.history.subscribe(({ action }) => save(() => action.type === 'PUSH'));
   }, [router]);
 }
 
@@ -111,13 +125,13 @@ export function useGoBack() {
   return useCallback(
     (fallback: BackFallback, options?: { onlyTo?: string }) => {
       const { location } = router.history;
-      const delta = findBackDelta(readTrail(), currentIndex(location.state), location.href);
-      const target = delta === null ? null : readTrail()[currentIndex(location.state) - delta];
+      const trail = readTrail();
+      const index = currentIndex(location.state);
+      const delta = findBackDelta(trail, index, location.href);
       // `onlyTo`: the player always goes up to its film page, never past it.
       const allowed =
         delta !== null &&
-        (options?.onlyTo === undefined ||
-          (target !== null && target !== undefined && pathOf(target) === options.onlyTo));
+        (options?.onlyTo === undefined || pathOf(trail[index - delta]) === options.onlyTo);
       if (allowed) {
         router.history.go(-delta);
       } else {
