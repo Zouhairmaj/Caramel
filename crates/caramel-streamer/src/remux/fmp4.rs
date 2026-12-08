@@ -118,6 +118,7 @@ impl Fmp4TrackConfig {
                     MkvCodec::Ac3 | MkvCodec::Eac3 => 1536,
                     MkvCodec::Dts => 512,
                     MkvCodec::Opus => 960,
+                    MkvCodec::Flac => 4096,
                     _ => track
                         .default_duration_ns
                         .map(|ns| ns_to_ticks(ns, sr).max(1) as u32)
@@ -787,15 +788,24 @@ fn write_stsd_box(
                 write_raw_box(buf, *b"dOps", codec_config);
             });
         }
+        MkvCodec::Flac => {
+            // `codec_config` is the FLAC metadata block sequence (at least STREAMINFO with
+            // `is_last = 1`, 38 bytes) wrapped inside the ISO BMFF `dfLa` FullBox.
+            write_box(&mut entry, *b"fLaC", |buf| {
+                write_audio_sample_entry_header(buf, track.channels, track.sample_rate);
+                write_full_box(buf, *b"dfLa", 0, 0, |b| {
+                    b.extend_from_slice(codec_config);
+                });
+            });
+        }
         MkvCodec::TrueHd
-        | MkvCodec::Flac
         | MkvCodec::Mp3
         | MkvCodec::Vorbis
         | MkvCodec::PcmIntLe
         | MkvCodec::PcmIntBe
         | MkvCodec::PcmFloatLe => {
             return Err(CaramelError::Validation(format!(
-                "codec {:?} must be transcoded to Opus before fMP4 muxing",
+                "codec {:?} must be transcoded before fMP4 muxing",
                 track.codec
             )));
         }

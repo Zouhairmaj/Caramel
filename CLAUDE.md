@@ -24,6 +24,8 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `symphonia` | `0.6.1` | Décodeurs audio Rust pur (AAC, FLAC, MP3, Vorbis, PCM), zéro `unsafe`, vérifié le 7/12/2026 (MSRV 1.85) | 2027-03 |
 | `rust_h264` | `0.6.1` | Décodeur H.264/AVC Rust pur (8/10-bit), 0 dépendance par défaut, vérifié le 7/12/2026 (MSRV 1.89) | 2027-03 |
 | `rust_h265` | `0.4.1` | Décodeur H.265/HEVC Rust pur (Main & Main 10 10-bit), 0 dépendance, vérifié le 7/12/2026 (MSRV 1.88) | 2027-03 |
+| `rusty_aac` | `2.3.0` | Décodeur AAC 1..8ch (LC/Main/HE-AAC v1/v2/PCE) & encodeur AAC-LC Rust pur, 0 dépendance, Apache-2.0, vérifié le 8/12/2026 (MSRV 1.85) | 2027-03 |
+| `rusty_flac` | `0.5.2` | Encodeur & décodeur FLAC lossless Rust pur, 0 dépendance par défaut, Apache-2.0, vérifié le 8/12/2026 (MSRV 1.85) | 2027-03 |
 | `ttf-parser` | `0.25.1` | Parser TrueType/OpenType Rust pur, zéro dépendance, vérifié le 7/12/2026 (MSRV 1.63) | 2027-03 |
 | `libpgs` | `0.6.0` | Extraction & décodage RLE sous-titres Blu-ray PGS (`.sup`) Rust pur, vérifié le 7/12/2026 | 2027-03 |
 | `flate2` | `1.1.11` | Décompression zlib (`miniz_oxide` Rust pur) pour pistes MKV compressées, vérifié le 7/12/2026 (MSRV 1.67) | 2027-03 |

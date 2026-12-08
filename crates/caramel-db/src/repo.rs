@@ -1052,6 +1052,80 @@ impl Database {
         Ok(out)
     }
 
+    /// Languages of the audio or subtitle tracks (`kind` is `audio` or `subtitle`) of every
+    /// title, by title id: the codes as stored, lowercased; a track without one counts as `und`
+    /// (as in Jellyfin 12.4).
+    pub async fn list_item_track_languages(
+        &self,
+        kind: &str,
+    ) -> CaramelResult<HashMap<Uuid, Vec<String>>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT DISTINCT f.media_item_id AS media_item_id,
+                   CASE WHEN t.language IS NULL OR trim(t.language) = '' THEN 'und' ELSE lower(trim(t.language)) END AS language
+            FROM media_tracks t
+            JOIN media_files f ON f.id = t.media_file_id
+            WHERE t.kind = ?1
+            ORDER BY media_item_id, language
+            "#,
+        )
+        .bind(kind)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut out: HashMap<Uuid, Vec<String>> = HashMap::new();
+        for row in &rows {
+            let id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+            let id = parse_uuid(&id_str, "media_files.media_item_id")?;
+            out.entry(id)
+                .or_default()
+                .push(row.try_get("language").map_err(map_sqlx_err)?);
+        }
+        Ok(out)
+    }
+
+    /// Distinct languages (lowercased; `und` for a track without one) of the audio or subtitle
+    /// tracks (`kind` is `audio` or `subtitle`) of the titles of `item_kinds`, in one
+    /// library or in all of them. One query: no title is loaded.
+    pub async fn list_track_languages_of(
+        &self,
+        kind: &str,
+        library_id: Option<Uuid>,
+        item_kinds: &[MediaKind],
+    ) -> CaramelResult<Vec<String>> {
+        if item_kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..item_kinds.len())
+            .map(|i| format!("?{}", i + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            r#"
+            SELECT DISTINCT CASE WHEN t.language IS NULL OR trim(t.language) = '' THEN 'und' ELSE lower(trim(t.language)) END AS language
+            FROM media_tracks t
+            JOIN media_files f ON f.id = t.media_file_id
+            JOIN media_items i ON i.id = f.media_item_id
+            WHERE t.kind = ?1
+              AND (?2 IS NULL OR i.library_id = ?2)
+              AND i.kind IN ({placeholders})
+            ORDER BY language
+            "#
+        );
+        // Only generated `?N` placeholders are interpolated; every value is bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(kind)
+            .bind(library_id.map(|id| id.to_string()));
+        for k in item_kinds {
+            query = query.bind(k.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+        rows.iter()
+            .map(|row| row.try_get("language").map_err(map_sqlx_err))
+            .collect()
+    }
+
     /// Remember that a title's genres were looked up and none was found, without touching
     /// its genres: a title whose genres were saved in the meantime keeps them.
     pub async fn mark_genres_looked_up(&self, media_item_id: Uuid) -> CaramelResult<()> {

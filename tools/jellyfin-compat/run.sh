@@ -12,7 +12,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The Jellyfin version Caramel announces (JELLYFIN_COMPAT_VERSION in jellyfin/mod.rs).
-JELLYFIN_IMAGE="${JELLYFIN_IMAGE:-jellyfin/jellyfin:10.11.11}"
+# Pinned build of 12.4.0: the `12.4` tag moves with every 12.4.x.
+JELLYFIN_IMAGE="${JELLYFIN_IMAGE:-jellyfin/jellyfin:12.4.20261026-211555}"
 CARAMEL_BIN="${CARAMEL_BIN:-target/debug/caramel}"
 WORK="${COMPAT_WORK_DIR:-$(mktemp -d)}"
 JF_PORT="${JF_PORT:-8096}"
@@ -87,16 +88,16 @@ lib_opts() {
   echo "{\"LibraryOptions\":{\"Enabled\":true,\"EnableRealtimeMonitor\":false,\"EnableInternetProviders\":false,\"EnableChapterImageExtraction\":false,\"ExtractChapterImagesDuringLibraryScan\":false,\"EnableTrickplayImageExtraction\":false,\"PathInfos\":[{\"Path\":\"$1\"}],\"TypeOptions\":[${types%,}]}}"
 }
 curl -fsS -o /dev/null -X POST "$JF/Library/VirtualFolders?name=Movies&collectionType=movies&refreshLibrary=false" \
-  -H "X-Emby-Token: $JF_TOKEN" "${json[@]}" -d "$(lib_opts /media/movies)"
+  -H "Authorization: MediaBrowser Token=\"$JF_TOKEN\"" "${json[@]}" -d "$(lib_opts /media/movies)"
 curl -fsS -o /dev/null -X POST "$JF/Library/VirtualFolders?name=Shows&collectionType=tvshows&refreshLibrary=false" \
-  -H "X-Emby-Token: $JF_TOKEN" "${json[@]}" -d "$(lib_opts /media/shows)"
-curl -fsS -o /dev/null -X POST "$JF/Library/Refresh" -H "X-Emby-Token: $JF_TOKEN"
+  -H "Authorization: MediaBrowser Token=\"$JF_TOKEN\"" "${json[@]}" -d "$(lib_opts /media/shows)"
+curl -fsS -o /dev/null -X POST "$JF/Library/Refresh" -H "Authorization: MediaBrowser Token=\"$JF_TOKEN\""
 count_items() {
-  curl -fsS "$1/Items?Recursive=true&IncludeItemTypes=Movie,Series,Season,Episode" -H "X-Emby-Token: $2" \
+  curl -fsS "$1/Items?Recursive=true&IncludeItemTypes=Movie,Series,Season,Episode" -H "Authorization: MediaBrowser Token=\"$2\"" \
     | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).TotalRecordCount))'
 }
 scan_running() {
-  curl -fsS "$JF/ScheduledTasks" -H "X-Emby-Token: $JF_TOKEN" \
+  curl -fsS "$JF/ScheduledTasks" -H "Authorization: MediaBrowser Token=\"$JF_TOKEN\"" \
     | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).some(t=>t.Key==="RefreshLibrary"&&t.State!=="Idle")?1:0))'
 }
 for _ in $(seq 1 120); do

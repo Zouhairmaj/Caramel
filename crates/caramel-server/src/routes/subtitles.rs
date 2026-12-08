@@ -291,6 +291,11 @@ async fn resolve_media_subtitle_track(
         .await?
         .filter(|t| t.kind == TrackKind::Subtitle)
         .ok_or_else(|| ApiError::not_found("subtitle track not found"))?;
+    if track.external_path.is_some() {
+        return Err(ApiError::bad_request(
+            "external subtitle tracks are not embedded in the media container",
+        ));
+    }
     let file = state
         .db
         .get_media_file(track.media_file_id)
@@ -306,7 +311,7 @@ async fn resolve_media_subtitle_track(
         .list_media_tracks(file.id)
         .await?
         .iter()
-        .filter(|t| t.kind == TrackKind::Subtitle)
+        .filter(|t| t.kind == TrackKind::Subtitle && t.external_path.is_none())
         .position(|t| t.id == track.id)
         .ok_or_else(|| ApiError::not_found("subtitle track not found"))?;
     let item = state

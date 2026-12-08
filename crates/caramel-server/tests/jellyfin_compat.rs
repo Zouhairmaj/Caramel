@@ -2413,3 +2413,361 @@ async fn aac_movie_exposes_virtual_night_mode_track_and_routes_to_hls() {
         "expected &audio_track=1&night=1 in TranscodingUrl: {url}"
     );
 }
+
+/// Jellyfin 12 behaviour Caramel announces with `12.4.0` (CAR-101), each checked on a real
+/// Jellyfin 12.4: language filters, the collections of an item, the new stream fields,
+/// `Chapters` everywhere, `PlayedPercentage` of a series, 400 for a series' PlaybackInfo.
+#[tokio::test]
+async fn jellyfin_12_language_filters_collections_and_new_fields() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+    let info = get_json(&fx.app, "/System/Info/Public", &token).await;
+    assert_eq!(info["Version"], "12.4.0");
+
+    // The movie gets an English audio track; the episodes keep French audio and subtitles.
+    let mut eng = track(fx.movie_file, 1, TrackKind::Audio, "eac3");
+    eng.language = Some("eng".to_owned());
+    // A second audio track without a language: Jellyfin 12.4 lists it as `und`.
+    let mut untagged = track(fx.movie_file, 3, TrackKind::Audio, "aac");
+    untagged.language = None;
+    fx.db
+        .replace_media_tracks(
+            fx.movie_file,
+            &[
+                track(fx.movie_file, 0, TrackKind::Video, "hevc"),
+                eng,
+                track(fx.movie_file, 2, TrackKind::Subtitle, "srt"),
+                untagged,
+            ],
+        )
+        .await
+        .unwrap();
+
+    let ids = |list: &Value| -> Vec<String> {
+        let mut out: Vec<String> = list["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Id"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let base = "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Episode";
+    let english = get_json(&fx.app, &format!("{base}&audioLanguages=eng"), &token).await;
+    assert_eq!(ids(&english), [jf(fx.movie)]);
+    // A series matches through its episodes.
+    let french = get_json(&fx.app, &format!("{base}&audioLanguages=fre"), &token).await;
+    assert_eq!(
+        ids(&french),
+        sorted(vec![jf(fx.series), jf(fx.episodes[0]), jf(fx.episodes[1])])
+    );
+    // Codes are compared as stored: `fra` is not `fre` (as in Jellyfin 12.4).
+    let fra = get_json(&fx.app, &format!("{base}&subtitleLanguages=fra"), &token).await;
+    assert_eq!(fra["TotalRecordCount"], 0);
+    let either = get_json(&fx.app, &format!("{base}&audioLanguages=fre,eng"), &token).await;
+    assert_eq!(either["TotalRecordCount"], 4);
+
+    // Filters2 lists the languages of the types asked for, none without a type.
+    let filters = get_json(&fx.app, "/Items/Filters2?IncludeItemTypes=Movie", &token).await;
+    assert_eq!(
+        filters["AudioLanguages"],
+        json!([
+            { "Name": "English (eng)", "Value": "eng" },
+            { "Name": "Undetermined (und)", "Value": "und" }
+        ])
+    );
+    let und = get_json(&fx.app, &format!("{base}&audioLanguages=und"), &token).await;
+    assert_eq!(ids(&und), [jf(fx.movie)]);
+    // Under a series: the languages of its episodes.
+    let under_series = get_json(
+        &fx.app,
+        &format!(
+            "/Items/Filters2?IncludeItemTypes=Episode&ParentId={}",
+            jf(fx.series)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(
+        under_series["AudioLanguages"],
+        json!([{ "Name": "French (fre)", "Value": "fre" }])
+    );
+    // `MediaTypes` alone does not open the lists.
+    let media_types = get_json(&fx.app, "/Items/Filters2?MediaTypes=Video", &token).await;
+    assert_eq!(media_types["AudioLanguages"], json!([]));
+    assert_eq!(
+        filters["SubtitleLanguages"],
+        json!([{ "Name": "French (fre)", "Value": "fre" }])
+    );
+    let series = get_json(&fx.app, "/Items/Filters2?IncludeItemTypes=Series", &token).await;
+    assert_eq!(series["AudioLanguages"][0]["Value"], "fre");
+    let untyped = get_json(&fx.app, "/Items/Filters2", &token).await;
+    assert_eq!(untyped["AudioLanguages"], json!([]));
+
+    // Collections of an item: empty, paging echoed; unknown item 404.
+    let collections = get_json(
+        &fx.app,
+        &format!("/Items/{}/Collections?startIndex=1", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    assert_eq!(
+        collections,
+        json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 1 })
+    );
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Items/{}/Collections", jf(Uuid::new_v4())))
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // New stream fields and `Chapters` on every item.
+    let movie = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    let streams = movie["MediaStreams"].as_array().unwrap();
+    assert_eq!(streams[1]["LocalizedLanguage"], "English");
+    assert_eq!(streams[1]["LocalizedOriginal"], "Original");
+    assert_eq!(streams[1]["IsOriginal"], false);
+    assert_eq!(streams[2]["LocalizedLanguage"], "French");
+    assert!(streams[2].get("LocalizedOriginal").is_none());
+    assert!(streams[0].get("LocalizedLanguage").is_none());
+    let show = get_json(&fx.app, &format!("/Items/{}", jf(fx.series)), &token).await;
+    assert_eq!(show["Chapters"], json!([]));
+    let genre = get_json(&fx.app, "/Genres/Drama", &token).await;
+    assert_eq!(genre["Chapters"], json!([]));
+
+    // A series: PlaybackInfo is a 400, marking it played reports 100 %.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.series)))
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/UserPlayedItems/{}", jf(fx.series)))
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let played: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(played["PlayedPercentage"], 100.0);
+
+    // Legacy ways Jellyfin 12 refuses keep working in Caramel, for older apps.
+    let legacy = get_json(&fx.app, "/emby/System/Info/Public", &token).await;
+    assert_eq!(legacy["Version"], "12.4.0");
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Users/Me?api_key={token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn aac_51_night_mode_and_tv_device_profile_routes_to_aac_hls() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Seed a movie with H.264 + AAC 5.1 (6 channels) — unlocked by rusty_aac.
+    let now = Utc::now();
+    let movie_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_item(&MediaItem {
+            id: movie_id,
+            library_id: fx.movies_library,
+            kind: MediaKind::Movie,
+            title: "AAC 5.1 Night Mode Film".into(),
+            sort_title: "aac 5.1 night mode film".into(),
+            original_title: None,
+            year: Some(2026),
+            overview: None,
+            tagline: None,
+            runtime_seconds: Some(6000),
+            rating: None,
+            release_date: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            parent_id: None,
+            season_number: None,
+            episode_number: None,
+            added_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    let file_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_file(&MediaFile {
+            id: file_id,
+            media_item_id: movie_id,
+            path: "/media/aac51_night.mkv".into(),
+            size_bytes: 3_000_000_000,
+            container: "mkv".into(),
+            duration_seconds: Some(6000.0),
+            bitrate_bps: Some(4_000_000),
+            modified_at: now,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+    fx.db
+        .replace_media_tracks(
+            file_id,
+            &[
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 0,
+                    kind: TrackKind::Video,
+                    codec: "h264".into(),
+                    language: None,
+                    title: None,
+                    is_default: true,
+                    is_forced: false,
+                    width: Some(1920),
+                    height: Some(1080),
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: None,
+                    bitrate_bps: Some(3_500_000),
+                    atmos: false,
+                    external_path: None,
+                },
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 1,
+                    kind: TrackKind::Audio,
+                    codec: "aac".into(),
+                    language: Some("fre".into()),
+                    title: Some("French AAC 5.1".into()),
+                    is_default: true,
+                    is_forced: false,
+                    width: None,
+                    height: None,
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: Some(6),
+                    bitrate_bps: Some(384_000),
+                    atmos: false,
+                    external_path: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    // 1. AAC 5.1 movie now exposes the virtual Night Mode track (`Index: 1001`).
+    let info = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(movie_id)),
+        &token,
+    )
+    .await;
+    let streams = info["MediaSources"][0]["MediaStreams"].as_array().unwrap();
+    let virtual_stream = streams
+        .iter()
+        .find(|s| s["Index"] == 1001)
+        .expect("AAC 5.1 movie must expose virtual Night Mode track 1001");
+    assert_eq!(virtual_stream["Channels"], 2);
+    assert_eq!(virtual_stream["DisplayTitle"], "FRE — Mode Nuit (2.0)");
+
+    // 2. A TV client (Apple TV / Safari / Tizen / webOS) whose DeviceProfile lists `aac` without
+    //    `opus` automatically receives `&audio_codec=aac` on Night Mode HLS.
+    let tv_profile = json!({
+        "AudioStreamIndex": 1001,
+        "DeviceProfile": {
+            "TranscodingProfiles": [
+                {
+                    "Type": "Video",
+                    "Protocol": "hls",
+                    "Container": "mp4",
+                    "VideoCodec": "hevc,h264",
+                    "AudioCodec": "aac,ac3,eac3"
+                }
+            ]
+        }
+    });
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(movie_id)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tv_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let tv_url = tv_info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        tv_url.contains("&audio_track=1&night=1&audio_codec=aac"),
+        "expected &audio_codec=aac for AAC-only TV profile: {tv_url}"
+    );
+
+    // 3. A client whose DeviceProfile supports both `aac` and `opus` keeps the default Opus output.
+    let opus_profile = json!({
+        "AudioStreamIndex": 1001,
+        "DeviceProfile": {
+            "TranscodingProfiles": [
+                {
+                    "Type": "Video",
+                    "Protocol": "hls",
+                    "Container": "mp4",
+                    "VideoCodec": "hevc,h264",
+                    "AudioCodec": "opus,aac"
+                }
+            ]
+        }
+    });
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(movie_id)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(opus_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let opus_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let opus_url = opus_info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        opus_url.contains("&audio_track=1&night=1") && !opus_url.contains("audio_codec=aac"),
+        "expected default Opus (no audio_codec=aac) when client supports opus: {opus_url}"
+    );
+}

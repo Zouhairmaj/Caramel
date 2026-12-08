@@ -7,13 +7,14 @@ use std::time::Instant;
 
 use caramel_db::Database;
 use caramel_scanner::LibraryWatcher;
-use caramel_streamer::{HlsSession, TrickplayCache};
+use caramel_streamer::{AudioOutputCodec, HlsSession, TrickplayCache};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
 use crate::auth::{MAX_CONCURRENT_PASSWORD_CHECKS, generate_secret};
 use crate::login_limit::LoginLimiter;
 use crate::prewake::HddPreWaker;
+use crate::skip_segments::SkipSegmentsCoordinator;
 
 /// Maximum number of parsed MKV [`HlsSession`] instances kept warm in memory.
 const HLS_SESSION_CACHE_CAPACITY: usize = 4;
@@ -80,6 +81,7 @@ pub struct HlsSessionKey {
     pub size_bytes: u64,
     pub modified_nanos: u128,
     pub audio_to_opus: bool,
+    pub audio_output_codec: AudioOutputCodec,
     pub night_mode: bool,
     pub audio_track: Option<u32>,
     pub dv_mode: DvHlsMode,
@@ -133,15 +135,13 @@ pub struct AppState {
     pub prewake: Arc<HddPreWaker>,
     /// Bounded in-memory LRU cache of decoded scrubbing thumbnails (`CAR-71`, ~2–3 MiB max RAM).
     pub trickplay_cache: Arc<Mutex<TrickplayCache>>,
-    /// Concurrency cap (1) for on-demand keyframe thumbnail decoding so scrubbing never starves streaming.
+    /// Concurrency cap (1) shared by on-demand and background trickplay keyframe decodes so
+    /// Caramel never runs two concurrent 4K 10-bit HEVC decodes on a 1 GB RAM NAS.
     pub trickplay_permits: Arc<Semaphore>,
     /// File whose thumbnails are being prepared in the background (only one at a time).
     pub trickplay_warm_target: Arc<std::sync::Mutex<Option<crate::routes::trickplay::WarmTarget>>>,
-    /// One background thumbnail decode at a time, separate from on-demand decodes.
-    pub trickplay_warm_permit: Arc<Semaphore>,
-    /// TheIntroDB API base URL ("Skip Intro" timestamps, CAR-26). Tests point it at a closed
-    /// local port so they never reach the network.
-    pub introdb_url: Arc<str>,
+    /// Shared TheIntroDB HTTP client, server-wide backoff, and in-flight deduplication (CAR-26).
+    pub skip_segments: Arc<SkipSegmentsCoordinator>,
 }
 
 impl AppState {
@@ -167,15 +167,16 @@ impl AppState {
             trickplay_cache: Arc::new(Mutex::new(TrickplayCache::default())),
             trickplay_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_TRICKPLAY_DECODES)),
             trickplay_warm_target: Arc::new(std::sync::Mutex::new(None)),
-            trickplay_warm_permit: Arc::new(Semaphore::new(1)),
-            introdb_url: Arc::from(caramel_metadata::DEFAULT_INTRODB_BASE_URL),
+            skip_segments: Arc::new(SkipSegmentsCoordinator::new(
+                caramel_metadata::DEFAULT_INTRODB_BASE_URL,
+            )),
         }
     }
 
     /// Use another TheIntroDB API base URL (tests).
     #[must_use]
     pub fn with_introdb_url(mut self, url: &str) -> Self {
-        self.introdb_url = Arc::from(url);
+        self.skip_segments = Arc::new(SkipSegmentsCoordinator::new(url));
         self
     }
 

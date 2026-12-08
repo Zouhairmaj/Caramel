@@ -696,6 +696,16 @@
   }
  },
  {
+  "method": "GET",
+  "path": "/Items/{itemId}/Collections",
+  "operationId": "GetItemCollections",
+  "clients": {
+   "jellyfin-web": [
+    "apps/legacy/controllers/itemDetails/index.js"
+   ]
+  }
+ },
+ {
   "method": "POST",
   "path": "/Items/{itemId}/ContentType",
   "operationId": "UpdateItemContentType",

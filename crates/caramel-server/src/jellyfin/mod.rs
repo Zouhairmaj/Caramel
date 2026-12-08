@@ -31,10 +31,10 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 /// Jellyfin server version Caramel reports to clients.
-pub const JELLYFIN_COMPAT_VERSION: &str = "10.11.11";
+pub const JELLYFIN_COMPAT_VERSION: &str = "12.4.0";
 
 /// First path segments (lowercase) of the Jellyfin API: every one in the OpenAPI
-/// description of Jellyfin 10.11.11, plus `socket` (its WebSocket).
+/// description of Jellyfin 10.11.11 and 12.4, plus `socket` (its WebSocket).
 const JELLYFIN_PREFIXES: [&str; 54] = [
     "albums",
     "artists",
@@ -92,7 +92,8 @@ const JELLYFIN_PREFIXES: [&str; 54] = [
     "years",
 ];
 
-/// Base paths older clients put in front of every call; Jellyfin still accepts them.
+/// Base paths older clients put in front of every call. Jellyfin 12 dropped them (404,
+/// checked on 12.4); Caramel keeps them so apps made for Jellyfin 10 keep working.
 const LEGACY_BASE_PATHS: [&str; 2] = ["emby", "mediabrowser"];
 
 /// Stable server id derived from the session secret (32 hex digits, like Jellyfin's).
@@ -240,6 +241,7 @@ pub fn router() -> Router<AppState> {
         .route("/syncplay/list", get(extras::empty_list))
         .route("/fallbackfont/fonts", get(extras::empty_list))
         .route("/items/{id}/criticreviews", get(extras::critic_reviews))
+        .route("/items/{id}/collections", get(extras::item_collections))
         .route("/items/{id}/instantmix", get(extras::empty_result_for_item))
         .route(
             "/albums/{id}/instantmix",

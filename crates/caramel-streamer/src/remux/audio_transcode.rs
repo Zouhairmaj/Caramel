@@ -1,9 +1,17 @@
-//! On-the-fly pure-Rust audio conversion to Opus (`CAR-89`):
-//! - AC-3 / E-AC-3 → Opus (5.1 or Night Mode 2.0) via `filmcraft-ac3`
-//! - DTS (the 5.1 Core of DTS, DTS-HD MA and DTS:X) → Opus via `oxideav-dts`
-//! - Dolby TrueHD / TrueHD Atmos (its 5.1 presentation) → Opus via `truehd`
-//! - AAC, FLAC, MP3, Vorbis, PCM → Night Mode 2.0 Opus via `symphonia`
-//! - Opus → Night Mode 2.0 Opus via `opus-pure`
+//! On-the-fly pure-Rust audio conversion (`CAR-89`):
+//! - AC-3 / E-AC-3 → Opus / AAC-LC / FLAC (5.1 or Night Mode 2.0) via `filmcraft-ac3`
+//! - DTS (the 5.1 Core of DTS, DTS-HD MA and DTS:X) → Opus / AAC-LC / FLAC via `oxideav-dts`
+//! - Dolby TrueHD / TrueHD Atmos (its 5.1 presentation) → Opus / AAC-LC / FLAC via `truehd`
+//! - AAC (1..=8 ch LC / Main / HE-AAC v1/v2 / PCE) → Night Mode 2.0 / Opus / AAC-LC / FLAC via `rusty_aac`
+//! - FLAC, MP3, Vorbis, PCM → Night Mode 2.0 / Opus / AAC-LC / FLAC via `symphonia`
+//! - Opus → Night Mode 2.0 / Opus / AAC-LC / FLAC via `opus-pure`
+//!
+//! Output encoders (100% pure Rust, zero FFmpeg, zero C/FFI):
+//! - **Opus** (`opus-pure`): default for web browsers (Chrome, Firefox, Safari 17+)
+//! - **AAC-LC** (`rusty_aac`): universal HLS compatibility (`mp4a.40.2`) for Apple TV, Safari,
+//!   Samsung Tizen, LG webOS, Roku
+//! - **FLAC** (`rusty_flac`): lossless HLS bridge (`fLaC` + `dfLa`) for TrueHD / DTS-HD MA / PCM
+//!   on Hi-Fi & AVR clients
 //!
 //! The video is never touched: only the audio samples of each HLS segment are decoded,
 //! resampled to 48 kHz when needed, optionally processed through [`NightModeDsp`], and
@@ -25,9 +33,9 @@ use opus_pure::Application;
 use opus_pure::multistream::{OpusMSDecoder, OpusMSEncoder};
 use symphonia::core::audio::{Channels, Position};
 use symphonia::core::codecs::audio::well_known::{
-    CODEC_ID_AAC, CODEC_ID_FLAC, CODEC_ID_MP3, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE,
-    CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24LE,
-    CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
+    CODEC_ID_FLAC, CODEC_ID_MP3, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE, CODEC_ID_PCM_S16BE,
+    CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32BE,
+    CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
 };
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::packet::PacketRef;
@@ -39,14 +47,110 @@ use crate::remux::mkv_reader::{MkvCodec, MkvFrame};
 pub const OPUS_SAMPLE_RATE: u32 = 48_000;
 /// Samples per Opus packet (20 ms at 48 kHz).
 pub const OPUS_FRAME_SAMPLES: u64 = 960;
-/// Packets encoded before a segment's first packet and dropped, to warm the encoder up.
+/// Samples per AAC-LC access unit (1024 samples at 48 kHz).
+pub const AAC_FRAME_SAMPLES: u64 = 1024;
+/// Samples per lossless FLAC frame (4096 samples at 48 kHz).
+pub const FLAC_BLOCK_SAMPLES: u64 = 4096;
+/// Packets encoded before a segment's first packet and dropped, to warm the Opus encoder up.
 pub const WARMUP_PACKETS: u64 = 4;
+/// AAC-LC frames encoded before a segment's first frame to prime the MDCT overlap.
+const AAC_WARMUP_FRAMES: u64 = 2;
 /// Nanoseconds per Opus packet.
 const OPUS_FRAME_NS: u64 = 20_000_000;
 /// Extra source audio read before the warm-up (decoder overlap + Matroska jitter), in ms.
 pub const READ_MARGIN_MS: u64 = 100;
 /// Encoder complexity: 8 to 10 are within noise of each other; 5 saves CPU on small NAS CPUs.
 const OPUS_COMPLEXITY: i32 = 5;
+/// FLAC compression level for on-the-fly streaming (fast on NAS ARM CPUs, solid lossless ratio).
+const FLAC_COMPRESSION_LEVEL: u32 = 2;
+
+/// Target audio codec for pure-Rust on-the-fly HLS audio transcoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioOutputCodec {
+    /// Opus in ISOBMFF (`Opus` + `dOps`, 48 kHz, 20 ms frames) — default for web browsers.
+    #[default]
+    Opus,
+    /// AAC-LC in ISOBMFF (`mp4a` + `esds`, 48 kHz, 1024-sample frames, `mp4a.40.2`) — universal
+    /// compatibility for Apple TV, Safari, Samsung Tizen, LG webOS, and Roku.
+    Aac,
+    /// Lossless FLAC in ISOBMFF (`fLaC` + `dfLa`, 48 kHz, 4096-sample frames) — lossless bridge
+    /// for TrueHD / DTS-HD MA / PCM on Hi-Fi & AVR clients.
+    Flac,
+}
+
+impl AudioOutputCodec {
+    /// Parses `?audio_codec=opus|aac|flac` (case-insensitive).
+    #[must_use]
+    pub fn from_query(value: Option<&str>) -> Option<Self> {
+        match value?.trim().to_ascii_lowercase().as_str() {
+            "opus" => Some(Self::Opus),
+            "aac" | "aac-lc" | "mp4a" => Some(Self::Aac),
+            "flac" => Some(Self::Flac),
+            _ => None,
+        }
+    }
+
+    /// Canonical `audio_codec=...` query fragment to propagate in HLS playlists when non-default.
+    #[must_use]
+    pub const fn query_param(self) -> Option<&'static str> {
+        match self {
+            Self::Opus => None,
+            Self::Aac => Some("audio_codec=aac"),
+            Self::Flac => Some("audio_codec=flac"),
+        }
+    }
+
+    /// Fixed frame size in samples at 48 kHz.
+    #[must_use]
+    pub const fn frame_samples(self) -> u64 {
+        match self {
+            Self::Opus => OPUS_FRAME_SAMPLES,
+            Self::Aac => AAC_FRAME_SAMPLES,
+            Self::Flac => FLAC_BLOCK_SAMPLES,
+        }
+    }
+}
+
+/// Chooses the lossless FLAC bit depth (16 or 24) for a given source audio track.
+#[must_use]
+pub fn flac_bits_per_sample(source: &AudioSourceConfig) -> u32 {
+    if matches!(source.codec, MkvCodec::TrueHd | MkvCodec::Dts)
+        || source.bit_depth.is_some_and(|b| b > 16)
+    {
+        24
+    } else {
+        16
+    }
+}
+
+/// Builds the 38-byte ISO BMFF `dfLa` box payload (`STREAMINFO` metadata block with `is_last = 1`).
+#[must_use]
+pub fn flac_dfla_payload(sample_rate: u32, channels: u16, bits_per_sample: u32) -> Vec<u8> {
+    let info = rusty_flac::StreamInfo {
+        min_block_size: FLAC_BLOCK_SAMPLES as u32,
+        max_block_size: FLAC_BLOCK_SAMPLES as u32,
+        min_frame_size: 0,
+        max_frame_size: 0,
+        sample_rate,
+        channels: u32::from(channels.clamp(1, 8)),
+        bits_per_sample,
+        total_samples: 0,
+        md5: [0; 16],
+    };
+    info.metadata_block().to_vec()
+}
+
+/// Builds the ISO 14496-3 AAC-LC `AudioSpecificConfig` bytes for `esds`.
+#[must_use]
+pub fn aac_lc_config_bytes(sample_rate: u32, channels: u16) -> Vec<u8> {
+    rusty_aac::audio_specific_config_bytes(sample_rate, channels.clamp(1, 6))
+}
+
+/// Converts sample ticks at `sample_rate` to nanoseconds, rounding up so integer division back
+/// to `sample_rate` ticks in `fmp4.rs` (`ns * sample_rate / 1_000_000_000`) is exact.
+fn ticks_to_ns_ceil(ticks: u64, sample_rate: u32) -> u64 {
+    ((u128::from(ticks) * 1_000_000_000u128).div_ceil(u128::from(sample_rate))) as u64
+}
 
 /// Output layout chosen for a source channel layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +263,53 @@ fn push_interleaved(
                     2 => out.extend_from_slice(&[l, r]),
                     5 => out.extend_from_slice(&[l, 0.0, r, 0.0, 0.0]),
                     _ => out.extend_from_slice(&[l, 0.0, r, 0.0, 0.0, 0.0]),
+                }
+            }
+        }
+    }
+}
+
+/// Converts decoded WAV-ordered channels into interleaved samples in standard WAV channel order
+/// (`L R C LFE Ls Rs` for 5.1, `L R C Ls Rs` for 5.0, `L R` for 2.0, `C` for 1.0) — the order
+/// expected by both `rusty_aac::AacEncoder` and `rusty_flac::Encoder`.
+fn push_interleaved_wav(
+    out: &mut Vec<f32>,
+    chans: &[Vec<f32>],
+    src_layout: SourceLayout,
+    target_channels: u8,
+) {
+    let n = chans.first().map_or(0, Vec::len);
+    let src = (src_layout.acmod, src_layout.lfeon, chans.len());
+    for i in 0..n {
+        match (target_channels, src) {
+            // WAV L R C LFE Ls Rs
+            (6, (7, true, 6)) => {
+                for chan in chans.iter().take(6) {
+                    out.push(chan[i]);
+                }
+            }
+            // WAV L R C Ls Rs
+            (5, (7, false, 5)) => {
+                for chan in chans.iter().take(5) {
+                    out.push(chan[i]);
+                }
+            }
+            (1, (1, _, _)) => out.push(chans[0][i]),
+            (2, (_, _, 1)) => {
+                out.push(chans[0][i]);
+                out.push(chans[0][i]);
+            }
+            (2, (0 | 2, false, 2)) => {
+                out.push(chans[0][i]);
+                out.push(chans[1][i]);
+            }
+            _ => {
+                let (l, r) = downmix_stereo(chans, src_layout, i);
+                match target_channels {
+                    1 => out.push(0.5 * (l + r)),
+                    2 => out.extend_from_slice(&[l, r]),
+                    5 => out.extend_from_slice(&[l, r, 0.0, 0.0, 0.0]),
+                    _ => out.extend_from_slice(&[l, r, 0.0, 0.0, 0.0, 0.0]),
                 }
             }
         }
@@ -404,11 +555,27 @@ fn push_night_mode_stereo(out: &mut Vec<f32>, chans: &[Vec<f32>], src_layout: So
     }
 }
 
-/// Range of source audio a segment needs, in milliseconds `[start, end)`.
+/// Range of source audio a segment needs for Opus, in milliseconds `[start, end)`.
 #[must_use]
 pub fn source_window_ms(start_ms: u64, end_ms: u64) -> (u64, u64) {
-    let first_packet = (start_ms * 48).div_ceil(OPUS_FRAME_SAMPLES);
-    let warm_start = first_packet.saturating_sub(WARMUP_PACKETS) * OPUS_FRAME_SAMPLES / 48;
+    source_window_ms_for_codec(start_ms, end_ms, AudioOutputCodec::Opus)
+}
+
+/// Range of source audio a segment needs for `codec`, in milliseconds `[start, end)`.
+#[must_use]
+pub fn source_window_ms_for_codec(
+    start_ms: u64,
+    end_ms: u64,
+    codec: AudioOutputCodec,
+) -> (u64, u64) {
+    let frame_samples = codec.frame_samples();
+    let warmup_frames = match codec {
+        AudioOutputCodec::Opus => WARMUP_PACKETS,
+        AudioOutputCodec::Aac => AAC_WARMUP_FRAMES,
+        AudioOutputCodec::Flac => 0,
+    };
+    let first_packet = (start_ms * 48).div_ceil(frame_samples);
+    let warm_start = first_packet.saturating_sub(warmup_frames) * frame_samples / 48;
     (
         warm_start.saturating_sub(READ_MARGIN_MS),
         end_ms.saturating_add(READ_MARGIN_MS),
@@ -442,7 +609,12 @@ enum AudioDecoderBackend {
     Dts(Box<DtsCoreBackend>),
     /// Dolby TrueHD via `truehd`.
     TrueHd(Box<TrueHdBackend>),
-    /// AAC, FLAC, MP3, Vorbis, PCM via `symphonia`.
+    /// AAC (1..=8 ch LC / Main / HE-AAC v1/v2 / PCE) via `rusty_aac`.
+    Aac {
+        decoder: Box<rusty_aac::AacDecoder>,
+        asc: Vec<u8>,
+    },
+    /// FLAC, MP3, Vorbis, PCM via `symphonia`.
     Symphonia {
         decoder: Box<dyn AudioDecoder>,
         planar_scratch: Vec<Vec<f32>>,
@@ -463,6 +635,26 @@ impl AudioDecoderBackend {
             }
             MkvCodec::Dts => Ok(Self::Dts(Box::default())),
             MkvCodec::TrueHd => Ok(Self::TrueHd(Box::new(TrueHdBackend::new(source.channels)?))),
+            MkvCodec::Aac => {
+                let sr = if source.sample_rate > 0 {
+                    source.sample_rate
+                } else {
+                    OPUS_SAMPLE_RATE
+                };
+                let ch = source.channels.max(1);
+                let asc = if source.codec_private.len() >= 2 {
+                    source.codec_private.clone()
+                } else {
+                    rusty_aac::audio_specific_config_bytes(sr, ch)
+                };
+                let decoder = rusty_aac::AacDecoder::with_config_bytes(&asc).map_err(|err| {
+                    CaramelError::Internal(format!("AAC decoder setup failed: {err}"))
+                })?;
+                Ok(Self::Aac {
+                    decoder: Box::new(decoder),
+                    asc,
+                })
+            }
             MkvCodec::Opus => {
                 let (channels, mapping_family) =
                     parse_opus_config(&source.codec_private, source.channels);
@@ -476,8 +668,7 @@ impl AudioDecoderBackend {
                     interleaved_scratch: vec![0.0; MAX_OPUS_PACKET_SAMPLES * channels],
                 })
             }
-            MkvCodec::Aac
-            | MkvCodec::Flac
+            MkvCodec::Flac
             | MkvCodec::Mp3
             | MkvCodec::Vorbis
             | MkvCodec::PcmIntLe
@@ -510,6 +701,33 @@ impl AudioDecoderBackend {
             Self::Ac3(decoder) => decode_ac3_access_unit(decoder, data),
             Self::Dts(backend) => backend.decode(data),
             Self::TrueHd(backend) => backend.decode(data),
+            Self::Aac { decoder, asc } => {
+                let decoded = match decoder.decode(data, None) {
+                    Ok(d) => d,
+                    Err(_) => {
+                        if let Ok(fresh) = rusty_aac::AacDecoder::with_config_bytes(asc) {
+                            **decoder = fresh;
+                        }
+                        return None;
+                    }
+                };
+                let channels = usize::from(decoded.channels.max(1));
+                let frames = decoded.frames();
+                if frames == 0 {
+                    return None;
+                }
+                let mut planes = vec![Vec::with_capacity(frames); channels];
+                for row in decoded.samples.chunks_exact(channels) {
+                    for (plane, &sample) in planes.iter_mut().zip(row.iter()) {
+                        plane.push(sample);
+                    }
+                }
+                let (chans, layout) = normalize_symphonia_channels(
+                    &planes,
+                    &symphonia_channels_for_count(decoded.channels),
+                );
+                Some((chans, layout, decoded.sample_rate))
+            }
             Self::Symphonia {
                 decoder,
                 planar_scratch,
@@ -704,7 +922,7 @@ impl TrueHdBackend {
     }
 }
 
-/// Builds Symphonia [`AudioCodecParameters`] for AAC, FLAC, MP3, Vorbis, or PCM.
+/// Builds Symphonia [`AudioCodecParameters`] for FLAC, MP3, Vorbis, or PCM.
 fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCodecParameters> {
     let mut params = AudioCodecParameters::new();
     let sr = if source.sample_rate > 0 {
@@ -715,15 +933,6 @@ fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCode
     let channels = source.channels.max(1);
 
     match source.codec {
-        MkvCodec::Aac => {
-            params.for_codec(CODEC_ID_AAC).with_sample_rate(sr);
-            let asc = if source.codec_private.len() >= 2 {
-                source.codec_private.clone()
-            } else {
-                synthesize_aac_lc_asc(sr, channels)
-            };
-            params.with_extra_data(asc.into_boxed_slice());
-        }
         MkvCodec::Flac => {
             let streaminfo = extract_flac_streaminfo(&source.codec_private).ok_or_else(|| {
                 CaramelError::Validation(
@@ -850,34 +1059,6 @@ fn parse_opus_config(codec_private: &[u8], fallback_channels: u16) -> (usize, u8
     let ch = usize::from(fallback_channels.max(1));
     let family = if ch > 2 { 1 } else { 0 };
     (ch, family)
-}
-
-/// Synthesizes a 2-byte ISO 14496-3 AAC-LC `AudioSpecificConfig` when `CodecPrivate` is absent.
-fn synthesize_aac_lc_asc(sample_rate: u32, channels: u16) -> Vec<u8> {
-    let freq_index: u8 = match sample_rate {
-        96_000 => 0,
-        88_200 => 1,
-        64_000 => 2,
-        48_000 => 3,
-        44_100 => 4,
-        32_000 => 5,
-        24_000 => 6,
-        22_050 => 7,
-        16_000 => 8,
-        12_000 => 9,
-        11_025 => 10,
-        8_000 => 11,
-        _ => 3,
-    };
-    let ch_cfg: u8 = match channels {
-        1..=6 => channels as u8,
-        8 => 7,
-        _ => 2,
-    };
-    // audioObjectType = 2 (AAC-LC, 5 bits), samplingFrequencyIndex (4 bits), channelConfiguration (4 bits)
-    let b0 = (2u8 << 3) | (freq_index >> 1);
-    let b1 = ((freq_index & 1) << 7) | (ch_cfg << 3);
-    vec![b0, b1]
 }
 
 /// Builds a Symphonia [`Channels`] descriptor from a channel count (WAVE speaker order).
@@ -1196,15 +1377,8 @@ pub fn resample_interleaved(
 /// the pure-Rust backend for `source`, resamples to 48 kHz if needed, and encodes the Opus packets
 /// of the segment `[start_ms, end_ms)`.
 ///
-/// When `night_mode` is `true`, `layout` must be 2-channel stereo (`OpusLayout::stereo()`):
-/// multi-channel sources are downmixed with center-channel dialogue boost (`+4.5 dB`) and
-/// processed through [`NightModeDsp`] (DRC + soft limiter) before Opus encoding.
-///
-/// `end_ms == u64::MAX` means "up to the end of the decoded audio" (last segment).
-///
-/// # Errors
-/// Returns [`CaramelError::Internal`] or [`CaramelError::Validation`] if the decoder or Opus
-/// encoder cannot be created or fails.
+/// Backwards-compatible wrapper around [`transcode_segment_with_codec`] targeting
+/// [`AudioOutputCodec::Opus`].
 pub fn transcode_segment(
     frames: &[MkvFrame],
     track_number: u64,
@@ -1214,7 +1388,45 @@ pub fn transcode_segment(
     end_ms: u64,
     night_mode: bool,
 ) -> CaramelResult<Vec<MkvFrame>> {
+    transcode_segment_with_codec(
+        frames,
+        track_number,
+        source,
+        layout,
+        start_ms,
+        end_ms,
+        night_mode,
+        AudioOutputCodec::Opus,
+    )
+}
+
+/// Decodes the audio `frames` (in timestamp order, covering at least
+/// [`source_window_ms_for_codec`]) using the pure-Rust backend for `source`, resamples to 48 kHz
+/// if needed, optionally applies [`NightModeDsp`], and encodes the packets of `[start_ms, end_ms)`
+/// using `output_codec` (`Opus`, `Aac`, or lossless `Flac`).
+///
+/// When `night_mode` is `true`, `layout` must be 2-channel stereo (`OpusLayout::stereo()`):
+/// multi-channel sources are downmixed with center-channel dialogue boost (`+4.5 dB`) and
+/// processed through [`NightModeDsp`] (DRC + soft limiter) before encoding.
+///
+/// `end_ms == u64::MAX` means "up to the end of the decoded audio" (last segment).
+///
+/// # Errors
+/// Returns [`CaramelError::Internal`] or [`CaramelError::Validation`] if the decoder or output
+/// encoder cannot be created or fails.
+#[allow(clippy::too_many_arguments)]
+pub fn transcode_segment_with_codec(
+    frames: &[MkvFrame],
+    track_number: u64,
+    source: &AudioSourceConfig,
+    layout: &OpusLayout,
+    start_ms: u64,
+    end_ms: u64,
+    night_mode: bool,
+    output_codec: AudioOutputCodec,
+) -> CaramelResult<Vec<MkvFrame>> {
     let ch = usize::from(layout.channels);
+    let wav_order = matches!(output_codec, AudioOutputCodec::Aac | AudioOutputCodec::Flac);
 
     // 1. Decode into one contiguous buffer at the source sample rate, then resample to 48 kHz
     //    if `src_sr != 48_000` (e.g. 44.1 kHz AAC/MP3/FLAC) so there are no packet-boundary clicks.
@@ -1270,6 +1482,8 @@ pub fn transcode_segment(
         };
         if night_mode && layout.channels == 2 {
             push_night_mode_stereo(&mut raw_pcm, &chans, src_layout);
+        } else if wav_order {
+            push_interleaved_wav(&mut raw_pcm, &chans, src_layout, layout.channels);
         } else {
             push_interleaved(&mut raw_pcm, &chans, src_layout, layout);
         }
@@ -1294,7 +1508,49 @@ pub fn transcode_segment(
     }
     let pcm_end = pcm_start + (pcm.len() / ch) as u64;
 
-    // 2. Packet range of this segment on the global 20 ms grid.
+    match output_codec {
+        AudioOutputCodec::Opus => encode_opus_segment(
+            &pcm,
+            pcm_start,
+            pcm_end,
+            track_number,
+            layout,
+            start_ms,
+            end_ms,
+        ),
+        AudioOutputCodec::Aac => encode_aac_segment(
+            &pcm,
+            pcm_start,
+            pcm_end,
+            track_number,
+            layout.channels,
+            start_ms,
+            end_ms,
+        ),
+        AudioOutputCodec::Flac => encode_flac_segment(
+            &pcm,
+            pcm_start,
+            pcm_end,
+            track_number,
+            layout.channels,
+            flac_bits_per_sample(source),
+            start_ms,
+            end_ms,
+        ),
+    }
+}
+
+fn encode_opus_segment(
+    pcm: &[f32],
+    pcm_start: u64,
+    pcm_end: u64,
+    track_number: u64,
+    layout: &OpusLayout,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Vec<MkvFrame>> {
+    let ch = usize::from(layout.channels);
+    // Packet range of this segment on the global 20 ms grid.
     let first_packet = (start_ms * 48).div_ceil(OPUS_FRAME_SAMPLES);
     let end_sample = if end_ms == u64::MAX {
         pcm_end
@@ -1307,7 +1563,7 @@ pub fn transcode_segment(
     }
     let warm_packet = first_packet.saturating_sub(WARMUP_PACKETS);
 
-    // 3. Encode, advancing the input by the encoder lookahead.
+    // Encode, advancing the input by the encoder lookahead.
     let mut encoder = OpusMSEncoder::new(
         OPUS_SAMPLE_RATE as i32,
         ch,
@@ -1353,6 +1609,154 @@ pub fn transcode_segment(
                 data: packet[..len].to_vec(),
             });
         }
+    }
+    Ok(out)
+}
+
+fn encode_aac_segment(
+    pcm: &[f32],
+    pcm_start: u64,
+    pcm_end: u64,
+    track_number: u64,
+    channels: u8,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Vec<MkvFrame>> {
+    let ch = usize::from(channels);
+    let first_frame = (start_ms * 48).div_ceil(AAC_FRAME_SAMPLES);
+    let end_sample = if end_ms == u64::MAX {
+        pcm_end
+    } else {
+        end_ms * 48
+    };
+    let end_frame = end_sample.div_ceil(AAC_FRAME_SAMPLES);
+    if end_frame <= first_frame {
+        return Ok(Vec::new());
+    }
+    let warm_frame = first_frame.saturating_sub(AAC_WARMUP_FRAMES);
+    let total_frames = (end_frame - warm_frame) as usize;
+    let total_samples = total_frames * AAC_FRAME_SAMPLES as usize;
+    let mut input = vec![0.0f32; total_samples * ch];
+
+    let start_sample = warm_frame * AAC_FRAME_SAMPLES;
+    for (n, slot) in input.chunks_exact_mut(ch).enumerate() {
+        let s = start_sample + n as u64;
+        if s >= pcm_start && s < pcm_end {
+            let base = (s - pcm_start) as usize * ch;
+            slot.copy_from_slice(&pcm[base..base + ch]);
+        }
+    }
+
+    let bitrate_bps = match channels {
+        1 => 96_000,
+        2 => 192_000,
+        5 => 320_000,
+        _ => 384_000,
+    };
+    let cfg = rusty_aac::AacEncoderConfig {
+        bitrate_bps,
+        ..rusty_aac::AacEncoderConfig::default()
+    };
+    let mut encoder = rusty_aac::AacEncoder::new(cfg);
+    encoder
+        .push_pcm(&input, u16::from(channels), OPUS_SAMPLE_RATE)
+        .map_err(|err| CaramelError::Internal(format!("AAC encode push_pcm failed: {err}")))?;
+    encoder.finish();
+
+    let skip_frames = (first_frame - warm_frame) as usize;
+    let want_frames = (end_frame - first_frame) as usize;
+    let mut out = Vec::with_capacity(want_frames);
+    let mut pkt_idx = 0usize;
+    let frame_dur_ns = ticks_to_ns_ceil(AAC_FRAME_SAMPLES, OPUS_SAMPLE_RATE);
+
+    while let Ok(pkt) = encoder.next_packet() {
+        if pkt_idx >= skip_frames && out.len() < want_frames {
+            let j = first_frame + out.len() as u64;
+            out.push(MkvFrame {
+                track_number,
+                kind: TrackKind::Audio,
+                pts_ns: ticks_to_ns_ceil(j * AAC_FRAME_SAMPLES, OPUS_SAMPLE_RATE),
+                duration_ns: Some(frame_dur_ns),
+                is_keyframe: true,
+                data: pkt.data,
+            });
+        }
+        pkt_idx += 1;
+        if out.len() == want_frames {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_flac_segment(
+    pcm: &[f32],
+    pcm_start: u64,
+    pcm_end: u64,
+    track_number: u64,
+    channels: u8,
+    bits_per_sample: u32,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Vec<MkvFrame>> {
+    let ch = usize::from(channels);
+    let first_frame = (start_ms * 48).div_ceil(FLAC_BLOCK_SAMPLES);
+    let end_sample = if end_ms == u64::MAX {
+        pcm_end
+    } else {
+        end_ms * 48
+    };
+    let end_frame = end_sample.div_ceil(FLAC_BLOCK_SAMPLES);
+    if end_frame <= first_frame {
+        return Ok(Vec::new());
+    }
+
+    let total_samples = ((end_frame - first_frame) * FLAC_BLOCK_SAMPLES) as usize;
+    let scale = (1i64 << (bits_per_sample - 1)) as f32;
+    let min_val = -scale;
+    let max_val = scale - 1.0;
+    let mut quantized = vec![0i32; total_samples * ch];
+
+    let start_sample = first_frame * FLAC_BLOCK_SAMPLES;
+    for (n, slot) in quantized.chunks_exact_mut(ch).enumerate() {
+        let s = start_sample + n as u64;
+        if s >= pcm_start && s < pcm_end {
+            let base = (s - pcm_start) as usize * ch;
+            for (dst, &sample) in slot.iter_mut().zip(&pcm[base..base + ch]) {
+                let clamped = if sample.is_finite() {
+                    (sample * scale).round().clamp(min_val, max_val) as i32
+                } else {
+                    0
+                };
+                *dst = clamped;
+            }
+        }
+    }
+
+    let mut encoder =
+        rusty_flac::Encoder::new(OPUS_SAMPLE_RATE, u32::from(channels), bits_per_sample)
+            .map_err(|err| CaramelError::Internal(format!("FLAC encoder setup failed: {err}")))?;
+    encoder.set_compression_level(FLAC_COMPRESSION_LEVEL);
+    encoder
+        .set_block_size(FLAC_BLOCK_SAMPLES as u32)
+        .map_err(|err| CaramelError::Internal(format!("FLAC block size setup failed: {err}")))?;
+    encoder
+        .push_interleaved(&quantized)
+        .map_err(|err| CaramelError::Internal(format!("FLAC push_interleaved failed: {err}")))?;
+    let (encoded_frames, _stream_info) = encoder.finish_frames();
+
+    let mut out = Vec::with_capacity(encoded_frames.len());
+    for (idx, ef) in encoded_frames.into_iter().enumerate() {
+        let j = first_frame + idx as u64;
+        out.push(MkvFrame {
+            track_number,
+            kind: TrackKind::Audio,
+            pts_ns: ticks_to_ns_ceil(j * FLAC_BLOCK_SAMPLES, OPUS_SAMPLE_RATE),
+            duration_ns: Some(ticks_to_ns_ceil(u64::from(ef.samples), OPUS_SAMPLE_RATE)),
+            is_keyframe: true,
+            data: ef.data,
+        });
     }
     Ok(out)
 }

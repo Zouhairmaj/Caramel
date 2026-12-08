@@ -6,6 +6,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, WatchProgress};
+use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::hls::{
     MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
 };
@@ -21,7 +22,7 @@ use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticke
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_dts_audio_codec,
-    is_hls_container, is_mp4_container, supports_night_mode_track,
+    is_hls_container, is_mp4_container, is_truehd_audio_codec, supports_night_mode_track,
 };
 use crate::routes::hls::is_truthy_query;
 use crate::routes::stream::stream_impl;
@@ -140,6 +141,69 @@ const HDR10_FALLBACK_QUERY: &str = "&dv=hdr10";
 /// Query added to the HLS `TranscodingUrl` of a DTS-HD MA / DTS:X film stripped on the fly to
 /// pure DTS 5.1 Core (`dtsc`) for TVs / soundbars that support `dts` without `dtshd` (`CAR-88`).
 const DTS_CORE_QUERY: &str = "&dts_core=1";
+
+/// Query added to the HLS `TranscodingUrl` when Caramel transcodes audio on the fly for a TV or
+/// browser (Apple TV, Safari, Samsung Tizen, LG webOS, Roku) whose `DeviceProfile` supports `aac`
+/// without `opus`.
+const AAC_AUDIO_CODEC_QUERY: &str = "&audio_codec=aac";
+
+/// Whether a Jellyfin `DeviceProfile` lists `aac` in its HLS / video `TranscodingProfiles` or
+/// `DirectPlayProfiles` WITHOUT `opus` — typical of Apple TV, Safari, Samsung Tizen, LG webOS,
+/// and Roku clients that cannot play Opus-in-HLS.
+///
+/// Clients that send no `DeviceProfile`, list `opus`, or leave `AudioCodec` unrestricted return
+/// `false` and keep the default Opus output.
+pub(crate) fn device_profile_prefers_aac_over_opus(body: &Value) -> bool {
+    let Some(profile) = body_field(body, "DeviceProfile") else {
+        return false;
+    };
+
+    // Inspect a profile array (`TranscodingProfiles` or `DirectPlayProfiles`) for video entries.
+    // Returns `Some(true)` if `aac` is declared without `opus`, `Some(false)` if `opus` is
+    // declared or `AudioCodec` is unrestricted, or `None` if no video entries with codecs existed.
+    let inspect = |array_key: &str| -> Option<bool> {
+        let entries = body_field(profile, array_key).and_then(Value::as_array)?;
+        let mut saw_video = false;
+        let mut supports_aac = false;
+        let mut supports_opus = false;
+        for entry in entries {
+            let is_video = match body_field(entry, "Type").and_then(Value::as_str) {
+                None => true,
+                Some(t) => t.eq_ignore_ascii_case("video"),
+            };
+            if !is_video {
+                continue;
+            }
+            saw_video = true;
+            let Some(raw_codecs) = body_field(entry, "AudioCodec")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                // Empty/omitted AudioCodec means unrestricted.
+                return Some(false);
+            };
+            for token in raw_codecs
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let c = token.to_ascii_lowercase();
+                match c.as_str() {
+                    "aac" | "mp4a" | "aac-lc" => supports_aac = true,
+                    "opus" => supports_opus = true,
+                    _ => {}
+                }
+            }
+        }
+        saw_video.then_some(supports_aac && !supports_opus)
+    };
+
+    if let Some(res) = inspect("TranscodingProfiles") {
+        return res;
+    }
+    inspect("DirectPlayProfiles").unwrap_or(false)
+}
 
 /// Whether a Jellyfin `DeviceProfile` declares support for standard `dts` in its
 /// `DirectPlayProfiles` WITHOUT `dtshd` / `dts-hd` / `dca-hd` / `dtsx` (`CAR-88`).
@@ -326,11 +390,17 @@ pub async fn playback_info(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let item_id = parse_id(&id)?;
-    let item = state
-        .db
-        .get_media_item(item_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("item not found"))?;
+    let Some(item) = state.db.get_media_item(item_id).await? else {
+        // A library has nothing to play: Jellyfin 12.4 answers 400 (checked).
+        if state.db.get_library(item_id).await?.is_some() {
+            return Err(ApiError::bad_request("item has no media sources"));
+        }
+        return Err(ApiError::not_found("item not found"));
+    };
+    // Nor has a series or a season: 400 too in Jellyfin 12.4 (checked).
+    if matches!(item.kind, MediaKind::Series | MediaKind::Season) {
+        return Err(ApiError::bad_request("item has no media sources"));
+    }
     let (files, tracks) = load_media(&state, item.id).await?;
 
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -347,6 +417,7 @@ pub async fn playback_info(
     let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);
     let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
     let wants_dts_core = device_profile_wants_dts_core(&body);
+    let prefers_aac_audio = device_profile_prefers_aac_over_opus(&body);
     let requested_audio_index: Option<i32> = query_value(&uri, "AudioStreamIndex")
         .and_then(|s| s.parse::<i32>().ok())
         .or_else(|| {
@@ -456,11 +527,21 @@ pub async fn playback_info(
                 let night_query = night_mode_real_track
                     .map(|t| format!("&audio_track={}&night=1", t.stream_index))
                     .unwrap_or_default();
+                let transcodes_audio = night_mode_real_track.is_some()
+                    || (!extract_dts_core
+                        && remux_audio.is_some_and(|t| {
+                            is_dts_audio_codec(&t.codec) || is_truehd_audio_codec(&t.codec)
+                        }));
+                let audio_codec_query = if prefers_aac_audio && transcodes_audio {
+                    AAC_AUDIO_CODEC_QUERY
+                } else {
+                    ""
+                };
                 dto.supports_direct_play = false;
                 dto.supports_direct_stream = false;
                 dto.supports_transcoding = true;
                 dto.transcoding_url = Some(format!(
-                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{dv_query}{dts_query}{night_query}",
+                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{dv_query}{dts_query}{night_query}{audio_codec_query}",
                     jf_id(item.id),
                     jf_id(f.id),
                 ));
@@ -585,11 +666,15 @@ pub async fn video_hls(
     let dv_mode = DvHlsMode::from_query(dv_param.as_deref(), fix_l5, cm29);
     let night_mode = is_truthy_query(query_value(&uri, "night").as_deref());
     let audio_to_opus = night_mode || query_value(&uri, "audio").as_deref() == Some("opus");
+    let audio_output_codec =
+        AudioOutputCodec::from_query(query_value(&uri, "audio_codec").as_deref())
+            .unwrap_or_default();
     let audio_track = query_value(&uri, "audio_track").and_then(|s| s.parse::<u32>().ok());
     let session = crate::routes::hls::resolve_or_open_session(
         &state,
         target,
         audio_to_opus,
+        audio_output_codec,
         night_mode,
         audio_track,
         dv_mode,
@@ -891,6 +976,8 @@ async fn set_played(
         } else {
             i32::try_from(episodes).unwrap_or(i32::MAX)
         });
+        // Jellyfin 12 also sends the share of episodes watched (checked on 12.4).
+        data.played_percentage = Some(if played && episodes > 0 { 100.0 } else { 0.0 });
     }
     Ok(Json(data))
 }

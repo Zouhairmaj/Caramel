@@ -244,7 +244,6 @@ fn session_info(server_id: &str, user: &User, headers: &HeaderMap) -> Value {
         },
         "LastPlaybackCheckIn": "0001-01-01T00:00:00.0000000Z",
         "NowPlayingQueue": [],
-        "NowPlayingQueueFullItems": [],
         "HasCustomDeviceName": false,
     })
 }
