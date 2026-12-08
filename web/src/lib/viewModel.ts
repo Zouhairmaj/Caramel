@@ -70,6 +70,46 @@ export function browserNeedsOpusAudio(): boolean {
   return plays('opus') && !(plays('ec-3') && plays('ac-3'));
 }
 
+/** Video codecs the server streams as they are (copied into HLS, never converted). */
+const STREAMED_VIDEO_CODECS = new Set(['H.264', 'HEVC', 'AV1', 'VP9']);
+
+/** A typical stream of each codec this browser may lack, to ask the browser about. */
+const VIDEO_CODEC_PROBES: Record<string, string> = {
+  AV1: 'video/mp4; codecs="av01.0.08M.08"',
+  VP9: 'video/mp4; codecs="vp09.00.41.08"',
+};
+
+/** Whether this browser decodes `mime` (Media Source Extensions or native playback). */
+export function browserPlaysVideoType(mime: string): boolean {
+  const ms = (globalThis as { MediaSource?: { isTypeSupported?: (type: string) => boolean } })
+    .MediaSource;
+  if (typeof ms?.isTypeSupported === 'function' && ms.isTypeSupported(mime)) return true;
+  if (typeof document === 'undefined') return false;
+  return document.createElement('video').canPlayType(mime) !== '';
+}
+
+/**
+ * Why this item's video cannot play here, or `undefined` when it can (or when we cannot tell,
+ * e.g. HEVC, which browsers report unreliably). Caramel does not convert video yet: a codec it
+ * cannot stream as is (MPEG-2, VC-1, MPEG-4 Part 2…) or one this browser cannot decode (AV1,
+ * VP9 on older devices) would otherwise leave a black player.
+ */
+export function unplayableVideoReason(
+  item: MediaItem,
+  playsVideoType: (mime: string) => boolean = browserPlaysVideoType,
+): string | undefined {
+  const codec = item.specs?.videoCodec;
+  if (!codec) return undefined;
+  if (!STREAMED_VIDEO_CODECS.has(codec)) {
+    return `This video is in ${codec}, a format Caramel cannot stream yet.`;
+  }
+  const probe = VIDEO_CODEC_PROBES[codec];
+  if (probe && !playsVideoType(probe)) {
+    return `This browser cannot play ${codec} video. Try a recent Chrome, Edge or Firefox, or a newer device.`;
+  }
+  return undefined;
+}
+
 /** Adds `audio=opus` to an HLS URL (keeping any existing query string). */
 export function withOpusAudio(hlsUrl: string): string {
   return `${hlsUrl}${hlsUrl.includes('?') ? '&' : '?'}audio=opus`;

@@ -12,6 +12,7 @@
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use std::fmt::Write as _;
 
+use crate::remux::av1_vp9::{av1_codec_string, is_valid_av1c, is_valid_vpcc, vp9_codec_string};
 use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvTrack};
 
 /// Standard MPEG/CMAF timescale for video tracks (90 kHz).
@@ -165,6 +166,12 @@ impl Fmp4TrackConfig {
             }
             MkvCodec::Hevc => hevc_codec_string(&self.codec_private)
                 .unwrap_or_else(|| "hvc1.1.6.L120.90".to_string()),
+            MkvCodec::Av1 => {
+                av1_codec_string(&self.codec_private).unwrap_or_else(|| "av01.0.08M.08".to_string())
+            }
+            MkvCodec::Vp9 => {
+                vp9_codec_string(&self.codec_private).unwrap_or_else(|| "vp09.00.41.08".to_string())
+            }
             MkvCodec::Aac => {
                 let obj_type = self
                     .codec_private
@@ -732,6 +739,29 @@ fn write_stsd_box(
                     let fourcc = if profile >= 8 { *b"dvvC" } else { *b"dvcC" };
                     write_raw_box(buf, fourcc, dv);
                 }
+            });
+        }
+        MkvCodec::Av1 => {
+            if !is_valid_av1c(codec_config) {
+                return Err(CaramelError::Validation(
+                    "AV1 track has no valid av1C record (CodecPrivate)".into(),
+                ));
+            }
+            write_box(&mut entry, *b"av01", |buf| {
+                write_visual_sample_entry_header(buf, track.width, track.height);
+                write_raw_box(buf, *b"av1C", codec_config);
+            });
+        }
+        MkvCodec::Vp9 => {
+            if !is_valid_vpcc(codec_config) {
+                return Err(CaramelError::Validation(
+                    "VP9 track has no vpcC record (no readable key frame)".into(),
+                ));
+            }
+            write_box(&mut entry, *b"vp09", |buf| {
+                write_visual_sample_entry_header(buf, track.width, track.height);
+                // `codec_config` is the whole `vpcC` full box body (version + flags included).
+                write_raw_box(buf, *b"vpcC", codec_config);
             });
         }
         MkvCodec::Aac => {

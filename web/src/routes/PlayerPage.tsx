@@ -37,6 +37,7 @@ import {
   getPlaybackItem,
   isTextSubtitle,
   subtitleTrackLabel,
+  unplayableVideoReason,
 } from '@/lib/viewModel';
 
 /** Subtitles are fetched in windows of this length as playback advances. */
@@ -133,13 +134,21 @@ export function PlayerPage() {
 
   // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
   // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
-  const resolvedSource = playable ? getMediaStreamSource(playable) : { url: undefined, isHls: false };
+  // A video Caramel cannot stream as is, or that this browser cannot decode, is not loaded:
+  // the player says why instead of staying black.
+  const unplayableReason = playable ? unplayableVideoReason(playable) : undefined;
+  const resolvedSource =
+    playable && !unplayableReason ? getMediaStreamSource(playable) : { url: undefined, isHls: false };
   const streamUrl = resolvedSource.url;
   const streamIsHls = resolvedSource.isHls;
   const streamSource = useMemo(
     () => ({ url: streamUrl, isHls: streamIsHls }),
     [streamUrl, streamIsHls],
   );
+  // Set when the browser gives up on the stream (unsupported or broken media).
+  const [streamError, setStreamError] = useState<string | undefined>(undefined);
+  useEffect(() => setStreamError(undefined), [streamUrl]);
+  const playbackMessage = unplayableReason ?? streamError;
   const audioConvertedToOpus = Boolean(streamUrl?.includes('audio=opus'));
 
   // Where a real stream starts: the saved position ("Resume"), read when the stream is attached.
@@ -188,12 +197,12 @@ export function PlayerPage() {
 
   // Simulated playback clock when previewing without a live video stream
   useEffect(() => {
-    if (streamSource.url || !isPlaying) return;
+    if (streamSource.url || !isPlaying || unplayableReason) return;
     const timer = window.setInterval(() => {
       setCurrentTime((prev) => (prev + 1 >= totalDuration ? totalDuration : prev + 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [streamSource.url, isPlaying, totalDuration]);
+  }, [streamSource.url, isPlaying, totalDuration, unplayableReason]);
 
   // Sync play/pause & volume with real <video>
   useEffect(() => {
@@ -477,6 +486,13 @@ export function PlayerPage() {
           ref={videoRef}
           className="absolute inset-0 h-full w-full object-contain"
           playsInline
+          onError={(e) => {
+            // MEDIA_ERR_DECODE (3) / MEDIA_ERR_SRC_NOT_SUPPORTED (4): the format cannot play here.
+            const code = e.currentTarget.error?.code;
+            if (code === 3 || code === 4) {
+              setStreamError('This video cannot be played on this device.');
+            }
+          }}
           onTimeUpdate={(e) => {
             if (!isScrubbingRef.current) {
               setCurrentTime(Math.floor(e.currentTarget.currentTime));
@@ -627,8 +643,17 @@ export function PlayerPage() {
               ))}
             </div>
           )}
+          {/* Why the video cannot play (same pill as subtitles, so no new layout). */}
+          {playbackMessage && (
+            <div
+              role="alert"
+              className="max-w-[640px] rounded-[10px] bg-[#0A0A0B]/72 px-5 py-3 text-center text-[17px] leading-[1.4] font-medium text-white backdrop-blur-[8px]"
+            >
+              {playbackMessage}
+            </div>
+          )}
           {/* Offline preview only: the mock-up's sample subtitle. */}
-          {subtitlesEnabled && !showStats && !streamSource.url && (
+          {subtitlesEnabled && !showStats && !streamSource.url && !playbackMessage && (
             <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
               {media.tagline || 'May thy knife chip and shatter.'}
             </div>
