@@ -1,3 +1,4 @@
+import type { EmbeddedFont, PgsCue } from '@/lib/subtitleRender';
 import { pickDiscoverItems } from '@/lib/discover';
 import { pickPreviewHeroItems } from '@/lib/heroSelection';
 import type {
@@ -539,6 +540,40 @@ export const caramelApi = {
       60_000,
     );
     return body.cues;
+  },
+
+  /** MKV font attachments of a media file (ASS styling); empty when it has none. */
+  async getMediaFonts(mediaId: string): Promise<EmbeddedFont[]> {
+    try {
+      return await fetchJson<EmbeddedFont[]>(
+        `/media/${encodeURIComponent(mediaId)}/fonts`,
+        undefined,
+        30_000,
+      );
+    } catch (err) {
+      if (isUnavailableError(err)) return [];
+      throw err;
+    }
+  },
+
+  /** URL of the raw ASS/SSA script of an embedded track, for JASSUB. */
+  assSubtitleUrl(mediaId: string, trackId: string): string {
+    return `${API_BASE}/media/${encodeURIComponent(mediaId)}/subtitles/${encodeURIComponent(trackId)}.ass`;
+  },
+
+  /** Decoded Blu-ray PGS bitmaps of `trackId` shown in `[startMs, endMs)` (≤ 10 minutes). */
+  async getPgsCues(
+    mediaId: string,
+    trackId: string,
+    startMs: number,
+    endMs: number,
+  ): Promise<PgsCue[]> {
+    const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
+    return fetchJson<PgsCue[]>(
+      `/media/${encodeURIComponent(mediaId)}/subtitles/${encodeURIComponent(trackId)}/pgs?${query}`,
+      undefined,
+      60_000,
+    );
   },
 
   async updatePlaybackProgress(

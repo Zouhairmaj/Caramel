@@ -9,6 +9,11 @@ export default defineConfig({
       '@': decodeURIComponent(new URL('./src', import.meta.url).pathname),
     },
   },
+  // JASSUB finds its worker, WebAssembly and default font with `new URL(…, import.meta.url)`:
+  // pre-bundling would move it away from those files in dev.
+  optimizeDeps: {
+    exclude: ['jassub'],
+  },
   server: {
     port: 5173,
     proxy: {
