@@ -141,6 +141,30 @@ export function SettingsPage() {
   const [autoSubtitles, setAutoSubtitles] = useState(true);
 
   const tmdbConfigured = metadataSettings?.tmdbConfigured ?? false;
+  // Older servers don't say where the key comes from: a configured key was always the user's own.
+  const tmdbKeySource =
+    metadataSettings?.tmdbKeySource ?? (tmdbConfigured ? 'own' : 'none');
+  const tmdbBadge =
+    tmdbKeySource === 'own'
+      ? 'Your Key'
+      : tmdbKeySource === 'builtIn'
+        ? 'Built-in Key'
+        : tmdbKeySource === 'environment'
+          ? 'Key Configured'
+          : 'Needs Key';
+
+  const handleClearTmdb = async () => {
+    setTmdbError(null);
+    setTmdbSaved(false);
+    try {
+      await updateMetadataSettings.mutateAsync('');
+      setTmdbKey('');
+      setTmdbSaved(true);
+      window.setTimeout(() => setTmdbSaved(false), 2400);
+    } catch (err) {
+      setTmdbError(err instanceof Error ? err.message : 'Failed to remove TMDB API key');
+    }
+  };
 
   const handleSaveTmdb = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -450,8 +474,11 @@ export function SettingsPage() {
                         TMDB Metadata Enrichment
                       </p>
                       <p className="text-[12.5px] text-white/55">
-                        Add your personal TMDB API key or Read Access Token to fetch posters,
-                        backdrops and cast photos automatically.
+                        {tmdbKeySource === 'none'
+                          ? 'Add a TMDB API key to fetch posters, backdrops and cast photos automatically.'
+                          : tmdbKeySource === 'builtIn'
+                            ? "Posters, backdrops and cast photos come from TMDB with Caramel's built-in key. Nothing to set up."
+                            : 'Posters, backdrops and cast photos come from TMDB with your own key.'}
                       </p>
                     </div>
                   </div>
@@ -462,7 +489,7 @@ export function SettingsPage() {
                         : 'bg-[#E25B13] text-white'
                     }`}
                   >
-                    {tmdbConfigured ? 'Key Configured' : 'Needs Key'}
+                    {tmdbBadge}
                   </span>
                 </div>
 
@@ -475,9 +502,13 @@ export function SettingsPage() {
                         <div className="flex items-center gap-2.5">
                           <KeyRound className="h-4 w-4 text-[#F0854C]" />
                           <div>
-                            <p className="text-[14px] font-medium text-white">TMDB API Key</p>
+                            <p className="text-[14px] font-medium text-white">
+                              Use your own TMDB key
+                            </p>
                             <p className="text-[12px] text-white/45">
-                              Used locally by your Caramel server to query themoviedb.org.
+                              {tmdbKeySource === 'none'
+                                ? 'Used locally by your Caramel server to query themoviedb.org.'
+                                : "Optional. Your key takes priority over Caramel's built-in key."}
                             </p>
                           </div>
                         </div>
@@ -495,9 +526,9 @@ export function SettingsPage() {
                             value={tmdbKey}
                             onChange={(e) => setTmdbKey(e.target.value)}
                             placeholder={
-                              tmdbConfigured
-                                ? 'Key configured — enter new key to replace or leave blank to clear'
-                                : 'eyJhbGciOiJIUzI1NiJ9… or v3 API key'
+                              tmdbKeySource === 'own'
+                                ? 'Your key is in use. Enter a new key to replace it'
+                                : 'TMDB API key (v3), optional'
                             }
                             className="w-full bg-transparent pr-8 font-mono text-[12.5px] text-white placeholder:text-white/28"
                           />
@@ -521,6 +552,16 @@ export function SettingsPage() {
                         >
                           {updateMetadataSettings.isPending ? 'Saving…' : 'Save Key'}
                         </button>
+                        {tmdbKeySource === 'own' && (
+                          <button
+                            type="button"
+                            onClick={handleClearTmdb}
+                            disabled={updateMetadataSettings.isPending}
+                            className="h-10 rounded-[20px] border border-white/14 bg-white/[0.04] px-4 text-[13px] font-medium text-white transition hover:bg-white/[0.09] disabled:opacity-60"
+                          >
+                            Remove my key
+                          </button>
+                        )}
                       </div>
                       {tmdbError && (
                         <p className="mt-2 text-[12px] text-[#FF6B5E]">{tmdbError}</p>
