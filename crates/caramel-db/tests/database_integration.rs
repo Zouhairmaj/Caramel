@@ -1529,3 +1529,122 @@ async fn watched_titles_group_episodes_under_their_series_newest_first() {
         vec![series.id]
     );
 }
+
+#[tokio::test]
+async fn lists_episodes_for_several_series_in_season_order() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let lib = db
+        .create_library("Shows", LibraryKind::Shows, "/media/shows")
+        .await
+        .expect("create library");
+
+    let mut series = sample_movie(lib.id, "Show", 2024, "");
+    series.kind = MediaKind::Series;
+    let mut other = sample_movie(lib.id, "Other", 2024, "");
+    other.kind = MediaKind::Series;
+    db.upsert_media_item(&series).await.expect("series");
+    db.upsert_media_item(&other).await.expect("other");
+
+    // Season 3 inserted before season 1: the query must still order by season.
+    let mut ep_ids = Vec::new();
+    for season_number in [3, 1] {
+        let mut season = sample_movie(lib.id, &format!("Season {season_number}"), 2024, "");
+        season.kind = MediaKind::Season;
+        season.parent_id = Some(series.id);
+        season.season_number = Some(season_number);
+        db.upsert_media_item(&season).await.expect("season");
+        let mut ep = sample_movie(lib.id, &format!("S{season_number}E1"), 2024, "");
+        ep.kind = MediaKind::Episode;
+        ep.parent_id = Some(season.id);
+        ep.episode_number = Some(1);
+        db.upsert_media_item(&ep).await.expect("episode");
+        ep_ids.push((season_number, ep.id));
+    }
+
+    let by_series = db
+        .list_episodes_for_series(&[series.id, other.id])
+        .await
+        .expect("list episodes");
+    let eps = by_series.get(&series.id).expect("series episodes");
+    assert_eq!(eps.len(), 2);
+    assert_eq!(eps[0].0, Some(1));
+    assert_eq!(eps[0].1.id, ep_ids[1].1);
+    assert_eq!(eps[1].0, Some(3));
+    assert!(!by_series.contains_key(&other.id));
+}
+
+#[tokio::test]
+async fn series_episode_stats_sum_files_and_keep_the_largest_video() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let lib = db
+        .create_library("Shows", LibraryKind::Shows, "/media/shows")
+        .await
+        .expect("create library");
+    let mut series = sample_movie(lib.id, "Show", 2024, "");
+    series.kind = MediaKind::Series;
+    db.upsert_media_item(&series).await.expect("series");
+    let mut season = sample_movie(lib.id, "Season 1", 2024, "");
+    season.kind = MediaKind::Season;
+    season.parent_id = Some(series.id);
+    season.season_number = Some(1);
+    db.upsert_media_item(&season).await.expect("season");
+
+    let mut eps = Vec::new();
+    for n in 1..=2 {
+        let mut ep = sample_movie(lib.id, &format!("E{n}"), 2024, "");
+        ep.kind = MediaKind::Episode;
+        ep.parent_id = Some(season.id);
+        ep.episode_number = Some(n);
+        db.upsert_media_item(&ep).await.expect("episode");
+        eps.push(ep);
+    }
+    // Episode 1 has a file with a 4K video track; episode 2 has no file.
+    let file = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: eps[0].id,
+        path: "/media/shows/Show/S01E01.mkv".to_owned(),
+        size_bytes: 5_000,
+        container: "mkv".to_owned(),
+        duration_seconds: None,
+        bitrate_bps: None,
+        modified_at: Utc::now(),
+        created_at: Utc::now(),
+    };
+    db.upsert_media_file(&file).await.expect("file");
+    let video = MediaTrack {
+        id: Uuid::new_v4(),
+        media_file_id: file.id,
+        stream_index: 0,
+        kind: TrackKind::Video,
+        codec: "hevc".to_owned(),
+        language: None,
+        title: None,
+        is_default: true,
+        is_forced: false,
+        width: Some(3840),
+        height: Some(1606),
+        hdr_format: None,
+        dv_profile: None,
+        channels: None,
+        bitrate_bps: None,
+        atmos: false,
+        external_path: None,
+    };
+    db.replace_media_tracks(file.id, &[video])
+        .await
+        .expect("tracks");
+
+    let stats = db
+        .list_series_episode_stats(&[series.id])
+        .await
+        .expect("stats");
+    assert_eq!(stats.len(), 2);
+    assert_eq!(stats[0].episode_id, eps[0].id);
+    assert_eq!(stats[0].season_number, Some(1));
+    assert_eq!(stats[0].file_count, 1);
+    assert_eq!(stats[0].size_bytes, 5_000);
+    assert_eq!((stats[0].width, stats[0].height), (Some(3840), Some(1606)));
+    assert_eq!(stats[1].file_count, 0);
+    assert_eq!(stats[1].size_bytes, 0);
+    assert_eq!(stats[1].width, None);
+}

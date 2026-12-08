@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use caramel_core::{MediaItem, MediaKind, WatchProgress};
+use caramel_db::SeriesEpisodeStat;
 use chrono::Utc;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -13,7 +14,8 @@ use uuid::Uuid;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::dto::{
     CollectionDto, ContinueWatchingItemDto, EpisodeDto, HeroItemDto, HeroResumeDto, HomeResponse,
-    MediaDetailDto, MediaSummaryDto, build_media_summary_with_options, parse_media_kind,
+    MediaDetailDto, MediaSummaryDto, apply_series_rollup, build_media_summary_with_options,
+    parse_media_kind, resolution_for, resolution_rank,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -182,21 +184,28 @@ pub async fn get_media_detail(
 
     let mut episodes = Vec::new();
     if item.kind == MediaKind::Series {
-        let seasons = state.db.list_child_media_items(item.id).await?;
-        let mut season_episodes: Vec<(Option<i32>, MediaItem)> = Vec::new();
-        for season in seasons {
-            let eps = state.db.list_child_media_items(season.id).await?;
-            for ep in eps {
-                season_episodes.push((season.season_number, ep));
-            }
-        }
+        let mut rollups = series_rollups(&state, &[&item], show_night_mode_tracks).await?;
+        let rollup = rollups.remove(&item.id).unwrap_or_default();
+        rollup.apply(&mut summary);
+        let resolutions: HashMap<Uuid, &'static str> = rollup
+            .stats
+            .iter()
+            .filter(|s| s.file_count > 0)
+            .filter_map(|s| SeriesRollup::episode_resolution(s).map(|r| (s.episode_id, r)))
+            .collect();
+        let season_episodes = state
+            .db
+            .list_episodes_for_series(&[item.id])
+            .await?
+            .remove(&item.id)
+            .unwrap_or_default();
         let ep_ids: Vec<Uuid> = season_episodes.iter().map(|(_, ep)| ep.id).collect();
         let ep_progress_map = match user_id {
             Some(uid) => state.db.get_watch_progress_for_items(uid, &ep_ids).await?,
             None => HashMap::new(),
         };
         episodes.reserve(season_episodes.len());
-        for (season_num, ep) in season_episodes {
+        for (season_num, ep) in &season_episodes {
             let ep_progress = ep_progress_map.get(&ep.id);
             episodes.push(EpisodeDto {
                 id: ep.id,
@@ -211,6 +220,7 @@ pub async fn get_media_detail(
                     .backdrop_path
                     .as_deref()
                     .and_then(crate::metadata::normalize_artwork_url),
+                resolution: resolutions.get(&ep.id).copied(),
             });
         }
     }
@@ -576,6 +586,119 @@ pub async fn update_progress(
     Ok((StatusCode::OK, Json(progress)))
 }
 
+/// What a series page needs from its episodes (a series has no file of its own).
+#[derive(Default)]
+struct SeriesRollup {
+    /// One light row per episode, in season then episode order.
+    stats: Vec<SeriesEpisodeStat>,
+    /// The best episode file, described with the series' own item.
+    best: Option<MediaSummaryDto>,
+}
+
+impl SeriesRollup {
+    /// Resolution badge of an episode, when one of its files has a probed video track.
+    fn episode_resolution(stat: &SeriesEpisodeStat) -> Option<&'static str> {
+        match (stat.width, stat.height) {
+            (None, None) => None,
+            (w, h) => Some(resolution_for(w.unwrap_or(0), h.unwrap_or(0))),
+        }
+    }
+
+    fn apply(&self, summary: &mut MediaSummaryDto) {
+        // Specials (season 0) are not counted as a season unless they are all there is.
+        let seasons: HashSet<i32> = self
+            .stats
+            .iter()
+            .map(|s| s.season_number.unwrap_or(1))
+            .collect();
+        let season_count = seasons
+            .iter()
+            .filter(|n| **n != 0)
+            .count()
+            .max(seasons.len().min(1));
+        let lowest = self
+            .stats
+            .iter()
+            .filter_map(Self::episode_resolution)
+            .min_by_key(|r| resolution_rank(r));
+        apply_series_rollup(
+            summary,
+            self.best.as_ref(),
+            lowest,
+            self.stats.iter().map(|s| s.size_bytes).sum(),
+            season_count as i64,
+            self.stats.len() as i64,
+        );
+    }
+}
+
+/// Describe several series by their episodes in a few batch queries. Only the best episode
+/// of each series has its tracks loaded, so a list page stays light on a small NAS.
+async fn series_rollups(
+    state: &AppState,
+    series: &[&MediaItem],
+    show_night_mode_tracks: bool,
+) -> ApiResult<HashMap<Uuid, SeriesRollup>> {
+    let series_ids: Vec<Uuid> = series.iter().map(|s| s.id).collect();
+    let stats = state.db.list_series_episode_stats(&series_ids).await?;
+    let mut out: HashMap<Uuid, SeriesRollup> = HashMap::with_capacity(series.len());
+    for stat in stats {
+        out.entry(stat.series_id).or_default().stats.push(stat);
+    }
+
+    // Best episode: highest resolution, then tallest picture; the earliest wins a tie. An
+    // episode with a file but no probed video only counts when nothing better exists.
+    let mut best_episode: HashMap<Uuid, Uuid> = HashMap::with_capacity(out.len());
+    for (series_id, rollup) in &out {
+        let mut best: Option<(&SeriesEpisodeStat, (u8, i32))> = None;
+        for stat in rollup.stats.iter().filter(|s| s.file_count > 0) {
+            let key = (
+                SeriesRollup::episode_resolution(stat).map_or(0, resolution_rank),
+                stat.height.unwrap_or(0),
+            );
+            if best.is_none_or(|(_, best_key)| key > best_key) {
+                best = Some((stat, key));
+            }
+        }
+        if let Some((stat, _)) = best {
+            best_episode.insert(*series_id, stat.episode_id);
+        }
+    }
+
+    let ep_ids: Vec<Uuid> = best_episode.values().copied().collect();
+    let files_by_ep = state.db.list_media_files_for_items(&ep_ids).await?;
+    let file_ids: Vec<Uuid> = files_by_ep
+        .values()
+        .flat_map(|files| files.iter().map(|f| f.id))
+        .collect();
+    let tracks_by_file = state.db.list_media_tracks_for_files(&file_ids).await?;
+    for item in series {
+        let (Some(ep_id), Some(rollup)) = (best_episode.get(&item.id), out.get_mut(&item.id))
+        else {
+            continue;
+        };
+        let Some(files) = files_by_ep.get(ep_id) else {
+            continue;
+        };
+        let tracks: Vec<_> = files
+            .iter()
+            .filter_map(|f| tracks_by_file.get(&f.id))
+            .flatten()
+            .cloned()
+            .collect();
+        rollup.best = Some(build_media_summary_with_options(
+            item,
+            files,
+            &tracks,
+            &[],
+            Vec::new(),
+            None,
+            show_night_mode_tracks,
+        ));
+    }
+    Ok(out)
+}
+
 async fn hydrate_summaries(
     state: &AppState,
     items: &[MediaItem],
@@ -617,6 +740,12 @@ async fn hydrate_summaries(
         _ => HashSet::new(),
     };
 
+    let series_items: Vec<&MediaItem> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Series)
+        .collect();
+    let mut rollups = series_rollups(state, &series_items, show_night_mode_tracks).await?;
+
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let files = files_by_item.get(&item.id).map_or(&[][..], Vec::as_slice);
@@ -643,6 +772,9 @@ async fn hydrate_summaries(
             show_night_mode_tracks,
         );
         summary.genres = genres_by_item.remove(&item.id).unwrap_or_default();
+        if let Some(rollup) = rollups.remove(&item.id) {
+            rollup.apply(&mut summary);
+        }
         if item.kind == MediaKind::Series && user_id.is_some() {
             summary.watched = watched_series.contains(&item.id);
         }

@@ -61,6 +61,8 @@ export interface TechnicalSpecs {
   fileSizeGb: number;
   directPlay: boolean;
   filePath: string;
+  /** Series only, when episodes differ: lowest to highest resolution (e.g. `1080p–4K`). */
+  resolutionRange?: string;
 }
 
 export interface Episode {
@@ -75,6 +77,8 @@ export interface Episode {
   watched?: boolean;
   /** The episode's own image (TMDB still or local thumbnail); falls back to the series image. */
   stillUrl?: string;
+  /** The episode file's resolution; absent when the episode has no file. */
+  resolution?: Resolution;
 }
 
 /** Where to pick up a title shown in the home hero carousel. */

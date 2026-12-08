@@ -240,6 +240,9 @@ pub struct TechnicalSpecsDto {
     pub file_size_gb: f64,
     pub direct_play: bool,
     pub file_path: String,
+    /// Series only, when episodes differ: the lowest and highest resolution (e.g. `1080p–4K`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution_range: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -301,6 +304,9 @@ pub struct EpisodeDto {
     /// The episode's own image; absent when there is none (the UI then shows the series image).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub still_url: Option<String>,
+    /// The episode file's resolution badge (`4K`, `1080p`, `720p`); absent without a file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -352,6 +358,12 @@ pub struct MediaSummaryDto {
     #[serde(rename = "subtitleTracks")]
     pub subtitle_tracks: Vec<SubtitleTrackDto>,
     pub cast: Vec<CastMemberDto>,
+    /// Series only: seasons that have at least one episode in the library.
+    #[serde(rename = "seasonCount", skip_serializing_if = "Option::is_none")]
+    pub season_count: Option<i64>,
+    /// Series only: episodes in the library.
+    #[serde(rename = "episodeCount", skip_serializing_if = "Option::is_none")]
+    pub episode_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -522,13 +534,7 @@ pub fn build_media_summary_with_options(
 
     let width = video_track.and_then(|t| t.width).unwrap_or(1920);
     let height = video_track.and_then(|t| t.height).unwrap_or(1080);
-    let resolution = if width >= 3800 || height >= 2100 {
-        "4K"
-    } else if width >= 1900 || height >= 1000 {
-        "1080p"
-    } else {
-        "720p"
-    };
+    let resolution = resolution_for(width, height);
 
     let hdr = match video_track.and_then(|t| t.hdr_format) {
         Some(HdrFormat::DolbyVision) => "Dolby Vision",
@@ -738,11 +744,68 @@ pub fn build_media_summary_with_options(
             file_size_gb,
             direct_play,
             file_path,
+            resolution_range: None,
         },
         audio_tracks,
         subtitle_tracks,
         cast,
+        season_count: None,
+        episode_count: None,
     }
+}
+
+/// The resolution badge for a video size: `4K`, `1080p` or `720p`.
+#[must_use]
+pub fn resolution_for(width: i32, height: i32) -> &'static str {
+    if width >= 3800 || height >= 2100 {
+        "4K"
+    } else if width >= 1900 || height >= 1000 {
+        "1080p"
+    } else {
+        "720p"
+    }
+}
+
+/// Rank of a resolution badge, higher is better.
+#[must_use]
+pub fn resolution_rank(resolution: &str) -> u8 {
+    match resolution {
+        "4K" => 3,
+        "1080p" => 2,
+        "720p" => 1,
+        _ => 0,
+    }
+}
+
+/// Describe a series by its episodes' files: a series has no file of its own.
+///
+/// `best` describes the best episode file (its video, sound and subtitles are shown);
+/// `lowest` is the lowest episode resolution, shown as a range when it differs. The size is
+/// the total of every episode file, and there is no bitrate or path (one figure for many
+/// files would mean nothing).
+pub fn apply_series_rollup(
+    summary: &mut MediaSummaryDto,
+    best: Option<&MediaSummaryDto>,
+    lowest: Option<&'static str>,
+    total_size_bytes: i64,
+    season_count: i64,
+    episode_count: i64,
+) {
+    summary.season_count = Some(season_count);
+    summary.episode_count = Some(episode_count);
+    let Some(best) = best else {
+        return;
+    };
+    summary.specs = best.specs.clone();
+    summary.specs.resolution_range = lowest
+        .filter(|low| resolution_rank(low) < resolution_rank(best.specs.resolution))
+        .map(|low| format!("{low}–{}", best.specs.resolution));
+    summary.specs.file_size_gb =
+        ((total_size_bytes as f64) / 1_073_741_824.0 * 100.0).round() / 100.0;
+    summary.specs.bitrate_mbps = 0.0;
+    summary.specs.file_path = String::new();
+    summary.audio_tracks = best.audio_tracks.clone();
+    summary.subtitle_tracks = best.subtitle_tracks.clone();
 }
 
 fn format_video_codec(codec: &str) -> String {
@@ -858,6 +921,69 @@ mod tests {
             atmos: false,
             external_path: None,
         }
+    }
+
+    fn episode_summary(height: i32, audio: &str) -> MediaSummaryDto {
+        let ep = item();
+        let mut f = file(&ep, "/s/ep.mkv");
+        f.size_bytes = 1_073_741_824;
+        let mut video = track(&f, TrackKind::Video, "hevc", true);
+        video.width = Some(height * 16 / 9);
+        video.height = Some(height);
+        let tracks = vec![video, track(&f, TrackKind::Audio, audio, true)];
+        build_media_summary(&ep, &[f], &tracks, &[], Vec::new(), None)
+    }
+
+    #[test]
+    fn series_shows_its_best_episode_not_the_defaults() {
+        let mut series = build_media_summary(&item(), &[], &[], &[], Vec::new(), None);
+        // A series has no file: before the rollup it carries the hard-coded defaults.
+        assert_eq!(series.specs.resolution, "1080p");
+        assert_eq!(series.specs.file_size_gb, 0.0);
+
+        let best = episode_summary(2160, "eac3");
+        apply_series_rollup(
+            &mut series,
+            Some(&best),
+            Some("4K"),
+            2 * 1_073_741_824,
+            1,
+            8,
+        );
+
+        assert_eq!(series.specs.resolution, "4K");
+        assert_eq!(series.specs.resolution_range, None);
+        assert_eq!(series.specs.file_size_gb, 2.0);
+        assert_eq!(series.specs.bitrate_mbps, 0.0);
+        assert_eq!(series.season_count, Some(1));
+        assert_eq!(series.episode_count, Some(8));
+        assert_eq!(series.specs.file_path, "");
+        assert_eq!(series.audio_tracks[0].codec, best.audio_tracks[0].codec);
+    }
+
+    #[test]
+    fn scope_wide_4k_counts_as_4k() {
+        // A 2.39:1 UHD film is 3840×1606: the width decides.
+        assert_eq!(resolution_for(3840, 1606), "4K");
+        assert_eq!(resolution_for(1920, 800), "1080p");
+    }
+
+    #[test]
+    fn series_with_mixed_episodes_shows_a_range() {
+        let mut series = build_media_summary(&item(), &[], &[], &[], Vec::new(), None);
+        let best = episode_summary(2160, "aac");
+        apply_series_rollup(&mut series, Some(&best), Some("1080p"), 0, 2, 2);
+        assert_eq!(series.specs.resolution, "4K");
+        assert_eq!(series.specs.resolution_range.as_deref(), Some("1080p–4K"));
+    }
+
+    #[test]
+    fn series_without_files_keeps_counts_only() {
+        let mut series = build_media_summary(&item(), &[], &[], &[], Vec::new(), None);
+        apply_series_rollup(&mut series, None, None, 0, 3, 24);
+        assert_eq!(series.season_count, Some(3));
+        assert_eq!(series.episode_count, Some(24));
+        assert_eq!(series.specs.resolution_range, None);
     }
 
     #[test]

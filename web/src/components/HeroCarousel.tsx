@@ -128,6 +128,7 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
       <div className="mt-4">
         <FormatStrip
           resolution={hero.specs.resolution}
+          resolutionLabel={hero.specs.resolutionRange}
           hdr={hero.specs.hdr}
           audio={hero.specs.audioFormat}
           extraText={
