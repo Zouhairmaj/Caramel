@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use caramel_db::Database;
 use caramel_scanner::LibraryWatcher;
-use caramel_streamer::{HlsSession, TrickplayCache};
+use caramel_streamer::{AudioOutputCodec, HlsSession, TrickplayCache};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
@@ -81,6 +81,7 @@ pub struct HlsSessionKey {
     pub size_bytes: u64,
     pub modified_nanos: u128,
     pub audio_to_opus: bool,
+    pub audio_output_codec: AudioOutputCodec,
     pub night_mode: bool,
     pub audio_track: Option<u32>,
     pub dv_mode: DvHlsMode,

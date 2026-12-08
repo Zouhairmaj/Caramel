@@ -14,8 +14,9 @@ use caramel_core::{CaramelError, CaramelResult, MkvCuePoint};
 use crate::path::resolve_safe_media_path;
 use crate::remux::ac3::{Ac3Config, parse_access_unit};
 use crate::remux::audio_transcode::{
-    AudioSourceConfig, OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, source_window_ms,
-    transcode_segment,
+    AAC_FRAME_SAMPLES, AudioOutputCodec, AudioSourceConfig, FLAC_BLOCK_SAMPLES, OPUS_FRAME_SAMPLES,
+    OPUS_SAMPLE_RATE, OpusLayout, aac_lc_config_bytes, flac_bits_per_sample, flac_dfla_payload,
+    source_window_ms_for_codec, transcode_segment_with_codec,
 };
 use crate::remux::dolby_vision::{
     DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, DvSanitizeConfig, DvSanitizeTransform,
@@ -215,12 +216,17 @@ pub struct HlsOptions {
     /// CMv4.0 → CMv2.9 downgrade, or clean HDR10 RPU strip). Takes precedence over
     /// `convert_dv_p7_to_81` when set.
     pub dv_sanitize: Option<DvSanitizeConfig>,
-    /// When `true`, an AC-3 / E-AC-3 primary audio track is converted to Opus on the fly
-    /// (for browsers that cannot decode Dolby audio). The video is never re-encoded.
+    /// When `true`, an AC-3 / E-AC-3 primary audio track is converted on the fly using
+    /// `audio_output_codec` (Opus by default, or AAC-LC / FLAC when selected). The video is
+    /// never re-encoded.
     pub audio_to_opus: bool,
-    /// When `true`, enables Night Mode / Clear Dialogue DSP (`CAR-89`): converts AC-3 / E-AC-3
-    /// audio on the fly into 2.0 stereo Opus with center-channel dialogue boost (+4.5 dB),
-    /// surround/LFE attenuation, and soft-knee DRC + limiter. Video is never re-encoded.
+    /// Target codec for on-the-fly pure-Rust audio transcoding (`Opus` by default, `Aac` for
+    /// Apple TV / Safari / Tizen / webOS, or lossless `Flac` for Hi-Fi / AVR clients).
+    pub audio_output_codec: AudioOutputCodec,
+    /// When `true`, enables Night Mode / Clear Dialogue DSP (`CAR-89`): converts audio on the fly
+    /// into 2.0 stereo (Opus by default, or `audio_output_codec`) with center-channel dialogue
+    /// boost (+4.5 dB), surround/LFE attenuation, and soft-knee DRC + limiter. Video is never
+    /// re-encoded.
     pub night_mode: bool,
     /// Optional 0-based container stream index of the audio track to remux/transcode.
     /// When `None`, the primary (default or first) fMP4-compatible audio track is selected.
@@ -243,6 +249,7 @@ impl Default for HlsOptions {
             convert_dv_p7_to_81: false,
             dv_sanitize: None,
             audio_to_opus: false,
+            audio_output_codec: AudioOutputCodec::Opus,
             night_mode: false,
             audio_track: None,
             hdr10plus_to_dv81: false,
@@ -266,12 +273,13 @@ pub struct HlsSegmentInfo {
     pub cluster_offset: u64,
 }
 
-/// State of an active on-the-fly Opus audio conversion inside an [`HlsSession`].
+/// State of an active on-the-fly pure-Rust audio transcode inside an [`HlsSession`].
 struct OpusAudioState {
     track_number: u64,
     source: AudioSourceConfig,
     layout: OpusLayout,
     night_mode: bool,
+    output_codec: AudioOutputCodec,
 }
 
 /// Pure-Rust on-the-fly MKV / MP4 → fMP4/HLS remuxing session.
@@ -346,6 +354,7 @@ impl HlsSession {
             options.target_segment_duration_secs,
             transform,
             options.audio_to_opus,
+            options.audio_output_codec,
             options.dts_core_passthrough,
             options.night_mode,
             options.audio_track,
@@ -373,6 +382,7 @@ impl HlsSession {
             config.target_segment_duration_secs,
             config.transform,
             false,
+            AudioOutputCodec::Opus,
             false,
             false,
             None,
@@ -387,6 +397,7 @@ impl HlsSession {
         target_segment_duration_secs: f64,
         transform: Arc<dyn FrameTransform>,
         audio_to_opus: bool,
+        audio_output_codec: AudioOutputCodec,
         dts_core_passthrough: bool,
         night_mode: bool,
         audio_track: Option<u32>,
@@ -404,13 +415,16 @@ impl HlsSession {
             tracks.push(config);
             next_track_id += 1;
         }
+        let allow_audio_transcode = night_mode || audio_output_codec != AudioOutputCodec::Opus;
         let mut audio_bit_depth: Option<u16> = None;
-        if let Some(audio) = index.audio_track(audio_track, dts_core_passthrough, night_mode) {
+        if let Some(audio) =
+            index.audio_track(audio_track, dts_core_passthrough, allow_audio_transcode)
+        {
             audio_bit_depth = audio.bit_depth;
             tracks.push(Fmp4TrackConfig::from_mkv_track_with_transcode(
                 audio,
                 next_track_id,
-                night_mode,
+                allow_audio_transcode,
             )?);
         }
 
@@ -430,7 +444,8 @@ impl HlsSession {
 
         let mut opus_audio = None;
         let mut supports_night_mode = false;
-        let transcode_to_opus = audio_to_opus || night_mode;
+        let transcode_requested =
+            audio_to_opus || night_mode || audio_output_codec != AudioOutputCodec::Opus;
         if let Some(audio) = tracks.iter_mut().find(|t| {
             t.kind == caramel_core::TrackKind::Audio
                 && (t.codec.is_night_mode_decodable() || t.codec.needs_opus_conversion())
@@ -450,7 +465,11 @@ impl HlsSession {
                 }
                 audio.channels = ac3.channels;
                 supports_night_mode = ac3.channels >= 1;
-                if night_mode || (transcode_to_opus && ac3.sample_rate == OPUS_SAMPLE_RATE) {
+                if night_mode
+                    || (transcode_requested
+                        && (audio_output_codec != AudioOutputCodec::Opus
+                            || ac3.sample_rate == OPUS_SAMPLE_RATE))
+                {
                     let source = AudioSourceConfig {
                         codec: audio.codec.clone(),
                         codec_private: audio.codec_private.clone(),
@@ -464,25 +483,24 @@ impl HlsSession {
                     } else {
                         OpusLayout::for_source(ac3.acmod, ac3.lfeon)
                     };
-                    audio.codec = MkvCodec::Opus;
-                    audio.codec_private = layout.dops();
-                    audio.channels = u16::from(layout.channels);
-                    audio.sample_rate = OPUS_SAMPLE_RATE;
-                    audio.timescale = OPUS_SAMPLE_RATE;
-                    audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
+                    configure_transcoded_audio_track(audio, &source, &layout, audio_output_codec);
                     opus_audio = Some(OpusAudioState {
                         track_number: audio.mkv_track_number,
                         source,
                         layout,
                         night_mode,
+                        output_codec: audio_output_codec,
                     });
                 }
             } else if audio.codec.needs_opus_conversion() {
-                // DTS and TrueHD: no browser plays them, so they always become Opus, unless a
-                // device asked for the DTS Core as is (`dts_core=1`, outside Night Mode).
+                // DTS and TrueHD: no browser plays them, so they always transcode (Opus, AAC-LC,
+                // or lossless FLAC), unless a device asked for the DTS Core as is (`dts_core=1`,
+                // outside Night Mode and explicit FLAC/AAC transcode).
                 supports_night_mode = true;
-                let passthrough =
-                    audio.codec == MkvCodec::Dts && dts_core_passthrough && !night_mode;
+                let passthrough = audio.codec == MkvCodec::Dts
+                    && dts_core_passthrough
+                    && !night_mode
+                    && audio_output_codec == AudioOutputCodec::Opus;
                 if !passthrough {
                     let (sample_rate, channels) = if audio.codec == MkvCodec::Dts {
                         // The Core is what gets decoded: its layout, not the container's
@@ -505,33 +523,33 @@ impl HlsSession {
                     let layout = if night_mode {
                         OpusLayout::stereo()
                     } else {
-                        match channels {
-                            6.. => OpusLayout::for_source(7, true),
-                            5 => OpusLayout::for_source(7, false),
-                            1 => OpusLayout::for_source(1, false),
-                            _ => OpusLayout::stereo(),
-                        }
+                        layout_for_channel_count(channels)
                     };
-                    audio.codec = MkvCodec::Opus;
-                    audio.codec_private = layout.dops();
-                    audio.channels = u16::from(layout.channels);
-                    audio.sample_rate = OPUS_SAMPLE_RATE;
-                    audio.timescale = OPUS_SAMPLE_RATE;
-                    audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
+                    configure_transcoded_audio_track(audio, &source, &layout, audio_output_codec);
                     opus_audio = Some(OpusAudioState {
                         track_number: audio.mkv_track_number,
                         source,
                         layout,
                         night_mode,
+                        output_codec: audio_output_codec,
                     });
                 }
             } else {
-                // AAC (1–2 ch LC), FLAC, MP3, Vorbis, PCM, Opus: eligible for Night Mode 2.0 Opus DSP.
-                supports_night_mode = match audio.codec {
-                    MkvCodec::Aac => (1..=2).contains(&audio.channels),
-                    _ => audio.channels >= 1,
+                // AAC (1..=8 ch via rusty_aac), FLAC, MP3, Vorbis, PCM, Opus:
+                // all eligible for Night Mode 2.0 DSP, and non-fMP4-native tracks (or explicit
+                // FLAC/AAC output requests) can also be transcoded on the fly.
+                supports_night_mode = audio.channels >= 1;
+                let should_transcode = if night_mode && supports_night_mode {
+                    true
+                } else {
+                    match audio_output_codec {
+                        AudioOutputCodec::Opus => false,
+                        // Don't re-encode AAC → AAC unless Night Mode is active.
+                        AudioOutputCodec::Aac => audio.codec != MkvCodec::Aac,
+                        AudioOutputCodec::Flac => true,
+                    }
                 };
-                if night_mode && supports_night_mode {
+                if should_transcode {
                     let source = AudioSourceConfig {
                         codec: audio.codec.clone(),
                         codec_private: audio.codec_private.clone(),
@@ -540,18 +558,18 @@ impl HlsSession {
                         bit_depth: audio_bit_depth,
                         timeline_origin_ns: None,
                     };
-                    let layout = OpusLayout::stereo();
-                    audio.codec = MkvCodec::Opus;
-                    audio.codec_private = layout.dops();
-                    audio.channels = u16::from(layout.channels);
-                    audio.sample_rate = OPUS_SAMPLE_RATE;
-                    audio.timescale = OPUS_SAMPLE_RATE;
-                    audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
+                    let layout = if night_mode {
+                        OpusLayout::stereo()
+                    } else {
+                        layout_for_channel_count(audio.channels)
+                    };
+                    configure_transcoded_audio_track(audio, &source, &layout, audio_output_codec);
                     opus_audio = Some(OpusAudioState {
                         track_number: audio.mkv_track_number,
                         source,
                         layout,
-                        night_mode: true,
+                        night_mode,
+                        output_codec: audio_output_codec,
                     });
                 }
             }
@@ -693,10 +711,16 @@ impl HlsSession {
         dolby_vision_hls_signal(&output)
     }
 
-    /// Returns `true` when this session converts its selected audio track to Opus.
+    /// Returns `true` when this session converts its selected audio track on the fly.
     #[must_use]
     pub fn converts_audio_to_opus(&self) -> bool {
         self.opus_audio.is_some()
+    }
+
+    /// Returns the active on-the-fly audio output codec (`Opus`, `Aac`, or `Flac`), if any.
+    #[must_use]
+    pub fn output_audio_codec(&self) -> Option<AudioOutputCodec> {
+        self.opus_audio.as_ref().map(|a| a.output_codec)
     }
 
     /// Returns `true` when this session extracts pure DTS Core (`dtsc`) from a DTS/DTS-HD track.
@@ -720,8 +744,16 @@ impl HlsSession {
     /// Query key/value pairs (without leading `?`) to propagate in playlist URIs.
     fn uri_query_params(&self) -> &'static str {
         match &self.opus_audio {
-            Some(audio) if audio.night_mode => "night=1",
-            Some(_) => "audio=opus",
+            Some(audio) if audio.night_mode => match audio.output_codec {
+                AudioOutputCodec::Opus => "night=1",
+                AudioOutputCodec::Aac => "night=1&audio_codec=aac",
+                AudioOutputCodec::Flac => "night=1&audio_codec=flac",
+            },
+            Some(audio) => match audio.output_codec {
+                AudioOutputCodec::Opus => "audio=opus",
+                AudioOutputCodec::Aac => "audio_codec=aac",
+                AudioOutputCodec::Flac => "audio_codec=flac",
+            },
             None if self.dts_core_track.is_some() => "dts_core=1",
             None => "",
         }
@@ -798,7 +830,8 @@ impl HlsSession {
 
         if let Some(opus) = &self.opus_audio {
             // Decode a little audio before the segment too, to warm the encoder up.
-            let (src_start, src_end) = source_window_ms(seg.start_ms, read_end_ms);
+            let (src_start, src_end) =
+                source_window_ms_for_codec(seg.start_ms, read_end_ms, opus.output_codec);
             let offset = self
                 .index
                 .seek_offset_for_ms(src_start)
@@ -810,7 +843,7 @@ impl HlsSession {
                 src_end,
                 &[opus.track_number],
             )?;
-            frames.extend(transcode_segment(
+            frames.extend(transcode_segment_with_codec(
                 &source,
                 opus.track_number,
                 &opus.source,
@@ -818,6 +851,7 @@ impl HlsSession {
                 seg.start_ms,
                 read_end_ms,
                 opus.night_mode,
+                opus.output_codec,
             )?);
         }
 
@@ -834,6 +868,48 @@ impl HlsSession {
         }
 
         build_media_segment(&self.tracks, frames, segment_index, self.transform.as_ref())
+    }
+}
+
+/// Picks the output surround/stereo layout for a decoded channel count.
+fn layout_for_channel_count(channels: u16) -> OpusLayout {
+    match channels {
+        6.. => OpusLayout::for_source(7, true),
+        5 => OpusLayout::for_source(7, false),
+        1 => OpusLayout::for_source(1, false),
+        _ => OpusLayout::stereo(),
+    }
+}
+
+/// Rewrites an [`Fmp4TrackConfig`] to describe the pure-Rust transcoded output stream
+/// (`Opus` + `dOps`, `mp4a` + `esds`, or lossless `fLaC` + `dfLa`).
+fn configure_transcoded_audio_track(
+    audio: &mut Fmp4TrackConfig,
+    source: &AudioSourceConfig,
+    layout: &OpusLayout,
+    output_codec: AudioOutputCodec,
+) {
+    let channels = u16::from(layout.channels);
+    audio.channels = channels;
+    audio.sample_rate = OPUS_SAMPLE_RATE;
+    audio.timescale = OPUS_SAMPLE_RATE;
+    match output_codec {
+        AudioOutputCodec::Opus => {
+            audio.codec = MkvCodec::Opus;
+            audio.codec_private = layout.dops();
+            audio.default_duration_ticks = OPUS_FRAME_SAMPLES as u32;
+        }
+        AudioOutputCodec::Aac => {
+            audio.codec = MkvCodec::Aac;
+            audio.codec_private = aac_lc_config_bytes(OPUS_SAMPLE_RATE, channels);
+            audio.default_duration_ticks = AAC_FRAME_SAMPLES as u32;
+        }
+        AudioOutputCodec::Flac => {
+            audio.codec = MkvCodec::Flac;
+            audio.codec_private =
+                flac_dfla_payload(OPUS_SAMPLE_RATE, channels, flac_bits_per_sample(source));
+            audio.default_duration_ticks = FLAC_BLOCK_SAMPLES as u32;
+        }
     }
 }
 

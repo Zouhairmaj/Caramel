@@ -13,6 +13,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use caramel_core::{CaramelError, HdrFormat, TrackKind};
+use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::dolby_vision::DvSanitizeConfig;
 use caramel_streamer::remux::hls::{
     HlsOptions, HlsSession, MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_media_session,
@@ -34,6 +35,11 @@ pub struct HlsQuery {
     /// (Chrome, Firefox). The video is never re-encoded.
     #[serde(default)]
     audio: Option<String>,
+    /// Target audio output codec for pure-Rust HLS transcoding: `opus` (default), `aac`
+    /// (universal AAC-LC `mp4a.40.2` for Apple TV / Safari / Tizen / webOS), or `flac`
+    /// (lossless `fLaC` + `dfLa` bridge for Hi-Fi / AVR clients).
+    #[serde(default)]
+    audio_codec: Option<String>,
     /// `1` / `true`: enable Night Mode / Clear Dialogue DSP (`CAR-89`) — center-boosted 2.0
     /// stereo downmix + soft-knee DRC + limiter in pure-Rust Opus. Video is never re-encoded.
     #[serde(default)]
@@ -72,6 +78,10 @@ impl HlsQuery {
         self.audio.as_deref() == Some("opus") || self.night_mode()
     }
 
+    fn audio_output_codec(&self) -> AudioOutputCodec {
+        AudioOutputCodec::from_query(self.audio_codec.as_deref()).unwrap_or_default()
+    }
+
     fn dv_mode(&self) -> DvHlsMode {
         DvHlsMode::from_query(
             self.dv.as_deref(),
@@ -99,35 +109,62 @@ fn playlist_response(playlist: String) -> Response {
 
 /// Appends an extra `key=value` query parameter to every playlist URI line (`media.m3u8`,
 /// `#EXT-X-MAP:URI="..."`, `#EXT-X-MEDIA:...,URI="..."`, `seg_N.m4s`), respecting any existing
-/// query string.
+/// query string and skipping URIs that already carry `key=`.
 fn append_playlist_query_param(playlist: String, param: &str) -> String {
+    let key_prefix = param
+        .split_once('=')
+        .map(|(k, _)| format!("{k}="))
+        .unwrap_or_default();
+    let uri_has_key = |uri: &str| -> bool {
+        if key_prefix.is_empty() {
+            return false;
+        }
+        uri.split_once('?').is_some_and(|(_, q)| {
+            q.split('&').any(|pair| {
+                pair.to_ascii_lowercase()
+                    .starts_with(&key_prefix.to_ascii_lowercase())
+            })
+        })
+    };
     let mut out = String::with_capacity(playlist.len() + 64);
     for line in playlist.lines() {
         if let Some(rest) = line.strip_prefix("#EXT-X-MAP:URI=\"")
             && let Some(uri) = rest.strip_suffix('"')
         {
-            let sep = if uri.contains('?') { '&' } else { '?' };
-            out.push_str("#EXT-X-MAP:URI=\"");
-            out.push_str(uri);
-            out.push(sep);
-            out.push_str(param);
-            out.push('"');
+            if uri_has_key(uri) {
+                out.push_str(line);
+            } else {
+                let sep = if uri.contains('?') { '&' } else { '?' };
+                out.push_str("#EXT-X-MAP:URI=\"");
+                out.push_str(uri);
+                out.push(sep);
+                out.push_str(param);
+                out.push('"');
+            }
         } else if line.starts_with("#EXT-X-MEDIA:")
             && let Some((before, after)) = line.split_once(",URI=\"")
             && let Some(uri) = after.strip_suffix('"')
         {
-            let sep = if uri.contains('?') { '&' } else { '?' };
-            out.push_str(before);
-            out.push_str(",URI=\"");
-            out.push_str(uri);
-            out.push(sep);
-            out.push_str(param);
-            out.push('"');
+            if uri_has_key(uri) {
+                out.push_str(line);
+            } else {
+                let sep = if uri.contains('?') { '&' } else { '?' };
+                out.push_str(before);
+                out.push_str(",URI=\"");
+                out.push_str(uri);
+                out.push(sep);
+                out.push_str(param);
+                out.push('"');
+            }
         } else if !line.starts_with('#') && !line.is_empty() {
-            let sep = if line.contains('?') { '&' } else { '?' };
-            out.push_str(line);
-            out.push(sep);
-            out.push_str(param);
+            if uri_has_key(line) {
+                out.push_str(line);
+            } else {
+                let sep = if line.contains('?') { '&' } else { '?' };
+                out.push_str(line);
+                out.push(sep);
+                out.push_str(param);
+            }
         } else {
             out.push_str(line);
         }
@@ -147,10 +184,12 @@ pub async fn hls_master(
     let dv_mode = query.dv_mode();
     let dts_core = query.dts_core_passthrough();
     let night_mode = query.night_mode();
+    let audio_output_codec = query.audio_output_codec();
     let session = resolve_or_open_session(
         &state,
         id,
         query.audio_to_opus(),
+        audio_output_codec,
         night_mode,
         query.audio_track,
         dv_mode,
@@ -163,6 +202,7 @@ pub async fn hls_master(
             media_id = %id,
             mode = "hls",
             audio_opus = query.audio_to_opus(),
+            audio_output_codec = ?audio_output_codec,
             night_mode,
             audio_track = ?query.audio_track,
             dv_mode = ?dv_mode,
@@ -189,6 +229,9 @@ pub async fn hls_master(
     if let Some(param) = dv_mode.query_param() {
         playlist = append_playlist_query_param(playlist, param);
     }
+    if let Some(param) = audio_output_codec.query_param() {
+        playlist = append_playlist_query_param(playlist, param);
+    }
     Ok(playlist_response(playlist))
 }
 
@@ -199,10 +242,12 @@ pub async fn hls_media(
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let dv_mode = query.dv_mode();
+    let audio_output_codec = query.audio_output_codec();
     let session = resolve_or_open_session(
         &state,
         id,
         query.audio_to_opus(),
+        audio_output_codec,
         query.night_mode(),
         query.audio_track,
         dv_mode,
@@ -211,12 +256,16 @@ pub async fn hls_media(
     .await?;
     let extra_track = query.audio_track.map(|idx| format!("audio_track={idx}"));
     let extra_dv = dv_mode.query_param();
-    if extra_track.is_some() || extra_dv.is_some() {
+    let extra_audio_codec = audio_output_codec.query_param();
+    if extra_track.is_some() || extra_dv.is_some() || extra_audio_codec.is_some() {
         let mut playlist = session.build_media_playlist("init.mp4", "");
         if let Some(param) = extra_track.as_deref() {
             playlist = append_playlist_query_param(playlist, param);
         }
         if let Some(param) = extra_dv {
+            playlist = append_playlist_query_param(playlist, param);
+        }
+        if let Some(param) = extra_audio_codec {
             playlist = append_playlist_query_param(playlist, param);
         }
         Ok(playlist_response(playlist))
@@ -235,6 +284,7 @@ pub async fn hls_init(
         &state,
         id,
         query.audio_to_opus(),
+        query.audio_output_codec(),
         query.night_mode(),
         query.audio_track,
         query.dv_mode(),
@@ -255,6 +305,7 @@ pub async fn hls_segment(
         &state,
         id,
         query.audio_to_opus(),
+        query.audio_output_codec(),
         query.night_mode(),
         query.audio_track,
         query.dv_mode(),
@@ -278,10 +329,12 @@ pub(crate) fn parse_segment_index(segment: &str) -> ApiResult<u32> {
         .map_err(|_| ApiError::bad_request(format!("invalid HLS segment index '{segment}'")))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_or_open_session(
     state: &AppState,
     id: Uuid,
     audio_to_opus: bool,
+    audio_output_codec: AudioOutputCodec,
     night_mode: bool,
     audio_track: Option<u32>,
     dv_mode: DvHlsMode,
@@ -385,6 +438,7 @@ pub(crate) async fn resolve_or_open_session(
         size_bytes: metadata.len(),
         modified_nanos,
         audio_to_opus: audio_to_opus || night_mode,
+        audio_output_codec,
         night_mode,
         audio_track,
         dv_mode: effective_dv_mode,
@@ -402,6 +456,7 @@ pub(crate) async fn resolve_or_open_session(
         convert_dv_p7_to_81: false,
         dv_sanitize,
         audio_to_opus: audio_to_opus || night_mode,
+        audio_output_codec,
         night_mode,
         audio_track,
         hdr10plus_to_dv81,

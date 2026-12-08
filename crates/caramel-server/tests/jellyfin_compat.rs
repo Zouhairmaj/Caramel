@@ -2583,3 +2583,191 @@ async fn jellyfin_12_language_filters_collections_and_new_fields() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn aac_51_night_mode_and_tv_device_profile_routes_to_aac_hls() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Seed a movie with H.264 + AAC 5.1 (6 channels) — unlocked by rusty_aac.
+    let now = Utc::now();
+    let movie_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_item(&MediaItem {
+            id: movie_id,
+            library_id: fx.movies_library,
+            kind: MediaKind::Movie,
+            title: "AAC 5.1 Night Mode Film".into(),
+            sort_title: "aac 5.1 night mode film".into(),
+            original_title: None,
+            year: Some(2026),
+            overview: None,
+            tagline: None,
+            runtime_seconds: Some(6000),
+            rating: None,
+            release_date: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            parent_id: None,
+            season_number: None,
+            episode_number: None,
+            added_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    let file_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_file(&MediaFile {
+            id: file_id,
+            media_item_id: movie_id,
+            path: "/media/aac51_night.mkv".into(),
+            size_bytes: 3_000_000_000,
+            container: "mkv".into(),
+            duration_seconds: Some(6000.0),
+            bitrate_bps: Some(4_000_000),
+            modified_at: now,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+    fx.db
+        .replace_media_tracks(
+            file_id,
+            &[
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 0,
+                    kind: TrackKind::Video,
+                    codec: "h264".into(),
+                    language: None,
+                    title: None,
+                    is_default: true,
+                    is_forced: false,
+                    width: Some(1920),
+                    height: Some(1080),
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: None,
+                    bitrate_bps: Some(3_500_000),
+                    atmos: false,
+                    external_path: None,
+                },
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 1,
+                    kind: TrackKind::Audio,
+                    codec: "aac".into(),
+                    language: Some("fre".into()),
+                    title: Some("French AAC 5.1".into()),
+                    is_default: true,
+                    is_forced: false,
+                    width: None,
+                    height: None,
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: Some(6),
+                    bitrate_bps: Some(384_000),
+                    atmos: false,
+                    external_path: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    // 1. AAC 5.1 movie now exposes the virtual Night Mode track (`Index: 1001`).
+    let info = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(movie_id)),
+        &token,
+    )
+    .await;
+    let streams = info["MediaSources"][0]["MediaStreams"].as_array().unwrap();
+    let virtual_stream = streams
+        .iter()
+        .find(|s| s["Index"] == 1001)
+        .expect("AAC 5.1 movie must expose virtual Night Mode track 1001");
+    assert_eq!(virtual_stream["Channels"], 2);
+    assert_eq!(virtual_stream["DisplayTitle"], "FRE — Mode Nuit (2.0)");
+
+    // 2. A TV client (Apple TV / Safari / Tizen / webOS) whose DeviceProfile lists `aac` without
+    //    `opus` automatically receives `&audio_codec=aac` on Night Mode HLS.
+    let tv_profile = json!({
+        "AudioStreamIndex": 1001,
+        "DeviceProfile": {
+            "TranscodingProfiles": [
+                {
+                    "Type": "Video",
+                    "Protocol": "hls",
+                    "Container": "mp4",
+                    "VideoCodec": "hevc,h264",
+                    "AudioCodec": "aac,ac3,eac3"
+                }
+            ]
+        }
+    });
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(movie_id)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tv_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let tv_url = tv_info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        tv_url.contains("&audio_track=1&night=1&audio_codec=aac"),
+        "expected &audio_codec=aac for AAC-only TV profile: {tv_url}"
+    );
+
+    // 3. A client whose DeviceProfile supports both `aac` and `opus` keeps the default Opus output.
+    let opus_profile = json!({
+        "AudioStreamIndex": 1001,
+        "DeviceProfile": {
+            "TranscodingProfiles": [
+                {
+                    "Type": "Video",
+                    "Protocol": "hls",
+                    "Container": "mp4",
+                    "VideoCodec": "hevc,h264",
+                    "AudioCodec": "opus,aac"
+                }
+            ]
+        }
+    });
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(movie_id)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(opus_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let opus_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let opus_url = opus_info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        opus_url.contains("&audio_track=1&night=1") && !opus_url.contains("audio_codec=aac"),
+        "expected default Opus (no audio_codec=aac) when client supports opus: {opus_url}"
+    );
+}

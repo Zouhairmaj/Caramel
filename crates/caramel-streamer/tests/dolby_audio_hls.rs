@@ -602,11 +602,11 @@ fn aac_stereo_night_mode_outputs_stereo_opus_with_clean_decode() {
     assert_eq!(remuxed["channels"], 2, "ffprobe: {remuxed}");
     assert_decodes_cleanly(&out);
 
-    // AAC 5.1 is honestly reported as not eligible (Symphonia AAC-LC supports 1–2 ch).
+    // AAC 5.1 is now eligible for Night Mode (rusty_aac decodes 1..=8 ch AAC-LC / HE-AAC).
     let mkv_51 = dir.path().join("aac_51.mkv");
     generate_audio_mkv(&mkv_51, "aac", 48_000, 6, 2);
     let session_51 = HlsSession::open(&mkv_51).unwrap();
-    assert!(!session_51.supports_night_mode());
+    assert!(session_51.supports_night_mode());
 }
 
 #[test]
