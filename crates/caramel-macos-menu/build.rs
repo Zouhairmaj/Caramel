@@ -20,7 +20,7 @@ fn main() {
         Ok("x86_64") => "x86_64",
         other => panic!("unsupported macOS architecture: {other:?}"),
     };
-    let min_os = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "11.0".to_owned());
+    let min_os = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "12.0".to_owned());
     let profile_release = env::var("PROFILE").as_deref() == Ok("release");
 
     let sdk = xcrun(&["--sdk", "macosx", "--show-sdk-path"]);

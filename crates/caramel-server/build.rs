@@ -12,10 +12,10 @@ fn main() {
 
     println!("cargo:rerun-if-changed={}", dist_dir.display());
 
-    // macOS menu (crate caramel-macos-menu): the Swift code built for macOS 11 links
-    // Swift Concurrency as `@rpath/libswift_Concurrency.dylib` (it only joined the system
-    // in macOS 12). Without this rpath it is never loaded and the first SwiftUI switch
-    // jumps to a null pointer. Only a binary's own build script can add it.
+    // macOS menu (crate caramel-macos-menu): the Swift code links Swift Concurrency as
+    // `@rpath/libswift_Concurrency.dylib`. Without this rpath it is never loaded and the
+    // first SwiftUI switch jumps to a null pointer. It ships with macOS 12+, hence the
+    // macOS 12 minimum. Only a binary's own build script can add the rpath.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
         && std::env::var_os("CARGO_FEATURE_TRAY").is_some()
     {
