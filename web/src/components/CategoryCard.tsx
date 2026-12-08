@@ -10,7 +10,7 @@ import { getMediaPosterUrl } from '@/lib/viewModel';
 
 interface CategoryCardProps {
   category: Category;
-  /** `titles`: "87 titles" (Home). `split`: "31 movies · 14 series". */
+  /** `titles`: "87 titles" (Collections). `split`: "31 movies · 14 series". */
   label?: 'titles' | 'split';
   /** Tab to open on the category page (Movies / TV Shows pages keep their type). */
   tab?: CategoryTab;
