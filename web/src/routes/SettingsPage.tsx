@@ -228,7 +228,7 @@ export function SettingsPage() {
   ).filter((tab) => isAdmin || !adminOnlyTabs.includes(tab.id));
 
   return (
-    <div className="min-h-screen bg-[#141110] pt-[104px] pb-24">
+    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-24">
       <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
         <h1 className="text-[32px] leading-tight font-bold tracking-[-0.8px] text-white">
           Settings

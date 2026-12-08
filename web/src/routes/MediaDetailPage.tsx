@@ -211,7 +211,7 @@ export function MediaDetailPage() {
         <div className="relative flex w-full px-6 md:px-12">
           {/* Title block centred vertically between the navbar and the cast overlap; the hero
               grows instead of clipping when the content is taller (small screens). */}
-          <div className="flex max-w-[640px] flex-col items-start justify-center pt-[96px] pb-[72px]">
+          <div className="flex max-w-[640px] flex-col items-start justify-center pt-[144px] md:pt-[96px] pb-[72px]">
             <HeroTitle title={media.title} logoUrl={getMediaLogoUrl(media)} size="detail" />
 
             <p className="mt-3.5 text-[14px] text-white/65">{metaLine}</p>
