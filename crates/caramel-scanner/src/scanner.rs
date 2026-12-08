@@ -517,13 +517,24 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
 /// The date a file was added to the library, as Jellyfin dates it (`DateCreated`, from the
 /// file's creation time by default): the creation (birth) time on disk, else the last change
 /// when the file system does not keep one. A date in the future (wrong clock on the machine
-/// that copied the file) is clamped to `now`.
+/// that copied the file) is clamped to `now`. A date before [`EARLIEST_ADDED_AT`] (1970 from
+/// an archive, an upload date kept by a downloader) says nothing about when the file arrived:
+/// `now` is returned, which never moves a stored date (dates only move back, see
+/// `Database::sync_added_dates`).
 fn file_added_at(meta: &std::fs::Metadata, now: DateTime<Utc>) -> DateTime<Utc> {
+    let plausible = |at: SystemTime| {
+        let at = system_time_to_utc_micros(at);
+        (at.timestamp() >= EARLIEST_ADDED_AT).then_some(at)
+    };
     meta.created()
-        .or_else(|_| meta.modified())
-        .map(system_time_to_utc_micros)
+        .ok()
+        .and_then(plausible)
+        .or_else(|| meta.modified().ok().and_then(plausible))
         .map_or(now, |at| at.min(now))
 }
+
+/// 1 January 2000, UTC: no file of a media library arrived on its server before that.
+const EARLIEST_ADDED_AT: i64 = 946_684_800;
 
 fn system_time_to_utc_micros(st: SystemTime) -> DateTime<Utc> {
     DateTime::<Utc>::from(st).trunc_subsecs(6)
