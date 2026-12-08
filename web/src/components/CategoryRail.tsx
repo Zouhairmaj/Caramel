@@ -8,7 +8,7 @@ interface CategoryRailProps {
   subtitle: string;
   /** `titles` on Home and Collections (movies and series mixed), `split` elsewhere. */
   label?: 'titles' | 'split';
-  /** On Movies / TV Shows: See All and the cards keep that type. */
+  /** Optional: See All and the cards keep that type (movies or series only). */
   tab?: CategoryTab;
   /** `grid` wraps the cards onto several lines (Collections); `row` scrolls sideways (Home). */
   layout?: 'grid' | 'row';

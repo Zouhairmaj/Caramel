@@ -29,7 +29,6 @@ export function CatalogPage({ type }: CatalogPageProps) {
       .map(([g]) => g);
   }, [items]);
 
-
   const filterChips = useMemo(
     () => ['All', 'Unwatched', 'In Progress', '4K Dolby Vision', ...topGenres],
     [topGenres],
