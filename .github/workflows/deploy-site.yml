@@ -7,8 +7,17 @@ name: Deploy site
 #   changement quand main est avancé jusqu'à beta sans merge commit ;
 # - à la main depuis l'onglet Actions (workflow_dispatch).
 #
-# Secrets nécessaires : CLOUDFLARE_API_TOKEN (modèle « Edit Cloudflare Workers »
-# limité au compte Caramel et à la zone caramel.video) et CLOUDFLARE_ACCOUNT_ID.
+# Secret nécessaire : CLOUDFLARE_API_TOKEN (modèle « Edit Cloudflare Workers »
+# limité au compte UXS, + Zone:Read et DNS:Edit sur caramel.video pour les
+# custom domains). L'ID de compte est dans site/wrangler.jsonc.
+#
+# Bon à savoir :
+# - workflow_run et le bouton manuel ne marchent qu'une fois ce fichier sur main
+#   (branche par défaut du dépôt) : rien ne se passe avant le prochain « Passer en prod ».
+# - beta et main déploient le même site de prod : c'est voulu, le site sert aussi
+#   les bêtas (/install, synology.ts) et main n'est jamais en avance sur beta.
+# - si un autre job de Release échoue (spk, macos…), pas de déploiement : relancer
+#   à la main depuis l'onglet Actions.
 
 on:
   workflow_run:
@@ -62,6 +71,5 @@ jobs:
         working-directory: site
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
         run: pnpm run deploy
