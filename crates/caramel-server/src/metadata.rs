@@ -866,7 +866,7 @@ async fn backfill_release_date(
             MediaKind::Movie => client.get_movie(tmdb_id).await.map(|d| d.release_date),
             _ => client.get_tv(tmdb_id).await.map(|d| d.release_date),
         };
-        match lookup {
+        match tmdb_date_answer(lookup) {
             Ok(found) => date = found,
             Err(err) => {
                 *tmdb_reachable = false;
@@ -893,6 +893,16 @@ async fn backfill_release_date(
             warn!(media_id = %item.id, error = %err, "failed to save release date");
             false
         }
+    }
+}
+
+/// Sort a TMDB release-date lookup into an answer (`Ok`, possibly without a date) or a
+/// failure that means TMDB is unreachable for now (`Err`). A 404 (title removed from TMDB,
+/// wrong id) is an answer without a date: it must not stop the backfill of later titles.
+fn tmdb_date_answer<T>(lookup: CaramelResult<Option<T>>) -> CaramelResult<Option<T>> {
+    match lookup {
+        Err(CaramelError::NotFound(_)) => Ok(None),
+        other => other,
     }
 }
 
@@ -1255,6 +1265,24 @@ async fn persist_resolved_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmdb_404_is_an_answer_without_date_but_other_errors_mean_unreachable() {
+        let not_found: CaramelResult<Option<String>> =
+            Err(CaramelError::NotFound("tmdb 404".into()));
+        assert!(matches!(tmdb_date_answer(not_found), Ok(None)));
+
+        let found: CaramelResult<Option<String>> = Ok(Some("2010-09-25".into()));
+        assert_eq!(
+            tmdb_date_answer(found).unwrap().as_deref(),
+            Some("2010-09-25")
+        );
+
+        let network: CaramelResult<Option<String>> = Err(CaramelError::Internal(
+            "TMDB request failed: timeout".into(),
+        ));
+        assert!(tmdb_date_answer(network).is_err());
+    }
     use uuid::Uuid;
 
     #[test]
