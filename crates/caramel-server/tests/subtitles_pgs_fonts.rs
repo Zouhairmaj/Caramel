@@ -553,4 +553,45 @@ async fn serves_embedded_fonts_pgs_and_ass_over_http() {
     let ass_text = String::from_utf8(body).unwrap();
     assert!(ass_text.contains("[Script Info]"));
     assert!(ass_text.contains("Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,Hello ASS"));
+
+    // 9. Both whole tracks were kept on disk: the film is not read through again.
+    let kept_dir = tmp.path().join("artwork").join("cache").join("subtitles");
+    let kept: Vec<_> = fs::read_dir(&kept_dir)
+        .expect("extractions are kept")
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(kept.len(), 2, "kept: {kept:?}");
+    let kept_ass = kept
+        .iter()
+        .find(|path| path.extension().is_some_and(|ext| ext == "ass"))
+        .expect("the script");
+    assert_eq!(fs::read_to_string(kept_ass).unwrap(), ass_text);
+    // Proof that the next answer comes from the kept file, not from the film.
+    fs::write(kept_ass, "kept on disk").unwrap();
+    let ass_uri = format!("/api/v1/media/{media_id}/subtitles/{ass_track_id}.ass");
+    let (status, _, body) = send_req(&app, Method::GET, &ass_uri, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"kept on disk");
+
+    // 10. A player that already has the track is told so without any file being read.
+    let etag = headers.get(header::ETAG).expect("an ETag").clone();
+    let request = Request::builder()
+        .uri(&ass_uri)
+        .header(header::COOKIE, &cookie)
+        .header(header::IF_NONE_MATCH, etag)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+    // 11. A replaced film file (other size) never gets the old extraction.
+    let mut replaced = fs::read(&mkv_path).unwrap();
+    replaced.extend_from_slice(&[0xEC, 0x80]); // an empty EBML Void element
+    fs::write(&mkv_path, replaced).unwrap();
+    let (status, new_headers, body) =
+        send_req(&app, Method::GET, &ass_uri, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(new_headers.get(header::ETAG), headers.get(header::ETAG));
+    assert_eq!(String::from_utf8(body).unwrap(), ass_text);
 }

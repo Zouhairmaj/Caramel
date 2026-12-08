@@ -8,15 +8,16 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use caramel_core::TrackKind;
+use caramel_core::{CaramelResult, TrackKind};
 use caramel_streamer::{
     SubtitleCue, list_embedded_fonts as read_mkv_fonts, read_ass_subtitle_script,
     read_embedded_font, read_external_subtitle_cues, read_pgs_subtitle_cues, read_pgs_sup_stream,
@@ -381,68 +382,203 @@ pub async fn serve_embedded_font(
         .map_err(|err| ApiError::internal(format!("failed to build font response: {err}")))
 }
 
+/// Most disk the whole-track extractions may take under `<data_dir>/cache/subtitles`.
+/// A film's `.ass` script weighs tens of kilobytes, a Blu-ray PGS track tens of megabytes.
+const SUBTITLE_FILE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A whole subtitle track taken out of a film, and the name it is kept under.
+struct ExtractedTrack {
+    /// Changes whenever the film file or the track does: also the `ETag` of the answer.
+    name: String,
+    bytes: Vec<u8>,
+}
+
+/// Name of the cached extraction of one track: the track, and the size and date of the
+/// film file it was read from (a replaced file never matches an old extraction).
+async fn extraction_name(source: &Path, track_id: Uuid, ext: &str) -> ApiResult<String> {
+    let metadata = tokio::fs::metadata(source).await.map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            ApiError::not_found("media file not found on disk")
+        } else {
+            ApiError::internal(format!("failed to stat media file: {err}"))
+        }
+    })?;
+    let modified_secs = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    Ok(format!(
+        "{track_id}-{modified_secs}-{}.{ext}",
+        metadata.len()
+    ))
+}
+
+/// The whole track `name`, from `<data_dir>/cache/subtitles` when it was extracted before.
+///
+/// Taking a whole track out of a film means reading through the film (subtitles are
+/// spread between the pictures): minutes on a NAS for a Blu-ray remux, and it used to be
+/// done again each time the track was picked. It is now done once, one film at a time,
+/// and to its end even if the player stops waiting, so the next try finds it ready.
+async fn extracted_track(
+    state: &AppState,
+    name: String,
+    extract: impl FnOnce() -> CaramelResult<Option<Vec<u8>>> + Send + 'static,
+) -> ApiResult<Option<ExtractedTrack>> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    let dir = state.cache_dir().join("subtitles");
+    let cached = dir.join(&name);
+    if let Some(bytes) = read_kept_extraction(cached.clone()).await {
+        return Ok(Some(ExtractedTrack { name, bytes }));
+    }
+
+    let bytes = tokio::spawn(async move {
+        let _turn = TURN.lock().await;
+        // Someone else may have extracted it while this request waited its turn.
+        if let Some(bytes) = read_kept_extraction(cached.clone()).await {
+            return Ok(Some(bytes));
+        }
+        tokio::task::spawn_blocking(move || {
+            let Some(bytes) = extract()? else {
+                return Ok(None);
+            };
+            keep_extraction(&dir, &cached, &bytes);
+            Ok(Some(bytes))
+        })
+        .await
+        .map_err(|err| caramel_core::CaramelError::Internal(format!("task panicked: {err}")))?
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("subtitle task failed: {err}")))?
+    .map_err(|err: caramel_core::CaramelError| {
+        ApiError::internal(format!("failed to read subtitle track: {err}"))
+    })?;
+    Ok(bytes.map(|bytes| ExtractedTrack { name, bytes }))
+}
+
+/// Reads a kept extraction and marks it as just used (the oldest ones are dropped first).
+async fn read_kept_extraction(path: PathBuf) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).ok()?;
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        Some(bytes)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Best effort: an extraction that cannot be written is simply done again next time.
+fn keep_extraction(dir: &Path, path: &Path, bytes: &[u8]) {
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    prune_extractions(dir, SUBTITLE_FILE_CACHE_MAX_BYTES, path);
+}
+
+/// Drops the extractions used longest ago until the folder fits in `max_bytes`. Never
+/// drops `keep` (the one just written).
+fn prune_extractions(dir: &Path, max_bytes: u64, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            meta.is_file().then(|| {
+                (
+                    entry.path(),
+                    meta.len(),
+                    meta.modified().unwrap_or(UNIX_EPOCH),
+                )
+            })
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+    files.sort_by_key(|(_, _, used)| *used);
+    for (path, size, _) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if path != keep && std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// Whether `If-None-Match` names the extraction `name`.
+fn names_extraction(headers: &HeaderMap, name: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|tag| tag.trim().trim_start_matches("W/").trim_matches('"') == name)
+}
+
 /// `GET /api/v1/media/{id}/subtitles/{track_id}.sup` and `.ass`
 pub async fn media_subtitle_file(
     State(state): State<AppState>,
     AxumPath((media_id, track_spec)): AxumPath<(Uuid, String)>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
-    if let Some(id_str) = track_spec.strip_suffix(".sup") {
-        let track_id = Uuid::parse_str(id_str)
-            .map_err(|_| ApiError::bad_request("invalid subtitle track id"))?;
-        let (path, ordinal) = resolve_media_subtitle_track(&state, media_id, track_id).await?;
-        let sup = tokio::task::spawn_blocking(move || read_pgs_sup_stream(&path, ordinal))
-            .await
-            .map_err(|err| ApiError::internal(format!("pgs task panicked: {err}")))?
-            .map_err(|err| ApiError::internal(format!("failed to read PGS stream: {err}")))?
-            .ok_or_else(|| ApiError {
-                status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                code: "unsupported_subtitle",
-                message: "subtitle track is not Blu-ray PGS".into(),
-            })?;
+    let (id_str, ext, content_type, what) = if let Some(id) = track_spec.strip_suffix(".sup") {
+        (id, "sup", "application/octet-stream", "Blu-ray PGS")
+    } else if let Some(id) = track_spec.strip_suffix(".ass") {
+        (id, "ass", "text/x-ssa; charset=utf-8", "ASS/SSA")
+    } else {
+        return Err(ApiError::not_found("unsupported subtitle file extension"));
+    };
+    let track_id =
+        Uuid::parse_str(id_str).map_err(|_| ApiError::bad_request("invalid subtitle track id"))?;
+    let (path, ordinal) = resolve_media_subtitle_track(&state, media_id, track_id).await?;
+    let name = extraction_name(&path, track_id, ext).await?;
 
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            )
+    let respond = |status: StatusCode, name: &str, body: Body| {
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
             .header(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("private, max-age=3600"),
             )
-            .body(Body::from(sup))
-            .map_err(|err| ApiError::internal(format!("failed to build PGS response: {err}")));
+            .header(header::ETAG, format!("\"{name}\""))
+            .body(body)
+            .map_err(|err| ApiError::internal(format!("failed to build subtitle response: {err}")))
+    };
+    // The name says which file and which track: a browser that already has it keeps it.
+    if names_extraction(&headers, &name) {
+        return respond(StatusCode::NOT_MODIFIED, &name, Body::empty());
     }
 
-    if let Some(id_str) = track_spec.strip_suffix(".ass") {
-        let track_id = Uuid::parse_str(id_str)
-            .map_err(|_| ApiError::bad_request("invalid subtitle track id"))?;
-        let (path, ordinal) = resolve_media_subtitle_track(&state, media_id, track_id).await?;
-        let script = tokio::task::spawn_blocking(move || read_ass_subtitle_script(&path, ordinal))
-            .await
-            .map_err(|err| ApiError::internal(format!("ass task panicked: {err}")))?
-            .map_err(|err| ApiError::internal(format!("failed to read ASS script: {err}")))?
-            .ok_or_else(|| ApiError {
-                status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                code: "unsupported_subtitle",
-                message: "subtitle track is not ASS/SSA".into(),
-            })?;
-
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/x-ssa; charset=utf-8"),
-            )
-            .header(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=3600"),
-            )
-            .body(Body::from(script))
-            .map_err(|err| ApiError::internal(format!("failed to build ASS response: {err}")));
-    }
-
-    Err(ApiError::not_found("unsupported subtitle file extension"))
+    let track = if ext == "sup" {
+        extracted_track(&state, name, move || read_pgs_sup_stream(&path, ordinal)).await?
+    } else {
+        extracted_track(&state, name, move || {
+            Ok(read_ass_subtitle_script(&path, ordinal)?.map(String::into_bytes))
+        })
+        .await?
+    };
+    let track = track.ok_or_else(|| ApiError {
+        status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        code: "unsupported_subtitle",
+        message: format!("subtitle track is not {what}"),
+    })?;
+    respond(StatusCode::OK, &track.name, Body::from(track.bytes))
 }
 
 /// `GET /api/v1/media/{id}/subtitles/{track_id}/pgs`
@@ -513,6 +649,52 @@ mod tests {
             end_ms: 2_500,
             text: text.to_owned(),
         }]
+    }
+
+    #[test]
+    fn extractions_used_longest_ago_go_first_and_the_new_one_stays() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let write = |name: &str, used_secs: u64| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, vec![0u8; 1_000]).expect("write");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_secs(used_secs)))
+                .expect("date");
+            path
+        };
+        let oldest = write("a.ass", 100);
+        let middle = write("b.sup", 200);
+        let newest = write("c.ass", 300);
+        // Just written, although its date says otherwise: never dropped.
+        let just_written = write("d.sup", 50);
+
+        prune_extractions(dir.path(), 2_500, &just_written);
+        assert!(!oldest.exists());
+        assert!(!middle.exists(), "three files do not fit in 2 500 bytes");
+        assert!(newest.exists());
+        assert!(just_written.exists());
+
+        prune_extractions(dir.path(), 10_000, &just_written);
+        assert!(newest.exists(), "nothing goes while everything fits");
+    }
+
+    #[test]
+    fn a_browser_that_has_the_track_is_recognised_by_its_name() {
+        let with = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static(value));
+            headers
+        };
+        let name = "0b0e-170-42.ass";
+        assert!(names_extraction(&with("\"0b0e-170-42.ass\""), name));
+        assert!(names_extraction(
+            &with("\"other\", W/\"0b0e-170-42.ass\""),
+            name
+        ));
+        assert!(!names_extraction(&with("\"0b0e-171-42.ass\""), name));
+        assert!(!names_extraction(&HeaderMap::new(), name));
     }
 
     #[test]

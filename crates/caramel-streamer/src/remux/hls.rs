@@ -2,7 +2,6 @@
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use caramel_core::{CaramelError, CaramelResult, MkvCuePoint};
+use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackedReader};
 
 use crate::path::resolve_safe_media_path;
 use crate::remux::ac3::{Ac3Config, parse_access_unit};
@@ -449,7 +448,7 @@ impl HlsSession {
                 CaramelError::Validation("video track has no readable frames".into())
             })?;
             let file = File::open(path)?;
-            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mut reader = TrackedReader::with_capacity(64 * 1024, file);
             // Five seconds from the first key frame, wherever the film's clock starts (a cut
             // or recorded file can begin minutes after zero).
             let (probe_offset, probe_start_ms) = first_cue(&index).unwrap_or((offset, 0));
@@ -925,7 +924,7 @@ impl HlsSession {
             .filter(|n| Some(*n) != opus_track && Some(*n) != video_transcode_track)
             .collect();
         let file = File::open(&self.path)?;
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut reader = TrackedReader::with_capacity(64 * 1024, file);
 
         let mut frames = self.index.read_frames(
             &mut reader,
@@ -1054,7 +1053,7 @@ fn probe_first_dts_access_unit(
     let first = segments.first()?;
     let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let frames = index
         .read_frames(
             &mut reader,
@@ -1080,7 +1079,7 @@ fn probe_first_frame_pts(
     let first = segments.first()?;
     let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let frames = index
         .read_frames(
             &mut reader,
@@ -1104,7 +1103,7 @@ fn probe_first_ac3_access_unit(
     let first = segments.first()?;
     let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let frames = index
         .read_frames(
             &mut reader,
@@ -1141,7 +1140,7 @@ fn vp9_vpcc_from_first_keyframe(
 ) -> Option<Vec<u8>> {
     let offset = index.first_cluster_offset()?;
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     // Segment 0 starts on a key frame: one second from it is enough to find one, wherever
     // the film's clock starts.
     let (offset, start_ms) = first_cue(index).unwrap_or((offset, 0));
@@ -1185,7 +1184,7 @@ fn hdr10plus_to_dv_setup(
 
     let offset = index.first_cluster_offset()?;
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let frames = index
         .read_frames(&mut reader, offset, 0, 2_000, &[video.track_number])
         .ok()?;

@@ -12,12 +12,11 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use caramel_core::{CaramelResult, TrackKind};
+use caramel_core::{CaramelResult, TrackKind, TrackedReader};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use libpgs::pgs::{
@@ -93,7 +92,7 @@ pub fn read_text_subtitle_cues(
             _ => return Ok(None),
         };
         let file = File::open(path)?;
-        let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+        let mut reader = TrackedReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
         let samples =
             index.read_sparse_blocks(&mut reader, track.track_number, start_ms, end_ms)?;
         (format, samples)
@@ -424,7 +423,7 @@ pub fn read_ass_subtitle_script(path: &Path, ordinal: usize) -> CaramelResult<Op
     }
 
     let file = File::open(path)?;
-    let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+    let mut reader = TrackedReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
     let samples = index.read_sparse_blocks(&mut reader, track.track_number, 0, u64::MAX)?;
 
     let header = String::from_utf8_lossy(&track.codec_private)
@@ -550,7 +549,7 @@ fn scan_embedded_fonts(
 ) -> CaramelResult<(Vec<EmbeddedFont>, Option<Vec<u8>>)> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let attachments = parse_mkv_attachments(&mut reader, size)?;
 
     let mut fonts = Vec::new();
@@ -795,7 +794,7 @@ fn read_pgs_blocks(
     }
 
     let file = File::open(path)?;
-    let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+    let mut reader = TrackedReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
     let blocks = index.read_sparse_blocks(&mut reader, track.track_number, start_ms, end_ms)?;
     Ok(Some(blocks))
 }

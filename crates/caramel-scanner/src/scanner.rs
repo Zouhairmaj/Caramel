@@ -243,90 +243,106 @@ pub async fn scan_library_with_progress(
         }
     }
 
-    // 4. Parse filenames & probe headers in parallel with rayon (skip when nothing changed)
+    // 4. Parse filenames & probe headers, a batch of files at a time (skip when nothing
+    //    changed), and 5. persist each batch before the next one is read.
     if !pending.is_empty() {
-        let root_for_parse = root.clone();
-        let progress_for_probe = progress.clone();
-        let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
-            pending
-                .into_par_iter()
-                .map(|item| {
-                    let Some(p) = progress_for_probe.as_deref() else {
-                        return process_candidate(&root_for_parse, item);
-                    };
-                    p.set_current(&item.file.path);
-                    let outcome = process_candidate(&root_for_parse, item);
-                    match &outcome {
-                        ProbeOutcome::Unrecognized(_) => {
-                            p.unrecognized_files.fetch_add(1, Ordering::Relaxed);
-                        }
-                        ProbeOutcome::Error(_) => {
-                            p.failed_files.fetch_add(1, Ordering::Relaxed);
-                        }
-                        ProbeOutcome::Ready(_) => {}
-                    }
-                    p.processed_files.fetch_add(1, Ordering::Relaxed);
-                    outcome
-                })
-                .collect()
-        })
-        .await
-        .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
-
-        // 5. Persist probed files and tracks into SQLite (only load CatalogIndex if needed)
+        // Files of one folder sit next to each other on a disk: read in path order, the
+        // head of a mechanical drive moves less than in the order the walk found them.
+        pending.sort_by(|a, b| a.file.path.cmp(&b.file.path));
+        let pool = probe_pool()?;
+        // Only load the CatalogIndex if something is persisted.
         let mut catalog: Option<CatalogIndex> = None;
+        let mut pending = pending.into_iter();
 
-        for outcome in outcomes {
-            match outcome {
-                ProbeOutcome::Unrecognized(path) => {
-                    debug!(path = %path.display(), "skipping unrecognized media file");
-                    report.unrecognized.push(path);
-                }
-                ProbeOutcome::Error(msg) => {
-                    warn!(error = %msg, "failed to probe media file");
-                    report.errors.push(msg);
-                }
-                ProbeOutcome::Ready(ready) => {
-                    let catalog_ref = match catalog.as_mut() {
-                        Some(c) => c,
-                        None => {
-                            let loaded =
-                                CatalogIndex::load(db, library.id, &root, &existing_files_vec)
-                                    .await?;
-                            catalog.insert(loaded)
-                        }
-                    };
-                    let ReadyProbe {
-                        file,
-                        existing_file_id,
-                        existing_created_at,
-                        parsed,
-                        probe,
-                    } = *ready;
-                    let is_update = existing_file_id.is_some();
-                    match persist_probed_file(
-                        db,
-                        catalog_ref,
-                        library.id,
-                        &file,
-                        existing_file_id,
-                        existing_created_at,
-                        &parsed,
-                        &probe,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            if is_update {
-                                report.updated += 1;
-                            } else {
-                                report.added += 1;
+        loop {
+            let batch: Vec<PendingProbe> = pending.by_ref().take(PROBE_BATCH_FILES).collect();
+            if batch.is_empty() {
+                break;
+            }
+            let root_for_parse = root.clone();
+            let progress_for_probe = progress.clone();
+            let pool = Arc::clone(&pool);
+            let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
+                pool.install(|| {
+                    batch
+                        .into_par_iter()
+                        .map(|item| {
+                            let Some(p) = progress_for_probe.as_deref() else {
+                                return process_candidate(&root_for_parse, item);
+                            };
+                            p.set_current(&item.file.path);
+                            let outcome = process_candidate(&root_for_parse, item);
+                            match &outcome {
+                                ProbeOutcome::Unrecognized(_) => {
+                                    p.unrecognized_files.fetch_add(1, Ordering::Relaxed);
+                                }
+                                ProbeOutcome::Error(_) => {
+                                    p.failed_files.fetch_add(1, Ordering::Relaxed);
+                                }
+                                ProbeOutcome::Ready(_) => {}
                             }
-                        }
-                        Err(err) => {
-                            let msg = format!("failed to persist {}: {err}", file.path.display());
-                            warn!(error = %msg);
-                            report.errors.push(msg);
+                            p.processed_files.fetch_add(1, Ordering::Relaxed);
+                            outcome
+                        })
+                        .collect()
+                })
+            })
+            .await
+            .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
+
+            for outcome in outcomes {
+                match outcome {
+                    ProbeOutcome::Unrecognized(path) => {
+                        debug!(path = %path.display(), "skipping unrecognized media file");
+                        report.unrecognized.push(path);
+                    }
+                    ProbeOutcome::Error(msg) => {
+                        warn!(error = %msg, "failed to probe media file");
+                        report.errors.push(msg);
+                    }
+                    ProbeOutcome::Ready(ready) => {
+                        let catalog_ref = match catalog.as_mut() {
+                            Some(c) => c,
+                            None => {
+                                let loaded =
+                                    CatalogIndex::load(db, library.id, &root, &existing_files_vec)
+                                        .await?;
+                                catalog.insert(loaded)
+                            }
+                        };
+                        let ReadyProbe {
+                            file,
+                            existing_file_id,
+                            existing_created_at,
+                            parsed,
+                            probe,
+                        } = *ready;
+                        let is_update = existing_file_id.is_some();
+                        match persist_probed_file(
+                            db,
+                            catalog_ref,
+                            library.id,
+                            &file,
+                            existing_file_id,
+                            existing_created_at,
+                            &parsed,
+                            &probe,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                if is_update {
+                                    report.updated += 1;
+                                } else {
+                                    report.added += 1;
+                                }
+                            }
+                            Err(err) => {
+                                let msg =
+                                    format!("failed to persist {}: {err}", file.path.display());
+                                warn!(error = %msg);
+                                report.errors.push(msg);
+                            }
                         }
                     }
                 }
@@ -357,6 +373,45 @@ pub async fn scan_library_with_progress(
 
     report.duration_ms = started.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+/// Files probed, then persisted, before the next ones are read. A first scan of a big
+/// library used to keep the probe result of every file in memory until the last one was
+/// read, and nothing showed in the app before that.
+const PROBE_BATCH_FILES: usize = 64;
+
+/// How many files are probed at once: `CARAMEL_SCAN_PROBE_THREADS`, or half the cores
+/// (between 1 and 4). A probe reads a few places of a file: more readers than that only
+/// make the head of a mechanical drive jump between files, and a scan must leave cores
+/// to whoever is watching a film.
+fn probe_threads() -> usize {
+    std::env::var("CARAMEL_SCAN_PROBE_THREADS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .map_or_else(
+            || {
+                let cores = std::thread::available_parallelism().map_or(2, usize::from);
+                (cores / 2).clamp(1, 4)
+            },
+            |n| n.min(32),
+        )
+}
+
+/// The scanner's own small thread pool, apart from rayon's global one (as wide as the
+/// machine, and shared with the video conversions).
+fn probe_pool() -> CaramelResult<Arc<rayon::ThreadPool>> {
+    static POOL: OnceLock<Option<Arc<rayon::ThreadPool>>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(probe_threads())
+            .thread_name(|i| format!("caramel-probe-{i}"))
+            .build()
+            .map(Arc::new)
+            .ok()
+    })
+    .clone()
+    .ok_or_else(|| CaramelError::Internal("failed to start the scanner's probe threads".into()))
 }
 
 /// Return the per-library async mutex shared by [`scan_library`] and metadata enrichment.

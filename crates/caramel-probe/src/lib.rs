@@ -8,10 +8,10 @@ pub mod mkv;
 pub mod mp4;
 
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use caramel_core::{CaramelError, CaramelResult, HdrFormat, MkvCuePoint, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, HdrFormat, MkvCuePoint, TrackKind, TrackedReader};
 use serde::{Deserialize, Serialize};
 
 /// Recognized media container based on magic bytes or extension.
@@ -123,7 +123,9 @@ pub struct ProbedTrack {
 pub fn probe_file(path: &Path) -> CaramelResult<ProbeResult> {
     let file = File::open(path)?;
     let size_bytes = file.metadata()?.len();
-    let mut reader = BufReader::new(file);
+    // The parsers ask their position before every element: counted in memory, not by a
+    // system call each time (see `TrackedReader`).
+    let mut reader = TrackedReader::new(file);
     probe_reader_with_size(&mut reader, size_bytes)
 }
 

@@ -5,10 +5,10 @@
 //! `Cues` element, falls back cleanly to Cluster-by-Cluster header scanning.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackKind, TrackedReader};
 
 // Top-level & Segment EBML IDs
 const ID_EBML: u32 = 0x1A45_DFA3;
@@ -307,7 +307,7 @@ impl MkvIndex {
     ) -> CaramelResult<Self> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut reader = TrackedReader::new(file);
         Self::parse_with_cached_cues(&mut reader, size, cached_cues)
     }
 
@@ -756,17 +756,17 @@ impl MkvIndex {
                         }
                     }
                     ID_SIMPLE_BLOCK if len > 0 && len <= MAX_BLOCK_BYTES => {
-                        let mut buf = vec![0u8; len as usize];
-                        reader.read_exact(&mut buf)?;
-                        self.parse_block_into_frames(
-                            &buf,
-                            cluster_ts_ticks,
-                            None,
-                            None,
-                            &mut window,
-                            track_numbers,
-                            &mut frames,
-                        )?;
+                        if let Some(buf) = self.read_block_if_wanted(reader, len, track_numbers)? {
+                            self.parse_block_into_frames(
+                                &buf,
+                                cluster_ts_ticks,
+                                None,
+                                None,
+                                &mut window,
+                                track_numbers,
+                                &mut frames,
+                            )?;
+                        }
                     }
                     ID_BLOCK_GROUP => {
                         self.parse_block_group(
@@ -1170,6 +1170,30 @@ impl MkvIndex {
         Ok(Some(buf))
     }
 
+    /// Reads a (Simple)Block body of `len` bytes when its track is one of `track_numbers`.
+    /// Otherwise only its track number is read and `None` comes back: the caller then
+    /// jumps over the body. Converting the sound of a 4K film used to read (and allocate)
+    /// every video frame of the segment just to drop it.
+    fn read_block_if_wanted<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        len: u64,
+        track_numbers: &[u64],
+    ) -> CaramelResult<Option<Vec<u8>>> {
+        let mut head = [0u8; 8];
+        let n = usize::try_from(len.min(8)).unwrap_or(8);
+        reader.read_exact(&mut head[..n])?;
+        // A track number never takes more than 8 bytes: same answer as on the whole block.
+        let (track_number, _) = read_slice_vint(&head[..n])?;
+        if !track_numbers.contains(&track_number) {
+            return Ok(None);
+        }
+        let mut buf = vec![0u8; len as usize];
+        buf[..n].copy_from_slice(&head[..n]);
+        reader.read_exact(&mut buf[n..])?;
+        Ok(Some(buf))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn push_sparse(
         &self,
@@ -1236,9 +1260,7 @@ impl MkvIndex {
 
             match sub.id {
                 ID_BLOCK if len > 0 && len <= MAX_BLOCK_BYTES => {
-                    let mut buf = vec![0u8; len as usize];
-                    reader.read_exact(&mut buf)?;
-                    block_data = Some(buf);
+                    block_data = self.read_block_if_wanted(reader, len, track_numbers)?;
                 }
                 ID_BLOCK_DURATION if len <= 8 => {
                     let ticks = read_uint(reader, len)?;
@@ -2530,6 +2552,8 @@ fn read_string<R: Read>(reader: &mut R, len: u64) -> CaramelResult<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::BufReader;
+
     use super::*;
 
     /// Writes one EBML element with an 8-byte size field.
@@ -2619,6 +2643,81 @@ mod tests {
             "read {} bytes to index a {file_size}-byte file",
             bytes_read.get()
         );
+    }
+
+    /// Converting the sound of a film must not read its picture: the blocks of the other
+    /// tracks are jumped over after their track number, not loaded and dropped.
+    #[test]
+    fn reading_one_track_does_not_load_the_blocks_of_the_others() {
+        const PAIRS: u64 = 40;
+        const VIDEO_FRAME_BYTES: usize = 256 * 1024;
+
+        let info = ebml_uint(ID_TIMESTAMP_SCALE, 1_000_000);
+        let mut tracks = Vec::new();
+        for (number, kind, codec) in [(1, 1, &b"V_MPEGH/ISO/HEVC"[..]), (2, 2, &b"A_AAC"[..])] {
+            let mut entry = ebml_uint(ID_TRACK_NUMBER, number);
+            entry.extend(ebml_uint(ID_TRACK_TYPE, kind));
+            entry.extend(ebml(ID_CODEC_ID, codec));
+            tracks.extend(ebml(ID_TRACK_ENTRY, &entry));
+        }
+        let tracks = ebml(ID_TRACKS, &tracks);
+        let info = ebml(ID_INFO, &info);
+        let cues_for = |cluster_position: u64| {
+            let mut positions = ebml_uint(ID_CUE_TRACK, 1);
+            positions.extend(ebml_uint(ID_CUE_CLUSTER_POSITION, cluster_position));
+            let mut point = ebml_uint(ID_CUE_TIME, 0);
+            point.extend(ebml(ID_CUE_TRACK_POSITIONS, &positions));
+            ebml(ID_CUES, &ebml(ID_CUE_POINT, &point))
+        };
+        // Every size and number is written on 8 bytes: the length does not depend on the value.
+        let cluster_position = (info.len() + tracks.len() + cues_for(0).len()) as u64;
+
+        let mut cluster = ebml_uint(ID_CLUSTER_TIMESTAMP, 0);
+        for i in 0..PAIRS {
+            let time = (i as i16).to_be_bytes();
+            let mut video = vec![0x81, time[0], time[1], 0x80];
+            video.resize(4 + VIDEO_FRAME_BYTES, 0xAB);
+            cluster.extend(ebml(ID_SIMPLE_BLOCK, &video));
+            let mut audio = vec![0x82, time[0], time[1], 0x80];
+            audio.extend_from_slice(&[i as u8; 100]);
+            cluster.extend(ebml(ID_SIMPLE_BLOCK, &audio));
+        }
+
+        let mut segment = info;
+        segment.extend(tracks);
+        segment.extend(cues_for(cluster_position));
+        segment.extend(ebml(ID_CLUSTER, &cluster));
+        let mut file = ebml(ID_EBML, &[]);
+        file.extend(ebml(ID_SEGMENT, &segment));
+        let file_size = file.len() as u64;
+
+        let bytes_read = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let counting = CountingReader {
+            inner: std::io::Cursor::new(file),
+            bytes_read: std::rc::Rc::clone(&bytes_read),
+        };
+        let mut reader = TrackedReader::new(counting);
+        let index = MkvIndex::parse(&mut reader, file_size).expect("index");
+        let offset = index.seek_offset_for_ms(0).expect("a cue");
+        let before = bytes_read.get();
+
+        let audio = index
+            .read_frames_from_offset(&mut reader, offset, 0, u64::MAX, &[2])
+            .expect("audio frames");
+        assert_eq!(audio.len() as u64, PAIRS);
+        assert!(audio.iter().all(|frame| frame.data.len() == 100));
+        let read_for_audio = bytes_read.get() - before;
+        assert!(
+            read_for_audio < file_size / 2,
+            "read {read_for_audio} bytes of a {file_size}-byte file for 4 KB of sound"
+        );
+
+        // The picture itself still comes out whole.
+        let video = index
+            .read_frames_from_offset(&mut reader, offset, 0, u64::MAX, &[1])
+            .expect("video frames");
+        assert_eq!(video.len() as u64, PAIRS);
+        assert!(video.iter().all(|f| f.data.len() == VIDEO_FRAME_BYTES));
     }
 
     #[test]
