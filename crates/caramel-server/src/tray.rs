@@ -263,7 +263,7 @@ pub struct TrayServer {
     pub server_thread: std::thread::JoinHandle<()>,
 }
 
-/// Plain-words reason shown in the panel when the server could not start.
+/// Short plain-words reason shown next to the « Stopped » pill when the server could not start.
 #[must_use]
 pub fn stopped_reason(error: &str, port: u16) -> String {
     let lower = error.to_ascii_lowercase();
@@ -273,11 +273,11 @@ pub fn stopped_reason(error: &str, port: u16) -> String {
         || lower.contains("os error 98")
         || lower.contains("os error 10048")
     {
-        format!("port {port} is already used by another app")
+        format!("Port {port} in use")
     } else if lower.contains("permission denied") {
-        "no permission to open the data folder".to_owned()
+        "No access to data folder".to_owned()
     } else {
-        "the server could not start, see Show Logs".to_owned()
+        "Could not start".to_owned()
     }
 }
 
