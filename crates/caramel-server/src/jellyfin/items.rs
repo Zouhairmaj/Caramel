@@ -225,6 +225,50 @@ impl<'s> Catalog<'s> {
         Ok(())
     }
 
+    /// Keep the items with an audio (`AudioLanguages`) or subtitle (`SubtitleLanguages`)
+    /// track in one of the languages asked for (comma-separated codes, compared as stored
+    /// in the files, as Jellyfin 12.4 does: `fre` does not match `fra`). A series or a
+    /// season matches when one of its episodes does.
+    async fn retain_languages(&mut self, items: &mut Vec<MediaItem>, q: &JfQuery) -> ApiResult<()> {
+        for (key, kind) in [
+            ("audiolanguages", "audio"),
+            ("subtitlelanguages", "subtitle"),
+        ] {
+            let wanted: Vec<String> = q
+                .get(key)
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|c| c.trim().to_lowercase())
+                        .filter(|c| !c.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if wanted.is_empty() {
+                continue;
+            }
+            let by_item = self.state.db.list_item_track_languages(kind).await?;
+            let matches = |id: &Uuid| {
+                by_item
+                    .get(id)
+                    .is_some_and(|langs| langs.iter().any(|l| wanted.contains(l)))
+            };
+            if items
+                .iter()
+                .any(|i| matches!(i.kind, MediaKind::Series | MediaKind::Season))
+            {
+                self.ensure_tv().await?;
+            }
+            let tv = self.tv.as_ref();
+            items.retain(|item| match item.kind {
+                MediaKind::Movie | MediaKind::Episode => matches(&item.id),
+                MediaKind::Series | MediaKind::Season => {
+                    tv.is_some_and(|tv| tv.episode_ids_under(item.id).iter().any(&matches))
+                }
+            });
+        }
+        Ok(())
+    }
+
     async fn ensure_tv(&mut self) -> ApiResult<&Tv> {
         if self.tv.is_none() {
             let items = self
@@ -668,6 +712,7 @@ async fn query_items(
     }
 
     catalog.retain_genres(&mut items, q).await?;
+    catalog.retain_languages(&mut items, q).await?;
 
     if let Some(prefix) = q.get("namestartswith").filter(|s| !s.is_empty()) {
         let prefix = prefix.to_lowercase();

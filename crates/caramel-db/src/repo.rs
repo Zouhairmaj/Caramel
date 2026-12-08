@@ -1052,6 +1052,40 @@ impl Database {
         Ok(out)
     }
 
+    /// Languages of the audio or subtitle tracks (`kind` is `audio` or `subtitle`) of every
+    /// title, by title id: the codes as stored, lowercased, without `und` or empty ones.
+    pub async fn list_item_track_languages(
+        &self,
+        kind: &str,
+    ) -> CaramelResult<HashMap<Uuid, Vec<String>>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT DISTINCT f.media_item_id AS media_item_id, lower(trim(t.language)) AS language
+            FROM media_tracks t
+            JOIN media_files f ON f.id = t.media_file_id
+            WHERE t.kind = ?1
+              AND t.language IS NOT NULL
+              AND trim(t.language) <> ''
+              AND lower(trim(t.language)) <> 'und'
+            ORDER BY media_item_id, language
+            "#,
+        )
+        .bind(kind)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut out: HashMap<Uuid, Vec<String>> = HashMap::new();
+        for row in &rows {
+            let id_str: String = row.try_get("media_item_id").map_err(map_sqlx_err)?;
+            let id = parse_uuid(&id_str, "media_files.media_item_id")?;
+            out.entry(id)
+                .or_default()
+                .push(row.try_get("language").map_err(map_sqlx_err)?);
+        }
+        Ok(out)
+    }
+
     /// Remember that a title's genres were looked up and none was found, without touching
     /// its genres: a title whose genres were saved in the meantime keeps them.
     pub async fn mark_genres_looked_up(&self, media_item_id: Uuid) -> CaramelResult<()> {

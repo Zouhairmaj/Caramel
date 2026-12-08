@@ -93,7 +93,8 @@
  },
  {
   "method": "GET",
-  "path": "/MusicGenres"
+  "path": "/MusicGenres",
+  "notInSpec": "Jellyfin 12.4 still answers it but no longer lists it in its OpenAPI description"
  },
  {
   "method": "GET",
@@ -137,11 +138,13 @@
  },
  {
   "method": "GET",
-  "path": "/LiveTv/Recordings/Groups"
+  "path": "/LiveTv/Recordings/Groups",
+  "notInSpec": "Jellyfin 12.4 still answers it but no longer lists it in its OpenAPI description"
  },
  {
   "method": "GET",
-  "path": "/LiveTv/Recordings/Series"
+  "path": "/LiveTv/Recordings/Series",
+  "notInSpec": "Jellyfin 12.4 still answers it but no longer lists it in its OpenAPI description"
  },
  {
   "method": "GET",
@@ -172,15 +175,18 @@
  },
  {
   "method": "GET",
-  "path": "/Artists/InstantMix"
+  "path": "/Artists/InstantMix",
+  "notInSpec": "Jellyfin 12.4 still answers it but no longer lists it in its OpenAPI description"
  },
  {
   "method": "GET",
-  "path": "/Artists/InstantMix?id={unknownId}"
+  "path": "/Artists/InstantMix?id={unknownId}",
+  "notInSpec": "Jellyfin 12.4 still answers it but no longer lists it in its OpenAPI description"
  },
  {
   "method": "GET",
-  "path": "/Artists/InstantMix?id={movie}"
+  "path": "/Artists/InstantMix?id={movie}",
+  "notInSpec": "Jellyfin 12.4 still answers it but no longer lists it in its OpenAPI description"
  },
  {
   "method": "GET",
@@ -200,11 +206,27 @@
  },
  {
   "method": "GET",
-  "path": "/Items/{movie}/CriticReviews"
+  "path": "/Items/{movie}/CriticReviews",
+  "caramelStatus": 200,
+  "why": "removed in Jellyfin 12 (404); Caramel keeps it for apps made for Jellyfin 10.11"
  },
  {
   "method": "GET",
-  "path": "/Items/{unknownId}/CriticReviews"
+  "path": "/Items/{unknownId}/CriticReviews",
+  "caramelStatus": 200,
+  "why": "removed in Jellyfin 12 (404); Caramel keeps it for apps made for Jellyfin 10.11"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie}/Collections"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{series}/Collections?startIndex=1&limit=2"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{unknownId}/Collections"
  },
  {
   "method": "GET",
@@ -269,7 +291,8 @@
   "method": "GET",
   "path": "/emby/System/Info/Public",
   "anonymous": true,
-  "specPath": "/System/Info/Public"
+  "caramelStatus": 200,
+  "why": "Jellyfin 12 dropped the /emby base path (404); Caramel keeps it for apps made for Jellyfin 10.11"
  },
  {
   "method": "GET",
@@ -572,7 +595,7 @@
   "path": "/Items/Latest?ParentId={showsView}&Limit=16",
   "sameOrder": false,
   "sameItems": false,
-  "why": "with a TV library as parent Jellyfin 10.11.11 returns the latest episode; Caramel returns its series"
+  "why": "with a TV library as parent Jellyfin (10.11.11 and 12.4) returns the latest episode; Caramel returns its series"
  },
  {
   "method": "GET",
@@ -774,6 +797,47 @@
  {
   "method": "GET",
   "path": "/Items/Filters2?ParentId={moviesView}&IncludeItemTypes=Movie"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Filters2?IncludeItemTypes=Series"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Filters2"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Episode&audioLanguages=eng",
+  "sameOrder": false
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&subtitleLanguages=fre"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&subtitleLanguages=fra"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?Recursive=true&IncludeItemTypes=Movie&audioLanguages=fre,eng"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={showsView}&IncludeItemTypes=BoxSet&Recursive=true&Limit=0"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={showsView}&IncludeItemTypes=Playlist&Recursive=true&Limit=0"
+ },
+ {
+  "method": "GET",
+  "path": "/Items?ParentId={showsView}&IncludeItemTypes=Series&Recursive=true&SortBy=SeriesDatePlayed&SortOrder=Descending"
+ },
+ {
+  "method": "GET",
+  "path": "/Persons?searchTerm=a&limit=5&excludePersonTypes=Composer"
  },
  {
   "method": "GET",
