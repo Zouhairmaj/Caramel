@@ -77,7 +77,7 @@ export function HomePage() {
           Your library is empty
         </h1>
         <p className="mt-2 max-w-[420px] text-[14px] leading-relaxed text-white/52">
-          Add a folder with your movies and shows to get started.
+          Add a folder with your movies and series to get started.
         </p>
         <Link
           to="/settings"
@@ -130,9 +130,9 @@ export function HomePage() {
           </MediaRail>
         )}
 
-        {/* 5. New TV Shows */}
+        {/* 5. New Series */}
         {newShows.length > 0 && (
-          <MediaRail title="New TV Shows" seeAllTo="/shows">
+          <MediaRail title="New Series" seeAllTo="/shows">
             {newShows.map((item) => (
               <MediaCard key={item.id} item={item} variant="poster" />
             ))}

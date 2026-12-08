@@ -11,7 +11,7 @@ interface NavbarProps {
 const NAV_ITEMS = [
   { label: 'Home', to: '/' as const },
   { label: 'Movies', to: '/movies' as const },
-  { label: 'TV Shows', to: '/shows' as const },
+  { label: 'Series', to: '/shows' as const },
   { label: 'Collections', to: '/collections' as const },
 ];
 
@@ -35,7 +35,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
     pathname.startsWith('/collections/') ||
     pathname.startsWith('/categories/');
   const mediaId = pathname.startsWith('/media/') ? pathname.split('/')[2] : '';
-  // Already cached by the page itself: only picks Movies vs TV Shows as the fallback.
+  // Already cached by the page itself: only picks Movies vs Series as the fallback.
   const { data: media } = useMediaItem(mediaId, mediaId !== '');
 
   return (

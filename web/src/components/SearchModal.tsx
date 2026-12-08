@@ -164,7 +164,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search movies, shows, directors, cast…"
+            placeholder="Search movies, series, directors, cast…"
             className="w-full bg-transparent text-[18px] font-medium text-white placeholder:text-white/35 focus-visible:shadow-none"
           />
           <div className="flex shrink-0 items-center gap-3">
@@ -191,7 +191,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                 <>
                   <p className="text-[15px] font-semibold text-white">Search your library</p>
                   <p className="mt-1 text-[13px] text-white/45">
-                    Type a movie, show, director, actor, or genre.
+                    Type a movie, series, director, actor, or genre.
                   </p>
                 </>
               ) : isSearching || debouncedQuery !== query.trim() ? (

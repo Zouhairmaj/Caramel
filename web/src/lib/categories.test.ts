@@ -47,7 +47,7 @@ describe('buildCategories', () => {
   it('counts movies and series apart, and only the titles it is given', () => {
     const drama = buildCategories(items).find((c) => c.slug === 'drama')!;
     expect([drama.movieCount, drama.showCount]).toEqual([2, 1]);
-    expect(categoryCountLabel(drama)).toBe('2 movies · 1 show');
+    expect(categoryCountLabel(drama)).toBe('2 movies · 1 series');
     expect(categoryTitlesLabel(drama)).toBe('3 titles');
 
     // A Movies page passes only movies: series are not counted, series-only genres vanish.

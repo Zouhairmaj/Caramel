@@ -171,7 +171,7 @@ const plural = (count: number, one: string, many: string) =>
 export function categoryCountLabel(category: Category): string {
   const parts: string[] = [];
   if (category.movieCount > 0) parts.push(plural(category.movieCount, 'movie', 'movies'));
-  if (category.showCount > 0) parts.push(plural(category.showCount, 'show', 'shows'));
+  if (category.showCount > 0) parts.push(plural(category.showCount, 'series', 'series'));
   return parts.join(' · ');
 }
 
