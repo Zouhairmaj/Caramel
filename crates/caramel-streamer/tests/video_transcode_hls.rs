@@ -75,7 +75,9 @@ fn decode_frames(path: &Path) -> usize {
         .count()
 }
 
-/// PSNR (dB) of the luma of `encoded` against `reference`, both scaled to `w`×`h`.
+/// PSNR (dB) of the luma of `encoded` against `reference`, both scaled to `w`×`h`, frame `n`
+/// against frame `n` (the 90 kHz output rounds times by a few µs, which would pair the wrong
+/// frames if they were matched by timestamp).
 fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> f64 {
     let out = Command::new("ffmpeg")
         .args(["-v", "info", "-i"])
@@ -85,7 +87,7 @@ fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> f64 {
         .args([
             "-lavfi",
             &format!(
-                "[1:v]yadif,scale={w}:{h}:flags=bicubic,setsar=1[r];[0:v]setsar=1[e];[e][r]psnr",
+                "[1:v]yadif,scale={w}:{h}:flags=bicubic,setsar=1,settb=1/25,setpts=N[r];[0:v]setsar=1,settb=1/25,setpts=N[e];[e][r]psnr",
             ),
             "-f",
             "null",
@@ -100,6 +102,28 @@ fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> f64 {
         .unwrap_or_else(|| panic!("no PSNR line: {log}"));
     let y = line.split("PSNR y:").nth(1).unwrap();
     y.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+/// Presentation time (s) of the first video frame ffmpeg shows from `path`.
+fn first_frame_time(path: &Path) -> f64 {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-read_intervals",
+            "%+#1",
+        ])
+        .args(["-show_entries", "frame=pts_time", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .and_then(|l| l.trim().trim_end_matches(',').parse().ok())
+        .unwrap_or_else(|| panic!("no first frame time for {}", path.display()))
 }
 
 /// Transcodes `src` to HLS and checks the playlists and every segment.
@@ -153,6 +177,12 @@ fn check_transcode(src: &Path, max_height: u32, size: (u32, u32), frames: usize)
 
     let all = dir.join("all.mp4");
     fs::write(&all, &whole).unwrap();
+    // The converted picture starts when the source's does (else it drifts from the sound).
+    let (src_t0, out_t0) = (first_frame_time(src), first_frame_time(&all));
+    assert!(
+        (src_t0 - out_t0).abs() < 0.002,
+        "first picture at {out_t0}s, source at {src_t0}s"
+    );
     let psnr = luma_psnr(src, &all, size.0, size.1);
     eprintln!("luma PSNR vs ffmpeg-scaled source: {psnr:.1} dB");
     // testsrc2 is all sharp edges: ffmpeg's own bilinear scale + x264 CRF 23 scores 25.5 dB
