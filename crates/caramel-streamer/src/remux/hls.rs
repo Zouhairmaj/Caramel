@@ -18,6 +18,7 @@ use crate::remux::audio_transcode::{
     OPUS_SAMPLE_RATE, OpusLayout, aac_lc_config_bytes, flac_bits_per_sample, flac_dfla_payload,
     source_window_ms_for_codec, transcode_segment_with_codec,
 };
+use crate::remux::av1_vp9::{is_valid_vpcc, parse_vp9_keyframe, vp9_vpcc};
 use crate::remux::dolby_vision::{
     DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, DvSanitizeConfig, DvSanitizeTransform,
     parse_hvcc_nal_length_size,
@@ -408,6 +409,16 @@ impl HlsSession {
 
         if let Some(video) = index.primary_video_track() {
             let mut config = Fmp4TrackConfig::from_mkv_track(video, next_track_id)?;
+            // VP9 carries no mandatory configuration record, and Matroska's optional
+            // `CodecPrivate` uses its own feature-list format (not `vpcC`): read it off the first
+            // key frame. Only an MP4 `vp09` entry already holds a real `vpcC`.
+            let from_mkv = matches!(index, SourceIndex::Mkv(_));
+            if video.codec == MkvCodec::Vp9 && (from_mkv || !is_valid_vpcc(&config.codec_private)) {
+                config.codec_private = vp9_vpcc_from_first_keyframe(path, &index, video)
+                    .ok_or_else(|| {
+                        CaramelError::Validation("VP9 track has no readable key frame".into())
+                    })?;
+            }
             if let Some(record) = generated_dv_config {
                 // The transform adds a Dolby Vision RPU to every frame: describe the output.
                 config.dv_config = Some(record);
@@ -989,6 +1000,31 @@ fn probe_first_ac3_access_unit(
         .iter()
         .take(8)
         .find_map(|f| parse_access_unit(&f.data, eac3))
+}
+
+/// Builds the `vpcC` record of a VP9 track from the uncompressed header of its first key frame.
+fn vp9_vpcc_from_first_keyframe(
+    path: &Path,
+    index: &SourceIndex,
+    video: &MkvTrack,
+) -> Option<Vec<u8>> {
+    let offset = index.first_cluster_offset()?;
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let frames = index
+        // Segment 0 starts on a key frame: the first second is enough to find one.
+        .read_frames(&mut reader, offset, 0, 1_000, &[video.track_number])
+        .ok()?;
+    let info = frames
+        .iter()
+        .filter(|f| f.is_keyframe)
+        .take(4)
+        .find_map(|f| parse_vp9_keyframe(&f.data))?;
+    Some(vp9_vpcc(
+        &info,
+        video.width.unwrap_or(1920),
+        video.height.unwrap_or(1080),
+    ))
 }
 
 /// Prepares the HDR10+ → Dolby Vision 8.1 conversion for the primary video track: the frame

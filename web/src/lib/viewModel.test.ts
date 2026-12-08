@@ -9,6 +9,7 @@ import {
   withOpusAudio,
   isTextSubtitle,
   subtitleTrackLabel,
+  unplayableVideoReason,
 } from './viewModel';
 
 const base = { cast: [] } as unknown as MediaItem;
@@ -191,5 +192,37 @@ describe('getPlaybackItem', () => {
 
   it('plays nothing without a media item', () => {
     expect(getPlaybackItem(undefined, undefined, undefined, true)).toBeUndefined();
+  });
+});
+
+describe('unplayableVideoReason', () => {
+  const withCodec = (videoCodec: string, container = 'MKV') =>
+    ({ specs: { videoCodec, container } }) as unknown as MediaItem;
+  const plays = (ok: string[]) => (mime: string) => ok.some((c) => mime.includes(c));
+
+  it('lets H.264 and HEVC through without asking the browser', () => {
+    expect(unplayableVideoReason(withCodec('H.264'), plays([]))).toBeUndefined();
+    expect(unplayableVideoReason(withCodec('HEVC'), plays([]))).toBeUndefined();
+  });
+
+  it('plays AV1 and VP9 only where the browser decodes them', () => {
+    expect(unplayableVideoReason(withCodec('AV1'), plays(['av01']))).toBeUndefined();
+    expect(unplayableVideoReason(withCodec('VP9'), plays(['vp09']))).toBeUndefined();
+    expect(unplayableVideoReason(withCodec('AV1'), plays(['vp09']))).toContain('cannot play AV1');
+    expect(unplayableVideoReason(withCodec('VP9'), plays([]))).toContain('cannot play VP9');
+  });
+
+  it('explains formats Caramel cannot stream yet', () => {
+    expect(unplayableVideoReason(withCodec('MPEG-2'), plays(['av01']))).toContain('MPEG-2');
+    expect(unplayableVideoReason(withCodec('VC1'), plays([]))).toContain('cannot stream yet');
+  });
+
+  it('leaves files the browser plays directly (VP8 WebM, MP4) to the browser', () => {
+    expect(unplayableVideoReason(withCodec('VP8', 'WEBM'), plays([]))).toBeUndefined();
+    expect(unplayableVideoReason(withCodec('MPEG4', 'MP4'), plays([]))).toBeUndefined();
+  });
+
+  it('says nothing when the codec is unknown', () => {
+    expect(unplayableVideoReason({} as MediaItem, plays([]))).toBeUndefined();
   });
 });

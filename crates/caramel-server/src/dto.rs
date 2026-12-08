@@ -812,6 +812,8 @@ fn format_video_codec(codec: &str) -> String {
     match codec.to_ascii_lowercase().as_str() {
         "hevc" | "h265" | "h.265" => "HEVC".to_owned(),
         "av1" => "AV1".to_owned(),
+        "vp9" => "VP9".to_owned(),
+        "mpeg2video" => "MPEG-2".to_owned(),
         "h264" | "avc" | "h.264" => "H.264".to_owned(),
         other => other.to_ascii_uppercase(),
     }
@@ -1063,7 +1065,7 @@ mod tests {
         let item = item();
         let mkv = file(&item, "/m/film.mkv");
         let tracks = vec![
-            track(&mkv, TrackKind::Video, "av1", true),
+            track(&mkv, TrackKind::Video, "mpeg2video", true),
             track(&mkv, TrackKind::Video, "hevc", false),
             track(&mkv, TrackKind::Audio, "aac", true),
         ];

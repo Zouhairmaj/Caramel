@@ -126,6 +126,10 @@ pub fn read_attachment_data<R: Read + Seek>(
 pub enum MkvCodec {
     H264,
     Hevc,
+    /// AV1 (`V_AV1` / `av01`): copied as is into fMP4 (`av01` + `av1C`).
+    Av1,
+    /// VP9 (`V_VP9` / `vp09`): copied as is into fMP4 (`vp09` + `vpcC` built from the stream).
+    Vp9,
     Aac,
     Ac3,
     Eac3,
@@ -156,6 +160,8 @@ impl MkvCodec {
         match trimmed {
             "V_MPEG4/ISO/AVC" => Self::H264,
             "V_MPEGH/ISO/HEVC" => Self::Hevc,
+            "V_AV1" => Self::Av1,
+            "V_VP9" => Self::Vp9,
             "A_AAC" => Self::Aac,
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
@@ -178,7 +184,7 @@ impl MkvCodec {
     pub fn is_fmp4_compatible(&self) -> bool {
         matches!(
             self,
-            Self::H264 | Self::Hevc | Self::Aac | Self::Ac3 | Self::Eac3
+            Self::H264 | Self::Hevc | Self::Av1 | Self::Vp9 | Self::Aac | Self::Ac3 | Self::Eac3
         )
     }
 

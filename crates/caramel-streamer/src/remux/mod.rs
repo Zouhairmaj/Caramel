@@ -4,6 +4,7 @@
 
 pub mod ac3;
 pub mod audio_transcode;
+pub mod av1_vp9;
 pub mod dolby_vision;
 pub mod dts;
 pub mod fmp4;
