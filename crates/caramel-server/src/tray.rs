@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use caramel_db::Database;
 use caramel_scanner::scan_library;
 use thiserror::Error;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 /// Menu item identifier for the disabled status summary row.
 pub const MENU_ID_STATUS: &str = "caramel.status";
@@ -330,7 +330,7 @@ pub fn run_tray_loop(
     _stopped: Option<String>,
     _rt_handle: tokio::runtime::Handle,
 ) -> Result<(), TrayError> {
-    warn!("--tray requested on a build without desktop tray support");
+    tracing::warn!("--tray requested on a build without desktop tray support");
     Err(TrayError::UnsupportedPlatform)
 }
 

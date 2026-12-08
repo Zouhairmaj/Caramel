@@ -104,10 +104,14 @@ pub fn run(
     state.local_url = local_url(config.listen_addr, lan_ip());
     state.offline = lan_ip().is_none();
 
-    let tray = TrayIconBuilder::new()
-        .with_tooltip(state.tooltip())
-        .with_icon(icon_for(state.icon(), windows, 0)?)
-        .with_icon_as_template(!windows)
+    let first_icon = icon_for(state.icon(), windows, 0)?;
+    let builder = TrayIconBuilder::new().with_tooltip(state.tooltip());
+    let builder = if windows {
+        builder.with_icon(first_icon)
+    } else {
+        builder.with_icon_templated(first_icon)
+    };
+    let tray = builder
         .with_menu_on_left_click(false)
         .build()
         .map_err(|err| TrayError::Init(format!("failed to create tray icon: {err}")))?;
@@ -342,7 +346,11 @@ pub fn run(
         if let Some(tray) = tray_slot.as_ref() {
             if icon != shown_icon || icon == TrayIconKind::Loading {
                 if let Ok(image) = icon_for(icon, windows, spin_frame) {
-                    let _ = tray.set_icon_with_as_template(Some(image), !windows);
+                    let _ = if windows {
+                        tray.set_icon(Some(image))
+                    } else {
+                        tray.set_icon_templated(Some(image))
+                    };
                 }
                 let _ = tray.set_tooltip(Some(state.tooltip()));
                 shown_icon = icon;
