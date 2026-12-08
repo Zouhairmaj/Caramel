@@ -14,6 +14,8 @@ use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer
 use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
 use uuid::Uuid;
 
+use crate::logo_tone::{self, LogoTone};
+
 /// Maximum width in pixels for cached poster WebP files.
 pub const POSTER_MAX_WIDTH: u32 = 600;
 
@@ -43,7 +45,9 @@ impl ArtworkKind {
         match self {
             Self::Poster => "poster",
             Self::Backdrop => "backdrop",
-            Self::Logo => "logo",
+            // `_v2`: logos are now made readable on dark backgrounds (see `logo_tone`);
+            // a new name also bypasses browsers' year-long `immutable` cache of old files.
+            Self::Logo => "logo_v2",
             Self::Still => "still",
         }
     }
@@ -128,6 +132,13 @@ impl ArtworkCache {
         self.write_atomic(media_id, kind, &webp_bytes)
     }
 
+    /// Cache a decoded title logo, painted white first when it is dark and single-coloured
+    /// (see [`crate::logo_tone`]), then downscaled and written as WebP.
+    pub fn cache_logo(&self, media_id: Uuid, logo: PreparedLogo) -> CaramelResult<PathBuf> {
+        let webp_bytes = encode_image_webp(logo.into_readable(), ArtworkKind::Logo.max_width())?;
+        self.write_atomic(media_id, ArtworkKind::Logo, &webp_bytes)
+    }
+
     fn write_atomic(
         &self,
         media_id: Uuid,
@@ -163,13 +174,71 @@ impl ArtworkCache {
     }
 }
 
+/// A decoded title logo and, when it has transparency, how light it is.
+#[derive(Debug, Clone)]
+pub struct PreparedLogo {
+    image: DynamicImage,
+    /// `None` for logos without an alpha channel (flat pictures are never recoloured).
+    pub tone: Option<LogoTone>,
+}
+
+impl PreparedLogo {
+    /// Decode logo bytes (PNG, WebP, JPEG…) and measure their tone.
+    pub fn decode(bytes: &[u8]) -> CaramelResult<Self> {
+        let img = image::load_from_memory(bytes).map_err(|err| {
+            CaramelError::Validation(format!("failed to decode logo image: {err}"))
+        })?;
+        Ok(Self::from_image(img))
+    }
+
+    /// Measure an already decoded logo.
+    #[must_use]
+    pub fn from_image(img: DynamicImage) -> Self {
+        if img.color().has_alpha() {
+            let rgba = img.to_rgba8();
+            let tone = logo_tone::measure(&rgba);
+            Self {
+                image: DynamicImage::ImageRgba8(rgba),
+                tone: Some(tone),
+            }
+        } else {
+            Self {
+                image: img,
+                tone: None,
+            }
+        }
+    }
+
+    /// The logo would be hard to read over a dark background.
+    #[must_use]
+    pub fn is_dark(&self) -> bool {
+        self.tone.is_some_and(|t| t.is_dark())
+    }
+
+    /// The image to cache: whitened when dark and single-coloured, unchanged otherwise.
+    #[must_use]
+    pub fn into_readable(self) -> DynamicImage {
+        match (self.tone, self.image) {
+            (Some(tone), DynamicImage::ImageRgba8(mut rgba)) if tone.should_whiten() => {
+                logo_tone::whiten(&mut rgba);
+                DynamicImage::ImageRgba8(rgba)
+            }
+            (_, image) => image,
+        }
+    }
+}
+
 /// Decode an image from memory, proportionally downscale if wider than `max_width`
 /// using SIMD-accelerated [`fast_image_resize`] (`CatmullRom`), and encode it as WebP bytes.
 pub fn encode_resized_webp(bytes: &[u8], max_width: u32) -> CaramelResult<Vec<u8>> {
     let img = image::load_from_memory(bytes).map_err(|err| {
         CaramelError::Validation(format!("failed to decode artwork image: {err}"))
     })?;
+    encode_image_webp(img, max_width)
+}
 
+/// Downscale a decoded image to `max_width` if wider, and encode it as WebP bytes.
+pub fn encode_image_webp(img: DynamicImage, max_width: u32) -> CaramelResult<Vec<u8>> {
     // Pure-Rust `image-webp` encoder supports RGB8 and RGBA8 color types; normalize first
     // so both SIMD resizing (`U8x3`/`U8x4`) and WebP encoding operate on a uniform layout.
     let has_alpha = img.color().has_alpha();
