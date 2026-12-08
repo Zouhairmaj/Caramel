@@ -70,14 +70,14 @@ export function CategoryPage() {
     () => relatedCategories(categories, media, slug),
     [categories, media, slug],
   );
-  const heroPosters = useMemo(
-    () =>
-      topCategoryItems(
-        items.filter((item) => getMediaPosterUrl(item)),
-        HERO_POSTERS.length,
-      ),
-    [items],
-  );
+  // The three best rated keep the always visible places; the 4th and 5th go to the wide-only ones.
+  const heroPosters = useMemo(() => {
+    const top = topCategoryItems(
+      items.filter((item) => getMediaPosterUrl(item)),
+      HERO_POSTERS.length,
+    );
+    return [...top.slice(3), ...top.slice(0, 3)];
+  }, [items]);
 
   const movies = useMemo(() => items.filter((i) => i.type === 'movie'), [items]);
   const shows = useMemo(() => items.filter((i) => i.type === 'show'), [items]);
@@ -140,7 +140,7 @@ export function CategoryPage() {
 
   return (
     <div className="min-h-screen bg-[#141110] pb-[72px]">
-      {/* Colour banner: the genre colour and its three best rated posters, tinted. */}
+      {/* Colour banner: the genre colour and its five best rated posters, tinted. */}
       <section
         className="relative flex h-[400px] w-full flex-col justify-end overflow-hidden px-6 pb-10 md:px-12"
         style={{ backgroundColor: color }}
