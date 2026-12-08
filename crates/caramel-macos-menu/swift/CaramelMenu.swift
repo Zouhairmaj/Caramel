@@ -98,7 +98,7 @@ enum Palette {
 let rowWidth: CGFloat = 300
 /// Where macOS 27 menus start their text and end their trailing items (no check-mark
 /// column: no line uses one), so drawn rows share the native left and right edges.
-let leading: CGFloat = 14
+let leading: CGFloat = 16
 let trailing: CGFloat = 15
 /// Font of native menu lines.
 let menuFont = Font(NSFont.menuFont(ofSize: 0) as CTFont)
@@ -120,10 +120,13 @@ struct Pill: View {
     var body: some View {
         HStack(spacing: 5) {
             Text(text).font(.system(size: 11, weight: .semibold)).foregroundColor(textColor)
+                .lineLimit(1)
             Circle().fill(color).frame(width: 6, height: 6)
         }
         .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 2)
         .background(Capsule().fill(color.opacity(0.18)))
+        // Always one line, as wide as its words: the text beside it gives way instead.
+        .fixedSize()
     }
 }
 
@@ -134,17 +137,23 @@ struct HeaderView: View {
     var body: some View {
         let s = model.state
         let h = header(s)
+        let stopped = s.phase.kind == "stopped"
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 10) {
                 Image(nsImage: logo).resizable().interpolation(.high)
                     .frame(width: 92, height: 31.1)
                     .opacity(s.phase.kind == "stopped" ? 0.55 : 1)
                 Spacer(minLength: 8)
-                if !h.sub.isEmpty {
+                if !h.sub.isEmpty && !stopped {
                     Text(h.sub).font(.system(size: 11)).foregroundColor(Palette.secondary)
                         .lineLimit(1).truncationMode(.tail)
                 }
                 Pill(text: h.pill, color: h.color, textColor: h.text)
+            }
+            if stopped && !h.sub.isEmpty {
+                // Why it stopped, in full, under the header (« Port 8096 in use »).
+                Text(h.sub).font(.system(size: 11)).foregroundColor(Palette.secondary)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
             if let u = s.update, u.busy, s.phase.kind == "running" {
                 // 27.9: download progress under the header.
@@ -408,18 +417,61 @@ struct SwitchRow: View {
     let onToggle: () -> Void
 
     var body: some View {
+        // The switch sits on top of the row, so its size never moves the title off the
+        // menu's text edge.
         HStack(spacing: 8) {
             Text(title).font(menuFont)
             Spacer(minLength: 8)
             if let note = note {
-                Text(note).font(menuFont).foregroundColor(Palette.secondary)
+                Text(note).font(menuFont).foregroundColor(Palette.secondary).padding(.trailing, 40)
             }
-            Toggle("", isOn: Binding(get: { model.state.autostart }, set: { _ in onToggle() }))
-                .toggleStyle(SwitchToggleStyle(tint: Palette.accent))
-                .labelsHidden()
-                .controlSize(.mini)
         }
+        .frame(minHeight: 20)
+        .overlay(
+            MenuSwitch(isOn: model.state.autostart, action: onToggle).fixedSize()
+                // SwiftUI imposes its own control size on hosted AppKit controls.
+                .controlSize(.mini)
+                .accessibilityLabel(Text(title)),
+            alignment: .trailing)
         .menuRow(vertical: 2)
+    }
+}
+
+/// The system switch (NSSwitch), smallest size.
+/// A control in a menu draws as in an inactive window (grey when on) unless the app is
+/// active, so `show()` activates Caramel while the menu is open, then gives the focus back.
+struct MenuSwitch: NSViewRepresentable {
+    let isOn: Bool
+    let action: () -> Void
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+        var isOn: Bool
+        init(action: @escaping () -> Void, isOn: Bool) { self.action = action; self.isOn = isOn }
+        @objc func toggled(_ sender: NSSwitch) {
+            action()
+            // The switch flips itself on click. Show the state Rust confirms instead: if
+            // the LaunchAgent could not be written, the state does not change, and the
+            // switch must not stay on.
+            sender.state = isOn ? .on : .off
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action, isOn: isOn) }
+
+    func makeNSView(context: Context) -> NSSwitch {
+        let s = NSSwitch()
+        s.controlSize = .mini
+        s.target = context.coordinator
+        s.action = #selector(Coordinator.toggled(_:))
+        s.state = isOn ? .on : .off
+        return s
+    }
+
+    func updateNSView(_ s: NSSwitch, context: Context) {
+        context.coordinator.action = action
+        context.coordinator.isOn = isOn
+        s.state = isOn ? .on : .off
     }
 }
 
@@ -456,13 +508,22 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
     // Native menus open on mouse down and under the icon: same trick as tray-icon.
     func show() {
         guard let item = statusItem, let button = item.button else { return }
+        previousApp = NSWorkspace.shared.frontmostApplication
+        NSApp.activate(ignoringOtherApps: true)
         item.menu = menu
         button.performClick(nil)
         item.menu = nil
         button.highlight(false)
     }
 
+    var previousApp: NSRunningApplication?
+
     func menuNeedsUpdate(_ menu: NSMenu) { rebuild() }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if let app = previousApp, app != NSRunningApplication.current { app.activate(options: []) }
+        previousApp = nil
+    }
 
     // MARK: Items
 
