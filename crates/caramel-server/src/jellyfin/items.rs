@@ -535,9 +535,7 @@ fn sort_items(items: &mut [MediaItem], q: &JfQuery, catalog: &Catalog<'_>) {
     match key {
         "datecreated" => items.sort_by_key(|a| a.added_at),
         "productionyear" => items.sort_by_key(|a| a.year),
-        "premieredate" => items.sort_by(|a, b| {
-            (a.year, a.release_date.as_deref()).cmp(&(b.year, b.release_date.as_deref()))
-        }),
+        "premieredate" => items.sort_by_cached_key(super::dto::premiere_date),
         "communityrating" | "criticrating" => items.sort_by(|a, b| {
             a.rating
                 .unwrap_or(0.0)
