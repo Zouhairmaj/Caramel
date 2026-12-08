@@ -499,6 +499,43 @@ async fn concurrent_scans_of_one_library_do_not_duplicate_items() {
     assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 8);
 }
 
+/// Files are probed and saved a batch at a time: a library larger than several batches
+/// must come out whole, with one item per film, and a second scan must find nothing to do.
+#[tokio::test]
+async fn a_library_larger_than_a_batch_is_scanned_whole() {
+    const FILMS: usize = 150;
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    for i in 0..FILMS {
+        write_fixture(
+            root,
+            &format!("Shelf {}/Movie Number {i} (2020).mkv", i % 7),
+            &mkv,
+        );
+    }
+    write_fixture(root, "Shelf 0/notes about nothing.mkv", b"not a film");
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+
+    let first = scan_library(&db, &library).await.expect("first scan");
+    assert_eq!(first.added, FILMS, "report: {first:?}");
+    assert_eq!(
+        db.list_library_files(library.id).await.unwrap().len(),
+        FILMS
+    );
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), FILMS);
+
+    let second = scan_library(&db, &library).await.expect("second scan");
+    assert_eq!((second.added, second.updated), (0, 0), "report: {second:?}");
+    assert_eq!(second.skipped_unchanged, FILMS);
+}
+
 /// NAS case after upgrade: an older build left an empty duplicate (same TMDB id) that holds
 /// the watch progress. Pruning it must carry the progress over to the movie that has the file.
 #[tokio::test]

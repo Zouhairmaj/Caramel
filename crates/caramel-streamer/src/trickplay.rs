@@ -13,11 +13,11 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use caramel_core::{CaramelError, CaramelResult, MkvCuePoint};
+use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackedReader};
 use fast_image_resize::images::Image;
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::ExtendedColorType;
@@ -196,7 +196,7 @@ enum ContainerIndex {
 /// An opened media file whose container index has been parsed once, so many thumbnails
 /// (for example a whole film's warm-up) can be read without re-parsing it for each one.
 pub struct KeyframeReader {
-    reader: BufReader<File>,
+    reader: TrackedReader<File>,
     index: ContainerIndex,
     track: MkvTrack,
 }
@@ -210,7 +210,7 @@ impl KeyframeReader {
     pub fn open(path: &Path, cached_cues: Option<&[MkvCuePoint]>) -> CaramelResult<Self> {
         let file = File::open(path)?;
         let file_size = file.metadata()?.len();
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut reader = TrackedReader::with_capacity(64 * 1024, file);
 
         let mut magic = [0u8; 4];
         reader.read_exact(&mut magic)?;

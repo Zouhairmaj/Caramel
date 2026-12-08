@@ -9,10 +9,10 @@
 //! Fragmented MP4 (`moof`) and encrypted tracks are not supported: they keep Direct Play.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, TrackKind, TrackedReader};
 
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvTrack};
 
@@ -88,7 +88,7 @@ impl Mp4Index {
     pub fn open(path: &Path) -> CaramelResult<Self> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut reader = TrackedReader::with_capacity(64 * 1024, file);
         Self::parse(&mut reader, size)
     }
 
@@ -968,7 +968,7 @@ pub fn read_subtitle_samples(
 ) -> CaramelResult<Option<SparseSamples>> {
     let file = File::open(path)?;
     let file_size = file.metadata()?.len();
-    let mut reader = BufReader::with_capacity(8 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(8 * 1024, file);
     let moov = read_moov(&mut reader, file_size)?;
     let movie_timescale = child(&moov, b"mvhd")
         .and_then(parse_mvhd)
