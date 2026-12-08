@@ -3,7 +3,7 @@ import { Eye, EyeOff, Folder } from 'lucide-react';
 import { useState } from 'react';
 import { useCompleteOnboarding } from '@/api/queries';
 import { CaramelLogo } from '@/components/BrandMarks';
-import { FolderPicker } from '@/components/FolderPicker';
+import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 
 export function OnboardingPage() {
   const navigate = useNavigate();
@@ -13,7 +13,7 @@ export function OnboardingPage() {
   const [password, setPassword] = useState('caramel-local');
   const [showPassword, setShowPassword] = useState(false);
   const [libraryPath, setLibraryPath] = useState('/Volumes/Media/Movies');
-  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const folderBrowse = useBrowseFolder(setLibraryPath);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -124,10 +124,11 @@ export function OnboardingPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setFolderPickerOpen(true)}
-                className="shrink-0 text-[12px] text-white/55 transition hover:text-white"
+                onClick={() => void folderBrowse.browse()}
+                disabled={folderBrowse.waitingForNative}
+                className="shrink-0 text-[12px] text-white/55 transition hover:text-white disabled:opacity-60"
               >
-                Browse…
+                {folderBrowse.waitingForNative ? 'Choosing…' : 'Browse…'}
               </button>
             </div>
           </div>
@@ -149,13 +150,13 @@ export function OnboardingPage() {
         </form>
       </div>
 
-      {folderPickerOpen && (
+      {folderBrowse.pickerOpen && (
         <FolderPicker
           initialPath={libraryPath}
-          onClose={() => setFolderPickerOpen(false)}
+          onClose={folderBrowse.closePicker}
           onSelect={(picked) => {
             setLibraryPath(picked);
-            setFolderPickerOpen(false);
+            folderBrowse.closePicker();
           }}
         />
       )}

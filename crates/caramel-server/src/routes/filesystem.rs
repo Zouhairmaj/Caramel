@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 
 use axum::Json;
 use axum::extract::{Query, State};
-use caramel_core::UserRole;
+use caramel_core::{User, UserRole};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::OptionalAuthUser;
@@ -49,12 +49,8 @@ pub struct DirectoriesResponse {
     pub truncated: bool,
 }
 
-/// `GET /api/v1/filesystem/directories?path=…`
-pub async fn list_directories(
-    State(state): State<AppState>,
-    OptionalAuthUser(user): OptionalAuthUser,
-    Query(query): Query<DirectoriesQuery>,
-) -> ApiResult<Json<DirectoriesResponse>> {
+/// Admin only once an account exists; open while no account exists (first-run onboarding).
+pub(crate) async fn require_browse_access(state: &AppState, user: Option<&User>) -> ApiResult<()> {
     if state.db.has_any_user().await? {
         match user {
             None => return Err(ApiError::unauthorized("sign in required")),
@@ -64,6 +60,16 @@ pub async fn list_directories(
             Some(_) => {}
         }
     }
+    Ok(())
+}
+
+/// `GET /api/v1/filesystem/directories?path=…`
+pub async fn list_directories(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+    Query(query): Query<DirectoriesQuery>,
+) -> ApiResult<Json<DirectoriesResponse>> {
+    require_browse_access(&state, user.as_ref()).await?;
 
     let requested = query
         .path

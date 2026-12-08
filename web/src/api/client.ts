@@ -22,6 +22,8 @@ const API_BASE = '/api/v1';
 const CATALOG_LIMIT = 2000;
 const REQUEST_TIMEOUT_MS = 8000;
 const LONG_REQUEST_TIMEOUT_MS = 300_000;
+/** The server closes a forgotten system folder dialog after 5 minutes. */
+const NATIVE_DIALOG_TIMEOUT_MS = 330_000;
 const STORAGE_KEY_LIBRARIES = 'caramel.preview.libraries.v1';
 const STORAGE_KEY_STATUS = 'caramel.preview.status.v1';
 const STORAGE_KEY_PROGRESS = 'caramel.preview.progress.v1';
@@ -412,6 +414,26 @@ export const caramelApi = {
   async listDirectories(path?: string): Promise<DirectoryListing> {
     const query = path ? `?path=${encodeURIComponent(path)}` : '';
     return fetchJson<DirectoryListing>(`/filesystem/directories${query}`);
+  },
+
+  /** Whether "Browse…" can open the system folder dialog (browser on the server's computer). */
+  async nativeFolderPickerAvailable(): Promise<boolean> {
+    try {
+      const res = await fetchJson<{ available: boolean }>('/filesystem/native-picker');
+      return Boolean(res?.available);
+    } catch {
+      return false;
+    }
+  },
+
+  /** Opens Finder / Explorer on the server's computer; `null` when the user cancels. */
+  async openNativeFolderPicker(): Promise<string | null> {
+    const res = await fetchJson<{ path: string | null }>(
+      '/filesystem/native-picker',
+      { method: 'POST' },
+      NATIVE_DIALOG_TIMEOUT_MS,
+    );
+    return res?.path ?? null;
   },
 
   async addLibrary(payload: CreateLibraryPayload): Promise<LibraryFolder> {
