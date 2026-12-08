@@ -91,7 +91,7 @@ pub enum TmdbKeySource {
 }
 
 /// Flag file in the data directory: TMDB was turned off in Settings.
-const TMDB_DISABLED_FILENAME: &str = ".tmdb_disabled";
+pub(crate) const TMDB_DISABLED_FILENAME: &str = ".tmdb_disabled";
 
 /// Environment variable that turns TMDB off from the very first launch (`1`, `true`, `yes`,
 /// `on`), before anyone can reach Settings: for people who want no outgoing request at all.
