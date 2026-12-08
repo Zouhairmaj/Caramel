@@ -3,6 +3,33 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.0 bêta 4 — 2026-12-08 — Un vrai menu Mac et un panneau Windows 11
+
+L'icône Caramel de la barre des menus ouvre maintenant un vrai menu macOS, et le panneau Windows prend le style de Windows 11.
+
+### Nouveautés
+
+- Menu Mac natif : un clic sur l'icône Caramel ouvre un vrai menu macOS, avec son effet verre, la navigation au clavier et le sous-menu Scan. Il affiche l'état du serveur avec une pastille « Live » (verte, orange ou rouge), les adresses locales avec un bouton copier, la lecture en cours avec sa progression, l'accueil de la première installation et les alertes (serveur hors ligne, dossier introuvable). Launch at Login devient un interrupteur. (#159)
+- Panneau Windows 11 : le panneau de la zone de notification prend le fond translucide de Windows 11, ses coins arrondis et son ombre, la police Segoe UI Variable, des icônes devant chaque action, un interrupteur Windows 11 pour « Start with Windows » et des alertes en bandeaux Windows. Là où le fond translucide n'existe pas (Windows 10), le panneau est gris foncé uni. (#160)
+
+### Améliorations
+
+- « Running » devient « Live » partout : menu Mac, panneau Windows et infobulle de l'icône. (#159, #160)
+- « On This Network » affiche l'adresse du réseau de la maison même quand un VPN comme Tailscale tient la route par défaut. (#159)
+- Les catégories reviennent sur l'accueil, en une rangée qui défile de côté avant New Movies, et ne se répètent plus sur les pages Movies et Series. (#163)
+- Le mur d'affiches du premier lancement se remplit tout seul quand TMDB est lent la première fois, sans recharger la page, et gagne une cinquième colonne pour ne plus laisser de coin vide sur grand écran.
+
+### Corrections
+
+- La version Windows du menu compile de nouveau. (#160)
+
+### Bon à savoir
+
+- L'app Mac demande maintenant macOS 12 (Monterey) ou plus récent. Le script d'installation s'arrête avec un message clair sur un Mac plus ancien.
+- L'app Mac n'est toujours pas signée par Apple : une copie téléchargée avec un navigateur est bloquée à la première ouverture.
+- Le panneau Windows a été vérifié sur une machine Windows Server 2025 de GitHub, pas encore sur un PC Windows 11.
+- L'accès à distance et la recherche de mises à jour ne sont pas encore dans le menu. « Check for Updates » ouvre la page des versions.
+
 ## 0.3.0 bêta 3 — 2026-12-08 — Caramel sur Mac, un nouveau premier lancement, et des affiches sans rien configurer
 
 Caramel tourne maintenant comme une app Mac dans la barre des menus. Le premier lancement vous guide devant un mur d'affiches, les affiches et résumés arrivent sans clé TMDB, et vous choisissez les dossiers de la bibliothèque au lieu de taper leur chemin.
