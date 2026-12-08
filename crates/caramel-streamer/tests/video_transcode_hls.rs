@@ -75,45 +75,61 @@ fn decode_frames(path: &Path) -> usize {
         .count()
 }
 
-/// PSNR (dB) of the luma of `encoded` against `reference`, both scaled to `w`×`h`, frame `n`
-/// against frame `n` (the 90 kHz output rounds times by a few µs, which would pair the wrong
-/// frames if they were matched by timestamp).
-fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> (f64, String) {
-    let stats = encoded.with_extension("psnr.log");
+/// 8-bit luma of every frame ffmpeg decodes from `path` after `filters`, frames back to back.
+fn luma_frames(path: &Path, filters: &str) -> Vec<u8> {
     let out = Command::new("ffmpeg")
-        .args(["-v", "info", "-i"])
-        .arg(encoded)
-        .arg("-i")
-        .arg(reference)
-        .args([
-            "-lavfi",
-            &format!(
-                "[1:v]yadif,scale={w}:{h}:flags=bicubic,setsar=1,settb=1/25,setpts=N[r];[0:v]setsar=1,settb=1/25,setpts=N[e];[e][r]psnr=stats_file={}",
-                stats.display()
-            ),
-            "-f",
-            "null",
-            "-",
-        ])
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-vf", filters, "-fps_mode", "passthrough"])
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
         .output()
         .unwrap();
-    let log = String::from_utf8_lossy(&out.stderr);
-    let line = log
-        .lines()
-        .find(|l| l.contains("PSNR y:"))
-        .unwrap_or_else(|| panic!("no PSNR line: {log}"));
-    let y = line.split("PSNR y:").nth(1).unwrap();
-    // Per-frame luma PSNR, to tell a shifted or reordered frame from a blurry one.
-    let per_frame = fs::read_to_string(&stats)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split("psnr_y:").nth(1)?.split_whitespace().next())
+    assert!(
+        out.status.success(),
+        "ffmpeg could not decode {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+/// PSNR (dB) of the luma of `encoded` against `reference` scaled to `w`×`h`, frame `n` against
+/// frame `n`, computed here rather than by ffmpeg's `psnr` filter: that filter pairs frames by
+/// timestamp (the 90 kHz output rounds times by a few µs) and picks its own pixel format, and
+/// ffmpeg 8 gave 22 dB where ffmpeg 6 gave 41 dB on the very same files. The source goes to
+/// 8 bits before it is scaled, so both sides are plain 8-bit luma.
+fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> (f64, String) {
+    let frame = (w * h) as usize;
+    let reference = luma_frames(
+        reference,
+        &format!("format=yuv420p,yadif,scale={w}:{h}:flags=bicubic"),
+    );
+    let encoded = luma_frames(encoded, &format!("scale={w}:{h}"));
+    assert_eq!(reference.len() % frame, 0, "reference frames are {w}x{h}");
+    assert_eq!(
+        reference.len(),
+        encoded.len(),
+        "as many frames on both sides"
+    );
+    let mse: Vec<f64> = reference
+        .chunks(frame)
+        .zip(encoded.chunks(frame))
+        .map(|(r, e)| {
+            let sum: u64 = r
+                .iter()
+                .zip(e)
+                .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+                .sum();
+            sum as f64 / frame as f64
+        })
+        .collect();
+    let psnr = |mse: f64| 10.0 * (255.0 * 255.0 / mse.max(1e-10)).log10();
+    let per_frame = mse
+        .iter()
+        .map(|&m| format!("{:.2}", psnr(m)))
         .collect::<Vec<_>>()
         .join(" ");
-    (
-        y.split_whitespace().next().unwrap().parse().unwrap(),
-        per_frame,
-    )
+    (psnr(mse.iter().sum::<f64>() / mse.len() as f64), per_frame)
 }
 
 /// Pixel format, profile and colour tags of the first video stream, for failure reports.
@@ -241,7 +257,7 @@ fn check_transcode(src: &Path, max_height: u32, size: (u32, u32), frames: usize)
     );
     let (psnr, per_frame) = luma_psnr(src, &all, size.0, size.1);
     eprintln!("luma PSNR vs ffmpeg-scaled source: {psnr:.1} dB");
-    // About 38-41 dB here; a broken picture (wrong plane, a frame off, green screen) is far below.
+    // About 36-40 dB here; a broken picture (wrong plane, a frame off, green screen) is far below.
     assert!(
         psnr > 32.0,
         "picture must match the source (PSNR {psnr:.1} dB)\nper frame: {per_frame}\nsource: {}\n{}\noutput: {}\n{}\n{}",
