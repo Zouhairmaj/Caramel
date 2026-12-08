@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "crates/caramel-core",
   "crates/caramel-db",
+  "crates/caramel-macos-menu",
   "crates/caramel-metadata",
   "crates/caramel-probe",
   "crates/caramel-scanner",

@@ -1,8 +1,11 @@
-//! Native menu bar icon + panel window (CAR-147), macOS and Windows only.
+//! Native menu bar icon + menu (CAR-147), macOS and Windows only.
 //!
-//! A click on the candy icon opens a small borderless window right under it (above it
-//! on Windows, where the taskbar is at the bottom). The window holds a system webview
-//! (WKWebView / WebView2) showing `assets/tray/panel.html`; it is created when the panel
+//! macOS: a click on the candy icon opens a real `NSMenu` built in Swift (crate
+//! `caramel-macos-menu`, Kite page « MAC — style macOS 27 »). It receives [`PanelState`]
+//! as JSON and sends back [`PanelAction`] JSON.
+//!
+//! Windows: a click opens a small borderless window above the icon holding a system
+//! webview (WebView2) showing `assets/tray/panel.html`; it is created when the panel
 //! opens and destroyed when it closes, so nothing stays in memory while idle.
 //! The panel talks to Rust with `window.ipc.postMessage(json)` ([`PanelAction`]) and is
 //! redrawn with `window.caramel.render(state)` ([`PanelState`]).
@@ -13,13 +16,21 @@ use std::time::{Duration, Instant};
 
 use caramel_db::Database;
 use caramel_scanner::scan_library;
+#[cfg(target_os = "windows")]
 use tao::dpi::{LogicalSize, PhysicalPosition};
-use tao::event::{Event, StartCause, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+#[cfg(target_os = "windows")]
+use tao::event::WindowEvent;
+use tao::event::{Event, StartCause};
+#[cfg(target_os = "windows")]
+use tao::event_loop::EventLoopWindowTarget;
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+#[cfg(target_os = "windows")]
 use tao::window::{Window, WindowBuilder};
 use tracing::{error, info, warn};
+#[cfg(target_os = "windows")]
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+#[cfg(target_os = "windows")]
 use wry::{WebView, WebViewBuilder};
 
 use crate::tray::{
@@ -27,10 +38,11 @@ use crate::tray::{
     open_path,
 };
 use crate::tray_panel::{
-    MissingFolder, NowPlaying, PANEL_WIDTH, PanelAction, PanelLibrary, PanelPhase, PanelState,
-    RELEASES_URL, TrayIconKind, episode_subtitle, lan_ip, local_url, missing_folders, panel_page,
-    percent,
+    MissingFolder, NowPlaying, PanelAction, PanelLibrary, PanelPhase, PanelState, RELEASES_URL,
+    TrayIconKind, episode_subtitle, lan_ip, local_url, missing_folders, percent,
 };
+#[cfg(target_os = "windows")]
+use crate::tray_panel::{PANEL_WIDTH, panel_page};
 
 /// How often the panel data (counts, now playing, folders, network) is refreshed.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
@@ -39,8 +51,10 @@ const PLAYING_WINDOW_SECS: i64 = 45;
 /// Spinning ring frame duration.
 const SPIN_FRAME: Duration = Duration::from_millis(110);
 /// Gap between the icon and the panel, in logical pixels.
+#[cfg(target_os = "windows")]
 const PANEL_GAP: f64 = 6.0;
 /// Height used until the page reports its own (logical pixels).
+#[cfg(target_os = "windows")]
 const DEFAULT_PANEL_HEIGHT: f64 = 420.0;
 
 /// Data gathered off the main thread.
@@ -69,6 +83,7 @@ enum UserEvent {
     ServerStopped,
 }
 
+#[cfg(target_os = "windows")]
 struct Panel {
     window: Window,
     webview: WebView,
@@ -76,6 +91,10 @@ struct Panel {
     anchor: tray_icon::Rect,
     shown: bool,
 }
+
+/// The macOS menu is native: there is never a panel window.
+#[cfg(target_os = "macos")]
+enum Panel {}
 
 pub fn run(
     config: TrayRuntimeConfig,
@@ -115,29 +134,52 @@ pub fn run(
     } else {
         builder.with_icon_templated(first_icon)
     };
-    // Right click: a plain native menu, so there is always something to use even if the
-    // drawn panel (left click) cannot be shown.
-    let fallback_menu = Menu::new();
-    fallback_menu
-        .append_items(&[
-            &MenuItem::with_id("open_ui", "Open Caramel", true, None),
-            &MenuItem::with_id("scan_all", "Scan All Libraries", true, None),
-            &MenuItem::with_id("show_logs", "Show Logs", true, None),
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("quit", "Quit Caramel", true, None),
-        ])
-        .map_err(|err| TrayError::Init(format!("failed to build the fallback menu: {err}")))?;
+    // Windows, right click: a plain native menu, so there is always something to use even
+    // if the drawn panel (left click) cannot be shown.
+    #[cfg(target_os = "windows")]
+    let builder = {
+        let fallback_menu = Menu::new();
+        fallback_menu
+            .append_items(&[
+                &MenuItem::with_id("open_ui", "Open Caramel", true, None),
+                &MenuItem::with_id("scan_all", "Scan All Libraries", true, None),
+                &MenuItem::with_id("show_logs", "Show Logs", true, None),
+                &PredefinedMenuItem::separator(),
+                &MenuItem::with_id("quit", "Quit Caramel", true, None),
+            ])
+            .map_err(|err| TrayError::Init(format!("failed to build the fallback menu: {err}")))?;
+        builder
+            .with_menu(Box::new(fallback_menu))
+            .with_menu_on_left_click(false)
+    };
     let tray = builder
-        .with_menu(Box::new(fallback_menu))
-        .with_menu_on_left_click(false)
         .build()
         .map_err(|err| TrayError::Init(format!("failed to create tray icon: {err}")))?;
+
+    // macOS: the native menu (Swift) opens on the icon, left or right click alike.
+    #[cfg(target_os = "macos")]
+    {
+        let action_proxy = event_loop.create_proxy();
+        let attached = caramel_macos_menu::init(&tray, move |raw| {
+            if let Some(action) = PanelAction::parse(&raw) {
+                let _ = action_proxy.send_event(UserEvent::Panel(action));
+            }
+        });
+        if !attached {
+            return Err(TrayError::Init(
+                "the menu bar item has no status item".to_owned(),
+            ));
+        }
+        caramel_macos_menu::update(&state.to_json());
+    }
 
     let proxy = event_loop.create_proxy();
     TrayIconEvent::set_event_handler(Some(move |event| {
         let _ = proxy.send_event(UserEvent::Tray(event));
     }));
+    #[cfg(target_os = "windows")]
     let menu_proxy = event_loop.create_proxy();
+    #[cfg(target_os = "windows")]
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         let raw = format!(r#"{{"action":"{}"}}"#, event.id().0);
         if let Some(action) = PanelAction::parse(&raw) {
@@ -187,6 +229,7 @@ pub fn run(
     let web_url = TrayStatus::new(config.listen_addr, 0, false).web_ui_url();
     let proxy = event_loop.create_proxy();
     let mut panel: Option<Panel> = None;
+    #[cfg(target_os = "windows")]
     let mut closed_at: Option<Instant> = None;
     let mut spin_frame = 0usize;
     let mut shown_icon = state.icon();
@@ -194,7 +237,7 @@ pub fn run(
 
     info!(url = %web_url, "Caramel menu bar app active");
 
-    event_loop.run(move |event, target, control_flow| {
+    event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
@@ -230,6 +273,17 @@ pub fn run(
                 }
                 push_state(panel.as_ref(), &state);
             }
+            // Native menus open on mouse down.
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
+                button: MouseButton::Left | MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            })) => {
+                info!("menu bar icon clicked");
+                caramel_macos_menu::show();
+            }
+            #[cfg(target_os = "windows")]
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
                 rect,
                 button: MouseButton::Left,
@@ -244,10 +298,11 @@ pub fn run(
                     panel = None;
                     closed_at = Some(Instant::now());
                 } else if !just_closed {
-                    panel = open_panel(target, &proxy, rect, windows, &state);
+                    panel = open_panel(_target, &proxy, rect, windows, &state);
                 }
             }
             Event::UserEvent(UserEvent::Tray(_)) => {}
+            #[cfg(target_os = "windows")]
             Event::WindowEvent {
                 event: WindowEvent::Focused(false),
                 ..
@@ -264,6 +319,7 @@ pub fn run(
                 }
                 PanelAction::Resize { height } => {
                     info!(height, "menu bar panel measured");
+                    #[cfg(target_os = "windows")]
                     if let Some(p) = panel.as_mut() {
                         place_panel(p, height, windows);
                     }
@@ -406,6 +462,12 @@ fn stop_server(
     }
 }
 
+#[cfg(target_os = "macos")]
+fn push_state(_panel: Option<&Panel>, state: &PanelState) {
+    caramel_macos_menu::update(&state.to_json());
+}
+
+#[cfg(target_os = "windows")]
 fn push_state(panel: Option<&Panel>, state: &PanelState) {
     if let Some(p) = panel {
         let js = format!(
@@ -420,6 +482,7 @@ fn push_state(panel: Option<&Panel>, state: &PanelState) {
 
 /// Create the (hidden) panel window and its webview. It is shown once the page has
 /// measured its height (`PanelAction::Resize`).
+#[cfg(target_os = "windows")]
 fn open_panel(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &EventLoopProxy<UserEvent>,
@@ -446,11 +509,6 @@ fn open_panel(
         builder
             .with_skip_taskbar(true)
             .with_undecorated_shadow(true)
-    };
-    #[cfg(target_os = "macos")]
-    let builder = {
-        use tao::platform::macos::WindowBuilderExtMacOS;
-        builder.with_has_shadow(true)
     };
     let window = match builder.build(target) {
         Ok(w) => w,
@@ -496,6 +554,7 @@ fn open_panel(
 
 /// Size the panel to its content and put it under (macOS) or above (Windows) the icon,
 /// kept inside the screen.
+#[cfg(target_os = "windows")]
 fn place_panel(panel: &mut Panel, height: f64, windows: bool) {
     let scale = panel.window.scale_factor();
     let height = height.clamp(80.0, 900.0);
