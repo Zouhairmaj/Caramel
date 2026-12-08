@@ -354,13 +354,16 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
     let mut enriched_count = 0usize;
     let mut skipped_count = 0usize;
     let mut dated_count = 0usize;
+    // Turned off by the first TMDB failure of the release-date backfill, so a TMDB outage
+    // costs one timeout per scan instead of one per undated title.
+    let mut tmdb_reachable = true;
     for item in items {
         if has_existing_metadata(&item, tmdb_configured) {
             skipped_count += 1;
             // Items enriched before release dates were stored get theirs on the next scan.
             if item.release_date.is_none()
                 && !is_negatively_cached(item.id, NegativeCacheKind::ReleaseDate)
-                && backfill_release_date(db, &resolver, library, item).await
+                && backfill_release_date(db, &resolver, library, item, &mut tmdb_reachable).await
             {
                 dated_count += 1;
             }
@@ -811,11 +814,16 @@ async fn backfill_genres(
 /// Fill the missing full release date of an already-enriched movie or series, without
 /// re-running the whole resolution (no artwork or credits work). Local `.nfo` wins, then
 /// TMDB by the stored `tmdb_id`. Returns `true` when a date was saved.
+///
+/// When every source answered without a date, the item is negatively cached. A TMDB
+/// failure caches nothing (the item is retried on a later scan) and turns off
+/// `tmdb_reachable`, so the rest of this scan does not wait on TMDB again.
 async fn backfill_release_date(
     db: &Database,
     resolver: &MetadataResolver,
     library: &Library,
     mut item: MediaItem,
+    tmdb_reachable: &mut bool,
 ) -> bool {
     let local_target = match item.kind {
         MediaKind::Movie => db
@@ -850,19 +858,27 @@ async fn backfill_release_date(
     if date.is_none()
         && let (Some(client), Some(tmdb_id)) = (resolver.tmdb(), item.tmdb_id)
     {
-        date = match item.kind {
+        if !*tmdb_reachable {
+            // TMDB already failed this scan: keep the item for a later scan.
+            return false;
+        }
+        let lookup = match item.kind {
             MediaKind::Movie => client.get_movie(tmdb_id).await.map(|d| d.release_date),
             _ => client.get_tv(tmdb_id).await.map(|d| d.release_date),
+        };
+        match lookup {
+            Ok(found) => date = found,
+            Err(err) => {
+                *tmdb_reachable = false;
+                warn!(
+                    media_id = %item.id,
+                    tmdb_id,
+                    error = %redact_secrets(&err.to_string()),
+                    "TMDB release date lookup failed; skipping the rest of the backfill this scan"
+                );
+                return false;
+            }
         }
-        .unwrap_or_else(|err| {
-            warn!(
-                media_id = %item.id,
-                tmdb_id,
-                error = %redact_secrets(&err.to_string()),
-                "TMDB release date lookup failed"
-            );
-            None
-        });
     }
 
     let Some(date) = date else {
