@@ -3,6 +3,28 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.0 bêta 3 — 2026-12-08 — Caramel sur Mac, un nouveau premier lancement, et des affiches sans rien configurer
+
+Caramel tourne maintenant comme une app Mac dans la barre des menus. Le premier lancement vous guide devant un mur d'affiches, les affiches et résumés arrivent sans clé TMDB, et vous choisissez les dossiers de la bibliothèque au lieu de taper leur chemin.
+
+### Nouveautés
+
+- Caramel.app pour Mac (Apple Silicon et Intel) : elle vit dans la barre des menus, sans icône dans le Dock, et range ses données dans votre dossier Bibliothèque. Chaque release contient maintenant aussi un zip Mac à côté des paquets Synology. L'app n'est pas encore signée par Apple : une copie téléchargée avec un navigateur est bloquée à la première ouverture. (#143)
+- Panneau de la barre des menus, sur Mac et Windows : état du serveur avec une pastille de couleur, adresse locale avec un bouton copier, lecture en cours, analyse des bibliothèques, Show Logs, Launch at Login, Restart et Quit. Si le serveur ne démarre pas (port déjà pris, pas d'accès au dossier de données), Caramel reste dans la barre des menus et dit pourquoi. (#147, #155)
+- Nouveau premier lancement en 3 étapes : un mur d'affiches qui défile doucement, puis le compte admin, puis vos dossiers avec le nombre de vidéos de chacun, et l'avancement de l'analyse en direct avant l'ouverture de l'accueil. (#149)
+- Affiches et résumés sans rien configurer : les versions de Caramel contiennent une clé TMDB intégrée, comme Jellyfin. Votre propre clé dans les Réglages reste prioritaire si vous en mettez une. (#146)
+- Bouton « Browse… » pour choisir les dossiers de la bibliothèque. Sur l'ordinateur où tourne Caramel, il ouvre le Finder ou l'Explorateur ; ailleurs, il liste les dossiers du serveur, pour l'admin seulement. (#144, #145)
+
+### Améliorations
+
+- Les logos de titre sombres sont lisibles sur la bannière de l'accueil : un logo sombre d'une seule couleur est dessiné en blanc, les logos en couleur restent tels quels. (#141)
+- Les catégories passent en bas de la page Collections, dans une grille qui revient à la ligne au lieu de défiler de côté. Movies, Series et Collections prennent toute la largeur de l'écran. (#142)
+- La page d'une catégorie retrouve son dégradé et affiche cinq affiches sur grand écran. (#148)
+- Le tri « Release Date » regroupe les titres par l'année affichée sur la carte, et les apps Jellyfin trient sur la même date que celle qu'elles affichent. (#151)
+- Pendant une panne de TMDB, une analyse n'attend plus TMDB pour chaque titre sans date de sortie ; elle réessaie à l'analyse suivante. (#156)
+- Le menu du haut est toujours centré, que le logo ou Retour soit affiché, et passe sur une deuxième ligne sur téléphone. (#157)
+- Les champs remplis par le navigateur gardent le thème sombre au lieu de devenir bleu clair. (#140)
+
 ## 0.3.0 bêta 2 — 2026-12-08 — Les vidéos que le navigateur ne lit pas passent enfin, les films AV1 et VP9, et un nouveau look
 
 Quand le navigateur ne sait pas lire la vidéo d'un film, Caramel la convertit maintenant à la volée, sans FFmpeg. Les films AV1 et VP9 se lisent sans conversion, le bouton Retour va là où on l'attend, et Caramel change de look.
