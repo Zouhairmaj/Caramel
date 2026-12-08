@@ -33,11 +33,12 @@ import {
 } from '@/lib/skipSegments';
 import {
   getMediaBackdropUrl,
-  getMediaStreamSource,
   getPlaybackItem,
   isTextSubtitle,
   subtitleTrackLabel,
-  unplayableVideoReason,
+  getMediaTranscodeUrl,
+  getPlaybackSource,
+  type PlaybackSource,
 } from '@/lib/viewModel';
 
 /** Subtitles are fetched in windows of this length as playback advances. */
@@ -134,11 +135,15 @@ export function PlayerPage() {
 
   // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
   // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
-  // A video Caramel cannot stream as is, or that this browser cannot decode, is not loaded:
-  // the player says why instead of staying black.
-  const unplayableReason = playable ? unplayableVideoReason(playable) : undefined;
-  const resolvedSource =
-    playable && !unplayableReason ? getMediaStreamSource(playable) : { url: undefined, isHls: false };
+  // A video this browser cannot decode plays through the server's H.264 conversion, chosen up
+  // front (MPEG-2, AV1/VP9 here unsupported) or after a decode error (HEVC in Firefox, 10-bit
+  // H.264). Only when the server cannot convert it either does the player say why.
+  const [transcodeFor, setTranscodeFor] = useState<string | undefined>(undefined);
+  const forceTranscode = playable !== undefined && transcodeFor === playable.id;
+  const resolvedSource: PlaybackSource = playable
+    ? getPlaybackSource(playable, { forceTranscode })
+    : { isHls: false, transcoding: false };
+  const unplayableReason = resolvedSource.message;
   const streamUrl = resolvedSource.url;
   const streamIsHls = resolvedSource.isHls;
   const streamSource = useMemo(
@@ -149,6 +154,17 @@ export function PlayerPage() {
   const [streamError, setStreamError] = useState<string | undefined>(undefined);
   useEffect(() => setStreamError(undefined), [streamUrl]);
   const playbackMessage = unplayableReason ?? streamError;
+  // Where the converted stream picks up after a decode error (the viewer's current position).
+  const fallbackStartRef = useRef<number | null>(null);
+  const handleDecodeFailureRef = useRef<() => void>(() => undefined);
+  handleDecodeFailureRef.current = () => {
+    if (playable && !resolvedSource.transcoding && getMediaTranscodeUrl(playable)) {
+      fallbackStartRef.current = videoRef.current?.currentTime ?? null;
+      setTranscodeFor(playable.id);
+    } else {
+      setStreamError('This video cannot be played on this device.');
+    }
+  };
   const audioConvertedToOpus = Boolean(streamUrl?.includes('audio=opus'));
 
   // Where a real stream starts: the saved position ("Resume"), read when the stream is attached.
@@ -164,8 +180,16 @@ export function PlayerPage() {
     if (!video || !streamSource.url) return;
 
     // Resume where the viewer stopped (a few seconds earlier, or from the start near the end).
+    // After a switch to the converted stream, pick up exactly where the viewer was.
+    const fallbackStart = fallbackStartRef.current;
+    fallbackStartRef.current = null;
     const saved = resumeAtRef.current;
-    const startAt = saved > 5 && saved < totalDurationRef.current - 30 ? saved - 2 : 0;
+    const startAt =
+      fallbackStart !== null && fallbackStart > 0
+        ? fallbackStart
+        : saved > 5 && saved < totalDurationRef.current - 30
+          ? saved - 2
+          : 0;
     lastSavedRef.current = Math.floor(saved);
     const seekToStart = () => {
       if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
@@ -184,7 +208,7 @@ export function PlayerPage() {
             data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
             data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR;
           if (codecError || (data.fatal && data.type === Hls.ErrorTypes.MEDIA_ERROR)) {
-            setStreamError('This video cannot be played on this device.');
+            handleDecodeFailureRef.current();
           }
         });
         hls.loadSource(url);
@@ -501,7 +525,7 @@ export function PlayerPage() {
             // MEDIA_ERR_DECODE (3) / MEDIA_ERR_SRC_NOT_SUPPORTED (4): the format cannot play here.
             const code = e.currentTarget.error?.code;
             if (code === 3 || code === 4) {
-              setStreamError('This video cannot be played on this device.');
+              handleDecodeFailureRef.current();
             }
           }}
           onTimeUpdate={(e) => {

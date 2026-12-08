@@ -190,6 +190,7 @@ impl Fmp4TrackConfig {
             MkvCodec::Mp3 => "mp4a.40.34".to_string(),
             MkvCodec::Vorbis => "vorbis".to_string(),
             MkvCodec::PcmIntLe | MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe => "lpcm".to_string(),
+            MkvCodec::Mpeg2 => "mp2v".to_string(),
             MkvCodec::Other(ref s) => s.clone(),
         }
     }
@@ -838,6 +839,11 @@ fn write_stsd_box(
                 "codec {:?} must be transcoded before fMP4 muxing",
                 track.codec
             )));
+        }
+        MkvCodec::Mpeg2 => {
+            return Err(CaramelError::Validation(
+                "MPEG-2 video is only transcoded, never muxed into fMP4".into(),
+            ));
         }
         MkvCodec::Other(ref other) => {
             return Err(CaramelError::Validation(format!(

@@ -133,6 +133,8 @@ export interface MediaItem {
   logoUrl?: string;
   streamUrl?: string;
   hlsUrl?: string;
+  /** HLS stream with the video converted to H.264 by the server (CAR-18). */
+  transcodeUrl?: string;
   art: ArtPalette;
   specs: TechnicalSpecs;
   audioTracks: AudioTrack[];
