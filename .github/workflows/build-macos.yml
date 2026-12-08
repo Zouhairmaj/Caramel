@@ -1,0 +1,118 @@
+name: Build macOS app
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach Caramel.app to (empty = build only)"
+        required: false
+        default: ""
+  # Called by the Release workflow for every new release (see release.yml).
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build and attach the macOS zip to (e.g. v0.3.0-beta.3)"
+        required: true
+        type: string
+  pull_request:
+    branches: [alpha, beta, main]
+    paths:
+      - "packaging/macos/**"
+      - "site/src/install.sh"
+      - ".github/workflows/build-macos.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-app:
+    name: Build Caramel.app (universal)
+    runs-on: macos-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      - name: Build arm64 and x86_64 binaries
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
+          CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+        run: |
+          cargo build --release --locked -p caramel-server --features tray --target aarch64-apple-darwin
+          cargo build --release --locked -p caramel-server --features tray --target x86_64-apple-darwin
+
+      - name: Merge into a universal binary
+        run: |
+          mkdir -p dist/macos
+          lipo -create -output dist/macos/caramel \
+            target/aarch64-apple-darwin/release/caramel \
+            target/x86_64-apple-darwin/release/caramel
+          lipo -info dist/macos/caramel
+
+      - name: Package Caramel.app
+        id: app
+        run: |
+          VERSION="${RELEASE_TAG:-$(cat VERSION)}"
+          VERSION="${VERSION#v}"
+          bash packaging/macos/build-app.sh "$VERSION" dist/macos/caramel dist/macos
+          echo "zip=dist/macos/Caramel-${VERSION}-macos-universal.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test (app starts and answers on HTTP)
+        run: |
+          # The bare binary (outside the bundle) runs headless; the app itself starts
+          # in menu bar mode, which needs a logged-in desktop session.
+          APP_BIN="dist/macos/caramel"
+          "$APP_BIN" --version
+          lipo -archs dist/macos/Caramel.app/Contents/MacOS/caramel | grep -q "x86_64 arm64"
+          export CARAMEL_DATA_DIR="$RUNNER_TEMP/caramel-data"
+          "$APP_BIN" --port 18096 &
+          PID=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18096/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18096/ >/dev/null
+          kill "$PID"
+
+      - name: Install script syntax check
+        run: sh -n site/src/install.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: caramel-macos-universal
+          path: |
+            ${{ steps.app.outputs.zip }}
+            ${{ steps.app.outputs.zip }}.sha256
+          retention-days: 14
+
+      - name: Attach to GitHub Release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$RELEASE_TAG" "${{ steps.app.outputs.zip }}" "${{ steps.app.outputs.zip }}.sha256" --clobber
