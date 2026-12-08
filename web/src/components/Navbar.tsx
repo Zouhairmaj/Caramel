@@ -3,7 +3,7 @@ import { ArrowLeft, Search } from 'lucide-react';
 import { useMediaItem } from '@/api/queries';
 import { AccountMenu } from '@/components/AccountMenu';
 import { type BackFallback, useGoBack } from '@/lib/backNavigation';
-import { CaramelLogo } from './BrandMarks';
+import { CaramelLogo } from '@/components/BrandMarks';
 
 interface NavbarProps {
   onOpenSearch: () => void;

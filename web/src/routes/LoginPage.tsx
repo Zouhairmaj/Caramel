@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { sanitizeRedirect } from '@/api/auth';
 import { ApiHttpError } from '@/api/client';
 import { useLogin } from '@/api/queries';
-import { CaramelLogo } from '../components/BrandMarks';
+import { CaramelLogo } from '@/components/BrandMarks';
 
 function signInErrorMessage(err: unknown): string {
   if (err instanceof ApiHttpError) {

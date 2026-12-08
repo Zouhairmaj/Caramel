@@ -34,7 +34,7 @@ import {
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
-import { CaramelIcon } from '../components/BrandMarks';
+import { CaramelIcon } from '@/components/BrandMarks';
 
 type SettingsTab =
   | 'library'

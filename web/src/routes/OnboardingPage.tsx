@@ -2,7 +2,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { Eye, EyeOff, Folder } from 'lucide-react';
 import { useState } from 'react';
 import { useCompleteOnboarding } from '@/api/queries';
-import { CaramelLogo } from '../components/BrandMarks';
+import { CaramelLogo } from '@/components/BrandMarks';
 
 export function OnboardingPage() {
   const navigate = useNavigate();
