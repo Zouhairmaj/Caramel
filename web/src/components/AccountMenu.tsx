@@ -81,7 +81,7 @@ export function AccountMenu() {
         aria-controls={panelId}
         className={`flex h-10 w-10 items-center justify-center rounded-full text-[14px] font-semibold transition ${
           open || isSettings
-            ? 'border-[1.5px] border-[#F0A04B] bg-[#F0A04B]/[0.12] text-white'
+            ? 'border-[1.5px] border-[#F0A04B] bg-[#F0A04B]/[0.16] text-white backdrop-blur-[28px] backdrop-saturate-[180%]'
             : 'kite-glass-nav text-white/90 hover:bg-white/[0.14] hover:text-white'
         }`}
       >
