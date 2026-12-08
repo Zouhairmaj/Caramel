@@ -499,6 +499,46 @@ impl TmdbClient {
         Ok(bytes.to_vec())
     }
 
+    /// Most popular movies released in `year` (`/discover/movie`, adult titles excluded), one
+    /// page of up to 20 results, in TMDB popularity order.
+    pub async fn discover_popular_movies(
+        &self,
+        year: i32,
+        page: u32,
+    ) -> CaramelResult<Vec<TmdbSearchMovie>> {
+        let url = format!("{}/discover/movie", self.config.base_url);
+        let params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", self.config.language.clone()),
+            ("primary_release_year", year.to_string()),
+            ("sort_by", "popularity.desc".to_owned()),
+            ("include_adult", "false".to_owned()),
+            ("include_video", "false".to_owned()),
+            ("page", page.max(1).to_string()),
+        ];
+        let response: TmdbSearchResponse<TmdbSearchMovie> = self.get_json(&url, &params).await?;
+        Ok(response.results)
+    }
+
+    /// Best-rated poster of a movie (`tv = false`) or show (`tv = true`) whose language is
+    /// `language` (e.g. `en`): an official poster with the title written on it. `None` when the
+    /// title has no poster in that language.
+    pub async fn best_poster_in_language(
+        &self,
+        tmdb_id: i64,
+        tv: bool,
+        language: &str,
+    ) -> CaramelResult<Option<String>> {
+        let kind = if tv { "tv" } else { "movie" };
+        let url = format!("{}/{kind}/{tmdb_id}/images", self.config.base_url);
+        let params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("include_image_language", language.to_owned()),
+        ];
+        let images: RawPosterImages = self.get_json(&url, &params).await?;
+        Ok(pick_best_poster(&images.posters, language))
+    }
+
     async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -707,6 +747,34 @@ struct RawImageEntry {
     vote_count: Option<i64>,
 }
 
+/// Highest-rated poster in `language` (TMDB's own "best" order: vote average, then votes).
+fn pick_best_poster(posters: &[RawImageEntry], language: &str) -> Option<String> {
+    // `rev`: on a tie `max_by` keeps the last one, so TMDB's own first pick wins.
+    posters
+        .iter()
+        .rev()
+        .filter(|p| {
+            p.iso_639_1
+                .as_deref()
+                .is_some_and(|l| l.eq_ignore_ascii_case(language))
+                && !p.file_path.trim().is_empty()
+        })
+        .max_by(|a, b| {
+            let score =
+                |p: &RawImageEntry| (p.vote_average.unwrap_or(0.0), p.vote_count.unwrap_or(0));
+            let (sa, ca) = score(a);
+            let (sb, cb) = score(b);
+            sa.total_cmp(&sb).then(ca.cmp(&cb))
+        })
+        .map(|p| p.file_path.clone())
+}
+
+#[derive(Debug, Deserialize)]
+struct RawPosterImages {
+    #[serde(default)]
+    posters: Vec<RawImageEntry>,
+}
+
 #[derive(Debug, Deserialize)]
 struct RawImages {
     #[serde(default)]
@@ -809,4 +877,46 @@ struct RawTmdbEpisode {
 struct RawTmdbSeason {
     #[serde(default)]
     episodes: Vec<RawTmdbEpisode>,
+}
+
+#[cfg(test)]
+mod poster_tests {
+    use super::*;
+
+    fn entry(path: &str, lang: Option<&str>, avg: f64, count: i64) -> RawImageEntry {
+        RawImageEntry {
+            file_path: path.to_owned(),
+            iso_639_1: lang.map(str::to_owned),
+            vote_average: Some(avg),
+            vote_count: Some(count),
+        }
+    }
+
+    #[test]
+    fn best_poster_is_the_top_rated_one_in_the_language() {
+        let posters = vec![
+            entry("/textless.jpg", None, 9.0, 50),
+            entry("/fr.jpg", Some("fr"), 8.0, 20),
+            entry("/en-low.jpg", Some("en"), 5.2, 4),
+            entry("/en-best.jpg", Some("en"), 5.6, 2),
+            entry("/en-tie.jpg", Some("en"), 5.6, 1),
+        ];
+        assert_eq!(
+            pick_best_poster(&posters, "en").as_deref(),
+            Some("/en-best.jpg")
+        );
+    }
+
+    #[test]
+    fn ties_keep_tmdb_order_and_no_language_gives_none() {
+        let posters = vec![
+            entry("/a.jpg", Some("en"), 0.0, 0),
+            entry("/b.jpg", Some("en"), 0.0, 0),
+        ];
+        assert_eq!(pick_best_poster(&posters, "en").as_deref(), Some("/a.jpg"));
+        assert_eq!(
+            pick_best_poster(&[entry("/x.jpg", None, 9.0, 9)], "en"),
+            None
+        );
+    }
 }
