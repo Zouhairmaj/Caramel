@@ -91,7 +91,7 @@ pub async fn open(
     headers: HeaderMap,
 ) -> ApiResult<Json<NativePickerResult>> {
     require_browse_access(&state, user.as_ref()).await?;
-    if !is_same_computer(client_ip, &headers) {
+    if !is_same_computer(client_ip, &headers) || !is_same_origin_post(&headers) {
         return Err(ApiError::forbidden(
             "the system folder dialog is only available on the computer running Caramel",
         ));
@@ -146,6 +146,22 @@ pub(crate) fn is_same_computer(client_ip: Option<IpAddr>, headers: &HeaderMap) -
     host_ok && origin_ok
 }
 
+/// Browsers always send `Origin` on a POST. Requiring it to be exactly this server
+/// (scheme aside, same host AND port) refuses another local page (a dev server on
+/// `localhost:3000`, another app) whose requests would otherwise carry the session cookie,
+/// as well as non-browser clients and proxies that rewrite `Host`.
+pub(crate) fn is_same_origin_post(headers: &HeaderMap) -> bool {
+    let host = headers.get(HOST).and_then(|v| v.to_str().ok());
+    let origin_authority = headers
+        .get(ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|o| {
+            o.split_once("://")
+                .map(|(_, rest)| rest.trim_end_matches('/'))
+        });
+    matches!((host, origin_authority), (Some(h), Some(o)) if h.trim().eq_ignore_ascii_case(o))
+}
+
 fn strip_port(authority: &str) -> &str {
     let authority = authority.trim().trim_end_matches('/');
     if let Some(rest) = authority.strip_prefix('[') {
@@ -170,11 +186,14 @@ fn dialog_command() -> Option<(String, Vec<String>)> {
     if cfg!(windows) {
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms; \
-             [Console]::OutputEncoding = [Text.Encoding]::UTF8; \
-             $owner = New-Object System.Windows.Forms.Form -Property @{{TopMost = $true}}; \
+             [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; \
+             $owner = New-Object System.Windows.Forms.Form -Property @{{TopMost = $true; \
+               ShowInTaskbar = $false; Opacity = 0; StartPosition = 'CenterScreen'}}; \
+             $owner.Show(); $owner.Activate(); \
              $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-             $d.Description = '{PROMPT}'; $d.UseDescriptionForTitle = $true; \
-             if ($d.ShowDialog($owner) -eq 'OK') {{ $d.SelectedPath }}"
+             $d.Description = '{PROMPT}'; \
+             if ($d.ShowDialog($owner) -eq 'OK') {{ $d.SelectedPath }}; \
+             $owner.Close()"
         );
         return Some((
             "powershell.exe".into(),
@@ -182,8 +201,6 @@ fn dialog_command() -> Option<(String, Vec<String>)> {
                 "-NoProfile".into(),
                 "-NonInteractive".into(),
                 "-STA".into(),
-                "-WindowStyle".into(),
-                "Hidden".into(),
                 "-Command".into(),
                 script,
             ],
@@ -225,7 +242,16 @@ fn on_path(program: &str) -> bool {
 /// Run the helper, wait for the user (at most [`DIALOG_TIMEOUT`]) and read the chosen path.
 /// Cancelling the dialog makes every helper exit with an error code: that is `Ok(None)`.
 fn run_dialog((program, args): (String, Vec<String>)) -> std::io::Result<Option<String>> {
-    let mut child = Command::new(&program)
+    let mut command = Command::new(&program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: no console flashing behind the dialog.
+        command.creation_flags(0x0800_0000);
+    }
+    // If Caramel quits while a dialog is open, the helper outlives it until the user closes
+    // the dialog or the OS session ends; nothing else depends on it.
+    let mut child = command
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -252,7 +278,10 @@ fn run_dialog((program, args): (String, Vec<String>)) -> std::io::Result<Option<
 
 /// Trim the newline and the trailing slash macOS adds (`/Volumes/Media/`), keep roots intact.
 fn clean_path(raw: &str) -> Option<String> {
-    let path = raw.trim_matches(['\r', '\n']).trim();
+    let path = raw
+        .trim_start_matches('\u{feff}')
+        .trim_matches(['\r', '\n'])
+        .trim();
     if path.is_empty() {
         return None;
     }
@@ -351,6 +380,27 @@ mod tests {
     }
 
     #[test]
+    fn post_needs_this_exact_origin() {
+        assert!(is_same_origin_post(&headers(&[
+            ("host", "127.0.0.1:8096"),
+            ("origin", "http://127.0.0.1:8096")
+        ])));
+        // Another local page (other port), no Origin (non-browser), rewritten Host.
+        assert!(!is_same_origin_post(&headers(&[
+            ("host", "localhost:8096"),
+            ("origin", "http://localhost:3000")
+        ])));
+        assert!(!is_same_origin_post(&headers(&[(
+            "host",
+            "localhost:8096"
+        )])));
+        assert!(!is_same_origin_post(&headers(&[
+            ("host", "127.0.0.1:8096"),
+            ("origin", "http://localhost:8096")
+        ])));
+    }
+
+    #[test]
     fn chosen_paths_are_cleaned() {
         assert_eq!(
             clean_path("/Volumes/Media/\n").as_deref(),
@@ -359,6 +409,10 @@ mod tests {
         assert_eq!(clean_path("/\n").as_deref(), Some("/"));
         assert_eq!(clean_path("C:\\Films\r\n").as_deref(), Some("C:\\Films"));
         assert_eq!(clean_path("C:\\\r\n").as_deref(), Some("C:\\"));
+        assert_eq!(
+            clean_path("\u{feff}C:\\Films\r\n").as_deref(),
+            Some("C:\\Films")
+        );
         assert_eq!(clean_path("\n"), None);
     }
 }
