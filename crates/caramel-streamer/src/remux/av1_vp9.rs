@@ -126,6 +126,8 @@ pub fn parse_vp9_keyframe(frame: &[u8]) -> Option<Vp9StreamInfo> {
             (full_range, 1, 1)
         }
     };
+    // The `vpcC` binding has no 4:4:0 value (`ss_x = 0, ss_y = 1`, profile 1/3 only, almost
+    // never used): it is described as 4:4:4, the closest full-width layout.
     let chroma_subsampling = match (ss_x, ss_y) {
         (1, 1) => 1,
         (1, 0) => 2,
@@ -223,10 +225,10 @@ mod tests {
             av1_codec_string(&[0x81, 0x0D, 0xCC, 0x00]).as_deref(),
             Some("av01.0.13H.10")
         );
-        // High profile (1), level 9, 12-bit flag needs high_bitdepth too.
+        // Professional profile (2), level 9, 12-bit (twelve_bit needs high_bitdepth too).
         assert_eq!(
-            av1_codec_string(&[0x81, 0x29, 0x60, 0x00]).as_deref(),
-            Some("av01.1.09M.12")
+            av1_codec_string(&[0x81, 0x49, 0x60, 0x00]).as_deref(),
+            Some("av01.2.09M.12")
         );
         assert_eq!(av1_codec_string(&[0x0A, 0x0B, 0x00, 0x00]), None);
         assert_eq!(av1_codec_string(&[0x81, 0x08]), None);

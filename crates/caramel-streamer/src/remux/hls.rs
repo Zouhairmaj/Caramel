@@ -409,8 +409,11 @@ impl HlsSession {
 
         if let Some(video) = index.primary_video_track() {
             let mut config = Fmp4TrackConfig::from_mkv_track(video, next_track_id)?;
-            if video.codec == MkvCodec::Vp9 && !is_valid_vpcc(&config.codec_private) {
-                // VP9 carries no mandatory configuration record: read it off the first key frame.
+            // VP9 carries no mandatory configuration record, and Matroska's optional
+            // `CodecPrivate` uses its own feature-list format (not `vpcC`): read it off the first
+            // key frame. Only an MP4 `vp09` entry already holds a real `vpcC`.
+            let from_mkv = matches!(index, SourceIndex::Mkv(_));
+            if video.codec == MkvCodec::Vp9 && (from_mkv || !is_valid_vpcc(&config.codec_private)) {
                 config.codec_private = vp9_vpcc_from_first_keyframe(path, &index, video)
                     .ok_or_else(|| {
                         CaramelError::Validation("VP9 track has no readable key frame".into())
@@ -1009,7 +1012,8 @@ fn vp9_vpcc_from_first_keyframe(
     let file = File::open(path).ok()?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let frames = index
-        .read_frames(&mut reader, offset, 0, 10_000, &[video.track_number])
+        // Segment 0 starts on a key frame: the first second is enough to find one.
+        .read_frames(&mut reader, offset, 0, 1_000, &[video.track_number])
         .ok()?;
     let info = frames
         .iter()

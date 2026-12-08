@@ -90,9 +90,9 @@ export function browserPlaysVideoType(mime: string): boolean {
 
 /**
  * Why this item's video cannot play here, or `undefined` when it can (or when we cannot tell,
- * e.g. HEVC, which browsers report unreliably). Caramel does not convert video yet: a codec it
- * cannot stream as is (MPEG-2, VC-1, MPEG-4 Part 2…) or one this browser cannot decode (AV1,
- * VP9 on older devices) would otherwise leave a black player.
+ * e.g. HEVC, which browsers report unreliably). Caramel does not convert video yet: a Matroska
+ * codec it cannot stream as is (MPEG-2, VC-1, MPEG-4 Part 2…) or one this browser cannot decode
+ * (AV1, VP9 on older devices) would otherwise leave a black player.
  */
 export function unplayableVideoReason(
   item: MediaItem,
@@ -100,7 +100,9 @@ export function unplayableVideoReason(
 ): string | undefined {
   const codec = item.specs?.videoCodec;
   if (!codec) return undefined;
-  if (!STREAMED_VIDEO_CODECS.has(codec)) {
+  // Only Matroska always goes through the server's HLS remux; other files (MP4, WebM…) play
+  // directly, where the browser itself may decode codecs such as VP8.
+  if (item.specs?.container === 'MKV' && !STREAMED_VIDEO_CODECS.has(codec)) {
     return `This video is in ${codec}, a format Caramel cannot stream yet.`;
   }
   const probe = VIDEO_CODEC_PROBES[codec];

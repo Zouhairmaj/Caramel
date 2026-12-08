@@ -178,6 +178,15 @@ export function PlayerPage() {
       void import('hls.js').then(({ default: Hls }) => {
         if (cancelled || !Hls.isSupported()) return;
         hls = new Hls({ enableWorker: true, startPosition: startAt > 0 ? startAt : -1 });
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          // A codec this browser cannot decode never reaches the <video> element's `error`.
+          const codecError =
+            data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
+            data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR;
+          if (codecError || (data.fatal && data.type === Hls.ErrorTypes.MEDIA_ERROR)) {
+            setStreamError('This video cannot be played on this device.');
+          }
+        });
         hls.loadSource(url);
         hls.attachMedia(video);
       });
@@ -462,11 +471,13 @@ export function PlayerPage() {
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
   // Offline preview (no server): the Kite mock-up's sample Skip Intro window.
   const inPreviewIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
-  const skipPill = activeSegment
-    ? { label: skipLabel(activeSegment.kind), to: activeSegment.endSeconds }
-    : inPreviewIntroWindow || (showStats && !streamSource.url)
-      ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
-      : undefined;
+  const skipPill = playbackMessage
+    ? undefined
+    : activeSegment
+      ? { label: skipLabel(activeSegment.kind), to: activeSegment.endSeconds }
+      : inPreviewIntroWindow || (showStats && !streamSource.url)
+        ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
+        : undefined;
   const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
