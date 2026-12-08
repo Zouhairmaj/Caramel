@@ -166,3 +166,19 @@ async fn a_local_logo_wins_and_is_whitened_without_asking_tmdb() {
     assert_eq!(centre_pixel(&logo), [255, 255, 255, 255]);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn an_unreadable_local_logo_falls_back_to_tmdb() {
+    let (base, hits) = start_mock().await;
+    let dir = TempDir::new().expect("tmp");
+    let local = dir.path().join("clearlogo.png");
+    std::fs::write(&local, b"not an image").expect("write broken logo");
+    let r = resolver(&base, &dir.path().join("cache"));
+
+    let logo = r
+        .refresh_logo(Uuid::new_v4(), Some(&local), Some(1), true)
+        .await
+        .expect("TMDB logo cached");
+    assert_eq!(centre_pixel(&logo)[..3], [250, 250, 250]);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}

@@ -651,8 +651,8 @@ impl MetadataResolver {
 
     /// Re-pick the title logo of an item cached before logos were made readable.
     ///
-    /// Only does network work for logos that are dark: a local sidecar logo is re-cached as
-    /// is (whitened if dark and single-coloured), otherwise the item's TMDB logos are tried.
+    /// A local sidecar logo is re-cached first (whitened if dark and single-coloured), with
+    /// no network; when there is none, or it cannot be read, the item's TMDB logos are tried.
     /// Returns `None` when neither source gives a logo; the caller then fixes the old file.
     pub async fn refresh_logo(
         &self,
@@ -661,24 +661,27 @@ impl MetadataResolver {
         tmdb_id: Option<i64>,
         is_movie: bool,
     ) -> Option<PathBuf> {
-        let candidates = match (self.tmdb.as_ref(), tmdb_id) {
-            (Some(client), Some(id)) if local_logo.is_none() => {
-                let fetched = if is_movie {
-                    client
-                        .get_movie(id)
-                        .await
-                        .map(|d| logo_candidates_of_movie(&d))
-                } else {
-                    client.get_tv(id).await.map(|d| logo_candidates_of_tv(&d))
-                };
-                fetched.unwrap_or_else(|err| {
-                    warn!(%media_id, tmdb_id = id, error = %err, "TMDB logo lookup failed");
-                    Vec::new()
-                })
-            }
-            _ => Vec::new(),
+        if local_logo.is_some()
+            && let Some(path) = self.resolve_logo(media_id, local_logo, Vec::new()).await
+        {
+            return Some(path);
+        }
+        let (Some(client), Some(id)) = (self.tmdb.as_ref(), tmdb_id) else {
+            return None;
         };
-        self.resolve_logo(media_id, local_logo, candidates).await
+        let fetched = if is_movie {
+            client
+                .get_movie(id)
+                .await
+                .map(|d| logo_candidates_of_movie(&d))
+        } else {
+            client.get_tv(id).await.map(|d| logo_candidates_of_tv(&d))
+        };
+        let candidates = fetched.unwrap_or_else(|err| {
+            warn!(%media_id, tmdb_id = id, error = %err, "TMDB logo lookup failed");
+            Vec::new()
+        });
+        self.resolve_logo(media_id, None, candidates).await
     }
 
     /// Cache the title logo: a local sidecar wins; otherwise the first TMDB candidate that

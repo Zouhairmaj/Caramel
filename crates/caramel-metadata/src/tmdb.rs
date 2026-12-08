@@ -474,10 +474,9 @@ impl TmdbClient {
         };
         let url = format!("{}/{size}{normalized_path}", self.config.image_base_url);
 
-        let resp =
-            self.http.get(&url).send().await.map_err(|err| {
-                CaramelError::Internal(format!("TMDB image download failed: {err}"))
-            })?;
+        let resp = self.http.get(&url).send().await.map_err(|err| {
+            CaramelError::Internal(format!("TMDB image download failed: {}", err.without_url()))
+        })?;
 
         let status = resp.status();
         if status == StatusCode::NOT_FOUND {
@@ -492,7 +491,10 @@ impl TmdbClient {
         }
 
         let bytes = resp.bytes().await.map_err(|err| {
-            CaramelError::Internal(format!("failed to read TMDB image bytes: {err}"))
+            CaramelError::Internal(format!(
+                "failed to read TMDB image bytes: {}",
+                err.without_url()
+            ))
         })?;
         Ok(bytes.to_vec())
     }
@@ -512,7 +514,9 @@ impl TmdbClient {
                 .query(params)
                 .send()
                 .await
-                .map_err(|err| CaramelError::Internal(format!("TMDB request failed: {err}")))?;
+                .map_err(|err| {
+                    CaramelError::Internal(format!("TMDB request failed: {}", err.without_url()))
+                })?;
 
             let status = resp.status();
             if status == StatusCode::TOO_MANY_REQUESTS && attempt < 2 {
@@ -545,7 +549,10 @@ impl TmdbClient {
             }
 
             return resp.json::<T>().await.map_err(|err| {
-                CaramelError::Internal(format!("failed to decode TMDB JSON response: {err}"))
+                CaramelError::Internal(format!(
+                    "failed to decode TMDB JSON response: {}",
+                    err.without_url()
+                ))
             });
         }
     }

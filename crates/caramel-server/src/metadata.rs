@@ -466,11 +466,9 @@ async fn upgrade_legacy_logo(
     let cache = resolver.artwork_cache().clone();
     let new_path = cache.artwork_path(item.id, ArtworkKind::Logo);
 
-    // An earlier pass already wrote the new file but could not save it: just point to it,
-    // without asking TMDB again on every scan.
-    if !tokio::fs::try_exists(old_path).await.unwrap_or(false)
-        && tokio::fs::try_exists(&new_path).await.unwrap_or(false)
-    {
+    // An earlier pass already wrote the new file but was cut short before saving it: just
+    // point to it, without asking TMDB again (the caller then removes the legacy file).
+    if tokio::fs::try_exists(&new_path).await.unwrap_or(false) {
         return Some(new_path);
     }
 
@@ -487,10 +485,11 @@ async fn upgrade_legacy_logo(
     if let Some(logo) = &old_logo
         && !logo.is_dark()
     {
-        return match tokio::fs::rename(old_path, &new_path).await {
-            Ok(()) => Some(new_path),
+        // Copied, not renamed: the legacy file stays valid until the new URL is saved.
+        return match tokio::fs::copy(old_path, &new_path).await {
+            Ok(_) => Some(new_path),
             Err(err) => {
-                warn!(media_id = %item.id, error = %err, "failed to rename the cached title logo");
+                warn!(media_id = %item.id, error = %err, "failed to copy the cached title logo");
                 None
             }
         };
@@ -1156,6 +1155,13 @@ async fn persist_resolved_metadata(
     item.updated_at = Utc::now();
 
     db.upsert_media_item(&item).await?;
+
+    // A re-enriched title gets a `_logo_v2` file: its pre-v2 logo is now unused.
+    if let Some(logo) = resolved.logo_path.as_deref()
+        && let Some(dir) = logo.parent()
+    {
+        let _ = tokio::fs::remove_file(dir.join(format!("{}_logo.webp", item.id))).await;
+    }
 
     // Genres are final once TMDB has answered; a local-only title is looked up again later
     // (see `backfill_genres`), for instance after a TMDB key is added.
