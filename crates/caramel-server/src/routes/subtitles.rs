@@ -386,6 +386,10 @@ pub async fn serve_embedded_font(
 /// A film's `.ass` script weighs tens of kilobytes, a Blu-ray PGS track tens of megabytes.
 const SUBTITLE_FILE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Part of every kept extraction's name. Raise it when the `.ass` or `.sup` output of the
+/// streamer changes, so files written by an older build are not served again.
+const EXTRACTION_FORMAT: u32 = 1;
+
 /// A whole subtitle track taken out of a film, and the name it is kept under.
 struct ExtractedTrack {
     /// Changes whenever the film file or the track does: also the `ETag` of the answer.
@@ -409,7 +413,7 @@ async fn extraction_name(source: &Path, track_id: Uuid, ext: &str) -> ApiResult<
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     Ok(format!(
-        "{track_id}-{modified_secs}-{}.{ext}",
+        "v{EXTRACTION_FORMAT}-{track_id}-{modified_secs}-{}.{ext}",
         metadata.len()
     ))
 }
@@ -461,6 +465,10 @@ async fn extracted_track(
 async fn read_kept_extraction(path: PathBuf) -> Option<Vec<u8>> {
     tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(&path).ok()?;
+        // No real track is empty: a power cut can leave such a file behind.
+        if bytes.is_empty() {
+            return None;
+        }
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
             let _ = file.set_modified(SystemTime::now());
         }
@@ -482,7 +490,13 @@ fn keep_extraction(dir: &Path, path: &Path, bytes: &[u8]) {
         std::process::id(),
         TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
+    // On disk before it takes its name: a power cut must not leave a cut-off track that
+    // would then be served for as long as the film does not change.
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()
+    });
+    if written.is_err() || std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return;
     }

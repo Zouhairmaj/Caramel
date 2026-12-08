@@ -249,7 +249,7 @@ pub async fn scan_library_with_progress(
         // Files of one folder sit next to each other on a disk: read in path order, the
         // head of a mechanical drive moves less than in the order the walk found them.
         pending.sort_by(|a, b| a.file.path.cmp(&b.file.path));
-        let pool = probe_pool()?;
+        let pool = probe_pool();
         // Only load the CatalogIndex if something is persisted.
         let mut catalog: Option<CatalogIndex> = None;
         let mut pending = pending.into_iter();
@@ -261,31 +261,30 @@ pub async fn scan_library_with_progress(
             }
             let root_for_parse = root.clone();
             let progress_for_probe = progress.clone();
-            let pool = Arc::clone(&pool);
+            let pool = pool.clone();
             let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
-                pool.install(|| {
-                    batch
-                        .into_par_iter()
-                        .map(|item| {
-                            let Some(p) = progress_for_probe.as_deref() else {
-                                return process_candidate(&root_for_parse, item);
-                            };
-                            p.set_current(&item.file.path);
-                            let outcome = process_candidate(&root_for_parse, item);
-                            match &outcome {
-                                ProbeOutcome::Unrecognized(_) => {
-                                    p.unrecognized_files.fetch_add(1, Ordering::Relaxed);
-                                }
-                                ProbeOutcome::Error(_) => {
-                                    p.failed_files.fetch_add(1, Ordering::Relaxed);
-                                }
-                                ProbeOutcome::Ready(_) => {}
-                            }
-                            p.processed_files.fetch_add(1, Ordering::Relaxed);
-                            outcome
-                        })
-                        .collect()
-                })
+                let probe_one = |item: PendingProbe| {
+                    let Some(p) = progress_for_probe.as_deref() else {
+                        return process_candidate(&root_for_parse, item);
+                    };
+                    p.set_current(&item.file.path);
+                    let outcome = process_candidate(&root_for_parse, item);
+                    match &outcome {
+                        ProbeOutcome::Unrecognized(_) => {
+                            p.unrecognized_files.fetch_add(1, Ordering::Relaxed);
+                        }
+                        ProbeOutcome::Error(_) => {
+                            p.failed_files.fetch_add(1, Ordering::Relaxed);
+                        }
+                        ProbeOutcome::Ready(_) => {}
+                    }
+                    p.processed_files.fetch_add(1, Ordering::Relaxed);
+                    outcome
+                };
+                match pool {
+                    Some(pool) => pool.install(|| batch.into_par_iter().map(probe_one).collect()),
+                    None => batch.into_iter().map(probe_one).collect(),
+                }
             })
             .await
             .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
@@ -399,19 +398,21 @@ fn probe_threads() -> usize {
 }
 
 /// The scanner's own small thread pool, apart from rayon's global one (as wide as the
-/// machine, and shared with the video conversions).
-fn probe_pool() -> CaramelResult<Arc<rayon::ThreadPool>> {
-    static POOL: OnceLock<Option<Arc<rayon::ThreadPool>>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(probe_threads())
-            .thread_name(|i| format!("caramel-probe-{i}"))
-            .build()
-            .map(Arc::new)
-            .ok()
-    })
-    .clone()
-    .ok_or_else(|| CaramelError::Internal("failed to start the scanner's probe threads".into()))
+/// machine, and shared with the video conversions). `None` when its threads cannot be
+/// started right now (a NAS short of memory): the scan then probes one file at a time,
+/// and the next scan tries again.
+fn probe_pool() -> Option<Arc<rayon::ThreadPool>> {
+    static POOL: OnceLock<Arc<rayon::ThreadPool>> = OnceLock::new();
+    if let Some(pool) = POOL.get() {
+        return Some(Arc::clone(pool));
+    }
+    let built = rayon::ThreadPoolBuilder::new()
+        .num_threads(probe_threads())
+        .thread_name(|i| format!("caramel-probe-{i}"))
+        .build()
+        .map_err(|err| warn!(error = %err, "scanner probe threads did not start"))
+        .ok()?;
+    Some(Arc::clone(POOL.get_or_init(|| Arc::new(built))))
 }
 
 /// Return the per-library async mutex shared by [`scan_library`] and metadata enrichment.

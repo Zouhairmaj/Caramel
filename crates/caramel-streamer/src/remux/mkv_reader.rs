@@ -2677,10 +2677,18 @@ mod tests {
             let time = (i as i16).to_be_bytes();
             let mut video = vec![0x81, time[0], time[1], 0x80];
             video.resize(4 + VIDEO_FRAME_BYTES, 0xAB);
-            cluster.extend(ebml(ID_SIMPLE_BLOCK, &video));
             let mut audio = vec![0x82, time[0], time[1], 0x80];
             audio.extend_from_slice(&[i as u8; 100]);
-            cluster.extend(ebml(ID_SIMPLE_BLOCK, &audio));
+            // Both ways a file stores a block: bare, and inside a group with a duration.
+            for block in [video, audio] {
+                if i % 2 == 0 {
+                    cluster.extend(ebml(ID_SIMPLE_BLOCK, &block));
+                } else {
+                    let mut group = ebml(ID_BLOCK, &block);
+                    group.extend(ebml_uint(ID_BLOCK_DURATION, 20));
+                    cluster.extend(ebml(ID_BLOCK_GROUP, &group));
+                }
+            }
         }
 
         let mut segment = info;
