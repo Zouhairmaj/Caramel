@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import type { WallPoster } from '@/api/types';
 
-/** Posters per column (4 columns, 24 posters: Kite « Onboarding », option C). */
+/**
+ * Posters per column (Kite « Onboarding », option C), plus a 5th column so the top
+ * right corner of wide screens is not left empty: 30 posters.
+ */
 const PER_COLUMN = 6;
-const COLUMNS = 4;
+const COLUMNS = 5;
 /** Kite offsets: the columns start at different heights. */
-const COLUMN_OFFSETS = [60, -80, 20, -140];
+const COLUMN_OFFSETS = [60, -80, 20, -140, -40];
 /**
  * Slots of the fixed titles (column, row), the ones visible first (Kite option C):
  * Dune and Blade Runner 2049 in column 2, The Odyssey and Sinners in column 3, Widow's Bay
@@ -33,7 +36,7 @@ const FALLBACK_FILLS = [
 type Slot = WallPoster | null;
 
 /**
- * Places the posters in 4 × 6 slots: fixed titles in their slots, then the year's titles
+ * Places the posters in 5 × 6 slots: fixed titles in their slots, then the year's titles
  * in order, empty slots left for Caramel cards.
  */
 export function layoutPosterWall(posters: WallPoster[]): Slot[][] {
@@ -84,7 +87,7 @@ function PosterCard({ poster, fill }: { poster: Slot; fill: string }) {
 }
 
 /**
- * Welcome screen poster wall: 4 tilted columns of 6 posters that scroll slowly in a loop,
+ * Welcome screen poster wall: 5 tilted columns of 6 posters that scroll slowly in a loop,
  * neighbouring columns in opposite directions (pure CSS, still with reduced motion).
  */
 export function PosterWall({ posters }: { posters: WallPoster[] }) {
@@ -92,7 +95,7 @@ export function PosterWall({ posters }: { posters: WallPoster[] }) {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute flex h-[1300px] w-[880px] gap-[18px] select-none"
+      className="pointer-events-none absolute flex h-[1300px] w-[1098px] gap-[18px] select-none"
       style={{
         left: 'calc(50% - 20px)',
         top: 'calc(50% - 620px)',

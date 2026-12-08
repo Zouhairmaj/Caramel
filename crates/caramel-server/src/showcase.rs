@@ -1,6 +1,6 @@
 //! Poster wall of the first-run welcome screen (`CAR-150`).
 //!
-//! 24 posters: 6 titles chosen by the Caramel team plus the 18 most popular movies of the
+//! 30 posters: 6 titles chosen by the Caramel team plus the 24 most popular movies of the
 //! current year on TMDB. For each title the best-rated official English poster is used, so
 //! the title is written on it. The server makes the TMDB calls (the browser never talks to
 //! TMDB) and keeps the result under `<data_dir>/cache/showcase/` for a week.
@@ -33,8 +33,8 @@ pub const FIXED_TITLES: [(bool, i64, &str); 6] = [
     (true, 220_102, "Spider-Noir"),
 ];
 
-/// Movies of the current year added to the fixed titles (24 posters in all).
-pub const YEAR_TITLES: usize = 18;
+/// Movies of the current year added to the fixed titles (30 posters in all).
+pub const YEAR_TITLES: usize = 24;
 /// TMDB poster size: shown 190 px wide, so 500 px covers 2× screens.
 const POSTER_SIZE: &str = "w500";
 /// How long a fetched wall is kept.
