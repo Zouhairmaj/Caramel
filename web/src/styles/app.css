@@ -285,7 +285,7 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
 }
 
 /* Poster grids (Movies, Series, a category), see PosterGrid.tsx. The list is cut into
-   blocks of 210 cards (30, 42, 70 or 105 full rows, by number of columns). A block far from
+   blocks of `--poster-block` cards (210: 30, 42, 70 or 105 full rows, by number of columns). A block far from
    the screen is not laid out nor painted (`content-visibility: auto`); it keeps the height
    it will have, worked out from the grid's width, so the scroll bar and the place the
    browser comes back to do not move. The block is 6px larger than its cards on every side
@@ -315,7 +315,7 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
 }
 
 .poster-block {
-  --poster-rows: calc(210 / var(--poster-cols));
+  --poster-rows: calc(var(--poster-block) / var(--poster-cols));
   /* One card: poster (2:3 of the column) + title and line under it (48.2px). */
   --poster-card: calc(
     (100cqi - (var(--poster-cols) - 1) * 1rem) / var(--poster-cols) * 1.5 + 48.2px

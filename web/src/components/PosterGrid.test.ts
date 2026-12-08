@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { POSTER_BLOCK_SIZE, posterBlocks } from './PosterGrid';
 
@@ -20,10 +19,5 @@ describe('posterBlocks', () => {
     for (const columns of [2, 3, 5, 7]) {
       expect(POSTER_BLOCK_SIZE % columns).toBe(0);
     }
-  });
-
-  it('is the block size the stylesheet works the height of a block from', () => {
-    const css = readFileSync(new URL('../styles/app.css', import.meta.url), 'utf8');
-    expect(css).toContain(`--poster-rows: calc(${POSTER_BLOCK_SIZE} / var(--poster-cols));`);
   });
 });

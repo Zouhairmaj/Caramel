@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { type CSSProperties, useMemo } from 'react';
 import type { MediaItem } from '@/api/types';
 import { MediaCard } from './MediaCard';
 
@@ -36,7 +36,11 @@ interface PosterGridProps {
 export function PosterGrid({ items, className = '' }: PosterGridProps) {
   const blocks = useMemo(() => posterBlocks(items), [items]);
   return (
-    <div className={`poster-grid flex flex-col gap-7 ${className}`}>
+    <div
+      className={`poster-grid flex flex-col gap-7 ${className}`}
+      // The stylesheet works the height of a block out of its number of cards.
+      style={{ '--poster-block': POSTER_BLOCK_SIZE } as CSSProperties}
+    >
       {blocks.map((block, index) => (
         <div
           key={index}
