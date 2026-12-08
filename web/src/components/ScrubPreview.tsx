@@ -4,6 +4,8 @@ import { formatDuration } from '@/api/types';
 /** Server thumbnails sit on a 10 s grid (`TRICKPLAY_INTERVAL_SECS` in caramel-streamer). */
 const THUMBNAIL_INTERVAL_SECONDS = 10;
 const THUMBNAIL_WIDTH = 320;
+/** Debounce image requests while sweeping across the progress bar so a 2 h scrub never floods the NAS. */
+const THUMBNAIL_DEBOUNCE_MS = 120;
 
 export function scrubThumbnailUrl(mediaId: string, seconds: number): string {
   const slot = Math.max(0, Math.floor(seconds / THUMBNAIL_INTERVAL_SECONDS));
@@ -25,15 +27,28 @@ interface ScrubPreviewProps {
  * file cannot be decoded) only the time label is shown.
  */
 export function ScrubPreview({ mediaId, seconds, percent }: ScrubPreviewProps) {
-  const url = mediaId ? scrubThumbnailUrl(mediaId, seconds) : undefined;
+  const targetUrl = mediaId ? scrubThumbnailUrl(mediaId, seconds) : undefined;
+  const [debouncedUrl, setDebouncedUrl] = useState<string | undefined>(undefined);
   const [failedUrl, setFailedUrl] = useState<string | undefined>(undefined);
   const [loadedUrl, setLoadedUrl] = useState<string | undefined>(undefined);
-  const showImage = Boolean(url) && failedUrl !== url;
 
-  // Forget a failure once the pointer moves to another slot.
   useEffect(() => {
-    if (failedUrl && failedUrl !== url) setFailedUrl(undefined);
-  }, [url, failedUrl]);
+    if (!targetUrl) {
+      setDebouncedUrl(undefined);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedUrl(targetUrl);
+    }, THUMBNAIL_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [targetUrl]);
+
+  const showImage = Boolean(debouncedUrl) && failedUrl !== debouncedUrl;
+
+  // Forget a failure once the pointer settles on another slot.
+  useEffect(() => {
+    if (failedUrl && failedUrl !== debouncedUrl) setFailedUrl(undefined);
+  }, [debouncedUrl, failedUrl]);
 
   // Keep the preview inside the player on both edges.
   const left = `clamp(88px, ${percent}%, calc(100% - 88px))`;
@@ -47,13 +62,13 @@ export function ScrubPreview({ mediaId, seconds, percent }: ScrubPreviewProps) {
       {showImage && (
         <div className="aspect-video w-44 overflow-hidden rounded-md bg-black/80 shadow-[0_4px_18px_rgba(0,0,0,0.6)] ring-1 ring-white/15">
           <img
-            src={url}
+            src={debouncedUrl}
             alt=""
             decoding="async"
-            onLoad={() => setLoadedUrl(url)}
-            onError={() => setFailedUrl(url)}
+            onLoad={() => setLoadedUrl(debouncedUrl)}
+            onError={() => setFailedUrl(debouncedUrl)}
             className={`h-full w-full object-cover transition-opacity duration-150 ${
-              loadedUrl === url ? 'opacity-100' : 'opacity-60'
+              loadedUrl === debouncedUrl ? 'opacity-100' : 'opacity-60'
             }`}
           />
         </div>

@@ -15,7 +15,7 @@ use crate::state::AppState;
 pub struct MetadataSettingsResponse {
     pub tmdb_configured: bool,
     /// Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (sends the TMDB id of what is
-    /// played). On by default.
+    /// played). Strictly opt-in (off by default).
     pub online_skip_times: bool,
 }
 

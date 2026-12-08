@@ -133,7 +133,7 @@ export function SettingsPage() {
     writeAutoSkipIntro(enabled);
     setSkipIntroAutoState(enabled);
   };
-  const onlineSkipTimes = metadataSettings?.onlineSkipTimes ?? true;
+  const onlineSkipTimes = metadataSettings?.onlineSkipTimes ?? false;
   const [preferOriginalAudio, setPreferOriginalAudio] = useState(true);
   const [autoSubtitles, setAutoSubtitles] = useState(true);
 
