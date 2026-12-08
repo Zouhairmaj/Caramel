@@ -297,7 +297,7 @@ struct PlayingView: View {
 
 // MARK: - Menu
 
-typealias Handler = @convention(c) (UnsafePointer<CChar>) -> Void
+public typealias Handler = @convention(c) (UnsafePointer<CChar>) -> Void
 
 final class CaramelMenu: NSObject, NSMenuDelegate {
     let menu = NSMenu()
@@ -320,7 +320,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
         json.withCString { handler?($0) }
     }
 
-    @objc func perform(_ sender: NSMenuItem) {
+    @objc func menuAction(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? [String: String] else { return }
         send(action)
     }
@@ -349,7 +349,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
 
     func action(_ title: String, _ act: [String: String]?, key: String = "", right: String? = nil,
                 enabled: Bool = true) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: act == nil ? nil : #selector(perform(_:)), keyEquivalent: key)
+        let item = NSMenuItem(title: title, action: act == nil ? nil : #selector(menuAction(_:)), keyEquivalent: key)
         item.target = self
         item.representedObject = act
         item.isEnabled = enabled && act != nil
