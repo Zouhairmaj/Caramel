@@ -452,9 +452,14 @@ impl HlsSession {
             let mut reader = BufReader::with_capacity(64 * 1024, file);
             // Five seconds from the first key frame, wherever the film's clock starts (a cut
             // or recorded file can begin minutes after zero).
-            let probe_end_ms = first_cue_ms(&index).saturating_add(5_000);
-            let first_packets =
-                index.read_frames(&mut reader, offset, 0, probe_end_ms, &[video.track_number])?;
+            let (probe_offset, probe_start_ms) = first_cue(&index).unwrap_or((offset, 0));
+            let first_packets = index.read_frames(
+                &mut reader,
+                probe_offset,
+                probe_start_ms,
+                probe_start_ms.saturating_add(5_000),
+                &[video.track_number],
+            )?;
             let transcoder = VideoTranscoder::new(video, &first_packets, target)?;
             let (width, height) = transcoder.output_size();
             let mut output = video.clone();
@@ -1116,9 +1121,16 @@ fn probe_first_ac3_access_unit(
         .find_map(|f| parse_access_unit(&f.data, eac3))
 }
 
-/// Timestamp of the first key frame the index knows (0 without any): where segment 0 starts.
-fn first_cue_ms(index: &SourceIndex) -> u64 {
-    index.cues().first().map_or(0, |cue| cue.timestamp_ms)
+/// Where segment 0 starts: byte offset and timestamp of the first key frame the index knows
+/// (`None` without any). Probes read from there, not from the top of the file: when the
+/// first cue is minutes in, everything before it would be loaded in memory for nothing.
+fn first_cue(index: &SourceIndex) -> Option<(u64, u64)> {
+    let cue = index.cues().first()?;
+    let offset = match index {
+        SourceIndex::Mkv(_) => cue.cluster_offset,
+        SourceIndex::Mp4(_) => 0,
+    };
+    Some((offset, cue.timestamp_ms))
 }
 
 /// Builds the `vpcC` record of a VP9 track from the uncompressed header of its first key frame.
@@ -1130,14 +1142,15 @@ fn vp9_vpcc_from_first_keyframe(
     let offset = index.first_cluster_offset()?;
     let file = File::open(path).ok()?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
+    // Segment 0 starts on a key frame: one second from it is enough to find one, wherever
+    // the film's clock starts.
+    let (offset, start_ms) = first_cue(index).unwrap_or((offset, 0));
     let frames = index
-        // Segment 0 starts on a key frame: one second from it is enough to find one, wherever
-        // the film's clock starts.
         .read_frames(
             &mut reader,
             offset,
-            0,
-            first_cue_ms(index).saturating_add(1_000),
+            start_ms,
+            start_ms.saturating_add(1_000),
             &[video.track_number],
         )
         .ok()?;

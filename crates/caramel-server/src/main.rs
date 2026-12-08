@@ -105,10 +105,14 @@ fn run_server(
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        rt.block_on(async move {
+        let served = rt.block_on(async move {
             let server = bootstrap_server(&config, boot_start).await?;
             serve_until_shutdown(server, None).await
-        })
+        });
+        // Dropping the runtime waits for every blocking task (a subtitle extraction stuck on
+        // a sleeping disk…): bound that too, or `systemctl stop` hangs past the grace.
+        rt.shutdown_timeout(SHUTDOWN_GRACE);
+        served
     }
 }
 
@@ -265,6 +269,8 @@ fn run_with_tray(
                 error!(error = %err, "HTTP server exited with error");
             }
             let _ = server_done_tx.send(());
+            // Same bound as without the tray: never wait for a stuck blocking task.
+            rt.shutdown_timeout(SHUTDOWN_GRACE);
         })?;
 
     run_tray_loop(

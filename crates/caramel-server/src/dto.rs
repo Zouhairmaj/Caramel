@@ -699,7 +699,10 @@ pub fn build_media_summary_with_options(
     // Profile 5 (IPT colours, no HDR10 base: the picture would come out wrong), nor above 1080p
     // on ARM boards and NAS, whose RAM cannot hold the decoder's 4K reference pictures.
     // The HLS routes refuse the same cases (`playback::video_transcode_refusal`).
-    let transcode_track = crate::playback::transcode_video_track(video_tracks_iter());
+    let transcode_track = crate::playback::transcode_video_track(
+        video_tracks_iter(),
+        primary_file.is_some_and(crate::playback::is_mp4_container),
+    );
     let transcode_url = (transcode_track.is_some_and(|t| {
         crate::playback::video_transcode_refusal(
             t,

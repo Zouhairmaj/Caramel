@@ -485,7 +485,7 @@ export function SettingsPage() {
                       </p>
                       <p className="text-[12.5px] text-white/55">
                         {tmdbKeySource === 'disabled'
-                          ? 'TMDB is turned off. Caramel contacts no metadata service and only uses the .nfo files and pictures next to your films.'
+                          ? 'TMDB is turned off. Caramel does not contact TMDB and only uses the .nfo files and pictures next to your films.'
                           : tmdbKeySource === 'none'
                           ? 'Add a TMDB API key to fetch posters, backdrops and cast photos automatically.'
                           : tmdbKeySource === 'builtIn'
@@ -592,8 +592,13 @@ export function SettingsPage() {
                         <p className="mt-0.5 text-[12.5px] text-white/45">
                           {tmdbLockedOff
                             ? 'Turned off on the server (CARAMEL_TMDB_DISABLED). Only the .nfo files and pictures next to your films are used.'
-                            : 'Posters, descriptions, cast and ratings. Turn off to stay offline: only the .nfo files and pictures next to your films are used.'}
+                            : 'Posters, descriptions, cast and ratings. Turn off and Caramel never contacts TMDB: only the .nfo files and pictures next to your films are used. Skip-intro lookups have their own switch below.'}
                         </p>
+                        {setTmdbEnabled.isError && (
+                          <p role="alert" className="mt-1 text-[12.5px] text-red-400">
+                            Could not change this setting. Try again.
+                          </p>
+                        )}
                       </div>
                       {canToggleTmdb ? (
                         <ToggleSwitch

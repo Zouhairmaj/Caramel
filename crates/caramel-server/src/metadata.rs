@@ -234,7 +234,11 @@ pub fn save_tmdb_api_key(data_dir: &Path, raw_key: &str) -> CaramelResult<bool> 
 /// Construct a [`MetadataResolver`] backed by `<data_dir>/cache` and an optional [`TmdbClient`].
 pub fn build_metadata_resolver(data_dir: &Path) -> CaramelResult<MetadataResolver> {
     let tmdb = match load_tmdb_api_key(data_dir) {
-        Some(api_key) => Some(TmdbClient::new(TmdbConfig::new(api_key))?),
+        // The flag is read before every request: work already running (scan, genre backfill)
+        // stops calling TMDB as soon as Settings turns it off.
+        Some(api_key) => Some(TmdbClient::new(
+            TmdbConfig::new(api_key).with_off_switch(data_dir.join(TMDB_DISABLED_FILENAME)),
+        )?),
         None => None,
     };
 
@@ -696,8 +700,9 @@ async fn run_genre_backfill(db: &Database, data_dir: &Path) {
         if run.added > 0 {
             info!(library = %library.name, genres_added = run.added, "genre backfill complete");
         }
-        if run.tmdb_unavailable {
-            // TMDB is down or refuses the key: the other libraries would fail the same way.
+        if run.tmdb_unavailable || !tmdb_enabled(data_dir) {
+            // TMDB is down, refuses the key or was just turned off: the other libraries
+            // would fail the same way.
             return;
         }
     }

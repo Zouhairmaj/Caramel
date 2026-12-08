@@ -79,7 +79,9 @@ pub async fn update_metadata_settings(
     };
     let tmdb_configured = match payload.tmdb_api_key {
         Some(key) => {
-            let configured = save_tmdb_api_key(&state.data_dir, &key)?;
+            save_tmdb_api_key(&state.data_dir, &key)?;
+            // The key is kept even while TMDB is off, but nothing is configured then.
+            let configured = is_tmdb_configured(&state.data_dir);
             if configured {
                 // Titles left without genre (no key until now, or a refused one) are asked again.
                 let db = state.db.clone();

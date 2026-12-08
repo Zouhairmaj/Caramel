@@ -451,6 +451,15 @@ async fn dropped_segment_requests_leave_the_transcode_queue() {
         assert!(!request.is_finished(), "requests wait for the turn");
         request.abort();
     }
+    // They left the queue before the turn came: nothing of theirs still holds the session.
+    for request in abandoned {
+        assert!(request.await.unwrap_err().is_cancelled());
+    }
+    assert_eq!(
+        Arc::strong_count(&session),
+        2,
+        "only the test and the kept request"
+    );
     drop(turn);
 
     let response = tokio::time::timeout(Duration::from_secs(60), kept)

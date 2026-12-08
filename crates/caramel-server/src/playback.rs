@@ -46,9 +46,21 @@ pub fn is_transcodable_video_codec(codec: &str) -> bool {
 #[must_use]
 pub fn transcode_video_track<'a>(
     tracks: impl IntoIterator<Item = &'a MediaTrack> + Clone,
+    mp4: bool,
 ) -> Option<&'a MediaTrack> {
     let usable =
         |t: &&MediaTrack| t.kind == TrackKind::Video && is_transcodable_video_codec(&t.codec);
+    if mp4 {
+        // The MP4 reader keeps one video track only, whatever its default flag says: the
+        // first one HLS can carry as is, else the first (`Mp4Index::open`).
+        let video = |t: &&MediaTrack| t.kind == TrackKind::Video;
+        return tracks
+            .clone()
+            .into_iter()
+            .find(|t| video(t) && is_hls_video_codec(&t.codec))
+            .or_else(|| tracks.into_iter().find(video))
+            .filter(usable);
+    }
     tracks
         .clone()
         .into_iter()
@@ -344,9 +356,48 @@ mod tests {
         main.is_default = true;
         let audio = track(&f, TrackKind::Audio, "ac3");
         let tracks = vec![cover.clone(), first.clone(), main.clone(), audio];
-        assert_eq!(transcode_video_track(&tracks).map(|t| t.id), Some(main.id));
+        assert_eq!(
+            transcode_video_track(&tracks, false).map(|t| t.id),
+            Some(main.id)
+        );
         let tracks = vec![cover, first.clone()];
-        assert_eq!(transcode_video_track(&tracks).map(|t| t.id), Some(first.id));
+        assert_eq!(
+            transcode_video_track(&tracks, false).map(|t| t.id),
+            Some(first.id)
+        );
+    }
+
+    #[test]
+    fn transcode_follows_the_mp4_reader_which_keeps_the_first_video_track() {
+        let f = file("/m/film.mp4");
+        let mut sdr = track(&f, TrackKind::Video, "hevc");
+        sdr.is_default = false;
+        let mut dolby = track(&f, TrackKind::Video, "hevc");
+        dolby.is_default = true;
+        dolby.dv_profile = Some(5);
+        // MP4: the first track is the one read, default or not. Matroska: the default one.
+        let tracks = vec![sdr.clone(), dolby.clone()];
+        assert_eq!(
+            transcode_video_track(&tracks, true).map(|t| t.id),
+            Some(sdr.id)
+        );
+        assert_eq!(
+            transcode_video_track(&tracks, false).map(|t| t.id),
+            Some(dolby.id)
+        );
+        let tracks = vec![dolby.clone(), sdr];
+        assert_eq!(
+            transcode_video_track(&tracks, true).map(|t| t.id),
+            Some(dolby.id)
+        );
+        // A first track HLS cannot carry gives way to one it can, as in the reader.
+        let old = track(&f, TrackKind::Video, "mpeg2video");
+        let main = track(&f, TrackKind::Video, "h264");
+        let tracks = vec![old, main.clone()];
+        assert_eq!(
+            transcode_video_track(&tracks, true).map(|t| t.id),
+            Some(main.id)
+        );
     }
 
     #[test]
