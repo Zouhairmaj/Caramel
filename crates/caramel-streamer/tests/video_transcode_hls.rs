@@ -75,13 +75,15 @@ fn decode_frames(path: &Path) -> usize {
         .count()
 }
 
-/// 8-bit luma of every frame ffmpeg decodes from `path` after `filters`, frames back to back.
-fn luma_frames(path: &Path, filters: &str) -> Vec<u8> {
+/// 8-bit luma of every `w`×`h` frame ffmpeg decodes from `path` after `filters`, frames back to
+/// back. Frames come out as raw `yuv420p` and the Y plane is cut here: ffmpeg 8 changed how it
+/// converts to `gray`, so a `gray` output differs between ffmpeg versions on the same frame.
+fn luma_frames(path: &Path, filters: &str, w: u32, h: u32) -> Vec<u8> {
     let out = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
         .args(["-vf", filters, "-fps_mode", "passthrough"])
-        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
         .output()
         .unwrap();
     assert!(
@@ -90,7 +92,19 @@ fn luma_frames(path: &Path, filters: &str) -> Vec<u8> {
         path.display(),
         String::from_utf8_lossy(&out.stderr)
     );
+    let (luma, chroma) = ((w * h) as usize, (w.div_ceil(2) * h.div_ceil(2)) as usize);
+    let frame = luma + 2 * chroma;
+    assert_eq!(
+        out.stdout.len() % frame,
+        0,
+        "{} frames are {w}x{h}",
+        path.display()
+    );
     out.stdout
+        .chunks(frame)
+        .flat_map(|f| &f[..luma])
+        .copied()
+        .collect()
 }
 
 /// PSNR (dB) of the luma of `encoded` against `reference` scaled to `w`×`h`, frame `n` against
@@ -98,13 +112,16 @@ fn luma_frames(path: &Path, filters: &str) -> Vec<u8> {
 /// timestamp (the 90 kHz output rounds times by a few µs) and picks its own pixel format, and
 /// ffmpeg 8 gave 22 dB where ffmpeg 6 gave 41 dB on the very same files. The source goes to
 /// 8 bits before it is scaled, so both sides are plain 8-bit luma.
+/// (On the same files, ffmpeg 6 and 8 decode bit for bit the same source and converted frames.)
 fn luma_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> (f64, String) {
     let frame = (w * h) as usize;
     let reference = luma_frames(
         reference,
         &format!("format=yuv420p,yadif,scale={w}:{h}:flags=bicubic"),
+        w,
+        h,
     );
-    let encoded = luma_frames(encoded, &format!("scale={w}:{h}"));
+    let encoded = luma_frames(encoded, &format!("scale={w}:{h}"), w, h);
     assert_eq!(reference.len() % frame, 0, "reference frames are {w}x{h}");
     assert_eq!(
         reference.len(),
@@ -251,18 +268,18 @@ fn check_transcode(src: &Path, max_height: u32, size: (u32, u32), frames: usize)
     // About 36-40 dB here; a broken picture (wrong plane, a frame off, green screen) is far below.
     if psnr <= 32.0 {
         let scale = format!(
-            "format=yuv420p,yadif,scale={}:{}:flags=bicubic,format=gray",
+            "format=yuv420p,yadif,scale={}:{}:flags=bicubic",
             size.0, size.1
         );
         let ffmpeg = Command::new("ffmpeg").arg("-version").output().unwrap();
         panic!(
-            "picture must match the source (PSNR {psnr:.1} dB)\nper frame: {per_frame}\nsource: {}\n{} | scaled: {}\noutput: {}\n{} | gray: {}\n{}",
+            "picture must match the source (PSNR {psnr:.1} dB)\nper frame: {per_frame}\nsource: {}\n{} | scaled: {}\noutput: {}\n{} | yuv420p: {}\n{}",
             stream_colour(src),
             frame_md5s(src, "null"),
             frame_md5s(src, &scale),
             stream_colour(&all),
             frame_md5s(&all, "null"),
-            frame_md5s(&all, "format=gray"),
+            frame_md5s(&all, "format=yuv420p"),
             String::from_utf8_lossy(&ffmpeg.stdout)
                 .lines()
                 .next()
