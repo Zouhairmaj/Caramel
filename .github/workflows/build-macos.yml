@@ -18,6 +18,8 @@ on:
     branches: [alpha, beta, main]
     paths:
       - "packaging/macos/**"
+      - "crates/caramel-macos-menu/**"
+      - "crates/caramel-server/src/tray*.rs"
       - "site/src/install.sh"
       - ".github/workflows/build-macos.yml"
 
@@ -59,7 +61,7 @@ jobs:
 
       - name: Build arm64 and x86_64 binaries
         env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
           # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
         run: |

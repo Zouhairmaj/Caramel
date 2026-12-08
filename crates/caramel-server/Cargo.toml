@@ -15,7 +15,7 @@ path = "src/main.rs"
 [features]
 default = []
 # Desktop menu bar / system tray support (macOS & Windows only; Linux headless builds never pull GTK/X11).
-tray = ["dep:tray-icon", "dep:tao", "dep:wry"]
+tray = ["dep:tray-icon", "dep:tao", "dep:wry", "dep:window-vibrancy", "dep:caramel-macos-menu"]
 
 [dependencies]
 axum.workspace = true
@@ -29,6 +29,8 @@ caramel-streamer = { path = "../caramel-streamer" }
 chrono.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+# Network interfaces, to show the home network address when a VPN holds the default route.
+if-addrs = "0.16.0"
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -44,8 +46,16 @@ uuid.workspace = true
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tao = { version = "0.38.0", optional = true, default-features = false, features = ["rwh_06"] }
 tray-icon = { version = "0.28.0", optional = true, default-features = false }
-# Menu bar panel (CAR-147): system webview (WKWebView / WebView2), nothing bundled.
+
+# Windows tray panel (CAR-147): system webview (WebView2), nothing bundled.
+[target.'cfg(target_os = "windows")'.dependencies]
 wry = { version = "0.58.2", optional = true, default-features = false }
+# Windows 11 Acrylic behind the tray panel (DWM system backdrop, the one flyouts use).
+window-vibrancy = { version = "0.8.1", optional = true }
+
+# macOS menu bar: native NSMenu built in Swift (unsafe FFI kept in its own crate).
+[target.'cfg(target_os = "macos")'.dependencies]
+caramel-macos-menu = { path = "../caramel-macos-menu", optional = true }
 
 [dev-dependencies]
 http-body-util.workspace = true

@@ -14,7 +14,7 @@ import { useEffect, useState } from 'react';
 import { isPublicPath, needsSignIn, sanitizeRedirect } from '@/api/auth';
 import { setUnauthorizedHandler } from '@/api/client';
 import { queryKeys, sessionQueryOptions, statusQueryOptions } from '@/api/queries';
-import { queryClient } from '@/api/queryClient';
+import { isUserScopedQuery, queryClient } from '@/api/queryClient';
 import type { ServerStatus, SessionUser } from '@/api/types';
 import { Navbar } from '@/components/Navbar';
 import { type CategoryTab, parseCategoryTab } from '@/lib/categories';
@@ -320,7 +320,7 @@ setUnauthorizedHandler(() => {
   // A second rejected write during the redirect must not drop the data early.
   if (expiryRedirect) return;
   const dropUserData = () =>
-    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+    queryClient.removeQueries({ predicate: isUserScopedQuery });
   // The page on screen, not the one the router is already loading.
   const shown = router.state.resolvedLocation ?? router.state.location;
   if (isPublicPath(shown.pathname)) {

@@ -422,12 +422,23 @@ function folderCountLabel(folder: MediaFolder): string {
 
 /* ------------------------------------------------------------------ O.1 Welcome */
 
+/** Empty poster wall: how often and how many times to ask the server again. */
+const WALL_RETRY_MS = 8_000;
+const WALL_RETRIES = 8;
+
 function WelcomeStep({ version, onStart }: { version?: string; onStart: () => void }) {
   const wall = useQuery({
     queryKey: ['onboarding', 'posters'],
     queryFn: () => caramelApi.getPosterWall(),
     staleTime: Infinity,
     retry: false,
+    // The first TMDB download can come back empty (slow link, TMDB busy): ask again
+    // every few seconds, a limited number of times, so the posters appear on their own
+    // instead of after a reload.
+    refetchInterval: (query) =>
+      (query.state.data?.posters.length ?? 0) === 0 && query.state.dataUpdateCount < WALL_RETRIES
+        ? WALL_RETRY_MS
+        : false,
   });
 
   return (

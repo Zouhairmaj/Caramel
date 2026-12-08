@@ -1,0 +1,16 @@
+[package]
+name = "caramel-macos-menu"
+description = "Native macOS menu bar menu of Caramel: NSMenu + SwiftUI rows, built from Swift"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+build = "build.rs"
+
+# Empty on every other OS. Kept out of caramel-server so that crate stays `unsafe`-free:
+# talking to Swift needs a few `unsafe` FFI calls, all in src/lib.rs.
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "0.28.0", default-features = false }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

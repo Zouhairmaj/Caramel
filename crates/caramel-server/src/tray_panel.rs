@@ -30,8 +30,13 @@ fn font_faces() -> String {
     )
 }
 
-/// Width of the panel in logical pixels (the Kite menu frame).
+/// Width of the panel in logical pixels (the Kite menu frame): 340 on macOS (page MAC),
+/// 360 on Windows (page « WINDOWS — style Windows 11 », width of the system flyouts).
+#[cfg(not(target_os = "windows"))]
 pub const PANEL_WIDTH: f64 = 340.0;
+/// Width of the panel in logical pixels on Windows (Kite page « WINDOWS — style Windows 11 »).
+#[cfg(target_os = "windows")]
+pub const PANEL_WIDTH: f64 = 360.0;
 
 /// What Caramel is doing, in the order of priority used for the menu bar icon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,7 +159,7 @@ impl PanelState {
                 "Caramel — a library folder is missing".to_owned()
             }
             PanelPhase::Running if self.offline => "Caramel — offline".to_owned(),
-            PanelPhase::Running => format!("Caramel — running · {} items", self.media_count),
+            PanelPhase::Running => format!("Caramel — live · {} items", self.media_count),
         }
     }
 }
@@ -301,10 +306,16 @@ impl PanelAction {
 }
 
 /// The panel page for one platform, with `state` embedded so the first drawing does not
-/// depend on a script sent before the page has finished loading.
+/// depend on a script sent before the page has finished loading. `acrylic` says the
+/// window already has the Windows 11 Acrylic backdrop, so the page leaves its own
+/// background transparent and lets it show through.
 #[must_use]
-pub fn panel_page(state: &PanelState, windows: bool) -> String {
-    let class = if windows { "windows" } else { "macos" };
+pub fn panel_page(state: &PanelState, windows: bool, acrylic: bool) -> String {
+    let class = match (windows, acrylic) {
+        (true, true) => "windows acrylic",
+        (true, false) => "windows",
+        (false, _) => "macos",
+    };
     // `</` would end the inline script early: JSON allows `<\/` instead.
     let json = state.to_json().replace("</", "<\\/");
     PANEL_HTML.replacen("/*FONTS*/", &font_faces(), 1).replacen(
@@ -325,8 +336,37 @@ pub fn lan_ip() -> Option<IpAddr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     // TEST-NET-1 (RFC 5737): never answered, nothing is sent by `connect` on UDP.
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+    let routed = socket.local_addr().ok()?.ip();
+    if routed.is_unspecified() || routed.is_loopback() {
+        return None;
+    }
+    if is_lan(routed) {
+        return Some(routed);
+    }
+    // A VPN (Tailscale 100.x…) holds the default route: look for the home network
+    // address on the other interfaces.
+    let others = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .map(|i| i.ip());
+    Some(pick_lan(routed, others))
+}
+
+/// Address shown as « On This Network »: the routed one when it is a home network
+/// address, else the first home network address among `others`, else the routed one.
+#[must_use]
+pub fn pick_lan(routed: IpAddr, others: impl IntoIterator<Item = IpAddr>) -> IpAddr {
+    if is_lan(routed) {
+        return routed;
+    }
+    others.into_iter().find(|ip| is_lan(*ip)).unwrap_or(routed)
+}
+
+/// Private IPv4 ranges used by home and office networks (10/8, 172.16/12, 192.168/16).
+/// Tailscale's 100.64/10 is not one of them.
+fn is_lan(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.is_private())
 }
 
 /// Address to show and copy: the bound IP when it is a real one, else the LAN IP.
@@ -444,10 +484,11 @@ mod tests {
             id: "1".to_owned(),
             name: "</script><b>".to_owned(),
         });
-        let page = panel_page(&state, false);
+        let page = panel_page(&state, false, false);
         assert!(page.contains("<body class=\"macos\"><script>window.__CARAMEL_STATE__ = {"));
         assert!(!page.contains("</script><b>"));
-        assert!(panel_page(&state, true).contains("<body class=\"windows\">"));
+        assert!(panel_page(&state, true, false).contains("<body class=\"windows\">"));
+        assert!(panel_page(&state, true, true).contains("<body class=\"windows acrylic\">"));
         assert!(page.contains("font-family:'Plus Jakarta Sans'"));
         assert!(!page.contains("/*FONTS*/"));
     }
@@ -486,6 +527,16 @@ mod tests {
         );
         assert_eq!(PanelAction::parse(r#"{"action":"format_disk"}"#), None);
         assert_eq!(PanelAction::parse("not json"), None);
+    }
+
+    #[test]
+    fn prefers_the_home_network_over_tailscale() {
+        let ts: IpAddr = "100.75.114.98".parse().unwrap();
+        let home: IpAddr = "192.168.31.20".parse().unwrap();
+        let v6: IpAddr = "fd7a:115c:a1e0::1".parse().unwrap();
+        assert_eq!(pick_lan(ts, [v6, home]), home);
+        assert_eq!(pick_lan(home, [ts]), home);
+        assert_eq!(pick_lan(ts, [v6]), ts);
     }
 
     #[test]
