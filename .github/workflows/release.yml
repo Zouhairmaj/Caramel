@@ -90,5 +90,6 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/build-macos.yml
+    secrets: inherit
     with:
       tag: ${{ needs.release.outputs.tag }}
