@@ -141,6 +141,10 @@ pub struct TmdbMovieDetails {
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
+    /// Title logos worth trying, best first (same language rank as `logo_path`, at most
+    /// [`MAX_LOGO_CANDIDATES`]); the resolver keeps the first one readable on a dark hero.
+    #[serde(default)]
+    pub logo_candidates: Vec<String>,
     pub collection: Option<TmdbCollectionInfo>,
     /// Genres under the names shared by movies and series (see [`crate::genres`]).
     pub genres: Vec<String>,
@@ -164,6 +168,10 @@ pub struct TmdbTvDetails {
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
+    /// Title logos worth trying, best first (same language rank as `logo_path`, at most
+    /// [`MAX_LOGO_CANDIDATES`]); the resolver keeps the first one readable on a dark hero.
+    #[serde(default)]
+    pub logo_candidates: Vec<String>,
     /// Genres under the names shared by movies and series (see [`crate::genres`]).
     pub genres: Vec<String>,
     pub credits: Vec<MetadataCredit>,
@@ -298,6 +306,7 @@ impl TmdbClient {
                 .filter(|s| !s.trim().is_empty())
         });
 
+        let logo_candidates = rank_logos(raw.images.as_ref(), &self.config.language);
         Ok(TmdbMovieDetails {
             tmdb_id: raw.id,
             imdb_id,
@@ -311,7 +320,8 @@ impl TmdbClient {
             rating: raw.vote_average.filter(|&r| r > 0.0),
             poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
-            logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
+            logo_path: logo_candidates.first().cloned(),
+            logo_candidates,
             collection: raw.belongs_to_collection,
             genres: genres_from_raw(raw.genres, raw.keywords.map(|k| k.keywords)),
             credits: normalize_credits(credits),
@@ -404,6 +414,7 @@ impl TmdbClient {
             .and_then(|ext| ext.imdb_id)
             .filter(|s| !s.trim().is_empty());
 
+        let logo_candidates = rank_logos(raw.images.as_ref(), &self.config.language);
         Ok(TmdbTvDetails {
             tmdb_id: raw.id,
             imdb_id,
@@ -420,7 +431,8 @@ impl TmdbClient {
             rating: raw.vote_average.filter(|&r| r > 0.0),
             poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
-            logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
+            logo_path: logo_candidates.first().cloned(),
+            logo_candidates,
             genres: genres_from_raw(raw.genres, raw.keywords.map(|k| k.results)),
             credits: normalize_credits(credits),
         })
@@ -590,35 +602,54 @@ fn is_supported_raster_logo(path: &str) -> bool {
     !lower.ends_with(".svg")
 }
 
-/// Select the best transparent title logo from TMDB `images.logos`:
-/// prefers the configured language, then English (`en`), then language-neutral (`null`),
-/// skipping `.svg` files (raster PNG/WebP only) and breaking ties by `vote_average` / `vote_count`.
-fn select_best_logo(images: Option<&RawImages>, language: &str) -> Option<String> {
-    let logos = &images?.logos;
-    let preferred = language_prefix(language);
+/// At most this many TMDB logos are downloaded when looking for a readable one.
+pub const MAX_LOGO_CANDIDATES: usize = 4;
 
-    logos
+/// Rank the transparent title logos from TMDB `images.logos`, best first:
+/// the configured language, then English (`en`), then language-neutral (`null`),
+/// skipping `.svg` files (raster PNG/WebP only) and breaking ties by `vote_average` / `vote_count`.
+///
+/// Only logos in the same language rank as the best one are kept (a dark French logo is
+/// not swapped for an English one), capped at [`MAX_LOGO_CANDIDATES`].
+fn rank_logos(images: Option<&RawImages>, language: &str) -> Vec<String> {
+    let Some(images) = images else {
+        return Vec::new();
+    };
+    let preferred = language_prefix(language);
+    let rank = |iso: Option<&str>| -> u8 {
+        match iso {
+            Some(code) if code.eq_ignore_ascii_case(preferred) => 3,
+            Some(code) if code.eq_ignore_ascii_case("en") => 2,
+            None | Some("") => 1,
+            _ => 0,
+        }
+    };
+
+    let mut logos: Vec<&RawImageEntry> = images
+        .logos
         .iter()
         .filter(|img| is_supported_raster_logo(&img.file_path))
-        .max_by(|a, b| {
-            let rank = |iso: Option<&str>| -> u8 {
-                match iso {
-                    Some(code) if code.eq_ignore_ascii_case(preferred) => 3,
-                    Some(code) if code.eq_ignore_ascii_case("en") => 2,
-                    None | Some("") => 1,
-                    _ => 0,
-                }
-            };
-            rank(a.iso_639_1.as_deref())
-                .cmp(&rank(b.iso_639_1.as_deref()))
-                .then_with(|| {
-                    a.vote_average
-                        .unwrap_or(0.0)
-                        .total_cmp(&b.vote_average.unwrap_or(0.0))
-                })
-                .then_with(|| a.vote_count.unwrap_or(0).cmp(&b.vote_count.unwrap_or(0)))
-        })
+        .collect();
+    logos.sort_by(|a, b| {
+        rank(b.iso_639_1.as_deref())
+            .cmp(&rank(a.iso_639_1.as_deref()))
+            .then_with(|| {
+                b.vote_average
+                    .unwrap_or(0.0)
+                    .total_cmp(&a.vote_average.unwrap_or(0.0))
+            })
+            .then_with(|| b.vote_count.unwrap_or(0).cmp(&a.vote_count.unwrap_or(0)))
+    });
+
+    let Some(best_rank) = logos.first().map(|img| rank(img.iso_639_1.as_deref())) else {
+        return Vec::new();
+    };
+    logos
+        .into_iter()
+        .take_while(|img| rank(img.iso_639_1.as_deref()) == best_rank)
+        .take(MAX_LOGO_CANDIDATES)
         .map(|img| img.file_path.trim().to_owned())
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]

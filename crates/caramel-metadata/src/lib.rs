@@ -8,6 +8,7 @@ pub mod cache;
 pub mod genres;
 pub mod introdb;
 pub mod local;
+pub mod logo_tone;
 pub mod nfo;
 pub mod tmdb;
 
@@ -20,7 +21,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 pub use cache::{
-    ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH,
+    ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH, PreparedLogo,
     STILL_MAX_WIDTH,
 };
 pub use introdb::{DEFAULT_INTRODB_BASE_URL, IntroDbClient, IntroDbQuery};
@@ -294,12 +295,13 @@ impl MetadataResolver {
             .await;
 
         let logo_path = self
-            .resolve_artwork_slot(
+            .resolve_logo(
                 media_id,
-                ArtworkKind::Logo,
                 local_art.logo.as_deref(),
-                tmdb_movie.as_ref().and_then(|t| t.logo_path.as_deref()),
-                TMDB_LOGO_SIZE,
+                tmdb_movie
+                    .as_ref()
+                    .map(logo_candidates_of_movie)
+                    .unwrap_or_default(),
             )
             .await;
 
@@ -474,12 +476,13 @@ impl MetadataResolver {
             .await;
 
         let logo_path = self
-            .resolve_artwork_slot(
+            .resolve_logo(
                 media_id,
-                ArtworkKind::Logo,
                 local_art.logo.as_deref(),
-                tmdb_tv.as_ref().and_then(|t| t.logo_path.as_deref()),
-                TMDB_LOGO_SIZE,
+                tmdb_tv
+                    .as_ref()
+                    .map(logo_candidates_of_tv)
+                    .unwrap_or_default(),
             )
             .await;
 
@@ -646,6 +649,113 @@ impl MetadataResolver {
         }
     }
 
+    /// Re-pick the title logo of an item cached before logos were made readable.
+    ///
+    /// Only does network work for logos that are dark: a local sidecar logo is re-cached as
+    /// is (whitened if dark and single-coloured), otherwise the item's TMDB logos are tried.
+    /// Returns `None` when neither source gives a logo; the caller then fixes the old file.
+    pub async fn refresh_logo(
+        &self,
+        media_id: Uuid,
+        local_logo: Option<&Path>,
+        tmdb_id: Option<i64>,
+        is_movie: bool,
+    ) -> Option<PathBuf> {
+        let candidates = match (self.tmdb.as_ref(), tmdb_id) {
+            (Some(client), Some(id)) if local_logo.is_none() => {
+                let fetched = if is_movie {
+                    client
+                        .get_movie(id)
+                        .await
+                        .map(|d| logo_candidates_of_movie(&d))
+                } else {
+                    client.get_tv(id).await.map(|d| logo_candidates_of_tv(&d))
+                };
+                fetched.unwrap_or_else(|err| {
+                    warn!(%media_id, tmdb_id = id, error = %err, "TMDB logo lookup failed");
+                    Vec::new()
+                })
+            }
+            _ => Vec::new(),
+        };
+        self.resolve_logo(media_id, local_logo, candidates).await
+    }
+
+    /// Cache the title logo: a local sidecar wins; otherwise the first TMDB candidate that
+    /// reads well on a dark background, or failing that the best-ranked one. Dark single-colour
+    /// logos are painted white when cached (see [`logo_tone`]), so this runs once per scan,
+    /// never per request.
+    async fn resolve_logo(
+        &self,
+        media_id: Uuid,
+        local_path: Option<&Path>,
+        candidates: Vec<String>,
+    ) -> Option<PathBuf> {
+        if let Some(src) = local_path {
+            let cache = self.artwork_cache.clone();
+            let src_owned = src.to_path_buf();
+            let cached = tokio::task::spawn_blocking(move || {
+                let bytes = std::fs::read(&src_owned)?;
+                let logo = PreparedLogo::decode(&bytes)?;
+                cache.cache_logo(media_id, logo)
+            })
+            .await;
+            match cached {
+                Ok(Ok(path)) => return Some(path),
+                Ok(Err(err)) => {
+                    warn!(path = %src.display(), error = %err, "failed to cache local title logo");
+                }
+                Err(err) => {
+                    warn!(path = %src.display(), error = %err, "local title logo task panicked");
+                }
+            }
+        }
+
+        let client = self.tmdb.as_ref()?;
+        let mut fallback: Option<PreparedLogo> = None;
+        let mut chosen: Option<PreparedLogo> = None;
+        for remote_path in &candidates {
+            let bytes = match client.download_image(remote_path, TMDB_LOGO_SIZE).await {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    warn!(remote_path, error = %err, "failed to download TMDB title logo");
+                    continue;
+                }
+            };
+            let logo = match tokio::task::spawn_blocking(move || PreparedLogo::decode(&bytes)).await
+            {
+                Ok(Ok(logo)) => logo,
+                Ok(Err(err)) => {
+                    warn!(remote_path, error = %err, "failed to decode TMDB title logo");
+                    continue;
+                }
+                Err(err) => {
+                    warn!(remote_path, error = %err, "TMDB title logo task panicked");
+                    continue;
+                }
+            };
+            if !logo.is_dark() {
+                chosen = Some(logo);
+                break;
+            }
+            fallback.get_or_insert(logo);
+        }
+
+        let logo = chosen.or(fallback)?;
+        let cache = self.artwork_cache.clone();
+        match tokio::task::spawn_blocking(move || cache.cache_logo(media_id, logo)).await {
+            Ok(Ok(path)) => Some(path),
+            Ok(Err(err)) => {
+                warn!(%media_id, error = %err, "failed to cache TMDB title logo");
+                None
+            }
+            Err(err) => {
+                warn!(%media_id, error = %err, "TMDB title logo cache task panicked");
+                None
+            }
+        }
+    }
+
     async fn resolve_artwork_slot(
         &self,
         media_id: Uuid,
@@ -717,6 +827,24 @@ impl MetadataResolver {
                 None
             }
         }
+    }
+}
+
+/// TMDB logos to try for a movie, best first (falls back to the single `logo_path`).
+fn logo_candidates_of_movie(details: &TmdbMovieDetails) -> Vec<String> {
+    logo_candidates(&details.logo_candidates, details.logo_path.as_deref())
+}
+
+/// TMDB logos to try for a series, best first (falls back to the single `logo_path`).
+fn logo_candidates_of_tv(details: &TmdbTvDetails) -> Vec<String> {
+    logo_candidates(&details.logo_candidates, details.logo_path.as_deref())
+}
+
+fn logo_candidates(candidates: &[String], best: Option<&str>) -> Vec<String> {
+    if candidates.is_empty() {
+        best.map(|p| vec![p.to_owned()]).unwrap_or_default()
+    } else {
+        candidates.to_vec()
     }
 }
 
