@@ -3,6 +3,20 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.2.0 bêta 10 — 2026-12-08 — Caramel 0.2.0 bêta 10
+
+Version 0.2.0 bêta 10 de Caramel.
+
+### Nouveautés
+
+- Pure-Rust AAC 5.1/7.1 decoder, AAC-LC encoder & lossless FLAC HLS bridge (#127)
+- Caramel répond comme Jellyfin 12.4 (filtres par langue, collections d'un film) (#124)
+
+### Corrections
+
+- Strengthen glass backdrop blur on navbar pills (#126)
+- Wire DTS/TrueHD HLS & Night Mode, opt-in TheIntroDB, harden trickplay & player UX (#125)
+
 ## 0.2.0 bêta 9 — 2026-12-07 — Un accueil choisi pour chaque compte, et une affiche différente par catégorie
 
 Le grand bandeau en haut de l'accueil change chaque jour et suit ce que chacun regarde, et les cartes de catégories ne répètent plus la même affiche.
