@@ -528,6 +528,7 @@ dependencies = [
  "caramel-scanner",
  "caramel-streamer",
  "chrono",
+ "flate2",
  "getrandom 0.4.3",
  "hmac",
  "http-body-util",

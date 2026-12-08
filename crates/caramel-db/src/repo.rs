@@ -1,6 +1,7 @@
 //! Async repository methods on [`Database`].
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::{Row, sqlite::SqliteRow};
@@ -54,6 +55,91 @@ pub struct SegmentsCacheRow {
     pub online_failed_at: Option<i64>,
 }
 use crate::auth::{hash_password, verify_password};
+
+/// How long a signed-in user is trusted from memory before SQLite is asked again.
+///
+/// Every account write empties the cache, so this only bounds what a missed invalidation
+/// could cost: a session that ended would be refused after a minute at the latest.
+const SESSION_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Signed-in users kept in memory by id, with their session epoch.
+///
+/// Every request with a session asks who the user is; a page of posters asks fifty times.
+/// The answer only changes when the account does, and each of those writes goes through
+/// [`Database::update_user_password`], [`Database::update_user_preferences`] or
+/// [`Database::delete_user`], which empty this cache before and after they write (see
+/// [`Database::account_write`]).
+#[derive(Debug, Default)]
+pub(crate) struct SessionCache {
+    inner: std::sync::RwLock<SessionCacheInner>,
+}
+
+#[derive(Debug, Default)]
+struct SessionCacheInner {
+    /// Bumped by every invalidation: a row read before a write never enters after it.
+    generation: u64,
+    users: HashMap<Uuid, CachedSession>,
+}
+
+#[derive(Debug)]
+struct CachedSession {
+    session: (User, i64),
+    read_at: std::time::Instant,
+}
+
+impl SessionCache {
+    fn get(&self, id: Uuid) -> Option<(User, i64)> {
+        let inner = self.inner.read().ok()?;
+        let cached = inner.users.get(&id)?;
+        (cached.read_at.elapsed() < SESSION_CACHE_TTL).then(|| cached.session.clone())
+    }
+
+    fn generation(&self) -> u64 {
+        self.inner.read().map_or(0, |inner| inner.generation)
+    }
+
+    /// Keep `session` unless an account changed since `generation` was read.
+    fn insert_if_unchanged(&self, generation: u64, id: Uuid, session: (User, i64)) {
+        if let Ok(mut inner) = self.inner.write()
+            && inner.generation == generation
+        {
+            inner.users.insert(
+                id,
+                CachedSession {
+                    session,
+                    read_at: std::time::Instant::now(),
+                },
+            );
+        }
+    }
+
+    fn invalidate(&self) {
+        // A poisoned lock still has to be emptied: a stale session must never survive.
+        let mut inner = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.generation = inner.generation.wrapping_add(1);
+        inner.users.clear();
+    }
+}
+
+/// Empties the session cache when created and again when dropped, so the second emptying
+/// happens however the write in between ends (success, error or panic).
+struct ForgetSessions(Arc<SessionCache>);
+
+impl ForgetSessions {
+    fn around_a_write(sessions: Arc<SessionCache>) -> Self {
+        sessions.invalidate();
+        Self(sessions)
+    }
+}
+
+impl Drop for ForgetSessions {
+    fn drop(&mut self) {
+        self.0.invalidate();
+    }
+}
 
 /// Smallest number of items a collection needs before users see it.
 ///
@@ -470,6 +556,75 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         row.as_ref().map(row_to_media_item).transpose()
+    }
+
+    /// Fetch several media items in one query, keyed by id (unknown ids are left out).
+    pub async fn get_media_items(&self, ids: &[Uuid]) -> CaramelResult<HashMap<Uuid, MediaItem>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = unique_ids(ids);
+        let mut out = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let placeholders = bind_placeholders(chunk.len(), 1);
+            let sql = format!(
+                r#"
+                SELECT
+                    id, library_id, parent_id, kind, title, sort_title, original_title,
+                    year, season_number, episode_number, overview, tagline, runtime_seconds,
+                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                FROM media_items
+                WHERE id IN ({placeholders})
+                "#
+            );
+            // Only generated `?N` placeholders are interpolated; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
+            for row in &rows {
+                let item = row_to_media_item(row)?;
+                out.insert(item.id, item);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Movies and series that share the most genres with `item_id`, closest first, then by
+    /// title. When fewer than `limit` share a genre, the list is completed in title order.
+    pub async fn list_related_titles(
+        &self,
+        item_id: Uuid,
+        limit: u32,
+    ) -> CaramelResult<Vec<MediaItem>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
+                m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
+                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path,
+                m.release_date, m.added_at, m.updated_at
+            FROM media_items m
+            LEFT JOIN (
+                SELECT other.media_item_id AS id, COUNT(*) AS shared
+                FROM media_genres own
+                JOIN media_genres other ON other.name = own.name
+                WHERE own.media_item_id = ?1
+                GROUP BY other.media_item_id
+            ) g ON g.id = m.id
+            WHERE m.kind IN ('movie', 'series') AND m.id <> ?1
+            ORDER BY COALESCE(g.shared, 0) DESC, m.sort_title COLLATE NOCASE ASC
+            LIMIT ?2
+            "#,
+        )
+        .bind(item_id.to_string())
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
     }
 
     /// List the most recently added media items.
@@ -1333,6 +1488,25 @@ impl Database {
         &self,
         item_ids: &[Uuid],
     ) -> CaramelResult<HashMap<Uuid, Vec<PersonCredit>>> {
+        self.credits_for_items(item_ids, "").await
+    }
+
+    /// Directors and creators only, grouped by `media_item_id`: what a card of a list names
+    /// (a film has one or two of them and dozens of actors).
+    pub async fn list_media_makers_for_items(
+        &self,
+        item_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<PersonCredit>>> {
+        self.credits_for_items(item_ids, "AND role IN ('director', 'creator')")
+            .await
+    }
+
+    /// `role_filter` is one of the two fixed SQL fragments above, never user input.
+    async fn credits_for_items(
+        &self,
+        item_ids: &[Uuid],
+        role_filter: &'static str,
+    ) -> CaramelResult<HashMap<Uuid, Vec<PersonCredit>>> {
         if item_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1344,7 +1518,7 @@ impl Database {
                 r#"
                 SELECT id, media_item_id, person_name, role, character_name, profile_path, display_order
                 FROM media_credits
-                WHERE media_item_id IN ({placeholders})
+                WHERE media_item_id IN ({placeholders}) {role_filter}
                 ORDER BY
                     CASE role
                         WHEN 'director' THEN 0
@@ -1355,7 +1529,8 @@ impl Database {
                     person_name COLLATE NOCASE ASC
                 "#
             );
-            // Only generated `?N` placeholders are interpolated; every value is bound.
+            // Only generated `?N` placeholders and a fixed role filter are interpolated;
+            // every value is bound.
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
             for id in chunk {
                 query = query.bind(id.to_string());
@@ -1629,11 +1804,11 @@ impl Database {
             SELECT
                 COUNT(*) AS total,
                 COALESCE(SUM(CASE WHEN wp.completed != 0 THEN 1 ELSE 0 END), 0) AS watched
-            FROM media_items ep
-            JOIN media_items season ON season.id = ep.parent_id
+            FROM media_items season
+            CROSS JOIN media_items ep ON ep.parent_id = season.id AND ep.kind = 'episode'
             LEFT JOIN watch_progress wp
                 ON wp.media_item_id = ep.id AND wp.user_id = ?1
-            WHERE season.parent_id = ?2 AND ep.kind = 'episode'
+            WHERE season.parent_id = ?2
             "#,
         )
         .bind(user_id.to_string())
@@ -1665,11 +1840,11 @@ impl Database {
             let sql = format!(
                 r#"
                 SELECT season.parent_id AS series_id
-                FROM media_items ep
-                JOIN media_items season ON season.id = ep.parent_id
+                FROM media_items season
+                CROSS JOIN media_items ep ON ep.parent_id = season.id AND ep.kind = 'episode'
                 LEFT JOIN watch_progress wp
                     ON wp.media_item_id = ep.id AND wp.user_id = ?1
-                WHERE season.parent_id IN ({placeholders}) AND ep.kind = 'episode'
+                WHERE season.parent_id IN ({placeholders})
                 GROUP BY season.parent_id
                 HAVING COUNT(*) > 0
                    AND COALESCE(SUM(CASE WHEN wp.completed != 0 THEN 1 ELSE 0 END), 0) = COUNT(*)
@@ -1707,6 +1882,41 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_watch_progress).collect()
+    }
+
+    /// Every series a user has watched to the end (each of its episodes is completed).
+    ///
+    /// Starts from what the user watched, not from the catalog: its cost follows the
+    /// user's history, where [`Database::are_series_watched`] reads every episode of the
+    /// series it is asked about.
+    pub async fn list_watched_series(&self, user_id: Uuid) -> CaramelResult<HashSet<Uuid>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT season.parent_id AS series_id
+            FROM watch_progress wp
+            CROSS JOIN media_items ep ON ep.id = wp.media_item_id AND ep.kind = 'episode'
+            CROSS JOIN media_items season ON season.id = ep.parent_id
+            WHERE wp.user_id = ?1 AND wp.completed != 0 AND season.parent_id IS NOT NULL
+            GROUP BY season.parent_id
+            HAVING COUNT(*) = (
+                SELECT COUNT(*)
+                FROM media_items s
+                CROSS JOIN media_items e ON e.parent_id = s.id AND e.kind = 'episode'
+                WHERE s.parent_id = season.parent_id
+            )
+            "#,
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let mut out = HashSet::with_capacity(rows.len());
+        for row in &rows {
+            let id_str: String = row.try_get("series_id").map_err(map_sqlx_err)?;
+            out.insert(parse_uuid(&id_str, "media_items.parent_id")?);
+        }
+        Ok(out)
     }
 
     /// Count user accounts (0 before the first-run setup).
@@ -2076,7 +2286,7 @@ impl Database {
                     e.poster_path, e.backdrop_path, e.logo_path, e.release_date,
                     e.added_at, e.updated_at
                 FROM media_items s
-                JOIN media_items e ON e.parent_id = s.id AND e.kind = 'episode'
+                CROSS JOIN media_items e ON e.parent_id = s.id AND e.kind = 'episode'
                 WHERE s.parent_id IN ({placeholders}) AND s.kind = 'season'
                 ORDER BY
                     COALESCE(s.season_number, 0) ASC,
@@ -2136,7 +2346,7 @@ impl Database {
                         JOIN media_tracks t ON t.media_file_id = f.id AND t.kind = 'video'
                         WHERE f.media_item_id = e.id) AS height
                 FROM media_items s
-                JOIN media_items e ON e.parent_id = s.id AND e.kind = 'episode'
+                CROSS JOIN media_items e ON e.parent_id = s.id AND e.kind = 'episode'
                 WHERE s.parent_id IN ({placeholders}) AND s.kind = 'season'
                 ORDER BY
                     COALESCE(s.season_number, 0) ASC,
@@ -2250,25 +2460,17 @@ impl Database {
 
     /// Look up a user by ID.
     pub async fn get_user_by_id(&self, id: Uuid) -> CaramelResult<Option<User>> {
-        let row = sqlx::query(
-            r#"
-            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
-            FROM users
-            WHERE id = ?1
-            "#,
-        )
-        .bind(id.to_string())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(map_sqlx_err)?;
-
-        row.as_ref().map(row_to_user).transpose()
+        Ok(self.get_user_session(id).await?.map(|(user, _)| user))
     }
 
     /// Fetch a user together with their current session epoch (see migration 0004).
     ///
     /// A session token is only valid while the epoch it was signed with still matches.
     pub async fn get_user_session(&self, id: Uuid) -> CaramelResult<Option<(User, i64)>> {
+        if let Some(session) = self.sessions.get(id) {
+            return Ok(Some(session));
+        }
+        let generation = self.sessions.generation();
         let row = sqlx::query(
             r#"
             SELECT id, username, display_name, role, show_night_mode_tracks,
@@ -2286,7 +2488,10 @@ impl Database {
             return Ok(None);
         };
         let epoch: i64 = row.try_get("session_epoch").map_err(map_sqlx_err)?;
-        Ok(Some((row_to_user(&row)?, epoch)))
+        let session = (row_to_user(&row)?, epoch);
+        self.sessions
+            .insert_if_unchanged(generation, id, session.clone());
+        Ok(Some(session))
     }
 
     /// List every user account, oldest first (the first admin stays on top).
@@ -2317,6 +2522,32 @@ impl Database {
     ///
     /// Returns `false` when no such user exists. Refuses to delete the last admin.
     pub async fn delete_user(&self, user_id: Uuid) -> CaramelResult<bool> {
+        self.account_write(move |db| async move { db.delete_user_row(user_id).await })
+            .await
+    }
+
+    /// Run a write to the `users` table to its end, with the session cache emptied before
+    /// and after it.
+    ///
+    /// The write runs in its own task: a request that goes away while SQLite is still
+    /// working (client gone, timeout) would otherwise skip the second emptying, and a
+    /// session read in between would stay trusted although the account just changed.
+    async fn account_write<T, F, Fut>(&self, write: F) -> CaramelResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: Future<Output = CaramelResult<T>> + Send + 'static,
+    {
+        let db = self.clone();
+        tokio::spawn(async move {
+            let _forget = ForgetSessions::around_a_write(Arc::clone(&db.sessions));
+            write(db).await
+        })
+        .await
+        .map_err(|err| CaramelError::Internal(format!("account write task failed: {err}")))?
+    }
+
+    async fn delete_user_row(&self, user_id: Uuid) -> CaramelResult<bool> {
         // IMMEDIATE: take the write lock before counting admins, so two admins deleting each
         // other at once cannot both pass the "not the last admin" check.
         let mut tx = self
@@ -2377,19 +2608,23 @@ impl Database {
         user_id: Uuid,
         show_night_mode_tracks: bool,
     ) -> CaramelResult<Option<User>> {
-        let res = sqlx::query(
-            r#"
-            UPDATE users
-            SET show_night_mode_tracks = ?1, updated_at = ?2
-            WHERE id = ?3
-            "#,
-        )
-        .bind(i64::from(show_night_mode_tracks))
-        .bind(fmt_ts(Utc::now()))
-        .bind(user_id.to_string())
-        .execute(&self.pool)
-        .await
-        .map_err(map_sqlx_err)?;
+        let res = self
+            .account_write(move |db| async move {
+                sqlx::query(
+                    r#"
+                    UPDATE users
+                    SET show_night_mode_tracks = ?1, updated_at = ?2
+                    WHERE id = ?3
+                    "#,
+                )
+                .bind(i64::from(show_night_mode_tracks))
+                .bind(fmt_ts(Utc::now()))
+                .bind(user_id.to_string())
+                .execute(&db.pool)
+                .await
+                .map_err(map_sqlx_err)
+            })
+            .await?;
 
         if res.rows_affected() == 0 {
             return Ok(None);
@@ -2411,22 +2646,25 @@ impl Database {
                 CaramelError::Internal(format!("password hashing task panicked: {err}"))
             })??;
 
-        let epoch: Option<i64> = sqlx::query_scalar(
-            r#"
-            UPDATE users
-            SET password_hash = ?1, updated_at = ?2, session_epoch = session_epoch + 1
-            WHERE id = ?3
-            RETURNING session_epoch
-            "#,
-        )
-        .bind(password_hash)
-        .bind(fmt_ts(Utc::now()))
-        .bind(user_id.to_string())
-        .fetch_optional(&self.pool)
+        // Old sessions end with this write: no token signed with the previous epoch may
+        // pass again once it is done.
+        self.account_write(move |db| async move {
+            sqlx::query_scalar::<_, i64>(
+                r#"
+                UPDATE users
+                SET password_hash = ?1, updated_at = ?2, session_epoch = session_epoch + 1
+                WHERE id = ?3
+                RETURNING session_epoch
+                "#,
+            )
+            .bind(password_hash)
+            .bind(fmt_ts(Utc::now()))
+            .bind(user_id.to_string())
+            .fetch_optional(&db.pool)
+            .await
+            .map_err(map_sqlx_err)
+        })
         .await
-        .map_err(map_sqlx_err)?;
-
-        Ok(epoch)
     }
 
     /// List the collections shown to users, with their ordered member media item IDs.

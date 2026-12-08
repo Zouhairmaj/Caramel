@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Body;
@@ -100,8 +101,9 @@ pub(crate) fn requested_kinds(q: &JfQuery) -> Option<Vec<MediaKind>> {
     None
 }
 
-/// Series, seasons and episodes of every library, indexed by id and by parent.
-struct Tv {
+/// Series, seasons and episodes of every library, indexed by id and by parent. Shared by
+/// the requests that come while the database does not change (see `catalog_cache`).
+pub struct Tv {
     items: HashMap<Uuid, MediaItem>,
     /// Children ids of each parent, in viewing order (season / episode number).
     children: HashMap<Uuid, Vec<Uuid>>,
@@ -152,14 +154,52 @@ struct Catalog<'s> {
     server_id: String,
     progress: ProgressMap,
     show_night_mode_tracks: bool,
-    /// TV hierarchy, loaded once per request when needed.
-    tv: Option<Tv>,
-    /// Genres of every movie and series, loaded once per request when needed.
-    genres: Option<HashMap<Uuid, Vec<String>>>,
+    /// Catalog change counter, read before anything else: what makes the catalog-wide
+    /// parts below reusable from one request to the next.
+    version: i64,
+    /// TV hierarchy, taken once per request when needed.
+    tv: Option<Arc<Tv>>,
+    /// Genres of every movie and series, taken once per request when needed.
+    genres: Option<Arc<HashMap<Uuid, Vec<String>>>>,
+}
+
+/// Every movie and series, A to Z, shared by the requests that come while the catalog
+/// does not change. `version` is the catalog change counter read before anything else.
+pub(crate) async fn shared_titles(
+    state: &AppState,
+    version: i64,
+) -> ApiResult<Arc<Vec<MediaItem>>> {
+    state
+        .catalog_cache
+        .jellyfin_titles
+        .get_or_load((), version, || async {
+            Ok::<_, ApiError>(
+                state
+                    .db
+                    .list_media_items_of_kinds(None, &[MediaKind::Movie, MediaKind::Series])
+                    .await?,
+            )
+        })
+        .await
+}
+
+/// Genres of every movie and series, shared the same way as [`shared_titles`].
+pub(crate) async fn shared_genres(
+    state: &AppState,
+    version: i64,
+) -> ApiResult<Arc<HashMap<Uuid, Vec<String>>>> {
+    state
+        .catalog_cache
+        .jellyfin_genres
+        .get_or_load((), version, || async {
+            Ok::<_, ApiError>(state.db.list_all_media_genres().await?)
+        })
+        .await
 }
 
 impl<'s> Catalog<'s> {
     async fn load(state: &'s AppState, user_id: Uuid) -> ApiResult<Self> {
+        let version = state.db.change_counters().await?.catalog;
         let progress = state
             .db
             .list_user_watch_progress(user_id)
@@ -177,6 +217,7 @@ impl<'s> Catalog<'s> {
             server_id: server_id(state),
             progress,
             show_night_mode_tracks,
+            version,
             tv: None,
             genres: None,
         })
@@ -184,9 +225,9 @@ impl<'s> Catalog<'s> {
 
     async fn ensure_genres(&mut self) -> ApiResult<&HashMap<Uuid, Vec<String>>> {
         if self.genres.is_none() {
-            self.genres = Some(self.state.db.list_all_media_genres().await?);
+            self.genres = Some(shared_genres(self.state, self.version).await?);
         }
-        Ok(self.genres.get_or_insert_default())
+        Ok(self.genres.as_deref().expect("loaded above"))
     }
 
     /// Keep the items that have one of the genres named in `Genres` (names separated by
@@ -258,7 +299,7 @@ impl<'s> Catalog<'s> {
             {
                 self.ensure_tv().await?;
             }
-            let tv = self.tv.as_ref();
+            let tv = self.tv.as_deref();
             items.retain(|item| match item.kind {
                 MediaKind::Movie | MediaKind::Episode => matches(&item.id),
                 MediaKind::Series | MediaKind::Season => {
@@ -271,17 +312,47 @@ impl<'s> Catalog<'s> {
 
     async fn ensure_tv(&mut self) -> ApiResult<&Tv> {
         if self.tv.is_none() {
-            let items = self
+            let db = &self.state.db;
+            let tv = self
                 .state
-                .db
-                .list_media_items_of_kinds(
-                    None,
-                    &[MediaKind::Series, MediaKind::Season, MediaKind::Episode],
-                )
+                .catalog_cache
+                .jellyfin_tv
+                .get_or_load((), self.version, || async {
+                    let items = db
+                        .list_media_items_of_kinds(
+                            None,
+                            &[MediaKind::Series, MediaKind::Season, MediaKind::Episode],
+                        )
+                        .await?;
+                    Ok::<_, ApiError>(Tv::new(items))
+                })
                 .await?;
-            self.tv = Some(Tv::new(items));
+            self.tv = Some(tv);
         }
-        Ok(self.tv.as_ref().expect("loaded above"))
+        Ok(self.tv.as_deref().expect("loaded above"))
+    }
+
+    /// Movies and series of one library (or of all), A to Z. Taken from one list shared by
+    /// the requests that come while the catalog does not change, instead of reading every
+    /// row again for each page of twenty.
+    async fn titles(
+        &mut self,
+        library: Option<Uuid>,
+        kinds: &[MediaKind],
+    ) -> ApiResult<Vec<MediaItem>> {
+        let db = &self.state.db;
+        if kinds
+            .iter()
+            .any(|k| !matches!(k, MediaKind::Movie | MediaKind::Series))
+        {
+            return Ok(db.list_media_items_of_kinds(library, kinds).await?);
+        }
+        let all = shared_titles(self.state, self.version).await?;
+        Ok(all
+            .iter()
+            .filter(|i| library.is_none_or(|l| i.library_id == l) && kinds.contains(&i.kind))
+            .cloned()
+            .collect())
     }
 
     /// Direct children of `parent_id`, sorted by season / episode number.
@@ -319,7 +390,7 @@ impl<'s> Catalog<'s> {
 
     /// Unplayed and total episode counts below a series or season (TV must be loaded).
     fn episode_counts(&self, root: Uuid) -> (usize, usize) {
-        let Some(tv) = self.tv.as_ref() else {
+        let Some(tv) = self.tv.as_deref() else {
             return (0, 0);
         };
         let episodes = tv.episode_ids_under(root);
@@ -615,15 +686,16 @@ async fn query_items(
 
     // Collection-type views first: an id that is a library returns its view.
     let mut items: Vec<MediaItem> = if let Some(ids) = q.get("ids") {
-        let mut out = Vec::new();
-        for raw in ids.split(',') {
-            if let Ok(id) = Uuid::parse_str(raw.trim())
-                && let Some(item) = state.db.get_media_item(id).await?
-            {
-                out.push(item);
-            }
-        }
-        out
+        // One query for the whole list, kept in the order asked.
+        let wanted: Vec<Uuid> = ids
+            .split(',')
+            .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+            .collect();
+        let found = state.db.get_media_items(&wanted).await?;
+        wanted
+            .iter()
+            .filter_map(|id| found.get(id).cloned())
+            .collect()
     } else if let Some(term) = q.get("searchterm") {
         let wanted = kinds
             .clone()
@@ -663,10 +735,7 @@ async fn query_items(
             let wanted = kinds
                 .clone()
                 .unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series]);
-            state
-                .db
-                .list_media_items_of_kinds(Some(parent_id), &wanted)
-                .await?
+            catalog.titles(Some(parent_id), &wanted).await?
         } else if state.db.get_media_item(parent_id).await?.is_none() {
             // Jellyfin refuses a parent it does not know (checked on 10.11.11).
             return Err(ApiError::bad_request("unknown ParentId"));
@@ -692,7 +761,7 @@ async fn query_items(
         let wanted = kinds
             .clone()
             .unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series]);
-        state.db.list_media_items_of_kinds(None, &wanted).await?
+        catalog.titles(None, &wanted).await?
     };
 
     if let Some(kinds) = &kinds {
@@ -908,8 +977,11 @@ async fn resume_impl(
     let mut catalog = Catalog::load(state, user_id).await?;
     let kinds = requested_kinds(q).unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Episode]);
     let mut items = Vec::new();
-    for progress in state.db.list_continue_watching(user_id, 100).await? {
-        if let Some(item) = state.db.get_media_item(progress.media_item_id).await?
+    let watching = state.db.list_continue_watching(user_id, 100).await?;
+    let watching_ids: Vec<Uuid> = watching.iter().map(|p| p.media_item_id).collect();
+    let mut watching_items = state.db.get_media_items(&watching_ids).await?;
+    for progress in watching {
+        if let Some(item) = watching_items.remove(&progress.media_item_id)
             && kinds.contains(&item.kind)
         {
             // Describe the item with the same progress row that selected it.
@@ -954,7 +1026,7 @@ async fn latest_impl(state: &AppState, user_id: Uuid, q: &JfQuery) -> ApiResult<
         None => None,
     };
     let kinds = requested_kinds(q).unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series]);
-    let mut items = state.db.list_media_items_of_kinds(library, &kinds).await?;
+    let mut items = catalog.titles(library, &kinds).await?;
     if let Some(played) = q.bool("isplayed") {
         catalog.retain_played(&mut items, played).await?;
     }
@@ -997,7 +1069,7 @@ pub async fn next_up(
         None => None,
     };
     catalog.ensure_tv().await?;
-    let tv = catalog.tv.as_ref().expect("loaded above");
+    let tv = Arc::clone(catalog.tv.as_ref().expect("loaded above"));
     let mut picks = Vec::new();
     for show in tv
         .items

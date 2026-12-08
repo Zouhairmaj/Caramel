@@ -156,6 +156,17 @@ async fn bootstrap_server(
     let initial_media_count = db.count_media_items().await.unwrap_or(0);
     let state = AppState::new(db.clone(), secret, config.data_dir.clone(), watcher_handle)
         .with_log_file(config.log_file.clone());
+    // Catalog answers nobody asked for in a while give their memory back.
+    {
+        let cache = Arc::clone(&state.catalog_cache);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                cache.purge_idle(caramel_server::catalog_cache::IDLE_TTL);
+            }
+        });
+    }
     let app = build_router(state);
 
     let listener = TcpListener::bind(config.listen_addr).await?;
