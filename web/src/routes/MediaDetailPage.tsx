@@ -846,14 +846,16 @@ export function MediaDetailPage() {
             </div>
 
             <div className="mt-5 space-y-3 text-[13px]">
-              <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
-                <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
-                  Path
-                </p>
-                <p className="mt-1 font-mono text-[12px] break-all text-white/85">
-                  {media.specs.filePath}
-                </p>
-              </div>
+              {media.specs.filePath && (
+                <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
+                  <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
+                    Path
+                  </p>
+                  <p className="mt-1 font-mono text-[12px] break-all text-white/85">
+                    {media.specs.filePath}
+                  </p>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-[12px] border border-white/[0.08] bg-white/[0.04] p-3.5">
                   <p className="text-[11px] text-white/45 uppercase">Video</p>
