@@ -9,7 +9,7 @@
 //! may create that first account. Only folder names are listed: files, file contents, sizes
 //! and dates are never returned.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -92,6 +92,21 @@ fn list_subfolders(path: &Path) -> ApiResult<DirectoriesResponse> {
     if !path.is_absolute() {
         return Err(ApiError::bad_request("path must be absolute"));
     }
+    // `..` would make the Up button and the saved library path confusing: refuse it.
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(ApiError::bad_request("path must not contain '.' or '..'"));
+    }
+    // Windows: `\\host\share` is "absolute" and opening it makes the server authenticate to
+    // that host over SMB (leaking the service account's NTLM hash). Only local drives.
+    if cfg!(windows) {
+        let raw = path.to_string_lossy();
+        if raw.starts_with("\\\\") || raw.starts_with("//") {
+            return Err(ApiError::bad_request("network paths are not supported"));
+        }
+    }
     let read = std::fs::read_dir(path).map_err(|err| match err.kind() {
         std::io::ErrorKind::PermissionDenied => {
             ApiError::bad_request("Caramel is not allowed to open this folder")
@@ -101,27 +116,30 @@ fn list_subfolders(path: &Path) -> ApiResult<DirectoriesResponse> {
     })?;
 
     let mut directories = Vec::new();
-    let mut truncated = false;
     for entry in read.flatten() {
+        // The type comes with the directory read on most systems: no extra disk access for
+        // the (possibly thousands of) files. Only symlinks are followed, so a link to a
+        // folder is offered like a folder.
+        let is_dir = match entry.file_type() {
+            Ok(t) if t.is_dir() => true,
+            Ok(t) if t.is_symlink() => std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()),
+            _ => false,
+        };
+        if !is_dir {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_hidden(&name) {
             continue;
         }
-        let entry_path = entry.path();
-        // `metadata` follows symlinks, so a link to a folder is offered like a folder.
-        if !std::fs::metadata(&entry_path).is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        if directories.len() == MAX_ENTRIES {
-            truncated = true;
-            break;
-        }
         directories.push(DirectoryEntry {
+            path: entry.path().to_string_lossy().into_owned(),
             name,
-            path: entry_path.to_string_lossy().into_owned(),
         });
     }
-    directories.sort_by_key(|d| d.name.to_lowercase());
+    directories.sort_by_cached_key(|d| d.name.to_lowercase());
+    let truncated = directories.len() > MAX_ENTRIES;
+    directories.truncate(MAX_ENTRIES);
 
     Ok(DirectoriesResponse {
         path: Some(path.to_string_lossy().into_owned()),
@@ -131,15 +149,20 @@ fn list_subfolders(path: &Path) -> ApiResult<DirectoriesResponse> {
     })
 }
 
-/// Dot folders, plus the system folders Synology (`@eaDir`, `@appstore`…, `#recycle`) and
-/// Windows (`$RECYCLE.BIN`, `System Volume Information`) put next to the media.
+/// Dot folders, plus the system folders Synology (`@eaDir`, `@appstore`…, `#recycle`,
+/// `#snapshot`) and Windows (`$RECYCLE.BIN`, `System Volume Information`) put next to the media.
 fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
         || name.starts_with('@')
-        || name.starts_with('$')
-        || name.starts_with('#')
-        || name.eq_ignore_ascii_case("System Volume Information")
-        || name.eq_ignore_ascii_case("lost+found")
+        || [
+            "#recycle",
+            "#snapshot",
+            "$RECYCLE.BIN",
+            "System Volume Information",
+            "lost+found",
+        ]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// Starting places: drives on Windows; on Unix the Synology volumes (`/volume1`…), the
@@ -210,14 +233,14 @@ mod tests {
     #[test]
     fn lists_only_visible_folders_sorted() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["zeta", "Alpha", ".hidden", "@eaDir", "#recycle"] {
+        for name in ["zeta", "Alpha", ".hidden", "@eaDir", "#recycle", "#Movies"] {
             std::fs::create_dir(dir.path().join(name)).unwrap();
         }
         std::fs::write(dir.path().join("movie.mkv"), b"x").unwrap();
 
         let res = list_subfolders(dir.path()).unwrap();
         let names: Vec<_> = res.directories.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Alpha", "zeta"]);
+        assert_eq!(names, ["#Movies", "Alpha", "zeta"]);
         assert_eq!(
             res.parent.as_deref(),
             dir.path().parent().and_then(Path::to_str)
@@ -229,6 +252,7 @@ mod tests {
     fn rejects_relative_and_missing_paths() {
         assert!(list_subfolders(Path::new("relative/dir")).is_err());
         assert!(list_subfolders(Path::new("/definitely/not/here/caramel")).is_err());
+        assert!(list_subfolders(Path::new("/tmp/../etc")).is_err());
     }
 
     #[test]

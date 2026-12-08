@@ -25,10 +25,14 @@ export function FolderPicker({ initialPath, onSelect, onClose }: FolderPickerPro
   });
 
   // A prefilled path that no longer exists (example value, unplugged disk): show the roots.
-  const fellBack = Boolean(path && path === initialPath?.trim() && listing.isError);
+  // Only for the first load; later errors are shown.
+  const [firstLoadDone, setFirstLoadDone] = useState(false);
+  const fellBack = !firstLoadDone && Boolean(path) && listing.isError;
   useEffect(() => {
-    if (fellBack) setPath(null);
-  }, [fellBack]);
+    if (firstLoadDone || listing.isPending) return;
+    setFirstLoadDone(true);
+    if (listing.isError) setPath(null);
+  }, [firstLoadDone, listing.isPending, listing.isError]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
