@@ -17,6 +17,9 @@ import { MediaRail } from '@/components/MediaRail';
 import { buildCategories } from '@/lib/categories';
 import { getProgressRatio } from '@/lib/viewModel';
 
+/** Cards drawn in one row of the home page. "See All" opens the whole list. */
+const RAIL_LIMIT = 24;
+
 export function HomePage() {
   const { data: media = [], isLoading } = useMediaList();
   const { data: collections = [] } = useCollections();
@@ -68,12 +71,12 @@ export function HomePage() {
   );
 
   const newMovies = useMemo(
-    () => recentlyAdded.filter((item) => item.type === 'movie'),
+    () => recentlyAdded.filter((item) => item.type === 'movie').slice(0, RAIL_LIMIT),
     [recentlyAdded],
   );
 
   const newShows = useMemo(
-    () => recentlyAdded.filter((item) => item.type === 'show'),
+    () => recentlyAdded.filter((item) => item.type === 'show').slice(0, RAIL_LIMIT),
     [recentlyAdded],
   );
 
@@ -170,7 +173,7 @@ export function HomePage() {
             subtitle="Sagas & directors from your library"
             seeAllTo="/collections"
           >
-            {collections.map((collection) => {
+            {collections.slice(0, RAIL_LIMIT).map((collection) => {
               const colItems = collection.itemIds
                 .map((id) => mediaById.get(id))
                 .filter((m): m is NonNullable<typeof m> => Boolean(m));

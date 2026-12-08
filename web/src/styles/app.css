@@ -284,6 +284,49 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
     linear-gradient(#000, #000) 50% 50% / 100% calc(100% - 2 * var(--sq) + 1px) no-repeat;
 }
 
+/* Poster grids (Movies, Series, a category), see PosterGrid.tsx. The list is cut into
+   blocks of 210 cards (30, 42, 70 or 105 full rows, by number of columns). A block far from
+   the screen is not laid out nor painted (`content-visibility: auto`); it keeps the height
+   it will have, worked out from the grid's width, so the scroll bar and the place the
+   browser comes back to do not move. The block is 6px larger than its cards on every side
+   (and pulled back by as much) so the poster that grows under the pointer is not cut.
+   `--poster-cols` follows the Tailwind breakpoints of the grid. */
+.poster-grid {
+  container-type: inline-size;
+  --poster-cols: 2;
+}
+
+@media (min-width: 40rem) {
+  .poster-grid {
+    --poster-cols: 3;
+  }
+}
+
+@media (min-width: 48rem) {
+  .poster-grid {
+    --poster-cols: 5;
+  }
+}
+
+@media (min-width: 64rem) {
+  .poster-grid {
+    --poster-cols: 7;
+  }
+}
+
+.poster-block {
+  --poster-rows: calc(210 / var(--poster-cols));
+  /* One card: poster (2:3 of the column) + title and line under it (48.2px). */
+  --poster-card: calc(
+    (100cqi - (var(--poster-cols) - 1) * 1rem) / var(--poster-cols) * 1.5 + 48.2px
+  );
+  margin: -6px;
+  padding: 6px;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto
+    calc(var(--poster-rows) * var(--poster-card) + (var(--poster-rows) - 1) * 1.75rem);
+}
+
 .squircle-xs {
   --sq: 7px;
 }
