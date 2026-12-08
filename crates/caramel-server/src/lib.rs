@@ -17,6 +17,9 @@ pub mod routes;
 pub mod skip_segments;
 pub mod state;
 pub mod tray;
+#[cfg(all(feature = "tray", any(target_os = "macos", target_os = "windows")))]
+mod tray_native;
+pub mod tray_panel;
 
 use axum::Router;
 use axum::body::HttpBody;

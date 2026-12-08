@@ -14,6 +14,20 @@ use caramel_core::{
 
 use crate::Database;
 
+/// Someone watching right now, as shown in the menu bar "Now Playing" list (CAR-147):
+/// a watch progress saved in the last minute and not finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivePlayback {
+    pub user_name: String,
+    pub title: String,
+    /// Series name when the item is an episode.
+    pub series_title: Option<String>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub position_seconds: i64,
+    pub duration_seconds: i64,
+}
+
 /// One row of the skippable segments cache (CAR-26).
 /// One episode of a series, summarised for list pages (see `list_series_episode_stats`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1671,6 +1685,65 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_watch_progress).collect()
+    }
+
+    /// Count user accounts (0 before the first-run setup).
+    pub async fn count_users(&self) -> CaramelResult<i64> {
+        sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_err)
+    }
+
+    /// Playback sessions whose progress was saved at or after `since` and that are not
+    /// finished, newest first (players save progress every few seconds while playing).
+    pub async fn list_active_playback(
+        &self,
+        since: DateTime<Utc>,
+        limit: i64,
+    ) -> CaramelResult<Vec<ActivePlayback>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                u.display_name AS user_name,
+                m.title AS title,
+                CASE
+                    WHEN gp.kind = 'series' THEN gp.title
+                    WHEN p.kind = 'series' THEN p.title
+                END AS series_title,
+                COALESCE(m.season_number, p.season_number) AS season_number,
+                m.episode_number AS episode_number,
+                wp.position_seconds AS position_seconds,
+                wp.duration_seconds AS duration_seconds
+            FROM watch_progress wp
+            JOIN users u ON u.id = wp.user_id
+            JOIN media_items m ON m.id = wp.media_item_id
+            LEFT JOIN media_items p ON p.id = m.parent_id
+            LEFT JOIN media_items gp ON gp.id = p.parent_id
+            WHERE wp.completed = 0 AND wp.last_watched_at >= ?1
+            ORDER BY wp.last_watched_at DESC
+            LIMIT ?2
+            "#,
+        )
+        .bind(fmt_ts(since))
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter()
+            .map(|row| {
+                Ok(ActivePlayback {
+                    user_name: row.try_get("user_name").map_err(map_sqlx_err)?,
+                    title: row.try_get("title").map_err(map_sqlx_err)?,
+                    series_title: row.try_get("series_title").map_err(map_sqlx_err)?,
+                    season_number: row.try_get("season_number").map_err(map_sqlx_err)?,
+                    episode_number: row.try_get("episode_number").map_err(map_sqlx_err)?,
+                    position_seconds: row.try_get("position_seconds").map_err(map_sqlx_err)?,
+                    duration_seconds: row.try_get("duration_seconds").map_err(map_sqlx_err)?,
+                })
+            })
+            .collect()
     }
 
     /// List media items of the given kinds, optionally restricted to one library, sorted by title.

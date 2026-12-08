@@ -1,0 +1,570 @@
+//! Native menu bar icon + panel window (CAR-147), macOS and Windows only.
+//!
+//! A click on the candy icon opens a small borderless window right under it (above it
+//! on Windows, where the taskbar is at the bottom). The window holds a system webview
+//! (WKWebView / WebView2) showing `assets/tray/panel.html`; it is created when the panel
+//! opens and destroyed when it closes, so nothing stays in memory while idle.
+//! The panel talks to Rust with `window.ipc.postMessage(json)` ([`PanelAction`]) and is
+//! redrawn with `window.caramel.render(state)` ([`PanelState`]).
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use caramel_db::Database;
+use caramel_scanner::scan_library;
+use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
+use tao::window::{Window, WindowBuilder};
+use tracing::{error, info, warn};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use wry::{WebView, WebViewBuilder};
+
+use crate::tray::{
+    TrayError, TrayRuntimeConfig, TrayServer, TrayStatus, copy_to_clipboard, open_in_browser,
+    open_path,
+};
+use crate::tray_panel::{
+    MissingFolder, NowPlaying, PANEL_HTML, PANEL_WIDTH, PanelAction, PanelLibrary, PanelPhase,
+    PanelState, RELEASES_URL, TrayIconKind, episode_subtitle, lan_ip, local_url, missing_folders,
+    percent,
+};
+
+/// How often the panel data (counts, now playing, folders, network) is refreshed.
+const REFRESH_EVERY: Duration = Duration::from_secs(5);
+/// A progress saved this recently counts as "now playing".
+const PLAYING_WINDOW_SECS: i64 = 45;
+/// Spinning ring frame duration.
+const SPIN_FRAME: Duration = Duration::from_millis(110);
+/// Gap between the icon and the panel, in logical pixels.
+const PANEL_GAP: f64 = 6.0;
+
+/// Data gathered off the main thread.
+#[derive(Debug)]
+struct Snapshot {
+    media_count: i64,
+    users: i64,
+    libraries: Vec<PanelLibrary>,
+    missing: Vec<MissingFolder>,
+    now_playing: Vec<NowPlaying>,
+    local_url: Option<String>,
+    offline: bool,
+}
+
+#[derive(Debug)]
+enum UserEvent {
+    Tray(TrayIconEvent),
+    Panel(PanelAction),
+    Refreshed(Box<Snapshot>),
+    ScanProgress {
+        library: String,
+        index: usize,
+        total: usize,
+    },
+    ScanDone,
+    ServerStopped,
+}
+
+struct Panel {
+    window: Window,
+    webview: WebView,
+    /// Tray icon rectangle (physical pixels) the panel is attached to.
+    anchor: tray_icon::Rect,
+    shown: bool,
+}
+
+pub fn run(
+    config: TrayRuntimeConfig,
+    server: Option<TrayServer>,
+    stopped: Option<String>,
+    rt: tokio::runtime::Handle,
+) -> Result<(), TrayError> {
+    let windows = cfg!(target_os = "windows");
+
+    #[cfg(target_os = "macos")]
+    let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    #[cfg(not(target_os = "macos"))]
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        // Pure menu bar accessory app: no Dock icon and no application menu.
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    }
+
+    let phase = match &stopped {
+        Some(reason) => PanelPhase::Stopped {
+            reason: reason.clone(),
+        },
+        None => PanelPhase::Running,
+    };
+    let mut state = PanelState::new(phase, crate::autostart::is_enabled());
+    state.media_count = config.initial_media_count;
+    state.local_url = local_url(config.listen_addr, lan_ip());
+    state.offline = lan_ip().is_none();
+
+    let tray = TrayIconBuilder::new()
+        .with_tooltip(state.tooltip())
+        .with_icon(icon_for(state.icon(), windows, 0)?)
+        .with_icon_as_template(!windows)
+        .with_menu_on_left_click(false)
+        .build()
+        .map_err(|err| TrayError::Init(format!("failed to create tray icon: {err}")))?;
+
+    let proxy = event_loop.create_proxy();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        let _ = proxy.send_event(UserEvent::Tray(event));
+    }));
+
+    let db = server.as_ref().map(|s| s.db.clone());
+    let mut shutdown_tx = None;
+    let mut server_thread = None;
+    if let Some(server) = server {
+        shutdown_tx = Some(server.shutdown_tx);
+        server_thread = Some(server.server_thread);
+        // Quit the app when the server stops on its own (SIGTERM, fatal error).
+        // A plain thread, not a tokio task: the HTTP thread drops the runtime right
+        // after signalling, which would cancel a task before it forwards the event.
+        let stop_proxy = event_loop.create_proxy();
+        let done_rx = server.server_done_rx;
+        std::thread::Builder::new()
+            .name("caramel-tray-stop".to_owned())
+            .spawn(move || {
+                let _ = done_rx.blocking_recv();
+                let _ = stop_proxy.send_event(UserEvent::ServerStopped);
+            })
+            .map_err(|err| TrayError::Init(format!("failed to start the stop watcher: {err}")))?;
+    }
+
+    if let Some(db) = db.clone() {
+        let refresh_proxy = event_loop.create_proxy();
+        let listen_addr = config.listen_addr;
+        rt.spawn(async move {
+            let mut interval = tokio::time::interval(REFRESH_EVERY);
+            loop {
+                interval.tick().await;
+                let snapshot = snapshot(&db, listen_addr).await;
+                if refresh_proxy
+                    .send_event(UserEvent::Refreshed(Box::new(snapshot)))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    let web_url = TrayStatus::new(config.listen_addr, 0, false).web_ui_url();
+    let proxy = event_loop.create_proxy();
+    let mut panel: Option<Panel> = None;
+    let mut closed_at: Option<Instant> = None;
+    let mut spin_frame = 0usize;
+    let mut shown_icon = state.icon();
+    let mut first_refresh = true;
+    let mut tray_slot = Some(tray);
+
+    info!(url = %web_url, "Caramel menu bar app active");
+
+    event_loop.run(move |event, target, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                spin_frame = spin_frame.wrapping_add(1);
+            }
+            Event::UserEvent(UserEvent::Refreshed(snap)) => {
+                state.media_count = snap.media_count;
+                state.users = snap.users;
+                state.first_run = snap.users == 0;
+                state.libraries = snap.libraries;
+                state.missing_folders = snap.missing;
+                state.now_playing = snap.now_playing;
+                state.local_url = snap.local_url;
+                state.offline = snap.offline;
+                if first_refresh {
+                    first_refresh = false;
+                    // First launch: the panel opens by itself with the setup steps.
+                    if state.first_run
+                        && let Some(rect) = tray_slot.as_ref().and_then(TrayIcon::rect)
+                    {
+                        panel = open_panel(target, &proxy, rect, windows);
+                    }
+                }
+                push_state(panel.as_ref(), &state);
+            }
+            Event::UserEvent(UserEvent::ScanProgress {
+                library,
+                index,
+                total,
+            }) => {
+                state.phase = PanelPhase::Scanning {
+                    library,
+                    index,
+                    total,
+                };
+                push_state(panel.as_ref(), &state);
+            }
+            Event::UserEvent(UserEvent::ScanDone) => {
+                if matches!(state.phase, PanelPhase::Scanning { .. }) {
+                    state.phase = PanelPhase::Running;
+                }
+                push_state(panel.as_ref(), &state);
+            }
+            Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
+                rect,
+                button: MouseButton::Left | MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                ..
+            })) => {
+                // The click that closed the panel (focus lost) must not reopen it.
+                let just_closed =
+                    closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(350));
+                if panel.is_some() {
+                    panel = None;
+                    closed_at = Some(Instant::now());
+                } else if !just_closed {
+                    panel = open_panel(target, &proxy, rect, windows);
+                    push_state(panel.as_ref(), &state);
+                }
+            }
+            Event::UserEvent(UserEvent::Tray(_)) => {}
+            Event::WindowEvent {
+                event: WindowEvent::Focused(false),
+                ..
+            } => {
+                if panel.as_ref().is_some_and(|p| p.shown) {
+                    panel = None;
+                    closed_at = Some(Instant::now());
+                }
+            }
+            Event::UserEvent(UserEvent::Panel(action)) => match action {
+                PanelAction::Resize { height } => {
+                    if let Some(p) = panel.as_mut() {
+                        place_panel(p, height, windows);
+                    }
+                }
+                PanelAction::Close => panel = None,
+                PanelAction::OpenUi => {
+                    panel = None;
+                    open_url(&web_url);
+                }
+                PanelAction::OpenPath { path } => {
+                    panel = None;
+                    open_url(&format!("{web_url}{path}"));
+                }
+                PanelAction::Copy { text } => {
+                    if let Err(err) = copy_to_clipboard(&text) {
+                        warn!(error = %err, "failed to copy to the clipboard");
+                    }
+                }
+                PanelAction::ShowLogs => {
+                    panel = None;
+                    let target_path: PathBuf = config
+                        .log_file
+                        .clone()
+                        .filter(|p| p.exists())
+                        .unwrap_or_else(|| config.data_dir.clone());
+                    if let Err(err) = open_path(&target_path) {
+                        warn!(error = %err, "failed to open the logs");
+                    }
+                }
+                PanelAction::CheckUpdates => {
+                    panel = None;
+                    open_url(RELEASES_URL);
+                }
+                PanelAction::ToggleAutostart => {
+                    let desired = !state.autostart;
+                    match crate::autostart::set_enabled(
+                        desired,
+                        &config.executable_path,
+                        config.config_path.as_deref(),
+                        config.port_override,
+                    ) {
+                        Ok(actual) => state.autostart = actual,
+                        Err(err) => warn!(error = %err, "failed to update Launch at Login"),
+                    }
+                    push_state(panel.as_ref(), &state);
+                }
+                PanelAction::ScanAll | PanelAction::ScanLibrary { .. } => {
+                    if state.phase != PanelPhase::Running {
+                        return;
+                    }
+                    if let Some(db) = db.clone() {
+                        let only = match action {
+                            PanelAction::ScanLibrary { id } => Some(id),
+                            _ => None,
+                        };
+                        state.phase = PanelPhase::Scanning {
+                            library: "libraries".to_owned(),
+                            index: 0,
+                            total: 0,
+                        };
+                        push_state(panel.as_ref(), &state);
+                        let scan_proxy = proxy.clone();
+                        rt.spawn(async move { scan(&db, only, &scan_proxy).await });
+                    }
+                }
+                PanelAction::Restart => {
+                    info!("Restart requested from the menu bar");
+                    state.phase = PanelPhase::Starting;
+                    push_state(panel.as_ref(), &state);
+                    stop_server(&mut shutdown_tx, &mut server_thread);
+                    let args: Vec<String> = std::env::args().skip(1).collect();
+                    if let Err(err) = Command::new(&config.executable_path).args(&args).spawn() {
+                        error!(error = %err, "failed to restart Caramel");
+                    }
+                    let _ = tray_slot.take();
+                    std::process::exit(0);
+                }
+                PanelAction::Quit => {
+                    info!("Quit requested from the menu bar, shutting down Caramel");
+                    panel = None;
+                    stop_server(&mut shutdown_tx, &mut server_thread);
+                    let _ = tray_slot.take();
+                    std::process::exit(0);
+                }
+            },
+            Event::UserEvent(UserEvent::ServerStopped) => {
+                if let Some(handle) = server_thread.take() {
+                    let _ = handle.join();
+                }
+                let _ = tray_slot.take();
+                info!("HTTP server stopped, quitting the menu bar app");
+                // `ControlFlow::Exit` alone can leave a LSUIElement app (and its icon) alive.
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+
+        // Menu bar icon follows the state; the loading ring spins.
+        let icon = state.icon();
+        if let Some(tray) = tray_slot.as_ref() {
+            if icon != shown_icon || icon == TrayIconKind::Loading {
+                if let Ok(image) = icon_for(icon, windows, spin_frame) {
+                    let _ = tray.set_icon_with_as_template(Some(image), !windows);
+                }
+                let _ = tray.set_tooltip(Some(state.tooltip()));
+                shown_icon = icon;
+            }
+        }
+        if icon == TrayIconKind::Loading {
+            *control_flow = ControlFlow::WaitUntil(Instant::now() + SPIN_FRAME);
+        }
+    });
+}
+
+fn icon_for(kind: TrayIconKind, windows: bool, frame: usize) -> Result<Icon, TrayError> {
+    let image = kind.image(windows, frame);
+    Icon::from_rgba(image.rgba.to_vec(), image.width, image.height)
+        .map_err(|err| TrayError::Init(format!("invalid tray icon: {err}")))
+}
+
+fn open_url(url: &str) {
+    if let Err(err) = open_in_browser(url) {
+        warn!(%url, error = %err, "failed to open the browser");
+    }
+}
+
+fn stop_server(
+    shutdown_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    server_thread: &mut Option<std::thread::JoinHandle<()>>,
+) {
+    if let Some(tx) = shutdown_tx.take() {
+        let _ = tx.send(());
+    }
+    if let Some(handle) = server_thread.take() {
+        let _ = handle.join();
+    }
+}
+
+fn push_state(panel: Option<&Panel>, state: &PanelState) {
+    if let Some(p) = panel {
+        let js = format!(
+            "window.caramel && window.caramel.render({});",
+            state.to_json()
+        );
+        if let Err(err) = p.webview.evaluate_script(&js) {
+            warn!(error = %err, "failed to update the menu bar panel");
+        }
+    }
+}
+
+/// Create the (hidden) panel window and its webview. It is shown once the page has
+/// measured its height (`PanelAction::Resize`).
+fn open_panel(
+    target: &EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+    anchor: tray_icon::Rect,
+    windows: bool,
+) -> Option<Panel> {
+    let builder = WindowBuilder::new()
+        .with_title("Caramel")
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        .with_always_on_top(true)
+        .with_visible(false)
+        .with_inner_size(LogicalSize::new(PANEL_WIDTH, 420.0));
+    #[cfg(target_os = "windows")]
+    let builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        builder
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(true)
+    };
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder.with_has_shadow(true)
+    };
+    let window = match builder.build(target) {
+        Ok(w) => w,
+        Err(err) => {
+            error!(error = %err, "failed to create the menu bar panel window");
+            return None;
+        }
+    };
+
+    let ipc_proxy = proxy.clone();
+    let platform_class = if windows { "windows" } else { "macos" };
+    let html = PANEL_HTML.replacen("<body>", &format!("<body class=\"{platform_class}\">"), 1);
+    let webview = match WebViewBuilder::new()
+        .with_html(html)
+        .with_transparent(true)
+        .with_ipc_handler(move |request| {
+            if let Some(action) = PanelAction::parse(request.body()) {
+                let _ = ipc_proxy.send_event(UserEvent::Panel(action));
+            }
+        })
+        .build(&window)
+    {
+        Ok(w) => w,
+        Err(err) => {
+            error!(error = %err, "failed to create the menu bar panel webview");
+            return None;
+        }
+    };
+
+    Some(Panel {
+        window,
+        webview,
+        anchor,
+        shown: false,
+    })
+}
+
+/// Size the panel to its content and put it under (macOS) or above (Windows) the icon,
+/// kept inside the screen.
+fn place_panel(panel: &mut Panel, height: f64, windows: bool) {
+    let scale = panel.window.scale_factor();
+    let height = height.clamp(80.0, 900.0);
+    panel
+        .window
+        .set_inner_size(LogicalSize::new(PANEL_WIDTH, height));
+
+    let width_px = PANEL_WIDTH * scale;
+    let height_px = height * scale;
+    let gap = PANEL_GAP * scale;
+    let icon = panel.anchor;
+    let icon_center = icon.position.x + f64::from(icon.size.width) / 2.0;
+    let mut x = icon_center - width_px / 2.0;
+    let mut y = if windows {
+        icon.position.y - height_px - gap
+    } else {
+        icon.position.y + f64::from(icon.size.height) + gap
+    };
+    if let Some(monitor) = panel.window.current_monitor() {
+        let origin = monitor.position();
+        let size = monitor.size();
+        let min_x = f64::from(origin.x) + gap;
+        let max_x = f64::from(origin.x) + f64::from(size.width) - width_px - gap;
+        x = x.clamp(min_x, max_x.max(min_x));
+        let min_y = f64::from(origin.y);
+        y = y.max(min_y);
+    }
+    panel.window.set_outer_position(PhysicalPosition::new(x, y));
+    if !panel.shown {
+        panel.shown = true;
+        panel.window.set_visible(true);
+        panel.window.set_focus();
+    }
+}
+
+async fn snapshot(db: &Database, listen_addr: std::net::SocketAddr) -> Snapshot {
+    let media_count = db.count_media_items().await.unwrap_or(0);
+    let users = db.count_users().await.unwrap_or(1);
+    let libraries = db.list_libraries().await.unwrap_or_default();
+    let missing = missing_folders(
+        libraries
+            .iter()
+            .map(|l| (l.name.as_str(), l.root_path.as_str())),
+    );
+    let since = chrono::Utc::now() - chrono::Duration::seconds(PLAYING_WINDOW_SECS);
+    let now_playing = db
+        .list_active_playback(since, 5)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| NowPlaying {
+            subtitle: episode_subtitle(
+                p.series_title.as_deref(),
+                p.season_number,
+                p.episode_number,
+            ),
+            percent: percent(p.position_seconds, p.duration_seconds),
+            user: p.user_name,
+            title: p.title,
+        })
+        .collect();
+    let lan = lan_ip();
+    Snapshot {
+        media_count,
+        users,
+        libraries: libraries
+            .iter()
+            .map(|l| PanelLibrary {
+                id: l.id.to_string(),
+                name: l.name.clone(),
+            })
+            .collect(),
+        missing,
+        now_playing,
+        local_url: local_url(listen_addr, lan),
+        offline: lan.is_none(),
+    }
+}
+
+async fn scan(db: &Database, only: Option<String>, proxy: &EventLoopProxy<UserEvent>) {
+    let libraries = match db.list_libraries().await {
+        Ok(libs) => libs,
+        Err(err) => {
+            error!(error = %err, "failed to list libraries for the menu bar scan");
+            let _ = proxy.send_event(UserEvent::ScanDone);
+            return;
+        }
+    };
+    let selected: Vec<_> = libraries
+        .into_iter()
+        .filter(|l| only.as_deref().is_none_or(|id| l.id.to_string() == id))
+        .collect();
+    let total = selected.len();
+    for (i, library) in selected.iter().enumerate() {
+        let _ = proxy.send_event(UserEvent::ScanProgress {
+            library: library.name.clone(),
+            index: i + 1,
+            total,
+        });
+        match scan_library(db, library).await {
+            Ok(report) => info!(
+                library = %library.name,
+                added = report.added,
+                updated = report.updated,
+                removed = report.removed,
+                "menu bar scan complete"
+            ),
+            Err(err) => error!(library = %library.name, error = %err, "menu bar scan failed"),
+        }
+    }
+    let _ = proxy.send_event(UserEvent::ScanDone);
+}

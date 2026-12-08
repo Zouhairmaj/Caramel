@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=340">
+<!-- Caramel menu bar panel (CAR-147), from the Kite mock-ups (pages MAC and WINDOWS). -->
+<style>
+  :root {
+    --orange: #E25B13;
+    --cream: #FAF5EC;
+    --green: #5BC883;
+    --red: #FF6B5E;
+    --text: rgba(255,255,255,0.9);
+    --muted: rgba(255,255,255,0.45);
+    --faint: rgba(255,255,255,0.4);
+    --line: rgba(255,255,255,0.1);
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; overflow: hidden; }
+  body {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px; color: #fff; -webkit-user-select: none; user-select: none; cursor: default;
+  }
+  #panel {
+    width: 340px; padding: 5px; border-radius: 12px;
+    border: 0.5px solid rgba(255,255,255,0.16);
+    background: rgba(36,29,25,0.97);
+    display: flex; flex-direction: column;
+  }
+  body.windows #panel { border-radius: 8px; }
+  .head { display: flex; flex-direction: column; gap: 10px; padding: 10px 10px 8px; }
+  .logo { width: 92px; height: auto; display: block; }
+  .status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(255,255,255,0.6); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+  .dot.orange { background: var(--orange); } .dot.red { background: var(--red); } .dot.grey { background: rgba(255,255,255,0.35); }
+  .bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.12); width: 100%; overflow: hidden; position: relative; }
+  .bar > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--orange); }
+  .bar.indeterminate > i { width: 35%; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { left: -35%; } to { left: 100%; } }
+  .sep { height: 1px; margin: 5px 10px; background: var(--line); }
+  .label { padding: 4px 10px 3px; font-size: 11px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+  .addr { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 6px; }
+  .addr .txt { display: flex; flex-direction: column; gap: 1px; flex-grow: 1; min-width: 0; }
+  .addr .k { font-size: 11px; color: var(--muted); }
+  .addr .v { font-family: var(--mono); font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .addr .v.struck { text-decoration: line-through; color: var(--faint); }
+  .copy { width: 24px; height: 22px; border-radius: 5px; background: rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: center; flex-shrink: 0; border: 0; color: rgba(255,255,255,0.75); }
+  .copy:hover { background: rgba(255,255,255,0.16); }
+  .copy svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .copy.done { color: var(--green); }
+  .play { display: flex; align-items: center; gap: 10px; padding: 5px 10px; }
+  .avatar { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex-shrink: 0; border: 1.5px solid var(--orange); background: rgba(226,91,19,0.15); }
+  .play .txt { display: flex; flex-direction: column; gap: 3px; flex-grow: 1; min-width: 0; }
+  .play .t { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .play .s { font-size: 11px; color: rgba(255,255,255,0.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item { height: 24px; padding: 0 10px; border-radius: 6px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); white-space: nowrap; border: 0; background: none; width: 100%; text-align: left; font-family: inherit; }
+  .item:not(.off):hover, .item.primary { background: var(--orange); color: #111; }
+  .item:not(.off):hover svg, .item.primary svg { stroke: #111; }
+  .item:not(.off):hover .r, .item.primary .r { color: #111; }
+  .item.off { opacity: 0.35; }
+  .item .grow { flex-grow: 1; overflow: hidden; text-overflow: ellipsis; }
+  .item .r { font-size: 12px; color: var(--faint); }
+  .item svg { width: 15px; height: 15px; fill: none; stroke: rgba(255,255,255,0.75); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  .item svg.chev { width: 12px; height: 12px; stroke: rgba(255,255,255,0.5); transition: transform .15s; }
+  .item.open svg.chev { transform: rotate(90deg); }
+  .item .sp { width: 15px; flex-shrink: 0; }
+  .sub { display: none; flex-direction: column; padding-left: 23px; }
+  .sub.open { display: flex; }
+  .big { margin: 2px 10px 8px; height: 30px; border-radius: 7px; border: 0; background: var(--orange); color: #111; font: 600 13px/30px inherit; font-family: inherit; }
+  .big:hover { filter: brightness(1.08); }
+  .alert { margin: 0 10px 6px; padding: 9px 10px; border-radius: 8px; background: rgba(255,107,94,0.12); border: 1px solid rgba(255,107,94,0.35); display: flex; flex-direction: column; gap: 4px; }
+  .alert .t { font-size: 12.5px; font-weight: 600; color: #fff; }
+  .alert .d { font-size: 11.5px; color: rgba(255,255,255,0.65); line-height: 1.4; }
+  .alert .p { font-family: var(--mono); font-size: 11px; color: rgba(255,255,255,0.8); word-break: break-all; }
+  .steps { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 8px; }
+  .step { display: flex; gap: 10px; align-items: flex-start; }
+  .step b { width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; border: 1.5px solid var(--orange); background: rgba(226,91,19,0.15); }
+  .step span { font-size: 12.5px; line-height: 20px; color: rgba(255,255,255,0.85); }
+  .welcome { padding: 0 10px 6px; font-size: 15px; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="panel"></div>
+<template id="logo"><svg class="logo" aria-label="Caramel" role="img" viewBox="0 0 1328 449" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M1205 164C1209 233 1193 285 1125 315C1081 335 1037 345 990 355C896 376 801 393 705 406C612 419 519 430 426 437C368 442 304 446 246 440C222 437 191 429 171 415C128 382 120 313 120 263C121 231 131 197 151 172C187 126 247 111 301 99C357 87 413 78 469 69C588 48 707 31 826 17C915 6 1018 -8 1105 7C1172 20 1196 80 1203 139L1205 164Z" fill="#E25B13"/><path d="M902 45C912 44 918 47 919 58C924 149 930 241 931 333C932 340 883 349 875 346C874 344 873 343 873 341C872 310 875 280 872 250C868 260 860 288 849 290C839 285 831 263 826 253C827 286 831 323 831 355C822 359 785 367 776 361C772 355 773 316 773 306C771 253 768 200 766 148C765 132 760 77 762 64C769 55 806 53 815 57C822 64 840 138 845 155C847 135 853 66 860 52C868 45 891 46 902 45Z" fill="#FAF5EC"/><path d="M525 387C523 391 521 396 516 397C509 398 469 405 468 394C468 379 468 360 468 345C468 313 467 281 466 249C466 230 465 211 464 192C463 175 450 113 459 101C467 95 532 86 546 85C593 82 605 135 604 172C604 211 604 240 575 270C590 301 597 342 603 376C605 388 589 390 581 390C565 391 552 400 541 385C534 386 531 386 525 387Z" fill="#FAF5EC"/><path d="M523 293C536 299 541 328 541 360C542 372 543 380 542 387C535 387 531 388 525 389C522 372 520 325 523 293Z" fill="#E25B13"/><path d="M527 160C532 160 540 160 543 165C557 184 550 217 534 232C529 234 527 235 522 235C520 221 517 179 520 164C520 162 524 161 527 160Z" fill="#E25B13"/><path d="M707 61C707 61 708 61 708 61C710 61 714 63 716 65C728 78 760 326 760 360C754 371 717 374 706 371C700 365 701 330 700 319L679 323L675 325C662 349 700 387 622 385C615 385 614 377 614 372C621 299 628 225 633 151C634 126 635 100 639 75C652 63 688 63 707 61Z" fill="#FAF5EC"/><path d="M682 155C689 162 700 250 696 260L675 263C674 241 678 177 682 155Z" fill="#E25B13"/><path d="M400 109C403 109 407 109 410 111C417 115 421 148 423 156C428 182 459 389 451 398C448 403 441 404 436 405C427 406 406 409 400 403C392 396 395 366 394 354L373 357C372 357 369 359 368 359C356 381 391 414 325 411C317 411 315 413 309 406C305 396 312 368 313 354L324 196C326 179 327 140 332 126C342 117 384 112 400 109Z" fill="#FAF5EC"/><path d="M376 201C383 209 390 278 391 292C392 297 391 297 388 300C381 302 374 303 367 304C368 286 370 213 376 201Z" fill="#E25B13"/><path d="M1037 38C1043 39 1041 38 1046 41C1052 52 1056 99 1048 109C1039 112 1014 113 1003 114C1003 126 1004 133 1005 146C1015 144 1037 139 1045 143C1049 152 1051 189 1046 197C1038 201 1018 202 1008 204C1009 216 1009 229 1010 241C1021 239 1049 230 1058 233C1063 246 1064 284 1060 298C1058 304 1053 305 1048 307C1031 313 975 331 960 328C957 325 955 322 955 317C956 255 952 192 949 131C948 114 939 54 946 45C960 38 1020 38 1037 38Z" fill="#FAF5EC"/><path d="M266 141C277 142 280 144 283 155C287 168 288 181 291 194C294 211 296 234 271 231C223 225 217 275 224 310C231 341 257 338 280 331C285 329 288 329 293 332C299 344 295 380 294 395C294 401 286 405 281 408C258 413 228 408 209 395C150 353 150 245 187 191C207 162 232 148 266 141Z" fill="#FAF5EC"/><path d="M1067 38C1080 38 1108 39 1117 46C1125 59 1125 179 1127 205C1138 202 1150 194 1160 198C1166 206 1163 241 1163 253C1156 259 1145 265 1137 269C1126 275 1091 295 1079 290C1076 275 1076 244 1075 228C1074 204 1073 181 1072 157C1070 121 1066 86 1064 50C1064 45 1065 42 1067 38Z" fill="#FAF5EC"/><path d="M42 192C69 200 109 233 126 254C125 264 127 278 127 288C96 279 79 275 46 272C42 279 41 282 35 288C56 290 76 296 97 301C108 304 130 307 130 321C121 337 65 357 65 371C75 374 104 356 114 351L134 341C137 349 141 363 143 372C134 392 107 438 86 447C81 449 74 449 68 447C55 441 43 421 38 408C39 403 42 397 41 392C39 385 29 381 22 378C12 372 7 360 5 349C2 330 -4 303 7 286C12 280 17 278 22 271C21 265 12 259 11 255C10 234 19 196 42 192Z" fill="#E25B13"/><path d="M1257 8C1280 10 1293 36 1301 55C1291 84 1298 74 1316 90C1326 99 1328 142 1328 156C1327 170 1319 176 1309 184C1297 194 1313 197 1312 210C1305 295 1228 225 1201 196L1204 169L1239 178C1248 179 1274 185 1281 181C1276 168 1217 160 1204 150C1198 128 1275 104 1280 91C1268 73 1212 110 1198 119C1196 110 1193 98 1190 89C1200 65 1233 20 1257 8Z" fill="#E25B13"/></svg></template>
+<script>
+(function () {
+  const I = {
+    window: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M10 4v4M2 8h20M6 4v4"/>',
+    scan: '<path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3.128a4 4 0 0 1 0 7.744M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/>',
+    logs: '<path d="M15 12h-5m5-4h-5m9 9V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
+    download: '<path d="M12 15V3m9 12v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10l5 5l5-5"/>',
+    settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
+    check: '<path d="M20 6L9 17l-5-5"/>',
+    chev: '<path d="m9 18l6-6l-6-6"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'
+  };
+  const svg = (name, cls) => '<svg viewBox="0 0 24 24"' + (cls ? ' class="' + cls + '"' : '') + '>' + I[name] + '</svg>';
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const send = (msg) => { try { window.ipc.postMessage(JSON.stringify(msg)); } catch (e) {} };
+  const fmt = (n) => Number(n).toLocaleString('en-US');
+  let scanOpen = false;
+  let last = null;
+
+  function item(opts) {
+    const cls = ['item'];
+    if (opts.off) cls.push('off');
+    if (opts.primary) cls.push('primary');
+    if (opts.open) cls.push('open');
+    const icon = opts.icon ? svg(opts.icon) : '<span class="sp"></span>';
+    const right = opts.right ? '<span class="r">' + esc(opts.right) + '</span>' : '';
+    const chev = opts.chev ? svg('chev', 'chev') : '';
+    return '<button class="' + cls.join(' ') + '" data-act="' + esc(opts.act || '') + '"' + (opts.arg ? ' data-arg="' + esc(opts.arg) + '"' : '') + (opts.off ? ' disabled' : '') + '>' + icon + '<span class="grow">' + esc(opts.text) + '</span>' + right + chev + '</button>';
+  }
+
+  function render(s) {
+    last = s;
+    const mac = s.platform !== 'windows';
+    document.body.classList.toggle('windows', !mac);
+    const k = s.phase.kind;
+    const up = k === 'running' || k === 'scanning';
+    const h = [];
+
+    // Header: logo and one status line.
+    h.push('<div class="head">' + document.getElementById('logo').innerHTML);
+    if (k === 'starting') {
+      h.push('<div class="status"><span class="dot orange"></span>Starting…</div><div class="bar indeterminate"><i></i></div>');
+    } else if (k === 'stopped') {
+      h.push('<div class="status"><span class="dot grey"></span>Stopped · ' + esc(s.phase.reason) + '</div>');
+    } else if (k === 'scanning') {
+      h.push('<div class="status"><span class="dot orange"></span>Scanning ' + esc(s.phase.library) + (s.phase.total > 1 ? ' · ' + s.phase.index + ' of ' + s.phase.total : '') + '</div><div class="bar indeterminate"><i></i></div>');
+    } else if (s.missing_folders.length) {
+      h.push('<div class="status"><span class="dot red"></span>Running · a folder is missing</div>');
+    } else if (s.offline) {
+      h.push('<div class="status"><span class="dot grey"></span>Running · offline</div>');
+    } else if (!s.first_run) {
+      h.push('<div class="status"><span class="dot"></span>Running · ' + fmt(s.media_count) + ' items</div>');
+    }
+    h.push('</div>');
+
+    if (k === 'stopped') {
+      h.push('<button class="big" data-act="restart">Start Server</button>');
+    }
+
+    // Problem in plain words, with the fix right below.
+    if (up && s.missing_folders.length) {
+      s.missing_folders.forEach((m) => {
+        h.push('<div class="alert"><div class="t">The “' + esc(m.library) + '” folder can’t be found</div><div class="p">' + esc(m.path) + '</div><div class="d">Plug the disk back in, or choose another folder in Settings.</div></div>');
+      });
+    }
+
+    // First launch: three steps, one button.
+    if (up && s.first_run) {
+      h.push('<div class="welcome">Welcome to Caramel</div><div class="steps">' +
+        '<div class="step"><b>1</b><span>Create your account</span></div>' +
+        '<div class="step"><b>2</b><span>Add your movie and TV show folders</span></div>' +
+        '<div class="step"><b>3</b><span>Watch on your TV, phone or browser</span></div></div>' +
+        '<button class="big" data-act="open_ui">Set Up Caramel</button>');
+    }
+
+    // Addresses to copy.
+    if (up && !s.first_run) {
+      h.push('<div class="sep"></div>');
+      h.push('<div class="addr"><div class="txt"><div class="k">On this ' + (mac ? 'network' : 'network') + '</div><div class="v' + (s.local_url ? '' : ' struck') + '">' + esc(s.local_url || 'No network') + '</div></div>' +
+        (s.local_url ? '<button class="copy" data-copy="' + esc(s.local_url) + '" title="Copy">' + svg('copy') + '</button>' : '') + '</div>');
+    }
+
+    // Who is watching what.
+    if (up && s.now_playing.length) {
+      h.push('<div class="sep"></div><div class="label">Now Playing · ' + s.now_playing.length + '</div>');
+      s.now_playing.forEach((p) => {
+        const initial = (p.user || '?').trim().charAt(0).toUpperCase();
+        h.push('<div class="play"><div class="avatar">' + esc(initial) + '</div><div class="txt"><div class="t">' + esc(p.user) + ' · ' + esc(p.title) + '</div>' +
+          (p.subtitle ? '<div class="s">' + esc(p.subtitle) + '</div>' : '') +
+          '<div class="bar"><i style="width:' + Math.max(0, Math.min(100, p.percent)) + '%"></i></div></div></div>');
+      });
+    }
+
+    // Actions.
+    h.push('<div class="sep"></div>');
+    h.push(item({ icon: 'window', text: 'Open Caramel', act: 'open_ui', right: mac ? '⌘O' : '', primary: up && !s.first_run, off: !up }));
+    if (!s.first_run) {
+      h.push(item({ icon: 'scan', text: k === 'scanning' ? 'Scanning…' : 'Scan Libraries', act: 'toggle_scan', chev: true, open: scanOpen, off: k !== 'running' || !s.libraries.length }));
+      h.push('<div class="sub' + (scanOpen && k === 'running' ? ' open' : '') + '">' + item({ text: 'All Libraries', act: 'scan_all' }) +
+        s.libraries.map((l) => item({ text: l.name, act: 'scan_library', arg: l.id })).join('') + '</div>');
+      h.push(item({ icon: 'users', text: 'Friends & Family…', act: 'open_path', arg: '/settings', right: s.users === 1 ? '1 account' : fmt(s.users) + ' accounts', off: !up }));
+    }
+    if (up && s.missing_folders.length) {
+      h.push(item({ icon: 'folder', text: 'Choose Another Folder…', act: 'open_path', arg: '/settings', off: !up }));
+    }
+    h.push('<div class="sep"></div>');
+    h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs' }));
+    h.push(item({ icon: 'download', text: 'Check for Updates…', act: 'check_updates', right: s.version }));
+    h.push(item({ icon: 'settings', text: 'Settings…', act: 'open_path', arg: '/settings', right: mac ? '⌘,' : '', off: !up }));
+    h.push('<div class="sep"></div>');
+    h.push(item({ icon: s.autostart ? 'check' : null, text: mac ? 'Launch at Login' : 'Start with Windows', act: 'toggle_autostart' }));
+    if (k !== 'stopped') h.push(item({ text: 'Restart Server', act: 'restart', off: k === 'starting' }));
+    h.push(item({ text: 'Quit Caramel', act: 'quit', right: mac ? '⌘Q' : '' }));
+
+    const panel = document.getElementById('panel');
+    panel.innerHTML = h.join('');
+    requestAnimationFrame(() => send({ action: 'resize', height: Math.ceil(panel.getBoundingClientRect().height) }));
+  }
+
+  document.addEventListener('click', (e) => {
+    const copy = e.target.closest('[data-copy]');
+    if (copy) {
+      send({ action: 'copy', text: copy.getAttribute('data-copy') });
+      copy.classList.add('done');
+      copy.innerHTML = svg('check');
+      setTimeout(() => { copy.classList.remove('done'); copy.innerHTML = svg('copy'); }, 1200);
+      return;
+    }
+    const el = e.target.closest('[data-act]');
+    if (!el || el.disabled) return;
+    const act = el.getAttribute('data-act');
+    const arg = el.getAttribute('data-arg');
+    if (act === 'toggle_scan') { scanOpen = !scanOpen; if (last) render(last); return; }
+    if (act === 'scan_library') { send({ action: 'scan_library', id: arg }); return; }
+    if (act === 'open_path') { send({ action: 'open_path', path: arg }); return; }
+    if (act) send({ action: act });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { send({ action: 'close' }); return; }
+    if (!(e.metaKey || e.ctrlKey)) return;
+    const key = e.key.toLowerCase();
+    if (key === 'o') { e.preventDefault(); send({ action: 'open_ui' }); }
+    if (key === ',') { e.preventDefault(); send({ action: 'open_path', path: '/settings' }); }
+    if (key === 'q') { e.preventDefault(); send({ action: 'quit' }); }
+  });
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  window.caramel = { render };
+})();
+</script>
+</body>
+</html>
