@@ -78,7 +78,7 @@ pub async fn availability(
     ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
 ) -> ApiResult<Json<NativePickerAvailability>> {
-    require_browse_access(&state, user.as_ref()).await?;
+    require_browse_access(&state, user.as_ref(), client_ip, &headers).await?;
     let available = is_same_computer(client_ip, &headers) && dialog_command().is_some();
     Ok(Json(NativePickerAvailability { available }))
 }
@@ -90,7 +90,7 @@ pub async fn open(
     ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
 ) -> ApiResult<Json<NativePickerResult>> {
-    require_browse_access(&state, user.as_ref()).await?;
+    require_browse_access(&state, user.as_ref(), client_ip, &headers).await?;
     if !is_same_computer(client_ip, &headers) || !is_same_origin_post(&headers) {
         return Err(ApiError::forbidden(
             "the system folder dialog is only available on the computer running Caramel",

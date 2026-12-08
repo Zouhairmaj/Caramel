@@ -28,6 +28,35 @@ async fn get(app: &Router, uri: &str, token: Option<&str>) -> (StatusCode, Value
     )
 }
 
+/// Unauthenticated GET from a given TCP peer (`None`: no connect info) and `Host`.
+async fn get_from(
+    app: &Router,
+    uri: &str,
+    peer: Option<&'static str>,
+    host: &'static str,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri(uri)
+        .header(header::HOST, host);
+    if let Some(peer) = peer {
+        builder = builder.extension(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    }
+    let res = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
 async fn token_for(app: &Router, username: &str, password: &str) -> String {
     let req = Request::builder()
         .method(Method::POST)
@@ -61,7 +90,7 @@ fn url_encode(s: &str) -> String {
 }
 
 #[tokio::test]
-async fn open_during_onboarding_then_admin_only() {
+async fn local_only_during_onboarding_then_admin_only() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("Films")).unwrap();
     std::fs::create_dir(dir.path().join("Séries")).unwrap();
@@ -71,13 +100,37 @@ async fn open_during_onboarding_then_admin_only() {
     let db = Database::connect_in_memory().await.unwrap();
     let app = build_router(AppState::for_tests(db.clone()));
 
-    // First run: no account yet, the onboarding screen may browse.
-    let (status, body) = get(&app, "/api/v1/filesystem/directories", None).await;
+    // First run, no account yet: another device on the network (or a proxy) may NOT browse
+    // (CAR-152), whatever the Host header says.
+    for (peer, host) in [
+        (None, "localhost:8096"),
+        (Some("192.168.1.20:5000"), "192.168.1.10:8096"),
+        (Some("192.168.1.20:5000"), "localhost:8096"),
+        (Some("127.0.0.1:5000"), "zounas.tail1234.ts.net"),
+    ] {
+        let (status, _) = get_from(&app, &uri_for(dir.path()), peer, host).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{peer:?} {host}");
+    }
+
+    // ...but the browser on the computer running Caramel may.
+    let (status, body) = get_from(
+        &app,
+        "/api/v1/filesystem/directories",
+        Some("127.0.0.1:5000"),
+        "localhost:8096",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["path"].is_null());
     assert!(!body["directories"].as_array().unwrap().is_empty());
 
-    let (status, body) = get(&app, &uri_for(dir.path()), None).await;
+    let (status, body) = get_from(
+        &app,
+        &uri_for(dir.path()),
+        Some("127.0.0.1:5000"),
+        "127.0.0.1:8096",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let names: Vec<&str> = body["directories"]
         .as_array()
