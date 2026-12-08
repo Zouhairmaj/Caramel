@@ -24,6 +24,7 @@ pub mod tray;
 #[cfg(all(feature = "tray", any(target_os = "macos", target_os = "windows")))]
 mod tray_native;
 pub mod tray_panel;
+pub mod updates;
 
 use axum::Router;
 use axum::body::HttpBody;
