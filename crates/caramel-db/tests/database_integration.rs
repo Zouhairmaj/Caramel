@@ -1698,3 +1698,251 @@ async fn active_playback_lists_recent_unfinished_progress_only() {
     assert_eq!(active[0].position_seconds, 3000);
     assert_eq!(active[0].duration_seconds, 9000);
 }
+
+/// Tables whose content no cached answer is computed from: accounts (looked up by the
+/// session cache, which has its own invalidation), per-file indexes read at play time,
+/// the search index (it mirrors `media_items`), and bookkeeping.
+const TABLES_WITHOUT_CHANGE_COUNTER: &[&str] = &[
+    "users",
+    "media_seek_index",
+    "media_segments_cache",
+    "media_items_fts_map",
+    "catalog_state",
+    "_sqlx_migrations",
+];
+
+#[tokio::test]
+async fn every_table_moves_a_change_counter_or_is_exempt() {
+    let db = Database::connect_in_memory().await.expect("connect");
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' \
+         AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'media_items_fts%' ORDER BY name",
+    )
+    .fetch_all(db.pool())
+    .await
+    .expect("tables");
+    let triggers: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .fetch_all(db.pool())
+            .await
+            .expect("triggers");
+    assert!(tables.len() >= 10, "unexpected schema: {tables:?}");
+    for table in tables
+        .iter()
+        .filter(|t| !TABLES_WITHOUT_CHANGE_COUNTER.contains(&t.as_str()))
+    {
+        for event in ["ai", "au", "ad"] {
+            let wanted = format!("catalog_state_{table}_{event}");
+            assert!(
+                triggers.contains(&wanted),
+                "table `{table}` has no `{wanted}` trigger: add it in a migration (the caches \
+                 of the server would serve stale answers), or list the table as exempt here"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn change_counters_follow_catalog_and_progress_writes() {
+    let db = Database::connect_in_memory().await.expect("connect");
+    let start = db.change_counters().await.expect("counters");
+
+    let library = db
+        .create_library("Films", LibraryKind::Movies, "/films")
+        .await
+        .expect("library");
+    let movie = sample_movie(library.id, "Arrival", 2016, "Heptapods.");
+    db.upsert_media_item(&movie).await.expect("movie");
+    let scanned = db.change_counters().await.expect("counters");
+    assert!(
+        scanned.catalog > start.catalog,
+        "a new title moves the catalog"
+    );
+    assert_eq!(scanned.progress, start.progress);
+    assert!(scanned > start);
+
+    db.replace_media_genres(movie.id, &["Science Fiction".to_owned()])
+        .await
+        .expect("genres");
+    let tagged = db.change_counters().await.expect("counters");
+    assert!(tagged.catalog > scanned.catalog, "genres move the catalog");
+
+    let user = db
+        .create_user("zou", "Zou", "password-123", UserRole::Admin)
+        .await
+        .expect("user");
+    assert_eq!(
+        db.change_counters().await.expect("counters"),
+        tagged,
+        "accounts move nothing"
+    );
+    db.upsert_watch_progress(&WatchProgress {
+        user_id: user.id,
+        media_item_id: movie.id,
+        position_seconds: 600,
+        duration_seconds: 7200,
+        completed: false,
+        last_watched_at: Utc::now(),
+    })
+    .await
+    .expect("progress");
+    let watched = db.change_counters().await.expect("counters");
+    assert_eq!(
+        watched.catalog, tagged.catalog,
+        "watching leaves the catalog alone"
+    );
+    assert!(watched.progress > tagged.progress);
+
+    // A write that is rolled back moves nothing.
+    let mut tx = db.pool().begin().await.expect("begin");
+    sqlx::query("UPDATE media_items SET title = 'Nope'")
+        .execute(&mut *tx)
+        .await
+        .expect("update");
+    tx.rollback().await.expect("rollback");
+    assert_eq!(db.change_counters().await.expect("counters"), watched);
+
+    // Deleting the library takes its titles and their watch state with it (cascades).
+    sqlx::query("DELETE FROM libraries WHERE id = ?1")
+        .bind(library.id.to_string())
+        .execute(db.pool())
+        .await
+        .expect("delete");
+    let emptied = db.change_counters().await.expect("counters");
+    assert!(emptied.catalog > watched.catalog);
+    assert!(
+        emptied.progress > watched.progress,
+        "cascaded deletes count too"
+    );
+}
+
+#[tokio::test]
+async fn a_signed_in_user_is_forgotten_as_soon_as_the_account_changes() {
+    let db = Database::connect_in_memory().await.expect("connect");
+    let user = db
+        .create_user("maman", "Maman", "password-123", UserRole::Member)
+        .await
+        .expect("user");
+    // Twice: the second answer comes from memory and must say the same.
+    let (first, epoch) = db
+        .get_user_session(user.id)
+        .await
+        .expect("session")
+        .expect("found");
+    let (again, same_epoch) = db
+        .get_user_session(user.id)
+        .await
+        .expect("session")
+        .expect("found");
+    assert_eq!((first.id, epoch), (again.id, same_epoch));
+    assert!(first.show_night_mode_tracks);
+
+    db.update_user_preferences(user.id, false)
+        .await
+        .expect("preferences");
+    let (changed, _) = db
+        .get_user_session(user.id)
+        .await
+        .expect("session")
+        .expect("found");
+    assert!(
+        !changed.show_night_mode_tracks,
+        "a preference shows at once"
+    );
+
+    db.update_user_password(user.id, "another-password-1")
+        .await
+        .expect("password");
+    let (_, new_epoch) = db
+        .get_user_session(user.id)
+        .await
+        .expect("session")
+        .expect("found");
+    assert_ne!(new_epoch, epoch, "old sessions end with the old password");
+
+    assert!(db.delete_user(user.id).await.expect("delete"));
+    assert!(
+        db.get_user_session(user.id)
+            .await
+            .expect("session")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn watched_series_from_the_users_history_match_the_per_series_check() {
+    let db = Database::connect_in_memory().await.expect("connect");
+    let library = db
+        .create_library("Séries", LibraryKind::Shows, "/series")
+        .await
+        .expect("library");
+    let user = db
+        .create_user("zou", "Zou", "password-123", UserRole::Admin)
+        .await
+        .expect("user");
+    let other = db
+        .create_user("maman", "Maman", "password-123", UserRole::Member)
+        .await
+        .expect("user");
+
+    // Four series of two episodes: untouched, half watched, started but not finished,
+    // fully watched. And one without any episode.
+    let mut series_ids = Vec::new();
+    let mut episodes = Vec::new();
+    for n in 0..5 {
+        let mut series = sample_movie(library.id, &format!("Show {n}"), 2020, "");
+        series.kind = MediaKind::Series;
+        db.upsert_media_item(&series).await.expect("series");
+        series_ids.push(series.id);
+        if n == 4 {
+            continue;
+        }
+        let mut season = sample_movie(library.id, "Season 1", 2020, "");
+        season.kind = MediaKind::Season;
+        season.parent_id = Some(series.id);
+        season.season_number = Some(1);
+        db.upsert_media_item(&season).await.expect("season");
+        let mut pair = Vec::new();
+        for e in 1..=2 {
+            let mut episode = sample_movie(library.id, &format!("Episode {e}"), 2020, "");
+            episode.kind = MediaKind::Episode;
+            episode.parent_id = Some(season.id);
+            episode.season_number = Some(1);
+            episode.episode_number = Some(e);
+            db.upsert_media_item(&episode).await.expect("episode");
+            pair.push(episode.id);
+        }
+        episodes.push(pair);
+    }
+    let watch = |who: Uuid, episode: Uuid, completed: bool| WatchProgress {
+        user_id: who,
+        media_item_id: episode,
+        position_seconds: 100,
+        duration_seconds: 1200,
+        completed,
+        last_watched_at: Utc::now(),
+    };
+    for progress in [
+        watch(user.id, episodes[1][0], true),
+        watch(user.id, episodes[2][0], true),
+        watch(user.id, episodes[2][1], false),
+        watch(user.id, episodes[3][0], true),
+        watch(user.id, episodes[3][1], true),
+        // Someone else finishing a series changes nothing for this user.
+        watch(other.id, episodes[0][0], true),
+        watch(other.id, episodes[0][1], true),
+    ] {
+        db.upsert_watch_progress(&progress).await.expect("progress");
+    }
+
+    for who in [user.id, other.id] {
+        let from_history = db.list_watched_series(who).await.expect("history");
+        let per_series = db
+            .are_series_watched(who, &series_ids)
+            .await
+            .expect("per series");
+        assert_eq!(from_history, per_series);
+    }
+    let mine = db.list_watched_series(user.id).await.expect("history");
+    assert_eq!(mine.into_iter().collect::<Vec<_>>(), [series_ids[3]]);
+}

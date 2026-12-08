@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useMediaItem, useMediaList, useSetWatched, type WatchedTarget } from '@/api/queries';
+import { useMediaItem, useRelatedMedia, useSetWatched, type WatchedTarget } from '@/api/queries';
 import { formatRemaining, formatRuntime, type Episode } from '@/api/types';
 import {
   DolbyAtmosLogo,
@@ -48,7 +48,8 @@ import {
 export function MediaDetailPage() {
   const { id } = useParams({ strict: false }) as { id: string };
   const { data: media, isLoading } = useMediaItem(id);
-  const { data: allMedia = [] } = useMediaList();
+  // Asked to the server: this page no longer needs the whole catalog to fill one row.
+  const { data: related = [] } = useRelatedMedia(id, Boolean(media));
 
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
@@ -118,18 +119,6 @@ export function MediaDetailPage() {
   }, [media, effectiveSeason]);
 
   const orderedCast = useMemo(() => (media ? getOrderedCast(media) : []), [media]);
-
-  const related = useMemo(() => {
-    if (!media) return [];
-    return allMedia
-      .filter((item) => item.id !== media.id)
-      .sort((a, b) => {
-        const aShared = a.genres.filter((g) => media.genres.includes(g)).length;
-        const bShared = b.genres.filter((g) => media.genres.includes(g)).length;
-        return bShared - aShared;
-      })
-      .slice(0, 8);
-  }, [allMedia, media]);
 
   if (isLoading && !media) {
     return (

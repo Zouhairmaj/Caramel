@@ -27,6 +27,8 @@ caramel-probe = { path = "../caramel-probe" }
 caramel-scanner = { path = "../caramel-scanner" }
 caramel-streamer = { path = "../caramel-streamer" }
 chrono.workspace = true
+# Gzip of the cached card lists (pure Rust `miniz_oxide`, already used by the streamer).
+flate2.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 # Network interfaces, to show the home network address when a VPN holds the default route.

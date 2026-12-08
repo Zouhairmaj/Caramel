@@ -148,6 +148,8 @@ pub struct AppState {
     pub scan_job: Arc<std::sync::Mutex<Option<Arc<crate::scan_job::ScanJob>>>>,
     /// Poster wall of the first-run welcome screen (`CAR-150`).
     pub showcase: Arc<crate::showcase::Showcase>,
+    /// Catalog-wide answers reused while the database has not changed.
+    pub catalog_cache: Arc<crate::catalog_cache::CatalogCache>,
 }
 
 impl AppState {
@@ -178,6 +180,7 @@ impl AppState {
             )),
             scan_job: Arc::new(std::sync::Mutex::new(None)),
             showcase: Arc::new(crate::showcase::Showcase::default()),
+            catalog_cache: Arc::default(),
         }
     }
 

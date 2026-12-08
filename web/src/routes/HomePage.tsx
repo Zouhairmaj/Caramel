@@ -1,7 +1,13 @@
 import { Link } from '@tanstack/react-router';
 import { Play } from 'lucide-react';
 import { useMemo } from 'react';
-import { useCollections, useHomeDiscover, useHomeFeatured, useMediaList } from '@/api/queries';
+import {
+  useCollections,
+  useHomeDiscover,
+  useHomeFeatured,
+  useMediaItem,
+  useMediaList,
+} from '@/api/queries';
 import type { HeroItem } from '@/api/types';
 import { CategoryRail } from '@/components/CategoryRail';
 import { CollectionCard } from '@/components/CollectionCard';
@@ -19,14 +25,24 @@ export function HomePage() {
   const { data: discover = [] } = useHomeDiscover();
 
   // If the carousel request fails or finds nothing, keep a single slide from the catalog.
+  const fallbackHero = useMemo(
+    () =>
+      featured.length > 0
+        ? undefined
+        : (media.find((item) => item.featured && !item.watched) ??
+          media.find((item) => !item.watched) ??
+          media[0]),
+    [featured, media],
+  );
+  // The catalog holds cards only: the slide's synopsis comes with the title's full record.
+  const { data: fallbackHeroFull } = useMediaItem(
+    fallbackHero?.id ?? '',
+    Boolean(fallbackHero) && !featuredPending,
+  );
   const heroItems: HeroItem[] = useMemo(() => {
     if (featured.length > 0) return featured;
-    const first =
-      media.find((item) => item.featured && !item.watched) ??
-      media.find((item) => !item.watched) ??
-      media[0];
-    return first ? [first] : [];
-  }, [featured, media]);
+    return fallbackHero ? [fallbackHeroFull ?? fallbackHero] : [];
+  }, [featured, fallbackHero, fallbackHeroFull]);
   const hero = heroItems[0];
 
   const continueWatching = useMemo(

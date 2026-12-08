@@ -1,10 +1,14 @@
 //! Media catalog, home feed, FTS5 search, collections, and watch progress endpoints.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Read as _;
+use std::sync::Arc;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use caramel_core::{MediaItem, MediaKind, WatchProgress};
 use caramel_db::SeriesEpisodeStat;
 use chrono::Utc;
@@ -12,6 +16,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::{AuthUser, OptionalAuthUser};
+use crate::catalog_cache::CardListKey;
 use crate::dto::{
     CollectionDto, ContinueWatchingItemDto, EpisodeDto, HeroItemDto, HeroResumeDto, HomeResponse,
     MediaDetailDto, MediaSummaryDto, apply_series_rollup, build_media_summary_with_options,
@@ -35,6 +40,33 @@ pub struct MediaListQuery {
     pub kind: Option<String>,
     pub q: Option<String>,
     pub limit: Option<u32>,
+    /// `card`: only what a poster card shows (see [`Hydration::Card`]).
+    pub fields: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RelatedQuery {
+    pub limit: Option<u32>,
+}
+
+/// How much of each title a list answer carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hydration {
+    /// Everything: cast, audio and subtitle tracks, synopsis.
+    Full,
+    /// What grids and rails show: poster, title, year, genres, badges, progress. Cast,
+    /// tracks and synopsis are left empty (the title's own page loads them), which makes
+    /// the answer several times smaller and skips the credits query.
+    Card,
+}
+
+impl Hydration {
+    fn from_fields(fields: Option<&str>) -> Self {
+        match fields.map(str::trim) {
+            Some(f) if f.eq_ignore_ascii_case("card") => Self::Card,
+            _ => Self::Full,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,12 +87,18 @@ pub struct UpdateProgressRequest {
 }
 
 /// `GET /api/v1/media` — List or search media items (`?kind=movie|series`, `?q=...`, `?limit=...`).
+///
+/// `?fields=card` answers with the light form of each title. That answer is kept in memory
+/// and served again until the database changes, and carries an `ETag` so a browser that
+/// already has it gets an empty `304`.
 pub async fn list_media(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
     Query(query): Query<MediaListQuery>,
-) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     let limit = resolve_list_limit(query.limit);
+    let hydration = Hydration::from_fields(query.fields.as_deref());
     let kind_filter = match query
         .kind
         .as_deref()
@@ -74,7 +112,19 @@ pub async fn list_media(
         None => None,
     };
 
-    let items = if let Some(q) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let search = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
+    let user_id = user.map(|u| u.id);
+
+    if hydration == Hydration::Card && search.is_none() {
+        let key = CardListKey {
+            kind: kind_filter,
+            limit,
+        };
+        return card_list(&state, user_id, key, &headers).await;
+    }
+
+    let items = if let Some(q) = search {
         let mut found = state.db.search_media_fts(q, limit).await?;
         if let Some(kind) = kind_filter {
             found.retain(|item| item.kind == kind);
@@ -84,10 +134,163 @@ pub async fn list_media(
         state.db.list_media_items(kind_filter, limit).await?
     };
 
+    let out = hydrate_summaries(&state, &items, user_id, show_night_mode_tracks, hydration).await?;
+    Ok(Json(out).into_response())
+}
+
+/// The light list of titles every page of the web app shares, in two layers:
+/// the cards themselves, computed once per change of the catalog, and what one account
+/// watched laid over them, computed once per change of anyone's watch state. Saving a
+/// playback position therefore costs the next list two small queries, not a full rebuild.
+async fn card_list(
+    state: &AppState,
+    user_id: Option<Uuid>,
+    key: CardListKey,
+    headers: &HeaderMap,
+) -> ApiResult<Response> {
+    // Read before any row: an answer computed while a write lands is then kept under the
+    // older counters and never served for the newer ones.
+    let counters = state.db.change_counters().await?;
+    let cache = &state.catalog_cache;
+    let etag = format!(
+        "W/\"{:x}-{:x}-{:x}-{}\"",
+        cache.boot_id,
+        counters.catalog,
+        counters.progress,
+        user_id.map_or_else(|| "anon".to_owned(), |id| id.simple().to_string()),
+    );
+    let cache_headers = [
+        (header::ETAG, etag.clone()),
+        // The browser keeps the answer but asks each time whether it still holds.
+        (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+        (header::VARY, "Accept-Encoding".to_owned()),
+    ];
+    if etag_matches(headers, &etag) {
+        return Ok((StatusCode::NOT_MODIFIED, cache_headers).into_response());
+    }
+
+    let gzipped = cache
+        .card_bodies
+        .get_or_load((user_id, key), counters, || async {
+            let cards = cache
+                .cards
+                .get_or_load(key, counters.catalog, || async {
+                    // The Movies and Series pages show a part of the list Home already
+                    // has: take it from there when that list was not cut off at its limit.
+                    let everything = CardListKey {
+                        kind: None,
+                        limit: key.limit,
+                    };
+                    if let Some(kind @ (MediaKind::Movie | MediaKind::Series)) = key.kind
+                        && let Some(all) = cache.cards.get(&everything, counters.catalog)
+                        && all.len() < key.limit as usize
+                    {
+                        return Ok(all.iter().filter(|c| c.kind == kind).cloned().collect());
+                    }
+                    let items = state.db.list_media_items(key.kind, key.limit).await?;
+                    hydrate_summaries(state, &items, None, true, Hydration::Card).await
+                })
+                .await?;
+            let cards = match user_id {
+                Some(uid) => {
+                    let mut mine = Vec::clone(&cards);
+                    let user_state = UserState::load_all(state, uid).await?;
+                    user_state.apply(&mut mine);
+                    Arc::new(mine)
+                }
+                None => cards,
+            };
+            // Encoding and compressing a few megabytes takes a while on a NAS: off the
+            // async threads.
+            tokio::task::spawn_blocking(move || gzip_json(&cards))
+                .await
+                .map_err(|err| ApiError::internal(format!("list encoding task failed: {err}")))?
+        })
+        .await?;
+
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    if accepts_gzip(headers) {
+        let gzip = [(header::CONTENT_ENCODING, "gzip")];
+        return Ok((cache_headers, json, gzip, Bytes::clone(&gzipped)).into_response());
+    }
+    // A client that does not take gzip (rare: scripts): unpack what is kept.
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(&gzipped[..])
+        .read_to_end(&mut plain)
+        .map_err(|err| ApiError::internal(format!("failed to unpack the list: {err}")))?;
+    Ok((cache_headers, json, plain).into_response())
+}
+
+fn gzip_json(cards: &[MediaSummaryDto]) -> ApiResult<Bytes> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    // The JSON encoder writes a few bytes at a time; handed to the compressor one by one
+    // they made this several times slower than the compression itself.
+    let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, encoder);
+    serde_json::to_writer(&mut buffered, cards)
+        .map_err(|err| ApiError::internal(format!("failed to encode the list: {err}")))?;
+    let body = buffered
+        .into_inner()
+        .map_err(|err| ApiError::internal(format!("failed to compress the list: {err}")))?
+        .finish()
+        .map_err(|err| ApiError::internal(format!("failed to compress the list: {err}")))?;
+    Ok(Bytes::from(body))
+}
+
+/// Whether `If-None-Match` names `etag` (or `*`). Weak comparison: the gzip and plain
+/// forms of an answer are the same list.
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let strip = |tag: &str| tag.trim().trim_start_matches("W/").to_owned();
+    let wanted = strip(etag);
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|tag| tag.trim() == "*" || strip(tag) == wanted)
+}
+
+/// Whether the client lists `gzip` in `Accept-Encoding` without refusing it (`q=0`).
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|coding| {
+            let mut parts = coding.split(';').map(str::trim);
+            let name = parts.next().unwrap_or_default();
+            let refused = parts.any(|p| {
+                p.strip_prefix("q=")
+                    .and_then(|q| q.parse::<f32>().ok())
+                    .is_some_and(|q| q == 0.0)
+            });
+            (name.eq_ignore_ascii_case("gzip") || name == "*") && !refused
+        })
+}
+
+/// `GET /api/v1/media/{id}/related?limit=8` — Movies and series that share the most genres
+/// with a title, as cards (the "More like this" row of its page).
+pub async fn related_media(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+    AxumPath(id): AxumPath<Uuid>,
+    Query(query): Query<RelatedQuery>,
+) -> ApiResult<Json<Vec<MediaSummaryDto>>> {
+    let limit = query.limit.unwrap_or(8).clamp(1, 50);
+    if state.db.get_media_item(id).await?.is_none() {
+        return Err(ApiError::not_found("media item not found"));
+    }
+    let items = state.db.list_related_titles(id, limit).await?;
     let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
-    let out = hydrate_summaries(&state, &items, user_id, show_night_mode_tracks).await?;
-
+    let out = hydrate_summaries(
+        &state,
+        &items,
+        user_id,
+        show_night_mode_tracks,
+        Hydration::Card,
+    )
+    .await?;
     Ok(Json(out))
 }
 
@@ -254,7 +457,14 @@ pub async fn search_media(
     let items = state.db.search_media_fts(q, limit).await?;
     let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
-    let out = hydrate_summaries(&state, &items, user_id, show_night_mode_tracks).await?;
+    let out = hydrate_summaries(
+        &state,
+        &items,
+        user_id,
+        show_night_mode_tracks,
+        Hydration::Full,
+    )
+    .await?;
 
     Ok(Json(out))
 }
@@ -274,21 +484,35 @@ pub async fn home(
         .into_iter()
         .filter(|item| matches!(item.kind, MediaKind::Movie | MediaKind::Series))
         .collect();
-    let recently_added =
-        hydrate_summaries(&state, &recent_raw, user_id, show_night_mode_tracks).await?;
+    let recently_added = hydrate_summaries(
+        &state,
+        &recent_raw,
+        user_id,
+        show_night_mode_tracks,
+        Hydration::Full,
+    )
+    .await?;
 
     let mut continue_watching = Vec::new();
     if let Some(uid) = user_id {
         let progress_rows = state.db.list_continue_watching(uid, 12).await?;
+        let ids: Vec<Uuid> = progress_rows.iter().map(|p| p.media_item_id).collect();
+        let mut items_by_id = state.db.get_media_items(&ids).await?;
         let mut cw_pairs = Vec::with_capacity(progress_rows.len());
         for progress in progress_rows {
-            if let Some(item) = state.db.get_media_item(progress.media_item_id).await? {
+            if let Some(item) = items_by_id.remove(&progress.media_item_id) {
                 cw_pairs.push((item, progress));
             }
         }
         let cw_items: Vec<MediaItem> = cw_pairs.iter().map(|(item, _)| item.clone()).collect();
-        let summaries =
-            hydrate_summaries(&state, &cw_items, Some(uid), show_night_mode_tracks).await?;
+        let summaries = hydrate_summaries(
+            &state,
+            &cw_items,
+            Some(uid),
+            show_night_mode_tracks,
+            Hydration::Full,
+        )
+        .await?;
         for (summary, (_, progress)) in summaries.into_iter().zip(cw_pairs) {
             continue_watching.push(ContinueWatchingItemDto {
                 item: summary,
@@ -334,16 +558,22 @@ pub async fn home_featured(
 
     let mut watching = Vec::new();
     if let Some(uid) = user_id {
-        for progress in state.db.list_continue_watching(uid, 30).await? {
+        // Same window as the Continue Watching rail: barely started or nearly done is skipped.
+        let resumable: Vec<WatchProgress> = state
+            .db
+            .list_continue_watching(uid, 30)
+            .await?
+            .into_iter()
+            .filter(|p| is_resumable(p.position_seconds, p.duration_seconds))
+            .collect();
+        let ids: Vec<Uuid> = resumable.iter().map(|p| p.media_item_id).collect();
+        let mut items_by_id = state.db.get_media_items(&ids).await?;
+        for progress in resumable {
             // Only the last one gets a slide; a small margin covers titles without art.
             if watching.len() >= 3 {
                 break;
             }
-            // Same window as the Continue Watching rail: barely started or nearly done is skipped.
-            if !is_resumable(progress.position_seconds, progress.duration_seconds) {
-                continue;
-            }
-            let Some(item) = state.db.get_media_item(progress.media_item_id).await? else {
+            let Some(item) = items_by_id.remove(&progress.media_item_id) else {
                 continue;
             };
             let resume = |episode: Option<&MediaItem>| HeroResumeDto {
@@ -419,8 +649,14 @@ pub async fn home_featured(
         seed: hero::daily_seed(user_id, Utc::now().date_naive()),
     });
     let picked_items: Vec<MediaItem> = picked.iter().map(|(item, _)| item.clone()).collect();
-    let summaries =
-        hydrate_summaries(&state, &picked_items, user_id, show_night_mode_tracks).await?;
+    let summaries = hydrate_summaries(
+        &state,
+        &picked_items,
+        user_id,
+        show_night_mode_tracks,
+        Hydration::Full,
+    )
+    .await?;
     let out: Vec<HeroItemDto> = summaries
         .into_iter()
         .zip(picked.into_iter().map(|(_, resume)| resume))
@@ -452,7 +688,15 @@ pub async fn home_discover(
         .filter(|item| !watched_ids.contains(&item.id))
         .take(DISCOVER_ITEMS)
         .collect();
-    let out = hydrate_summaries(&state, &selected, user_id, show_night_mode_tracks).await?;
+    // The rail shows posters only.
+    let out = hydrate_summaries(
+        &state,
+        &selected,
+        user_id,
+        show_night_mode_tracks,
+        Hydration::Card,
+    )
+    .await?;
     Ok(Json(out))
 }
 
@@ -723,46 +967,43 @@ async fn hydrate_summaries(
     items: &[MediaItem],
     user_id: Option<Uuid>,
     show_night_mode_tracks: bool,
+    hydration: Hydration,
 ) -> ApiResult<Vec<MediaSummaryDto>> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
 
     let item_ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
+    let series_ids: Vec<Uuid> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Series)
+        .map(|i| i.id)
+        .collect();
+    let series_items: Vec<&MediaItem> = items
+        .iter()
+        .filter(|i| i.kind == MediaKind::Series)
+        .collect();
+
+    // One lookup after the other, on purpose. Side by side (`try_join!`) was measured on a
+    // list of 2000 titles: no faster (592 ms against 595 ms), but every result set is then
+    // in memory at once, and the musl build of the NAS kept 65 MB more after it.
     let files_by_item = state.db.list_media_files_for_items(&item_ids).await?;
     let file_ids: Vec<Uuid> = files_by_item
         .values()
         .flat_map(|files| files.iter().map(|f| f.id))
         .collect();
     let tracks_by_file = state.db.list_media_tracks_for_files(&file_ids).await?;
-    let credits_by_item = state.db.list_media_credits_for_items(&item_ids).await?;
+    // Cards show no cast.
+    let credits_by_item = match hydration {
+        Hydration::Full => state.db.list_media_credits_for_items(&item_ids).await?,
+        Hydration::Card => HashMap::new(),
+    };
     let collections_by_item = state.db.list_collection_ids_for_items(&item_ids).await?;
     let mut genres_by_item = state.db.list_media_genres_for_items(&item_ids).await?;
-    let progress_by_item = match user_id {
-        Some(uid) => {
-            state
-                .db
-                .get_watch_progress_for_items(uid, &item_ids)
-                .await?
-        }
-        None => HashMap::new(),
+    let user_state = match user_id {
+        Some(uid) => Some(UserState::load_for(state, uid, &item_ids, &series_ids).await?),
+        None => None,
     };
-    let series_ids: Vec<Uuid> = items
-        .iter()
-        .filter(|i| i.kind == MediaKind::Series)
-        .map(|i| i.id)
-        .collect();
-    let watched_series = match user_id {
-        Some(uid) if !series_ids.is_empty() => {
-            state.db.are_series_watched(uid, &series_ids).await?
-        }
-        _ => HashSet::new(),
-    };
-
-    let series_items: Vec<&MediaItem> = items
-        .iter()
-        .filter(|i| i.kind == MediaKind::Series)
-        .collect();
     let mut rollups = series_rollups(state, &series_items, show_night_mode_tracks).await?;
 
     let mut out = Vec::with_capacity(items.len());
@@ -779,15 +1020,15 @@ async fn hydrate_summaries(
             .get(&item.id)
             .cloned()
             .unwrap_or_default();
-        let progress = progress_by_item.get(&item.id);
 
+        // Watch state is laid over the whole list at the end (see `UserState`).
         let mut summary = build_media_summary_with_options(
             item,
             files,
             &tracks,
             credits,
             collection_ids,
-            progress,
+            None,
             show_night_mode_tracks,
         );
         summary.genres = genres_by_item.remove(&item.id).unwrap_or_default();
@@ -798,13 +1039,74 @@ async fn hydrate_summaries(
                 .unwrap_or_default()
                 .apply(&mut summary);
         }
-        if item.kind == MediaKind::Series && user_id.is_some() {
-            summary.watched = watched_series.contains(&item.id);
+        if hydration == Hydration::Card {
+            summary.cast = Vec::new();
+            summary.audio_tracks = Vec::new();
+            summary.subtitle_tracks = Vec::new();
+            summary.synopsis = String::new();
+            summary.overview = None;
         }
         out.push(summary);
     }
+    if let Some(user_state) = user_state {
+        user_state.apply(&mut out);
+    }
 
     Ok(out)
+}
+
+/// What one account watched among a list of titles: the only part of a summary that
+/// differs from one account to the next.
+struct UserState {
+    progress_by_item: HashMap<Uuid, WatchProgress>,
+    /// Series whose every episode is watched.
+    watched_series: HashSet<Uuid>,
+}
+
+impl UserState {
+    /// Everything the account watched, whatever the list: two lookups whose cost follows
+    /// the account's history, not the size of the catalog.
+    async fn load_all(state: &AppState, user_id: Uuid) -> ApiResult<Self> {
+        let progress_by_item = state
+            .db
+            .list_user_watch_progress(user_id)
+            .await?
+            .into_iter()
+            .map(|p| (p.media_item_id, p))
+            .collect();
+        Ok(Self {
+            progress_by_item,
+            watched_series: state.db.list_watched_series(user_id).await?,
+        })
+    }
+
+    /// What the account watched among `item_ids` (`series_ids` being the series in it).
+    async fn load_for(
+        state: &AppState,
+        user_id: Uuid,
+        item_ids: &[Uuid],
+        series_ids: &[Uuid],
+    ) -> ApiResult<Self> {
+        Ok(Self {
+            progress_by_item: state
+                .db
+                .get_watch_progress_for_items(user_id, item_ids)
+                .await?,
+            watched_series: state.db.are_series_watched(user_id, series_ids).await?,
+        })
+    }
+
+    fn apply(&self, summaries: &mut [MediaSummaryDto]) {
+        for summary in summaries {
+            let progress = self.progress_by_item.get(&summary.id);
+            summary.progress_seconds = progress.map(|p| p.position_seconds);
+            summary.watched = if summary.kind == MediaKind::Series {
+                self.watched_series.contains(&summary.id)
+            } else {
+                progress.is_some_and(|p| p.completed)
+            };
+        }
+    }
 }
 
 #[cfg(test)]

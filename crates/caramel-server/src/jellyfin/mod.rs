@@ -16,6 +16,7 @@ pub mod auth;
 pub mod dto;
 mod extras;
 mod items;
+pub use items::Tv as TvSnapshot;
 mod playback;
 mod system;
 

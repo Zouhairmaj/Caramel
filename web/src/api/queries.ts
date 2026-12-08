@@ -22,6 +22,7 @@ export const queryKeys = {
   mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
   mediaSearch: (query: string) => ['media', 'search', query] as const,
   mediaItem: (id: string) => ['media', 'item', id] as const,
+  mediaRelated: (id: string) => ['media', 'related', id] as const,
   mediaSegments: (id: string) => ['media', 'segments', id] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
@@ -124,6 +125,15 @@ export function useMediaItem(id: string, enabled: boolean = true) {
     queryKey: queryKeys.mediaItem(id),
     queryFn: () => caramelApi.getMediaById(id),
     staleTime: 30_000,
+    enabled,
+  });
+}
+
+export function useRelatedMedia(id: string, enabled: boolean = true) {
+  return useQuery({
+    queryKey: queryKeys.mediaRelated(id),
+    queryFn: () => caramelApi.getRelatedMedia(id),
+    staleTime: 60_000,
     enabled,
   });
 }

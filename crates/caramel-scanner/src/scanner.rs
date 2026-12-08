@@ -348,6 +348,13 @@ pub async fn scan_library_with_progress(
         debug!(library_id = %library.id, pruned, "pruned orphaned media items");
     }
 
+    // Row counts moved: let SQLite refresh the statistics its query planner relies on.
+    if (report.added > 0 || report.removed > 0 || pruned > 0)
+        && let Err(err) = db.optimize(false).await
+    {
+        debug!(error = %err, "SQLite optimize after scan failed");
+    }
+
     report.duration_ms = started.elapsed().as_millis() as u64;
     Ok(report)
 }

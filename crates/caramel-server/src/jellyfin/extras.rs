@@ -234,11 +234,16 @@ async fn library_genres(state: &AppState, q: &JfQuery) -> ApiResult<Vec<String>>
     if kinds.is_empty() {
         return Ok(Vec::new());
     }
-    let items = state.db.list_media_items_of_kinds(library, &kinds).await?;
-    let genres_by_item = state.db.list_all_media_genres().await?;
+    // Counter first, rows after (see `catalog_cache`).
+    let version = state.db.change_counters().await?.catalog;
+    let titles = super::items::shared_titles(state, version).await?;
+    let genres_by_item = super::items::shared_genres(state, version).await?;
     let mut names: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for item in &items {
+    for item in titles
+        .iter()
+        .filter(|i| library.is_none_or(|l| i.library_id == l) && kinds.contains(&i.kind))
+    {
         for genre in genres_by_item.get(&item.id).into_iter().flatten() {
             if seen.insert(genre.to_lowercase()) {
                 names.push(genre.clone());
