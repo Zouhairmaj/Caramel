@@ -30,8 +30,13 @@ fn font_faces() -> String {
     )
 }
 
-/// Width of the panel in logical pixels (the Kite menu frame).
+/// Width of the panel in logical pixels (the Kite menu frame): 340 on macOS (page MAC),
+/// 360 on Windows (page « WINDOWS — style Windows 11 », width of the system flyouts).
+#[cfg(not(target_os = "windows"))]
 pub const PANEL_WIDTH: f64 = 340.0;
+/// Width of the panel in logical pixels on Windows (Kite page « WINDOWS — style Windows 11 »).
+#[cfg(target_os = "windows")]
+pub const PANEL_WIDTH: f64 = 360.0;
 
 /// What Caramel is doing, in the order of priority used for the menu bar icon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,7 +159,7 @@ impl PanelState {
                 "Caramel — a library folder is missing".to_owned()
             }
             PanelPhase::Running if self.offline => "Caramel — offline".to_owned(),
-            PanelPhase::Running => format!("Caramel — running · {} items", self.media_count),
+            PanelPhase::Running => format!("Caramel — live · {} items", self.media_count),
         }
     }
 }
@@ -301,10 +306,16 @@ impl PanelAction {
 }
 
 /// The panel page for one platform, with `state` embedded so the first drawing does not
-/// depend on a script sent before the page has finished loading.
+/// depend on a script sent before the page has finished loading. `acrylic` says the
+/// window already has the Windows 11 Acrylic backdrop, so the page leaves its own
+/// background transparent and lets it show through.
 #[must_use]
-pub fn panel_page(state: &PanelState, windows: bool) -> String {
-    let class = if windows { "windows" } else { "macos" };
+pub fn panel_page(state: &PanelState, windows: bool, acrylic: bool) -> String {
+    let class = match (windows, acrylic) {
+        (true, true) => "windows acrylic",
+        (true, false) => "windows",
+        (false, _) => "macos",
+    };
     // `</` would end the inline script early: JSON allows `<\/` instead.
     let json = state.to_json().replace("</", "<\\/");
     PANEL_HTML.replacen("/*FONTS*/", &font_faces(), 1).replacen(
@@ -444,10 +455,11 @@ mod tests {
             id: "1".to_owned(),
             name: "</script><b>".to_owned(),
         });
-        let page = panel_page(&state, false);
+        let page = panel_page(&state, false, false);
         assert!(page.contains("<body class=\"macos\"><script>window.__CARAMEL_STATE__ = {"));
         assert!(!page.contains("</script><b>"));
-        assert!(panel_page(&state, true).contains("<body class=\"windows\">"));
+        assert!(panel_page(&state, true, false).contains("<body class=\"windows\">"));
+        assert!(panel_page(&state, true, true).contains("<body class=\"windows acrylic\">"));
         assert!(page.contains("font-family:'Plus Jakarta Sans'"));
         assert!(!page.contains("/*FONTS*/"));
     }
