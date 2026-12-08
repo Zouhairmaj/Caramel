@@ -680,15 +680,34 @@ async fn series_rollups(
         let Some(files) = files_by_ep.get(ep_id) else {
             continue;
         };
-        let tracks: Vec<_> = files
-            .iter()
-            .filter_map(|f| tracks_by_file.get(&f.id))
-            .flatten()
-            .cloned()
-            .collect();
+        // Describe the file that won the ranking (its largest video track), not the one the
+        // player would prefer: the series badge must match the episode's own badge.
+        let file_key = |f: &&caramel_core::MediaFile| {
+            tracks_by_file
+                .get(&f.id)
+                .into_iter()
+                .flatten()
+                .filter(|t| t.kind == caramel_core::TrackKind::Video)
+                .map(|t| {
+                    let (w, h) = (t.width.unwrap_or(0), t.height.unwrap_or(0));
+                    (resolution_rank(resolution_for(w, h)), h)
+                })
+                .max()
+                .unwrap_or((0, 0))
+        };
+        let mut winner: Option<&caramel_core::MediaFile> = None;
+        for file in files {
+            if winner.is_none_or(|w| file_key(&file) > file_key(&w)) {
+                winner = Some(file);
+            }
+        }
+        let Some(winner) = winner else {
+            continue;
+        };
+        let tracks: Vec<_> = tracks_by_file.get(&winner.id).cloned().unwrap_or_default();
         rollup.best = Some(build_media_summary_with_options(
             item,
-            files,
+            std::slice::from_ref(winner),
             &tracks,
             &[],
             Vec::new(),
@@ -772,8 +791,12 @@ async fn hydrate_summaries(
             show_night_mode_tracks,
         );
         summary.genres = genres_by_item.remove(&item.id).unwrap_or_default();
-        if let Some(rollup) = rollups.remove(&item.id) {
-            rollup.apply(&mut summary);
+        if item.kind == MediaKind::Series {
+            // A series without episodes still gets its zero counts.
+            rollups
+                .remove(&item.id)
+                .unwrap_or_default()
+                .apply(&mut summary);
         }
         if item.kind == MediaKind::Series && user_id.is_some() {
             summary.watched = watched_series.contains(&item.id);
