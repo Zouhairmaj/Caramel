@@ -508,6 +508,7 @@ dependencies = [
  "rayon",
  "regex",
  "serde",
+ "sqlx",
  "tempfile",
  "tokio",
  "tracing",

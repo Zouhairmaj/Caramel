@@ -627,6 +627,63 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// Date the titles of `library_id` by when their files arrived, as Jellyfin's
+    /// `DateCreated` does, instead of by the scan that first saw them.
+    ///
+    /// `files` pairs a file path with its arrival date. A movie or episode takes the
+    /// earliest date of its files (a date only ever moves back, so a new version of a film
+    /// does not make it new again). A season, then a series, takes the latest date of its
+    /// children, so a new episode brings its series back to the top of « recently added ».
+    /// Only rows whose date changes are written, so an unchanged library leaves the
+    /// catalog version (and the caches keyed on it) alone. Returns the rows changed.
+    pub async fn sync_added_dates(
+        &self,
+        library_id: Uuid,
+        files: &[(String, DateTime<Utc>)],
+    ) -> CaramelResult<u64> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+        let mut changed = 0;
+        for (path, added_at) in files {
+            changed += sqlx::query(
+                r#"
+                UPDATE media_items SET added_at = ?1
+                WHERE id = (SELECT media_item_id FROM media_files WHERE path = ?2)
+                  AND library_id = ?3
+                  AND kind IN ('movie', 'episode')
+                  AND added_at > ?1
+                "#,
+            )
+            .bind(fmt_ts(*added_at))
+            .bind(path)
+            .bind(library_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?
+            .rows_affected();
+        }
+        // Seasons from their episodes first, then series from their seasons.
+        for kind in ["season", "series"] {
+            changed += sqlx::query(
+                r#"
+                UPDATE media_items
+                SET added_at = (SELECT MAX(c.added_at) FROM media_items c WHERE c.parent_id = media_items.id)
+                WHERE library_id = ?1
+                  AND kind = ?2
+                  AND added_at IS NOT (SELECT MAX(c.added_at) FROM media_items c WHERE c.parent_id = media_items.id)
+                  AND EXISTS (SELECT 1 FROM media_items c WHERE c.parent_id = media_items.id)
+                "#,
+            )
+            .bind(library_id.to_string())
+            .bind(kind)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?
+            .rows_affected();
+        }
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(changed)
+    }
+
     /// List the most recently added media items.
     pub async fn list_recent_media(&self, limit: u32) -> CaramelResult<Vec<MediaItem>> {
         let rows = sqlx::query(

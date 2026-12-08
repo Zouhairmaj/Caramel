@@ -108,6 +108,9 @@ struct DiscoveredFile {
     path_str: String,
     size_bytes: i64,
     modified_at: DateTime<Utc>,
+    /// When the file arrived in the library: its creation time on disk, else its last
+    /// change, never later than now (see [`file_added_at`]).
+    added_at: DateTime<Utc>,
     /// Subtitle files stored next to the video (see [`crate::sidecar`]).
     sidecars: Vec<PathBuf>,
 }
@@ -193,6 +196,12 @@ pub async fn scan_library_with_progress(
 
     // Subtitle files next to the video can appear or vanish without the video changing.
     let mut external_subtitles = db.list_library_external_subtitle_paths(library.id).await?;
+
+    // Every file's arrival date, applied to its title once the files are saved (step 6).
+    let added_dates: Vec<(String, DateTime<Utc>)> = discovered
+        .iter()
+        .map(|f| (f.path_str.clone(), f.added_at))
+        .collect();
 
     // 3. Diff discovered files against DB state
     let mut seen_paths: HashSet<String> = HashSet::with_capacity(discovered.len());
@@ -348,6 +357,21 @@ pub async fn scan_library_with_progress(
         debug!(library_id = %library.id, pruned, "pruned orphaned media items");
     }
 
+    // 7. Date titles by their files' arrival, not by the scan that found them. Also runs
+    // for unchanged files, so a library scanned before this existed is fixed on its next
+    // scan. Only rows whose date really changes are written.
+    match db.sync_added_dates(library.id, &added_dates).await {
+        Ok(changed) if changed > 0 => {
+            debug!(library_id = %library.id, changed, "dated titles from their files");
+        }
+        Ok(_) => {}
+        Err(err) => {
+            let msg = format!("failed to date titles from their files: {err}");
+            warn!(error = %msg);
+            report.errors.push(msg);
+        }
+    }
+
     // Row counts moved: let SQLite refresh the statistics its query planner relies on.
     if (report.added > 0 || report.removed > 0 || pruned > 0)
         && let Err(err) = db.optimize().await
@@ -453,6 +477,7 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
             .modified()
             .map(system_time_to_utc_micros)
             .unwrap_or_else(|_| Utc::now().trunc_subsecs(6));
+        let added_at = file_added_at(&meta, Utc::now().trunc_subsecs(6));
         let path_str = path.to_string_lossy().into_owned();
 
         files.push(DiscoveredFile {
@@ -460,6 +485,7 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
             path_str,
             size_bytes,
             modified_at,
+            added_at,
             sidecars: Vec::new(),
         });
     }
@@ -486,6 +512,17 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
     }
 
     (files, errors)
+}
+
+/// The date a file was added to the library, as Jellyfin dates it (`DateCreated`, from the
+/// file's creation time by default): the creation (birth) time on disk, else the last change
+/// when the file system does not keep one. A date in the future (wrong clock on the machine
+/// that copied the file) is clamped to `now`.
+fn file_added_at(meta: &std::fs::Metadata, now: DateTime<Utc>) -> DateTime<Utc> {
+    meta.created()
+        .or_else(|_| meta.modified())
+        .map(system_time_to_utc_micros)
+        .map_or(now, |at| at.min(now))
 }
 
 fn system_time_to_utc_micros(st: SystemTime) -> DateTime<Utc> {
