@@ -285,8 +285,16 @@ pub fn run_tray_loop(
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
 
+    // macOS: black candy silhouette with the C cut out, drawn as a template image so the
+    // menu bar tints it for light and dark mode. Windows: the orange candy in colour.
+    #[cfg(target_os = "macos")]
+    const TRAY_ICON_RGBA: &[u8] = include_bytes!("../assets/tray_icon_template_70x44.rgba");
+    #[cfg(target_os = "macos")]
+    const TRAY_ICON_SIZE: (u32, u32) = (70, 44);
+    #[cfg(not(target_os = "macos"))]
     const TRAY_ICON_RGBA: &[u8] = include_bytes!("../assets/tray_icon_64x64.rgba");
-    const TRAY_ICON_DIM: u32 = 64;
+    #[cfg(not(target_os = "macos"))]
+    const TRAY_ICON_SIZE: (u32, u32) = (64, 64);
 
     #[derive(Debug)]
     enum TrayUserEvent {
@@ -295,7 +303,7 @@ pub fn run_tray_loop(
         ServerStopped,
     }
 
-    let icon = Icon::from_rgba(TRAY_ICON_RGBA.to_vec(), TRAY_ICON_DIM, TRAY_ICON_DIM)
+    let icon = Icon::from_rgba(TRAY_ICON_RGBA.to_vec(), TRAY_ICON_SIZE.0, TRAY_ICON_SIZE.1)
         .map_err(|err| TrayError::Init(format!("invalid tray icon RGBA buffer: {err}")))?;
 
     #[cfg(target_os = "macos")]
@@ -345,6 +353,7 @@ pub fn run_tray_loop(
         .with_menu(Box::new(menu))
         .with_tooltip(status.tooltip())
         .with_icon(icon)
+        .with_icon_as_template(cfg!(target_os = "macos"))
         .build()
         .map_err(|err| TrayError::Init(format!("failed to create tray icon: {err}")))?;
 

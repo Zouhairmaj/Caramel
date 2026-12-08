@@ -24,7 +24,7 @@ export function TechBadge({ label, variant = 'default', size = 'sm' }: TechBadge
   if (variant === 'accent') {
     return (
       <span
-        className={`inline-flex items-center rounded-md border border-[#F0A04B]/30 bg-[#F0A04B]/12 font-medium tracking-wide text-[#F0A04B] ${sizeClasses}`}
+        className={`inline-flex items-center rounded-md border border-[#E25B13]/30 bg-[#E25B13]/12 font-medium tracking-wide text-[#F0854C] ${sizeClasses}`}
       >
         {label}
       </span>

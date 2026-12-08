@@ -81,7 +81,7 @@ export function AccountMenu() {
         aria-controls={panelId}
         className={`flex h-10 w-10 items-center justify-center rounded-full text-[14px] font-semibold transition ${
           open || isSettings
-            ? 'border-[1.5px] border-[#F0A04B] bg-[#F0A04B]/[0.16] text-white backdrop-blur-[28px] backdrop-saturate-[180%]'
+            ? 'border-[1.5px] border-[#E25B13] bg-[#E25B13]/[0.16] text-white backdrop-blur-[28px] backdrop-saturate-[180%]'
             : 'kite-glass-nav text-white/90 hover:bg-white/[0.14] hover:text-white'
         }`}
       >
@@ -94,7 +94,7 @@ export function AccountMenu() {
           className="absolute top-[56px] right-0 flex w-[260px] flex-col rounded-[18px] border border-white/10 bg-[#18181A]/[0.96] p-2 shadow-[0_28px_70px_rgba(0,0,0,0.7)] backdrop-blur-[30px]"
         >
           <div className="flex items-center gap-3 px-2.5 pt-2.5 pb-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#F0A04B] bg-[#F0A04B]/[0.12] text-[15px] font-semibold text-white">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[1.5px] border-[#E25B13] bg-[#E25B13]/[0.12] text-[15px] font-semibold text-white">
               {initial}
             </div>
             <div className="flex min-w-0 flex-col gap-0.5">

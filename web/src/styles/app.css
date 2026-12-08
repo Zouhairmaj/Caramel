@@ -2,21 +2,21 @@
 
 @theme {
   /* Core Canvas & Surfaces (Kite "Refonte — App Web") */
-  --color-obsidian: #0A0A0B;
-  --color-panel: #141416;
-  --color-surface: #1A1A1C;
-  --color-elevated: #1E1E20;
-  --color-hover: #28282A;
+  --color-obsidian: #141110;
+  --color-panel: #1E1916;
+  --color-surface: #241D19;
+  --color-elevated: #2A2320;
+  --color-hover: #332B26;
 
   /* Brand & Semantic Accents */
-  --color-caramel: #F0A04B;
+  --color-caramel: #E25B13;
   --color-direct: #5BC883;
   --color-danger: #FF6B5E;
   --color-warning: #E5735C;
   --color-imdb: #F5C518;
 
   /* Typography */
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Radii */
@@ -32,7 +32,7 @@
 @layer base {
   html,
   body {
-    background-color: #0A0A0B;
+    background-color: #141110;
     color: #FFFFFF;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
@@ -51,7 +51,7 @@
   a:focus-visible,
   input:focus-visible,
   select:focus-visible {
-    box-shadow: 0 0 0 2px rgba(240, 160, 75, 0.7);
+    box-shadow: 0 0 0 2px rgba(226, 91, 19, 0.7);
   }
 }
 
@@ -86,7 +86,7 @@
 }
 
 .kite-glass-pill {
-  background-color: rgba(10, 10, 11, 0.56);
+  background-color: rgba(20, 17, 16, 0.56);
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -125,29 +125,29 @@
 .kite-veil-left {
   background-image: linear-gradient(
     90deg,
-    rgba(10, 10, 11, 0.92) 0%,
-    rgba(10, 10, 11, 0.6) 32%,
-    rgba(10, 10, 11, 0) 62%
+    rgba(20, 17, 16, 0.92) 0%,
+    rgba(20, 17, 16, 0.6) 32%,
+    rgba(20, 17, 16, 0) 62%
   );
 }
 
 .kite-veil-bottom {
   background-image: linear-gradient(
     180deg,
-    rgba(10, 10, 11, 0.45) 0%,
-    rgba(10, 10, 11, 0) 18%,
-    rgba(10, 10, 11, 0) 52%,
-    #0A0A0B 100%
+    rgba(20, 17, 16, 0.45) 0%,
+    rgba(20, 17, 16, 0) 18%,
+    rgba(20, 17, 16, 0) 52%,
+    #141110 100%
   );
 }
 
 .kite-player-scrim {
   background-image: linear-gradient(
     180deg,
-    rgba(10, 10, 11, 0.68) 0%,
-    rgba(10, 10, 11, 0) 26%,
-    rgba(10, 10, 11, 0) 64%,
-    rgba(10, 10, 11, 0.92) 100%
+    rgba(20, 17, 16, 0.68) 0%,
+    rgba(20, 17, 16, 0) 26%,
+    rgba(20, 17, 16, 0) 64%,
+    rgba(20, 17, 16, 0.92) 100%
   );
 }
 

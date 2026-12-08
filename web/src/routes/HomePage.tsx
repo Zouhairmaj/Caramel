@@ -61,15 +61,15 @@ export function HomePage() {
 
   if (isLoading && media.length === 0) {
     return (
-      <div className="min-h-screen bg-[#0A0A0B]">
-        <div className="h-[760px] w-full animate-pulse bg-[#141416]" />
+      <div className="min-h-screen bg-[#141110]">
+        <div className="h-[760px] w-full animate-pulse bg-[#1E1916]" />
       </div>
     );
   }
 
   if (!hero) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#0A0A0B] px-6 text-center">
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#141110] px-6 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-[18px] bg-white/[0.05] text-white/50">
           <Play className="h-7 w-7" />
         </div>
@@ -81,7 +81,7 @@ export function HomePage() {
         </p>
         <Link
           to="/settings"
-          className="mt-6 flex h-10 items-center rounded-full bg-white px-5 text-[14px] font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+          className="mt-6 flex h-10 items-center rounded-full bg-white px-5 text-[14px] font-semibold text-[#141110] transition hover:bg-white/90"
         >
           Add Folder
         </Link>
@@ -90,10 +90,10 @@ export function HomePage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pb-24">
+    <div className="min-h-screen bg-[#141110] pb-24">
       {/* Full-bleed hero carousel (760px — Kite 1.2 Home spec) */}
       {featuredPending ? (
-        <div className="h-[760px] w-full animate-pulse bg-[#141416]" />
+        <div className="h-[760px] w-full animate-pulse bg-[#1E1916]" />
       ) : (
         <HeroCarousel items={heroItems} />
       )}

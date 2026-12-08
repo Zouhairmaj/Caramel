@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { sanitizeRedirect } from '@/api/auth';
 import { ApiHttpError } from '@/api/client';
 import { useLogin } from '@/api/queries';
+import { CaramelLogo } from '@/components/BrandMarks';
 
 function signInErrorMessage(err: unknown): string {
   if (err instanceof ApiHttpError) {
@@ -44,22 +45,18 @@ export function LoginPage() {
   const host = typeof window !== 'undefined' ? window.location.host : '';
 
   return (
-    <div className="relative flex min-h-screen w-full items-center justify-center overflow-hidden bg-[#0A0A0B] px-6 py-12 text-white">
+    <div className="relative flex min-h-screen w-full items-center justify-center overflow-hidden bg-[#141110] px-6 py-12 text-white">
       <div
         className="pointer-events-none absolute inset-0"
         style={{
           backgroundImage:
-            'radial-gradient(circle at 50% 45%, rgba(28, 25, 22, 0.36) 0%, rgba(10, 10, 11, 0.96) 72%)',
+            'radial-gradient(circle at 50% 45%, rgba(28, 25, 22, 0.36) 0%, rgba(20, 17, 16, 0.96) 72%)',
         }}
       />
 
-      <div className="relative z-10 flex w-full max-w-[440px] flex-col items-center gap-7 rounded-[24px] border border-white/[0.09] bg-[#141416]/[0.84] px-[38px] pt-[42px] pb-[34px] shadow-[0_32px_84px_rgba(0,0,0,0.72)] backdrop-blur-[40px]">
+      <div className="relative z-10 flex w-full max-w-[440px] flex-col items-center gap-7 rounded-[24px] border border-white/[0.09] bg-[#1E1916]/[0.84] px-[38px] pt-[42px] pb-[34px] shadow-[0_32px_84px_rgba(0,0,0,0.72)] backdrop-blur-[40px]">
         <div className="flex flex-col items-center gap-4 text-center">
-          <img
-            src="/caramel-icon.png"
-            alt="Caramel"
-            className="h-[56px] w-[56px] rounded-[14px] object-contain"
-          />
+          <CaramelLogo className="h-[61px] w-auto" />
           <div className="flex flex-col items-center gap-1.5">
             <h1 className="text-[26px] leading-tight font-bold tracking-[-0.6px] text-white">
               Welcome back
@@ -73,9 +70,9 @@ export function LoginPage() {
         {search.reason === 'expired' && (
           <div
             role="status"
-            className="flex w-full items-start gap-2.5 rounded-[12px] border border-[#F0A04B]/30 bg-[#F0A04B]/10 px-3.5 py-3 text-[13px] leading-[19px] text-white/85"
+            className="flex w-full items-start gap-2.5 rounded-[12px] border border-[#E25B13]/30 bg-[#E25B13]/10 px-3.5 py-3 text-[13px] leading-[19px] text-white/85"
           >
-            <Lock className="mt-px h-4 w-4 shrink-0 text-[#F0A04B]" strokeWidth={2} />
+            <Lock className="mt-px h-4 w-4 shrink-0 text-[#F0854C]" strokeWidth={2} />
             <span>Your session has ended. Sign in again to save changes.</span>
           </div>
         )}
@@ -94,7 +91,7 @@ export function LoginPage() {
               autoFocus
               autoCapitalize="none"
               spellCheck={false}
-              className="h-[46px] w-full rounded-[12px] border border-white/[0.08] bg-white/[0.06] px-4 text-[14px] text-white placeholder:text-white/30 focus:border-[#F0A04B]/55"
+              className="h-[46px] w-full rounded-[12px] border border-white/[0.08] bg-white/[0.06] px-4 text-[14px] text-white placeholder:text-white/30 focus:border-[#E25B13]/55"
             />
           </div>
 
@@ -104,7 +101,7 @@ export function LoginPage() {
             </label>
             <div
               className={`relative flex h-[46px] w-full items-center rounded-[12px] border bg-white/[0.06] px-4 ${
-                error ? 'border-[#FF6B5E]/70' : 'border-white/[0.08] focus-within:border-[#F0A04B]/55'
+                error ? 'border-[#FF6B5E]/70' : 'border-white/[0.08] focus-within:border-[#E25B13]/55'
               }`}
             >
               <input
@@ -138,7 +135,7 @@ export function LoginPage() {
             <button
               type="submit"
               disabled={login.isPending}
-              className="flex h-[46px] w-full items-center justify-center rounded-[23px] bg-white text-[15px] font-semibold text-[#0A0A0B] transition hover:bg-white/92 disabled:opacity-60"
+              className="flex h-[46px] w-full items-center justify-center rounded-[23px] bg-white text-[15px] font-semibold text-[#141110] transition hover:bg-white/92 disabled:opacity-60"
             >
               {login.isPending ? 'Signing In…' : 'Sign In'}
             </button>
