@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { Check, Info, Play, Plus } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { formatRemaining, formatRuntime } from '@/api/types';
+import { formatRemaining } from '@/api/types';
 import type { HeroItem } from '@/api/types';
 import { FormatStrip, RatingsStrip } from '@/components/FormatLogos';
 import { HeroTitle } from '@/components/HeroTitle';
@@ -62,6 +62,7 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
             art={item.art}
             variant="backdrop"
             objectPosition="center 25%"
+            loading={i === active ? 'eager' : 'lazy'}
           />
         </div>
       ))}
@@ -104,11 +105,6 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
   const resume = hero.resume && hero.resume.durationSeconds > 0 ? hero.resume : undefined;
   const ratio = resume ? resume.positionSeconds / resume.durationSeconds : 0;
 
-  const eyebrow =
-    hero.type === 'show'
-      ? `Series · ${hero.seasonCount ?? 1} ${(hero.seasonCount ?? 1) === 1 ? 'season' : 'seasons'} · ${hero.year}`
-      : `Movie · ${hero.year} · ${formatRuntime(hero.runtimeMinutes)}`;
-
   const progressLabel = resume
     ? [
         resume.seasonNumber !== undefined && resume.episodeNumber !== undefined
@@ -122,10 +118,7 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
 
   return (
     <div className="caramel-hero-in flex max-w-[600px] flex-col items-start">
-      <p className="text-[12px] font-semibold tracking-[0.12em] text-white/70 uppercase">
-        {eyebrow}
-      </p>
-
+      {/* No "Movie · year · runtime" line: the space goes to a bigger logo (asked 7/12). */}
       <HeroTitle title={hero.title} logoUrl={getMediaLogoUrl(hero)} size="home" />
 
       <div className="mt-[26px]">

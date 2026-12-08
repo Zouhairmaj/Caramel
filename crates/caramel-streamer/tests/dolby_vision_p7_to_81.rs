@@ -430,6 +430,19 @@ fn hls_session_converts_dv_p7_mkv_to_p81_on_the_fly() {
     assert_eq!(dvvc[3] & 0x07, 0b101);
     assert_eq!(dvvc[4] >> 4, 1);
 
+    // The master playlist announces what the converted stream is: base HEVC in CODECS and
+    // Dolby Vision 8.1 in SUPPLEMENTAL-CODECS, so a player picks the Dolby Vision decoder
+    // when it has one and the HDR10 base layer otherwise.
+    let dv_level = ((dvvc[2] & 0x01) << 5) | (dvvc[3] >> 3);
+    let master = session.build_master_playlist("media.m3u8");
+    assert!(
+        master.contains(&format!(
+            ",SUPPLEMENTAL-CODECS=\"dvh1.08.{dv_level:02}/db1p\",VIDEO-RANGE=PQ"
+        )),
+        "master playlist must announce Dolby Vision 8.1: {master}"
+    );
+    assert!(master.contains("CODECS=\"hvc1."), "{master}");
+
     let seg_0 = session
         .generate_media_segment(0)
         .expect("seg_0.m4s generation must succeed");
@@ -449,4 +462,10 @@ fn hls_session_converts_dv_p7_mkv_to_p81_on_the_fly() {
     let dvcc = find_isobmff_box_payload(&init_p7, b"dvcC")
         .expect("passthrough init.mp4 must keep dvcC box");
     assert_eq!((dvcc[2] >> 1) & 0x7F, 7);
+    // Profile 7 is not a cross-compatible stream: nothing is announced for it.
+    assert!(
+        !passthrough
+            .build_master_playlist("media.m3u8")
+            .contains("SUPPLEMENTAL-CODECS")
+    );
 }

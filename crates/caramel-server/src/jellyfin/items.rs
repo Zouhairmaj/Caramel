@@ -151,8 +151,11 @@ struct Catalog<'s> {
     state: &'s AppState,
     server_id: String,
     progress: ProgressMap,
+    show_night_mode_tracks: bool,
     /// TV hierarchy, loaded once per request when needed.
     tv: Option<Tv>,
+    /// Genres of every movie and series, loaded once per request when needed.
+    genres: Option<HashMap<Uuid, Vec<String>>>,
 }
 
 impl<'s> Catalog<'s> {
@@ -164,12 +167,106 @@ impl<'s> Catalog<'s> {
             .into_iter()
             .map(|p| (p.media_item_id, p))
             .collect();
+        let show_night_mode_tracks = state
+            .db
+            .get_user_by_id(user_id)
+            .await?
+            .is_none_or(|u| u.show_night_mode_tracks);
         Ok(Self {
             state,
             server_id: server_id(state),
             progress,
+            show_night_mode_tracks,
             tv: None,
+            genres: None,
         })
+    }
+
+    async fn ensure_genres(&mut self) -> ApiResult<&HashMap<Uuid, Vec<String>>> {
+        if self.genres.is_none() {
+            self.genres = Some(self.state.db.list_all_media_genres().await?);
+        }
+        Ok(self.genres.get_or_insert_default())
+    }
+
+    /// Keep the items that have one of the genres named in `Genres` (names separated by
+    /// `|`) or in `GenreIds` (ids of `/Genres` items), as Jellyfin does.
+    async fn retain_genres(&mut self, items: &mut Vec<MediaItem>, q: &JfQuery) -> ApiResult<()> {
+        let names: Vec<String> = q
+            .get("genres")
+            .map(|raw| {
+                raw.split('|')
+                    .map(|g| g.trim().to_lowercase())
+                    .filter(|g| !g.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ids: Vec<String> = q
+            .get("genreids")
+            .map(|raw| {
+                raw.split([',', '|'])
+                    .map(|id| id.trim().replace('-', "").to_lowercase())
+                    .filter(|id| !id.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() && ids.is_empty() {
+            // No genre asked for (`Genres=|` included): no filter, as in Jellyfin.
+            return Ok(());
+        }
+        let genres = self.ensure_genres().await?;
+        items.retain(|item| {
+            genres.get(&item.id).is_some_and(|own| {
+                own.iter().any(|g| {
+                    names.contains(&g.to_lowercase()) || ids.contains(&super::extras::genre_id(g))
+                })
+            })
+        });
+        Ok(())
+    }
+
+    /// Keep the items with an audio (`AudioLanguages`) or subtitle (`SubtitleLanguages`)
+    /// track in one of the languages asked for (comma-separated codes, compared as stored
+    /// in the files, as Jellyfin 12.4 does: `fre` does not match `fra`). A series or a
+    /// season matches when one of its episodes does.
+    async fn retain_languages(&mut self, items: &mut Vec<MediaItem>, q: &JfQuery) -> ApiResult<()> {
+        for (key, kind) in [
+            ("audiolanguages", "audio"),
+            ("subtitlelanguages", "subtitle"),
+        ] {
+            let wanted: Vec<String> = q
+                .get(key)
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|c| c.trim().to_lowercase())
+                        .filter(|c| !c.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if wanted.is_empty() {
+                continue;
+            }
+            let by_item = self.state.db.list_item_track_languages(kind).await?;
+            let matches = |id: &Uuid| {
+                by_item
+                    .get(id)
+                    .is_some_and(|langs| langs.iter().any(|l| wanted.contains(l)))
+            };
+            if items
+                .iter()
+                .any(|i| matches!(i.kind, MediaKind::Series | MediaKind::Season))
+            {
+                self.ensure_tv().await?;
+            }
+            let tv = self.tv.as_ref();
+            items.retain(|item| match item.kind {
+                MediaKind::Movie | MediaKind::Episode => matches(&item.id),
+                MediaKind::Series | MediaKind::Season => {
+                    tv.is_some_and(|tv| tv.episode_ids_under(item.id).iter().any(&matches))
+                }
+            });
+        }
+        Ok(())
     }
 
     async fn ensure_tv(&mut self) -> ApiResult<&Tv> {
@@ -262,6 +359,22 @@ impl<'s> Catalog<'s> {
         detail: bool,
         sources: bool,
     ) -> ApiResult<BaseItemDto> {
+        let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
+        let loaded = if playable && (detail || sources) {
+            Some(load_media(self.state, item.id).await?)
+        } else {
+            None
+        };
+        let media = loaded.as_ref().map(|(f, t)| (&f[..], &t[..]));
+        self.dto_with_media(item, detail, media).await
+    }
+
+    async fn dto_with_media(
+        &mut self,
+        item: &MediaItem,
+        detail: bool,
+        media: Option<(&[MediaFile], &[MediaTrack])>,
+    ) -> ApiResult<BaseItemDto> {
         let mut season = None;
         let mut series = None;
         let mut child_count = None;
@@ -298,15 +411,19 @@ impl<'s> Catalog<'s> {
             }
         }
 
-        let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
-        let (files, tracks) = if playable && (detail || sources) {
-            load_media(self.state, item.id).await?
-        } else {
-            (Vec::new(), Vec::new())
-        };
         // Cast only on item details: in lists it would cost one query per item.
         let credits: Vec<PersonCredit> = if detail {
             self.state.db.list_media_credits(item.id).await?
+        } else {
+            Vec::new()
+        };
+
+        let genres: Vec<String> = if matches!(item.kind, MediaKind::Movie | MediaKind::Series) {
+            self.ensure_genres()
+                .await?
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -320,15 +437,56 @@ impl<'s> Catalog<'s> {
             child_count,
             unplayed_count,
             episode_count,
-            media: (playable && (detail || sources)).then_some((&files[..], &tracks[..])),
+            media,
             credits: detail.then_some(&credits[..]),
+            genres: &genres,
+            show_night_mode_tracks: self.show_night_mode_tracks,
         }))
     }
 
     async fn dtos(&mut self, items: &[MediaItem], sources: bool) -> ApiResult<Vec<BaseItemDto>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (files_by_item, tracks_by_file) = if sources {
+            let playable_ids: Vec<Uuid> = items
+                .iter()
+                .filter(|item| matches!(item.kind, MediaKind::Movie | MediaKind::Episode))
+                .map(|item| item.id)
+                .collect();
+            let files_by_item = self
+                .state
+                .db
+                .list_media_files_for_items(&playable_ids)
+                .await?;
+            let file_ids: Vec<Uuid> = files_by_item
+                .values()
+                .flat_map(|files| files.iter().map(|f| f.id))
+                .collect();
+            let tracks_by_file = self.state.db.list_media_tracks_for_files(&file_ids).await?;
+            (files_by_item, tracks_by_file)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            out.push(self.dto(item, false, sources).await?);
+            let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
+            if sources && playable {
+                let files = files_by_item.get(&item.id).map_or(&[][..], Vec::as_slice);
+                let mut tracks = Vec::new();
+                for file in files {
+                    if let Some(file_tracks) = tracks_by_file.get(&file.id) {
+                        tracks.extend(file_tracks.iter().cloned());
+                    }
+                }
+                out.push(
+                    self.dto_with_media(item, false, Some((files, &tracks)))
+                        .await?,
+                );
+            } else {
+                out.push(self.dto_with_media(item, false, None).await?);
+            }
         }
         Ok(out)
     }
@@ -406,7 +564,7 @@ fn sort_items(items: &mut [MediaItem], q: &JfQuery, catalog: &Catalog<'_>) {
     }
 }
 
-/// Filters Caramel cannot honour (favorites, people, genres…) yield an empty result
+/// Filters Caramel cannot honour (favorites, people, studios…) yield an empty result
 /// rather than an unfiltered list.
 fn has_unsupported_filter(q: &JfQuery) -> bool {
     let filters = q.list("filters");
@@ -417,8 +575,6 @@ fn has_unsupported_filter(q: &JfQuery) -> bool {
         || [
             "personids",
             "person",
-            "genres",
-            "genreids",
             "studioids",
             "studios",
             "tags",
@@ -545,6 +701,42 @@ async fn query_items(
         items.retain(|i| kinds.contains(&i.kind));
     }
 
+    if let Some(raw_years) = q.get("years") {
+        let years: Vec<i32> = raw_years
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i32>().ok())
+            .collect();
+        if !years.is_empty() {
+            items.retain(|i| i.year.is_some_and(|y| years.contains(&y)));
+        }
+    }
+
+    catalog.retain_genres(&mut items, q).await?;
+    catalog.retain_languages(&mut items, q).await?;
+
+    if let Some(prefix) = q.get("namestartswith").filter(|s| !s.is_empty()) {
+        let prefix = prefix.to_lowercase();
+        items.retain(|i| {
+            i.sort_title.to_lowercase().starts_with(&prefix)
+                || i.title.to_lowercase().starts_with(&prefix)
+        });
+    }
+
+    if let Some(floor) = q.get("namestartswithorgreater").filter(|s| !s.is_empty()) {
+        let floor = floor.to_lowercase();
+        items.retain(|i| i.sort_title.to_lowercase() >= floor);
+    }
+
+    if let Some(raw_exclude) = q.get("excludeitemids") {
+        let excluded: std::collections::HashSet<Uuid> = raw_exclude
+            .split(',')
+            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+            .collect();
+        if !excluded.is_empty() {
+            items.retain(|i| !excluded.contains(&i.id));
+        }
+    }
+
     let filters = q.list("filters");
     let only_played = filters.iter().any(|f| f == "isplayed") || q.bool("isplayed") == Some(true);
     let only_unplayed =
@@ -600,15 +792,15 @@ pub async fn user_items(
 
 async fn views_impl(state: &AppState) -> ApiResult<QueryResult<BaseItemDto>> {
     let sid = server_id(state);
-    let mut out = Vec::new();
-    for library in state.db.list_libraries().await? {
-        let count = state.db.count_library_media_items(library.id).await?;
-        out.push(build_view(
-            &sid,
-            &library,
-            i32::try_from(count).unwrap_or(i32::MAX),
-        ));
-    }
+    let libraries = state.db.list_libraries().await?;
+    let counts = state.db.count_top_level_media_by_library().await?;
+    let out: Vec<BaseItemDto> = libraries
+        .iter()
+        .map(|library| {
+            let count = counts.get(&library.id).copied().unwrap_or(0);
+            build_view(&sid, library, i32::try_from(count).unwrap_or(i32::MAX))
+        })
+        .collect();
     let total = out.len();
     Ok(QueryResult {
         items: out,
@@ -665,7 +857,13 @@ async fn item_impl(state: &AppState, user_id: Uuid, raw_id: &str) -> ApiResult<B
     let id = parse_id(raw_id)?;
     if let Some(item) = state.db.get_media_item(id).await? {
         let mut catalog = Catalog::load(state, user_id).await?;
-        return catalog.dto(&item, true, true).await;
+        let dto = catalog.dto(&item, true, true).await?;
+        if matches!(item.kind, MediaKind::Movie | MediaKind::Episode)
+            && let Some(path) = dto.path.as_deref()
+        {
+            state.prewake.trigger(path);
+        }
+        return Ok(dto);
     }
     if let Some(library) = state.db.get_library(id).await? {
         let count = state.db.count_library_media_items(library.id).await?;

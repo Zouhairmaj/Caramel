@@ -308,9 +308,11 @@ for (const sc of all) {
     problem(label, `content type ${car.type || 'none'}, Jellyfin sends ${jf.type || 'none'}`);
 
   if (!sc.caramelStatus && car.json !== undefined && car.status < 400) {
-    const op = operationFor(sc.method, (sc.specPath ?? sc.path).replace(/\{\w+\}/g, 'x'));
+    // `notInSpec`: a route the reference server still answers but hides from its OpenAPI
+    // description (deprecated in Jellyfin 12): compared with Jellyfin's answer only.
+    const op = sc.notInSpec ? null : operationFor(sc.method, (sc.specPath ?? sc.path).replace(/\{\w+\}/g, 'x'));
     const schema = responseSchema(op?.op, car.status);
-    if (!op) problem(label, 'this path is not in the OpenAPI spec');
+    if (!op && !sc.notInSpec) problem(label, 'this path is not in the OpenAPI spec');
     else if (schema) {
       const bad = [];
       validate(car.json, schema, '$', bad);

@@ -3,20 +3,30 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
-use axum::response::Response;
-use caramel_core::{MediaItem, MediaKind, WatchProgress};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, WatchProgress};
+use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
+use caramel_streamer::remux::hls::{
+    MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
+};
 use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::auth::{JellyfinUser, percent_decode};
+use super::auth::{JellyfinUser, extract_jellyfin_token, percent_decode};
 use super::dto::{MediaSourceDto, TICKS_PER_SECOND, UserItemDataDto, jf_id, order_files};
 use super::items::load_media;
 use super::parse_id;
+use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticket};
 use crate::error::{ApiError, ApiResult};
+use crate::playback::{
+    NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_dts_audio_codec,
+    is_hls_container, is_mp4_container, is_truehd_audio_codec, supports_night_mode_track,
+};
+use crate::routes::hls::is_truthy_query;
 use crate::routes::stream::stream_impl;
-use crate::state::AppState;
+use crate::state::{AppState, DvHlsMode};
 
 /// Like Jellyfin, an item is marked played once a report is past 90 % of its duration.
 const PLAYED_PERCENT: i64 = 90;
@@ -40,20 +50,357 @@ fn body_field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
         .map(|(_, v)| v)
 }
 
-/// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item, Direct Play only.
+/// Inspect `DeviceProfile.CodecProfiles` in a Jellyfin `PlaybackInfo` body to determine
+/// whether the client explicitly rejects Dolby Vision Profile 7 (`DOVIWithEL`).
+///
+/// Android TV (`deviceProfile.kt`) and Wholphin (`WholphinVideoRangeType.kt`) populate HEVC
+/// `VideoRangeType` conditions from Android's `MediaCodecList`:
+/// - `Condition: "NotEquals"` with `DOVIWithEL` / `DOVIWithELHDR10Plus` / `DOVI` in `Value`
+/// - or `Condition: "EqualsAny"` / `"Equals"` omitting `DOVIWithEL`
+///
+/// Clients that send no `DeviceProfile` or no HEVC `VideoRangeType` restriction (e.g. Infuse,
+/// Nvidia Shield Pro with EL support) return `false` and keep Direct Play.
+pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
+    let Some(profile) = body_field(body, "DeviceProfile") else {
+        return false;
+    };
+    let Some(codec_profiles) = body_field(profile, "CodecProfiles").and_then(Value::as_array)
+    else {
+        return false;
+    };
+
+    for cp in codec_profiles {
+        let is_video = body_field(cp, "Type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("video"));
+        if !is_video {
+            continue;
+        }
+
+        let matches_hevc = match body_field(cp, "Codec").and_then(Value::as_str) {
+            None | Some("") => true,
+            Some(codecs) => codecs.split(',').any(|c| {
+                let c = c.trim();
+                c.eq_ignore_ascii_case("hevc") || c.eq_ignore_ascii_case("h265")
+            }),
+        };
+        if !matches_hevc {
+            continue;
+        }
+
+        let Some(conditions) = body_field(cp, "Conditions").and_then(Value::as_array) else {
+            continue;
+        };
+
+        for cond in conditions {
+            let is_range_type = body_field(cond, "Property")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case("VideoRangeType"));
+            if !is_range_type {
+                continue;
+            }
+            let Some(op) = body_field(cond, "Condition").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(raw_val) = body_field(cond, "Value").and_then(Value::as_str) else {
+                continue;
+            };
+            let tokens: Vec<&str> = raw_val
+                .split('|')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            let has_el = tokens.iter().any(|t| {
+                t.eq_ignore_ascii_case("DOVIWithEL")
+                    || t.eq_ignore_ascii_case("DOVIWithELHDR10Plus")
+            });
+            let has_generic_dovi = tokens.iter().any(|t| t.eq_ignore_ascii_case("DOVI"));
+
+            if op.eq_ignore_ascii_case("NotEquals") && (has_el || has_generic_dovi) {
+                return true;
+            }
+            if (op.eq_ignore_ascii_case("EqualsAny") || op.eq_ignore_ascii_case("Equals"))
+                && !tokens.is_empty()
+                && !has_el
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Query added to the HLS `TranscodingUrl` of an HDR10+ film served as Dolby Vision 8.1.
+const HDR10PLUS_TO_DV_QUERY: &str = "&dv=hdr10plus";
+
+/// Query added to the HLS `TranscodingUrl` of a Dolby Vision film (P7 or P8.1) stripped to
+/// clean HDR10 for clients that support HDR10 but not Dolby Vision (`CAR-87`).
+const HDR10_FALLBACK_QUERY: &str = "&dv=hdr10";
+
+/// Query added to the HLS `TranscodingUrl` of a DTS-HD MA / DTS:X film stripped on the fly to
+/// pure DTS 5.1 Core (`dtsc`) for TVs / soundbars that support `dts` without `dtshd` (`CAR-88`).
+const DTS_CORE_QUERY: &str = "&dts_core=1";
+
+/// Query added to the HLS `TranscodingUrl` when Caramel transcodes audio on the fly for a TV or
+/// browser (Apple TV, Safari, Samsung Tizen, LG webOS, Roku) whose `DeviceProfile` supports `aac`
+/// without `opus`.
+const AAC_AUDIO_CODEC_QUERY: &str = "&audio_codec=aac";
+
+/// Whether a Jellyfin `DeviceProfile` lists `aac` in its HLS / video `TranscodingProfiles` or
+/// `DirectPlayProfiles` WITHOUT `opus` — typical of Apple TV, Safari, Samsung Tizen, LG webOS,
+/// and Roku clients that cannot play Opus-in-HLS.
+///
+/// Clients that send no `DeviceProfile`, list `opus`, or leave `AudioCodec` unrestricted return
+/// `false` and keep the default Opus output.
+pub(crate) fn device_profile_prefers_aac_over_opus(body: &Value) -> bool {
+    let Some(profile) = body_field(body, "DeviceProfile") else {
+        return false;
+    };
+
+    // Inspect a profile array (`TranscodingProfiles` or `DirectPlayProfiles`) for video entries.
+    // Returns `Some(true)` if `aac` is declared without `opus`, `Some(false)` if `opus` is
+    // declared or `AudioCodec` is unrestricted, or `None` if no video entries with codecs existed.
+    let inspect = |array_key: &str| -> Option<bool> {
+        let entries = body_field(profile, array_key).and_then(Value::as_array)?;
+        let mut saw_video = false;
+        let mut supports_aac = false;
+        let mut supports_opus = false;
+        for entry in entries {
+            let is_video = match body_field(entry, "Type").and_then(Value::as_str) {
+                None => true,
+                Some(t) => t.eq_ignore_ascii_case("video"),
+            };
+            if !is_video {
+                continue;
+            }
+            saw_video = true;
+            let Some(raw_codecs) = body_field(entry, "AudioCodec")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                // Empty/omitted AudioCodec means unrestricted.
+                return Some(false);
+            };
+            for token in raw_codecs
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let c = token.to_ascii_lowercase();
+                match c.as_str() {
+                    "aac" | "mp4a" | "aac-lc" => supports_aac = true,
+                    "opus" => supports_opus = true,
+                    _ => {}
+                }
+            }
+        }
+        saw_video.then_some(supports_aac && !supports_opus)
+    };
+
+    if let Some(res) = inspect("TranscodingProfiles") {
+        return res;
+    }
+    inspect("DirectPlayProfiles").unwrap_or(false)
+}
+
+/// Whether a Jellyfin `DeviceProfile` declares support for standard `dts` in its
+/// `DirectPlayProfiles` WITHOUT `dtshd` / `dts-hd` / `dca-hd` / `dtsx` (`CAR-88`).
+///
+/// Clients that send no `DeviceProfile`, no `DirectPlayProfiles`, an unrestricted (empty/omitted)
+/// `AudioCodec`, or explicitly list `dtshd`/`dts-hd`/`dca-hd`/`dtsx` return `false` and keep
+/// Direct Play intact. Clients that do not list `dts` at all also return `false`.
+pub(crate) fn device_profile_wants_dts_core(body: &Value) -> bool {
+    let Some(profile) = body_field(body, "DeviceProfile") else {
+        return false;
+    };
+    let Some(direct_play_profiles) =
+        body_field(profile, "DirectPlayProfiles").and_then(Value::as_array)
+    else {
+        return false;
+    };
+
+    let mut saw_video_profile = false;
+    let mut supports_dts = false;
+    let mut supports_dts_hd = false;
+
+    for dp in direct_play_profiles {
+        let is_video = match body_field(dp, "Type").and_then(Value::as_str) {
+            None => true,
+            Some(t) => t.eq_ignore_ascii_case("video"),
+        };
+        if !is_video {
+            continue;
+        }
+        saw_video_profile = true;
+
+        let Some(raw_codecs) = body_field(dp, "AudioCodec")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            // An empty/omitted AudioCodec allows all audio codecs (including DTS-HD MA).
+            return false;
+        };
+
+        for token in raw_codecs
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let c = token.to_ascii_lowercase();
+            match c.as_str() {
+                "dts" | "dca" | "dtsc" => supports_dts = true,
+                "dtshd" | "dts-hd" | "dts_hd" | "dca-hd" | "dtshdma" | "dts-hd ma"
+                | "dts-hd hra" | "dtsx" | "dts:x" | "dts-x" => supports_dts_hd = true,
+                _ => {}
+            }
+        }
+    }
+
+    saw_video_profile && supports_dts && !supports_dts_hd
+}
+
+/// The HEVC `VideoRangeType` conditions of a `DeviceProfile`: `(operator, values)` pairs.
+fn hevc_video_range_conditions(body: &Value) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    let Some(codec_profiles) = body_field(body, "DeviceProfile")
+        .and_then(|profile| body_field(profile, "CodecProfiles"))
+        .and_then(Value::as_array)
+    else {
+        return out;
+    };
+    for cp in codec_profiles {
+        let is_video = body_field(cp, "Type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("video"));
+        let matches_hevc = match body_field(cp, "Codec").and_then(Value::as_str) {
+            None | Some("") => true,
+            Some(codecs) => codecs.split(',').any(|c| {
+                let c = c.trim();
+                c.eq_ignore_ascii_case("hevc") || c.eq_ignore_ascii_case("h265")
+            }),
+        };
+        if !is_video || !matches_hevc {
+            continue;
+        }
+        let Some(conditions) = body_field(cp, "Conditions").and_then(Value::as_array) else {
+            continue;
+        };
+        for cond in conditions {
+            let is_range_type = body_field(cond, "Property")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case("VideoRangeType"));
+            let op = body_field(cond, "Condition").and_then(Value::as_str);
+            let value = body_field(cond, "Value").and_then(Value::as_str);
+            if let (true, Some(op), Some(value)) = (is_range_type, op, value) {
+                let tokens = value
+                    .split('|')
+                    .map(|t| t.trim().to_ascii_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                out.push((op.to_ascii_lowercase(), tokens));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the client's `DeviceProfile` says its screen decodes Dolby Vision (HDR10-compatible,
+/// profile 8) but not HDR10+ — the case of Sony and other Dolby Vision-only televisions. Such
+/// a client gets an HDR10+ film as Dolby Vision 8.1 generated on the fly, instead of plain
+/// HDR10 without the dynamic metadata.
+///
+/// Jellyfin for Android TV and Wholphin list what the device cannot play (`NotEquals`): the
+/// answer is yes when `HDR10Plus` is in that list and `DOVI` / `DOVIWithHDR10` are not.
+/// Clients that list what they can play (`EqualsAny`) must name `DOVIWithHDR10` and leave
+/// `HDR10Plus` out. The Jellyfin web client (LG webOS included) always names `HDR10Plus`
+/// when it plays HDR10, so it never matches. No `DeviceProfile` or no condition: `false`.
+pub(crate) fn device_profile_wants_hdr10plus_as_dv(body: &Value) -> bool {
+    let conditions = hevc_video_range_conditions(body);
+    let has = |tokens: &[String], name: &str| tokens.iter().any(|t| t == name);
+    let mut wanted = false;
+    for (op, tokens) in &conditions {
+        let hdr10_plus = has(tokens, "hdr10plus");
+        let dolby_vision = has(tokens, "dovi") || has(tokens, "doviwithhdr10");
+        match op.as_str() {
+            "notequals" => {
+                if dolby_vision {
+                    return false;
+                }
+                wanted |= hdr10_plus;
+            }
+            "equalsany" | "equals" => {
+                if hdr10_plus || !has(tokens, "doviwithhdr10") {
+                    return false;
+                }
+                wanted = true;
+            }
+            _ => {}
+        }
+    }
+    wanted
+}
+
+/// Whether the client's `DeviceProfile` explicitly declares HEVC `VideoRangeType` support for
+/// `HDR10` while rejecting/omitting all `DOVI*` ranges (`CAR-87`).
+///
+/// - Allow-list (`EqualsAny` / `Equals`, e.g. `"SDR|HDR10|HLG"`): `true` when `HDR10` is listed
+///   and no `DOVI*` range is listed.
+/// - Deny-list (`NotEquals`, e.g. Android TV without Dolby Vision): `true` when `DOVI` or
+///   `DOVIWithHDR10` is rejected and `HDR10` is not rejected.
+/// - Clients that send no `DeviceProfile` or no HEVC `VideoRangeType` condition (e.g. Infuse)
+///   return `false` and keep Direct Play.
+pub(crate) fn device_profile_wants_hdr10_fallback(body: &Value) -> bool {
+    let conditions = hevc_video_range_conditions(body);
+    let has = |tokens: &[String], name: &str| tokens.iter().any(|t| t == name);
+    let mut wanted = false;
+    for (op, tokens) in &conditions {
+        match op.as_str() {
+            "notequals" => {
+                if has(tokens, "hdr10") {
+                    return false;
+                }
+                if has(tokens, "dovi") || has(tokens, "doviwithhdr10") {
+                    wanted = true;
+                }
+            }
+            "equalsany" | "equals" => {
+                let supports_hdr10 = has(tokens, "hdr10");
+                let supports_any_dovi = tokens.iter().any(|t| t.starts_with("dovi"));
+                if !supports_hdr10 || supports_any_dovi {
+                    return false;
+                }
+                wanted = true;
+            }
+            _ => {}
+        }
+    }
+    wanted
+}
+
+/// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item: Direct Play, or the
+/// HLS remux for a Dolby Vision Profile 7 file the client cannot decode.
 pub async fn playback_info(
     State(state): State<AppState>,
-    JellyfinUser(_user): JellyfinUser,
+    JellyfinUser(user): JellyfinUser,
     AxumPath(id): AxumPath<String>,
     uri: Uri,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let item_id = parse_id(&id)?;
-    let item = state
-        .db
-        .get_media_item(item_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("item not found"))?;
+    let Some(item) = state.db.get_media_item(item_id).await? else {
+        // A library has nothing to play: Jellyfin 12.4 answers 400 (checked).
+        if state.db.get_library(item_id).await?.is_some() {
+            return Err(ApiError::bad_request("item has no media sources"));
+        }
+        return Err(ApiError::not_found("item not found"));
+    };
+    // Nor has a series or a season: 400 too in Jellyfin 12.4 (checked).
+    if matches!(item.kind, MediaKind::Series | MediaKind::Season) {
+        return Err(ApiError::bad_request("item has no media sources"));
+    }
     let (files, tracks) = load_media(&state, item.id).await?;
 
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -65,10 +412,152 @@ pub async fn playback_info(
         })
         .and_then(|raw| Uuid::parse_str(&raw).ok());
 
+    let stream_ticket = issue_stream_ticket(&state, item.id, &user).await?;
+    let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
+    let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);
+    let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
+    let wants_dts_core = device_profile_wants_dts_core(&body);
+    let prefers_aac_audio = device_profile_prefers_aac_over_opus(&body);
+    let requested_audio_index: Option<i32> = query_value(&uri, "AudioStreamIndex")
+        .and_then(|s| s.parse::<i32>().ok())
+        .or_else(|| {
+            body_field(&body, "AudioStreamIndex")
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+        });
+
     let sources: Vec<MediaSourceDto> = order_files(&files, &tracks)
         .into_iter()
         .filter(|f| wanted.is_none_or(|w| w == f.id))
-        .map(|f| MediaSourceDto::from_file(&item, f, &tracks))
+        .map(|f| {
+            let mut dto = MediaSourceDto::from_file_with_night_mode(
+                &item,
+                f,
+                &tracks,
+                user.show_night_mode_tracks,
+            );
+            // Jellyfin Android TV and Wholphin hand `getVideoStreamUrl(tag = source.eTag)` to
+            // ExoPlayer without auth headers; signing `ETag` authorizes that item stream safely.
+            dto.e_tag.clone_from(&stream_ticket);
+
+            let is_mkv = is_hls_container(f);
+            let is_remux_container = is_mkv || is_mp4_container(f);
+            let is_dv_p7 = tracks.iter().any(|t| {
+                t.media_file_id == f.id && t.kind == TrackKind::Video && t.dv_profile == Some(7)
+            });
+            // Dolby Vision profiles with an HDR10 base layer (Profile 7 `DOVIWithEL` and
+            // Profile 8.1 `DOVIWithHDR10`) can be cleanly stripped to pure HDR10 without
+            // re-encoding. Profile 5 uses IPTPQc2 and has no HDR10 base layer.
+            let has_dv_hdr10_base = tracks.iter().any(|t| {
+                t.media_file_id == f.id
+                    && t.kind == TrackKind::Video
+                    && matches!(t.dv_profile, Some(7 | 8))
+            });
+            // The remux copies one audio track; a file whose only audio it cannot copy
+            // (TrueHD, DTS without dts_core) would play silent, so that one stays on Direct Play.
+            let primary_audio = default_audio_track(f.id, &tracks);
+            let extract_dts_core =
+                wants_dts_core && primary_audio.is_some_and(|t| is_dts_audio_codec(&t.codec));
+            let remux_audio = if extract_dts_core {
+                primary_audio
+            } else {
+                hls_audio_track(f.id, &tracks)
+            };
+            let has_audio = tracks
+                .iter()
+                .any(|t| t.media_file_id == f.id && t.kind == TrackKind::Audio);
+            // Virtual Night Mode track (`CAR-89`): if the client selected `AudioStreamIndex >= 1000`
+            // matching an eligible AC-3 / E-AC-3 track, map back to the real track and route to
+            // pure-Rust HLS with `&audio_track={real}&night=1` (zero video transcode).
+            let night_mode_real_track = requested_audio_index
+                .filter(|&idx| idx >= NIGHT_MODE_STREAM_INDEX_OFFSET)
+                .and_then(|idx| {
+                    let real_idx = idx - NIGHT_MODE_STREAM_INDEX_OFFSET;
+                    tracks.iter().find(|t| {
+                        t.media_file_id == f.id
+                            && t.stream_index == real_idx
+                            && supports_night_mode_track(t)
+                    })
+                });
+            // An HDR10+ film (HEVC, no Dolby Vision of its own) for a Dolby Vision screen that
+            // cannot read HDR10+: the remux adds a Dolby Vision 8.1 RPU to every frame.
+            let is_hdr10plus = tracks.iter().any(|t| {
+                t.media_file_id == f.id
+                    && t.kind == TrackKind::Video
+                    && t.hdr_format == Some(HdrFormat::Hdr10Plus)
+                    && t.dv_profile.is_none()
+                    && matches!(t.codec.to_ascii_lowercase().as_str(), "hevc" | "h265")
+            });
+            let strip_to_hdr10 = wants_hdr10_fallback && has_dv_hdr10_base;
+            let convert_p7 = !strip_to_hdr10 && rejects_dv_p7 && is_dv_p7;
+            let convert_hdr10plus = wants_hdr10plus_as_dv && is_hdr10plus;
+            let needs_dv_remux = (strip_to_hdr10 || convert_p7 || convert_hdr10plus)
+                && is_mkv
+                && (remux_audio.is_some() || !has_audio);
+            let needs_dts_remux =
+                extract_dts_core && is_mkv && (remux_audio.is_some() || !has_audio);
+            let needs_night_remux = night_mode_real_track.is_some() && is_remux_container;
+            if needs_dv_remux || needs_dts_remux || needs_night_remux {
+                // Serve our zero-video-transcode pure-Rust CMAF/HLS remux (clean HDR10 RPU strip,
+                // DV P7 -> 8.1 + L5 sanitize, HDR10+ -> DV 8.1, DTS Core EXSS strip, and/or Night
+                // Mode Opus 2.0 DSP) instead of raw Direct Play.
+                //
+                // Announced exactly as Jellyfin 10.11 announces an HLS stream
+                // (`MediaInfoHelper.SetDeviceSpecificData`): no Direct Play, no Direct Stream,
+                // transcoding with a `TranscodingUrl`. Jellyfin never pairs
+                // `SupportsDirectStream` with an HLS URL, and Jellyfin for Android TV cannot
+                // play that pair: it treats the stream as a file, fails to find the audio
+                // track it wants among the HLS tracks and restarts playback, forever.
+                let dv_query = if needs_dv_remux {
+                    if strip_to_hdr10 {
+                        HDR10_FALLBACK_QUERY
+                    } else if convert_hdr10plus {
+                        HDR10PLUS_TO_DV_QUERY
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                };
+                let dts_query = if needs_dts_remux && night_mode_real_track.is_none() {
+                    DTS_CORE_QUERY
+                } else {
+                    ""
+                };
+                let night_query = night_mode_real_track
+                    .map(|t| format!("&audio_track={}&night=1", t.stream_index))
+                    .unwrap_or_default();
+                let transcodes_audio = night_mode_real_track.is_some()
+                    || (!extract_dts_core
+                        && remux_audio.is_some_and(|t| {
+                            is_dts_audio_codec(&t.codec) || is_truehd_audio_codec(&t.codec)
+                        }));
+                let audio_codec_query = if prefers_aac_audio && transcodes_audio {
+                    AAC_AUDIO_CODEC_QUERY
+                } else {
+                    ""
+                };
+                dto.supports_direct_play = false;
+                dto.supports_direct_stream = false;
+                dto.supports_transcoding = true;
+                dto.transcoding_url = Some(format!(
+                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{dv_query}{dts_query}{night_query}{audio_codec_query}",
+                    jf_id(item.id),
+                    jf_id(f.id),
+                ));
+                dto.transcoding_sub_protocol = "hls";
+                dto.transcoding_container = Some("mp4");
+                // The stream holds a single audio track: name it, as Jellyfin does, so the
+                // player shows the right one and does not try to switch to another.
+                if let Some(real_track) = night_mode_real_track {
+                    dto.default_audio_stream_index =
+                        Some(NIGHT_MODE_STREAM_INDEX_OFFSET + real_track.stream_index);
+                } else if let Some(audio) = remux_audio {
+                    dto.default_audio_stream_index = Some(audio.stream_index);
+                }
+            }
+            dto
+        })
         .collect();
     if sources.is_empty() {
         return Err(ApiError::not_found("no playable file for this item"));
@@ -111,26 +600,137 @@ async fn video_impl(
     stream_impl(state, target, headers, is_head).await
 }
 
+/// Authorize a `/Videos/{id}/stream` request via either a regular Jellyfin session token
+/// (headers or `api_key` query param) OR a per-item signed stream ticket passed in `?tag=…`
+/// (issued in `PlaybackInfo` as `MediaSource.ETag` for Android TV / Wholphin ExoPlayer).
+async fn authorize_video_stream(
+    state: &AppState,
+    id: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> ApiResult<()> {
+    if let Some(token) = extract_jellyfin_token(headers, uri.query()) {
+        resolve_session_user(state, &token).await?;
+        return Ok(());
+    }
+
+    if let Some(tag) = query_value(uri, "tag") {
+        let item_id = parse_id(id)?;
+        verify_stream_ticket(state, &tag, item_id).await?;
+        return Ok(());
+    }
+
+    Err(ApiError::unauthorized("authentication required"))
+}
+
 /// `GET /Videos/{id}/stream[.{container}]?Static=true&MediaSourceId=…`
 pub async fn video_stream(
     State(state): State<AppState>,
-    JellyfinUser(_user): JellyfinUser,
     AxumPath((id, file)): AxumPath<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    authorize_video_stream(&state, &id, &uri, &headers).await?;
     video_impl(&state, &id, &file, &uri, &headers, false).await
 }
 
 /// `HEAD /Videos/{id}/stream[.{container}]`
 pub async fn video_stream_head(
     State(state): State<AppState>,
-    JellyfinUser(_user): JellyfinUser,
     AxumPath((id, file)): AxumPath<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    authorize_video_stream(&state, &id, &uri, &headers).await?;
     video_impl(&state, &id, &file, &uri, &headers, true).await
+}
+
+/// `GET|HEAD /Videos/{id}/hls/{file}` — pure-Rust CMAF/HLS remux (used for DV Profile 7 → 8.1
+/// conversion on clients whose `DeviceProfile` excludes `DOVIWithEL`), authorized via either
+/// Jellyfin session token or signed `?tag=…` stream ticket propagated through the playlists.
+pub async fn video_hls(
+    State(state): State<AppState>,
+    AxumPath((id, file)): AxumPath<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    authorize_video_stream(&state, &id, &uri, &headers).await?;
+    let target = stream_target(&state, &id, &uri).await?;
+    // `dv=p81|cm29|hdr10|hdr10plus`, `dv_fix_l5=1`, `dv_cm29=1`, `night=1`, and `audio_track=N`
+    // come from the `TranscodingUrl` of `PlaybackInfo` or an explicit request and are carried by
+    // every playlist line below, so the whole playback stays in the same mode.
+    let dv_param = query_value(&uri, "dv");
+    let fix_l5 = is_truthy_query(query_value(&uri, "dv_fix_l5").as_deref());
+    let cm29 = is_truthy_query(query_value(&uri, "dv_cm29").as_deref());
+    let dts_core = is_truthy_query(query_value(&uri, "dts_core").as_deref());
+    let dv_mode = DvHlsMode::from_query(dv_param.as_deref(), fix_l5, cm29);
+    let night_mode = is_truthy_query(query_value(&uri, "night").as_deref());
+    let audio_to_opus = night_mode || query_value(&uri, "audio").as_deref() == Some("opus");
+    let audio_output_codec =
+        AudioOutputCodec::from_query(query_value(&uri, "audio_codec").as_deref())
+            .unwrap_or_default();
+    let audio_track = query_value(&uri, "audio_track").and_then(|s| s.parse::<u32>().ok());
+    let session = crate::routes::hls::resolve_or_open_session(
+        &state,
+        target,
+        audio_to_opus,
+        audio_output_codec,
+        night_mode,
+        audio_track,
+        dv_mode,
+        dts_core,
+    )
+    .await?;
+    let raw_query = uri.query().filter(|q| !q.is_empty());
+    let suffix = raw_query.map(|q| format!("?{q}")).unwrap_or_default();
+
+    match file.as_str() {
+        "master.m3u8" => {
+            let playlist = session.build_master_playlist(&format!("media.m3u8{suffix}"));
+            Ok(hls_playlist_response(playlist))
+        }
+        "media.m3u8" => {
+            let raw = session.build_media_playlist(&format!("init.mp4{suffix}"), "");
+            let playlist = if let Some(q) = raw_query {
+                raw.lines()
+                    .map(|line| {
+                        let base = line.split_once('?').map_or(line, |(b, _)| b);
+                        if !line.starts_with('#') && base.ends_with(".m4s") {
+                            format!("{base}?{q}")
+                        } else {
+                            line.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n"
+            } else {
+                raw
+            };
+            Ok(hls_playlist_response(playlist))
+        }
+        "init.mp4" => serve_hls_init_session(session)
+            .await
+            .map_err(crate::routes::hls::map_hls_error),
+        segment => {
+            let idx = crate::routes::hls::parse_segment_index(segment)?;
+            serve_hls_segment_session(session, idx)
+                .await
+                .map_err(crate::routes::hls::map_hls_error)
+        }
+    }
+}
+
+fn hls_playlist_response(playlist: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, MIME_HLS_PLAYLIST),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        playlist,
+    )
+        .into_response()
 }
 
 /// `GET /Items/{id}/Download` — the original file.
@@ -376,6 +976,8 @@ async fn set_played(
         } else {
             i32::try_from(episodes).unwrap_or(i32::MAX)
         });
+        // Jellyfin 12 also sends the share of episodes watched (checked on 12.4).
+        data.played_percentage = Some(if played && episodes > 0 { 100.0 } else { 0.0 });
     }
     Ok(Json(data))
 }

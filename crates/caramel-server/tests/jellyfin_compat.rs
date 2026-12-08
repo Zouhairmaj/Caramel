@@ -81,6 +81,8 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
         dv_profile: (kind == TrackKind::Video).then_some(8),
         channels: (kind == TrackKind::Audio).then_some(6),
         bitrate_bps: None,
+        atmos: false,
+        external_path: None,
     }
 }
 
@@ -457,7 +459,7 @@ async fn browse_libraries_and_shows() {
     let streams = source["MediaStreams"].as_array().unwrap();
     assert_eq!(streams[0]["Type"], "Video");
     assert_eq!(streams[0]["VideoRange"], "HDR");
-    assert_eq!(streams[0]["VideoRangeType"], "DOVI");
+    assert_eq!(streams[0]["VideoRangeType"], "DOVIWithHDR10");
     assert_eq!(streams[1]["Type"], "Audio");
     assert_eq!(streams[1]["Codec"], "eac3");
     assert_eq!(streams[1]["Channels"], 6);
@@ -921,7 +923,7 @@ async fn unknown_routes_answer_json_not_the_web_page() {
         (Method::GET, "/Items/Unknown/Deeper/Path"),
         (Method::GET, "/LiveTv/Unknown"),
         (Method::GET, "/Playlists/abc"),
-        (Method::POST, "/UserFavoriteItems/abc"),
+        (Method::POST, "/SyncPlay/New"),
         (Method::POST, "/movies"),
         (Method::GET, "/socket"),
         (Method::GET, "/emby/Unknown"),
@@ -1172,4 +1174,1600 @@ async fn reading_routes_without_content_answer_empty_not_404() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn android_tv_and_wholphin_stream_via_playback_info_etag_and_display_prefs_post() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // 1. Authenticated PlaybackInfo returns a signed ETag per MediaSource.
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let etag = info["MediaSources"][0]["ETag"]
+        .as_str()
+        .expect("PlaybackInfo MediaSources[0].ETag")
+        .to_owned();
+    assert!(!etag.is_empty());
+
+    // 2. ExoPlayer (Android TV / Wholphin) requests /Videos/{id}/stream?static=true&tag=<ETag>
+    // WITHOUT any Authorization / X-Emby-Token / api_key header -> allowed (200 / 206).
+    let (status, stream_body) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!(
+                "/Videos/{}/stream?static=true&tag={etag}",
+                jf(fx.movie)
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!stream_body.is_empty());
+
+    // HEAD also succeeds with the signed tag.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::HEAD)
+            .uri(format!(
+                "/Videos/{}/stream?static=true&tag={etag}",
+                jf(fx.movie)
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. Without auth header and without tag -> 401 Unauthorized.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Videos/{}/stream?static=true", jf(fx.movie)))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 4. Forged tag -> 401 Unauthorized.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!(
+                "/Videos/{}/stream?static=true&tag=forged.ticket",
+                jf(fx.movie)
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 5. Valid tag for movie CANNOT be replayed for a different item (episode) -> 401.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!(
+                "/Videos/{}/stream?static=true&tag={etag}",
+                jf(fx.episodes[0])
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 6. Stream ticket CANNOT be used as a regular session token on /Users/Me -> 401.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/Users/Me")
+            .header("X-Emby-Token", &etag)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 7. POST /DisplayPreferences/usersettings returns 204 No Content (was 405 on Android TV).
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/DisplayPreferences/usersettings?client=androidtv")
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn multi_client_compat_filters_routes_direct_stream_and_https_proto() {
+    let fx = fixture().await;
+    let (token, user_id) = sign_in(&fx.app).await;
+
+    // 1. SupportsDirectStream is false (no TranscodingUrl -> prevents Android TV/Wholphin crash).
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
+    assert_eq!(info["MediaSources"][0]["SupportsDirectStream"], false);
+
+    // 2. X-Forwarded-Proto: https is honored in System/Info/Public LocalAddress.
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .uri("/System/Info/Public")
+            .header(header::HOST, "caramel.tailnet.ts.net")
+            .header("X-Forwarded-Proto", "https")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pub_info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(pub_info["LocalAddress"], "https://caramel.tailnet.ts.net");
+
+    // 3. Query filters: Years, NameStartsWith, NameStartsWithOrGreater, ExcludeItemIds.
+    let by_year = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&Years=2024",
+        &token,
+    )
+    .await;
+    assert_eq!(by_year["TotalRecordCount"], 1);
+    let wrong_year = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&Years=1999",
+        &token,
+    )
+    .await;
+    assert_eq!(wrong_year["TotalRecordCount"], 0);
+
+    let starts_d = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&NameStartsWith=d",
+        &token,
+    )
+    .await;
+    assert_eq!(starts_d["TotalRecordCount"], 1);
+    let starts_z = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&NameStartsWith=z",
+        &token,
+    )
+    .await;
+    assert_eq!(starts_z["TotalRecordCount"], 0);
+
+    let ge_d = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&NameStartsWithOrGreater=d",
+        &token,
+    )
+    .await;
+    assert_eq!(ge_d["TotalRecordCount"], 1);
+    let ge_e = get_json(
+        &fx.app,
+        "/Items?Recursive=true&IncludeItemTypes=Movie&NameStartsWithOrGreater=e",
+        &token,
+    )
+    .await;
+    assert_eq!(ge_e["TotalRecordCount"], 0);
+
+    let excluded = get_json(
+        &fx.app,
+        &format!(
+            "/Items?Recursive=true&IncludeItemTypes=Movie&ExcludeItemIds={}",
+            jf(fx.movie)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(excluded["TotalRecordCount"], 0);
+
+    // 4. Multi-client missing routes: Favorites, Users/Configuration, System/Configuration, Kodi user routes.
+    for (method, uri, expected) in [
+        (
+            Method::POST,
+            format!("/UserFavoriteItems/{}", jf(fx.movie)),
+            StatusCode::OK,
+        ),
+        (
+            Method::DELETE,
+            format!("/Users/{user_id}/FavoriteItems/{}", jf(fx.movie)),
+            StatusCode::OK,
+        ),
+        (
+            Method::POST,
+            "/Users/Configuration".to_owned(),
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            Method::POST,
+            format!("/Users/{user_id}/Configuration"),
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            Method::GET,
+            format!("/Users/{user_id}/Items/Root"),
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            format!("/Users/{user_id}/Suggestions"),
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            format!("/Users/{user_id}/GroupingOptions"),
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            "/System/Configuration".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            "/System/Configuration/encoding".to_owned(),
+            StatusCode::OK,
+        ),
+    ] {
+        let (status, _) = send(
+            &fx.app,
+            Request::builder()
+                .method(method)
+                .uri(&uri)
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, expected, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Mark the fixture movie's video track as Dolby Vision Profile 7.
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Video {
+            t.hdr_format = Some(HdrFormat::DolbyVision);
+            t.dv_profile = Some(7);
+        }
+    }
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+
+    // 1. No DeviceProfile (e.g. Infuse) -> stays Direct Play and reports VideoRangeType=DOVIWithEL.
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], true);
+    assert_eq!(src["SupportsDirectStream"], false);
+    assert!(src.get("TranscodingUrl").is_none());
+    assert_eq!(src["MediaStreams"][0]["VideoRangeType"], "DOVIWithEL");
+
+    // 2. Android TV / Wholphin DeviceProfile excluding DOVIWithEL -> switches to DV P7->8.1 HLS remux!
+    let android_tv_profile = json!({
+        "DeviceProfile": {
+            "CodecProfiles": [
+                {
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [
+                        {
+                            "Condition": "NotEquals",
+                            "Property": "VideoRangeType",
+                            "Value": "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(android_tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    // Same three flags as Jellyfin 10.11 for an HLS stream. `SupportsDirectStream: true`
+    // with an HLS URL made Jellyfin for Android TV restart playback in a loop.
+    assert_eq!(src["SupportsDirectPlay"], false);
+    assert_eq!(src["SupportsDirectStream"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    // The one audio track the HLS stream carries.
+    assert_eq!(src["DefaultAudioStreamIndex"], 1);
+    assert_eq!(src["TranscodingSubProtocol"], "hls");
+    assert_eq!(src["TranscodingContainer"], "mp4");
+    let transcoding_url = src["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl for DV P7->8.1 HLS");
+    assert!(
+        transcoding_url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie))),
+        "{transcoding_url}"
+    );
+
+    // 3. EqualsAny allow-list omitting DOVIWithEL also triggers HLS remux.
+    let allowlist_profile = json!({
+        "DeviceProfile": {
+            "CodecProfiles": [
+                {
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [
+                        {
+                            "Condition": "EqualsAny",
+                            "Property": "VideoRangeType",
+                            "Value": "SDR|HDR10|HLG|DOVIWithHDR10"
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(allowlist_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], false);
+    assert_eq!(info["MediaSources"][0]["SupportsDirectStream"], false);
+    assert_eq!(info["MediaSources"][0]["SupportsTranscoding"], true);
+
+    // 4. Unauthenticated /Videos/{id}/hls/master.m3u8 without tag is refused (401).
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Videos/{}/hls/master.m3u8", jf(fx.movie)))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 5. A 4K Blu-ray remux: TrueHD by default, then its AC-3 companion. The HLS stream
+    //    carries the AC-3 track, and the answer names that track.
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Audio {
+            t.codec = "truehd".to_owned();
+            t.is_default = true;
+        }
+        if t.kind == TrackKind::Subtitle {
+            t.stream_index = 3;
+        }
+    }
+    let mut ac3 = track(fx.movie_file, 2, TrackKind::Audio, "ac3");
+    ac3.is_default = false;
+    tracks.push(ac3);
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(android_tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["DefaultAudioStreamIndex"], 2);
+
+    // 6. Only audio the remux cannot copy (TrueHD alone): the HLS stream would be silent,
+    //    so the file stays on Direct Play.
+    tracks.retain(|t| t.codec != "ac3");
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(android_tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], true);
+    assert_eq!(src["SupportsTranscoding"], false);
+    assert!(src.get("TranscodingUrl").is_none());
+}
+
+#[tokio::test]
+async fn genres_are_listed_filtered_and_shown_on_items() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+    let genres = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    fx.db
+        .replace_media_genres(fx.movie, &genres(&["Science Fiction", "Adventure"]))
+        .await
+        .unwrap();
+    fx.db
+        .replace_media_genres(fx.series, &genres(&["Drama", "Adventure"]))
+        .await
+        .unwrap();
+
+    // An item carries its genres, with the id of each genre's by-name item.
+    let movie = get_json(&fx.app, &format!("/Items/{}", fx.movie), &token).await;
+    assert_eq!(movie["Genres"], json!(["Science Fiction", "Adventure"]));
+    let adventure = get_json(&fx.app, "/Genres/Adventure", &token).await;
+    assert_eq!(movie["GenreItems"][1]["Name"], "Adventure");
+    assert_eq!(movie["GenreItems"][1]["Id"], adventure["Id"]);
+    // Episodes have no genres of their own.
+    let episode = get_json(&fx.app, &format!("/Items/{}", fx.episodes[0]), &token).await;
+    assert_eq!(episode["Genres"], json!([]));
+
+    // `/Genres`: every genre by name; a library or a type narrows the list.
+    let names = |list: &Value| -> Vec<String> {
+        list["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["Name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = get_json(&fx.app, "/Genres", &token).await;
+    assert_eq!(names(&all), ["Adventure", "Drama", "Science Fiction"]);
+    assert_eq!(all["TotalRecordCount"], 3);
+    assert_eq!(all["Items"][0]["Type"], "Genre");
+    let movies_only = get_json(
+        &fx.app,
+        &format!("/Genres?ParentId={}", fx.movies_library),
+        &token,
+    )
+    .await;
+    assert_eq!(names(&movies_only), ["Adventure", "Science Fiction"]);
+    let series_only = get_json(&fx.app, "/Genres?IncludeItemTypes=Series", &token).await;
+    assert_eq!(names(&series_only), ["Adventure", "Drama"]);
+    let paged = get_json(&fx.app, "/Genres?StartIndex=1&Limit=1", &token).await;
+    assert_eq!(names(&paged), ["Drama"]);
+    assert_eq!(paged["TotalRecordCount"], 3);
+
+    // `/Items/Filters` and `/Items/Filters2` offer the same genres.
+    let legacy = get_json(
+        &fx.app,
+        &format!("/Items/Filters?ParentId={}", fx.shows_library),
+        &token,
+    )
+    .await;
+    assert_eq!(legacy["Genres"], json!(["Adventure", "Drama"]));
+    let filters = get_json(&fx.app, "/Items/Filters2", &token).await;
+    assert_eq!(filters["Genres"][0]["Name"], "Adventure");
+    assert_eq!(filters["Genres"][0]["Id"], adventure["Id"]);
+
+    // Filtering items: by name (any of the names, any letter case) or by genre id.
+    let titles = |list: &Value| -> Vec<String> {
+        let mut out: Vec<String> = list["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Name"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    let base = "/Items?Recursive=true&IncludeItemTypes=Movie,Series";
+    let drama = get_json(&fx.app, &format!("{base}&Genres=drama"), &token).await;
+    assert_eq!(drama["TotalRecordCount"], 1);
+    assert_eq!(drama["Items"][0]["Id"], movie_id_of(&fx.series));
+    let either = get_json(
+        &fx.app,
+        &format!("{base}&Genres=Drama%7CScience%20Fiction"),
+        &token,
+    )
+    .await;
+    assert_eq!(titles(&either).len(), 2);
+    let by_id = get_json(
+        &fx.app,
+        &format!("{base}&GenreIds={}", adventure["Id"].as_str().unwrap()),
+        &token,
+    )
+    .await;
+    assert_eq!(titles(&by_id).len(), 2);
+    let none = get_json(&fx.app, &format!("{base}&Genres=Western"), &token).await;
+    assert_eq!(none["TotalRecordCount"], 0);
+}
+
+/// Jellyfin form of an item id (32 hex digits, no dashes).
+fn movie_id_of(id: &Uuid) -> String {
+    id.simple().to_string()
+}
+
+/// An HDR10+ film goes out as Dolby Vision 8.1 (HLS remux) only for a client whose screen
+/// decodes Dolby Vision and not HDR10+; every other client keeps Direct Play.
+#[tokio::test]
+async fn hdr10plus_film_is_offered_as_dolby_vision_to_dolby_vision_only_screens() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Video {
+            t.codec = "hevc".to_owned();
+            t.hdr_format = Some(HdrFormat::Hdr10Plus);
+            t.dv_profile = None;
+        }
+    }
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+
+    let profile = |condition: &str, value: &str| {
+        json!({
+            "DeviceProfile": {
+                "CodecProfiles": [{
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": condition,
+                        "Property": "VideoRangeType",
+                        "Value": value
+                    }]
+                }]
+            }
+        })
+        .to_string()
+    };
+
+    for (client, body, converted) in [
+        ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+        (
+            "Android TV, Dolby Vision without HDR10+ (Sony)",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|HDR10Plus",
+            ),
+            true,
+        ),
+        (
+            "Android TV with HDR10+",
+            profile("NotEquals", "DOVIInvalid|DOVIWithEL"),
+            false,
+        ),
+        (
+            "Android TV without Dolby Vision nor HDR10+",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10Plus|HDR10Plus",
+            ),
+            false,
+        ),
+        (
+            "allow-list with Dolby Vision, without HDR10+",
+            profile("EqualsAny", "SDR|HDR10|HLG|DOVI|DOVIWithHDR10"),
+            true,
+        ),
+        (
+            "Jellyfin web / LG webOS (always names HDR10Plus)",
+            profile(
+                "EqualsAny",
+                "SDR|HDR10|HDR10Plus|HLG|DOVIWithHDR10|DOVIWithHLG|DOVIWithSDR|DOVIWithHDR10Plus",
+            ),
+            false,
+        ),
+    ] {
+        let (status, bytes) = send(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                .header("X-Emby-Token", &token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{client}");
+        let info: Value = serde_json::from_slice(&bytes).unwrap();
+        let src = &info["MediaSources"][0];
+        if converted {
+            assert_eq!(src["SupportsDirectPlay"], false, "{client}");
+            assert_eq!(src["SupportsDirectStream"], false, "{client}");
+            assert_eq!(src["SupportsTranscoding"], true, "{client}");
+            assert_eq!(src["TranscodingSubProtocol"], "hls", "{client}");
+            let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+            assert!(
+                url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                    && url.ends_with("&dv=hdr10plus"),
+                "{client}: {url}"
+            );
+        } else {
+            assert_eq!(src["SupportsDirectPlay"], true, "{client}");
+            assert!(src.get("TranscodingUrl").is_none(), "{client}");
+        }
+    }
+}
+
+/// Dolby Vision films with an HDR10 base layer (Profile 7 `DOVIWithEL` and Profile 8.1
+/// `DOVIWithHDR10`) automatically route to clean HDR10 HLS (`&dv=hdr10`) when the client's
+/// `DeviceProfile` declares HDR10 support without any `DOVI*` range (`CAR-87`).
+#[tokio::test]
+async fn dv_hdr10_fallback_routes_hdr10_only_clients_to_clean_hdr10_hls() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_dv_profile = |dv_profile: Option<i32>| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Video {
+                    t.codec = "hevc".to_owned();
+                    t.hdr_format = Some(HdrFormat::DolbyVision);
+                    t.dv_profile = dv_profile;
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+
+    let profile = |condition: &str, value: &str| {
+        json!({
+            "DeviceProfile": {
+                "CodecProfiles": [{
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": condition,
+                        "Property": "VideoRangeType",
+                        "Value": value
+                    }]
+                }]
+            }
+        })
+        .to_string()
+    };
+
+    // 1. Profile 8.1 (DOVIWithHDR10): HDR10-only clients get `&dv=hdr10`, DV-capable & Infuse keep Direct Play.
+    set_dv_profile(Some(8)).await;
+    for (client, body, expect_hdr10_hls) in [
+        ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+        (
+            "DV-capable allow-list",
+            profile("EqualsAny", "SDR|HDR10|HLG|DOVIWithHDR10"),
+            false,
+        ),
+        (
+            "Android TV with DV 8.1 (rejects only P7)",
+            profile("NotEquals", "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"),
+            false,
+        ),
+        ("SDR-only allow-list", profile("EqualsAny", "SDR"), false),
+        (
+            "HDR10-only allow-list (Samsung / HDR10 TV)",
+            profile("EqualsAny", "SDR|HDR10|HLG"),
+            true,
+        ),
+        (
+            "HDR10 + HDR10+ allow-list without DV",
+            profile("EqualsAny", "SDR|HDR10|HDR10Plus|HLG"),
+            true,
+        ),
+        (
+            "Android TV rejecting all Dolby Vision (HDR10 supported)",
+            profile(
+                "NotEquals",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10",
+            ),
+            true,
+        ),
+    ] {
+        let (status, bytes) = send(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                .header("X-Emby-Token", &token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{client}");
+        let info: Value = serde_json::from_slice(&bytes).unwrap();
+        let src = &info["MediaSources"][0];
+        if expect_hdr10_hls {
+            assert_eq!(src["SupportsDirectPlay"], false, "{client}");
+            assert_eq!(src["SupportsDirectStream"], false, "{client}");
+            assert_eq!(src["SupportsTranscoding"], true, "{client}");
+            assert_eq!(src["TranscodingSubProtocol"], "hls", "{client}");
+            let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+            assert!(
+                url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                    && url.ends_with("&dv=hdr10"),
+                "{client}: {url}"
+            );
+        } else {
+            assert_eq!(src["SupportsDirectPlay"], true, "{client}");
+            assert!(src.get("TranscodingUrl").is_none(), "{client}");
+        }
+    }
+
+    // 2. Profile 7 (DOVIWithEL): HDR10-only client gets `&dv=hdr10` (takes priority over P7->8.1),
+    //    while DV 8.1-capable client still gets P7->8.1 (without `&dv=hdr10`).
+    set_dv_profile(Some(7)).await;
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile("EqualsAny", "SDR|HDR10|HLG")))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    let url = info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(url.ends_with("&dv=hdr10"), "P7 on HDR10-only TV: {url}");
+
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile(
+                "EqualsAny",
+                "SDR|HDR10|HLG|DOVIWithHDR10",
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    let url = info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        !url.contains("&dv=hdr10"),
+        "P7 on DV 8.1 TV must stay P7->8.1: {url}"
+    );
+
+    // 3. Profile 5 (no HDR10 base layer): HDR10-only client must NOT strip to HDR10.
+    set_dv_profile(Some(5)).await;
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(profile("EqualsAny", "SDR|HDR10|HLG")))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
+    assert!(info["MediaSources"][0].get("TranscodingUrl").is_none());
+}
+
+/// DTS-HD MA / DTS:X MKV films automatically route to pure-Rust HLS with `&dts_core=1` (0 % CPU
+/// EXSS stripping) when the client's `DeviceProfile.DirectPlayProfiles` lists `dts` WITHOUT
+/// `dtshd`/`dts-hd`/`dca-hd`, while clients supporting `dtshd` or sending no restricting profile
+/// keep Direct Play intact (`CAR-88`).
+#[tokio::test]
+async fn dts_hd_mkv_routes_dts_only_clients_to_dts_core_hls_and_keeps_direct_play_for_dtshd() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_audio_codec = |codec: &str| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        let codec = codec.to_owned();
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Audio {
+                    t.codec.clone_from(&codec);
+                    t.is_default = true;
+                    t.channels = Some(8);
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+
+    let dp_body = |audio_codec: Option<&str>| {
+        let mut entry = json!({
+            "Type": "Video",
+            "Container": "mkv,mp4",
+            "VideoCodec": "hevc,h264"
+        });
+        if let Some(ac) = audio_codec {
+            entry["AudioCodec"] = json!(ac);
+        }
+        json!({
+            "DeviceProfile": {
+                "DirectPlayProfiles": [entry]
+            }
+        })
+        .to_string()
+    };
+
+    for probed_codec in ["dts", "dts-hd", "dtshd", "dts:x"] {
+        set_audio_codec(probed_codec).await;
+
+        for (client, body, expect_dts_core_hls) in [
+            ("no DeviceProfile (Infuse)", "{}".to_owned(), false),
+            ("unrestricted AudioCodec", dp_body(None), false),
+            (
+                "Shield Pro / Kodi (supports dtshd)",
+                dp_body(Some("aac,ac3,eac3,dts,dtshd,truehd")),
+                false,
+            ),
+            (
+                "client listing dts-hd",
+                dp_body(Some("aac,ac3,eac3,dts,dts-hd")),
+                false,
+            ),
+            (
+                "browser / Apple TV (no dts at all)",
+                dp_body(Some("aac,ac3,eac3")),
+                false,
+            ),
+            (
+                "ARC / optical TV (dts without dtshd)",
+                dp_body(Some("aac,ac3,eac3,dts")),
+                true,
+            ),
+        ] {
+            let (status, bytes) = send(
+                &fx.app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+                    .header("X-Emby-Token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{probed_codec} / {client}");
+            let info: Value = serde_json::from_slice(&bytes).unwrap();
+            let src = &info["MediaSources"][0];
+            if expect_dts_core_hls {
+                assert_eq!(
+                    src["SupportsDirectPlay"], false,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["SupportsDirectStream"], false,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["SupportsTranscoding"], true,
+                    "{probed_codec} / {client}"
+                );
+                assert_eq!(
+                    src["TranscodingSubProtocol"], "hls",
+                    "{probed_codec} / {client}"
+                );
+                let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+                assert!(
+                    url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                        && url.ends_with("&dts_core=1"),
+                    "{probed_codec} / {client}: {url}"
+                );
+            } else {
+                assert_eq!(src["SupportsDirectPlay"], true, "{probed_codec} / {client}");
+                assert!(
+                    src.get("TranscodingUrl").is_none(),
+                    "{probed_codec} / {client}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn night_mode_virtual_audio_track_in_jellyfin_and_user_preference() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // 1. Default user has `show_night_mode_tracks = true`: Jellyfin `PlaybackInfo` exposes the
+    //    virtual Night Mode sibling for the 5.1 E-AC-3 track (stream_index 1 → virtual 1001).
+    let info = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    let streams = info["MediaSources"][0]["MediaStreams"].as_array().unwrap();
+    let virtual_stream = streams
+        .iter()
+        .find(|s| s["Index"] == 1001)
+        .expect("virtual Night Mode audio stream must be present");
+    assert_eq!(virtual_stream["Type"], "Audio");
+    assert_eq!(virtual_stream["Codec"], "opus");
+    assert_eq!(virtual_stream["Channels"], 2);
+    assert_eq!(virtual_stream["ChannelLayout"], "stereo");
+    assert_eq!(virtual_stream["IsDefault"], false);
+    assert_eq!(virtual_stream["DisplayTitle"], "FRE — Mode Nuit (2.0)");
+
+    // 2. Selecting the virtual Night Mode track (`AudioStreamIndex: 1001`) disables DirectPlay
+    //    and routes to pure-Rust HLS with `&audio_track=1&night=1`.
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "AudioStreamIndex": 1001 }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let night_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let src = &night_info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], false);
+    assert_eq!(src["SupportsDirectStream"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["TranscodingSubProtocol"], "hls");
+    assert_eq!(src["DefaultAudioStreamIndex"], 1001);
+    let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+    assert!(
+        url.contains("&audio_track=1&night=1"),
+        "expected &audio_track=1&night=1 in TranscodingUrl: {url}"
+    );
+
+    // 3. Web REST `/api/v1/media/{id}` also exposes the virtual Night Mode track.
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/v1/media/{}", fx.movie))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let web_detail: Value = serde_json::from_slice(&bytes).unwrap();
+    let web_audio = web_detail["audioTracks"].as_array().unwrap();
+    let web_night = web_audio
+        .iter()
+        .find(|t| t["nightMode"] == true)
+        .expect("virtual Night Mode track in Web REST");
+    assert!(web_night["id"].as_str().unwrap().ends_with(":night"));
+    assert_eq!(web_night["codec"], "opus");
+    assert_eq!(web_night["channels"], "2.0");
+    assert_eq!(web_night["title"], "FRE — Mode Nuit (2.0)");
+
+    // 4. Disabling `show_night_mode_tracks` via `PATCH /api/v1/users/me` hides it everywhere.
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/users/me")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "show_night_mode_tracks": false }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let updated_user: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(updated_user["show_night_mode_tracks"], false);
+
+    let hidden_jf = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    let hidden_streams = hidden_jf["MediaSources"][0]["MediaStreams"]
+        .as_array()
+        .unwrap();
+    assert!(
+        hidden_streams
+            .iter()
+            .all(|s| s["Index"].as_i64().unwrap() < 1000),
+        "virtual Night Mode track must be hidden when user disabled preference"
+    );
+
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/v1/media/{}", fx.movie))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hidden_web: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        hidden_web["audioTracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["nightMode"] != true),
+        "virtual Night Mode track must be hidden in Web REST when user disabled preference"
+    );
+}
+
+#[tokio::test]
+async fn aac_movie_exposes_virtual_night_mode_track_and_routes_to_hls() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Seed a movie with H.264 + AAC 2.0 (not AC-3/E-AC-3) to verify multi-codec Night Mode.
+    let now = Utc::now();
+    let movie_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_item(&MediaItem {
+            id: movie_id,
+            library_id: fx.movies_library,
+            kind: MediaKind::Movie,
+            title: "AAC Night Mode Film".into(),
+            sort_title: "aac night mode film".into(),
+            original_title: None,
+            year: Some(2025),
+            overview: None,
+            tagline: None,
+            runtime_seconds: Some(5400),
+            rating: None,
+            release_date: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            parent_id: None,
+            season_number: None,
+            episode_number: None,
+            added_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    let file_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_file(&MediaFile {
+            id: file_id,
+            media_item_id: movie_id,
+            path: "/media/aac_night.mkv".into(),
+            size_bytes: 2_000_000_000,
+            container: "mkv".into(),
+            duration_seconds: Some(5400.0),
+            bitrate_bps: Some(3_000_000),
+            modified_at: now,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+    fx.db
+        .replace_media_tracks(
+            file_id,
+            &[
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 0,
+                    kind: TrackKind::Video,
+                    codec: "h264".into(),
+                    language: None,
+                    title: None,
+                    is_default: true,
+                    is_forced: false,
+                    width: Some(1920),
+                    height: Some(1080),
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: None,
+                    bitrate_bps: Some(2_500_000),
+                    atmos: false,
+                    external_path: None,
+                },
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 1,
+                    kind: TrackKind::Audio,
+                    codec: "aac".into(),
+                    language: Some("eng".into()),
+                    title: Some("English AAC 2.0".into()),
+                    is_default: true,
+                    is_forced: false,
+                    width: None,
+                    height: None,
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: Some(2),
+                    bitrate_bps: Some(192_000),
+                    atmos: false,
+                    external_path: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    // 1. PlaybackInfo exposes the virtual Night Mode track (`Index: 1001`) for the AAC track.
+    let info = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(movie_id)),
+        &token,
+    )
+    .await;
+    let streams = info["MediaSources"][0]["MediaStreams"].as_array().unwrap();
+    let virtual_stream = streams
+        .iter()
+        .find(|s| s["Index"] == 1001)
+        .expect("AAC movie must expose virtual Night Mode track 1001");
+    assert_eq!(virtual_stream["Codec"], "opus");
+    assert_eq!(virtual_stream["Channels"], 2);
+    assert_eq!(virtual_stream["DisplayTitle"], "ENG — Mode Nuit (2.0)");
+
+    // 2. Selecting `AudioStreamIndex: 1001` routes to HLS with `&audio_track=1&night=1`.
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(movie_id)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "AudioStreamIndex": 1001 }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let night_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let src = &night_info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["TranscodingSubProtocol"], "hls");
+    let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+    assert!(
+        url.contains("&audio_track=1&night=1"),
+        "expected &audio_track=1&night=1 in TranscodingUrl: {url}"
+    );
+}
+
+/// Jellyfin 12 behaviour Caramel announces with `12.4.0` (CAR-101), each checked on a real
+/// Jellyfin 12.4: language filters, the collections of an item, the new stream fields,
+/// `Chapters` everywhere, `PlayedPercentage` of a series, 400 for a series' PlaybackInfo.
+#[tokio::test]
+async fn jellyfin_12_language_filters_collections_and_new_fields() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+    let info = get_json(&fx.app, "/System/Info/Public", &token).await;
+    assert_eq!(info["Version"], "12.4.0");
+
+    // The movie gets an English audio track; the episodes keep French audio and subtitles.
+    let mut eng = track(fx.movie_file, 1, TrackKind::Audio, "eac3");
+    eng.language = Some("eng".to_owned());
+    // A second audio track without a language: Jellyfin 12.4 lists it as `und`.
+    let mut untagged = track(fx.movie_file, 3, TrackKind::Audio, "aac");
+    untagged.language = None;
+    fx.db
+        .replace_media_tracks(
+            fx.movie_file,
+            &[
+                track(fx.movie_file, 0, TrackKind::Video, "hevc"),
+                eng,
+                track(fx.movie_file, 2, TrackKind::Subtitle, "srt"),
+                untagged,
+            ],
+        )
+        .await
+        .unwrap();
+
+    let ids = |list: &Value| -> Vec<String> {
+        let mut out: Vec<String> = list["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Id"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let base = "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Episode";
+    let english = get_json(&fx.app, &format!("{base}&audioLanguages=eng"), &token).await;
+    assert_eq!(ids(&english), [jf(fx.movie)]);
+    // A series matches through its episodes.
+    let french = get_json(&fx.app, &format!("{base}&audioLanguages=fre"), &token).await;
+    assert_eq!(
+        ids(&french),
+        sorted(vec![jf(fx.series), jf(fx.episodes[0]), jf(fx.episodes[1])])
+    );
+    // Codes are compared as stored: `fra` is not `fre` (as in Jellyfin 12.4).
+    let fra = get_json(&fx.app, &format!("{base}&subtitleLanguages=fra"), &token).await;
+    assert_eq!(fra["TotalRecordCount"], 0);
+    let either = get_json(&fx.app, &format!("{base}&audioLanguages=fre,eng"), &token).await;
+    assert_eq!(either["TotalRecordCount"], 4);
+
+    // Filters2 lists the languages of the types asked for, none without a type.
+    let filters = get_json(&fx.app, "/Items/Filters2?IncludeItemTypes=Movie", &token).await;
+    assert_eq!(
+        filters["AudioLanguages"],
+        json!([
+            { "Name": "English (eng)", "Value": "eng" },
+            { "Name": "Undetermined (und)", "Value": "und" }
+        ])
+    );
+    let und = get_json(&fx.app, &format!("{base}&audioLanguages=und"), &token).await;
+    assert_eq!(ids(&und), [jf(fx.movie)]);
+    // Under a series: the languages of its episodes.
+    let under_series = get_json(
+        &fx.app,
+        &format!(
+            "/Items/Filters2?IncludeItemTypes=Episode&ParentId={}",
+            jf(fx.series)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(
+        under_series["AudioLanguages"],
+        json!([{ "Name": "French (fre)", "Value": "fre" }])
+    );
+    // `MediaTypes` alone does not open the lists.
+    let media_types = get_json(&fx.app, "/Items/Filters2?MediaTypes=Video", &token).await;
+    assert_eq!(media_types["AudioLanguages"], json!([]));
+    assert_eq!(
+        filters["SubtitleLanguages"],
+        json!([{ "Name": "French (fre)", "Value": "fre" }])
+    );
+    let series = get_json(&fx.app, "/Items/Filters2?IncludeItemTypes=Series", &token).await;
+    assert_eq!(series["AudioLanguages"][0]["Value"], "fre");
+    let untyped = get_json(&fx.app, "/Items/Filters2", &token).await;
+    assert_eq!(untyped["AudioLanguages"], json!([]));
+
+    // Collections of an item: empty, paging echoed; unknown item 404.
+    let collections = get_json(
+        &fx.app,
+        &format!("/Items/{}/Collections?startIndex=1", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    assert_eq!(
+        collections,
+        json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 1 })
+    );
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Items/{}/Collections", jf(Uuid::new_v4())))
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // New stream fields and `Chapters` on every item.
+    let movie = get_json(&fx.app, &format!("/Items/{}", jf(fx.movie)), &token).await;
+    let streams = movie["MediaStreams"].as_array().unwrap();
+    assert_eq!(streams[1]["LocalizedLanguage"], "English");
+    assert_eq!(streams[1]["LocalizedOriginal"], "Original");
+    assert_eq!(streams[1]["IsOriginal"], false);
+    assert_eq!(streams[2]["LocalizedLanguage"], "French");
+    assert!(streams[2].get("LocalizedOriginal").is_none());
+    assert!(streams[0].get("LocalizedLanguage").is_none());
+    let show = get_json(&fx.app, &format!("/Items/{}", jf(fx.series)), &token).await;
+    assert_eq!(show["Chapters"], json!([]));
+    let genre = get_json(&fx.app, "/Genres/Drama", &token).await;
+    assert_eq!(genre["Chapters"], json!([]));
+
+    // A series: PlaybackInfo is a 400, marking it played reports 100 %.
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.series)))
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/UserPlayedItems/{}", jf(fx.series)))
+            .header("X-Emby-Token", &token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let played: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(played["PlayedPercentage"], 100.0);
+
+    // Legacy ways Jellyfin 12 refuses keep working in Caramel, for older apps.
+    let legacy = get_json(&fx.app, "/emby/System/Info/Public", &token).await;
+    assert_eq!(legacy["Version"], "12.4.0");
+    let (status, _) = send(
+        &fx.app,
+        Request::builder()
+            .uri(format!("/Users/Me?api_key={token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn aac_51_night_mode_and_tv_device_profile_routes_to_aac_hls() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Seed a movie with H.264 + AAC 5.1 (6 channels) — unlocked by rusty_aac.
+    let now = Utc::now();
+    let movie_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_item(&MediaItem {
+            id: movie_id,
+            library_id: fx.movies_library,
+            kind: MediaKind::Movie,
+            title: "AAC 5.1 Night Mode Film".into(),
+            sort_title: "aac 5.1 night mode film".into(),
+            original_title: None,
+            year: Some(2026),
+            overview: None,
+            tagline: None,
+            runtime_seconds: Some(6000),
+            rating: None,
+            release_date: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            parent_id: None,
+            season_number: None,
+            episode_number: None,
+            added_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    let file_id = Uuid::new_v4();
+    fx.db
+        .upsert_media_file(&MediaFile {
+            id: file_id,
+            media_item_id: movie_id,
+            path: "/media/aac51_night.mkv".into(),
+            size_bytes: 3_000_000_000,
+            container: "mkv".into(),
+            duration_seconds: Some(6000.0),
+            bitrate_bps: Some(4_000_000),
+            modified_at: now,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+    fx.db
+        .replace_media_tracks(
+            file_id,
+            &[
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 0,
+                    kind: TrackKind::Video,
+                    codec: "h264".into(),
+                    language: None,
+                    title: None,
+                    is_default: true,
+                    is_forced: false,
+                    width: Some(1920),
+                    height: Some(1080),
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: None,
+                    bitrate_bps: Some(3_500_000),
+                    atmos: false,
+                    external_path: None,
+                },
+                MediaTrack {
+                    id: Uuid::new_v4(),
+                    media_file_id: file_id,
+                    stream_index: 1,
+                    kind: TrackKind::Audio,
+                    codec: "aac".into(),
+                    language: Some("fre".into()),
+                    title: Some("French AAC 5.1".into()),
+                    is_default: true,
+                    is_forced: false,
+                    width: None,
+                    height: None,
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: Some(6),
+                    bitrate_bps: Some(384_000),
+                    atmos: false,
+                    external_path: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    // 1. AAC 5.1 movie now exposes the virtual Night Mode track (`Index: 1001`).
+    let info = get_json(
+        &fx.app,
+        &format!("/Items/{}/PlaybackInfo", jf(movie_id)),
+        &token,
+    )
+    .await;
+    let streams = info["MediaSources"][0]["MediaStreams"].as_array().unwrap();
+    let virtual_stream = streams
+        .iter()
+        .find(|s| s["Index"] == 1001)
+        .expect("AAC 5.1 movie must expose virtual Night Mode track 1001");
+    assert_eq!(virtual_stream["Channels"], 2);
+    assert_eq!(virtual_stream["DisplayTitle"], "FRE — Mode Nuit (2.0)");
+
+    // 2. A TV client (Apple TV / Safari / Tizen / webOS) whose DeviceProfile lists `aac` without
+    //    `opus` automatically receives `&audio_codec=aac` on Night Mode HLS.
+    let tv_profile = json!({
+        "AudioStreamIndex": 1001,
+        "DeviceProfile": {
+            "TranscodingProfiles": [
+                {
+                    "Type": "Video",
+                    "Protocol": "hls",
+                    "Container": "mp4",
+                    "VideoCodec": "hevc,h264",
+                    "AudioCodec": "aac,ac3,eac3"
+                }
+            ]
+        }
+    });
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(movie_id)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(tv_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tv_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let tv_url = tv_info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        tv_url.contains("&audio_track=1&night=1&audio_codec=aac"),
+        "expected &audio_codec=aac for AAC-only TV profile: {tv_url}"
+    );
+
+    // 3. A client whose DeviceProfile supports both `aac` and `opus` keeps the default Opus output.
+    let opus_profile = json!({
+        "AudioStreamIndex": 1001,
+        "DeviceProfile": {
+            "TranscodingProfiles": [
+                {
+                    "Type": "Video",
+                    "Protocol": "hls",
+                    "Container": "mp4",
+                    "VideoCodec": "hevc,h264",
+                    "AudioCodec": "opus,aac"
+                }
+            ]
+        }
+    });
+    let (status, bytes) = send(
+        &fx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(movie_id)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(opus_profile.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let opus_info: Value = serde_json::from_slice(&bytes).unwrap();
+    let opus_url = opus_info["MediaSources"][0]["TranscodingUrl"]
+        .as_str()
+        .expect("TranscodingUrl");
+    assert!(
+        opus_url.contains("&audio_track=1&night=1") && !opus_url.contains("audio_codec=aac"),
+        "expected default Opus (no audio_codec=aac) when client supports opus: {opus_url}"
+    );
 }

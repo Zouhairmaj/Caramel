@@ -1,8 +1,12 @@
+<p align="center">
+  <img src="assets/readme/banner.png" alt="Caramel — Your private cinema. Engineered in Rust." width="100%">
+</p>
+
 # Caramel
 
 **Your private cinema. Engineered in Rust.**
 
-Caramel is an ultra-lightweight, open-source media server written in pure Rust — designed to stream 4K HDR / Dolby Vision bit-perfect while idling at **~18 MB of RAM**, with zero cloud account, zero ads, and zero bloat.
+Caramel is an ultra-lightweight, open-source media server written in pure Rust — designed to stream 4K HDR / Dolby Vision bit-perfect while idling at **~20 MB of RAM**, with zero cloud account, zero ads, and zero bloat.
 
 > Website & 1-line installer: **https://caramel.video**
 
@@ -10,7 +14,7 @@ Caramel is an ultra-lightweight, open-source media server written in pure Rust �
 
 ## Highlights
 
-- **~18 MB RAM idle** — single static binary (`Axum` + `Tokio` + `SQLite WAL/FTS5` + embedded web UI).
+- **~20 MB RAM idle** — single static binary (`Axum` + `Tokio` + `SQLite WAL/FTS5` + embedded web UI).
 - **Native MKV/MP4 header parser** — scans 10,000 files in seconds with zero `ffprobe` process spawning.
 - **Home-Cinema Signal Fidelity** — Direct Play bit-perfect, pure-Rust MKV→HLS remux, on-the-fly **Dolby Vision Profile 7 → 8.1** RPU rewrite, TrueHD Atmos / DTS:X passthrough, and auto-detected GPU transcoding (VideoToolbox, NVENC, Intel QSV, VAAPI) with HDR→SDR tone-mapping.
 - **Zero-Transcode Subtitles** — PGS/ASS client-side rendering + built-in OpenSubtitles hash matching (replaces Bazarr).

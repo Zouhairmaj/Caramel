@@ -9,7 +9,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use caramel_core::User;
 
-use crate::auth::{extract_token_from_headers, verify_session_token};
+use crate::auth::{extract_token_from_headers, resolve_session_user};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -108,13 +108,7 @@ impl FromRequestParts<AppState> for JellyfinUser {
     ) -> Result<Self, Self::Rejection> {
         let token = extract_jellyfin_token(&parts.headers, parts.uri.query())
             .ok_or_else(|| ApiError::unauthorized("authentication required"))?;
-        let claims = verify_session_token(&token, &state.secret)?;
-        let user = state
-            .db
-            .get_user_by_id(claims.sub)
-            .await?
-            .ok_or_else(|| ApiError::unauthorized("user account no longer exists"))?;
-        Ok(Self(user))
+        Ok(Self(resolve_session_user(state, &token).await?))
     }
 }
 

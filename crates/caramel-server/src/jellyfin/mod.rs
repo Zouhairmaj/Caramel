@@ -31,10 +31,10 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 /// Jellyfin server version Caramel reports to clients.
-pub const JELLYFIN_COMPAT_VERSION: &str = "10.11.11";
+pub const JELLYFIN_COMPAT_VERSION: &str = "12.4.0";
 
 /// First path segments (lowercase) of the Jellyfin API: every one in the OpenAPI
-/// description of Jellyfin 10.11.11, plus `socket` (its WebSocket).
+/// description of Jellyfin 10.11.11 and 12.4, plus `socket` (its WebSocket).
 const JELLYFIN_PREFIXES: [&str; 54] = [
     "albums",
     "artists",
@@ -92,7 +92,8 @@ const JELLYFIN_PREFIXES: [&str; 54] = [
     "years",
 ];
 
-/// Base paths older clients put in front of every call; Jellyfin still accepts them.
+/// Base paths older clients put in front of every call. Jellyfin 12 dropped them (404,
+/// checked on 12.4); Caramel keeps them so apps made for Jellyfin 10 keep working.
 const LEGACY_BASE_PATHS: [&str; 2] = ["emby", "mediabrowser"];
 
 /// Stable server id derived from the session secret (32 hex digits, like Jellyfin's).
@@ -168,6 +169,8 @@ pub fn router() -> Router<AppState> {
         // System & discovery
         .route("/system/info/public", get(system::info_public))
         .route("/system/info", get(system::info))
+        .route("/system/configuration", get(extras::empty_object))
+        .route("/system/configuration/{key}", get(extras::empty_object))
         .route("/system/ping", get(system::ping).post(system::ping))
         .route("/system/endpoint", get(extras::endpoint))
         .route("/getutctime", get(extras::utc_time))
@@ -179,7 +182,10 @@ pub fn router() -> Router<AppState> {
         .route("/branding/css", get(system::branding_css))
         .route("/branding/css.css", get(system::branding_css))
         .route("/quickconnect/enabled", get(system::quick_connect_enabled))
-        .route("/displaypreferences/{id}", get(system::display_preferences))
+        .route(
+            "/displaypreferences/{id}",
+            get(system::display_preferences).post(system::no_content),
+        )
         // Users & sessions
         .route(
             "/users/authenticatebyname",
@@ -188,7 +194,15 @@ pub fn router() -> Router<AppState> {
         .route("/users", get(system::users))
         .route("/users/public", get(system::public_users))
         .route("/users/me", get(system::me))
+        .route("/users/configuration", post(system::no_content))
         .route("/users/{user_id}", get(system::user_by_id))
+        .route("/users/{user_id}/configuration", post(system::no_content))
+        .route("/users/{user_id}/items/root", get(extras::root_folder))
+        .route("/users/{user_id}/suggestions", get(extras::empty_result))
+        .route(
+            "/users/{user_id}/groupingoptions",
+            get(extras::grouping_options),
+        )
         .route("/sessions", get(system::sessions))
         .route("/sessions/capabilities", post(system::no_content))
         .route("/sessions/capabilities/full", post(system::no_content))
@@ -227,6 +241,7 @@ pub fn router() -> Router<AppState> {
         .route("/syncplay/list", get(extras::empty_list))
         .route("/fallbackfont/fonts", get(extras::empty_list))
         .route("/items/{id}/criticreviews", get(extras::critic_reviews))
+        .route("/items/{id}/collections", get(extras::item_collections))
         .route("/items/{id}/instantmix", get(extras::empty_result_for_item))
         .route(
             "/albums/{id}/instantmix",
@@ -246,7 +261,7 @@ pub fn router() -> Router<AppState> {
         .route("/items/filters2", get(extras::filters))
         .route("/items/counts", get(extras::item_counts))
         .route("/items/suggestions", get(extras::empty_result))
-        .route("/genres", get(extras::empty_result))
+        .route("/genres", get(extras::genres))
         .route("/studios", get(extras::empty_result))
         .route("/persons", get(extras::empty_result))
         .route("/artists", get(extras::empty_result))
@@ -258,7 +273,7 @@ pub fn router() -> Router<AppState> {
         .route("/movies/recommendations", get(extras::empty_list))
         .route("/movies/{id}/similar", get(extras::empty_result_for_item))
         .route("/shows/{id}/similar", get(extras::empty_result_for_item))
-        .route("/mediasegments/{id}", get(extras::empty_result_for_item))
+        .route("/mediasegments/{id}", get(extras::media_segments))
         .route(
             "/videos/{id}/additionalparts",
             get(extras::empty_result_for_item),
@@ -312,6 +327,10 @@ pub fn router() -> Router<AppState> {
             get(playback::playback_info).post(playback::playback_info),
         )
         .route(
+            "/videos/{id}/hls/{file}",
+            get(playback::video_hls).head(playback::video_hls),
+        )
+        .route(
             "/videos/{id}/{file}",
             get(playback::video_stream).head(playback::video_stream_head),
         )
@@ -334,6 +353,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/userplayeditems/{id}",
             post(playback::mark_played).delete(playback::mark_unplayed),
+        )
+        .route(
+            "/userfavoriteitems/{id}",
+            post(extras::user_item_data).delete(extras::user_item_data),
+        )
+        .route(
+            "/users/{user_id}/favoriteitems/{id}",
+            post(extras::user_favorite_item).delete(extras::user_favorite_item),
         )
 }
 

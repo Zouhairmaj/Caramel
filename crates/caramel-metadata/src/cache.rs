@@ -9,8 +9,9 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use caramel_core::{CaramelError, CaramelResult};
-use image::ImageFormat;
-use image::imageops::FilterType;
+use fast_image_resize::images::Image;
+use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
 use uuid::Uuid;
 
 /// Maximum width in pixels for cached poster WebP files.
@@ -145,7 +146,6 @@ impl ArtworkCache {
         let write_result = (|| -> std::io::Result<()> {
             let mut file = File::create(&tmp_path)?;
             file.write_all(webp_bytes)?;
-            file.sync_all()?;
             Ok(())
         })();
 
@@ -163,24 +163,26 @@ impl ArtworkCache {
     }
 }
 
-/// Decode an image from memory, proportionally downscale if wider than `max_width`,
-/// and encode it as WebP bytes.
+/// Decode an image from memory, proportionally downscale if wider than `max_width`
+/// using SIMD-accelerated [`fast_image_resize`] (`CatmullRom`), and encode it as WebP bytes.
 pub fn encode_resized_webp(bytes: &[u8], max_width: u32) -> CaramelResult<Vec<u8>> {
     let img = image::load_from_memory(bytes).map_err(|err| {
         CaramelError::Validation(format!("failed to decode artwork image: {err}"))
     })?;
 
-    let resized = if img.width() > max_width {
-        img.resize(max_width, u32::MAX, FilterType::Lanczos3)
+    // Pure-Rust `image-webp` encoder supports RGB8 and RGBA8 color types; normalize first
+    // so both SIMD resizing (`U8x3`/`U8x4`) and WebP encoding operate on a uniform layout.
+    let has_alpha = img.color().has_alpha();
+    let src = if has_alpha {
+        DynamicImage::ImageRgba8(img.to_rgba8())
     } else {
-        img
+        DynamicImage::ImageRgb8(img.to_rgb8())
     };
 
-    // Pure-Rust `image-webp` encoder supports RGB8 and RGBA8 color types.
-    let encodable = if resized.color().has_alpha() {
-        image::DynamicImage::ImageRgba8(resized.to_rgba8())
+    let encodable = if max_width > 0 && src.width() > max_width {
+        resize_simd(&src, max_width, has_alpha)?
     } else {
-        image::DynamicImage::ImageRgb8(resized.to_rgb8())
+        src
     };
 
     let mut out = Cursor::new(Vec::new());
@@ -189,4 +191,142 @@ pub fn encode_resized_webp(bytes: &[u8], max_width: u32) -> CaramelResult<Vec<u8
         .map_err(|err| CaramelError::Internal(format!("failed to encode WebP artwork: {err}")))?;
 
     Ok(out.into_inner())
+}
+
+fn resize_simd(src: &DynamicImage, max_width: u32, has_alpha: bool) -> CaramelResult<DynamicImage> {
+    let src_w = src.width();
+    let src_h = src.height();
+    let dst_width = max_width;
+    let scaled_h =
+        (u64::from(src_h) * u64::from(dst_width) + u64::from(src_w) / 2) / u64::from(src_w);
+    let dst_height = u32::try_from(scaled_h.max(1)).unwrap_or(u32::MAX);
+
+    let pixel_type = if has_alpha {
+        PixelType::U8x4
+    } else {
+        PixelType::U8x3
+    };
+
+    let mut dst_image = Image::new(dst_width, dst_height, pixel_type);
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom));
+
+    let mut resizer = Resizer::new();
+    resizer
+        .resize(src, &mut dst_image, Some(&options))
+        .map_err(|err| CaramelError::Internal(format!("failed to resize artwork image: {err}")))?;
+
+    let raw = dst_image.into_vec();
+    if has_alpha {
+        let rgba = RgbaImage::from_raw(dst_width, dst_height, raw).ok_or_else(|| {
+            CaramelError::Internal("resized RGBA8 artwork buffer length mismatch".to_string())
+        })?;
+        Ok(DynamicImage::ImageRgba8(rgba))
+    } else {
+        let rgb = RgbImage::from_raw(dst_width, dst_height, raw).ok_or_else(|| {
+            CaramelError::Internal("resized RGB8 artwork buffer length mismatch".to_string())
+        })?;
+        Ok(DynamicImage::ImageRgb8(rgb))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{GrayImage, Luma, Rgb, Rgba};
+
+    fn encode_png(img: &DynamicImage) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, ImageFormat::Png)
+            .expect("encode png");
+        buf.into_inner()
+    }
+
+    fn assert_valid_webp_magic(bytes: &[u8]) {
+        assert!(bytes.len() >= 12, "WebP output too short");
+        assert_eq!(&bytes[0..4], b"RIFF", "WebP must start with RIFF");
+        assert_eq!(&bytes[8..12], b"WEBP", "WebP must contain WEBP signature");
+    }
+
+    #[test]
+    fn preserves_aspect_ratio_when_downscaling() {
+        let poster = DynamicImage::ImageRgb8(RgbImage::from_pixel(1200, 1800, Rgb([40, 80, 160])));
+        let webp =
+            encode_resized_webp(&encode_png(&poster), POSTER_MAX_WIDTH).expect("resize poster");
+        assert_valid_webp_magic(&webp);
+
+        let decoded = image::load_from_memory(&webp).expect("decode poster webp");
+        assert_eq!(decoded.width(), 600);
+        assert_eq!(decoded.height(), 900);
+
+        // Non-integer ratio: 1000x333 -> 500x167 (rounded from 166.5).
+        let banner = DynamicImage::ImageRgb8(RgbImage::from_pixel(1000, 333, Rgb([10, 20, 30])));
+        let banner_webp = encode_resized_webp(&encode_png(&banner), 500).expect("resize banner");
+        assert_valid_webp_magic(&banner_webp);
+        let decoded_banner = image::load_from_memory(&banner_webp).expect("decode banner webp");
+        assert_eq!(decoded_banner.width(), 500);
+        assert_eq!(decoded_banner.height(), 167);
+    }
+
+    #[test]
+    fn preserves_alpha_channel_for_transparent_title_logos() {
+        // 1600x400 RGBA logo: left half transparent, right half opaque white.
+        let mut logo = RgbaImage::from_pixel(1600, 400, Rgba([0, 0, 0, 0]));
+        for y in 100..300 {
+            for x in 900..1500 {
+                logo.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+
+        let webp =
+            encode_resized_webp(&encode_png(&DynamicImage::ImageRgba8(logo)), LOGO_MAX_WIDTH)
+                .expect("resize transparent logo");
+        assert_valid_webp_magic(&webp);
+
+        let decoded = image::load_from_memory(&webp).expect("decode logo webp");
+        assert_eq!(decoded.width(), LOGO_MAX_WIDTH);
+        assert_eq!(decoded.height(), 200);
+        assert!(
+            decoded.color().has_alpha(),
+            "decoded logo WebP must retain alpha channel"
+        );
+
+        let rgba = decoded.to_rgba8();
+        // Far-left background pixel must remain fully transparent.
+        assert_eq!(rgba.get_pixel(20, 100)[3], 0);
+        // Interior of opaque white block must remain opaque white.
+        let fg = rgba.get_pixel(600, 100);
+        assert_eq!(fg[3], 255);
+        assert!(fg[0] > 240 && fg[1] > 240 && fg[2] > 240);
+    }
+
+    #[test]
+    fn does_not_upscale_small_or_exact_images() {
+        let small = DynamicImage::ImageRgb8(RgbImage::from_pixel(320, 480, Rgb([200, 100, 50])));
+        let webp =
+            encode_resized_webp(&encode_png(&small), POSTER_MAX_WIDTH).expect("encode small image");
+        assert_valid_webp_magic(&webp);
+
+        let decoded = image::load_from_memory(&webp).expect("decode small webp");
+        assert_eq!(decoded.width(), 320);
+        assert_eq!(decoded.height(), 480);
+
+        let exact = DynamicImage::ImageRgb8(RgbImage::from_pixel(600, 900, Rgb([10, 200, 90])));
+        let exact_webp = encode_resized_webp(&encode_png(&exact), POSTER_MAX_WIDTH)
+            .expect("encode exact-width image");
+        assert_valid_webp_magic(&exact_webp);
+        let decoded_exact = image::load_from_memory(&exact_webp).expect("decode exact webp");
+        assert_eq!(decoded_exact.width(), 600);
+        assert_eq!(decoded_exact.height(), 900);
+    }
+
+    #[test]
+    fn handles_grayscale_input_and_outputs_valid_webp() {
+        let gray = DynamicImage::ImageLuma8(GrayImage::from_pixel(1200, 600, Luma([128])));
+        let webp = encode_resized_webp(&encode_png(&gray), 600).expect("resize grayscale image");
+        assert_valid_webp_magic(&webp);
+
+        let decoded = image::load_from_memory(&webp).expect("decode grayscale webp");
+        assert_eq!(decoded.width(), 600);
+        assert_eq!(decoded.height(), 300);
+    }
 }

@@ -69,6 +69,29 @@ describe('caramelApi auth', () => {
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
+  it('reports a lost session when a read gets 401 (the library needs a session)', async () => {
+    mockServer({
+      'GET /api/v1/users': () => json(401, UNAUTHORIZED),
+      'GET /api/v1/auth/me': () => json(401, UNAUTHORIZED),
+    });
+
+    await expect(caramelApi.listUsers()).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces the server's own error sentence", async () => {
+    const client = await import('./client');
+    mockServer({
+      'POST /api/v1/users': () => json(409, { code: 'conflict', error: 'this username is already taken' }),
+    });
+
+    const err = await caramelApi
+      .createUser({ username: 'maman', displayName: 'Maman', password: 'password-1', role: 'member' })
+      .catch((e: unknown) => e);
+    expect(client.apiErrorMessage(err, 'fallback')).toBe('this username is already taken');
+    expect(client.apiErrorMessage(new Error('x'), 'fallback')).toBe('fallback');
+  });
+
   it('keeps the user in place when the session is still valid (e.g. wrong current password)', async () => {
     mockServer({
       'POST /api/v1/account/password': () =>
@@ -249,8 +272,44 @@ describe('caramelApi collections', () => {
     mockServer({ 'GET /api/v1/auth/me': () => json(200, ME) });
     await caramelApi.getSessionUser();
 
-    mockServer({ 'GET /api/v1/media': () => new Response('Bad Gateway', { status: 502 }) });
+    mockServer({
+      'GET /api/v1/media?limit=2000': () => new Response('Bad Gateway', { status: 502 }),
+    });
     await expect(caramelApi.getMediaList()).rejects.toThrow();
+  });
+
+  it('requests up to 2000 catalog items by default and includes type filter when set', async () => {
+    mockServer({
+      'GET /api/v1/media?limit=2000': () => json(200, []),
+      'GET /api/v1/media?limit=2000&type=movie': () => json(200, []),
+    });
+
+    expect(await caramelApi.getMediaList()).toEqual([]);
+    expect(await caramelApi.getMediaList('movie')).toEqual([]);
+  });
+
+  it('queries FTS5 /api/v1/search with encoded query and limit=50', async () => {
+    const fetchMock = mockServer({
+      'GET /api/v1/search?q=dune+part&limit=50': () => json(200, [{ id: 'm1', title: 'Dune' }]),
+    });
+
+    expect(await caramelApi.searchMedia('   ')).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const hits = await caramelApi.searchMedia(' dune part ');
+    expect(hits).toEqual([{ id: 'm1', title: 'Dune' }]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to client-side mock search in offline preview only', async () => {
+    mockServer({
+      'GET /api/v1/search?q=dune&limit=50': down,
+      'GET /api/v1/system/status': down,
+    });
+
+    const hits = await caramelApi.searchMedia('dune');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.some((item) => item.title.toLowerCase().includes('dune'))).toBe(true);
   });
 });
 

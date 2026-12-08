@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::metadata::normalize_artwork_url;
+use crate::playback::{
+    NIGHT_MODE_STREAM_INDEX_OFFSET, night_mode_display_title, supports_night_mode_track,
+};
 
 /// Jellyfin durations are expressed in 100-nanosecond ticks.
 pub const TICKS_PER_SECOND: i64 = 10_000_000;
@@ -113,6 +116,9 @@ pub struct MediaStreamDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub display_title: String,
+    /// Codec profile, as ffmpeg names it. Only set for Dolby Atmos audio tracks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<&'static str>,
     pub is_default: bool,
     pub is_forced: bool,
     pub is_external: bool,
@@ -120,7 +126,16 @@ pub struct MediaStreamDto {
     #[serde(rename = "IsAVC")]
     pub is_avc: bool,
     pub is_hearing_impaired: bool,
+    /// Jellyfin 12: whether the track is in the title's original language. Caramel does
+    /// not know the original language, so `false`, like Jellyfin without metadata.
+    pub is_original: bool,
     pub audio_spatial_format: &'static str,
+    /// Jellyfin 12: the language's English name (`English`), when the code is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_language: Option<&'static str>,
+    /// Jellyfin 12: the word "Original", sent on audio tracks only (checked on 12.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_original: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub localized_default: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -150,6 +165,18 @@ pub struct MediaStreamDto {
     pub video_range_type: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dv_profile: Option<i32>,
+}
+
+/// ffmpeg's profile name of a Dolby Atmos audio track (what Jellyfin reports as `Profile`).
+fn atmos_profile(track: &MediaTrack) -> Option<&'static str> {
+    if track.kind != TrackKind::Audio || !track.atmos {
+        return None;
+    }
+    match track.codec.as_str() {
+        "truehd" => Some("Dolby TrueHD + Dolby Atmos"),
+        "eac3" | "ec3" => Some("Dolby Digital Plus + Dolby Atmos"),
+        _ => None,
+    }
 }
 
 /// Map Caramel's canonical codec names to the ffmpeg names Jellyfin clients expect.
@@ -206,7 +233,10 @@ impl MediaStreamDto {
             TrackKind::Audio => {
                 let layout = track.channels.and_then(channel_layout).unwrap_or_default();
                 let lang = language.clone().unwrap_or_else(|| "Unknown".to_owned());
-                let title = format!("{lang} - {} {layout}", codec.to_ascii_uppercase());
+                // Like Jellyfin, an Atmos track is named by its profile instead of its codec.
+                let name =
+                    atmos_profile(track).map_or_else(|| codec.to_ascii_uppercase(), str::to_owned);
+                let title = format!("{lang} - {name} {layout}");
                 ("Audio", title.trim().to_owned(), false)
             }
             TrackKind::Subtitle => {
@@ -218,7 +248,11 @@ impl MediaStreamDto {
             }
         };
         let (video_range, video_range_type) = match (track.kind, track.hdr_format) {
-            (TrackKind::Video, Some(HdrFormat::DolbyVision)) => ("HDR", "DOVI"),
+            (TrackKind::Video, Some(HdrFormat::DolbyVision)) => match track.dv_profile {
+                Some(7) => ("HDR", "DOVIWithEL"),
+                Some(8) => ("HDR", "DOVIWithHDR10"),
+                _ => ("HDR", "DOVI"),
+            },
             (TrackKind::Video, Some(HdrFormat::Hdr10Plus)) => ("HDR", "HDR10Plus"),
             (TrackKind::Video, Some(HdrFormat::Hdr10)) => ("HDR", "HDR10"),
             (TrackKind::Video, Some(HdrFormat::Hlg)) => ("HDR", "HLG"),
@@ -234,13 +268,28 @@ impl MediaStreamDto {
             language,
             title: track.title.clone(),
             display_title,
+            profile: atmos_profile(track),
             is_default: track.is_default,
             is_forced: track.is_forced,
             is_external: false,
             is_interlaced: false,
             is_avc: is_video && track.codec == "h264",
             is_hearing_impaired: false,
-            audio_spatial_format: "None",
+            is_original: false,
+            audio_spatial_format: if atmos_profile(track).is_some() {
+                "DolbyAtmos"
+            } else {
+                "None"
+            },
+            localized_language: if is_video {
+                None
+            } else {
+                track
+                    .language
+                    .as_deref()
+                    .and_then(super::extras::language_name)
+            },
+            localized_original: (track.kind == TrackKind::Audio).then_some("Original"),
             localized_default: (!is_video).then_some("Default"),
             localized_external: (!is_video).then_some("External"),
             localized_forced: is_subtitle.then_some("Forced"),
@@ -257,6 +306,53 @@ impl MediaStreamDto {
             video_range,
             video_range_type,
             dv_profile: track.dv_profile,
+        }
+    }
+
+    /// Builds a virtual Night Mode / Clear Dialogue `MediaStreamDto` sibling for an eligible
+    /// AC-3 / E-AC-3 track (`CAR-89`). Its deterministic `Index` is
+    /// `NIGHT_MODE_STREAM_INDEX_OFFSET + track.stream_index`.
+    #[must_use]
+    pub fn night_mode_from_track(track: &MediaTrack) -> Self {
+        let language = language_label(track.language.as_deref());
+        let display_title = night_mode_display_title(track.language.as_deref());
+        Self {
+            index: NIGHT_MODE_STREAM_INDEX_OFFSET + track.stream_index,
+            kind: "Audio",
+            codec: "opus".to_owned(),
+            language,
+            title: Some(display_title.clone()),
+            display_title,
+            profile: None,
+            is_default: false,
+            is_forced: false,
+            is_external: false,
+            is_interlaced: false,
+            is_avc: false,
+            is_hearing_impaired: false,
+            is_original: false,
+            audio_spatial_format: "None",
+            localized_language: track
+                .language
+                .as_deref()
+                .and_then(super::extras::language_name),
+            localized_original: Some("Original"),
+            localized_default: Some("Default"),
+            localized_external: Some("External"),
+            localized_forced: None,
+            localized_undefined: None,
+            localized_hearing_impaired: None,
+            delivery_method: None,
+            is_text_subtitle_stream: false,
+            supports_external_stream: false,
+            width: None,
+            height: None,
+            channels: Some(2),
+            channel_layout: Some("stereo".to_owned()),
+            bit_rate: Some(160_000),
+            video_range: "Unknown",
+            video_range_type: "Unknown",
+            dv_profile: None,
         }
     }
 }
@@ -296,7 +392,11 @@ pub struct MediaSourceDto {
     pub formats: Vec<String>,
     pub media_attachments: Vec<String>,
     pub required_http_headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcoding_url: Option<String>,
     pub transcoding_sub_protocol: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcoding_container: Option<&'static str>,
     pub media_streams: Vec<MediaStreamDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_audio_stream_index: Option<i32>,
@@ -315,9 +415,20 @@ fn jf_container(container: &str) -> String {
 impl MediaSourceDto {
     #[must_use]
     pub fn from_file(item: &MediaItem, file: &MediaFile, tracks: &[MediaTrack]) -> Self {
+        Self::from_file_with_night_mode(item, file, tracks, true)
+    }
+
+    #[must_use]
+    pub fn from_file_with_night_mode(
+        item: &MediaItem,
+        file: &MediaFile,
+        tracks: &[MediaTrack],
+        show_night_mode_tracks: bool,
+    ) -> Self {
+        // Subtitle files next to the video are not served to Jellyfin clients yet (CAR-37).
         let mut file_tracks: Vec<&MediaTrack> = tracks
             .iter()
-            .filter(|t| t.media_file_id == file.id)
+            .filter(|t| t.media_file_id == file.id && t.external_path.is_none())
             .collect();
         file_tracks.sort_by_key(|t| t.stream_index);
         let audio: Vec<&&MediaTrack> = file_tracks
@@ -337,6 +448,20 @@ impl MediaSourceDto {
             .file_stem()
             .map_or_else(|| item.title.clone(), |s| s.to_string_lossy().into_owned());
         let container = jf_container(&file.container);
+        let mut media_streams: Vec<MediaStreamDto> = file_tracks
+            .iter()
+            .copied()
+            .map(MediaStreamDto::from_track)
+            .collect();
+        if show_night_mode_tracks {
+            media_streams.extend(
+                file_tracks
+                    .iter()
+                    .copied()
+                    .filter(|t| supports_night_mode_track(t))
+                    .map(MediaStreamDto::night_mode_from_track),
+            );
+        }
         Self {
             id: jf_id(file.id),
             protocol: "File",
@@ -355,7 +480,8 @@ impl MediaSourceDto {
             ignore_index: false,
             gen_pts_input: false,
             supports_direct_play: true,
-            supports_direct_stream: true,
+            // DirectStream in Jellyfin requires a TranscodingUrl; Caramel serves static Direct Play only.
+            supports_direct_stream: false,
             supports_transcoding: false,
             requires_opening: false,
             requires_closing: false,
@@ -369,11 +495,10 @@ impl MediaSourceDto {
             formats: Vec::new(),
             media_attachments: Vec::new(),
             required_http_headers: BTreeMap::new(),
+            transcoding_url: None,
             transcoding_sub_protocol: "http",
-            media_streams: file_tracks
-                .into_iter()
-                .map(MediaStreamDto::from_track)
-                .collect(),
+            transcoding_container: None,
+            media_streams,
             default_audio_stream_index: default_audio,
             default_subtitle_stream_index: default_subtitle,
         }
@@ -407,6 +532,24 @@ impl PersonDto {
     }
 }
 
+/// Jellyfin `NameGuidPair`: a genre (or studio) of an item, with the id of its by-name item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct NameIdPair {
+    pub name: String,
+    pub id: String,
+}
+
+impl NameIdPair {
+    #[must_use]
+    pub fn genre(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            id: super::extras::genre_id(name),
+        }
+    }
+}
+
 /// Jellyfin `BaseItemDto`, restricted to the fields Caramel can fill.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -429,7 +572,7 @@ pub struct BaseItemDto {
     pub enable_media_source_display: bool,
     pub external_urls: Vec<String>,
     pub genres: Vec<String>,
-    pub genre_items: Vec<String>,
+    pub genre_items: Vec<NameIdPair>,
     pub studios: Vec<String>,
     pub tags: Vec<String>,
     pub remote_trailers: Vec<String>,
@@ -454,8 +597,8 @@ pub struct BaseItemDto {
     pub width: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chapters: Option<Vec<String>>,
+    /// Always sent, empty: Jellyfin 12 sends it on every item, folders included.
+    pub chapters: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trickplay: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -536,6 +679,10 @@ pub struct ItemContext<'a> {
     /// Files and tracks, only when `MediaSources` should be included.
     pub media: Option<(&'a [MediaFile], &'a [MediaTrack])>,
     pub credits: Option<&'a [PersonCredit]>,
+    /// Genres of the item itself (movies and series have some).
+    pub genres: &'a [String],
+    /// Whether virtual Night Mode audio tracks should be appended to `MediaStreams`.
+    pub show_night_mode_tracks: bool,
 }
 
 #[must_use]
@@ -564,6 +711,8 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
         play_access: "Full",
         display_preferences_id: jf_id(item.id),
         enable_media_source_display: true,
+        genres: ctx.genres.to_vec(),
+        genre_items: ctx.genres.iter().map(|g| NameIdPair::genre(g)).collect(),
         production_locations: (item.kind == MediaKind::Movie).then(Vec::new),
         air_days: (item.kind == MediaKind::Series).then(Vec::new),
         recursive_item_count: ctx.episode_count,
@@ -663,11 +812,17 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
     if let Some((files, tracks)) = ctx.media {
         let sources: Vec<MediaSourceDto> = order_files(files, tracks)
             .into_iter()
-            .map(|f| MediaSourceDto::from_file(item, f, tracks))
+            .map(|f| {
+                MediaSourceDto::from_file_with_night_mode(
+                    item,
+                    f,
+                    tracks,
+                    ctx.show_night_mode_tracks,
+                )
+            })
             .collect();
         if let Some(first) = sources.first() {
             dto.path = Some(first.path.clone());
-            dto.chapters = Some(Vec::new());
             dto.trickplay = Some(BTreeMap::new());
             let has_subtitles = first.media_streams.iter().any(|s| s.kind == "Subtitle");
             dto.has_subtitles = has_subtitles.then_some(true);
@@ -851,3 +1006,61 @@ fn user_policy(is_admin: bool) -> Value {
 
 /// Index of a user's watch progress rows by media item id.
 pub type ProgressMap = HashMap<Uuid, WatchProgress>;
+
+#[cfg(test)]
+mod atmos_tests {
+    use super::*;
+
+    fn audio(codec: &str, channels: i32, atmos: bool) -> MediaTrack {
+        MediaTrack {
+            id: Uuid::new_v4(),
+            media_file_id: Uuid::new_v4(),
+            stream_index: 1,
+            kind: TrackKind::Audio,
+            codec: codec.to_owned(),
+            language: Some("eng".to_owned()),
+            title: None,
+            is_default: true,
+            is_forced: false,
+            width: None,
+            height: None,
+            hdr_format: None,
+            dv_profile: None,
+            channels: Some(channels),
+            bitrate_bps: None,
+            atmos,
+            external_path: None,
+        }
+    }
+
+    #[test]
+    fn atmos_tracks_report_profile_spatial_format_and_title() {
+        let eac3 = MediaStreamDto::from_track(&audio("eac3", 6, true));
+        assert_eq!(eac3.profile, Some("Dolby Digital Plus + Dolby Atmos"));
+        assert_eq!(eac3.audio_spatial_format, "DolbyAtmos");
+        assert!(
+            eac3.display_title
+                .contains("Dolby Digital Plus + Dolby Atmos"),
+            "{}",
+            eac3.display_title
+        );
+
+        let truehd = MediaStreamDto::from_track(&audio("truehd", 8, true));
+        assert_eq!(truehd.profile, Some("Dolby TrueHD + Dolby Atmos"));
+        assert_eq!(truehd.audio_spatial_format, "DolbyAtmos");
+    }
+
+    #[test]
+    fn plain_tracks_keep_their_codec_title() {
+        let eac3 = MediaStreamDto::from_track(&audio("eac3", 6, false));
+        assert_eq!(eac3.profile, None);
+        assert_eq!(eac3.audio_spatial_format, "None");
+        assert!(
+            eac3.display_title.contains("EAC3"),
+            "{}",
+            eac3.display_title
+        );
+        let json = serde_json::to_value(&eac3).unwrap();
+        assert!(json.get("Profile").is_none());
+    }
+}

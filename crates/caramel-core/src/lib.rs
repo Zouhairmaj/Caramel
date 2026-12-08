@@ -3,12 +3,17 @@
 pub mod config;
 pub mod error;
 pub mod models;
+pub mod segments;
 
 pub use config::{CaramelConfig, DEFAULT_DB_FILENAME, DEFAULT_LISTEN_PORT, DEFAULT_LOG_LEVEL};
 pub use error::{CaramelError, CaramelResult};
 pub use models::{
-    Collection, CreditRole, HdrFormat, Library, LibraryKind, MediaFile, MediaItem, MediaKind,
-    MediaTrack, PersonCredit, TrackKind, User, UserRole, WatchProgress,
+    Collection, CreditRole, HdrFormat, Library, LibraryKind, MAX_CACHED_MKV_CUES, MediaFile,
+    MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User, UserRole,
+    WatchProgress, decode_mkv_cues, encode_mkv_cues,
+};
+pub use segments::{
+    ChapterMark, MediaSegment, SegmentKind, SegmentSource, merge_segments, segments_from_chapters,
 };
 
 #[cfg(test)]
@@ -56,5 +61,30 @@ mod tests {
         for role in [UserRole::Admin, UserRole::Member] {
             assert_eq!(role.as_str().parse::<UserRole>().unwrap(), role);
         }
+    }
+
+    #[test]
+    fn mkv_cues_binary_codec_roundtrips_and_validates() {
+        let cues = vec![
+            MkvCuePoint {
+                timestamp_ms: 0,
+                cluster_offset: 4096,
+            },
+            MkvCuePoint {
+                timestamp_ms: 4004,
+                cluster_offset: 12_345_678,
+            },
+            MkvCuePoint {
+                timestamp_ms: 7_200_000,
+                cluster_offset: 80_000_000_000,
+            },
+        ];
+        let encoded = encode_mkv_cues(&cues);
+        assert_eq!(encoded.len(), cues.len() * 16);
+        assert_eq!(decode_mkv_cues(&encoded), Some(cues));
+
+        assert_eq!(decode_mkv_cues(&[]), None);
+        assert_eq!(decode_mkv_cues(&[0u8; 15]), None);
+        assert_eq!(decode_mkv_cues(&[0u8; 17]), None);
     }
 }

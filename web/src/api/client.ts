@@ -1,15 +1,10 @@
-import {
-  MOCK_COLLECTIONS,
-  MOCK_LIBRARIES,
-  MOCK_MEDIA,
-  MOCK_SERVER_STATUS,
-} from './mockData';
 import { pickDiscoverItems } from '@/lib/discover';
 import { pickPreviewHeroItems } from '@/lib/heroSelection';
 import type {
   Collection,
   HeroItem,
   CreateLibraryPayload,
+  CreateUserPayload,
   LibraryFolder,
   MediaItem,
   MediaType,
@@ -17,10 +12,12 @@ import type {
   OnboardingPayload,
   ServerStatus,
   SessionUser,
+  SkipSegment,
   SubtitleCue,
 } from './types';
 
 const API_BASE = '/api/v1';
+const CATALOG_LIMIT = 2000;
 const REQUEST_TIMEOUT_MS = 8000;
 const LONG_REQUEST_TIMEOUT_MS = 300_000;
 const STORAGE_KEY_LIBRARIES = 'caramel.preview.libraries.v1';
@@ -45,11 +42,23 @@ export class ApiHttpError extends Error {
   }
 }
 
+/** The server's own error sentence (`{"error": "…"}`) from an [`ApiHttpError`], if any. */
+export function apiErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiHttpError) {
+    const body = err.message.replace(/^API \d+: /, '');
+    try {
+      const parsed = JSON.parse(body) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error;
+    } catch {
+      // Not JSON: fall through.
+    }
+  }
+  return fallback;
+}
+
 function isUnavailableError(err: unknown): boolean {
   return err instanceof ApiUnavailableError;
 }
-
-const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /** Set once any real Caramel API response arrives; the offline preview never sets it. */
 let realServerSeen = false;
@@ -88,10 +97,13 @@ function confirmSessionLost(): Promise<void> {
   return sessionCheck;
 }
 
-function isSessionLostCandidate(path: string, init: RequestInit | undefined, status: number): boolean {
+/**
+ * Since the whole library needs a session (reads included), any 401 outside `/auth/*` may
+ * mean the session ended (expired, password changed, account removed). `/auth/me` decides.
+ */
+function isSessionLostCandidate(path: string, status: number): boolean {
   if (status !== 401) return false;
-  if (path.startsWith('/auth/')) return false;
-  return WRITE_METHODS.has((init?.method ?? 'GET').toUpperCase());
+  return !path.startsWith('/auth/');
 }
 
 async function fetchJson<T>(
@@ -139,7 +151,7 @@ async function fetchJson<T>(
       }
       // Any HTTP error that is not "API missing" still came from a real Caramel server.
       realServerSeen = true;
-      if (isSessionLostCandidate(path, init, response.status)) {
+      if (isSessionLostCandidate(path, response.status)) {
         await confirmSessionLost();
       }
       throw new ApiHttpError(response.status, `API ${response.status}: ${detail}`);
@@ -209,7 +221,16 @@ function applyPreviewProgress(items: MediaItem[]): MediaItem[] {
   });
 }
 
-function previewSessionUser(): SessionUser {
+type MockDataModule = typeof import('./mockData');
+let mockDataPromise: Promise<MockDataModule> | null = null;
+
+function loadMockData(): Promise<MockDataModule> {
+  mockDataPromise ??= import('./mockData');
+  return mockDataPromise;
+}
+
+async function previewSessionUser(): Promise<SessionUser> {
+  const { MOCK_SERVER_STATUS } = await loadMockData();
   const status = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
   return {
     id: 'preview',
@@ -246,7 +267,7 @@ export const caramelApi = {
       return data?.user ?? null;
     } catch (err) {
       if (err instanceof ApiHttpError && err.status === 401) return null;
-      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      if (isUnavailableError(err) && (await isOfflinePreview())) return await previewSessionUser();
       throw err;
     }
   },
@@ -259,7 +280,7 @@ export const caramelApi = {
       });
       return data.user;
     } catch (err) {
-      if (isUnavailableError(err) && (await isOfflinePreview())) return previewSessionUser();
+      if (isUnavailableError(err) && (await isOfflinePreview())) return await previewSessionUser();
       throw err;
     }
   },
@@ -279,18 +300,49 @@ export const caramelApi = {
       return { ...data, apiConnected: true };
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_SERVER_STATUS } = await loadMockData();
       return readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
     }
   },
 
-  async getMediaList(type?: MediaType): Promise<MediaItem[]> {
+  async getMediaList(type?: MediaType, limit = CATALOG_LIMIT): Promise<MediaItem[]> {
     try {
-      const query = type ? `?type=${encodeURIComponent(type)}` : '';
-      return await fetchJson<MediaItem[]>(`/media${query}`);
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (type) params.set('type', type);
+      return await fetchJson<MediaItem[]>(`/media?${params.toString()}`);
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       const items = applyPreviewProgress(MOCK_MEDIA);
       return type ? items.filter((item) => item.type === type) : items;
+    }
+  },
+
+  async searchMedia(query: string, limit = 50): Promise<MediaItem[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    try {
+      const params = new URLSearchParams({ q: trimmed, limit: String(limit) });
+      return await fetchJson<MediaItem[]>(`/search?${params.toString()}`);
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
+      const needle = trimmed.toLowerCase();
+      return applyPreviewProgress(MOCK_MEDIA)
+        .filter((item) => {
+          const hay = [
+            item.title,
+            item.tagline,
+            String(item.year),
+            ...item.genres,
+            ...item.cast.map((c) => c.name),
+            ...item.cast.map((c) => c.character ?? ''),
+          ]
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(needle);
+        })
+        .slice(0, limit);
     }
   },
 
@@ -300,6 +352,7 @@ export const caramelApi = {
       return await fetchJson<HeroItem[]>('/home/featured');
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       return pickPreviewHeroItems(applyPreviewProgress(MOCK_MEDIA));
     }
   },
@@ -310,6 +363,7 @@ export const caramelApi = {
       return await fetchJson<MediaItem[]>('/home/discover');
     } catch (err) {
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       return pickDiscoverItems(applyPreviewProgress(MOCK_MEDIA));
     }
   },
@@ -319,6 +373,7 @@ export const caramelApi = {
       return await fetchJson<MediaItem>(`/media/${encodeURIComponent(id)}`);
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
       const items = applyPreviewProgress(MOCK_MEDIA);
       return items.find((item) => item.id === id) ?? null;
     }
@@ -330,6 +385,7 @@ export const caramelApi = {
     } catch (err) {
       // Sample collections are for the offline preview only, never for a real server that is down.
       if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_COLLECTIONS } = await loadMockData();
       return MOCK_COLLECTIONS;
     }
   },
@@ -339,6 +395,7 @@ export const caramelApi = {
       return await fetchJson<LibraryFolder[]>('/libraries');
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_LIBRARIES } = await loadMockData();
       return readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
     }
   },
@@ -351,6 +408,7 @@ export const caramelApi = {
       });
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_LIBRARIES } = await loadMockData();
       const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
       const created: LibraryFolder = {
         id: `lib-${Date.now()}`,
@@ -377,6 +435,7 @@ export const caramelApi = {
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
       await new Promise((resolve) => window.setTimeout(resolve, 750));
+      const { MOCK_LIBRARIES } = await loadMockData();
       const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
       const updated = libraries.map((lib) =>
         lib.id === id
@@ -403,6 +462,7 @@ export const caramelApi = {
       });
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_LIBRARIES } = await loadMockData();
       const libraries = readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
       writeStored(
         STORAGE_KEY_LIBRARIES,
@@ -423,6 +483,7 @@ export const caramelApi = {
       );
     } catch (err) {
       if (!isUnavailableError(err)) throw err;
+      const { MOCK_LIBRARIES, MOCK_SERVER_STATUS } = await loadMockData();
       const currentStatus = readStored<ServerStatus>(STORAGE_KEY_STATUS, MOCK_SERVER_STATUS);
       const nextStatus: ServerStatus = {
         ...currentStatus,
@@ -452,6 +513,20 @@ export const caramelApi = {
       }
 
       return nextStatus;
+    }
+  },
+
+  /** "Skip Intro" / "Skip Credits" times; empty when unknown or when the server is offline. */
+  async getMediaSegments(mediaId: string): Promise<SkipSegment[]> {
+    try {
+      return await fetchJson<SkipSegment[]>(
+        `/media/${encodeURIComponent(mediaId)}/segments`,
+        undefined,
+        20_000,
+      );
+    } catch (err) {
+      if (isUnavailableError(err)) return [];
+      throw err;
     }
   },
 
@@ -512,6 +587,34 @@ export const caramelApi = {
     }
   },
 
+  /** Every account (admin only). The offline preview has just its own fake admin. */
+  async listUsers(): Promise<SessionUser[]> {
+    try {
+      return await fetchJson<SessionUser[]>('/users');
+    } catch (err) {
+      if (isUnavailableError(err) && (await isOfflinePreview())) return [await previewSessionUser()];
+      throw err;
+    }
+  },
+
+  async createUser(payload: CreateUserPayload): Promise<SessionUser> {
+    return fetchJson<SessionUser>('/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteUser(id: string): Promise<void> {
+    await fetchJson<void>(`/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  async resetUserPassword(id: string, password: string): Promise<void> {
+    await fetchJson<void>(`/users/${encodeURIComponent(id)}/password`, {
+      method: 'PUT',
+      body: JSON.stringify({ password }),
+    });
+  },
+
   async updatePassword(currentPassword: string, nextPassword: string): Promise<void> {
     await fetchJson<void>('/account/password', {
       method: 'POST',
@@ -532,6 +635,13 @@ export const caramelApi = {
       }
       return { tmdbConfigured: saved.trim().length > 0 };
     }
+  },
+
+  async setOnlineSkipTimes(enabled: boolean): Promise<MetadataSettings> {
+    return await fetchJson<MetadataSettings>('/settings/metadata', {
+      method: 'PUT',
+      body: JSON.stringify({ onlineSkipTimes: enabled }),
+    });
   },
 
   async updateMetadataSettings(tmdbApiKey: string): Promise<MetadataSettings> {

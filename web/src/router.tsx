@@ -5,6 +5,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   redirect,
   useRouterState,
 } from '@tanstack/react-router';
@@ -16,16 +17,48 @@ import { queryKeys, sessionQueryOptions, statusQueryOptions } from '@/api/querie
 import { queryClient } from '@/api/queryClient';
 import type { ServerStatus, SessionUser } from '@/api/types';
 import { Navbar } from '@/components/Navbar';
+import { type CategoryTab, parseCategoryTab } from '@/lib/categories';
 import { SearchModal } from '@/components/SearchModal';
-import { CatalogPage } from '@/routes/CatalogPage';
-import { CollectionDetailPage } from '@/routes/CollectionDetailPage';
-import { CollectionsPage } from '@/routes/CollectionsPage';
-import { HomePage } from '@/routes/HomePage';
-import { LoginPage } from '@/routes/LoginPage';
-import { MediaDetailPage } from '@/routes/MediaDetailPage';
-import { OnboardingPage } from '@/routes/OnboardingPage';
-import { PlayerPage } from '@/routes/PlayerPage';
-import { SettingsPage } from '@/routes/SettingsPage';
+
+const HomePage = lazyRouteComponent(() => import('@/routes/HomePage'), 'HomePage');
+const MoviesCatalogPage = lazyRouteComponent(() =>
+  import('@/routes/CatalogPage').then((m) => ({
+    default: function MoviesCatalogPage() {
+      return <m.CatalogPage type="movie" />;
+    },
+  })),
+);
+const ShowsCatalogPage = lazyRouteComponent(() =>
+  import('@/routes/CatalogPage').then((m) => ({
+    default: function ShowsCatalogPage() {
+      return <m.CatalogPage type="show" />;
+    },
+  })),
+);
+const CollectionsPage = lazyRouteComponent(
+  () => import('@/routes/CollectionsPage'),
+  'CollectionsPage',
+);
+const CollectionDetailPage = lazyRouteComponent(
+  () => import('@/routes/CollectionDetailPage'),
+  'CollectionDetailPage',
+);
+const CategoriesPage = lazyRouteComponent(
+  () => import('@/routes/CategoriesPage'),
+  'CategoriesPage',
+);
+const CategoryPage = lazyRouteComponent(() => import('@/routes/CategoryPage'), 'CategoryPage');
+const MediaDetailPage = lazyRouteComponent(
+  () => import('@/routes/MediaDetailPage'),
+  'MediaDetailPage',
+);
+const PlayerPage = lazyRouteComponent(() => import('@/routes/PlayerPage'), 'PlayerPage');
+const LoginPage = lazyRouteComponent(() => import('@/routes/LoginPage'), 'LoginPage');
+const OnboardingPage = lazyRouteComponent(
+  () => import('@/routes/OnboardingPage'),
+  'OnboardingPage',
+);
+const SettingsPage = lazyRouteComponent(() => import('@/routes/SettingsPage'), 'SettingsPage');
 
 function RootLayout() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -34,6 +67,11 @@ function RootLayout() {
   const hideChrome = pathname.startsWith('/play/') || isPublicPath(pathname);
 
   useEffect(() => {
+    if (hideChrome) {
+      setSearchOpen(false);
+      return;
+    }
+
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -43,7 +81,7 @@ function RootLayout() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [hideChrome]);
 
   return (
     <div className="min-h-screen bg-[#0A0A0B] text-white">
@@ -51,7 +89,9 @@ function RootLayout() {
       <main>
         <Outlet />
       </main>
-      <SearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+      {searchOpen && !hideChrome && (
+        <SearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+      )}
     </div>
   );
 }
@@ -147,13 +187,13 @@ const indexRoute = createRoute({
 const moviesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/movies',
-  component: () => <CatalogPage type="movie" />,
+  component: MoviesCatalogPage,
 });
 
 const showsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/shows',
-  component: () => <CatalogPage type="show" />,
+  component: ShowsCatalogPage,
 });
 
 const collectionsRoute = createRoute({
@@ -166,6 +206,26 @@ const collectionDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/collections/$id',
   component: CollectionDetailPage,
+});
+
+const categoriesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/categories',
+  validateSearch: (search: Record<string, unknown>): { tab?: 'movies' | 'shows' } => {
+    const tab = parseCategoryTab(search.tab);
+    return tab && tab !== 'unwatched' ? { tab } : {};
+  },
+  component: CategoriesPage,
+});
+
+const categoryRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/categories/$slug',
+  validateSearch: (search: Record<string, unknown>): { tab?: CategoryTab } => {
+    const tab = parseCategoryTab(search.tab);
+    return tab ? { tab } : {};
+  },
+  component: CategoryPage,
 });
 
 const mediaDetailRoute = createRoute({
@@ -232,6 +292,8 @@ const routeTree = rootRoute.addChildren([
   showsRoute,
   collectionsRoute,
   collectionDetailRoute,
+  categoriesRoute,
+  categoryRoute,
   mediaDetailRoute,
   playerRoute,
   loginRoute,

@@ -1,7 +1,15 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { ChevronRight, Clapperboard, CornerDownLeft, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useCollections, useMediaList } from '@/api/queries';
+import {
+  queryKeys,
+  useCollections,
+  useMediaList,
+  useSearchMedia,
+  useServerStatus,
+} from '@/api/queries';
+import type { MediaItem } from '@/api/types';
 import { formatRemaining, formatRuntime } from '@/api/types';
 import { DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
@@ -19,33 +27,49 @@ interface SearchModalProps {
 
 export function SearchModal({ open, onClose }: SearchModalProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
-  const { data: media = [] } = useMediaList();
+  const { data: serverStatus } = useServerStatus();
+  const isOfflinePreview = serverStatus?.apiConnected === false;
+
+  // Never fetch the full catalog when connected to a real server; only load mock media in offline preview.
+  const { data: previewMedia = [] } = useMediaList(undefined, open && isOfflinePreview);
   const { data: collections = [] } = useCollections();
 
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   const normalized = query.trim().toLowerCase();
 
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const { data: searchResults = [], isFetching: isSearching } = useSearchMedia(debouncedQuery);
+
+  const cachedSuggestions = useMemo(() => {
+    if (isOfflinePreview) return previewMedia.slice(0, 4);
+    const cachedList =
+      queryClient.getQueryData<MediaItem[]>(queryKeys.mediaList()) ??
+      queryClient.getQueryData<MediaItem[]>(queryKeys.homeDiscover) ??
+      [];
+    return cachedList.slice(0, 4);
+  }, [isOfflinePreview, previewMedia, queryClient]);
+
   const matchedMedia = useMemo(() => {
-    if (!normalized) return media.slice(0, 4);
-    return media
-      .filter((item) => {
-        const hay = [
-          item.title,
-          item.tagline,
-          String(item.year),
-          ...item.genres,
-          ...item.cast.map((c) => c.name),
-          ...item.cast.map((c) => c.character ?? ''),
-        ]
-          .join(' ')
-          .toLowerCase();
-        return hay.includes(normalized);
-      })
-      .slice(0, 6);
-  }, [media, normalized]);
+    if (!normalized) return cachedSuggestions;
+    if (!debouncedQuery) return [];
+    return searchResults;
+  }, [normalized, debouncedQuery, cachedSuggestions, searchResults]);
 
   const matchedCollections = useMemo(() => {
     if (!normalized) return collections.slice(0, 2);
@@ -145,7 +169,9 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
           />
           <div className="flex shrink-0 items-center gap-3">
             <span className="font-mono text-[11px] text-white/40">
-              {totalCount} {totalCount === 1 ? 'result' : 'results'} · 1.8 ms
+              {normalized && (isSearching || debouncedQuery !== query.trim())
+                ? 'Searching…'
+                : `${totalCount} ${totalCount === 1 ? 'result' : 'results'}`}
             </span>
             <button
               type="button"
@@ -161,10 +187,23 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
         <div className="max-h-[56vh] overflow-y-auto p-3">
           {totalCount === 0 ? (
             <div className="py-14 text-center">
-              <p className="text-[15px] font-semibold text-white">No results for “{query}”</p>
-              <p className="mt-1 text-[13px] text-white/45">
-                Try searching by title, director, actor, or genre.
-              </p>
+              {!normalized ? (
+                <>
+                  <p className="text-[15px] font-semibold text-white">Search your library</p>
+                  <p className="mt-1 text-[13px] text-white/45">
+                    Type a movie, show, director, actor, or genre.
+                  </p>
+                </>
+              ) : isSearching || debouncedQuery !== query.trim() ? (
+                <p className="text-[14px] text-white/55">Searching…</p>
+              ) : (
+                <>
+                  <p className="text-[15px] font-semibold text-white">No results for “{query}”</p>
+                  <p className="mt-1 text-[13px] text-white/45">
+                    Try searching by title, director, actor, or genre.
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
@@ -199,7 +238,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                           }`}
                         >
                           <div className="flex min-w-0 items-center gap-3.5">
-                            <div className="h-[56px] w-[38px] shrink-0 overflow-hidden rounded-[6px] bg-[#141416]">
+                            <div className="squircle squircle-xs h-[56px] w-[38px] shrink-0 overflow-hidden bg-[#141416]">
                               <MediaArtwork
                                 src={getMediaPosterUrl(item)}
                                 alt={item.title}

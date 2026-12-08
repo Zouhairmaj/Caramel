@@ -3,10 +3,12 @@ import { Play } from 'lucide-react';
 import { useMemo } from 'react';
 import { useCollections, useHomeDiscover, useHomeFeatured, useMediaList } from '@/api/queries';
 import type { HeroItem } from '@/api/types';
+import { CategoryRail } from '@/components/CategoryRail';
 import { CollectionCard } from '@/components/CollectionCard';
 import { HeroCarousel } from '@/components/HeroCarousel';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
+import { buildCategories } from '@/lib/categories';
 import { getProgressRatio } from '@/lib/viewModel';
 
 export function HomePage() {
@@ -52,6 +54,8 @@ export function HomePage() {
     () => recentlyAdded.filter((item) => item.type === 'show'),
     [recentlyAdded],
   );
+
+  const categories = useMemo(() => buildCategories(media), [media]);
 
   const mediaById = useMemo(() => new Map(media.map((m) => [m.id, m])), [media]);
 
@@ -114,42 +118,8 @@ export function HomePage() {
           </MediaRail>
         )}
 
-        {/* 3. Collections (right after Discover — exact Kite order) */}
-        {collections.length > 0 && (
-          <section className="w-full">
-            <div className="mb-4 flex items-baseline justify-between">
-              <div className="flex items-baseline gap-3">
-                <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-white">
-                  Collections
-                </h2>
-                <span className="text-[13px] text-white/45">
-                  Sagas &amp; directors from your library
-                </span>
-              </div>
-              <Link
-                to="/collections"
-                className="text-[13px] font-medium text-white/50 transition hover:text-white"
-              >
-                See All
-              </Link>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {collections.slice(0, 4).map((collection) => {
-                const colItems = collection.itemIds
-                  .map((id) => mediaById.get(id))
-                  .filter((m): m is NonNullable<typeof m> => Boolean(m));
-                return (
-                  <CollectionCard
-                    key={collection.id}
-                    collection={collection}
-                    items={colItems}
-                  />
-                );
-              })}
-            </div>
-          </section>
-        )}
+        {/* 3. Categories: genres of the library, movies and series mixed, largest first */}
+        <CategoryRail categories={categories} subtitle="Genres from your library" label="titles" />
 
         {/* 4. New Movies */}
         {newMovies.length > 0 && (
@@ -166,6 +136,28 @@ export function HomePage() {
             {newShows.map((item) => (
               <MediaCard key={item.id} item={item} variant="poster" />
             ))}
+          </MediaRail>
+        )}
+
+        {/* 6. Collections, last (Kite 1.2 Home).
+            Each card is exactly two posters wide (2 × 168px + 16px gap) so its
+            edges line up with the poster rails above and below. */}
+        {collections.length > 0 && (
+          <MediaRail
+            title="Collections"
+            subtitle="Sagas & directors from your library"
+            seeAllTo="/collections"
+          >
+            {collections.map((collection) => {
+              const colItems = collection.itemIds
+                .map((id) => mediaById.get(id))
+                .filter((m): m is NonNullable<typeof m> => Boolean(m));
+              return (
+                <div key={collection.id} className="w-[352px] shrink-0">
+                  <CollectionCard collection={collection} items={colItems} />
+                </div>
+              );
+            })}
           </MediaRail>
         )}
       </div>

@@ -1,5 +1,5 @@
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import {
   Check,
   ChevronLeft,
@@ -16,15 +16,23 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useMediaItem, useServerStatus, useUpdateProgress } from '@/api/queries';
+import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
+import { ScrubPreview } from '@/components/ScrubPreview';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
 import type { SubtitleCue } from '@/api/types';
 import {
+  activeSkipSegment,
+  isAutoSkippable,
+  readAutoSkipIntro,
+  skipLabel,
+} from '@/lib/skipSegments';
+import {
   getMediaBackdropUrl,
   getMediaStreamSource,
+  getPlaybackItem,
   isTextSubtitle,
   subtitleTrackLabel,
 } from '@/lib/viewModel';
@@ -59,6 +67,15 @@ export function PlayerPage() {
     return media.episodes[0];
   }, [media, search.episode]);
 
+  // A series has no file: play the chosen episode's own record (stream, specs, tracks).
+  const episodeQuery = useMediaItem(activeEpisode?.id ?? '', Boolean(activeEpisode));
+  const playable = getPlaybackItem(
+    media,
+    activeEpisode?.id,
+    episodeQuery.data,
+    episodeQuery.isFetched || episodeQuery.isError,
+  );
+
   const totalDuration = activeEpisode?.durationSeconds ?? media?.durationSeconds ?? 5400;
   const initialTime = activeEpisode?.progressSeconds ?? media?.progressSeconds ?? 102;
   const totalDurationRef = useRef(totalDuration);
@@ -89,26 +106,32 @@ export function PlayerPage() {
   }, [search.stats]);
   const [selectedSubId, setSelectedSubId] = useState<string>(search.sub ?? '');
 
+  // Only initialize position and default tracks once per (media, episode) pair so background
+  // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
+  const initializedKeyRef = useRef<string | null>(null);
+  const initKey = media && playable ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
+
   useEffect(() => {
-    if (!media) return;
+    if (!media || !playable || !initKey || initializedKeyRef.current === initKey) return;
+    initializedKeyRef.current = initKey;
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
     setSelectedAudioId(
       search.audio ??
-        media.audioTracks.find((a) => a.isDefault)?.id ??
-        media.audioTracks[0]?.id ??
+        playable.audioTracks.find((a) => a.isDefault)?.id ??
+        playable.audioTracks[0]?.id ??
         '',
     );
     setSelectedSubId(
       search.sub ??
-        media.subtitleTracks.find((s) => s.isDefault)?.id ??
-        media.subtitleTracks[0]?.id ??
+        playable.subtitleTracks.find((s) => s.isDefault)?.id ??
+        playable.subtitleTracks[0]?.id ??
         'off',
     );
-  }, [media, activeEpisode, search.audio, search.sub]);
+  }, [initKey, media, playable, activeEpisode, search.audio, search.sub]);
 
   // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
   // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
-  const resolvedSource = media ? getMediaStreamSource(media) : { url: undefined, isHls: false };
+  const resolvedSource = playable ? getMediaStreamSource(playable) : { url: undefined, isHls: false };
   const streamUrl = resolvedSource.url;
   const streamIsHls = resolvedSource.isHls;
   const streamSource = useMemo(
@@ -137,19 +160,23 @@ export function PlayerPage() {
       if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
     };
 
+    let cancelled = false;
     let hls: Hls | null = null;
     if (streamSource.isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
-      if (Hls.isSupported()) {
+      const url = streamSource.url;
+      void import('hls.js').then(({ default: Hls }) => {
+        if (cancelled || !Hls.isSupported()) return;
         hls = new Hls({ enableWorker: true, startPosition: startAt > 0 ? startAt : -1 });
-        hls.loadSource(streamSource.url);
+        hls.loadSource(url);
         hls.attachMedia(video);
-      }
+      });
     } else {
       video.addEventListener('loadedmetadata', seekToStart, { once: true });
       video.src = streamSource.url;
     }
 
     return () => {
+      cancelled = true;
       video.removeEventListener('loadedmetadata', seekToStart);
       if (hls) {
         hls.destroy();
@@ -211,7 +238,7 @@ export function PlayerPage() {
   const textTrackRef = useRef<TextTrack | null>(null);
   const [subtitleLines, setSubtitleLines] = useState<string[]>([]);
   const subtitleCacheRef = useRef(new Map<string, { windows: Set<number>; cues: SubtitleCue[] }>());
-  const subtitleTrack = media?.subtitleTracks.find((s) => s.id === selectedSubId);
+  const subtitleTrack = playable?.subtitleTracks.find((s) => s.id === selectedSubId);
   const textSubtitleId =
     subtitleTrack && subtitleTrack.id !== 'off' && isTextSubtitle(subtitleTrack.format)
       ? subtitleTrack.id
@@ -286,24 +313,75 @@ export function PlayerPage() {
     }, 4000);
   }, [showTracksPopover, showStats]);
 
-  const seekTo = useCallback(
+  const isScrubbingRef = useRef(false);
+  // Time under the pointer on the scrubber (hover or drag), for the frame preview.
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const scrubberRef = useRef<HTMLDivElement | null>(null);
+  // A drag that ends outside the scrubber never sends it a pointerleave: hide the preview
+  // on any pointer release that does not happen over the scrubber.
+  useEffect(() => {
+    if (hoverTime === null) return;
+    const onRelease = () => {
+      if (!scrubberRef.current?.matches(':hover')) setHoverTime(null);
+    };
+    window.addEventListener('pointerup', onRelease);
+    window.addEventListener('pointercancel', onRelease);
+    return () => {
+      window.removeEventListener('pointerup', onRelease);
+      window.removeEventListener('pointercancel', onRelease);
+    };
+  }, [hoverTime === null]);
+
+  const previewSeek = useCallback(
     (next: number) => {
       const clamped = Math.max(0, Math.min(totalDuration, next));
       setCurrentTime(clamped);
       if (videoRef.current && streamSource.url) {
         videoRef.current.currentTime = clamped;
       }
-      if (media) {
-        lastSavedRef.current = Math.floor(clamped);
-        updateProgress.mutate({
-          mediaId: media.id,
-          progressSeconds: clamped,
-          episodeId: activeEpisode?.id,
-        });
-      }
+      return clamped;
     },
-    [totalDuration, streamSource.url, media, activeEpisode, updateProgress],
+    [totalDuration, streamSource.url],
   );
+
+  const commitProgress = useCallback(
+    (seconds: number) => {
+      if (!media) return;
+      const clamped = Math.max(0, Math.min(totalDuration, seconds));
+      const rounded = Math.floor(clamped);
+      if (rounded === lastSavedRef.current) return;
+      lastSavedRef.current = rounded;
+      updateProgress.mutate({
+        mediaId: media.id,
+        progressSeconds: rounded,
+        episodeId: activeEpisode?.id,
+      });
+    },
+    [media, totalDuration, activeEpisode?.id, updateProgress],
+  );
+
+  const seekTo = useCallback(
+    (next: number) => {
+      const clamped = previewSeek(next);
+      commitProgress(clamped);
+    },
+    [previewSeek, commitProgress],
+  );
+
+  // "Skip Intro" / "Skip Credits" times from the server (file chapters, then TheIntroDB).
+  const { data: skipSegments } = useMediaSegments(playable?.id, Boolean(streamSource.url));
+  const activeSegment = streamSource.url ? activeSkipSegment(skipSegments, currentTime) : undefined;
+  const autoSkippedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    autoSkippedRef.current.clear();
+  }, [id, activeEpisode?.id]);
+  useEffect(() => {
+    if (!activeSegment || !isAutoSkippable(activeSegment.kind) || !readAutoSkipIntro()) return;
+    const key = `${playable?.id}:${activeSegment.kind}:${activeSegment.startSeconds}`;
+    if (autoSkippedRef.current.has(key)) return; // once per segment: seeking back into it is a choice
+    autoSkippedRef.current.add(key);
+    seekTo(activeSegment.endSeconds);
+  }, [activeSegment, playable?.id, seekTo]);
 
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
@@ -347,20 +425,25 @@ export function PlayerPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, navigate, id]);
 
-  if (!media) {
+  if (!media || !playable) {
     return <div className="fixed inset-0 bg-[#0A0A0B]" />;
   }
 
   const progressPct = totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0;
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
-  // No intro detection yet: the Skip Intro pill only belongs to the offline preview (Kite mock-up).
-  const inIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
-  const activeSub = media.subtitleTracks.find((s) => s.id === selectedSubId);
+  // Offline preview (no server): the Kite mock-up's sample Skip Intro window.
+  const inPreviewIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
+  const skipPill = activeSegment
+    ? { label: skipLabel(activeSegment.kind), to: activeSegment.endSeconds }
+    : inPreviewIntroWindow || (showStats && !streamSource.url)
+      ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
+      : undefined;
+  const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
   const subtitleHeader = activeEpisode
     ? `S${activeEpisode.seasonNumber} · E${activeEpisode.episodeNumber} ${activeEpisode.title}`
-    : `${media.year} · ${media.specs.height}p ${media.specs.container === 'MKV' ? 'REMUX' : media.specs.container}`;
+    : `${media.year} · ${playable.specs.height}p ${playable.specs.container === 'MKV' ? 'REMUX' : playable.specs.container}`;
 
   return (
     <div
@@ -374,7 +457,11 @@ export function PlayerPage() {
           ref={videoRef}
           className="absolute inset-0 h-full w-full object-contain"
           playsInline
-          onTimeUpdate={(e) => setCurrentTime(Math.floor(e.currentTarget.currentTime))}
+          onTimeUpdate={(e) => {
+            if (!isScrubbingRef.current) {
+              setCurrentTime(Math.floor(e.currentTarget.currentTime));
+            }
+          }}
         />
       ) : (
         <div className="absolute inset-0">
@@ -425,23 +512,23 @@ export function PlayerPage() {
                 <span className="font-mono text-[11px] font-semibold text-[#5BC883]">
                   {audioConvertedToOpus
                     ? 'Remux · Audio → Opus'
-                    : media.specs.directPlay
+                    : playable.specs.directPlay
                       ? 'Direct Play · 0% GPU'
                       : 'Hardware Transcode'}
                 </span>
               </div>
               <div className="mt-2.5 space-y-1 font-mono text-[11.5px] leading-[1.6] text-white/75">
                 <p>
-                  Video: {media.specs.videoCodec} Main 10 · {media.specs.width}×{media.specs.height}{' '}
+                  Video: {playable.specs.videoCodec} Main 10 · {playable.specs.width}×{playable.specs.height}{' '}
                   @ 23.976
                 </p>
                 <p>
-                  HDR: {media.specs.hdr}
-                  {media.specs.hdr === 'Dolby Vision' ? ' P8.1 (RPU active)' : ''}
+                  HDR: {playable.specs.hdr}
+                  {playable.specs.hdr === 'Dolby Vision' ? ' P8.1 (RPU active)' : ''}
                 </p>
                 <p>
-                  Audio: {media.specs.audioFormat} {media.specs.audioChannels} ·{' '}
-                  {media.specs.bitrateMbps.toFixed(1)} Mbps
+                  Audio: {playable.specs.audioFormat} {playable.specs.audioChannels} ·{' '}
+                  {playable.specs.bitrateMbps.toFixed(1)} Mbps
                 </p>
                 <p>Buffer: 18.4 s · Dropped frames: 0</p>
                 <p>Server: {serverStatus?.ramUsageMb ?? 18.2} MB RAM · 0.3% CPU</p>
@@ -457,29 +544,29 @@ export function PlayerPage() {
             <span>
               {audioConvertedToOpus
                 ? 'Audio → Opus'
-                : media.specs.directPlay
+                : playable.specs.directPlay
                   ? 'Direct Play'
                   : 'Transcoding'}
             </span>
           </span>
 
-          {media.specs.hdr !== 'SDR' && (
+          {playable.specs.hdr !== 'SDR' && (
             <>
               <span className="h-[14px] w-px bg-white/16" />
-              {media.specs.hdr === 'Dolby Vision' ? (
+              {playable.specs.hdr === 'Dolby Vision' ? (
                 <DolbyVisionLogo className="h-[13px] w-[88px]" />
               ) : (
-                <span className="text-[12px] font-semibold text-white/90">{media.specs.hdr}</span>
+                <span className="text-[12px] font-semibold text-white/90">{playable.specs.hdr}</span>
               )}
             </>
           )}
 
           <span className="h-[14px] w-px bg-white/16" />
-          {media.specs.audioFormat === 'Dolby Atmos' ? (
+          {playable.specs.audioFormat === 'Dolby Atmos' ? (
             <DolbyAtmosLogo className="h-[13px] w-[92px]" />
           ) : (
             <span className="text-[12px] font-semibold text-white/90">
-              {media.specs.audioFormat}
+              {playable.specs.audioFormat}
             </span>
           )}
         </div>
@@ -506,13 +593,13 @@ export function PlayerPage() {
           )}
 
           {/* Skip Intro Pill — exact Kite 10.1 Player — Skip Intro & Stats */}
-          {(inIntroWindow || (showStats && !streamSource.url)) && !showTracksPopover && (
+          {skipPill && !showTracksPopover && (
             <button
               type="button"
-              onClick={() => seekTo(Math.max(currentTime + 85, 195))}
+              onClick={() => seekTo(skipPill.to)}
               className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#0A0A0B] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
             >
-              <span>Skip Intro</span>
+              <span>{skipPill.label}</span>
               <SkipForward className="h-4 w-4" />
             </button>
           )}
@@ -524,7 +611,7 @@ export function PlayerPage() {
                 Audio
               </p>
               <div className="mt-2 space-y-1">
-                {media.audioTracks.map((track) => {
+                {playable.audioTracks.map((track) => {
                   const selected = track.id === selectedAudioId;
                   return (
                     <button
@@ -553,7 +640,7 @@ export function PlayerPage() {
                 Subtitles
               </p>
               <div className="mt-2 space-y-1">
-                {media.subtitleTracks.map((track) => {
+                {playable.subtitleTracks.map((track) => {
                   const selected = track.id === selectedSubId;
                   return (
                     <button
@@ -613,7 +700,26 @@ export function PlayerPage() {
             controlsVisible || showStats || showTracksPopover ? 'opacity-100' : 'opacity-0'
           }`}
         >
-          <div className="relative flex h-4 w-full items-center">
+          <div
+            ref={scrubberRef}
+            className="relative flex h-4 w-full items-center"
+            onPointerMove={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0 || totalDuration <= 0) return;
+              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+              setHoverTime(ratio * totalDuration);
+            }}
+            onPointerLeave={() => {
+              if (!isScrubbingRef.current) setHoverTime(null);
+            }}
+          >
+            {hoverTime !== null && (
+              <ScrubPreview
+                mediaId={playable?.id}
+                seconds={hoverTime}
+                percent={totalDuration > 0 ? (hoverTime / totalDuration) * 100 : 0}
+              />
+            )}
             <div className="relative h-1 w-full rounded-[2px] bg-white/22">
               <div
                 className="h-full rounded-[2px] bg-[#F0A04B]"
@@ -629,7 +735,39 @@ export function PlayerPage() {
               min={0}
               max={totalDuration}
               value={currentTime}
-              onChange={(e) => seekTo(Number(e.target.value))}
+              onPointerDown={() => {
+                isScrubbingRef.current = true;
+              }}
+              onChange={(e) => previewSeek(Number(e.target.value))}
+              onPointerUp={(e) => {
+                isScrubbingRef.current = false;
+                if (e.pointerType !== 'mouse') setHoverTime(null);
+                commitProgress(Number(e.currentTarget.value));
+              }}
+              onPointerCancel={() => {
+                isScrubbingRef.current = false;
+                setHoverTime(null);
+              }}
+              onKeyUp={(e) => {
+                if (
+                  e.key === 'ArrowLeft' ||
+                  e.key === 'ArrowRight' ||
+                  e.key === 'ArrowUp' ||
+                  e.key === 'ArrowDown' ||
+                  e.key === 'Home' ||
+                  e.key === 'End' ||
+                  e.key === 'PageUp' ||
+                  e.key === 'PageDown'
+                ) {
+                  commitProgress(Number(e.currentTarget.value));
+                }
+              }}
+              onBlur={(e) => {
+                if (isScrubbingRef.current) {
+                  isScrubbingRef.current = false;
+                  commitProgress(Number(e.currentTarget.value));
+                }
+              }}
               aria-label="Seek timeline"
               className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
             />
@@ -638,7 +776,7 @@ export function PlayerPage() {
           <div className="flex items-center justify-between font-mono text-[12px] text-white/65">
             <span>
               {formatDuration(currentTime)}
-              {inIntroWindow ? ' · Intro' : ''}
+              {activeSegment?.kind === 'intro' || inPreviewIntroWindow ? ' · Intro' : ''}
             </span>
             <span>-{formatDuration(remainingSeconds)}</span>
           </div>

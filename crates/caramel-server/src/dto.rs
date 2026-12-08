@@ -2,7 +2,7 @@
 
 use caramel_core::{
     Collection, CreditRole, HdrFormat, Library, LibraryKind, MediaFile, MediaItem, MediaKind,
-    MediaTrack, PersonCredit, TrackKind, User, WatchProgress,
+    MediaTrack, PersonCredit, TrackKind, User, UserRole, WatchProgress,
 };
 use caramel_scanner::ScanReport;
 use chrono::{DateTime, Utc};
@@ -71,12 +71,15 @@ impl AdminAccountDto {
         match user {
             Some(u) => Self {
                 username: u.username.clone(),
-                role: "Administrator",
+                role: match u.role {
+                    UserRole::Admin => "Administrator",
+                    UserRole::Member => "Member",
+                },
                 created_at: u.created_at.format("%Y-%m-%d").to_string(),
             },
             None => Self {
                 username: String::new(),
-                role: "Administrator",
+                role: "",
                 created_at: String::new(),
             },
         }
@@ -242,7 +245,8 @@ pub struct TechnicalSpecsDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTrackDto {
-    pub id: Uuid,
+    pub id: String,
+    pub stream_index: i32,
     pub language: String,
     pub language_code: String,
     pub codec: String,
@@ -250,6 +254,7 @@ pub struct AudioTrackDto {
     pub title: String,
     pub is_default: bool,
     pub direct_play: bool,
+    pub night_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -433,6 +438,9 @@ impl CollectionDto {
 }
 
 /// Build a [`MediaSummaryDto`] from a [`MediaItem`], its probed files/tracks, credits, and optional watch progress.
+///
+/// Includes virtual Night Mode audio tracks by default; use [`build_media_summary_with_options`]
+/// when respecting a specific user's `show_night_mode_tracks` preference.
 #[must_use]
 pub fn build_media_summary(
     item: &MediaItem,
@@ -441,6 +449,21 @@ pub fn build_media_summary(
     credits: &[PersonCredit],
     collection_ids: Vec<Uuid>,
     progress: Option<&WatchProgress>,
+) -> MediaSummaryDto {
+    build_media_summary_with_options(item, files, tracks, credits, collection_ids, progress, true)
+}
+
+/// Build a [`MediaSummaryDto`] with explicit control over whether virtual Night Mode / Clear
+/// Dialogue audio tracks are appended to `audioTracks`.
+#[must_use]
+pub fn build_media_summary_with_options(
+    item: &MediaItem,
+    files: &[MediaFile],
+    tracks: &[MediaTrack],
+    credits: &[PersonCredit],
+    collection_ids: Vec<Uuid>,
+    progress: Option<&WatchProgress>,
+    show_night_mode_tracks: bool,
 ) -> MediaSummaryDto {
     // With several versions of a title, describe the one the player will actually get.
     let primary_file = crate::playback::preferred_playback_file(files, tracks);
@@ -518,9 +541,16 @@ pub fn build_media_summary(
         .map(|t| format_video_codec(&t.codec))
         .unwrap_or_else(|| "HEVC".to_owned());
 
-    let audio_format = audio_track
-        .map(|t| format_audio_codec(&t.codec, t.channels))
-        .unwrap_or_else(|| "AAC 2.0".to_owned());
+    // The film page describes the file: one Dolby Atmos track is enough for the Atmos badge,
+    // even when the browser itself plays another track.
+    let has_atmos = audio_tracks_iter().any(|t| t.atmos);
+    let audio_format = if has_atmos {
+        "Dolby Atmos".to_owned()
+    } else {
+        audio_track
+            .map(|t| format_audio_codec(&t.codec, t.channels))
+            .unwrap_or_else(|| "AAC 2.0".to_owned())
+    };
     let audio_channels = audio_track
         .and_then(|t| t.channels)
         .map(format_channels)
@@ -541,16 +571,21 @@ pub fn build_media_summary(
 
     let file_path = primary_file.map(|f| f.path.clone()).unwrap_or_default();
 
-    let audio_tracks = tracks
+    let mut audio_tracks: Vec<AudioTrackDto> = tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Audio)
         .map(|t| {
             let lang_code = t.language.clone().unwrap_or_else(|| "und".to_owned());
             AudioTrackDto {
-                id: t.id,
+                id: t.id.to_string(),
+                stream_index: t.stream_index,
                 language: lang_code.to_ascii_uppercase(),
                 language_code: lang_code,
-                codec: format_audio_codec(&t.codec, t.channels),
+                codec: if t.atmos {
+                    format!("{} Atmos", format_audio_codec(&t.codec, t.channels))
+                } else {
+                    format_audio_codec(&t.codec, t.channels)
+                },
                 channels: t
                     .channels
                     .map(format_channels)
@@ -558,9 +593,32 @@ pub fn build_media_summary(
                 title: t.title.clone().unwrap_or_else(|| t.codec.clone()),
                 is_default: t.is_default,
                 direct_play: crate::playback::is_hls_audio_codec(&t.codec),
+                night_mode: false,
             }
         })
         .collect();
+
+    if show_night_mode_tracks {
+        for t in tracks
+            .iter()
+            .copied()
+            .filter(|t| crate::playback::supports_night_mode_track(t))
+        {
+            let lang_code = t.language.clone().unwrap_or_else(|| "und".to_owned());
+            audio_tracks.push(AudioTrackDto {
+                id: format!("{}:night", t.id),
+                stream_index: crate::playback::NIGHT_MODE_STREAM_INDEX_OFFSET + t.stream_index,
+                language: lang_code.to_ascii_uppercase(),
+                language_code: lang_code,
+                codec: "opus".to_owned(),
+                channels: "2.0".to_owned(),
+                title: crate::playback::night_mode_display_title(t.language.as_deref()),
+                is_default: false,
+                direct_play: false,
+                night_mode: true,
+            });
+        }
+    }
 
     let subtitle_tracks = tracks
         .iter()
@@ -613,15 +671,19 @@ pub fn build_media_summary(
         MediaKind::Series | MediaKind::Season | MediaKind::Episode => "show",
     };
 
-    // Matroska always goes through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3
-    // sound needs the HLS remux (with Opus conversion) in browsers that can't decode it: the
-    // web player picks HLS for those only.
+    // Matroska always goes through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3 /
+    // DTS / TrueHD sound needs the HLS remux (with Opus conversion) in browsers that can't decode
+    // it: the web player picks HLS for those only.
     let is_mkv = primary_file.is_some_and(crate::playback::is_hls_container);
-    let mp4_with_dolby_audio = primary_file.is_some_and(crate::playback::is_mp4_container)
+    let mp4_needs_hls_audio = primary_file.is_some_and(crate::playback::is_mp4_container)
         && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
-        && audio_track.is_some_and(|t| crate::playback::is_dolby_audio_codec(&t.codec));
+        && audio_track.is_some_and(|t| {
+            crate::playback::is_dolby_audio_codec(&t.codec)
+                || crate::playback::is_dts_audio_codec(&t.codec)
+                || crate::playback::is_truehd_audio_codec(&t.codec)
+        });
     let hls_url =
-        (is_mkv || mp4_with_dolby_audio).then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
+        (is_mkv || mp4_needs_hls_audio).then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
     let poster_url = item
         .poster_path
         .as_deref()
@@ -651,6 +713,7 @@ pub fn build_media_summary(
         watched: progress.is_some_and(|p| p.completed),
         rating: "NR".to_owned(),
         score: item.rating.unwrap_or(0.0),
+        // Filled by the caller from `media_genres` (one batch query for a whole list).
         genres: Vec::new(),
         synopsis: item.overview.clone().unwrap_or_default(),
         overview: item.overview.clone(),
@@ -792,6 +855,8 @@ mod tests {
             dv_profile: None,
             channels: None,
             bitrate_bps: None,
+            atmos: false,
+            external_path: None,
         }
     }
 
@@ -802,7 +867,7 @@ mod tests {
         let mp4 = file(&item, "/m/film.mp4");
         let tracks = vec![
             track(&mkv, TrackKind::Video, "hevc", true),
-            track(&mkv, TrackKind::Audio, "dts", true),
+            track(&mkv, TrackKind::Audio, "wma", true),
             track(&mp4, TrackKind::Video, "h264", true),
             track(&mp4, TrackKind::Audio, "aac", true),
         ];
@@ -812,15 +877,51 @@ mod tests {
     }
 
     #[test]
-    fn offers_hls_for_an_mp4_with_dolby_audio_only() {
+    fn atmos_badge_shows_when_any_audio_track_carries_atmos() {
         let item = item();
-        let eac3 = file(&item, "/m/film.mp4");
-        let tracks = vec![
-            track(&eac3, TrackKind::Video, "hevc", true),
-            track(&eac3, TrackKind::Audio, "eac3", true),
-        ];
-        let summary = build_media_summary(&item, &[eac3], &tracks, &[], Vec::new(), None);
-        assert!(summary.hls_url.is_some());
+        let mkv = file(&item, "/m/film.mkv");
+        let mut truehd = track(&mkv, TrackKind::Audio, "truehd", true);
+        truehd.atmos = true;
+        truehd.channels = Some(8);
+        let mut ac3 = track(&mkv, TrackKind::Audio, "ac3", false);
+        ac3.channels = Some(6);
+        let video = track(&mkv, TrackKind::Video, "hevc", true);
+
+        let with_atmos = vec![video.clone(), truehd.clone(), ac3.clone()];
+        let summary = build_media_summary(
+            &item,
+            std::slice::from_ref(&mkv),
+            &with_atmos,
+            &[],
+            Vec::new(),
+            None,
+        );
+        // The browser plays the AC-3 track, the file still has Dolby Atmos.
+        assert_eq!(summary.specs.audio_format, "Dolby Atmos");
+        assert_eq!(summary.audio_tracks[0].codec, "TrueHD 7.1 Atmos");
+        assert_eq!(summary.audio_tracks[1].codec, "AC3 5.1");
+
+        truehd.atmos = false;
+        let without = vec![video, truehd, ac3];
+        let summary = build_media_summary(&item, &[mkv], &without, &[], Vec::new(), None);
+        assert_eq!(summary.specs.audio_format, "TrueHD 7.1");
+    }
+
+    #[test]
+    fn offers_hls_for_an_mp4_with_dolby_dts_or_truehd_audio() {
+        let item = item();
+        for codec in ["eac3", "dts", "truehd"] {
+            let mp4 = file(&item, "/m/film.mp4");
+            let tracks = vec![
+                track(&mp4, TrackKind::Video, "hevc", true),
+                track(&mp4, TrackKind::Audio, codec, true),
+            ];
+            let summary = build_media_summary(&item, &[mp4], &tracks, &[], Vec::new(), None);
+            assert!(
+                summary.hls_url.is_some(),
+                "expected HLS URL for MP4 with {codec} audio"
+            );
+        }
 
         let aac = file(&item, "/m/other.mp4");
         let tracks = vec![

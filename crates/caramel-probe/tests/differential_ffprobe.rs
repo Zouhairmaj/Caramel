@@ -32,6 +32,7 @@ struct FfprobeStream {
     height: Option<i32>,
     channels: Option<i32>,
     color_transfer: Option<String>,
+    profile: Option<String>,
     tags: Option<FfprobeTags>,
 }
 
@@ -415,4 +416,414 @@ fn differential_mp4_hevc_hdr10() {
     assert_matches_ffprobe(&probe, &ff, "mp4");
     assert_eq!(probe.tracks[0].codec, "hevc");
     assert_eq!(probe.tracks[0].hdr_format, Some(HdrFormat::Hdr10));
+}
+
+/// MSB-first bit string helpers for patching real bitstreams.
+fn to_bits(bytes: &[u8]) -> Vec<bool> {
+    bytes
+        .iter()
+        .flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1 == 1))
+        .collect()
+}
+
+fn from_bits(bits: &[bool]) -> Vec<u8> {
+    bits.chunks(8)
+        .map(|c| c.iter().fold(0u8, |acc, &b| (acc << 1) | u8::from(b)))
+        .collect()
+}
+
+fn push_bits(out: &mut Vec<bool>, n: u32, value: u32) {
+    for i in (0..n).rev() {
+        out.push((value >> i) & 1 == 1);
+    }
+}
+
+/// Turns FFmpeg-encoded 5.1 E-AC-3 into a stream announcing Dolby Atmos: sets `addbsie` and
+/// inserts a two-byte `addbsi` (`flag_ec3_extension_type_a`, 16 objects) in every syncframe,
+/// dropping as many padding bits before the final CRC so each frame keeps its size.
+///
+/// FFmpeg's encoder writes a fixed header for this input (no `compr`, no mixing or
+/// informational metadata, 6 blocks), which puts `addbsie` at bit 53; the asserts check it.
+fn inject_eac3_atmos(stream: &[u8]) -> Vec<u8> {
+    const ADDBSIE_BIT: usize = 53;
+    let frame_bytes = ((usize::from(stream[2] & 0x07) << 8) | usize::from(stream[3])) * 2 + 2;
+    assert_eq!(stream.len() % frame_bytes, 0, "constant frame size");
+    let mut out = Vec::with_capacity(stream.len());
+    for frame in stream.chunks(frame_bytes) {
+        let bits = to_bits(frame);
+        assert_eq!(&frame[..2], &[0x0B, 0x77]);
+        assert!(!bits[50], "compre must be 0");
+        assert!(!bits[51] && !bits[52], "mixmdate / infomdate must be 0");
+        assert!(!bits[ADDBSIE_BIT], "addbsie must be 0 before patching");
+
+        let mut patched = bits[..ADDBSIE_BIT].to_vec();
+        push_bits(&mut patched, 1, 1); // addbsie
+        push_bits(&mut patched, 6, 1); // addbsil: 2 bytes
+        push_bits(&mut patched, 7, 0); // reserved
+        push_bits(&mut patched, 1, 1); // flag_ec3_extension_type_a
+        push_bits(&mut patched, 8, 16); // complexity_index_type_a
+        let inserted = patched.len() - ADDBSIE_BIT - 1;
+        let crc_start = bits.len() - 16;
+        patched.extend_from_slice(&bits[ADDBSIE_BIT + 1..crc_start - inserted]);
+        patched.extend_from_slice(&bits[crc_start..]);
+        assert_eq!(patched.len(), bits.len());
+        out.extend_from_slice(&from_bits(&patched));
+    }
+    out
+}
+
+fn encode_raw_eac3(dir: &TempDir) -> Vec<u8> {
+    let raw = dir.path().join("real.eac3");
+    run_ffmpeg(&[
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2:sample_rate=48000",
+        "-ac",
+        "6",
+        "-c:a",
+        "eac3",
+        "-b:a",
+        "384k",
+        raw.to_str().unwrap(),
+    ]);
+    std::fs::read(&raw).unwrap()
+}
+
+fn ffprobe_says_atmos(ff: &FfprobeOutput) -> bool {
+    ff.streams[0]
+        .profile
+        .as_deref()
+        .is_some_and(|p| p.contains("Dolby Atmos"))
+}
+
+#[test]
+fn differential_eac3_dolby_atmos_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = encode_raw_eac3(&dir);
+    let atmos = inject_eac3_atmos(&plain);
+
+    for (name, stream, expect_atmos) in [("plain", &plain, false), ("atmos", &atmos, true)] {
+        let raw = dir.path().join(format!("{name}.eac3"));
+        std::fs::write(&raw, stream).unwrap();
+        for ext in ["mkv", "mp4"] {
+            let path = dir.path().join(format!("{name}.{ext}"));
+            run_ffmpeg(&[
+                "-y",
+                "-f",
+                "eac3",
+                "-i",
+                raw.to_str().unwrap(),
+                "-c",
+                "copy",
+                path.to_str().unwrap(),
+            ]);
+            let probe = probe_file(&path).expect("probe E-AC-3 file");
+            let ff = run_ffprobe(&path);
+            assert_eq!(probe.tracks[0].codec, "eac3");
+            assert_eq!(probe.tracks[0].channels, Some(6));
+            assert_eq!(
+                ffprobe_says_atmos(&ff),
+                expect_atmos,
+                "ffprobe profile of {name}.{ext}: {:?}",
+                ff.streams[0].profile
+            );
+            assert_eq!(
+                probe.tracks[0].atmos, expect_atmos,
+                "caramel-probe Atmos flag of {name}.{ext}"
+            );
+        }
+    }
+}
+
+#[test]
+fn differential_mkv_truehd_without_atmos() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("truehd.mkv");
+    run_ffmpeg(&[
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2:sample_rate=48000",
+        "-ac",
+        "6",
+        "-c:a",
+        "truehd",
+        "-strict",
+        "-2",
+        path.to_str().unwrap(),
+    ]);
+    let probe = probe_file(&path).expect("probe TrueHD MKV");
+    let ff = run_ffprobe(&path);
+    assert_eq!(probe.tracks[0].codec, "truehd");
+    assert!(!ffprobe_says_atmos(&ff));
+    assert!(!probe.tracks[0].atmos);
+}
+
+/// An HDR10+ (SMPTE ST 2094-40) SEI NAL in Annex B form, laid out as FFmpeg's
+/// `ff_parse_itu_t_t35_to_dynamic_hdr10_plus` reads it: one window, 9 percentiles, no curve.
+fn hdr10_plus_sei_nal() -> Vec<u8> {
+    let mut bits = Vec::new();
+    for byte in [0xB5u32, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x01] {
+        push_bits(&mut bits, 8, byte);
+    }
+    push_bits(&mut bits, 2, 1); // num_windows
+    push_bits(&mut bits, 27, 400); // targeted_system_display_maximum_luminance
+    push_bits(&mut bits, 1, 0); // targeted_system_display_actual_peak_luminance_flag
+    for _ in 0..3 {
+        push_bits(&mut bits, 17, 1000); // maxscl
+    }
+    push_bits(&mut bits, 17, 100); // average_maxrgb
+    push_bits(&mut bits, 4, 9); // num_distribution_maxrgb_percentiles
+    for (percentage, percentile) in [1u32, 5, 10, 25, 50, 75, 90, 95, 99]
+        .into_iter()
+        .zip(1u32..)
+    {
+        push_bits(&mut bits, 7, percentage);
+        push_bits(&mut bits, 17, percentile * 10);
+    }
+    push_bits(&mut bits, 10, 0); // fraction_bright_pixels
+    push_bits(&mut bits, 1, 0); // mastering_display_actual_peak_luminance_flag
+    push_bits(&mut bits, 1, 0); // tone_mapping_flag
+    push_bits(&mut bits, 1, 0); // color_saturation_mapping_flag
+    while bits.len() % 8 != 0 {
+        bits.push(false);
+    }
+    let payload = from_bits(&bits);
+
+    let mut rbsp = vec![4u8, payload.len() as u8];
+    rbsp.extend_from_slice(&payload);
+    rbsp.push(0x80);
+
+    // Annex B start code, prefix SEI NAL header, payload with emulation prevention.
+    let mut nal = vec![0, 0, 0, 1, 39 << 1, 1];
+    let mut zeros = 0;
+    for byte in rbsp {
+        if zeros >= 2 && byte <= 3 {
+            nal.push(3);
+            zeros = 0;
+        }
+        nal.push(byte);
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+    }
+    nal
+}
+
+/// Inserts `sei` in front of every coded slice of an Annex B HEVC stream.
+fn inject_sei_before_slices(stream: &[u8], sei: &[u8]) -> Vec<u8> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= stream.len() {
+        if stream[i..i + 3] == [0, 0, 1] {
+            // Keep the leading zero of a 4-byte start code with its NAL.
+            let start = if i > 0 && stream[i - 1] == 0 {
+                i - 1
+            } else {
+                i
+            };
+            starts.push((start, i + 3));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(stream.len() + starts.len() * sei.len());
+    for (n, &(start, header)) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).map_or(stream.len(), |next| next.0);
+        let nal_type = (stream[header] >> 1) & 0x3F;
+        if nal_type < 32 {
+            out.extend_from_slice(sei);
+        }
+        out.extend_from_slice(&stream[start..end]);
+    }
+    out
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeFrames {
+    frames: Vec<FfprobeFrame>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeFrame {
+    #[serde(default)]
+    side_data_list: Vec<FfprobeSideData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeSideData {
+    side_data_type: String,
+}
+
+/// Whether ffprobe finds HDR10+ dynamic metadata on the first video frame.
+fn ffprobe_first_frame_has_hdr10_plus(path: &Path) -> bool {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-select_streams",
+            "v:0",
+            "-show_frames",
+            "-read_intervals",
+            "%+#1",
+        ])
+        .arg(path)
+        .output()
+        .expect("failed to execute ffprobe");
+    assert!(output.status.success());
+    let frames: FfprobeFrames = serde_json::from_slice(&output.stdout).expect("ffprobe frames");
+    frames.frames.iter().any(|f| {
+        f.side_data_list
+            .iter()
+            .any(|s| s.side_data_type.contains("HDR10+"))
+    })
+}
+
+#[test]
+fn differential_hevc_hdr10_plus() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("hdr10.hevc");
+    run_ffmpeg(&[
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=1:size=320x180:rate=24",
+        "-c:v",
+        "libx265",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p10le",
+        "-x265-params",
+        "log-level=error:hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+        "-f",
+        "hevc",
+        raw.to_str().unwrap(),
+    ]);
+    let plain = std::fs::read(&raw).unwrap();
+    let with_sei = inject_sei_before_slices(&plain, &hdr10_plus_sei_nal());
+
+    for (name, stream, expected) in [
+        ("hdr10", &plain, HdrFormat::Hdr10),
+        ("hdr10plus", &with_sei, HdrFormat::Hdr10Plus),
+    ] {
+        let hevc = dir.path().join(format!("{name}.hevc"));
+        std::fs::write(&hevc, stream).unwrap();
+        for ext in ["mkv", "mp4"] {
+            let mkv = dir.path().join(format!("{name}.{ext}"));
+            run_ffmpeg(&[
+                "-y",
+                "-fflags",
+                "+genpts",
+                "-r",
+                "24",
+                "-i",
+                hevc.to_str().unwrap(),
+                "-c",
+                "copy",
+                "-bsf:v",
+                "setts=ts=N",
+                "-color_primaries",
+                "bt2020",
+                "-color_trc",
+                "smpte2084",
+                "-colorspace",
+                "bt2020nc",
+                mkv.to_str().unwrap(),
+            ]);
+            let probe = probe_file(&mkv).expect("probe HEVC file");
+            assert_eq!(probe.tracks[0].codec, "hevc");
+            assert_eq!(
+                ffprobe_first_frame_has_hdr10_plus(&mkv),
+                expected == HdrFormat::Hdr10Plus,
+                "ffprobe HDR10+ side data of {name}.{ext}"
+            );
+            assert_eq!(probe.tracks[0].hdr_format, Some(expected), "{name}.{ext}");
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeChapters {
+    chapters: Vec<FfprobeChapter>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeChapter {
+    start_time: String,
+    end_time: String,
+    tags: Option<FfprobeChapterTags>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeChapterTags {
+    title: Option<String>,
+}
+
+fn run_ffprobe_chapters(path: &Path) -> FfprobeChapters {
+    let output = Command::new("ffprobe")
+        .args(["-v", "quiet", "-print_format", "json", "-show_chapters"])
+        .arg(path)
+        .output()
+        .expect("failed to execute ffprobe (ensure ffprobe is installed in PATH)");
+    assert!(output.status.success(), "ffprobe -show_chapters failed");
+    serde_json::from_slice(&output.stdout).expect("valid ffprobe chapters JSON")
+}
+
+#[test]
+fn differential_mkv_chapters_match_ffprobe() {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = dir.path().join("chapters.txt");
+    // Intro 0-1.5 s, Episode 1.5-4.25 s, Credits until the end (no explicit END on purpose
+    // would be invalid ffmetadata, so every chapter carries one).
+    std::fs::write(
+        &meta,
+        ";FFMETADATA1\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=Intro\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=4250\ntitle=Épisode\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=4250\nEND=5000\ntitle=Générique de fin\n",
+    )
+    .unwrap();
+    let mkv_path = dir.path().join("chapters.mkv");
+    run_ffmpeg(&[
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=5:size=160x120:rate=24",
+        "-i",
+        meta.to_str().unwrap(),
+        "-map_metadata",
+        "1",
+        "-map_chapters",
+        "1",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        mkv_path.to_str().unwrap(),
+    ]);
+
+    let probe = probe_file(&mkv_path).expect("probe MKV with chapters");
+    let ff = run_ffprobe_chapters(&mkv_path);
+    assert_eq!(probe.chapters.len(), ff.chapters.len(), "chapter count");
+    assert_eq!(probe.chapters.len(), 3);
+    for (ours, theirs) in probe.chapters.iter().zip(&ff.chapters) {
+        let ff_start: f64 = theirs.start_time.parse().unwrap();
+        let ff_end: f64 = theirs.end_time.parse().unwrap();
+        assert!((ours.start_ms as f64 / 1000.0 - ff_start).abs() < 0.002);
+        let end = ours.end_ms.expect("chapter end") as f64 / 1000.0;
+        assert!((end - ff_end).abs() < 0.05, "end {end} vs ffprobe {ff_end}");
+        assert_eq!(
+            ours.title.as_deref(),
+            theirs.tags.as_ref().and_then(|t| t.title.as_deref())
+        );
+    }
 }

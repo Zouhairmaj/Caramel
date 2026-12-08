@@ -55,6 +55,9 @@ fn generate_dolby_mkv(out: &Path, codec: &str, bitrate: &str, secs: u32) {
         codec,
         "-b:a",
         bitrate,
+        // FFmpeg's DTS and TrueHD encoders are flagged experimental.
+        "-strict",
+        "-2",
     ]);
     cmd.arg(out);
     let output = cmd.output().expect("ffmpeg must be installed for tests");
@@ -148,6 +151,127 @@ fn eac3_51_passthrough_announces_six_channels() {
     );
     assert_eq!(remuxed["channels"], 6);
     assert_decodes_cleanly(&out);
+}
+
+/// Rewrites FFmpeg-encoded 5.1 E-AC-3 so every syncframe announces Dolby Atmos: sets
+/// `addbsie` (bit 53 of the fixed header FFmpeg writes) and inserts a two-byte `addbsi` with
+/// `flag_ec3_extension_type_a` and 16 objects, dropping as many padding bits before the CRC.
+fn inject_eac3_atmos(stream: &[u8]) -> Vec<u8> {
+    const ADDBSIE_BIT: usize = 53;
+    let frame_bytes = ((usize::from(stream[2] & 0x07) << 8) | usize::from(stream[3])) * 2 + 2;
+    assert_eq!(stream.len() % frame_bytes, 0, "constant frame size");
+    let mut out = Vec::with_capacity(stream.len());
+    for frame in stream.chunks(frame_bytes) {
+        let bits: Vec<bool> = frame
+            .iter()
+            .flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1 == 1))
+            .collect();
+        assert!(!bits[50] && !bits[51] && !bits[52] && !bits[ADDBSIE_BIT]);
+        let mut patched = bits[..ADDBSIE_BIT].to_vec();
+        // addbsie, addbsil = 1, reserved(7), flag_ec3_extension_type_a, complexity 16.
+        for (n, value) in [(1u32, 1u32), (6, 1), (7, 0), (1, 1), (8, 16)] {
+            patched.extend((0..n).rev().map(|i| (value >> i) & 1 == 1));
+        }
+        let inserted = patched.len() - ADDBSIE_BIT - 1;
+        let crc_start = bits.len() - 16;
+        patched.extend_from_slice(&bits[ADDBSIE_BIT + 1..crc_start - inserted]);
+        patched.extend_from_slice(&bits[crc_start..]);
+        out.extend(
+            patched
+                .chunks(8)
+                .map(|c| c.iter().fold(0u8, |acc, &b| (acc << 1) | u8::from(b))),
+        );
+    }
+    out
+}
+
+fn run(cmd: &mut Command) {
+    let output = cmd.output().expect("ffmpeg must be installed for tests");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The `dec3` payload of the first `ec-3` sample entry in an fMP4 init segment.
+fn dec3_payload(init: &[u8]) -> &[u8] {
+    let at = init
+        .windows(4)
+        .position(|w| w == b"dec3")
+        .expect("init segment has a dec3 box");
+    let size = u32::from_be_bytes(init[at - 4..at].try_into().unwrap()) as usize;
+    &init[at + 4..at - 4 + size]
+}
+
+#[test]
+fn eac3_atmos_passthrough_keeps_the_joc_flag() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("source.mkv");
+    generate_dolby_mkv(&source, "eac3", "640k", 4);
+
+    // Same film, with and without the Atmos flag in its E-AC-3 frames.
+    let raw = dir.path().join("plain.eac3");
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&source)
+        .args(["-map", "0:a", "-c", "copy", "-f", "eac3"])
+        .arg(&raw));
+    let atmos_raw = dir.path().join("atmos.eac3");
+    fs::write(&atmos_raw, inject_eac3_atmos(&fs::read(&raw).unwrap())).unwrap();
+    let atmos = dir.path().join("atmos.mkv");
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&source)
+        .args(["-f", "eac3", "-i"])
+        .arg(&atmos_raw)
+        // Raw E-AC-3 has no timestamps: one 1536-sample frame every 32 ms.
+        .args(["-map", "0:v", "-map", "1:a", "-c", "copy", "-bsf:a"])
+        .arg("setts=ts=N*1536/48000/TB")
+        .arg(&atmos));
+
+    let plain_init = HlsSession::open(&source)
+        .unwrap()
+        .generate_init_segment()
+        .unwrap();
+    assert_eq!(
+        dec3_payload(&plain_init).len(),
+        5,
+        "plain 5.1: no extension"
+    );
+
+    let session = HlsSession::open(&atmos).unwrap();
+    let init = session.generate_init_segment().unwrap();
+    let dec3 = dec3_payload(&init);
+    // 5.1 description, then reserved(7) + flag_ec3_extension_type_a, then 16 objects.
+    assert_eq!(dec3.len(), 7);
+    assert_eq!(dec3[3], (7 << 1) | 1, "acmod 3/2 + LFE");
+    assert_eq!(&dec3[5..], &[0x01, 16]);
+
+    // The remuxed stream still decodes, as 5.1, and ffprobe reads it as Dolby Atmos.
+    let joined = dir.path().join("atmos.mp4");
+    write_joined_stream(&session, &joined);
+    assert_decodes_cleanly(&joined);
+    let stream = audio_stream(&joined);
+    assert_eq!(stream["codec_name"], "eac3");
+    assert_eq!(stream["channels"], 6);
+    // ffprobe names the profile from the frames themselves: read them back out of the fMP4.
+    let frames = dir.path().join("remuxed.eac3");
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&joined)
+        .args(["-map", "0:a", "-c", "copy", "-f", "eac3"])
+        .arg(&frames));
+    let probed = Command::new("ffprobe")
+        .args(["-v", "error", "-f", "eac3", "-show_streams", "-of", "json"])
+        .arg(&frames)
+        .output()
+        .expect("ffprobe must be installed for tests");
+    let json: serde_json::Value = serde_json::from_slice(&probed.stdout).unwrap();
+    assert_eq!(
+        json["streams"][0]["profile"],
+        "Dolby Digital Plus + Dolby Atmos"
+    );
 }
 
 #[test]
@@ -322,4 +446,269 @@ fn assert_seamless_opus_51(source: &Path, dir: &Path) {
         worst > 12.0,
         "a 20 ms window lost the source signal (worst SNR {worst:.1} dB): gap, click or swapped channel"
     );
+}
+
+#[test]
+fn eac3_51_night_mode_outputs_stereo_opus_with_clean_decode() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3_night.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 6);
+
+    // 1. Standard Opus session advertises the virtual Night Mode rendition when enabled.
+    let standard = HlsSession::open_with_options(
+        &mkv,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            audio_to_opus: true,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(standard.supports_night_mode());
+    assert!(!standard.is_night_mode());
+    let advertised = standard.build_master_playlist_with_night_mode(
+        "media.m3u8",
+        true,
+        Some("FRE — Mode Nuit (2.0)"),
+        Some("fre"),
+    );
+    assert!(
+        advertised.contains("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\""),
+        "expected #EXT-X-MEDIA audio group in master playlist:\n{advertised}"
+    );
+    assert!(
+        advertised.contains("URI=\"media.m3u8?audio=opus&night=1\""),
+        "expected night=1 URI in master playlist:\n{advertised}"
+    );
+
+    // 2. Night Mode session downmixes 5.1 E-AC-3 to 2.0 stereo Opus with DRC + center boost.
+    let session = HlsSession::open_with_options(
+        &mkv,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            night_mode: true,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(session.converts_audio_to_opus());
+    assert!(session.is_night_mode());
+    assert!(
+        session
+            .build_master_playlist("media.m3u8")
+            .contains("media.m3u8?night=1")
+    );
+    let media_m3u8 = session.build_media_playlist("init.mp4", "");
+    assert!(media_m3u8.contains("init.mp4?night=1"));
+    assert!(media_m3u8.contains("seg_1.m4s?night=1"));
+
+    let out = dir.path().join("joined_night.mp4");
+    write_joined_stream(&session, &out);
+
+    let remuxed = audio_stream(&out);
+    assert_eq!(remuxed["codec_name"], "opus");
+    assert_eq!(
+        remuxed["channels"], 2,
+        "Night Mode must output 2.0 stereo: {remuxed}"
+    );
+    assert_decodes_cleanly(&out);
+}
+
+/// Generates a short H.264 + `<audio_codec>` MKV for multi-codec Night Mode integration tests.
+fn generate_audio_mkv(
+    out: &Path,
+    audio_codec: &str,
+    sample_rate: u32,
+    channels: u16,
+    duration_secs: u32,
+) {
+    let layout = match channels {
+        1 => "mono",
+        2 => "stereo",
+        6 => "5.1",
+        _ => "stereo",
+    };
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!(
+            "testsrc2=size=160x90:rate=24:duration={duration_secs}"
+        ))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!(
+            "sine=frequency=440:sample_rate={sample_rate}:duration={duration_secs}"
+        ))
+        .args([
+            "-c:v",
+            "libx264",
+            "-g",
+            "24",
+            "-keyint_min",
+            "24",
+            "-sc_threshold",
+            "0",
+        ])
+        .args(["-c:a", audio_codec, "-ar"])
+        .arg(sample_rate.to_string())
+        .args(["-ac"])
+        .arg(channels.to_string())
+        .args(["-af"])
+        .arg(format!("aformat=channel_layouts={layout}"))
+        .arg(out);
+    run(&mut cmd);
+}
+
+#[test]
+fn aac_stereo_night_mode_outputs_stereo_opus_with_clean_decode() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("aac_stereo.mkv");
+    generate_audio_mkv(&mkv, "aac", 48_000, 2, 4);
+
+    // Normal HLS session for AAC 2.0 advertises the virtual Night Mode rendition.
+    let standard = HlsSession::open_with_options(
+        &mkv,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(standard.supports_night_mode());
+    assert!(!standard.is_night_mode());
+    let master = standard.build_master_playlist_with_night_mode(
+        "media.m3u8",
+        true,
+        Some("ENG — Mode Nuit (2.0)"),
+        Some("eng"),
+    );
+    assert!(master.contains("URI=\"media.m3u8?night=1\""), "{master}");
+
+    // Night Mode session decodes AAC 2.0 via Symphonia and emits 2.0 stereo Opus.
+    let night = HlsSession::open_with_options(
+        &mkv,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            night_mode: true,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(night.is_night_mode());
+    let out = dir.path().join("aac_stereo_night.mp4");
+    write_joined_stream(&night, &out);
+
+    let remuxed = audio_stream(&out);
+    assert_eq!(remuxed["codec_name"], "opus");
+    assert_eq!(remuxed["channels"], 2, "ffprobe: {remuxed}");
+    assert_decodes_cleanly(&out);
+
+    // AAC 5.1 is now eligible for Night Mode (rusty_aac decodes 1..=8 ch AAC-LC / HE-AAC).
+    let mkv_51 = dir.path().join("aac_51.mkv");
+    generate_audio_mkv(&mkv_51, "aac", 48_000, 6, 2);
+    let session_51 = HlsSession::open(&mkv_51).unwrap();
+    assert!(session_51.supports_night_mode());
+}
+
+#[test]
+fn aac_44100_and_symphonia_opus_codecs_produce_valid_night_mode_opus() {
+    let dir = tempdir().unwrap();
+    let cases = [
+        ("aac_44k", "aac", 44_100u32, 2u16),
+        ("flac_51", "flac", 48_000, 6),
+        ("flac_44k", "flac", 44_100, 2),
+        ("mp3_44k", "libmp3lame", 44_100, 2),
+        ("vorbis_48k", "libvorbis", 48_000, 2),
+        ("pcm_44k", "pcm_s16le", 44_100, 2),
+        ("opus_48k", "libopus", 48_000, 2),
+    ];
+
+    for (name, ffmpeg_codec, sr, ch) in cases {
+        let mkv = dir.path().join(format!("{name}.mkv"));
+        generate_audio_mkv(&mkv, ffmpeg_codec, sr, ch, 4);
+
+        let night = HlsSession::open_with_options(
+            &mkv,
+            HlsOptions {
+                target_segment_duration_secs: 2.0,
+                night_mode: true,
+                ..HlsOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("failed to open Night Mode HLS for {name}: {e}"));
+        assert!(night.is_night_mode(), "{name} must activate night_mode");
+
+        let out = dir.path().join(format!("{name}_night.mp4"));
+        write_joined_stream(&night, &out);
+
+        let remuxed = audio_stream(&out);
+        assert_eq!(remuxed["codec_name"], "opus", "{name}: {remuxed}");
+        assert_eq!(remuxed["channels"], 2, "{name}: {remuxed}");
+        assert_decodes_cleanly(&out);
+    }
+}
+
+#[test]
+fn dts_51_converts_to_seamless_opus_51() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("dts.mkv");
+    generate_dolby_mkv(&mkv, "dca", "1509k", 10);
+    assert_seamless_opus_51(&mkv, dir.path());
+}
+
+#[test]
+fn truehd_51_converts_to_seamless_opus_51() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("truehd.mkv");
+    generate_dolby_mkv(&mkv, "truehd", "0", 10);
+    assert_seamless_opus_51(&mkv, dir.path());
+}
+
+/// No browser plays DTS or TrueHD: their sound becomes Opus even when the player did not ask
+/// (Safari, which plays Dolby Digital, never adds `?audio=opus`). Night Mode still works.
+#[test]
+fn dts_and_truehd_always_convert_and_offer_night_mode() {
+    let dir = tempdir().unwrap();
+    for (codec, bitrate) in [("dca", "1509k"), ("truehd", "0")] {
+        let mkv = dir.path().join(format!("{codec}.mkv"));
+        generate_dolby_mkv(&mkv, codec, bitrate, 4);
+
+        let plain = HlsSession::open_with_options(
+            &mkv,
+            HlsOptions {
+                target_segment_duration_secs: 2.0,
+                ..HlsOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(plain.converts_audio_to_opus(), "{codec}");
+        assert!(plain.supports_night_mode(), "{codec}");
+        let out = dir.path().join(format!("{codec}_plain.mp4"));
+        write_joined_stream(&plain, &out);
+        let remuxed = audio_stream(&out);
+        assert_eq!(remuxed["codec_name"], "opus", "{codec}");
+        assert_eq!(remuxed["channels"], 6, "{codec}: {remuxed}");
+
+        let night = HlsSession::open_with_options(
+            &mkv,
+            HlsOptions {
+                target_segment_duration_secs: 2.0,
+                night_mode: true,
+                ..HlsOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(night.is_night_mode(), "{codec}");
+        let out = dir.path().join(format!("{codec}_night.mp4"));
+        write_joined_stream(&night, &out);
+        let remuxed = audio_stream(&out);
+        assert_eq!(remuxed["codec_name"], "opus", "{codec}");
+        assert_eq!(remuxed["channels"], 2, "{codec}: {remuxed}");
+        assert_decodes_cleanly(&out);
+        let pcm = decode_pcm(&out);
+        let peak = pcm.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(
+            peak > 0.05,
+            "{codec}: Night Mode output is silent (peak {peak})"
+        );
+    }
 }

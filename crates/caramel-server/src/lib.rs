@@ -8,17 +8,24 @@ pub mod dto;
 pub mod error;
 pub mod jellyfin;
 pub mod logfile;
+pub mod login_limit;
 pub mod metadata;
 pub mod playback;
+pub mod prewake;
 pub mod request_log;
 pub mod routes;
+pub mod skip_segments;
 pub mod state;
 pub mod tray;
 
 use axum::Router;
+use axum::body::HttpBody;
 use axum::extract::Request;
-use axum::middleware::{from_fn, map_request};
-use axum::routing::{delete, get, post, put};
+use axum::http::{Response, StatusCode, header};
+use axum::middleware::{from_fn, from_fn_with_state, map_request};
+use axum::routing::{delete, get, patch, post, put};
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::cors::CorsLayer;
 
 pub use state::AppState;
@@ -27,11 +34,22 @@ pub use state::AppState;
 /// Direct Play streaming routes, pure-Rust MKV → fMP4/HLS remux routes,
 /// cached WebP artwork serving, and embedded static SPA fallback.
 pub fn build_router(state: AppState) -> Router {
-    let api_v1 = Router::new()
-        // System & health
+    // Reachable without a session: health, status (onboarding detection), onboarding,
+    // sign-in/out, and `/auth/me` (answers 401 itself).
+    let public_v1 = Router::new()
         .route("/health", get(routes::system::health))
         .route("/status", get(routes::system::status))
         .route("/system/status", get(routes::system::status))
+        .route("/onboarding", post(routes::auth::onboarding))
+        .route("/onboarding/complete", post(routes::auth::onboarding))
+        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/me", get(routes::auth::me));
+
+    // Everything else needs a signed-in user: once the server is reachable from the
+    // Internet (Tailscale Funnel), nothing in the library may be browsed or streamed
+    // anonymously. Admin-only handlers additionally check the role (`AdminUser`).
+    let private_v1 = Router::new()
         .route("/system/logs", get(routes::system::logs))
         // Settings
         .route(
@@ -39,13 +57,15 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::settings::get_metadata_settings)
                 .put(routes::settings::update_metadata_settings),
         )
-        // Onboarding & Auth
-        .route("/onboarding", post(routes::auth::onboarding))
-        .route("/onboarding/complete", post(routes::auth::onboarding))
-        .route("/auth/login", post(routes::auth::login))
-        .route("/auth/logout", post(routes::auth::logout))
-        .route("/auth/me", get(routes::auth::me))
         .route("/account/password", post(routes::auth::update_password))
+        // Users (self preferences + admin management)
+        .route("/users/me", patch(routes::users::update_me))
+        .route(
+            "/users",
+            get(routes::users::list_users).post(routes::users::create_user),
+        )
+        .route("/users/{id}", delete(routes::users::delete_user))
+        .route("/users/{id}/password", put(routes::users::reset_password))
         // Libraries
         .route(
             "/libraries",
@@ -59,7 +79,15 @@ pub fn build_router(state: AppState) -> Router {
         // Media, Home, Search, Collections, Progress
         .route("/media", get(routes::media::list_media))
         .route("/media/{id}", get(routes::media::get_media_detail))
+        .route(
+            "/media/{id}/thumbnail",
+            get(routes::trickplay::media_thumbnail),
+        )
         .route("/media/{id}/progress", put(routes::media::update_progress))
+        .route(
+            "/media/{id}/segments",
+            get(routes::media::get_media_segments),
+        )
         .route("/progress/{id}", post(routes::media::update_progress))
         .route("/home", get(routes::media::home))
         .route("/home/featured", get(routes::media::home_featured))
@@ -78,18 +106,41 @@ pub fn build_router(state: AppState) -> Router {
         .route("/hls/{id}/media.m3u8", get(routes::hls::hls_media))
         .route("/hls/{id}/init.mp4", get(routes::hls::hls_init))
         .route("/hls/{id}/{segment}", get(routes::hls::hls_segment))
-        // Text subtitles (MP4 mov_text / WebVTT, MKV SRT / ASS) by time window
+        // Subtitles & MKV embedded fonts (text cues, raw ASS, Blu-ray PGS .sup & RGBA PNG cues)
         .route(
             "/subtitles/{track_id}",
             get(routes::subtitles::subtitle_cues),
+        )
+        .route(
+            "/media/{id}/fonts",
+            get(routes::subtitles::list_embedded_fonts),
+        )
+        .route(
+            "/media/{id}/fonts/{index}",
+            get(routes::subtitles::serve_embedded_font),
+        )
+        .route(
+            "/media/{id}/subtitles/{track_spec}",
+            get(routes::subtitles::media_subtitle_file),
+        )
+        .route(
+            "/media/{id}/subtitles/{track_id}/pgs",
+            get(routes::subtitles::pgs_cues),
         );
 
+    let legacy_stream = Router::new().route(
+        "/api/stream/{id}",
+        get(routes::stream::stream_get).head(routes::stream::stream_head),
+    );
+
+    let require_session = from_fn_with_state(state.clone(), auth::require_session);
+
     let app = Router::new()
-        .nest("/api/v1", api_v1)
-        .route(
-            "/api/stream/{id}",
-            get(routes::stream::stream_get).head(routes::stream::stream_head),
+        .nest(
+            "/api/v1",
+            public_v1.merge(private_v1.route_layer(require_session.clone())),
         )
+        .merge(legacy_stream.route_layer(require_session))
         // Jellyfin-compatible API at the server root (Infuse, Swiftfin, Findroid…)
         .merge(jellyfin::router())
         .fallback(routes::spa::serve_spa)
@@ -100,6 +151,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .fallback_service(app)
         .layer(map_request(jellyfin_path_layer))
+        .layer(CompressionLayer::new().compress_when(CaramelCompressionPredicate::default()))
         .layer(CorsLayer::permissive())
         // Outermost: one log line per request (path only, never the query string).
         .layer(from_fn(request_log::log_request))
@@ -107,4 +159,40 @@ pub fn build_router(state: AppState) -> Router {
 
 async fn jellyfin_path_layer(request: Request) -> Request {
     jellyfin::normalize_jellyfin_path(request)
+}
+
+/// Gzip-compress JSON API responses and embedded SPA assets while skipping
+/// already-compressed media streams, WebP artwork, and HTTP Range responses.
+#[derive(Clone, Default)]
+struct CaramelCompressionPredicate {
+    default: DefaultPredicate,
+}
+
+impl Predicate for CaramelCompressionPredicate {
+    fn should_compress<B>(&self, response: &Response<B>) -> bool
+    where
+        B: HttpBody,
+    {
+        if response.status() == StatusCode::PARTIAL_CONTENT
+            || response.headers().contains_key(header::CONTENT_RANGE)
+        {
+            return false;
+        }
+        if let Some(ct) = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+        {
+            let ct = ct.trim().to_ascii_lowercase();
+            if ct.starts_with("video/")
+                || ct.starts_with("audio/")
+                || ct.starts_with("image/")
+                || ct.starts_with("application/octet-stream")
+                || ct.starts_with("font/woff2")
+            {
+                return false;
+            }
+        }
+        self.default.should_compress(response)
+    }
 }

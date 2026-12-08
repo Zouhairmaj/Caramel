@@ -77,12 +77,27 @@ pub fn discover_local_artwork(media_path: &Path) -> LocalArtwork {
 #[must_use]
 pub fn discover_episode_thumb(episode_file: &Path) -> Option<PathBuf> {
     let parent = episode_file.parent()?;
-    let stem = episode_file.file_stem()?.to_str()?.to_lowercase();
     let entries = index_directory_files(parent);
-    find_first_matching(&entries, &[format!("{stem}-thumb")], IMAGE_EXTENSIONS)
+    discover_episode_thumb_in_dir(&entries, episode_file)
 }
 
-fn index_directory_files(dir: &Path) -> HashMap<String, PathBuf> {
+/// Look up a Kodi-style episode thumbnail (`<stem>-thumb.{jpg,jpeg,png,webp}`) in a
+/// pre-indexed directory map created by [`index_directory_files`].
+#[must_use]
+pub fn discover_episode_thumb_in_dir(
+    entries: &HashMap<String, PathBuf>,
+    episode_file: &Path,
+) -> Option<PathBuf> {
+    let stem = episode_file.file_stem()?.to_str()?.to_lowercase();
+    find_first_matching(entries, &[format!("{stem}-thumb")], IMAGE_EXTENSIONS)
+}
+
+/// Index all regular files in `dir` keyed by their lowercased filename.
+///
+/// Uses `DirEntry::file_type()` to avoid per-entry `stat()` syscalls on regular files
+/// (falling back to `Path::is_file()` only for symlinks).
+#[must_use]
+pub fn index_directory_files(dir: &Path) -> HashMap<String, PathBuf> {
     let Ok(read_dir) = fs::read_dir(dir) else {
         return HashMap::new();
     };
@@ -90,7 +105,13 @@ fn index_directory_files(dir: &Path) -> HashMap<String, PathBuf> {
     let mut map = HashMap::new();
     for entry in read_dir.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        let is_file = match entry.file_type() {
+            Ok(ft) if ft.is_file() => true,
+            Ok(ft) if ft.is_symlink() => path.is_file(),
+            Ok(_) => false,
+            Err(_) => path.is_file(),
+        };
+        if !is_file {
             continue;
         }
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {

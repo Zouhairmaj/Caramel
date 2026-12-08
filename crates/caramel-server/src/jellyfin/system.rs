@@ -14,20 +14,29 @@ use uuid::Uuid;
 use super::auth::JellyfinUser;
 use super::dto::{UserDto, jf_date, jf_id};
 use super::{JELLYFIN_COMPAT_VERSION, server_id};
-use crate::auth::sign_session_token;
+use crate::auth::{ClientIp, password_sign_in, sign_session_token};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 const SERVER_NAME: &str = "Caramel";
 
-/// `http://host:port` as seen by the client, for `LocalAddress`.
+/// `http://host:port` (or `https://…` behind an HTTPS reverse proxy / Tailscale Funnel)
+/// as seen by the client, for `LocalAddress`.
 fn local_address(headers: &HeaderMap) -> String {
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|s| s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http"))
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "http".to_owned());
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .filter(|h| !h.is_empty() && !h.contains(['/', ' ', '\\']))
         .unwrap_or("localhost");
-    format!("http://{host}")
+    format!("{scheme}://{host}")
 }
 
 fn public_info(state: &AppState, headers: &HeaderMap) -> Value {
@@ -166,6 +175,7 @@ fn field<'a>(body: &'a Value, names: &[&str]) -> Option<&'a str> {
 /// holds a SHA-1 hash of the password. `Pw` holds the clear password and always wins.
 pub async fn authenticate_by_name(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
@@ -177,12 +187,8 @@ pub async fn authenticate_by_name(
         return Err(ApiError::bad_request("username is required"));
     }
 
-    let user = state
-        .db
-        .authenticate_user(username, password)
-        .await?
-        .ok_or_else(|| ApiError::unauthorized("invalid username or password"))?;
-    let token = sign_session_token(&user, &state.secret)?;
+    let (user, epoch) = password_sign_in(&state, username, password, client_ip).await?;
+    let token = sign_session_token(&user, epoch, &state.secret)?;
     let sid = server_id(&state);
 
     Ok(Json(json!({
@@ -238,7 +244,6 @@ fn session_info(server_id: &str, user: &User, headers: &HeaderMap) -> Value {
         },
         "LastPlaybackCheckIn": "0001-01-01T00:00:00.0000000Z",
         "NowPlayingQueue": [],
-        "NowPlayingQueueFullItems": [],
         "HasCustomDeviceName": false,
     })
 }

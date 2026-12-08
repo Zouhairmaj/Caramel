@@ -1,18 +1,33 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { caramelApi } from './client';
-import type { CreateLibraryPayload, MediaType, OnboardingPayload } from './types';
+import type {
+  CreateLibraryPayload,
+  CreateUserPayload,
+  MediaItem,
+  MediaType,
+  OnboardingPayload,
+} from './types';
 
 export const queryKeys = {
   session: ['auth', 'session'] as const,
   status: ['system', 'status'] as const,
   mediaAll: ['media'] as const,
   mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
+  mediaSearch: (query: string) => ['media', 'search', query] as const,
   mediaItem: (id: string) => ['media', 'item', id] as const,
+  mediaSegments: (id: string) => ['media', 'segments', id] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
   homeDiscover: ['media', 'home-discover'] as const,
   libraries: ['libraries'] as const,
   metadataSettings: ['settings', 'metadata'] as const,
+  users: ['users'] as const,
 };
 
 export const statusQueryOptions = queryOptions({
@@ -67,11 +82,23 @@ export function useLogout() {
   });
 }
 
-export function useMediaList(type?: MediaType) {
+export function useMediaList(type?: MediaType, enabled = true) {
   return useQuery({
     queryKey: queryKeys.mediaList(type),
     queryFn: () => caramelApi.getMediaList(type),
     staleTime: 30_000,
+    enabled,
+  });
+}
+
+export function useSearchMedia(query: string) {
+  const trimmed = query.trim();
+  return useQuery({
+    queryKey: queryKeys.mediaSearch(trimmed),
+    queryFn: () => caramelApi.searchMedia(trimmed, 50),
+    enabled: trimmed.length > 0,
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -91,11 +118,12 @@ export function useHomeDiscover() {
   });
 }
 
-export function useMediaItem(id: string) {
+export function useMediaItem(id: string, enabled: boolean = true) {
   return useQuery({
     queryKey: queryKeys.mediaItem(id),
     queryFn: () => caramelApi.getMediaById(id),
     staleTime: 30_000,
+    enabled,
   });
 }
 
@@ -169,8 +197,29 @@ export function useUpdateProgress() {
       episodeId?: string;
     }) => caramelApi.updatePlaybackProgress(mediaId, progressSeconds, episodeId),
     onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaAll });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(variables.mediaId) });
+      // Update cached progress in place and mark media queries stale without refetching
+      // active queries (like PlayerPage's mediaItem) mid-playback.
+      queryClient.setQueryData<MediaItem | null>(
+        queryKeys.mediaItem(variables.mediaId),
+        (prev) => {
+          if (!prev) return prev;
+          const rounded = Math.max(0, Math.floor(variables.progressSeconds));
+          if (variables.episodeId && prev.episodes) {
+            return {
+              ...prev,
+              progressSeconds: rounded,
+              episodes: prev.episodes.map((ep) =>
+                ep.id === variables.episodeId ? { ...ep, progressSeconds: rounded } : ep,
+              ),
+            };
+          }
+          return { ...prev, progressSeconds: rounded };
+        },
+      );
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.mediaAll,
+        refetchType: 'none',
+      });
     },
   });
 }
@@ -205,11 +254,12 @@ export function useSetWatched() {
   });
 }
 
-export function useMetadataSettings() {
+export function useMetadataSettings(enabled = true) {
   return useQuery({
     queryKey: queryKeys.metadataSettings,
     queryFn: () => caramelApi.getMetadataSettings(),
     staleTime: 30_000,
+    enabled,
   });
 }
 
@@ -220,5 +270,74 @@ export function useUpdateMetadataSettings() {
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.metadataSettings, data);
     },
+  });
+}
+
+/** "Skip Intro" / "Skip Credits" times of a movie or episode (computed once, then cached). */
+export function useMediaSegments(id: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.mediaSegments(id ?? ''),
+    queryFn: () => caramelApi.getMediaSegments(id ?? ''),
+    enabled: enabled && Boolean(id),
+    staleTime: 10 * 60_000,
+  });
+}
+
+export function useSetOnlineSkipTimes() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => caramelApi.setOnlineSkipTimes(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
+      void queryClient.invalidateQueries({ queryKey: ['media', 'segments'] });
+    },
+  });
+}
+
+export function useUsers(enabled: boolean) {
+  return useQuery({
+    // The server is often on the LAN: don't wait for the browser to report "online".
+    networkMode: 'always',
+    queryKey: queryKeys.users,
+    queryFn: () => caramelApi.listUsers(),
+    enabled,
+  });
+}
+
+export function useCreateUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (payload: CreateUserPayload) => caramelApi.createUser(payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.users });
+    },
+  });
+}
+
+export function useDeleteUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (id: string) => caramelApi.deleteUser(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.users });
+    },
+  });
+}
+
+export function useResetUserPassword() {
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: ({ id, password }: { id: string; password: string }) =>
+      caramelApi.resetUserPassword(id, password),
+  });
+}
+
+export function useUpdatePassword() {
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: ({ current, next }: { current: string; next: string }) =>
+      caramelApi.updatePassword(current, next),
   });
 }

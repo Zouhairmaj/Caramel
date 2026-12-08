@@ -124,7 +124,7 @@ pub struct TmdbSearchTv {
     pub backdrop_path: Option<String>,
 }
 
-/// Normalized movie details fetched from TMDB (`/movie/{id}?append_to_response=credits,external_ids`).
+/// Normalized movie details fetched from TMDB (`/movie/{id}?append_to_response=credits,external_ids,images,keywords`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TmdbMovieDetails {
     pub tmdb_id: i64,
@@ -142,10 +142,12 @@ pub struct TmdbMovieDetails {
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
     pub collection: Option<TmdbCollectionInfo>,
+    /// Genres under the names shared by movies and series (see [`crate::genres`]).
+    pub genres: Vec<String>,
     pub credits: Vec<MetadataCredit>,
 }
 
-/// Normalized TV series details fetched from TMDB (`/tv/{id}?append_to_response=credits,external_ids`).
+/// Normalized TV series details fetched from TMDB (`/tv/{id}?append_to_response=credits,external_ids,images,keywords`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TmdbTvDetails {
     pub tmdb_id: i64,
@@ -162,6 +164,8 @@ pub struct TmdbTvDetails {
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
+    /// Genres under the names shared by movies and series (see [`crate::genres`]).
+    pub genres: Vec<String>,
     pub credits: Vec<MetadataCredit>,
 }
 
@@ -252,7 +256,7 @@ impl TmdbClient {
             ("language", self.config.language.clone()),
             (
                 "append_to_response",
-                "credits,external_ids,images".to_owned(),
+                "credits,external_ids,images,keywords".to_owned(),
             ),
             (
                 "include_image_language",
@@ -309,6 +313,7 @@ impl TmdbClient {
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
             logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
             collection: raw.belongs_to_collection,
+            genres: genres_from_raw(raw.genres, raw.keywords.map(|k| k.keywords)),
             credits: normalize_credits(credits),
         })
     }
@@ -342,7 +347,7 @@ impl TmdbClient {
             ("language", self.config.language.clone()),
             (
                 "append_to_response",
-                "credits,external_ids,images".to_owned(),
+                "credits,external_ids,images,keywords".to_owned(),
             ),
             (
                 "include_image_language",
@@ -416,6 +421,7 @@ impl TmdbClient {
             poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
             logo_path: select_best_logo(raw.images.as_ref(), &self.config.language),
+            genres: genres_from_raw(raw.genres, raw.keywords.map(|k| k.results)),
             credits: normalize_credits(credits),
         })
     }
@@ -670,6 +676,46 @@ struct RawImages {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawGenre {
+    id: i64,
+    #[serde(default)]
+    name: String,
+}
+
+/// TMDB keyword (`append_to_response=keywords`). Names are English in every language.
+#[derive(Debug, Deserialize)]
+struct RawKeyword {
+    #[serde(default)]
+    name: String,
+}
+
+/// Movie keywords: `{"keywords": [...]}`.
+#[derive(Debug, Deserialize)]
+struct RawMovieKeywords {
+    #[serde(default)]
+    keywords: Vec<RawKeyword>,
+}
+
+/// Series keywords: `{"results": [...]}`.
+#[derive(Debug, Deserialize)]
+struct RawTvKeywords {
+    #[serde(default)]
+    results: Vec<RawKeyword>,
+}
+
+fn genres_from_raw(raw: Vec<RawGenre>, keywords: Option<Vec<RawKeyword>>) -> Vec<String> {
+    let keywords: Vec<String> = keywords
+        .unwrap_or_default()
+        .into_iter()
+        .map(|k| k.name)
+        .collect();
+    crate::genres::genres_from_tmdb_with_keywords(
+        raw.into_iter().map(|g| (g.id, g.name)),
+        &keywords,
+    )
+}
+
+#[derive(Debug, Deserialize)]
 struct RawTmdbMovie {
     id: i64,
     title: String,
@@ -683,9 +729,12 @@ struct RawTmdbMovie {
     poster_path: Option<String>,
     backdrop_path: Option<String>,
     belongs_to_collection: Option<TmdbCollectionInfo>,
+    #[serde(default)]
+    genres: Vec<RawGenre>,
     credits: Option<RawCredits>,
     external_ids: Option<RawExternalIds>,
     images: Option<RawImages>,
+    keywords: Option<RawMovieKeywords>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -703,9 +752,12 @@ struct RawTmdbTv {
     backdrop_path: Option<String>,
     #[serde(default)]
     created_by: Vec<RawCreator>,
+    #[serde(default)]
+    genres: Vec<RawGenre>,
     credits: Option<RawCredits>,
     external_ids: Option<RawExternalIds>,
     images: Option<RawImages>,
+    keywords: Option<RawTvKeywords>,
 }
 
 #[derive(Debug, Deserialize)]

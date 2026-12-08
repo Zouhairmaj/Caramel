@@ -10,19 +10,23 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::response::Response;
-use caramel_core::{CaramelError, TrackKind};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use caramel_core::{CaramelError, HdrFormat, TrackKind};
+use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
+use caramel_streamer::remux::dolby_vision::DvSanitizeConfig;
 use caramel_streamer::remux::hls::{
-    HlsOptions, HlsSession, serve_hls_init_session, serve_hls_master_session,
-    serve_hls_media_session, serve_hls_segment_session,
+    HlsOptions, HlsSession, MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_media_session,
+    serve_hls_segment_session,
 };
 use caramel_streamer::resolve_safe_media_path;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::auth::OptionalAuthUser;
 use crate::error::{ApiError, ApiResult};
-use crate::playback::preferred_playback_file;
-use crate::state::{AppState, HlsSessionKey};
+use crate::playback::{night_mode_display_title, preferred_playback_file};
+use crate::state::{AppState, DvHlsMode, HlsSessionKey};
 
 /// Query parameters shared by every HLS endpoint.
 #[derive(Debug, Default, Deserialize)]
@@ -31,32 +35,204 @@ pub struct HlsQuery {
     /// (Chrome, Firefox). The video is never re-encoded.
     #[serde(default)]
     audio: Option<String>,
+    /// Target audio output codec for pure-Rust HLS transcoding: `opus` (default), `aac`
+    /// (universal AAC-LC `mp4a.40.2` for Apple TV / Safari / Tizen / webOS), or `flac`
+    /// (lossless `fLaC` + `dfLa` bridge for Hi-Fi / AVR clients).
+    #[serde(default)]
+    audio_codec: Option<String>,
+    /// `1` / `true`: enable Night Mode / Clear Dialogue DSP (`CAR-89`) — center-boosted 2.0
+    /// stereo downmix + soft-knee DRC + limiter in pure-Rust Opus. Video is never re-encoded.
+    #[serde(default)]
+    night: Option<String>,
+    /// Optional 0-based container stream index of the audio track to remux/transcode.
+    #[serde(default)]
+    audio_track: Option<u32>,
+    /// Dolby Vision transform mode: `p81`, `cm29`, `hdr10`, or `hdr10plus`.
+    #[serde(default)]
+    dv: Option<String>,
+    /// `1` / `true`: zero out L5 active area crop offsets to prevent grey/tinted letterbox bars.
+    #[serde(default)]
+    dv_fix_l5: Option<String>,
+    /// `1` / `true`: downgrade CMv4.0 extension metadata to CMv2.9 for older Dolby Vision TVs.
+    #[serde(default)]
+    dv_cm29: Option<String>,
+    /// `1` / `true`: extract pure DTS 5.1 Core (`dtsc`) from DTS-HD MA / DTS:X tracks at 0 % CPU
+    /// for TVs / soundbars that support `dts` without `dtshd` (`CAR-88`).
+    #[serde(default)]
+    dts_core: Option<String>,
+}
+
+pub(crate) fn is_truthy_query(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("true")
+    })
 }
 
 impl HlsQuery {
-    fn audio_to_opus(&self) -> bool {
-        self.audio.as_deref() == Some("opus")
+    fn night_mode(&self) -> bool {
+        is_truthy_query(self.night.as_deref())
     }
+
+    fn audio_to_opus(&self) -> bool {
+        self.audio.as_deref() == Some("opus") || self.night_mode()
+    }
+
+    fn audio_output_codec(&self) -> AudioOutputCodec {
+        AudioOutputCodec::from_query(self.audio_codec.as_deref()).unwrap_or_default()
+    }
+
+    fn dv_mode(&self) -> DvHlsMode {
+        DvHlsMode::from_query(
+            self.dv.as_deref(),
+            is_truthy_query(self.dv_fix_l5.as_deref()),
+            is_truthy_query(self.dv_cm29.as_deref()),
+        )
+    }
+
+    fn dts_core_passthrough(&self) -> bool {
+        is_truthy_query(self.dts_core.as_deref())
+    }
+}
+
+fn playlist_response(playlist: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, MIME_HLS_PLAYLIST),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        playlist,
+    )
+        .into_response()
+}
+
+/// Appends an extra `key=value` query parameter to every playlist URI line (`media.m3u8`,
+/// `#EXT-X-MAP:URI="..."`, `#EXT-X-MEDIA:...,URI="..."`, `seg_N.m4s`), respecting any existing
+/// query string and skipping URIs that already carry `key=`.
+fn append_playlist_query_param(playlist: String, param: &str) -> String {
+    let key_prefix = param
+        .split_once('=')
+        .map(|(k, _)| format!("{k}="))
+        .unwrap_or_default();
+    let uri_has_key = |uri: &str| -> bool {
+        if key_prefix.is_empty() {
+            return false;
+        }
+        uri.split_once('?').is_some_and(|(_, q)| {
+            q.split('&').any(|pair| {
+                pair.to_ascii_lowercase()
+                    .starts_with(&key_prefix.to_ascii_lowercase())
+            })
+        })
+    };
+    let mut out = String::with_capacity(playlist.len() + 64);
+    for line in playlist.lines() {
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:URI=\"")
+            && let Some(uri) = rest.strip_suffix('"')
+        {
+            if uri_has_key(uri) {
+                out.push_str(line);
+            } else {
+                let sep = if uri.contains('?') { '&' } else { '?' };
+                out.push_str("#EXT-X-MAP:URI=\"");
+                out.push_str(uri);
+                out.push(sep);
+                out.push_str(param);
+                out.push('"');
+            }
+        } else if line.starts_with("#EXT-X-MEDIA:")
+            && let Some((before, after)) = line.split_once(",URI=\"")
+            && let Some(uri) = after.strip_suffix('"')
+        {
+            if uri_has_key(uri) {
+                out.push_str(line);
+            } else {
+                let sep = if uri.contains('?') { '&' } else { '?' };
+                out.push_str(before);
+                out.push_str(",URI=\"");
+                out.push_str(uri);
+                out.push(sep);
+                out.push_str(param);
+                out.push('"');
+            }
+        } else if !line.starts_with('#') && !line.is_empty() {
+            if uri_has_key(line) {
+                out.push_str(line);
+            } else {
+                let sep = if line.contains('?') { '&' } else { '?' };
+                out.push_str(line);
+                out.push(sep);
+                out.push_str(param);
+            }
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// `GET /api/v1/hls/{id}/master.m3u8`
 pub async fn hls_master(
     State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
     method: axum::http::Method,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
+    let dv_mode = query.dv_mode();
+    let dts_core = query.dts_core_passthrough();
+    let night_mode = query.night_mode();
+    let audio_output_codec = query.audio_output_codec();
+    let session = resolve_or_open_session(
+        &state,
+        id,
+        query.audio_to_opus(),
+        audio_output_codec,
+        night_mode,
+        query.audio_track,
+        dv_mode,
+        dts_core,
+    )
+    .await?;
     // The master playlist is fetched once per playback (a HEAD probe is not one).
     if method != axum::http::Method::HEAD {
         tracing::info!(
             media_id = %id,
             mode = "hls",
             audio_opus = query.audio_to_opus(),
+            audio_output_codec = ?audio_output_codec,
+            night_mode,
+            audio_track = ?query.audio_track,
+            dv_mode = ?dv_mode,
+            dts_core,
             "playback start"
         );
     }
-    Ok(serve_hls_master_session(&session))
+    let show_night_mode = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
+    let night_lang = session
+        .tracks()
+        .iter()
+        .find(|t| t.kind == TrackKind::Audio)
+        .and_then(|t| t.language.as_deref());
+    let night_label = night_mode_display_title(night_lang);
+    let mut playlist = session.build_master_playlist_with_night_mode(
+        "media.m3u8",
+        show_night_mode,
+        Some(&night_label),
+        night_lang,
+    );
+    if let Some(track_idx) = query.audio_track {
+        playlist = append_playlist_query_param(playlist, &format!("audio_track={track_idx}"));
+    }
+    if let Some(param) = dv_mode.query_param() {
+        playlist = append_playlist_query_param(playlist, param);
+    }
+    if let Some(param) = audio_output_codec.query_param() {
+        playlist = append_playlist_query_param(playlist, param);
+    }
+    Ok(playlist_response(playlist))
 }
 
 /// `GET /api/v1/hls/{id}/media.m3u8`
@@ -65,8 +241,37 @@ pub async fn hls_media(
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
-    Ok(serve_hls_media_session(&session))
+    let dv_mode = query.dv_mode();
+    let audio_output_codec = query.audio_output_codec();
+    let session = resolve_or_open_session(
+        &state,
+        id,
+        query.audio_to_opus(),
+        audio_output_codec,
+        query.night_mode(),
+        query.audio_track,
+        dv_mode,
+        query.dts_core_passthrough(),
+    )
+    .await?;
+    let extra_track = query.audio_track.map(|idx| format!("audio_track={idx}"));
+    let extra_dv = dv_mode.query_param();
+    let extra_audio_codec = audio_output_codec.query_param();
+    if extra_track.is_some() || extra_dv.is_some() || extra_audio_codec.is_some() {
+        let mut playlist = session.build_media_playlist("init.mp4", "");
+        if let Some(param) = extra_track.as_deref() {
+            playlist = append_playlist_query_param(playlist, param);
+        }
+        if let Some(param) = extra_dv {
+            playlist = append_playlist_query_param(playlist, param);
+        }
+        if let Some(param) = extra_audio_codec {
+            playlist = append_playlist_query_param(playlist, param);
+        }
+        Ok(playlist_response(playlist))
+    } else {
+        Ok(serve_hls_media_session(&session))
+    }
 }
 
 /// `GET /api/v1/hls/{id}/init.mp4`
@@ -75,7 +280,17 @@ pub async fn hls_init(
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
+    let session = resolve_or_open_session(
+        &state,
+        id,
+        query.audio_to_opus(),
+        query.audio_output_codec(),
+        query.night_mode(),
+        query.audio_track,
+        query.dv_mode(),
+        query.dts_core_passthrough(),
+    )
+    .await?;
     serve_hls_init_session(session).await.map_err(map_hls_error)
 }
 
@@ -86,13 +301,23 @@ pub async fn hls_segment(
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let segment_index = parse_segment_index(&segment)?;
-    let session = resolve_or_open_session(&state, id, query.audio_to_opus()).await?;
+    let session = resolve_or_open_session(
+        &state,
+        id,
+        query.audio_to_opus(),
+        query.audio_output_codec(),
+        query.night_mode(),
+        query.audio_track,
+        query.dv_mode(),
+        query.dts_core_passthrough(),
+    )
+    .await?;
     serve_hls_segment_session(session, segment_index)
         .await
         .map_err(map_hls_error)
 }
 
-fn parse_segment_index(segment: &str) -> ApiResult<u32> {
+pub(crate) fn parse_segment_index(segment: &str) -> ApiResult<u32> {
     let Some(rest) = segment.strip_prefix("seg_") else {
         return Err(ApiError::not_found("unknown HLS segment path"));
     };
@@ -104,10 +329,16 @@ fn parse_segment_index(segment: &str) -> ApiResult<u32> {
         .map_err(|_| ApiError::bad_request(format!("invalid HLS segment index '{segment}'")))
 }
 
-async fn resolve_or_open_session(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn resolve_or_open_session(
     state: &AppState,
     id: Uuid,
     audio_to_opus: bool,
+    audio_output_codec: AudioOutputCodec,
+    night_mode: bool,
+    audio_track: Option<u32>,
+    dv_mode: DvHlsMode,
+    dts_core: bool,
 ) -> ApiResult<Arc<HlsSession>> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
     // For an item with several versions, play the one whose audio HLS can carry.
@@ -158,16 +389,60 @@ async fn resolve_or_open_session(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
 
-    let convert_dv_p7_to_81 = tracks
+    let is_dv_p7 = tracks
         .iter()
         .any(|t| t.kind == TrackKind::Video && t.dv_profile == Some(7));
+
+    let is_hdr10plus = tracks.iter().any(|t| {
+        t.kind == TrackKind::Video
+            && t.hdr_format == Some(HdrFormat::Hdr10Plus)
+            && t.dv_profile.is_none()
+    });
+
+    let (effective_dv_mode, dv_sanitize, hdr10plus_to_dv81) = match dv_mode {
+        DvHlsMode::Auto => {
+            if is_dv_p7 {
+                (
+                    DvHlsMode::Profile81,
+                    Some(DvSanitizeConfig::p7_to_81()),
+                    false,
+                )
+            } else {
+                (DvHlsMode::Auto, None, false)
+            }
+        }
+        DvHlsMode::Profile81 => (
+            DvHlsMode::Profile81,
+            Some(DvSanitizeConfig::p7_to_81()),
+            false,
+        ),
+        DvHlsMode::Cm29 => (DvHlsMode::Cm29, Some(DvSanitizeConfig::cmv29()), false),
+        DvHlsMode::StripToHdr10 => (
+            DvHlsMode::StripToHdr10,
+            Some(DvSanitizeConfig::strip_to_hdr10()),
+            false,
+        ),
+        DvHlsMode::Hdr10PlusToDv => {
+            // Only for a track the scan saw as HDR10+ without Dolby Vision; the session checks the
+            // frames again and stays a plain remux if they carry no HDR10+ statistics.
+            if is_hdr10plus {
+                (DvHlsMode::Hdr10PlusToDv, None, true)
+            } else {
+                (DvHlsMode::Auto, None, false)
+            }
+        }
+    };
 
     let cache_key = HlsSessionKey {
         file_id: file.id,
         size_bytes: metadata.len(),
         modified_nanos,
-        convert_dv_p7_to_81,
-        audio_to_opus,
+        audio_to_opus: audio_to_opus || night_mode,
+        audio_output_codec,
+        night_mode,
+        audio_track,
+        dv_mode: effective_dv_mode,
+        dts_core,
     };
 
     {
@@ -178,26 +453,55 @@ async fn resolve_or_open_session(
     }
 
     let options = HlsOptions {
-        convert_dv_p7_to_81,
-        audio_to_opus,
+        convert_dv_p7_to_81: false,
+        dv_sanitize,
+        audio_to_opus: audio_to_opus || night_mode,
+        audio_output_codec,
+        night_mode,
+        audio_track,
+        hdr10plus_to_dv81,
+        dts_core_passthrough: dts_core,
         ..HlsOptions::default()
     };
-    let opened =
-        tokio::task::spawn_blocking(move || HlsSession::open_with_options(&safe_path, options))
+    let modified_secs = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let cached_cues = state
+        .db
+        .get_media_seek_index(
+            file.id,
+            modified_secs,
+            i64::try_from(metadata.len()).unwrap_or(i64::MAX),
+        )
+        .await
+        .ok()
+        .flatten();
+
+    // Open in a task of its own: when a player gives up and closes the connection while a
+    // big file is being indexed, the work still ends in the cache for its next try instead
+    // of being thrown away and started again from zero.
+    let sessions = Arc::clone(&state.hls_sessions);
+    tokio::spawn(async move {
+        let opened = tokio::task::spawn_blocking(move || {
+            HlsSession::open_with_options_and_cues(&safe_path, options, cached_cues.as_deref())
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
+        .map_err(map_hls_error)?;
+        let session = Arc::new(opened);
+        sessions
+            .lock()
             .await
-            .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
-            .map_err(map_hls_error)?;
-    let session = Arc::new(opened);
-
-    {
-        let mut cache = state.hls_sessions.lock().await;
-        cache.insert(cache_key, Arc::clone(&session));
-    }
-
-    Ok(session)
+            .insert(cache_key, Arc::clone(&session));
+        Ok(session)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("HLS open task failed: {err}")))?
 }
 
-fn map_hls_error(err: CaramelError) -> ApiError {
+pub(crate) fn map_hls_error(err: CaramelError) -> ApiError {
     match err {
         CaramelError::Validation(msg) if msg.contains("escapes library root") => {
             ApiError::forbidden(msg)

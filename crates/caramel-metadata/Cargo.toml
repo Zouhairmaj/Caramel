@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 caramel-core = { path = "../caramel-core" }
+fast_image_resize.workspace = true
 image.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true

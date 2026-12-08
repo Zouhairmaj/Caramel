@@ -18,8 +18,19 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `rust-embed` | `8.14.0` | Dernière stable crates.io | 2027-03 |
 | `tray-icon` | `0.27.0` | Dernière stable crates.io | 2027-03 |
 | `dolby_vision` | `3.4.0` | Dernière stable crates.io (MSRV 1.88) | 2027-03 |
+| `fast_image_resize` | `6.2.0` | Redimensionnement d'images SIMD pur Rust (ARMv8 NEON / x86 AVX), zéro `unsafe` côté appelant, feature `image` | 2027-03 |
 | `filmcraft-ac3` | `0.9.0` | Décodeur AC-3/E-AC-3 Rust pur, zéro `unsafe`, vérifié le 6/12/2026 (MSRV 1.95) | 2027-03 |
-| `opus-pure` | `0.2.6` | Encodeur Opus Rust pur (multistream 5.1), zéro dépendance, vérifié le 6/12/2026 (MSRV 1.88) | 2027-03 |
+| `opus-pure` | `0.2.6` | Encodeur & décodeur Opus Rust pur (multistream 5.1), zéro dépendance, vérifié le 6/12/2026 (MSRV 1.88) | 2027-03 |
+| `symphonia` | `0.6.1` | Décodeurs audio Rust pur (AAC, FLAC, MP3, Vorbis, PCM), zéro `unsafe`, vérifié le 7/12/2026 (MSRV 1.85) | 2027-03 |
+| `rust_h264` | `0.6.1` | Décodeur H.264/AVC Rust pur (8/10-bit), 0 dépendance par défaut, vérifié le 7/12/2026 (MSRV 1.89) | 2027-03 |
+| `rust_h265` | `0.4.1` | Décodeur H.265/HEVC Rust pur (Main & Main 10 10-bit), 0 dépendance, vérifié le 7/12/2026 (MSRV 1.88) | 2027-03 |
+| `rusty_aac` | `2.3.0` | Décodeur AAC 1..8ch (LC/Main/HE-AAC v1/v2/PCE) & encodeur AAC-LC Rust pur, 0 dépendance, Apache-2.0, vérifié le 8/12/2026 (MSRV 1.85) | 2027-03 |
+| `rusty_flac` | `0.5.2` | Encodeur & décodeur FLAC lossless Rust pur, 0 dépendance par défaut, Apache-2.0, vérifié le 8/12/2026 (MSRV 1.85) | 2027-03 |
+| `ttf-parser` | `0.25.1` | Parser TrueType/OpenType Rust pur, zéro dépendance, vérifié le 7/12/2026 (MSRV 1.63) | 2027-03 |
+| `libpgs` | `0.6.0` | Extraction & décodage RLE sous-titres Blu-ray PGS (`.sup`) Rust pur, vérifié le 7/12/2026 | 2027-03 |
+| `flate2` | `1.1.11` | Décompression zlib (`miniz_oxide` Rust pur) pour pistes MKV compressées, vérifié le 7/12/2026 (MSRV 1.67) | 2027-03 |
+| `oxideav-dts` | `0.0.3` | Décodeur DTS Core Rust pur (sans `oxideav-core`), vérifié le 7/12/2026 contre FFmpeg (MSRV 1.95) | 2027-03 |
+| `truehd` | `0.8.1` | Décodeur Dolby TrueHD Rust pur, vérifié le 7/12/2026 contre FFmpeg (MSRV 1.88) | 2027-03 |
 | Node.js / pnpm | `24.22.1` / `10.30.1` | Dernières stables locales | 2027-03 |
 | FFmpeg / ffprobe | `7.1` | Référence pour tests différentiels & fallback GPU | 2027-03 |
 
@@ -29,8 +40,8 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──▶ beta ──(« Passer en prod »)──▶ main
 ```
 
-- **`alpha`** : intégration quotidienne. Fusionnée **uniquement par l'orchestrateur** via `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>`. Ne publie rien.
-- **`beta`** : pré-releases. **Accord explicite de la personne obligatoire**, 1 PR par vague en *merge commit*, puis PR `beta → alpha`.
+- **`alpha`** : intégration quotidienne. Fusionnée **uniquement par l'orchestrateur** via `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>`. Seule exception (accord de Zouhair, 7/12/2026) : le workflow `Sync beta to alpha` fusionne `beta` dans `alpha` après chaque publication. Ne publie rien.
+- **`beta`** : pré-releases. **Accord explicite de la personne obligatoire**, 1 PR par vague en *merge commit*. Après chaque publication, le workflow `Sync beta to alpha` ramène `beta` dans `alpha` tout seul (merge commit) ; en cas de conflit il ouvre une PR `chore/sync-*`, que merge-guard fusionne en merge commit.
 - **`main`** : production stable. **Accord explicite de la personne obligatoire**.
 - **Interdiction absolue** de `gh pr merge` direct ou de fusionner via l'UI GitHub.
 - Les commits `feat:`, `fix:`, `perf:` sont **strictement réservés à ce que l'utilisateur final voit**. L'outillage, CI, build et scripts prennent `ci:`, `build:`, `chore:`, `test:` ou `docs:`.
@@ -46,6 +57,7 @@ PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──�
 7. **Zéro télémétrie dans le serveur Caramel** : aucune donnée utilisateur ni crash report envoyé vers l'extérieur depuis le binaire serveur.
 8. **Kite avant le code** : tout nouvel écran UI est validé dans Kite (page `DRAFT`) avant l'implémentation.
 9. **In Review ≠ rework** : si un agent reprend une PR après relecture, la tâche repasse en `In Progress` dans Linear jusqu'au nouveau push.
+10. **Matrice produit (`docs/FEATURES.md`)** : à chaque nouvelle fonctionnalité Audio, Vidéo, Sous-titres ou Performance livrée, mettre à jour `docs/FEATURES.md` dans la même PR (basculer de la section Roadmap vers la section Livrées avec la preuve technique).
 
 ## 4. Architecture & Principes Non-Négociables
 

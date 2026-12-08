@@ -447,6 +447,7 @@ async fn full_server_e2e_flow() {
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/stream/{media_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::RANGE, "bytes=0-63")
                 .body(Body::empty())
                 .unwrap(),
@@ -469,6 +470,7 @@ async fn full_server_e2e_flow() {
             Request::builder()
                 .method(Method::HEAD)
                 .uri(format!("/api/stream/{media_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -641,6 +643,8 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
   <plot>Follow the mythic journey of Paul Atreides as he unites with Chani and the Fremen.</plot>
   <year>2024</year>
   <rating>8.4</rating>
+  <genre>Sci-Fi</genre>
+  <genre>Adventure</genre>
   <uniqueid type="tmdb" default="true">693134</uniqueid>
   <uniqueid type="imdb">tt15239678</uniqueid>
   <set>
@@ -803,6 +807,9 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     assert!(poster_url.starts_with("/api/v1/artwork/"));
     assert!(poster_url.ends_with(".webp"));
 
+    // Genres from the .nfo, under the names shared by movies and series.
+    assert_eq!(item["genres"], json!(["Science Fiction", "Adventure"]));
+
     // Director-first credits populated from .nfo.
     assert_eq!(item["cast"][0]["name"], json!("Denis Villeneuve"));
     assert_eq!(item["cast"][0]["role"], json!("Director"));
@@ -815,6 +822,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .oneshot(
             Request::builder()
                 .uri(poster_url)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -840,6 +848,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .oneshot(
             Request::builder()
                 .uri("/api/v1/artwork/..%2F.session_secret")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -999,6 +1008,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/hls/{media_id}/master.m3u8"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1019,6 +1029,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/hls/{media_id}/media.m3u8"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1034,6 +1045,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/hls/{media_id}/init.mp4"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1110,9 +1122,9 @@ async fn system_logs_are_served_to_admins_only() {
 
     let state = AppState::for_tests(db.clone()).with_log_file(Some(log_path));
     let admin_token =
-        caramel_server::auth::sign_session_token(&admin, &state.secret).expect("admin token");
+        caramel_server::auth::sign_session_token(&admin, 0, &state.secret).expect("admin token");
     let member_token =
-        caramel_server::auth::sign_session_token(&member, &state.secret).expect("member token");
+        caramel_server::auth::sign_session_token(&member, 0, &state.secret).expect("member token");
     let app = build_router(state);
 
     let (status, _) = get_status_and_text(&app, "/api/v1/system/logs", None).await;
@@ -1133,7 +1145,7 @@ async fn system_logs_are_served_to_admins_only() {
     // A server started without a log file says so instead of failing.
     let state = AppState::for_tests(db);
     let admin_token =
-        caramel_server::auth::sign_session_token(&admin, &state.secret).expect("admin token");
+        caramel_server::auth::sign_session_token(&admin, 0, &state.secret).expect("admin token");
     let app = build_router(state);
     let (status, body) = get_status_and_text(&app, "/api/v1/system/logs", Some(&admin_token)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

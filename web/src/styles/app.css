@@ -37,7 +37,7 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   button,
@@ -67,10 +67,11 @@
 
 /* Kite Floating Glass Surfaces */
 .kite-glass-nav {
-  background-color: rgba(30, 30, 32, 0.45);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: rgba(24, 24, 28, 0.56);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.32);
 }
 
 .kite-glass-btn {
@@ -193,4 +194,51 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
   .caramel-hero-in {
     animation: none;
   }
+}
+
+/* Squircle corners (iOS-icon outline) for posters and category cards.
+   Kite draws them with clip-path: path(), which needs the size in pixels. Here the same
+   corner curve is a mask: four corner tiles plus two bands, so it follows any size and
+   works in every browser that has CSS masks. `--sq` is the corner extent (Kite: posters
+   18–20px, landscape cards 25px, category cards 34px). */
+:root {
+  --squircle-tl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' preserveAspectRatio='none'%3E%3Cpath d='M0 1C0 .0907 .0907 0 1 0V1z'/%3E%3C/svg%3E");
+  --squircle-tr: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' preserveAspectRatio='none'%3E%3Cpath d='M0 0C.9093 0 1 .0907 1 1H0z'/%3E%3C/svg%3E");
+  --squircle-br: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' preserveAspectRatio='none'%3E%3Cpath d='M1 0C1 .9093 .9093 1 0 1V0z'/%3E%3C/svg%3E");
+  --squircle-bl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' preserveAspectRatio='none'%3E%3Cpath d='M0 0C0 .9093 .0907 1 1 1V0z'/%3E%3C/svg%3E");
+}
+
+.squircle {
+  --sq: 20px;
+  /* The bands overlap the corner tiles by half a pixel so no hairline shows between them. */
+  -webkit-mask:
+    var(--squircle-tl) 0 0 / var(--sq) var(--sq) no-repeat,
+    var(--squircle-tr) 100% 0 / var(--sq) var(--sq) no-repeat,
+    var(--squircle-br) 100% 100% / var(--sq) var(--sq) no-repeat,
+    var(--squircle-bl) 0 100% / var(--sq) var(--sq) no-repeat,
+    linear-gradient(#000, #000) 50% 50% / calc(100% - 2 * var(--sq) + 1px) 100% no-repeat,
+    linear-gradient(#000, #000) 50% 50% / 100% calc(100% - 2 * var(--sq) + 1px) no-repeat;
+  mask:
+    var(--squircle-tl) 0 0 / var(--sq) var(--sq) no-repeat,
+    var(--squircle-tr) 100% 0 / var(--sq) var(--sq) no-repeat,
+    var(--squircle-br) 100% 100% / var(--sq) var(--sq) no-repeat,
+    var(--squircle-bl) 0 100% / var(--sq) var(--sq) no-repeat,
+    linear-gradient(#000, #000) 50% 50% / calc(100% - 2 * var(--sq) + 1px) 100% no-repeat,
+    linear-gradient(#000, #000) 50% 50% / 100% calc(100% - 2 * var(--sq) + 1px) no-repeat;
+}
+
+.squircle-xs {
+  --sq: 7px;
+}
+
+.squircle-sm {
+  --sq: 11px;
+}
+
+.squircle-landscape {
+  --sq: 25px;
+}
+
+.squircle-card {
+  --sq: 34px;
 }

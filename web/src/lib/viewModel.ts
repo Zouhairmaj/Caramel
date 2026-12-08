@@ -75,6 +75,23 @@ export function withOpusAudio(hlsUrl: string): string {
   return `${hlsUrl}${hlsUrl.includes('?') ? '&' : '?'}audio=opus`;
 }
 
+/**
+ * The item whose file the player plays. A series has no file of its own: its chosen episode's
+ * record (fetched separately) carries the stream URLs, specs and tracks. While that record
+ * loads, nothing is played; if it cannot be found (offline preview), the series item is used.
+ */
+export function getPlaybackItem(
+  item: MediaItem | null | undefined,
+  episodeId: string | undefined,
+  episodeItem: MediaItem | null | undefined,
+  episodeSettled: boolean,
+): MediaItem | undefined {
+  if (!item) return undefined;
+  if (!episodeId) return item;
+  if (episodeItem) return episodeItem;
+  return episodeSettled ? item : undefined;
+}
+
 export function getMediaStreamSource(
   item: MediaItem,
   needsOpusAudio: boolean = browserNeedsOpusAudio(),

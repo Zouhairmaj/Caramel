@@ -185,9 +185,34 @@ impl Mp4Index {
 
     /// Returns the primary fMP4-compatible audio track, if any.
     pub fn primary_audio_track(&self) -> Option<&MkvTrack> {
+        self.primary_audio_track_with_dts(false)
+    }
+
+    /// Returns the primary fMP4-compatible audio track, optionally allowing DTS Core (`dtsc`).
+    pub fn primary_audio_track_with_dts(&self, dts_core_passthrough: bool) -> Option<&MkvTrack> {
+        self.primary_audio_track_with_options(dts_core_passthrough, false)
+    }
+
+    /// Returns the primary audio track eligible for HLS remuxing, optionally allowing DTS Core
+    /// (`dtsc`) passthrough or any pure-Rust Night Mode decodable audio codec.
+    pub fn primary_audio_track_with_options(
+        &self,
+        dts_core_passthrough: bool,
+        night_mode: bool,
+    ) -> Option<&MkvTrack> {
         self.tracks
             .iter()
-            .find(|t| t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible())
+            .find(|t| {
+                t.kind == TrackKind::Audio
+                    && (t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                        || (night_mode && t.codec.is_night_mode_decodable()))
+            })
+            // No playable audio left (DTS only): convert it to Opus.
+            .or_else(|| {
+                self.tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Audio && t.codec.needs_opus_conversion())
+            })
     }
 
     /// Reads the frames of `track_numbers` for `[start_ms, end_ms)`.
@@ -255,6 +280,69 @@ impl Mp4Index {
         }
         frames.sort_by_key(|&(slot, i, _)| (slot, i));
         Ok(frames.into_iter().map(|(_, _, f)| f).collect())
+    }
+
+    /// Seeks directly to the nearest keyframe (sync sample) at or before `ts_ms` (or the first
+    /// sync sample if `ts_ms` precedes it) for `track_number`, reading ONLY that single sample.
+    pub fn read_nearest_keyframe<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        track_number: u64,
+        ts_ms: u64,
+    ) -> CaramelResult<Option<MkvFrame>> {
+        let Some(track) = self.samples.iter().find(|t| t.track_number == track_number) else {
+            return Ok(None);
+        };
+        if track.samples.is_empty() {
+            return Ok(None);
+        }
+
+        // Find the last sync sample with pts_ms <= ts_ms, or fall back to the first sync sample.
+        let mut best: Option<(usize, u64)> = None;
+        let mut first_sync: Option<usize> = None;
+        for (i, s) in track.samples.iter().enumerate() {
+            if !s.sync {
+                continue;
+            }
+            if first_sync.is_none() {
+                first_sync = Some(i);
+            }
+            let pts = track.pts_ms(s);
+            if pts <= ts_ms && best.is_none_or(|(_, best_pts)| pts >= best_pts) {
+                best = Some((i, pts));
+            }
+        }
+        let Some(idx) = best.map(|(i, _)| i).or(first_sync) else {
+            return Ok(None);
+        };
+
+        let s = track.samples[idx];
+        const MAX_SAMPLE_BYTES: u32 = 32 * 1024 * 1024;
+        if s.size == 0 || s.size > MAX_SAMPLE_BYTES {
+            return Err(CaramelError::Validation(
+                "MP4 keyframe sample size is out of bounds".into(),
+            ));
+        }
+        if s.offset
+            .checked_add(u64::from(s.size))
+            .is_none_or(|end| end > self.file_size)
+        {
+            return Err(CaramelError::Validation(
+                "MP4 sample points past end of file".into(),
+            ));
+        }
+        reader.seek(SeekFrom::Start(s.offset))?;
+        let mut data = vec![0u8; s.size as usize];
+        reader.read_exact(&mut data)?;
+
+        Ok(Some(MkvFrame {
+            track_number: track.track_number,
+            kind: track.kind,
+            pts_ns: track.pts_ns(&s),
+            duration_ns: track.duration_ns(idx),
+            is_keyframe: true,
+            data,
+        }))
     }
 }
 
@@ -495,6 +583,7 @@ fn parse_trak(
         channels: None,
         bit_depth: None,
         header_strip_bytes: Vec::new(),
+        zlib_compressed: false,
         dv_config: None,
     };
     parse_sample_entry(&entry.0, entry.1, &mut track);
@@ -569,7 +658,8 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
                 .find_map(|k| child(children, k))
                 .map(<[u8]>::to_vec);
         }
-        b"mp4a" | b"ac-3" | b"ec-3" => {
+        b"mp4a" | b"ac-3" | b"ec-3" | b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" | b"fLaC"
+        | b"Opus" | b".mp3" => {
             let version = be16(body, 8).unwrap_or(0);
             track.channels = be16(body, 16);
             track.bit_depth = be16(body, 18);
@@ -582,11 +672,33 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
             let children = body.get(28 + extra..).unwrap_or_default();
             match fourcc {
                 b"mp4a" => {
-                    if let Some(asc) = child(children, b"esds").and_then(esds_decoder_specific_info)
+                    if let Some((obj_type, dsi)) =
+                        child(children, b"esds").and_then(esds_decoder_config)
                     {
-                        track.codec = MkvCodec::Aac;
-                        track.codec_private = asc;
+                        if matches!(obj_type, 0x69 | 0x6B) {
+                            track.codec = MkvCodec::Mp3;
+                        } else if let Some(asc) = dsi {
+                            track.codec = MkvCodec::Aac;
+                            track.codec_private = asc;
+                        }
                     }
+                }
+                b".mp3" => {
+                    track.codec = MkvCodec::Mp3;
+                }
+                b"fLaC" => {
+                    track.codec = MkvCodec::Flac;
+                    // `dfLa` is a FullBox (4-byte version+flags) followed by FLAC metadata blocks.
+                    track.codec_private = child(children, b"dfLa")
+                        .and_then(|b| b.get(4..))
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default();
+                }
+                b"Opus" => {
+                    track.codec = MkvCodec::Opus;
+                    track.codec_private = child(children, b"dOps")
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default();
                 }
                 b"ac-3" => {
                     track.codec = MkvCodec::Ac3;
@@ -594,9 +706,15 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
                         .map(<[u8]>::to_vec)
                         .unwrap_or_default();
                 }
-                _ => {
+                b"ec-3" => {
                     track.codec = MkvCodec::Eac3;
                     track.codec_private = child(children, b"dec3")
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default();
+                }
+                _ => {
+                    track.codec = MkvCodec::Dts;
+                    track.codec_private = child(children, b"ddts")
                         .map(<[u8]>::to_vec)
                         .unwrap_or_default();
                 }
@@ -606,8 +724,8 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
     }
 }
 
-/// Extracts `DecoderSpecificInfo` (the AAC `AudioSpecificConfig`) from an `esds` body.
-fn esds_decoder_specific_info(esds: &[u8]) -> Option<Vec<u8>> {
+/// Extracts `(objectTypeIndication, Option<DecoderSpecificInfo>)` from an `esds` body.
+fn esds_decoder_config(esds: &[u8]) -> Option<(u8, Option<Vec<u8>>)> {
     let mut d = esds.get(4..)?; // version + flags
     fn descriptor(d: &[u8]) -> Option<(u8, usize, usize)> {
         let tag = *d.first()?;
@@ -646,12 +764,15 @@ fn esds_decoder_specific_info(esds: &[u8]) -> Option<Vec<u8>> {
     if tag != 0x04 {
         return None;
     }
-    d = d.get(hdr + 13..)?;
-    let (tag, hdr, len) = descriptor(d)?;
-    if tag != 0x05 {
-        return None;
-    }
-    Some(d.get(hdr..hdr + len)?.to_vec())
+    let obj_type = *d.get(hdr)?;
+    let dsi = d.get(hdr + 13..).and_then(|rest| {
+        let (tag, hdr, len) = descriptor(rest)?;
+        if tag != 0x05 {
+            return None;
+        }
+        Some(rest.get(hdr..hdr + len)?.to_vec())
+    });
+    Some((obj_type, dsi))
 }
 
 /// Returns `(media_time, leading empty edit duration in movie ticks)`.

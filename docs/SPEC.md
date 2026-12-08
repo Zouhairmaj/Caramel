@@ -248,7 +248,7 @@ Process complet activé **dès le premier commit** :
 
 ### Branches & Publications
 - **`alpha` (intégration)** : toutes les PR de tâches y arrivent en **squash** (fusionnées par l'orchestrateur via `merge-guard`). Ne publie rien.
-- **`beta` (pré-releases)** : **1 PR par vague** `alpha → beta` en *merge commit* (avec accord explicite de la personne) → publie une bêta GitHub Releases (`cargo-dist`). Ensuite `beta` est ramenée dans `alpha`.
+- **`beta` (pré-releases)** : **1 PR par vague** `alpha → beta` en *merge commit* (avec accord explicite de la personne) → publie une bêta GitHub Releases (`cargo-dist`). Ensuite `beta` est ramenée dans `alpha` automatiquement (workflow `Sync beta to alpha`, merge commit).
 - **`main` (production)** : uniquement la PR « Passer en prod » ou `hotfix/*` (avec accord de la personne).
 - Suppression automatique des branches après fusion **désactivée** sur GitHub (protège `alpha`).
 

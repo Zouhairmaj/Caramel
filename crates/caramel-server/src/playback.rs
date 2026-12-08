@@ -1,9 +1,8 @@
 //! Playback capability rules shared by the HLS endpoints and the media DTOs.
 //!
 //! The HLS remuxer (`caramel-streamer`) copies streams into CMAF/fMP4 without
-//! transcoding, so a file only plays with sound when it carries an audio codec that
-//! fMP4 can hold (AAC, AC-3, E-AC-3). Lossless Blu-ray tracks (DTS-HD MA, TrueHD) cannot
-//! be remuxed and need a server-side transcode, which Caramel does not do yet.
+//! video transcoding, and decodes AC-3, E-AC-3, DTS, and Dolby TrueHD audio to
+//! Opus 5.1 (or Night Mode 2.0) in pure Rust when browsers cannot decode them.
 
 use caramel_core::{MediaFile, MediaTrack, TrackKind};
 
@@ -16,13 +15,21 @@ pub fn is_hls_video_codec(codec: &str) -> bool {
     )
 }
 
-/// Returns `true` if `codec` (canonical probe name) can be remuxed into HLS/fMP4 audio.
+/// Returns `true` if `codec` (canonical probe name) can be copied directly into fMP4/HLS
+/// without server-side Opus decoding (AAC, AC-3, E-AC-3).
 #[must_use]
-pub fn is_hls_audio_codec(codec: &str) -> bool {
+pub fn is_hls_copy_audio_codec(codec: &str) -> bool {
     matches!(
-        codec.to_ascii_lowercase().as_str(),
+        codec.trim().to_ascii_lowercase().as_str(),
         "aac" | "ac3" | "eac3" | "ec3"
     )
+}
+
+/// Returns `true` if `codec` (canonical probe name) can be remuxed or decoded to Opus
+/// by the HLS/fMP4 audio pipeline (AAC, AC-3, E-AC-3, DTS, TrueHD).
+#[must_use]
+pub fn is_hls_audio_codec(codec: &str) -> bool {
+    is_hls_copy_audio_codec(codec) || is_dts_audio_codec(codec) || is_truehd_audio_codec(codec)
 }
 
 /// Returns `true` for a Matroska file, which always plays through the HLS remuxer (MP4 files
@@ -44,11 +51,89 @@ pub fn is_mp4_container(file: &MediaFile) -> bool {
     )
 }
 
+/// Stream-index offset applied to virtual Night Mode / Clear Dialogue audio tracks in Jellyfin
+/// `MediaStreams` and `PlaybackInfo` (`virtual_index = NIGHT_MODE_STREAM_INDEX_OFFSET + real_stream_index`).
+pub const NIGHT_MODE_STREAM_INDEX_OFFSET: i32 = 1000;
+
 /// Returns `true` for Dolby Digital (AC-3) or Dolby Digital Plus (E-AC-3), which most
 /// browsers cannot decode: the HLS remuxer converts them to Opus for those browsers.
 #[must_use]
 pub fn is_dolby_audio_codec(codec: &str) -> bool {
     matches!(codec.to_ascii_lowercase().as_str(), "ac3" | "eac3" | "ec3")
+}
+
+/// Returns `true` for DTS / DTS-HD MA / DTS-HD HRA / DTS:X audio codecs (`CAR-88`).
+#[must_use]
+pub fn is_dts_audio_codec(codec: &str) -> bool {
+    let c = codec.trim().to_ascii_lowercase();
+    c == "dts"
+        || c == "dca"
+        || c == "dtsc"
+        || c == "dtshd"
+        || c == "dts-hd"
+        || c == "dts_hd"
+        || c == "dtsx"
+        || c == "dts:x"
+        || c == "dts-x"
+        || c.starts_with("dts-hd ")
+        || c.starts_with("dts_hd_")
+}
+
+/// Returns `true` for Dolby TrueHD / MLP lossless audio codecs (`CAR-88`).
+#[must_use]
+pub fn is_truehd_audio_codec(codec: &str) -> bool {
+    let c = codec.trim().to_ascii_lowercase();
+    c == "truehd" || c == "mlp" || c == "true-hd" || c == "true_hd"
+}
+
+/// Returns the default (or first) audio track of `file_id`, regardless of browser HLS compatibility.
+#[must_use]
+pub fn default_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&MediaTrack> {
+    let mut audio: Vec<&MediaTrack> = tracks
+        .iter()
+        .filter(|t| t.media_file_id == file_id && t.kind == TrackKind::Audio)
+        .collect();
+    audio.sort_by_key(|t| t.stream_index);
+    audio
+        .iter()
+        .find(|t| t.is_default)
+        .or_else(|| audio.first())
+        .copied()
+}
+
+/// Returns `true` if `codec` (canonical probe name) can be decoded in pure Rust by the
+/// Night Mode / Clear Dialogue pipeline (`CAR-89`): AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC,
+/// MP3, Vorbis, PCM, and Opus.
+#[must_use]
+pub fn is_night_mode_audio_codec(codec: &str) -> bool {
+    let c = codec.trim().to_ascii_lowercase();
+    matches!(
+        c.as_str(),
+        "ac3" | "eac3" | "ec3" | "aac" | "mp4a" | "flac" | "mp3" | "vorbis" | "opus" | "pcm"
+    ) || c.starts_with("pcm_")
+        || is_dts_audio_codec(codec)
+        || is_truehd_audio_codec(codec)
+}
+
+/// Returns `true` if `track` is eligible for a virtual Night Mode / Clear Dialogue sibling track:
+/// AC-3, E-AC-3, DTS, TrueHD, AAC (1..=8 ch via `rusty_aac`), FLAC, MP3, Vorbis, PCM, Opus
+/// with any channel count (`>= 1` or unknown).
+#[must_use]
+pub fn supports_night_mode_track(track: &MediaTrack) -> bool {
+    if track.kind != TrackKind::Audio || !is_night_mode_audio_codec(&track.codec) {
+        return false;
+    }
+    track.channels.is_none_or(|c| c >= 1)
+}
+
+/// Human-readable display title for a virtual Night Mode audio track (`"{Lang} — Mode Nuit (2.0)"`).
+#[must_use]
+pub fn night_mode_display_title(language: Option<&str>) -> String {
+    let lang = language
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("und"))
+        .map_or_else(|| "Audio".to_owned(), str::to_ascii_uppercase);
+    format!("{lang} — Mode Nuit (2.0)")
 }
 
 /// Ranks how well a file plays through HLS: playable video counts most, then playable
@@ -64,6 +149,27 @@ fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
         }
     }
     u8::from(video) * 4 + u8::from(audio) * 2 + u8::from(is_hls_container(file))
+}
+
+/// The audio track the HLS remuxer carries for a file, chosen as the remuxer chooses it: the
+/// first default track it can copy, else the first track it can copy. `None` when the file
+/// has no such track (the HLS stream would then be silent).
+#[must_use]
+pub fn hls_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&MediaTrack> {
+    let mut audio: Vec<&MediaTrack> = tracks
+        .iter()
+        .filter(|t| {
+            t.media_file_id == file_id
+                && t.kind == TrackKind::Audio
+                && is_hls_copy_audio_codec(&t.codec)
+        })
+        .collect();
+    audio.sort_by_key(|t| t.stream_index);
+    audio
+        .iter()
+        .find(|t| t.is_default)
+        .or_else(|| audio.first())
+        .copied()
 }
 
 /// Picks the file to play for a media item that has several versions: the first file
@@ -124,21 +230,23 @@ mod tests {
             dv_profile: None,
             channels: None,
             bitrate_bps: None,
+            atmos: false,
+            external_path: None,
         }
     }
 
     #[test]
     fn prefers_the_version_with_remuxable_audio() {
-        let dts_only = file("/m/dts.mkv");
+        let unsupported_only = file("/m/wma.mkv");
         let with_ac3 = file("/m/multi.mkv");
         let tracks = vec![
-            track(&dts_only, TrackKind::Video, "hevc"),
-            track(&dts_only, TrackKind::Audio, "dts"),
+            track(&unsupported_only, TrackKind::Video, "hevc"),
+            track(&unsupported_only, TrackKind::Audio, "wma"),
             track(&with_ac3, TrackKind::Video, "hevc"),
-            track(&with_ac3, TrackKind::Audio, "dts"),
+            track(&with_ac3, TrackKind::Audio, "wma"),
             track(&with_ac3, TrackKind::Audio, "ac3"),
         ];
-        let files = [dts_only, with_ac3];
+        let files = [unsupported_only, with_ac3];
         assert_eq!(
             preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
             Some("/m/multi.mkv")
@@ -169,7 +277,7 @@ mod tests {
         let mp4 = file("/m/b.mp4");
         let tracks = vec![
             track(&mkv, TrackKind::Video, "hevc"),
-            track(&mkv, TrackKind::Audio, "dts"),
+            track(&mkv, TrackKind::Audio, "wma"),
             track(&mp4, TrackKind::Video, "h264"),
             track(&mp4, TrackKind::Audio, "aac"),
         ];
@@ -218,9 +326,37 @@ mod tests {
     fn classifies_codecs() {
         assert!(is_hls_audio_codec("AC3"));
         assert!(is_hls_audio_codec("eac3"));
-        assert!(!is_hls_audio_codec("dts"));
-        assert!(!is_hls_audio_codec("truehd"));
+        assert!(is_hls_audio_codec("dts"));
+        assert!(is_hls_audio_codec("dtshd"));
+        assert!(is_hls_audio_codec("dts:x"));
+        assert!(is_hls_audio_codec("truehd"));
+        assert!(is_hls_audio_codec("mlp"));
+        assert!(!is_hls_audio_codec("wma"));
         assert!(is_hls_video_codec("hevc"));
         assert!(!is_hls_video_codec("av1"));
+
+        for codec in [
+            "ac3",
+            "eac3",
+            "aac",
+            "flac",
+            "mp3",
+            "vorbis",
+            "opus",
+            "pcm",
+            "pcm_s16le",
+            "dts",
+            "dca",
+            "dtshd",
+            "dts:x",
+            "truehd",
+            "mlp",
+        ] {
+            assert!(
+                is_night_mode_audio_codec(codec),
+                "expected {codec} to support night mode"
+            );
+        }
+        assert!(!is_night_mode_audio_codec("wma"));
     }
 }

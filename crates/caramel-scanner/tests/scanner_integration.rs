@@ -545,3 +545,106 @@ async fn pruning_an_empty_duplicate_keeps_its_watch_progress() {
         .expect("progress carried over");
     assert_eq!(progress.position_seconds, 1200);
 }
+
+/// Non-ASCII case differences (`É`/`é`, `À`/`à`, `Ç`/`ç`) must match the same catalog item.
+#[tokio::test]
+async fn catalog_index_matches_non_ascii_case_insensitively() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    write_fixture(root, "Étranger (2024).mkv", &mkv);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("French Movies", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+
+    scan_library(&db, &library).await.expect("initial scan");
+    let items_before = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items_before.len(), 1);
+    let original_id = items_before[0].id;
+
+    // Add a second version whose filename differs only in non-ASCII casing (`é` vs `É`).
+    write_fixture(root, "étranger (2024) 2160p.mkv", &mkv);
+    let report = scan_library(&db, &library).await.expect("rescan");
+    assert_eq!(report.added, 1);
+
+    let items_after = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(
+        items_after.len(),
+        1,
+        "expected 1 movie, got {items_after:?}"
+    );
+    assert_eq!(items_after[0].id, original_id);
+    assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn subtitle_files_next_to_a_video_become_subtitle_tracks() {
+    use caramel_core::TrackKind;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    let dir = "One Piece Film Gold (2016) [1080p] [YTS.MX]";
+    write_fixture(root, &format!("{dir}/One.Piece.Film.Gold.2016.mkv"), &mkv);
+    write_fixture(
+        root,
+        &format!("{dir}/Subs/English Forced.eng.srt"),
+        b"1\n00:00:01,000 --> 00:00:02,000\nHi\n",
+    );
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    scan_library(&db, &library).await.expect("initial scan");
+
+    let files = db.list_library_files(library.id).await.unwrap();
+    assert_eq!(files.len(), 1);
+    let subtitles = |tracks: Vec<caramel_core::MediaTrack>| {
+        tracks
+            .into_iter()
+            .filter(|t| t.kind == TrackKind::Subtitle && t.external_path.is_some())
+            .collect::<Vec<_>>()
+    };
+    let subs = subtitles(db.list_media_tracks(files[0].id).await.unwrap());
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].codec, "srt");
+    assert_eq!(subs[0].language.as_deref(), Some("eng"));
+    assert!(subs[0].is_forced);
+    assert!(
+        subs[0]
+            .external_path
+            .as_deref()
+            .is_some_and(|p| p.ends_with("Subs/English Forced.eng.srt"))
+    );
+
+    // A subtitle added later is picked up although the video did not change.
+    write_fixture(
+        root,
+        &format!("{dir}/One.Piece.Film.Gold.2016.fr.srt"),
+        b"1\n00:00:01,000 --> 00:00:02,000\nSalut\n",
+    );
+    let report = scan_library(&db, &library).await.expect("rescan");
+    assert_eq!(report.skipped_unchanged, 1);
+    let subs = subtitles(db.list_media_tracks(files[0].id).await.unwrap());
+    assert_eq!(subs.len(), 2);
+    assert_eq!(subs[0].language.as_deref(), Some("fra"));
+    // The container's own streams are kept.
+    assert!(
+        db.list_media_tracks(files[0].id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|t| t.kind == TrackKind::Video)
+    );
+
+    // Removing the files removes the tracks.
+    fs::remove_dir_all(root.join(dir).join("Subs")).unwrap();
+    fs::remove_file(root.join(dir).join("One.Piece.Film.Gold.2016.fr.srt")).unwrap();
+    scan_library(&db, &library).await.expect("cleanup scan");
+    assert!(subtitles(db.list_media_tracks(files[0].id).await.unwrap()).is_empty());
+}

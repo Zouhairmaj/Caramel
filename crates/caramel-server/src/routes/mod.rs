@@ -2,6 +2,7 @@
 
 pub mod artwork;
 pub mod auth;
+pub mod hero;
 pub mod hls;
 pub mod libraries;
 pub mod media;
@@ -10,3 +11,5 @@ pub mod spa;
 pub mod stream;
 pub mod subtitles;
 pub mod system;
+pub mod trickplay;
+pub mod users;

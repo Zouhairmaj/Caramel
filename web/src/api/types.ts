@@ -158,9 +158,10 @@ export interface LibraryFolder {
   isScanning?: boolean;
 }
 
+/** The signed-in user as `/status` describes them (empty when nobody is signed in). */
 export interface AdminAccount {
   username: string;
-  role: 'Administrator';
+  role: 'Administrator' | 'Member' | '';
   createdAt: string;
 }
 
@@ -186,6 +187,13 @@ export interface SessionUser {
   updated_at: string;
 }
 
+export interface CreateUserPayload {
+  username: string;
+  displayName: string;
+  password: string;
+  role: 'admin' | 'member';
+}
+
 export interface OnboardingPayload {
   username: string;
   password: string;
@@ -202,6 +210,18 @@ export interface CreateLibraryPayload {
 
 export interface MetadataSettings {
   tmdbConfigured: boolean;
+  /** Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (on by default). */
+  onlineSkipTimes?: boolean;
+}
+
+/** A skippable part of a movie or episode (CAR-26). */
+export type SkipSegmentKind = 'recap' | 'intro' | 'credits' | 'preview';
+
+export interface SkipSegment {
+  kind: SkipSegmentKind;
+  startSeconds: number;
+  endSeconds: number;
+  source: 'chapters' | 'the_intro_db';
 }
 
 /**
