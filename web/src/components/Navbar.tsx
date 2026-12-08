@@ -41,9 +41,12 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-6 z-40">
-      <div className="flex h-[44px] w-full items-center justify-between px-6 md:px-12">
+      {/* Three columns (1fr auto 1fr): the side columns always share the leftover width
+          equally, so the pill stays centred on the page whether the left shows the logo or Back.
+          Phones have no room for all three on one line: the pill drops to a centred second row. */}
+      <div className="grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-3 px-6 md:h-[44px] md:grid-cols-[1fr_auto_1fr] md:px-12">
         {/* Left: Caramel brand or the Back pill */}
-        <div className="pointer-events-auto flex items-center">
+        <div className="pointer-events-auto flex items-center justify-self-start">
           {hasBack ? (
             <button
               type="button"
@@ -63,7 +66,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
         {/* Center: Floating glass pill navigation */}
         <nav
           aria-label="Primary"
-          className="kite-glass-nav pointer-events-auto flex items-center gap-[2px] rounded-[22px] p-1"
+          className="kite-glass-nav pointer-events-auto col-span-2 row-start-2 flex items-center gap-[2px] justify-self-center rounded-[22px] p-1 md:col-span-1 md:col-start-2 md:row-start-1"
         >
           {NAV_ITEMS.map((item) => {
             const active =
@@ -76,7 +79,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
               <Link
                 key={item.to}
                 to={item.to}
-                className={`flex h-[34px] items-center rounded-[17px] px-4 text-[14px] whitespace-nowrap transition ${
+                className={`flex h-[34px] items-center rounded-[17px] px-3 text-[14px] sm:px-4 whitespace-nowrap transition ${
                   active
                     ? 'bg-white/[0.14] font-semibold text-white'
                     : 'font-medium text-white/[0.72] hover:text-white'
@@ -89,7 +92,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
         </nav>
 
         {/* Right: Search circle + Account menu */}
-        <div className="pointer-events-auto flex items-center gap-[10px]">
+        <div className="pointer-events-auto col-start-2 row-start-1 flex items-center gap-[10px] justify-self-end md:col-start-3">
           <button
             type="button"
             onClick={onOpenSearch}
