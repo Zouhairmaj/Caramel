@@ -6,6 +6,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { caramelApi } from './client';
+import { isUserScopedQuery } from './queryClient';
 import type {
   CreateLibraryPayload,
   CreateUserPayload,
@@ -60,7 +61,7 @@ export function useLogin() {
     onSuccess: (user) => {
       // Drop data cached for a previous account (progress, settings) before the new
       // user's views mount, so it never flashes; it refetches for this user.
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+      queryClient.removeQueries({ predicate: isUserScopedQuery });
       queryClient.setQueryData(queryKeys.session, user);
     },
   });
@@ -77,7 +78,7 @@ export function useLogout() {
       await queryClient.cancelQueries({ queryKey: queryKeys.session });
       queryClient.setQueryData(queryKeys.session, null);
       // Drop the previous user's progress and settings so they never flash for the next one.
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+      queryClient.removeQueries({ predicate: isUserScopedQuery });
     },
   });
 }
