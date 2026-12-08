@@ -15,6 +15,9 @@ on:
 
 permissions:
   contents: read
+  # A check run carries a small JPEG of the panel (base64), readable through the API
+  # where the artifact storage is not.
+  checks: write
 
 jobs:
   panel:
@@ -45,6 +48,13 @@ jobs:
           $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
           New-Item -ItemType Directory -Force -Path shots | Out-Null
           $bmp.Save("shots\windows-panel-full.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          # Bottom-right corner (panel above the notification area), small JPEG.
+          $w = [Math]::Min(560, $b.Width); $h = [Math]::Min(760, $b.Height)
+          $crop = $bmp.Clone((New-Object System.Drawing.Rectangle ($b.Width - $w), ($b.Height - $h), $w, $h), $bmp.PixelFormat)
+          $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }
+          $par = New-Object System.Drawing.Imaging.EncoderParameters 1
+          $par.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 70L
+          $crop.Save("shots\windows-panel-corner.jpg", $enc, $par)
           "Screen: $($b.Width)x$($b.Height)"
           $os = Get-CimInstance Win32_OperatingSystem
           "OS: $($os.Caption) build $($os.BuildNumber)"
@@ -53,7 +63,21 @@ jobs:
       - name: Caramel log
         if: always()
         shell: pwsh
-        run: if (Test-Path "$env:RUNNER_TEMP\caramel.log") { Get-Content "$env:RUNNER_TEMP\caramel.log" -Tail 80 }
+        run: if (Test-Path "$env:RUNNER_TEMP\caramel.log") { Get-Content "$env:RUNNER_TEMP\caramel.log" -Tail 80 | Tee-Object -FilePath shots\caramel-log-tail.txt }
+      - name: Publish the capture as a check run
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const jpg = fs.existsSync('shots/windows-panel-corner.jpg') ? fs.readFileSync('shots/windows-panel-corner.jpg').toString('base64') : '';
+            const log = fs.existsSync('shots/caramel-log-tail.txt') ? fs.readFileSync('shots/caramel-log-tail.txt', 'utf8').slice(-6000) : '';
+            await github.rest.checks.create({
+              owner: context.repo.owner, repo: context.repo.repo,
+              head_sha: context.payload.pull_request.head.sha,
+              name: 'Windows panel capture', status: 'completed', conclusion: 'neutral',
+              output: { title: 'Panel capture (base64 JPEG in text)', summary: 'Log tail:\n```\n' + log + '\n```', text: jpg.slice(0, 65000) }
+            });
       - uses: actions/upload-artifact@v4
         if: always()
         with:

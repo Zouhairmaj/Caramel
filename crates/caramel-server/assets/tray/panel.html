@@ -114,8 +114,10 @@
   body.windows { font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: auto; }
   body.windows .mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
   body.windows #panel { width: 360px; padding: 2px 0; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background-color: #2C2C2C; }
-  /* Acrylic drawn by Windows behind the page: no background, corners and border from the system. */
-  body.windows.acrylic #panel { background-color: transparent; border: 0; border-radius: 0; }
+  /* Acrylic drawn by Windows behind the page, corners and border from the system. A dark
+     tint stays on top: Windows may draw a light Acrylic (light theme, transparency off,
+     remote session, no GPU) and the white text must stay readable on it. */
+  body.windows.acrylic #panel { background-color: rgba(32,32,32,0.78); border: 0; border-radius: 0; }
   body.windows .head { padding: 10px 15px 8px; }
   body.windows .head.row { gap: 8px; }
   body.windows .stat .sub { font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
