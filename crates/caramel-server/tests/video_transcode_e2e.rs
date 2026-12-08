@@ -64,7 +64,7 @@ async fn a_dvd_rip_plays_through_the_h264_conversion() {
     let db = Database::connect_in_memory().await.unwrap();
     let data_dir = TempDir::new().unwrap();
     let app = build_router(AppState::for_tests_with_data_dir(
-        db,
+        db.clone(),
         data_dir.path().to_path_buf(),
     ));
     let res = app
@@ -73,6 +73,11 @@ async fn a_dvd_rip_plays_through_the_h264_conversion() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -165,4 +170,48 @@ async fn a_dvd_rip_plays_through_the_h264_conversion() {
         "h264,854,480"
     };
     assert_eq!(probed.trim(), expected_width);
+
+    // A track the server must not convert (Dolby Vision Profile 5 here; 4K on a NAS follows
+    // the same rule) is refused by the route itself, not only hidden from `transcodeUrl`: a
+    // hand-typed `?video=h264` or an old client must not start the conversion.
+    let item_id = uuid::Uuid::parse_str(id).unwrap();
+    let file = db
+        .list_media_files_for_item(item_id)
+        .await
+        .unwrap()
+        .remove(0);
+    let mut tracks = db.list_media_tracks(file.id).await.unwrap();
+    for track in &mut tracks {
+        if track.kind == caramel_core::TrackKind::Video {
+            track.dv_profile = Some(5);
+        }
+    }
+    db.replace_media_tracks(file.id, &tracks).await.unwrap();
+    let (_, body) = send(&app, Method::GET, "/api/v1/media", &token).await;
+    let items: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(items[0]["transcodeUrl"], Value::Null);
+    for name in ["master.m3u8", "media.m3u8", "init.mp4", "seg_0.m4s"] {
+        let (status, body) = send(
+            &app,
+            Method::GET,
+            &format!("/api/v1/hls/{id}/{name}?video=h264"),
+            &token,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{name}: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    // The plain remux of the same file is untouched.
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/hls/{id}/master.m3u8"),
+        &token,
+    )
+    .await;
+    assert_ne!(status, StatusCode::BAD_REQUEST);
 }

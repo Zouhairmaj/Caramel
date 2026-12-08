@@ -198,9 +198,16 @@ export function PgsSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFail
             if (cancelled || controller.signal.aborted) return;
             if (isPermanentPgsError(err)) {
               windows.set(w, []); // never asked again for this playback
-            } else {
-              retryAfter.set(w, Date.now() + PGS_RETRY_MS); // a slow NAS or a network blip
+              // The server refuses this track itself (400/403/415), not one slow window:
+              // say so now. A short video has one or two windows and would never reach
+              // the retry limit, leaving the viewer with no subtitles and no explanation.
+              if (failures < PGS_MAX_FAILURES) {
+                failures = PGS_MAX_FAILURES;
+                onFailureRef.current?.();
+              }
+              return;
             }
+            retryAfter.set(w, Date.now() + PGS_RETRY_MS); // a slow NAS or a network blip
             failures += 1;
             if (failures === PGS_MAX_FAILURES) onFailureRef.current?.();
           })

@@ -161,6 +161,33 @@ fn vp9_mkv_remuxes_to_vp09_hls() {
     check_remux(&src, "vp9", "vp09.00.");
 }
 
+/// A VP9 film whose clock starts after zero (cut from a recording): its `vpcC` is still read
+/// off the first key frame, wherever that is.
+#[test]
+fn vp9_mkv_starting_late_remuxes_to_vp09_hls() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("vp9-late.mkv");
+    if !make_clip(
+        &src,
+        &[
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "-b:v",
+            "500k",
+            "-output_ts_offset",
+            "30",
+        ],
+        "yuv420p",
+    ) {
+        return;
+    }
+    check_remux(&src, "vp9", "vp09.00.");
+}
+
 #[test]
 fn vp9_10bit_webm_remuxes_to_vp09_hls() {
     let dir = tempdir().unwrap();

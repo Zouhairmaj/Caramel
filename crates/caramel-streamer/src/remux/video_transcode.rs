@@ -12,6 +12,8 @@
 //! The pipeline streams picture by picture (decode → scale → encode) to keep memory flat on a
 //! 1 GB NAS: only the scaled pictures waiting in the encoder's lookahead are held.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use craft_media::{CodecId, CodecParams};
 use craft_video::TrackDecoder;
@@ -35,18 +37,50 @@ pub fn default_max_height() -> u32 {
     }
 }
 
-/// Serialises segment transcodes across every session of the server.
-static TRANSCODE_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Waits for this server's transcode turn, held while the guard lives. One segment is converted
-/// at a time: each conversion already uses every core, and two at once would only double the
-/// memory (a NAS has 1 GB) and make both late. Take it before reading the source, so waiting
-/// requests hold no frames.
-pub fn transcode_turn() -> std::sync::MutexGuard<'static, ()> {
-    TRANSCODE_TURN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Tallest source picture the fallback transcode accepts: unlimited on a desktop-class CPU,
+/// 1088 lines on ARM boards and NAS, whose RAM (1 GB on a DS223j) cannot hold the 4K reference
+/// pictures of the decoder.
+#[must_use]
+pub fn max_source_height() -> Option<u32> {
+    if cfg!(any(target_arch = "x86_64", target_os = "macos")) {
+        None
+    } else {
+        Some(1088)
+    }
 }
+
+/// `true` when a source picture `height` lines tall is too big to transcode on this machine
+/// (see [`max_source_height`]).
+#[must_use]
+pub fn source_too_tall(height: u32) -> bool {
+    max_source_height().is_some_and(|max| height > max)
+}
+
+/// Serialises video transcodes across every session of the server.
+static TRANSCODE_TURN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// This server's transcode turn, held while the value lives.
+#[derive(Debug)]
+pub struct TranscodeTurn {
+    _permit: Option<tokio::sync::SemaphorePermit<'static>>,
+}
+
+/// Waits for this server's transcode turn. One conversion runs at a time: each already uses
+/// every core, and two at once would only double the memory (a NAS has 1 GB) and make both
+/// late.
+///
+/// Wait here *before* handing the work to a blocking thread: a request whose player went away
+/// (seek, tab closed) is dropped while it waits and leaves the queue at once, holding no file
+/// and no frame. Move the turn into the blocking task so it lasts until the work really ends.
+pub async fn transcode_turn() -> TranscodeTurn {
+    // The semaphore is never closed, so `acquire` cannot fail.
+    TranscodeTurn {
+        _permit: TRANSCODE_TURN.acquire().await.ok(),
+    }
+}
+
+/// Error text of a transcode stopped because its request was dropped.
+pub(crate) const CANCELLED: &str = "video transcode cancelled: the player went away";
 
 /// Constant quality of the H.264 output (roughly the QP of P frames).
 const OUTPUT_CRF: f32 = 23.0;
@@ -128,8 +162,23 @@ impl VideoTranscoder {
         params.extradata.clone_from(&track.codec_private);
         params.width = track.width;
         params.height = track.height;
+        // Checked on the track really read (the server only guesses which one an MP4 with
+        // several video tracks gives): Profile 5 has no HDR10 base, its colours would be wrong.
+        if is_dolby_vision_profile_5(track.dv_config.as_deref()) {
+            return Err(CaramelError::Validation(
+                "Dolby Vision Profile 5 video cannot be converted".into(),
+            ));
+        }
+        // Refused before any picture is decoded: the decoder's own buffers are the problem.
+        if let Some(height) = track.height.filter(|h| source_too_tall(*h)) {
+            return Err(too_tall_error(height));
+        }
 
         let (first, deep_h264) = first_picture(&params, first_packets)?;
+        // The container header can be missing or wrong: the decoded picture has the last word.
+        if source_too_tall(first.height()) {
+            return Err(too_tall_error(first.height()));
+        }
         let source = SourcePicture {
             width: first.width(),
             height: first.height(),
@@ -202,11 +251,15 @@ impl VideoTranscoder {
     /// key frame in decode order and need it as a reference. Only pictures shown in
     /// `[start_ns, end_ns)` are encoded. A packet the decoder rejects (a leading picture whose
     /// reference lies in the previous segment) is skipped.
+    ///
+    /// `cancel` is read before every packet: once set (the request was dropped), the work
+    /// stops with an error instead of converting a segment nobody will read.
     pub fn transcode_segment(
         &self,
         packets: &[MkvFrame],
         start_ns: u64,
         end_ns: u64,
+        cancel: &AtomicBool,
     ) -> CaramelResult<Vec<MkvFrame>> {
         let packets: Vec<&MkvFrame> = packets
             .iter()
@@ -265,6 +318,9 @@ impl VideoTranscoder {
         };
 
         for packet in &packets[..needed] {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CaramelError::Internal(CANCELLED.into()));
+            }
             let pts = i64::try_from(packet.pts_ns).unwrap_or(i64::MAX);
             for frame in decoder.decode(&packet.data, pts) {
                 feed(
@@ -310,6 +366,18 @@ impl VideoTranscoder {
         }
         Ok(out)
     }
+}
+
+/// Whether a `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC` payload) announces Profile 5:
+/// `dv_profile` is the top 7 bits of its third byte.
+fn is_dolby_vision_profile_5(record: Option<&[u8]>) -> bool {
+    record.is_some_and(|r| r.len() >= 3 && r[2] >> 1 == 5)
+}
+
+fn too_tall_error(height: u32) -> CaramelError {
+    CaramelError::Validation(format!(
+        "this video ({height} lines) is too big to convert on this machine"
+    ))
 }
 
 /// Decodes `packets` until the first picture comes out. Returns it, and whether the stream is
@@ -572,9 +640,14 @@ impl Scaler {
 
     fn scale(&mut self, frame: &VideoFrame) -> CaramelResult<Picture> {
         let planes = frame.planes();
+        let Some(luma) = planes.first() else {
+            return Err(CaramelError::Internal(
+                "decoded picture has no plane".into(),
+            ));
+        };
         let interlaced = frame.field_order != FieldOrder::Progressive;
         let (cw, ch) = (self.out_width / 2, self.out_height / 2);
-        let y = self.scale_plane(&planes[0], self.out_width, self.out_height, interlaced)?;
+        let y = self.scale_plane(luma, self.out_width, self.out_height, interlaced)?;
         let (u, v) = if planes.len() >= 3 {
             (
                 self.scale_plane(&planes[1], cw, ch, interlaced)?,
@@ -682,6 +755,28 @@ mod tests {
             sar,
             interlaced: false,
         }
+    }
+
+    #[test]
+    fn dolby_vision_profile_5_is_read_from_the_configuration_record() {
+        assert!(is_dolby_vision_profile_5(Some(&[1, 0, 5 << 1, 0x35, 0])));
+        // Profile 8.1 (HDR10 base) and Profile 7 can be converted.
+        assert!(!is_dolby_vision_profile_5(Some(&[
+            1,
+            0,
+            8 << 1,
+            0x35,
+            0x10
+        ])));
+        assert!(!is_dolby_vision_profile_5(Some(&[
+            1,
+            0,
+            (7 << 1) | 1,
+            0x35,
+            0
+        ])));
+        assert!(!is_dolby_vision_profile_5(Some(&[1, 0])));
+        assert!(!is_dolby_vision_profile_5(None));
     }
 
     #[test]

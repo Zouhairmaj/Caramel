@@ -19,14 +19,19 @@ use caramel_streamer::remux::hls::{
     HlsOptions, HlsSession, MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_media_session,
     serve_hls_segment_session,
 };
-use caramel_streamer::remux::video_transcode::VideoTranscodeTarget;
+use caramel_streamer::remux::video_transcode::{
+    VideoTranscodeTarget, max_source_height, transcode_turn,
+};
 use caramel_streamer::resolve_safe_media_path;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::OptionalAuthUser;
 use crate::error::{ApiError, ApiResult};
-use crate::playback::{night_mode_display_title, preferred_playback_file};
+use crate::playback::{
+    is_mp4_container, night_mode_display_title, preferred_playback_file, transcode_video_track,
+    video_transcode_refusal,
+};
 use crate::state::{AppState, DvHlsMode, HlsSessionKey};
 
 /// Query parameters shared by every HLS endpoint.
@@ -407,6 +412,15 @@ pub(crate) async fn resolve_or_open_session(
         }
     };
 
+    // Refused here too, not only hidden from the media DTO: a 4K transcode on a 1 GB NAS
+    // would exhaust its memory, whoever asks for it (old client, hand-typed URL).
+    if video_transcode
+        && let Some(reason) = transcode_video_track(&tracks, is_mp4_container(&file))
+            .and_then(|t| video_transcode_refusal(t, max_source_height()))
+    {
+        return Err(ApiError::bad_request(reason));
+    }
+
     let item = state
         .db
         .get_media_item(file.media_item_id)
@@ -531,8 +545,23 @@ pub(crate) async fn resolve_or_open_session(
     // big file is being indexed, the work still ends in the cache for its next try instead
     // of being thrown away and started again from zero.
     let sessions = Arc::clone(&state.hls_sessions);
+    // Opening a transcoding session decodes the first picture and sets an encoder up: it
+    // waits for the transcode turn like a segment does (one conversion at a time, the RAM
+    // of a NAS holds no more). The wait stays in the request: a player that gives up leaves
+    // the queue instead of opening a session nobody reads. Another request may have opened
+    // it meanwhile.
+    let turn = if video_transcode {
+        let turn = transcode_turn().await;
+        if let Some(session) = sessions.lock().await.get(&cache_key) {
+            return Ok(session);
+        }
+        Some(turn)
+    } else {
+        None
+    };
     tokio::spawn(async move {
         let opened = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
             HlsSession::open_with_options_and_cues(&safe_path, options, cached_cues.as_deref())
         })
         .await

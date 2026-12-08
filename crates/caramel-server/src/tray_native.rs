@@ -48,6 +48,9 @@ use crate::tray_panel::{PANEL_WIDTH, panel_page};
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
 /// A progress saved this recently counts as "now playing".
 const PLAYING_WINDOW_SECS: i64 = 45;
+/// Longest wait for the HTTP server to stop after Quit or Restart before leaving anyway.
+/// The server itself gives open connections a few seconds (`SHUTDOWN_GRACE` in `main.rs`).
+const STOP_TIMEOUT: Duration = Duration::from_secs(6);
 /// Spinning ring frame duration.
 const SPIN_FRAME: Duration = Duration::from_millis(110);
 /// Gap between the icon and the panel, in logical pixels.
@@ -81,6 +84,13 @@ enum UserEvent {
     },
     ScanDone,
     ServerStopped,
+}
+
+/// What Quit or Restart asked for, done once the HTTP server has stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterStop {
+    Quit,
+    Restart,
 }
 
 #[cfg(target_os = "windows")]
@@ -235,6 +245,7 @@ pub fn run(
     let mut spin_frame = 0usize;
     let mut shown_icon = state.icon();
     let mut tray_slot = Some(tray);
+    let mut after_stop: Option<AfterStop> = None;
 
     info!(url = %web_url, "Caramel menu bar app active");
     // CARAMEL_TRAY_OPEN_PANEL=1 opens the panel at launch, without a click: used by the
@@ -342,7 +353,25 @@ pub fn run(
                         place_panel(p, height, windows);
                     }
                 }
+                PanelAction::Refresh => {
+                    if let Some(db) = db.clone() {
+                        let refresh_proxy = proxy.clone();
+                        let listen_addr = config.listen_addr;
+                        rt.spawn(async move {
+                            let snapshot = snapshot(&db, listen_addr).await;
+                            let _ =
+                                refresh_proxy.send_event(UserEvent::Refreshed(Box::new(snapshot)));
+                        });
+                    }
+                }
                 PanelAction::Close => panel = None,
+                // The web UI only answers while the server runs (the menus grey these
+                // entries out too; the Windows right-click menu cannot).
+                PanelAction::OpenUi | PanelAction::OpenPath { .. }
+                    if !state.phase.serves_web_ui() =>
+                {
+                    info!("web UI not opened: the server is not running");
+                }
                 PanelAction::OpenUi => {
                     panel = None;
                     open_url(&web_url);
@@ -407,25 +436,37 @@ pub fn run(
                     info!("Restart requested from the menu bar");
                     state.phase = PanelPhase::Starting;
                     push_state(panel.as_ref(), &state);
-                    stop_server(&mut shutdown_tx, &mut server_thread);
-                    let args: Vec<String> = std::env::args().skip(1).collect();
-                    if let Err(err) = Command::new(&config.executable_path).args(&args).spawn() {
-                        error!(error = %err, "failed to restart Caramel");
+                    // The rest happens on `ServerStopped`: this thread draws the menu and
+                    // must not wait for the server (a film being streamed keeps it busy).
+                    if request_stop(&mut shutdown_tx, &proxy) {
+                        after_stop = Some(AfterStop::Restart);
+                    } else {
+                        restart_process(&config);
+                        let _ = tray_slot.take();
+                        std::process::exit(0);
                     }
-                    let _ = tray_slot.take();
-                    std::process::exit(0);
                 }
                 PanelAction::Quit => {
                     info!("Quit requested from the menu bar, shutting down Caramel");
                     panel = None;
-                    stop_server(&mut shutdown_tx, &mut server_thread);
+                    // The icon leaves at once; the process follows on `ServerStopped`.
                     let _ = tray_slot.take();
-                    std::process::exit(0);
+                    if request_stop(&mut shutdown_tx, &proxy) {
+                        after_stop = Some(AfterStop::Quit);
+                    } else {
+                        std::process::exit(0);
+                    }
                 }
             },
             Event::UserEvent(UserEvent::ServerStopped) => {
-                if let Some(handle) = server_thread.take() {
+                // Never wait here: after `STOP_TIMEOUT` the thread may still be busy.
+                if let Some(handle) = server_thread.take()
+                    && handle.is_finished()
+                {
                     let _ = handle.join();
+                }
+                if after_stop == Some(AfterStop::Restart) {
+                    restart_process(&config);
                 }
                 let _ = tray_slot.take();
                 info!("HTTP server stopped, quitting the menu bar app");
@@ -467,15 +508,35 @@ fn open_url(url: &str) {
     }
 }
 
-fn stop_server(
+/// Ask the HTTP server to stop, without waiting for it: `UserEvent::ServerStopped` follows
+/// when it has stopped, or after [`STOP_TIMEOUT`] if it has not. Returns `false` when there
+/// is no server to stop (never started, or already asked).
+fn request_stop(
     shutdown_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
-    server_thread: &mut Option<std::thread::JoinHandle<()>>,
-) {
-    if let Some(tx) = shutdown_tx.take() {
-        let _ = tx.send(());
+    proxy: &EventLoopProxy<UserEvent>,
+) -> bool {
+    let Some(tx) = shutdown_tx.take() else {
+        return false;
+    };
+    let _ = tx.send(());
+    let watchdog = proxy.clone();
+    let spawned = std::thread::Builder::new()
+        .name("caramel-tray-stop-watchdog".to_owned())
+        .spawn(move || {
+            std::thread::sleep(STOP_TIMEOUT);
+            let _ = watchdog.send_event(UserEvent::ServerStopped);
+        });
+    if let Err(err) = spawned {
+        warn!(error = %err, "failed to start the stop watchdog");
     }
-    if let Some(handle) = server_thread.take() {
-        let _ = handle.join();
+    true
+}
+
+/// Start Caramel again with the same arguments (the caller then exits).
+fn restart_process(config: &TrayRuntimeConfig) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(err) = Command::new(&config.executable_path).args(&args).spawn() {
+        error!(error = %err, "failed to restart Caramel");
     }
 }
 
