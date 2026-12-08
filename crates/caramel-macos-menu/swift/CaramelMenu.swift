@@ -76,10 +76,22 @@ enum Palette {
     static let secondary = Color.secondary
 }
 
-/// Width of the drawn rows. The menu is as wide as its widest item, like Kite (320 px).
-let rowWidth: CGFloat = 310
-/// Horizontal inset of menu text in macOS menus, so drawn rows line up with native ones.
-let inset: CGFloat = 14
+/// Minimum width of the drawn rows. They stretch to the menu's width, like native lines.
+let rowWidth: CGFloat = 300
+/// Where macOS 27 menus start their text and end their trailing items (no check-mark
+/// column: no line uses one), so drawn rows share the native left and right edges.
+let leading: CGFloat = 14
+let trailing: CGFloat = 15
+/// Font of native menu lines.
+let menuFont = Font(NSFont.menuFont(ofSize: 0) as CTFont)
+
+extension View {
+    /// Native menu edges, full menu width.
+    func menuRow(vertical: CGFloat = 4) -> some View {
+        self.padding(.leading, leading).padding(.trailing, trailing).padding(.vertical, vertical)
+            .frame(minWidth: rowWidth, maxWidth: .infinity, alignment: .leading)
+    }
+}
 
 // MARK: - Header: logo on the left, grey text + status pill on the right (Kite « version C »)
 
@@ -122,8 +134,8 @@ struct HeaderView: View {
                     .frame(height: 4)
             }
         }
-        .padding(.horizontal, inset).padding(.top, 6).padding(.bottom, 4)
-        .frame(width: rowWidth, alignment: .leading)
+        .padding(.top, 2)
+        .menuRow()
     }
 
     func header(_ s: MenuState) -> (pill: String, sub: String, color: Color, text: Color) {
@@ -177,8 +189,7 @@ struct WelcomeView: View {
                 step(3, "Invite friends and family", "Optional, you can do it later")
             }
         }
-        .padding(.horizontal, inset).padding(.vertical, 6)
-        .frame(width: rowWidth, alignment: .leading)
+        .menuRow(vertical: 6)
     }
 
     func step(_ n: Int, _ title: String, _ sub: String) -> some View {
@@ -212,8 +223,7 @@ struct AlertView: View {
             Text(detail).font(.system(size: 11)).foregroundColor(Palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, inset).padding(.vertical, 4)
-        .frame(width: rowWidth, alignment: .leading)
+        .menuRow()
     }
 }
 
@@ -237,15 +247,14 @@ struct AddressView: View {
                     Image(nsImage: symbol(copied ? "checkmark" : "doc.on.doc"))
                         .renderingMode(.template)
                         .foregroundColor(copied ? Palette.green : Palette.secondary)
-                        .frame(width: 24, height: 22)
+                        .frame(height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PlainButtonStyle())
                 .help("Copy")
             }
         }
-        .padding(.horizontal, inset).padding(.vertical, 3)
-        .frame(width: rowWidth, alignment: .leading)
+        .menuRow(vertical: 3)
     }
 
     func copy() {
@@ -286,12 +295,35 @@ struct PlayingView: View {
                     .frame(height: 3)
                 }
             }
-            .padding(.horizontal, inset).padding(.vertical, 4)
-            .frame(width: rowWidth, alignment: .leading)
+            .menuRow()
         } else {
             // Finished while the menu was open: keep the row's height until the menu closes.
-            Color.clear.frame(width: rowWidth, height: 38)
+            Color.clear.frame(minWidth: rowWidth, maxWidth: .infinity, minHeight: 38, maxHeight: 38)
         }
+    }
+}
+
+// MARK: - Launch at Login: label + switch, like the Wi-Fi menu (no check-mark column)
+
+struct SwitchRow: View {
+    @ObservedObject var model: Model
+    let title: String
+    let note: String?
+    let onToggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(menuFont)
+            Spacer(minLength: 8)
+            if let note = note {
+                Text(note).font(menuFont).foregroundColor(Palette.secondary)
+            }
+            Toggle("", isOn: Binding(get: { model.state.autostart }, set: { _ in onToggle() }))
+                .toggleStyle(SwitchToggleStyle(tint: Palette.accent))
+                .labelsHidden()
+                .controlSize(.mini)
+        }
+        .menuRow(vertical: 2)
     }
 }
 
@@ -341,7 +373,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
     func hosted<V: View>(_ view: V) -> NSMenuItem {
         let item = NSMenuItem()
         let host = NSHostingView(rootView: view)
-        host.frame.size = host.fittingSize
+        host.frame = NSRect(x: 0, y: 0, width: rowWidth, height: host.fittingSize.height)
         host.autoresizingMask = [.width]
         item.view = host
         return item
@@ -354,24 +386,14 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
         item.representedObject = act
         item.isEnabled = enabled && act != nil
         if let right = right, !right.isEmpty {
-            item.attributedTitle = withRightText(title, right, enabled: item.isEnabled)
+            // « Friends & Family…   1 account »: native trailing text, on the right edge.
+            if #available(macOS 14.0, *) {
+                item.badge = NSMenuItemBadge(string: right)
+            } else {
+                item.title = "\(title)  ·  \(right)"
+            }
         }
         return item
-    }
-
-    /// « Friends & Family…        3 accounts »: grey text aligned on the right with a tab stop.
-    func withRightText(_ title: String, _ right: String, enabled: Bool) -> NSAttributedString {
-        let font = NSFont.menuFont(ofSize: 0)
-        let p = NSMutableParagraphStyle()
-        p.tabStops = [NSTextTab(textAlignment: .right, location: rowWidth - 2 * inset - 4)]
-        let s = NSMutableAttributedString(string: title + "\t", attributes: [
-            .font: font, .paragraphStyle: p,
-            .foregroundColor: enabled ? NSColor.labelColor : NSColor.disabledControlTextColor,
-        ])
-        s.append(NSAttributedString(string: right, attributes: [
-            .font: font, .paragraphStyle: p, .foregroundColor: NSColor.tertiaryLabelColor,
-        ]))
-        return s
     }
 
     func section(_ title: String) -> NSMenuItem {
@@ -392,9 +414,10 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
         let sep = { items.append(.separator()) }
         let open = ["action": "open_ui"]
         let settings = ["action": "open_path", "path": "/settings"]
-        let login = action("Launch at Login", ["action": "toggle_autostart"],
-                           right: s.first_run && kind != "stopped" && kind != "starting" ? "Recommended" : nil)
-        login.state = s.autostart ? .on : .off
+        let login = hosted(SwitchRow(
+            model: model, title: "Launch at Login",
+            note: s.first_run && kind != "stopped" && kind != "starting" ? "Recommended" : nil,
+            onToggle: { [weak self] in self?.send(["action": "toggle_autostart"]) }))
         let quit = action("Quit Caramel", ["action": "quit"], key: "q")
 
         if kind == "stopped" || kind == "starting" {
