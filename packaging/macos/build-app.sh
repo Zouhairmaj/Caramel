@@ -22,6 +22,21 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # CFBundleShortVersionString only accepts up to three integers: 0.3.0-beta.3 -> 0.3.0.
 SHORT_VERSION="${VERSION%%-*}"
+# CFBundleVersion must be numeric too, and grow from one build to the next:
+# MAJOR.MINOR.(PATCH*1000 + N) for beta N, PATCH*1000 + 999 for the stable release.
+# 0.3.0-beta.3 -> 0.3.3, 0.3.0 -> 0.3.999, 0.3.1-beta.1 -> 0.3.1001.
+MAJOR="${SHORT_VERSION%%.*}"
+REST="${SHORT_VERSION#*.}"
+MINOR="${REST%%.*}"
+PATCH="${REST#*.}"
+case "$VERSION" in
+  *-*)
+    PRE_NUM="${VERSION##*.}"
+    case "$PRE_NUM" in '' | *[!0-9]*) PRE_NUM=0 ;; esac
+    ;;
+  *) PRE_NUM=999 ;;
+esac
+BUILD_VERSION="$MAJOR.$MINOR.$((PATCH * 1000 + PRE_NUM))"
 
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
@@ -32,7 +47,7 @@ trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/Caramel.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
+sed -e "s/@BUILD_VERSION@/$BUILD_VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
   "$HERE/Info.plist.in" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp "$HERE/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"

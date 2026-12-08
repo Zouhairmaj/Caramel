@@ -62,14 +62,19 @@ fn run(
     app_bundle: Option<AppBundleDefaults>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let boot_start = Instant::now();
-    let mut config = CaramelConfig::load(cli.config.as_deref())?;
+    // Finder starts apps in `/`: Caramel.app keeps data and logs in the user's Library.
+    let mut config = match &app_bundle {
+        Some(defaults) => CaramelConfig::load_with_default_data_dir(
+            cli.config.as_deref(),
+            defaults.data_dir.clone(),
+        )?,
+        None => CaramelConfig::load(cli.config.as_deref())?,
+    };
     cli.apply_to_config(&mut config);
-    if let Some(defaults) = app_bundle {
-        // Finder starts apps in `/`: keep data and logs in the user's Library instead.
-        config.relocate_default_data_dir(defaults.data_dir);
-        if config.log_file.is_none() {
-            config.log_file = Some(defaults.log_file);
-        }
+    if let Some(defaults) = app_bundle
+        && config.log_file.is_none()
+    {
+        config.log_file = Some(defaults.log_file);
     }
 
     // Dropped when `run` returns: every queued log line is written before exit.
