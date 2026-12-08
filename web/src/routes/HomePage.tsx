@@ -34,16 +34,22 @@ export function HomePage() {
           media[0]),
     [featured, media],
   );
-  // The catalog holds cards only: the slide's synopsis comes with the title's full record.
-  const { data: fallbackHeroFull } = useMediaItem(
+  // The catalog holds cards only: the slide's synopsis and languages come with the title's
+  // full record, so the slide waits for it instead of showing an empty one first.
+  const { data: fallbackHeroFull, isError: fallbackHeroFailed } = useMediaItem(
     fallbackHero?.id ?? '',
     Boolean(fallbackHero) && !featuredPending,
   );
   const heroItems: HeroItem[] = useMemo(() => {
     if (featured.length > 0) return featured;
-    return fallbackHero ? [fallbackHeroFull ?? fallbackHero] : [];
-  }, [featured, fallbackHero, fallbackHeroFull]);
+    if (fallbackHeroFull) return [fallbackHeroFull];
+    // The full record could not be read: the card is better than no slide.
+    return fallbackHero && fallbackHeroFailed ? [fallbackHero] : [];
+  }, [featured, fallbackHero, fallbackHeroFull, fallbackHeroFailed]);
   const hero = heroItems[0];
+  const heroPending =
+    featuredPending ||
+    (featured.length === 0 && Boolean(fallbackHero) && !fallbackHeroFull && !fallbackHeroFailed);
 
   const continueWatching = useMemo(
     () =>
@@ -83,7 +89,7 @@ export function HomePage() {
     );
   }
 
-  if (!hero) {
+  if (!hero && !heroPending) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#141110] px-6 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-[18px] bg-white/[0.05] text-white/50">
@@ -108,7 +114,7 @@ export function HomePage() {
   return (
     <div className="min-h-screen bg-[#141110] pb-24">
       {/* Full-bleed hero carousel (760px — Kite 1.2 Home spec) */}
-      {featuredPending ? (
+      {heroPending ? (
         <div className="h-[760px] w-full animate-pulse bg-[#1E1916]" />
       ) : (
         <HeroCarousel items={heroItems} />

@@ -10,7 +10,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use caramel_core::{MediaItem, MediaKind, WatchProgress};
-use caramel_db::SeriesEpisodeStat;
+use caramel_db::{ChangeCounters, SeriesEpisodeStat};
 use chrono::Utc;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -54,9 +54,9 @@ pub struct RelatedQuery {
 enum Hydration {
     /// Everything: cast, audio and subtitle tracks, synopsis.
     Full,
-    /// What grids and rails show: poster, title, year, genres, badges, progress. Cast,
-    /// tracks and synopsis are left empty (the title's own page loads them), which makes
-    /// the answer several times smaller and skips the credits query.
+    /// What grids and rails show: poster, title, year, genres, badges, progress, and who
+    /// directed or created the title. Actors, tracks and synopsis are left empty (the
+    /// title's own page loads them), which makes the answer several times smaller.
     Card,
 }
 
@@ -169,7 +169,37 @@ async fn card_list(
         return Ok((StatusCode::NOT_MODIFIED, cache_headers).into_response());
     }
 
-    let gzipped = cache
+    // In its own task: a browser that gives up on a slow first load (the web app stops
+    // waiting after a few seconds) must not throw the work away, or the next try would
+    // start it all over again.
+    let gzipped = tokio::spawn(card_body(state.clone(), user_id, key, counters))
+        .await
+        .map_err(|err| ApiError::internal(format!("list task failed: {err}")))??;
+
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    if accepts_gzip(headers) {
+        let gzip = [(header::CONTENT_ENCODING, "gzip")];
+        return Ok((cache_headers, json, gzip, Bytes::clone(&gzipped)).into_response());
+    }
+    // A client that does not take gzip (rare: scripts): unpack what is kept.
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(&gzipped[..])
+        .read_to_end(&mut plain)
+        .map_err(|err| ApiError::internal(format!("failed to unpack the list: {err}")))?;
+    Ok((cache_headers, json, plain).into_response())
+}
+
+/// The gzip-compressed JSON of a card list as one account sees it, from the cache or
+/// computed now. `counters` were read before this call.
+async fn card_body(
+    state: AppState,
+    user_id: Option<Uuid>,
+    key: CardListKey,
+    counters: ChangeCounters,
+) -> ApiResult<Arc<Bytes>> {
+    let state = &state;
+    let cache = &state.catalog_cache;
+    cache
         .card_bodies
         .get_or_load((user_id, key), counters, || async {
             let cards = cache
@@ -206,19 +236,7 @@ async fn card_list(
                 .await
                 .map_err(|err| ApiError::internal(format!("list encoding task failed: {err}")))?
         })
-        .await?;
-
-    let json = [(header::CONTENT_TYPE, "application/json")];
-    if accepts_gzip(headers) {
-        let gzip = [(header::CONTENT_ENCODING, "gzip")];
-        return Ok((cache_headers, json, gzip, Bytes::clone(&gzipped)).into_response());
-    }
-    // A client that does not take gzip (rare: scripts): unpack what is kept.
-    let mut plain = Vec::new();
-    flate2::read::GzDecoder::new(&gzipped[..])
-        .read_to_end(&mut plain)
-        .map_err(|err| ApiError::internal(format!("failed to unpack the list: {err}")))?;
-    Ok((cache_headers, json, plain).into_response())
+        .await
 }
 
 fn gzip_json(cards: &[MediaSummaryDto]) -> ApiResult<Bytes> {
@@ -249,23 +267,31 @@ fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
         .any(|tag| tag.trim() == "*" || strip(tag) == wanted)
 }
 
-/// Whether the client lists `gzip` in `Accept-Encoding` without refusing it (`q=0`).
+/// Whether the client takes `gzip`: named in `Accept-Encoding` without being refused
+/// (`q=0`), or covered by `*` when it is not named at all.
 fn accepts_gzip(headers: &HeaderMap) -> bool {
-    headers
+    let mut gzip = None;
+    let mut any = None;
+    for coding in headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .any(|coding| {
-            let mut parts = coding.split(';').map(str::trim);
-            let name = parts.next().unwrap_or_default();
-            let refused = parts.any(|p| {
-                p.strip_prefix("q=")
-                    .and_then(|q| q.parse::<f32>().ok())
-                    .is_some_and(|q| q == 0.0)
-            });
-            (name.eq_ignore_ascii_case("gzip") || name == "*") && !refused
-        })
+    {
+        let mut parts = coding.split(';').map(str::trim);
+        let name = parts.next().unwrap_or_default();
+        let accepted = !parts.any(|p| {
+            p.strip_prefix("q=")
+                .and_then(|q| q.parse::<f32>().ok())
+                .is_some_and(|q| q == 0.0)
+        });
+        if name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip") {
+            gzip = Some(accepted);
+        } else if name == "*" {
+            any = Some(accepted);
+        }
+    }
+    gzip.or(any).unwrap_or(false)
 }
 
 /// `GET /api/v1/media/{id}/related?limit=8` — Movies and series that share the most genres
@@ -993,10 +1019,10 @@ async fn hydrate_summaries(
         .flat_map(|files| files.iter().map(|f| f.id))
         .collect();
     let tracks_by_file = state.db.list_media_tracks_for_files(&file_ids).await?;
-    // Cards show no cast.
+    // A card names who made the title (the search suggestions show it), not its actors.
     let credits_by_item = match hydration {
         Hydration::Full => state.db.list_media_credits_for_items(&item_ids).await?,
-        Hydration::Card => HashMap::new(),
+        Hydration::Card => state.db.list_media_makers_for_items(&item_ids).await?,
     };
     let collections_by_item = state.db.list_collection_ids_for_items(&item_ids).await?;
     let mut genres_by_item = state.db.list_media_genres_for_items(&item_ids).await?;
@@ -1040,7 +1066,7 @@ async fn hydrate_summaries(
                 .apply(&mut summary);
         }
         if hydration == Hydration::Card {
-            summary.cast = Vec::new();
+            summary.cast.retain(|person| person.is_director_or_creator);
             summary.audio_tracks = Vec::new();
             summary.subtitle_tracks = Vec::new();
             summary.synopsis = String::new();
@@ -1118,6 +1144,51 @@ mod tests {
         assert!(is_resumable(3000, 6000));
         assert!(!is_resumable(5700, 6000));
         assert!(!is_resumable(300, 0));
+    }
+
+    fn with(name: header::HeaderName, values: &[&'static str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(name.clone(), header::HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[test]
+    fn gzip_is_sent_only_to_clients_that_take_it() {
+        let accepts =
+            |values: &[&'static str]| accepts_gzip(&with(header::ACCEPT_ENCODING, values));
+        assert!(accepts(&["gzip, deflate, br, zstd"]));
+        assert!(accepts(&["deflate", "GZIP;q=0.5"]));
+        assert!(accepts(&["*"]), "anything goes");
+        assert!(accepts(&["gzip, *;q=0"]));
+        assert!(!accepts(&[]), "no header: plain");
+        assert!(!accepts(&["identity"]));
+        assert!(!accepts(&["br, deflate"]));
+        assert!(!accepts(&["gzip;q=0"]));
+        assert!(
+            !accepts(&["gzip;q=0, *"]),
+            "refused by name beats the wildcard"
+        );
+        assert!(!accepts(&["*;q=0"]));
+    }
+
+    #[test]
+    fn if_none_match_compares_weakly_and_reads_lists() {
+        let etag = "W/\"1f-2-3-anon\"";
+        let matches =
+            |values: &[&'static str]| etag_matches(&with(header::IF_NONE_MATCH, values), etag);
+        assert!(matches(&["W/\"1f-2-3-anon\""]));
+        assert!(matches(&["\"1f-2-3-anon\""]), "strong form of the same tag");
+        assert!(matches(&["\"other\", W/\"1f-2-3-anon\""]));
+        assert!(matches(&["\"other\"", "W/\"1f-2-3-anon\""]));
+        assert!(matches(&["*"]));
+        assert!(!matches(&[]));
+        assert!(
+            !matches(&["W/\"1f-2-4-anon\""]),
+            "the progress counter moved"
+        );
+        assert!(!matches(&["1f-2-3-anon"]), "not a quoted tag");
     }
 
     #[test]

@@ -74,26 +74,22 @@ impl Database {
         // Give the query planner its statistics: without them it picks poor join orders on
         // the episode tables. Cheap: it samples at most a few hundred rows per index.
         // Best effort: a failure only means the planner keeps its default guesses.
-        let _ = db.optimize(true).await;
+        let _ = db.optimize().await;
         Ok(db)
     }
 
-    /// Refresh the query planner statistics (`PRAGMA optimize`). `all_tables` also analyzes
-    /// tables that did not change much (used once at startup); otherwise SQLite only looks at
-    /// the tables whose row count moved, which is what a finished scan needs.
-    pub async fn optimize(&self, all_tables: bool) -> CaramelResult<()> {
+    /// Refresh the query planner statistics where they are missing or out of date
+    /// (`PRAGMA optimize`), at startup and after a scan.
+    pub async fn optimize(&self) -> CaramelResult<()> {
         let mut conn = self.pool.acquire().await.map_err(repo::map_sqlx_err)?;
         // Bound the work on a big library: ANALYZE reads at most this many rows per index.
         sqlx::query("PRAGMA analysis_limit = 400")
             .execute(&mut *conn)
             .await
             .map_err(repo::map_sqlx_err)?;
-        let pragma = if all_tables {
-            "PRAGMA optimize = 0x10002"
-        } else {
-            "PRAGMA optimize"
-        };
-        sqlx::query(pragma)
+        // 0x10000: look at every table. Without it SQLite only considers the tables this
+        // one connection of the pool happened to query, which may be none of them.
+        sqlx::query("PRAGMA optimize = 0x10002")
             .execute(&mut *conn)
             .await
             .map_err(repo::map_sqlx_err)?;

@@ -58,6 +58,16 @@ impl<K: PartialEq, V: Ord + Copy, T> Versioned<K, V, T> {
         Some(Arc::clone(&entry.value))
     }
 
+    /// The value kept for `key` when it was computed at `version` or later.
+    fn get_at_least(&self, key: &K, version: V) -> Option<Arc<T>> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.version >= version && &e.key == key)?;
+        entry.last_used = Instant::now();
+        Some(Arc::clone(&entry.value))
+    }
+
     /// Keep `value`, computed from a database whose counter was `version` *before* it was read.
     pub fn put(&self, key: K, version: V, value: Arc<T>) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
@@ -98,7 +108,11 @@ impl<K: PartialEq, V: Ord + Copy, T> Versioned<K, V, T> {
             return Ok(value);
         }
         let _loading = self.loading.lock().await;
-        if let Some(value) = self.get(&key, version) {
+        // Whoever held the lock may have read the database after this request read its
+        // counter: that answer is at least as fresh, take it. Without this, every request
+        // queued during a scan (the counter moves with each write) would load again, one
+        // after the other.
+        if let Some(value) = self.get_at_least(&key, version) {
             return Ok(value);
         }
         let value = Arc::new(load().await?);
@@ -214,6 +228,23 @@ mod tests {
         let failed: Result<Arc<u32>, &str> = cache.get_or_load((), 2, || async { Err("no") }).await;
         assert!(failed.is_err());
         assert!(cache.get(&(), 2).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_request_that_waited_takes_the_fresher_answer() {
+        let cache = Versioned::<(), i64, u32>::new(1);
+        // Loaded by someone else, at a later counter, while this request waited its turn.
+        cache.put((), 2, Arc::new(8));
+        let loads = AtomicU32::new(0);
+        let got = cache
+            .get_or_load((), 1, || async {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, ()>(7)
+            })
+            .await;
+        assert_eq!(got.as_deref(), Ok(&8));
+        assert_eq!(loads.load(Ordering::SeqCst), 0, "nothing was read again");
+        assert_eq!(cache.get(&(), 2).as_deref(), Some(&8));
     }
 
     #[test]

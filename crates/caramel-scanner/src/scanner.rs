@@ -350,7 +350,7 @@ pub async fn scan_library_with_progress(
 
     // Row counts moved: let SQLite refresh the statistics its query planner relies on.
     if (report.added > 0 || report.removed > 0 || pruned > 0)
-        && let Err(err) = db.optimize(false).await
+        && let Err(err) = db.optimize().await
     {
         debug!(error = %err, "SQLite optimize after scan failed");
     }

@@ -1,6 +1,7 @@
 //! Async repository methods on [`Database`].
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::{Row, sqlite::SqliteRow};
@@ -55,12 +56,19 @@ pub struct SegmentsCacheRow {
 }
 use crate::auth::{hash_password, verify_password};
 
+/// How long a signed-in user is trusted from memory before SQLite is asked again.
+///
+/// Every account write empties the cache, so this only bounds what a missed invalidation
+/// could cost: a session that ended would be refused after a minute at the latest.
+const SESSION_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Signed-in users kept in memory by id, with their session epoch.
 ///
 /// Every request with a session asks who the user is; a page of posters asks fifty times.
 /// The answer only changes when the account does, and each of those writes goes through
 /// [`Database::update_user_password`], [`Database::update_user_preferences`] or
-/// [`Database::delete_user`], which empty this cache before and after they write.
+/// [`Database::delete_user`], which empty this cache before and after they write (see
+/// [`Database::account_write`]).
 #[derive(Debug, Default)]
 pub(crate) struct SessionCache {
     inner: std::sync::RwLock<SessionCacheInner>,
@@ -70,12 +78,20 @@ pub(crate) struct SessionCache {
 struct SessionCacheInner {
     /// Bumped by every invalidation: a row read before a write never enters after it.
     generation: u64,
-    users: HashMap<Uuid, (User, i64)>,
+    users: HashMap<Uuid, CachedSession>,
+}
+
+#[derive(Debug)]
+struct CachedSession {
+    session: (User, i64),
+    read_at: std::time::Instant,
 }
 
 impl SessionCache {
     fn get(&self, id: Uuid) -> Option<(User, i64)> {
-        self.inner.read().ok()?.users.get(&id).cloned()
+        let inner = self.inner.read().ok()?;
+        let cached = inner.users.get(&id)?;
+        (cached.read_at.elapsed() < SESSION_CACHE_TTL).then(|| cached.session.clone())
     }
 
     fn generation(&self) -> u64 {
@@ -87,7 +103,13 @@ impl SessionCache {
         if let Ok(mut inner) = self.inner.write()
             && inner.generation == generation
         {
-            inner.users.insert(id, session);
+            inner.users.insert(
+                id,
+                CachedSession {
+                    session,
+                    read_at: std::time::Instant::now(),
+                },
+            );
         }
     }
 
@@ -99,6 +121,23 @@ impl SessionCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.generation = inner.generation.wrapping_add(1);
         inner.users.clear();
+    }
+}
+
+/// Empties the session cache when created and again when dropped, so the second emptying
+/// happens however the write in between ends (success, error or panic).
+struct ForgetSessions(Arc<SessionCache>);
+
+impl ForgetSessions {
+    fn around_a_write(sessions: Arc<SessionCache>) -> Self {
+        sessions.invalidate();
+        Self(sessions)
+    }
+}
+
+impl Drop for ForgetSessions {
+    fn drop(&mut self) {
+        self.0.invalidate();
     }
 }
 
@@ -1449,6 +1488,25 @@ impl Database {
         &self,
         item_ids: &[Uuid],
     ) -> CaramelResult<HashMap<Uuid, Vec<PersonCredit>>> {
+        self.credits_for_items(item_ids, "").await
+    }
+
+    /// Directors and creators only, grouped by `media_item_id`: what a card of a list names
+    /// (a film has one or two of them and dozens of actors).
+    pub async fn list_media_makers_for_items(
+        &self,
+        item_ids: &[Uuid],
+    ) -> CaramelResult<HashMap<Uuid, Vec<PersonCredit>>> {
+        self.credits_for_items(item_ids, "AND role IN ('director', 'creator')")
+            .await
+    }
+
+    /// `role_filter` is one of the two fixed SQL fragments above, never user input.
+    async fn credits_for_items(
+        &self,
+        item_ids: &[Uuid],
+        role_filter: &'static str,
+    ) -> CaramelResult<HashMap<Uuid, Vec<PersonCredit>>> {
         if item_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -1460,7 +1518,7 @@ impl Database {
                 r#"
                 SELECT id, media_item_id, person_name, role, character_name, profile_path, display_order
                 FROM media_credits
-                WHERE media_item_id IN ({placeholders})
+                WHERE media_item_id IN ({placeholders}) {role_filter}
                 ORDER BY
                     CASE role
                         WHEN 'director' THEN 0
@@ -1471,7 +1529,8 @@ impl Database {
                     person_name COLLATE NOCASE ASC
                 "#
             );
-            // Only generated `?N` placeholders are interpolated; every value is bound.
+            // Only generated `?N` placeholders and a fixed role filter are interpolated;
+            // every value is bound.
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
             for id in chunk {
                 query = query.bind(id.to_string());
@@ -2463,7 +2522,32 @@ impl Database {
     ///
     /// Returns `false` when no such user exists. Refuses to delete the last admin.
     pub async fn delete_user(&self, user_id: Uuid) -> CaramelResult<bool> {
-        self.sessions.invalidate();
+        self.account_write(move |db| async move { db.delete_user_row(user_id).await })
+            .await
+    }
+
+    /// Run a write to the `users` table to its end, with the session cache emptied before
+    /// and after it.
+    ///
+    /// The write runs in its own task: a request that goes away while SQLite is still
+    /// working (client gone, timeout) would otherwise skip the second emptying, and a
+    /// session read in between would stay trusted although the account just changed.
+    async fn account_write<T, F, Fut>(&self, write: F) -> CaramelResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: Future<Output = CaramelResult<T>> + Send + 'static,
+    {
+        let db = self.clone();
+        tokio::spawn(async move {
+            let _forget = ForgetSessions::around_a_write(Arc::clone(&db.sessions));
+            write(db).await
+        })
+        .await
+        .map_err(|err| CaramelError::Internal(format!("account write task failed: {err}")))?
+    }
+
+    async fn delete_user_row(&self, user_id: Uuid) -> CaramelResult<bool> {
         // IMMEDIATE: take the write lock before counting admins, so two admins deleting each
         // other at once cannot both pass the "not the last admin" check.
         let mut tx = self
@@ -2496,7 +2580,6 @@ impl Database {
             .await
             .map_err(map_sqlx_err)?;
         tx.commit().await.map_err(map_sqlx_err)?;
-        self.sessions.invalidate();
         Ok(true)
     }
 
@@ -2525,22 +2608,23 @@ impl Database {
         user_id: Uuid,
         show_night_mode_tracks: bool,
     ) -> CaramelResult<Option<User>> {
-        self.sessions.invalidate();
-        let res = sqlx::query(
-            r#"
-            UPDATE users
-            SET show_night_mode_tracks = ?1, updated_at = ?2
-            WHERE id = ?3
-            "#,
-        )
-        .bind(i64::from(show_night_mode_tracks))
-        .bind(fmt_ts(Utc::now()))
-        .bind(user_id.to_string())
-        .execute(&self.pool)
-        .await
-        .map_err(map_sqlx_err);
-        self.sessions.invalidate();
-        let res = res?;
+        let res = self
+            .account_write(move |db| async move {
+                sqlx::query(
+                    r#"
+                    UPDATE users
+                    SET show_night_mode_tracks = ?1, updated_at = ?2
+                    WHERE id = ?3
+                    "#,
+                )
+                .bind(i64::from(show_night_mode_tracks))
+                .bind(fmt_ts(Utc::now()))
+                .bind(user_id.to_string())
+                .execute(&db.pool)
+                .await
+                .map_err(map_sqlx_err)
+            })
+            .await?;
 
         if res.rows_affected() == 0 {
             return Ok(None);
@@ -2562,25 +2646,25 @@ impl Database {
                 CaramelError::Internal(format!("password hashing task panicked: {err}"))
             })??;
 
-        self.sessions.invalidate();
-        let epoch = sqlx::query_scalar::<_, i64>(
-            r#"
-            UPDATE users
-            SET password_hash = ?1, updated_at = ?2, session_epoch = session_epoch + 1
-            WHERE id = ?3
-            RETURNING session_epoch
-            "#,
-        )
-        .bind(password_hash)
-        .bind(fmt_ts(Utc::now()))
-        .bind(user_id.to_string())
-        .fetch_optional(&self.pool)
+        // Old sessions end with this write: no token signed with the previous epoch may
+        // pass again once it is done.
+        self.account_write(move |db| async move {
+            sqlx::query_scalar::<_, i64>(
+                r#"
+                UPDATE users
+                SET password_hash = ?1, updated_at = ?2, session_epoch = session_epoch + 1
+                WHERE id = ?3
+                RETURNING session_epoch
+                "#,
+            )
+            .bind(password_hash)
+            .bind(fmt_ts(Utc::now()))
+            .bind(user_id.to_string())
+            .fetch_optional(&db.pool)
+            .await
+            .map_err(map_sqlx_err)
+        })
         .await
-        .map_err(map_sqlx_err);
-        // Old sessions end now: no token signed with the previous epoch may pass again.
-        self.sessions.invalidate();
-
-        epoch
     }
 
     /// List the collections shown to users, with their ordered member media item IDs.

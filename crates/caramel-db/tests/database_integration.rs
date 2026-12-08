@@ -1817,6 +1817,49 @@ async fn change_counters_follow_catalog_and_progress_writes() {
 }
 
 #[tokio::test]
+async fn an_account_write_ends_even_when_nobody_waits_for_it() {
+    let db = Database::connect_in_memory().await.expect("connect");
+    db.create_user("zouhair", "Zouhair", "password-123", UserRole::Admin)
+        .await
+        .expect("admin");
+    let user = db
+        .create_user("maman", "Maman", "password-123", UserRole::Member)
+        .await
+        .expect("user");
+    db.get_user_session(user.id)
+        .await
+        .expect("session")
+        .expect("remembered");
+
+    // The request goes away right after it started (client gone): the future is polled
+    // once and dropped.
+    let gone = tokio::time::timeout(std::time::Duration::ZERO, db.delete_user(user.id)).await;
+    assert!(gone.is_err(), "nobody waited for the answer");
+
+    // The account is deleted all the same, and never answered from memory afterwards.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while db
+        .list_users()
+        .await
+        .expect("users")
+        .iter()
+        .any(|u| u.id == user.id)
+    {
+        assert!(std::time::Instant::now() < deadline, "the delete never ran");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // The row is gone; the task empties the memory right after its commit.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        db.get_user_session(user.id)
+            .await
+            .expect("session")
+            .is_none(),
+        "a deleted account must not stay signed in"
+    );
+}
+
+#[tokio::test]
 async fn a_signed_in_user_is_forgotten_as_soon_as_the_account_changes() {
     let db = Database::connect_in_memory().await.expect("connect");
     let user = db

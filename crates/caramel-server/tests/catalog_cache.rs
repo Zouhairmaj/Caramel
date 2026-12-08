@@ -7,7 +7,9 @@ use std::io::Read as _;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
-use caramel_core::{LibraryKind, MediaItem, MediaKind, UserRole, WatchProgress};
+use caramel_core::{
+    CreditRole, LibraryKind, MediaItem, MediaKind, PersonCredit, UserRole, WatchProgress,
+};
 use caramel_db::Database;
 use caramel_server::{AppState, build_router};
 use chrono::Utc;
@@ -95,6 +97,24 @@ async fn fixture() -> Fixture {
         let genres: Vec<String> = genres.into_iter().map(str::to_owned).collect();
         db.replace_media_genres(id, &genres).await.expect("genres");
     }
+    let credit = |name: &str, role, order| PersonCredit {
+        id: Uuid::new_v4(),
+        media_item_id: movie.id,
+        person_name: name.to_owned(),
+        role,
+        character_name: (role == CreditRole::Actor).then(|| "Paul".to_owned()),
+        profile_path: None,
+        display_order: order,
+    };
+    db.replace_media_credits(
+        movie.id,
+        &[
+            credit("Denis Villeneuve", CreditRole::Director, 0),
+            credit("Timothée Chalamet", CreditRole::Actor, 1),
+        ],
+    )
+    .await
+    .expect("credits");
     let app = build_router(AppState::for_tests(db.clone()));
     let admin = token(&app, "zouhair").await;
     let member_token = token(&app, "maman").await;
@@ -112,12 +132,16 @@ async fn fixture() -> Fixture {
 }
 
 async fn token(app: &Router, username: &str) -> String {
+    token_with(app, username, PASSWORD).await
+}
+
+async fn token_with(app: &Router, username: &str, password: &str) -> String {
     let request = Request::builder()
         .method(Method::POST)
         .uri("/api/v1/auth/login")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            json!({ "username": username, "password": PASSWORD }).to_string(),
+            json!({ "username": username, "password": password }).to_string(),
         ))
         .unwrap();
     let res = app.clone().oneshot(request).await.unwrap();
@@ -187,12 +211,39 @@ fn etag(headers: &HeaderMap) -> String {
 
 /// A full summary with the parts a card leaves out emptied the same way.
 fn as_card(mut full: Value) -> Value {
-    full["cast"] = json!([]);
+    // Who made the title stays (the search suggestions name them), the actors go.
+    let makers: Vec<Value> = full["cast"]
+        .as_array()
+        .expect("a cast")
+        .iter()
+        .filter(|person| person["isDirectorOrCreator"] == json!(true))
+        .cloned()
+        .collect();
+    full["cast"] = Value::Array(makers);
     full["audioTracks"] = json!([]);
     full["subtitleTracks"] = json!([]);
     full["synopsis"] = json!("");
     full["overview"] = Value::Null;
     full
+}
+
+#[tokio::test]
+async fn a_card_names_who_made_the_title_but_not_its_actors() {
+    let fx = fixture().await;
+    let cards = get(&fx.app, CARDS, &fx.member).await;
+    let dune = cards
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|card| card["id"] == json!(fx.movie.to_string()))
+        .expect("the movie");
+    let names: Vec<&str> = dune["cast"]
+        .as_array()
+        .expect("a cast")
+        .iter()
+        .filter_map(|person| person["name"].as_str())
+        .collect();
+    assert_eq!(names, ["Denis Villeneuve"]);
 }
 
 /// The card list must be the full list minus what a card leaves out, for this account.
@@ -563,8 +614,10 @@ async fn a_remembered_session_ends_with_the_account() {
         "the old password's session"
     );
 
-    // The admin is remembered too, and is removed by a direct write to the database.
-    get(&fx.app, "/api/v1/auth/me", &fx.admin).await;
+    // Signed in again with the new password and remembered again: deleting the account
+    // ends that session at once too.
+    let again = token_with(&fx.app, "maman", "a-brand-new-password").await;
+    get(&fx.app, "/api/v1/auth/me", &again).await;
     let (status, _, _) = call(
         &fx.app,
         Method::DELETE,
@@ -575,6 +628,6 @@ async fn a_remembered_session_ends_with_the_account() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _, _) = call(&fx.app, Method::GET, CARDS, &fx.member, &[], None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = call(&fx.app, Method::GET, "/api/v1/auth/me", &again, &[], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the deleted account");
 }

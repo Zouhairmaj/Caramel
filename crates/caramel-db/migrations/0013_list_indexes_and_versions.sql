@@ -4,7 +4,9 @@
 -- slower: same number of indexes on media_items and media_tracks as before.
 
 -- Lists are sorted with `ORDER BY sort_title COLLATE NOCASE`: the old index sorted in binary
--- order, so SQLite sorted every list again in a temporary B-tree.
+-- order, so SQLite sorted every list again in a temporary B-tree. With this one, a list of
+-- one kind (the Movies and Series pages) comes out sorted; a list of several kinds is
+-- still sorted afterwards.
 DROP INDEX IF EXISTS idx_media_items_kind_sort_title;
 CREATE INDEX idx_media_items_kind_sort_title
     ON media_items (kind, sort_title COLLATE NOCASE);
