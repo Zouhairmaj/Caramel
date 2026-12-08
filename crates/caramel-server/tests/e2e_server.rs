@@ -697,9 +697,11 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
 
     // Verify GET/PUT /api/v1/settings/metadata persists TMDB key cleanly without leaking it.
     // Account for host env vars (CARAMEL_TMDB_API_KEY / TMDB_API_KEY) so the test stays isolated.
+    // Release builds also carry the Caramel key built in at compile time (CARAMEL_TMDB_DEFAULT_KEY).
     let env_has_tmdb = ["CARAMEL_TMDB_API_KEY", "TMDB_API_KEY"]
         .iter()
-        .any(|var| std::env::var(var).is_ok_and(|val| !val.trim().is_empty()));
+        .any(|var| std::env::var(var).is_ok_and(|val| !val.trim().is_empty()))
+        || option_env!("CARAMEL_TMDB_DEFAULT_KEY").is_some_and(|key| !key.trim().is_empty());
     let key_file = data_dir.path().join(".tmdb_api_key");
     assert!(!key_file.exists());
 
@@ -739,6 +741,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     assert!(!saved_body.contains("test-secret-tmdb-key-123"));
     let saved_json: Value = serde_json::from_str(&saved_body).unwrap();
     assert_eq!(saved_json["tmdbConfigured"], json!(true));
+    assert_eq!(saved_json["tmdbKeySource"], json!("own"));
     assert!(key_file.is_file());
 
     // Clear the test TMDB key before scanning so the scan runs offline from local .nfo + poster.png.

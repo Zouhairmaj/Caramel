@@ -144,6 +144,10 @@ pub struct AppState {
     pub trickplay_warm_target: Arc<std::sync::Mutex<Option<crate::routes::trickplay::WarmTarget>>>,
     /// Shared TheIntroDB HTTP client, server-wide backoff, and in-flight deduplication (CAR-26).
     pub skip_segments: Arc<SkipSegmentsCoordinator>,
+    /// Running (or last) background scan of every library (`CAR-150`).
+    pub scan_job: Arc<std::sync::Mutex<Option<Arc<crate::scan_job::ScanJob>>>>,
+    /// Poster wall of the first-run welcome screen (`CAR-150`).
+    pub showcase: Arc<crate::showcase::Showcase>,
 }
 
 impl AppState {
@@ -172,6 +176,8 @@ impl AppState {
             skip_segments: Arc::new(SkipSegmentsCoordinator::new(
                 caramel_metadata::DEFAULT_INTRODB_BASE_URL,
             )),
+            scan_job: Arc::new(std::sync::Mutex::new(None)),
+            showcase: Arc::new(crate::showcase::Showcase::default()),
         }
     }
 
@@ -179,6 +185,13 @@ impl AppState {
     #[must_use]
     pub fn with_introdb_url(mut self, url: &str) -> Self {
         self.skip_segments = Arc::new(SkipSegmentsCoordinator::new(url));
+        self
+    }
+
+    /// Use other TMDB endpoints for the welcome poster wall (tests).
+    #[must_use]
+    pub fn with_showcase_tmdb_urls(mut self, base_url: &str, image_base_url: &str) -> Self {
+        self.showcase = Arc::new(crate::showcase::Showcase::new(base_url, image_base_url));
         self
     }
 

@@ -70,8 +70,8 @@ export function CatalogPage({ type }: CatalogPageProps) {
   const unit = type === 'movie' ? 'movies' : 'series';
 
   return (
-    <div className="min-h-screen bg-[#141110] pt-[104px] pb-20">
-      <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
+    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-20">
+      <div className="w-full px-6 md:px-12">
         {/* Header Row — exact Kite 2.1 Movies / 2.2 TV Shows */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>

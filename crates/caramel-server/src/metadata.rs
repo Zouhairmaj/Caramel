@@ -9,9 +9,9 @@ use std::sync::{Mutex, OnceLock};
 use caramel_core::{CaramelError, CaramelResult, Library, MediaItem, MediaKind};
 use caramel_db::Database;
 use caramel_metadata::{
-    ArtworkKind, MetadataResolver, MetadataSource, ResolvedMetadata, TmdbClient, TmdbConfig,
-    discover_episode_thumb_in_dir, find_movie_nfo, find_series_nfo, index_directory_files,
-    parse_nfo_file,
+    ArtworkKind, MetadataResolver, MetadataSource, PreparedLogo, ResolvedMetadata, TmdbClient,
+    TmdbConfig, discover_episode_thumb_in_dir, discover_local_artwork, find_movie_nfo,
+    find_series_nfo, index_directory_files, parse_nfo_file,
 };
 use chrono::{DateTime, Duration, Utc};
 use tracing::{info, warn};
@@ -67,15 +67,44 @@ pub fn clear_metadata_negative_cache() {
     map.clear();
 }
 
-/// Load the configured TMDB API key, preferring `<data_dir>/.tmdb_api_key` and falling back
-/// to `CARAMEL_TMDB_API_KEY` or `TMDB_API_KEY` environment variables.
+/// TMDB key of the Caramel project, built into release binaries (like Jellyfin does) so that
+/// posters and descriptions work with zero setup. Injected at compile time from the
+/// `CARAMEL_TMDB_DEFAULT_KEY` secret of the release workflows; never committed to the repo.
+/// Local and CI builds without that variable have no built-in key, as before.
+const BUILTIN_TMDB_API_KEY: Option<&str> = option_env!("CARAMEL_TMDB_DEFAULT_KEY");
+
+/// Where the TMDB key in use comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TmdbKeySource {
+    /// The user's own key, saved in Settings (`<data_dir>/.tmdb_api_key`).
+    Own,
+    /// `CARAMEL_TMDB_API_KEY` / `TMDB_API_KEY` environment variable.
+    Environment,
+    /// The Caramel key built into this binary.
+    BuiltIn,
+    /// No key at all: local `.nfo` and artwork only.
+    None,
+}
+
+/// The Caramel key built into this binary, if this build has one.
 #[must_use]
-pub fn load_tmdb_api_key(data_dir: &Path) -> Option<String> {
+pub fn builtin_tmdb_api_key() -> Option<&'static str> {
+    BUILTIN_TMDB_API_KEY
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+}
+
+/// Find the TMDB key to use and where it comes from: the user's own key first
+/// (`<data_dir>/.tmdb_api_key`), then the `CARAMEL_TMDB_API_KEY` / `TMDB_API_KEY` environment
+/// variables, then the Caramel key built into the binary.
+#[must_use]
+pub fn resolve_tmdb_api_key(data_dir: &Path) -> Option<(String, TmdbKeySource)> {
     let key_path = data_dir.join(TMDB_KEY_FILENAME);
     if let Ok(raw) = fs::read_to_string(&key_path) {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
+            return Some((trimmed.to_owned(), TmdbKeySource::Own));
         }
     }
 
@@ -83,15 +112,27 @@ pub fn load_tmdb_api_key(data_dir: &Path) -> Option<String> {
         if let Ok(raw) = std::env::var(env_var) {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
+                return Some((trimmed.to_owned(), TmdbKeySource::Environment));
             }
         }
     }
 
-    None
+    builtin_tmdb_api_key().map(|key| (key.to_owned(), TmdbKeySource::BuiltIn))
 }
 
-/// Returns `true` when a TMDB API key is configured (on disk or via environment).
+/// Load the TMDB API key to use (see [`resolve_tmdb_api_key`] for the order).
+#[must_use]
+pub fn load_tmdb_api_key(data_dir: &Path) -> Option<String> {
+    resolve_tmdb_api_key(data_dir).map(|(key, _)| key)
+}
+
+/// Where the TMDB key in use comes from ([`TmdbKeySource::None`] when there is none).
+#[must_use]
+pub fn tmdb_key_source(data_dir: &Path) -> TmdbKeySource {
+    resolve_tmdb_api_key(data_dir).map_or(TmdbKeySource::None, |(_, source)| source)
+}
+
+/// Returns `true` when a TMDB API key is available (own, environment or built-in).
 #[must_use]
 pub fn is_tmdb_configured(data_dir: &Path) -> bool {
     load_tmdb_api_key(data_dir).is_some()
@@ -100,7 +141,7 @@ pub fn is_tmdb_configured(data_dir: &Path) -> bool {
 /// Persist or clear the TMDB API key in `<data_dir>/.tmdb_api_key` with `0600` permissions on Unix.
 ///
 /// Passing an empty or whitespace-only string removes any stored key file.
-/// Returns `true` if a key is now persisted on disk (or configured via environment).
+/// Returns `true` if a key is now in use (own, environment or built-in).
 pub fn save_tmdb_api_key(data_dir: &Path, raw_key: &str) -> CaramelResult<bool> {
     let trimmed = raw_key.trim();
     let key_path = data_dir.join(TMDB_KEY_FILENAME);
@@ -241,7 +282,7 @@ pub fn is_valid_artwork_filename(filename: &str) -> bool {
 
 /// Redact any `api_key=...` query parameters from error messages before logging so TMDB keys never leak.
 #[must_use]
-fn redact_secrets(text: &str) -> String {
+pub(crate) fn redact_secrets(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(idx) = rest.to_ascii_lowercase().find("api_key=") {
@@ -313,13 +354,16 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
     let mut enriched_count = 0usize;
     let mut skipped_count = 0usize;
     let mut dated_count = 0usize;
+    // Turned off by the first TMDB failure of the release-date backfill, so a TMDB outage
+    // costs one timeout per scan instead of one per undated title.
+    let mut tmdb_reachable = true;
     for item in items {
         if has_existing_metadata(&item, tmdb_configured) {
             skipped_count += 1;
             // Items enriched before release dates were stored get theirs on the next scan.
             if item.release_date.is_none()
                 && !is_negatively_cached(item.id, NegativeCacheKind::ReleaseDate)
-                && backfill_release_date(db, &resolver, library, item).await
+                && backfill_release_date(db, &resolver, library, item, &mut tmdb_reachable).await
             {
                 dated_count += 1;
             }
@@ -381,7 +425,15 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
     // Genres: titles enriched before genres were stored get theirs here.
     let genres_count = backfill_missing_genres(db, &resolver, library).await.added;
 
-    if enriched_count > 0 || skipped_count > 0 || stills_count > 0 || genres_count > 0 {
+    // Title logos cached before they were made readable on the dark hero: once per title.
+    let logos_count = upgrade_legacy_logos(db, &resolver, library).await;
+
+    if enriched_count > 0
+        || skipped_count > 0
+        || stills_count > 0
+        || genres_count > 0
+        || logos_count > 0
+    {
         info!(
             library = %library.name,
             enriched = enriched_count,
@@ -389,8 +441,141 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             release_dates_added = dated_count,
             episode_images = stills_count,
             genres_added = genres_count,
+            logos_upgraded = logos_count,
             "metadata enrichment complete"
         );
+    }
+}
+
+/// File name suffix of title logos cached before they were checked for legibility
+/// (now `<id>_logo_v2.webp`, see [`ArtworkKind::Logo`]).
+const LEGACY_LOGO_SUFFIX: &str = "_logo.webp";
+
+/// The cached file name of a legacy title logo, from a stored `logo_path`.
+fn legacy_logo_filename(raw: &str) -> Option<String> {
+    let url = normalize_artwork_url(raw)?;
+    let filename = url.strip_prefix("/api/v1/artwork/")?;
+    filename
+        .ends_with(LEGACY_LOGO_SUFFIX)
+        .then(|| filename.to_owned())
+}
+
+/// Move every title logo cached under the legacy name to the new one, making it readable
+/// on the way: a logo that already reads well is just renamed (no decode-encode, no network);
+/// a dark one is replaced by a lighter TMDB logo when there is one, or painted white when
+/// it is single-coloured. Each title goes through this once; returns how many were moved.
+async fn upgrade_legacy_logos(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+) -> usize {
+    let Ok(items) = db.list_library_top_level_items(library.id).await else {
+        return 0;
+    };
+    let artwork_dir = resolver.artwork_cache().artwork_dir().to_path_buf();
+    let mut upgraded = 0usize;
+    for mut item in items {
+        let Some(filename) = item.logo_path.as_deref().and_then(legacy_logo_filename) else {
+            continue;
+        };
+        let old_path = artwork_dir.join(&filename);
+        let Some(new_path) = upgrade_legacy_logo(db, resolver, library, &item, &old_path).await
+        else {
+            continue;
+        };
+        let Some(url) = artwork_path_to_url(&new_path) else {
+            continue;
+        };
+        item.logo_path = Some(url);
+        item.updated_at = Utc::now();
+        if let Err(err) = db.upsert_media_item(&item).await {
+            warn!(media_id = %item.id, error = %err, "failed to save the upgraded title logo");
+            continue;
+        }
+        if old_path != new_path {
+            let _ = tokio::fs::remove_file(&old_path).await;
+        }
+        upgraded += 1;
+    }
+    upgraded
+}
+
+async fn upgrade_legacy_logo(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+    item: &MediaItem,
+    old_path: &Path,
+) -> Option<PathBuf> {
+    let cache = resolver.artwork_cache().clone();
+    let new_path = cache.artwork_path(item.id, ArtworkKind::Logo);
+
+    // An earlier pass already wrote the new file but was cut short before saving it: just
+    // point to it, without asking TMDB again (the caller then removes the legacy file).
+    if tokio::fs::try_exists(&new_path).await.unwrap_or(false) {
+        return Some(new_path);
+    }
+
+    let read_path = old_path.to_path_buf();
+    let old_logo = tokio::task::spawn_blocking(move || {
+        std::fs::read(&read_path)
+            .ok()
+            .and_then(|bytes| PreparedLogo::decode(&bytes).ok())
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(logo) = &old_logo
+        && !logo.is_dark()
+    {
+        // Copied, not renamed: the legacy file stays valid until the new URL is saved.
+        return match tokio::fs::copy(old_path, &new_path).await {
+            Ok(_) => Some(new_path),
+            Err(err) => {
+                warn!(media_id = %item.id, error = %err, "failed to copy the cached title logo");
+                None
+            }
+        };
+    }
+
+    // Dark (or unreadable) logo: look for a better one, local sidecar first.
+    let is_movie = item.kind == MediaKind::Movie;
+    let media_path = if is_movie {
+        db.list_media_files_for_item(item.id)
+            .await
+            .ok()
+            .and_then(|files| files.first().map(|f| PathBuf::from(&f.path)))
+    } else {
+        locate_series_dir(db, library, item).await
+    };
+    let local_logo = match media_path {
+        Some(path) => tokio::task::spawn_blocking(move || discover_local_artwork(&path).logo)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    if let Some(path) = resolver
+        .refresh_logo(item.id, local_logo.as_deref(), item.tmdb_id, is_movie)
+        .await
+    {
+        return Some(path);
+    }
+
+    // Nothing better found: keep the old logo, whitened if it is single-coloured.
+    let logo = old_logo?;
+    let media_id = item.id;
+    match tokio::task::spawn_blocking(move || cache.cache_logo(media_id, logo)).await {
+        Ok(Ok(path)) => Some(path),
+        Ok(Err(err)) => {
+            warn!(%media_id, error = %err, "failed to re-cache the title logo");
+            None
+        }
+        Err(err) => {
+            warn!(%media_id, error = %err, "title logo re-cache task panicked");
+            None
+        }
     }
 }
 
@@ -629,11 +814,16 @@ async fn backfill_genres(
 /// Fill the missing full release date of an already-enriched movie or series, without
 /// re-running the whole resolution (no artwork or credits work). Local `.nfo` wins, then
 /// TMDB by the stored `tmdb_id`. Returns `true` when a date was saved.
+///
+/// When every source answered without a date, the item is negatively cached. A TMDB
+/// failure caches nothing (the item is retried on a later scan) and turns off
+/// `tmdb_reachable`, so the rest of this scan does not wait on TMDB again.
 async fn backfill_release_date(
     db: &Database,
     resolver: &MetadataResolver,
     library: &Library,
     mut item: MediaItem,
+    tmdb_reachable: &mut bool,
 ) -> bool {
     let local_target = match item.kind {
         MediaKind::Movie => db
@@ -668,19 +858,27 @@ async fn backfill_release_date(
     if date.is_none()
         && let (Some(client), Some(tmdb_id)) = (resolver.tmdb(), item.tmdb_id)
     {
-        date = match item.kind {
+        if !*tmdb_reachable {
+            // TMDB already failed this scan: keep the item for a later scan.
+            return false;
+        }
+        let lookup = match item.kind {
             MediaKind::Movie => client.get_movie(tmdb_id).await.map(|d| d.release_date),
             _ => client.get_tv(tmdb_id).await.map(|d| d.release_date),
+        };
+        match tmdb_date_answer(lookup) {
+            Ok(found) => date = found,
+            Err(err) => {
+                *tmdb_reachable = false;
+                warn!(
+                    media_id = %item.id,
+                    tmdb_id,
+                    error = %redact_secrets(&err.to_string()),
+                    "TMDB release date lookup failed; skipping the rest of the backfill this scan"
+                );
+                return false;
+            }
         }
-        .unwrap_or_else(|err| {
-            warn!(
-                media_id = %item.id,
-                tmdb_id,
-                error = %redact_secrets(&err.to_string()),
-                "TMDB release date lookup failed"
-            );
-            None
-        });
     }
 
     let Some(date) = date else {
@@ -695,6 +893,16 @@ async fn backfill_release_date(
             warn!(media_id = %item.id, error = %err, "failed to save release date");
             false
         }
+    }
+}
+
+/// Sort a TMDB release-date lookup into an answer (`Ok`, possibly without a date) or a
+/// failure that means TMDB is unreachable for now (`Err`). A 404 (title removed from TMDB,
+/// wrong id) is an answer without a date: it must not stop the backfill of later titles.
+fn tmdb_date_answer<T>(lookup: CaramelResult<Option<T>>) -> CaramelResult<Option<T>> {
+    match lookup {
+        Err(CaramelError::NotFound(_)) => Ok(None),
+        other => other,
     }
 }
 
@@ -1015,6 +1223,13 @@ async fn persist_resolved_metadata(
 
     db.upsert_media_item(&item).await?;
 
+    // A re-enriched title gets a `_logo_v2` file: its pre-v2 logo is now unused.
+    if let Some(logo) = resolved.logo_path.as_deref()
+        && let Some(dir) = logo.parent()
+    {
+        let _ = tokio::fs::remove_file(dir.join(format!("{}_logo.webp", item.id))).await;
+    }
+
     // Genres are final once TMDB has answered; a local-only title is looked up again later
     // (see `backfill_genres`), for instance after a TMDB key is added.
     let tmdb_answered = matches!(
@@ -1050,6 +1265,24 @@ async fn persist_resolved_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmdb_404_is_an_answer_without_date_but_other_errors_mean_unreachable() {
+        let not_found: CaramelResult<Option<String>> =
+            Err(CaramelError::NotFound("tmdb 404".into()));
+        assert!(matches!(tmdb_date_answer(not_found), Ok(None)));
+
+        let found: CaramelResult<Option<String>> = Ok(Some("2010-09-25".into()));
+        assert_eq!(
+            tmdb_date_answer(found).unwrap().as_deref(),
+            Some("2010-09-25")
+        );
+
+        let network: CaramelResult<Option<String>> = Err(CaramelError::Internal(
+            "TMDB request failed: timeout".into(),
+        ));
+        assert!(tmdb_date_answer(network).is_err());
+    }
     use uuid::Uuid;
 
     #[test]
@@ -1103,6 +1336,37 @@ mod tests {
             );
         }
         assert!(person_photo_url(None).is_none());
+    }
+
+    #[test]
+    fn own_tmdb_key_wins_over_every_other_source() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        assert!(save_tmdb_api_key(tmp.path(), "  my-own-key  ").expect("save"));
+        assert_eq!(
+            resolve_tmdb_api_key(tmp.path()),
+            Some(("my-own-key".to_owned(), TmdbKeySource::Own))
+        );
+        assert_eq!(tmdb_key_source(tmp.path()), TmdbKeySource::Own);
+    }
+
+    #[test]
+    fn clearing_own_tmdb_key_falls_back_to_environment_or_built_in_key() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        save_tmdb_api_key(tmp.path(), "my-own-key").expect("save");
+        let still_configured = save_tmdb_api_key(tmp.path(), "").expect("clear");
+
+        let env_key = ["CARAMEL_TMDB_API_KEY", "TMDB_API_KEY"]
+            .iter()
+            .find_map(|var| std::env::var(var).ok().filter(|v| !v.trim().is_empty()));
+        let expected = if env_key.is_some() {
+            TmdbKeySource::Environment
+        } else if builtin_tmdb_api_key().is_some() {
+            TmdbKeySource::BuiltIn
+        } else {
+            TmdbKeySource::None
+        };
+        assert_eq!(tmdb_key_source(tmp.path()), expected);
+        assert_eq!(still_configured, expected != TmdbKeySource::None);
     }
 
     #[test]
@@ -1161,5 +1425,127 @@ mod tests {
         clear_metadata_negative_cache();
         assert!(!is_negatively_cached(id, NegativeCacheKind::Metadata));
         assert!(!is_negatively_cached(id, NegativeCacheKind::EpisodeStill));
+    }
+
+    /// Write a 200×60 transparent logo with a block of `ink` as WebP at `path`.
+    fn write_logo_webp(path: &Path, ink: [u8; 4]) {
+        let mut img = image::RgbaImage::from_pixel(200, 60, image::Rgba([0, 0, 0, 0]));
+        for y in 15..45 {
+            for x in 40..160 {
+                img.put_pixel(x, y, image::Rgba(ink));
+            }
+        }
+        img.save_with_format(path, image::ImageFormat::WebP)
+            .expect("write logo");
+    }
+
+    fn centre_pixel(path: &Path) -> [u8; 4] {
+        let img = image::open(path).expect("decode logo").to_rgba8();
+        img.get_pixel(100, 30).0
+    }
+
+    #[test]
+    fn legacy_logo_names_are_recognised() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            legacy_logo_filename(&format!("/api/v1/artwork/{id}_logo.webp")),
+            Some(format!("{id}_logo.webp"))
+        );
+        assert!(legacy_logo_filename(&format!("/api/v1/artwork/{id}_logo_v2.webp")).is_none());
+        assert!(legacy_logo_filename(&format!("/api/v1/artwork/{id}_poster.webp")).is_none());
+        assert!(legacy_logo_filename("/api/v1/artwork/../x_logo.webp").is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_logos_are_renamed_or_whitened_once() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let db = Database::connect_in_memory().await.expect("db");
+        let library = db
+            .create_library(
+                "Films",
+                caramel_core::LibraryKind::Movies,
+                tmp.path().to_str().expect("utf-8 path"),
+            )
+            .await
+            .expect("library");
+        let resolver = MetadataResolver::new(tmp.path().join("cache"), None);
+        let artwork_dir = resolver.artwork_cache().artwork_dir().to_path_buf();
+        fs::create_dir_all(&artwork_dir).expect("artwork dir");
+
+        let now = Utc::now();
+        let movie = |title: &str| MediaItem {
+            id: Uuid::new_v4(),
+            library_id: library.id,
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: title.to_owned(),
+            sort_title: title.to_owned(),
+            original_title: None,
+            year: Some(2007),
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: now,
+            updated_at: now,
+        };
+        let mut black = movie("Caramel");
+        let mut gold = movie("Dune");
+        for (item, ink) in [
+            (&mut black, [5, 5, 5, 255]),
+            (&mut gold, [230, 180, 40, 255]),
+        ] {
+            let name = format!("{}_logo.webp", item.id);
+            write_logo_webp(&artwork_dir.join(&name), ink);
+            item.logo_path = Some(format!("/api/v1/artwork/{name}"));
+            db.upsert_media_item(item).await.expect("save item");
+        }
+
+        assert_eq!(upgrade_legacy_logos(&db, &resolver, &library).await, 2);
+
+        for (item, expected) in [(&black, [255, 255, 255, 255]), (&gold, [230, 180, 40, 255])] {
+            let saved = db
+                .get_media_item(item.id)
+                .await
+                .expect("load")
+                .expect("item");
+            let url = saved.logo_path.expect("logo kept");
+            assert_eq!(url, format!("/api/v1/artwork/{}_logo_v2.webp", item.id));
+            let new_file = artwork_dir.join(format!("{}_logo_v2.webp", item.id));
+            assert_eq!(centre_pixel(&new_file), expected);
+            assert!(!artwork_dir.join(format!("{}_logo.webp", item.id)).exists());
+            assert!(saved.updated_at > now);
+        }
+
+        // Already upgraded: nothing left to do on the next scan.
+        assert_eq!(upgrade_legacy_logos(&db, &resolver, &library).await, 0);
+
+        // New file written but the database still names the old one (interrupted pass):
+        // the item is pointed at the new file, its logo is not lost.
+        let mut stale = db
+            .get_media_item(black.id)
+            .await
+            .expect("load")
+            .expect("item");
+        stale.logo_path = Some(format!("/api/v1/artwork/{}_logo.webp", black.id));
+        db.upsert_media_item(&stale).await.expect("save");
+        assert_eq!(upgrade_legacy_logos(&db, &resolver, &library).await, 1);
+        let saved = db
+            .get_media_item(black.id)
+            .await
+            .expect("load")
+            .expect("item");
+        assert_eq!(
+            saved.logo_path.as_deref(),
+            Some(format!("/api/v1/artwork/{}_logo_v2.webp", black.id).as_str())
+        );
     }
 }

@@ -55,6 +55,27 @@
   }
 }
 
+/* Autoremplissage du navigateur (Chrome, Safari, Edge…) : le navigateur
+   force un fond bleu clair et un texte noir en !important. On ne peut pas
+   écraser ce fond, alors on retarde indéfiniment sa transition : le champ
+   garde son propre fond (souvent translucide), quel que soit l'état
+   (survol, focus). Le texte et le curseur restent clairs. Hors @layer pour
+   passer devant les utilitaires Tailwind (ex. `transition`). */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+input:autofill,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-text-fill-color: rgba(255, 255, 255, 0.9);
+  caret-color: #FFFFFF;
+  transition:
+    background-color 0s 600000s,
+    color 0s 600000s;
+  filter: none;
+}
+
 /* Hide scrollbars cleanly for cinema horizontal rails */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
@@ -192,6 +213,42 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
 
 @media (prefers-reduced-motion: reduce) {
   .caramel-hero-in {
+    animation: none;
+  }
+}
+
+/* Onboarding welcome poster wall: each column scrolls slowly in a loop, neighbours in
+   opposite directions. A column holds its posters twice, so moving it by half its height
+   lands on the same picture and the loop has no seam. Only `transform` animates. */
+@keyframes caramel-wall-up {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(0, -50%, 0);
+  }
+}
+
+@keyframes caramel-wall-down {
+  from {
+    transform: translate3d(0, -50%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.caramel-wall-up {
+  animation: caramel-wall-up var(--wall-duration, 150s) linear infinite;
+}
+
+.caramel-wall-down {
+  animation: caramel-wall-down var(--wall-duration, 150s) linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caramel-wall-up,
+  .caramel-wall-down {
     animation: none;
   }
 }

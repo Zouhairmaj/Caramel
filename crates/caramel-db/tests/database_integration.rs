@@ -1648,3 +1648,53 @@ async fn series_episode_stats_sum_files_and_keep_the_largest_video() {
     assert_eq!(stats[1].size_bytes, 0);
     assert_eq!(stats[1].width, None);
 }
+
+#[tokio::test]
+async fn active_playback_lists_recent_unfinished_progress_only() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    assert_eq!(db.count_users().await.expect("count users"), 0);
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/movies")
+        .await
+        .expect("create library");
+    let sarah = db
+        .create_user("sarah", "Sarah", "secret-pass", UserRole::Member)
+        .await
+        .expect("create user");
+    assert_eq!(db.count_users().await.expect("count users"), 1);
+
+    let dune = sample_movie(lib.id, "Dune: Part Two", 2024, "Spice");
+    let old = sample_movie(lib.id, "Old Movie", 2000, "Paused yesterday");
+    let done = sample_movie(lib.id, "Finished Movie", 2001, "Credits rolled");
+    for m in [&dune, &old, &done] {
+        db.upsert_media_item(m).await.expect("insert movie");
+    }
+    let now = Utc::now();
+    for (item, at, completed) in [
+        (dune.id, now, false),
+        (old.id, now - Duration::hours(20), false),
+        (done.id, now, true),
+    ] {
+        db.upsert_watch_progress(&WatchProgress {
+            user_id: sarah.id,
+            media_item_id: item,
+            position_seconds: 3000,
+            duration_seconds: 9000,
+            completed,
+            last_watched_at: at,
+        })
+        .await
+        .expect("upsert progress");
+    }
+
+    let active = db
+        .list_active_playback(now - Duration::seconds(60), 5)
+        .await
+        .expect("active playback");
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].user_name, "Sarah");
+    assert_eq!(active[0].title, "Dune: Part Two");
+    assert_eq!(active[0].series_title, None);
+    assert_eq!(active[0].position_seconds, 3000);
+    assert_eq!(active[0].duration_seconds, 9000);
+}

@@ -10,7 +10,7 @@ import { getMediaPosterUrl } from '@/lib/viewModel';
 
 interface CategoryCardProps {
   category: Category;
-  /** `titles`: "87 titles" (Home). `split`: "31 movies · 14 series". */
+  /** `titles`: "87 titles" (Collections). `split`: "31 movies · 14 series". */
   label?: 'titles' | 'split';
   /** Tab to open on the category page (Movies / TV Shows pages keep their type). */
   tab?: CategoryTab;
@@ -49,7 +49,7 @@ export function CategoryCard({ category, label = 'split', tab, fluid = false }: 
             className="pointer-events-none absolute top-[-10px] left-[17%] aspect-[2/3] w-[94%] max-w-none rotate-[8deg] object-cover opacity-45 mix-blend-luminosity"
           />
         )}
-        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(20, 17, 16,0)_30%,rgba(20, 17, 16,0.78)_100%)]" />
+        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(20,17,16,0)_30%,rgba(20,17,16,0.78)_100%)]" />
         <p className="relative text-[21px] leading-[1.1] font-extrabold tracking-[-0.01em] text-white">
           {category.name}
         </p>

@@ -305,27 +305,18 @@ export function getRatings(item: MediaItem): {
 }
 
 /**
- * Sort key for "Release Date": the full date when known, else just the year, so titles
- * from the same year follow their real release order instead of falling back to A–Z.
+ * "Release Date" order: newest first. Titles are grouped by the year shown on their card,
+ * then ordered inside that year by their full release date, so titles from the same year
+ * follow their real release order instead of falling back to A–Z. A same-year title with
+ * no full date goes after the dated ones; titles with no year at all go last.
  */
-function releaseSortKey(item: MediaItem): string {
-  if (item.releaseDate) return item.releaseDate;
-  return item.year > 0 ? String(item.year).padStart(4, '0') : '';
-}
-
-/** Newest release first; titles without any date go last, ties fall back to the title. */
 export function compareByReleaseDateDesc(a: MediaItem, b: MediaItem): number {
-  const ka = releaseSortKey(a);
-  const kb = releaseSortKey(b);
-  if (ka !== kb) {
-    if (!ka) return 1;
-    if (!kb) return -1;
-    // Compare the year first so a year-only item stays with its year.
-    const ya = ka.slice(0, 4);
-    const yb = kb.slice(0, 4);
-    if (ya !== yb) return ya < yb ? 1 : -1;
-    return ka < kb ? 1 : -1;
-  }
+  const ya = a.year > 0 ? a.year : -Infinity;
+  const yb = b.year > 0 ? b.year : -Infinity;
+  if (ya !== yb) return yb - ya > 0 ? 1 : -1;
+  const da = a.releaseDate ?? '';
+  const db = b.releaseDate ?? '';
+  if (da !== db) return da < db ? 1 : -1;
   return a.title.localeCompare(b.title);
 }
 

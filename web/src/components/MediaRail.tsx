@@ -7,10 +7,12 @@ interface MediaRailProps {
   seeAllTo?: '/' | '/movies' | '/shows' | '/collections';
   /** A custom "See All" link, for a target that needs search params. */
   seeAll?: ReactNode;
+  /** Wrap the cards onto several lines (same columns as the poster grids) instead of scrolling. */
+  grid?: boolean;
   children: ReactNode;
 }
 
-export function MediaRail({ title, subtitle, seeAllTo, seeAll, children }: MediaRailProps) {
+export function MediaRail({ title, subtitle, seeAllTo, seeAll, grid = false, children }: MediaRailProps) {
   return (
     <section className="w-full">
       <div className="mb-4 flex items-baseline justify-between">
@@ -30,9 +32,15 @@ export function MediaRail({ title, subtitle, seeAllTo, seeAll, children }: Media
         )}
       </div>
 
-      <div className="no-scrollbar -mx-6 flex gap-4 overflow-x-auto px-6 pb-1 md:-mx-12 md:px-12">
-        {children}
-      </div>
+      {grid ? (
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7">
+          {children}
+        </div>
+      ) : (
+        <div className="no-scrollbar -mx-6 flex gap-4 overflow-x-auto px-6 pb-1 md:-mx-12 md:px-12">
+          {children}
+        </div>
+      )}
     </section>
   );
 }

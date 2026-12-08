@@ -3,12 +3,10 @@ import { Play } from 'lucide-react';
 import { useMemo } from 'react';
 import { useCollections, useHomeDiscover, useHomeFeatured, useMediaList } from '@/api/queries';
 import type { HeroItem } from '@/api/types';
-import { CategoryRail } from '@/components/CategoryRail';
 import { CollectionCard } from '@/components/CollectionCard';
 import { HeroCarousel } from '@/components/HeroCarousel';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
-import { buildCategories } from '@/lib/categories';
 import { getProgressRatio } from '@/lib/viewModel';
 
 export function HomePage() {
@@ -54,8 +52,6 @@ export function HomePage() {
     () => recentlyAdded.filter((item) => item.type === 'show'),
     [recentlyAdded],
   );
-
-  const categories = useMemo(() => buildCategories(media), [media]);
 
   const mediaById = useMemo(() => new Map(media.map((m) => [m.id, m])), [media]);
 
@@ -118,10 +114,7 @@ export function HomePage() {
           </MediaRail>
         )}
 
-        {/* 3. Categories: genres of the library, movies and series mixed, largest first */}
-        <CategoryRail categories={categories} subtitle="Genres from your library" label="titles" />
-
-        {/* 4. New Movies */}
+        {/* 3. New Movies */}
         {newMovies.length > 0 && (
           <MediaRail title="New Movies" seeAllTo="/movies">
             {newMovies.map((item) => (
@@ -130,7 +123,7 @@ export function HomePage() {
           </MediaRail>
         )}
 
-        {/* 5. New Series */}
+        {/* 4. New Series */}
         {newShows.length > 0 && (
           <MediaRail title="New Series" seeAllTo="/shows">
             {newShows.map((item) => (
@@ -139,7 +132,7 @@ export function HomePage() {
           </MediaRail>
         )}
 
-        {/* 6. Collections, last (Kite 1.2 Home).
+        {/* 5. Collections, last (Kite 1.2 Home).
             Each card is exactly two posters wide (2 × 168px + 16px gap) so its
             edges line up with the poster rails above and below. */}
         {collections.length > 0 && (

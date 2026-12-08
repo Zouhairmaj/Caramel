@@ -10,8 +10,11 @@ use caramel_db::Database;
 use caramel_scanner::{DEFAULT_DEBOUNCE, LibraryWatcher, scan_library};
 use caramel_server::cli::{CliArgs, USAGE, format_version};
 use caramel_server::logfile::{DEFAULT_KEEP, LogFileGuard, spawn_log_file};
+use caramel_server::macos_app::{AppBundleDefaults, current_app_bundle_defaults};
 use caramel_server::metadata::enrich_library_metadata;
-use caramel_server::tray::{TrayRuntimeConfig, is_tray_supported, run_tray_loop};
+use caramel_server::tray::{
+    TrayRuntimeConfig, TrayServer, is_tray_supported, run_tray_loop, stopped_reason,
+};
 use caramel_server::{AppState, auth::load_or_create_secret, build_router};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
@@ -19,7 +22,7 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 fn main() {
-    let cli = match CliArgs::parse_env() {
+    let mut cli = match CliArgs::parse_env() {
         Ok(args) => args,
         Err(err) => {
             eprintln!("caramel: {err}");
@@ -37,6 +40,12 @@ fn main() {
         return;
     }
 
+    // Opened as Caramel.app (Finder, login item, Homebrew cask): menu bar mode by default.
+    let app_bundle = current_app_bundle_defaults();
+    if app_bundle.is_some() && is_tray_supported() {
+        cli.tray = true;
+    }
+
     if cli.tray && !is_tray_supported() {
         eprintln!(
             "caramel: --tray mode is only available on macOS and Windows desktop builds compiled with the 'tray' feature."
@@ -44,16 +53,31 @@ fn main() {
         std::process::exit(1);
     }
 
-    if let Err(err) = run(cli) {
+    if let Err(err) = run(cli, app_bundle) {
         eprintln!("caramel-server fatal error: {err}");
         std::process::exit(1);
     }
 }
 
-fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+fn run(
+    cli: CliArgs,
+    app_bundle: Option<AppBundleDefaults>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let boot_start = Instant::now();
-    let mut config = CaramelConfig::load(cli.config.as_deref())?;
+    // Finder starts apps in `/`: Caramel.app keeps data and logs in the user's Library.
+    let mut config = match &app_bundle {
+        Some(defaults) => CaramelConfig::load_with_default_data_dir(
+            cli.config.as_deref(),
+            defaults.data_dir.clone(),
+        )?,
+        None => CaramelConfig::load(cli.config.as_deref())?,
+    };
     cli.apply_to_config(&mut config);
+    if let Some(defaults) = app_bundle
+        && config.log_file.is_none()
+    {
+        config.log_file = Some(defaults.log_file);
+    }
 
     // Dropped when `run` returns: every queued log line is written before exit.
     let _log_guard = init_tracing(&config);
@@ -177,10 +201,33 @@ fn run_with_tray(
         .build()?;
     let rt_handle = rt.handle().clone();
 
-    let server = rt.block_on(bootstrap_server(&config, boot_start))?;
+    let executable_path =
+        std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("caramel"));
+    let mut tray_config = TrayRuntimeConfig {
+        listen_addr: config.listen_addr,
+        initial_media_count: 0,
+        config_path: cli.config,
+        port_override: cli.port,
+        executable_path,
+        log_file: config.log_file.clone(),
+        data_dir: config.data_dir.clone(),
+    };
+
+    // A server that cannot start (port already used…) still gets its menu bar icon,
+    // showing why and offering to start again, instead of silently exiting.
+    let server = match rt.block_on(bootstrap_server(&config, boot_start)) {
+        Ok(server) => server,
+        Err(err) => {
+            let reason = stopped_reason(&err.to_string(), config.listen_addr.port());
+            error!(error = %err, %reason, "server could not start, menu bar app shows it as stopped");
+            let _keep_runtime_alive = rt;
+            run_tray_loop(tray_config, None, Some(reason), rt_handle)?;
+            return Ok(());
+        }
+    };
     let db = server.db.clone();
-    let local_addr = server.local_addr;
-    let initial_media_count = server.initial_media_count;
+    tray_config.listen_addr = server.local_addr;
+    tray_config.initial_media_count = server.initial_media_count;
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let (server_done_tx, server_done_rx) = oneshot::channel::<()>();
@@ -194,24 +241,16 @@ fn run_with_tray(
             let _ = server_done_tx.send(());
         })?;
 
-    let executable_path =
-        std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("caramel"));
-
-    let tray_config = TrayRuntimeConfig {
-        listen_addr: local_addr,
-        initial_media_count,
-        config_path: cli.config,
-        port_override: cli.port,
-        executable_path,
-    };
-
     run_tray_loop(
         tray_config,
-        db,
+        Some(TrayServer {
+            db,
+            shutdown_tx,
+            server_done_rx,
+            server_thread,
+        }),
+        None,
         rt_handle,
-        shutdown_tx,
-        server_done_rx,
-        server_thread,
     )?;
 
     Ok(())

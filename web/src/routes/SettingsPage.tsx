@@ -35,6 +35,7 @@ import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
 import { CaramelIcon } from '@/components/BrandMarks';
+import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 
 type SettingsTab =
   | 'library'
@@ -110,6 +111,7 @@ export function SettingsPage() {
   const [folderName, setFolderName] = useState('');
   const [folderType, setFolderType] = useState<MediaType>('movie');
   const [folderPath, setFolderPath] = useState('/Volumes/Media/4K Movies');
+  const folderBrowse = useBrowseFolder(setFolderPath);
 
   // Library toggles
   const [watchFolders, setWatchFolders] = useState(true);
@@ -139,9 +141,35 @@ export function SettingsPage() {
   const [autoSubtitles, setAutoSubtitles] = useState(true);
 
   const tmdbConfigured = metadataSettings?.tmdbConfigured ?? false;
+  // Older servers don't say where the key comes from: a configured key was always the user's own.
+  const tmdbKeySource =
+    metadataSettings?.tmdbKeySource ?? (tmdbConfigured ? 'own' : 'none');
+  const tmdbBadge =
+    tmdbKeySource === 'own'
+      ? 'Your Key'
+      : tmdbKeySource === 'builtIn'
+        ? 'Built-in Key'
+        : tmdbKeySource === 'environment'
+          ? 'Key Configured'
+          : 'Needs Key';
+
+  const handleClearTmdb = async () => {
+    setTmdbError(null);
+    setTmdbSaved(false);
+    try {
+      await updateMetadataSettings.mutateAsync('');
+      setTmdbKey('');
+      setTmdbSaved(true);
+      window.setTimeout(() => setTmdbSaved(false), 2400);
+    } catch (err) {
+      setTmdbError(err instanceof Error ? err.message : 'Failed to remove TMDB API key');
+    }
+  };
 
   const handleSaveTmdb = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Removing the key has its own button: a blank save must not delete it by surprise.
+    if (!tmdbKey.trim()) return;
     setTmdbError(null);
     setTmdbSaved(false);
     try {
@@ -200,7 +228,7 @@ export function SettingsPage() {
   ).filter((tab) => isAdmin || !adminOnlyTabs.includes(tab.id));
 
   return (
-    <div className="min-h-screen bg-[#141110] pt-[104px] pb-24">
+    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-24">
       <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
         <h1 className="text-[32px] leading-tight font-bold tracking-[-0.8px] text-white">
           Settings
@@ -448,8 +476,13 @@ export function SettingsPage() {
                         TMDB Metadata Enrichment
                       </p>
                       <p className="text-[12.5px] text-white/55">
-                        Add your personal TMDB API key or Read Access Token to fetch posters,
-                        backdrops and cast photos automatically.
+                        {tmdbKeySource === 'none'
+                          ? 'Add a TMDB API key to fetch posters, backdrops and cast photos automatically.'
+                          : tmdbKeySource === 'builtIn'
+                            ? "Posters, backdrops and cast photos come from TMDB with Caramel's built-in key. Nothing to set up."
+                            : tmdbKeySource === 'environment'
+                              ? "Posters, backdrops and cast photos come from TMDB with the key set in the server's environment."
+                              : 'Posters, backdrops and cast photos come from TMDB with your own key.'}
                       </p>
                     </div>
                   </div>
@@ -460,7 +493,7 @@ export function SettingsPage() {
                         : 'bg-[#E25B13] text-white'
                     }`}
                   >
-                    {tmdbConfigured ? 'Key Configured' : 'Needs Key'}
+                    {tmdbBadge}
                   </span>
                 </div>
 
@@ -473,9 +506,13 @@ export function SettingsPage() {
                         <div className="flex items-center gap-2.5">
                           <KeyRound className="h-4 w-4 text-[#F0854C]" />
                           <div>
-                            <p className="text-[14px] font-medium text-white">TMDB API Key</p>
+                            <p className="text-[14px] font-medium text-white">
+                              Use your own TMDB key
+                            </p>
                             <p className="text-[12px] text-white/45">
-                              Used locally by your Caramel server to query themoviedb.org.
+                              {tmdbKeySource === 'none'
+                                ? 'Used locally by your Caramel server to query themoviedb.org.'
+                                : "Optional. Your key takes priority over Caramel's built-in key."}
                             </p>
                           </div>
                         </div>
@@ -493,9 +530,9 @@ export function SettingsPage() {
                             value={tmdbKey}
                             onChange={(e) => setTmdbKey(e.target.value)}
                             placeholder={
-                              tmdbConfigured
-                                ? 'Key configured — enter new key to replace or leave blank to clear'
-                                : 'eyJhbGciOiJIUzI1NiJ9… or v3 API key'
+                              tmdbKeySource === 'own'
+                                ? 'Your key is in use. Enter a new key to replace it'
+                                : 'TMDB API key (v3), optional'
                             }
                             className="w-full bg-transparent pr-8 font-mono text-[12.5px] text-white placeholder:text-white/28"
                           />
@@ -514,11 +551,21 @@ export function SettingsPage() {
                         </div>
                         <button
                           type="submit"
-                          disabled={updateMetadataSettings.isPending}
+                          disabled={updateMetadataSettings.isPending || !tmdbKey.trim()}
                           className="h-10 rounded-[20px] bg-white px-5 text-[13px] font-semibold text-[#141110] transition hover:bg-white/90 disabled:opacity-60"
                         >
                           {updateMetadataSettings.isPending ? 'Saving…' : 'Save Key'}
                         </button>
+                        {tmdbKeySource === 'own' && (
+                          <button
+                            type="button"
+                            onClick={handleClearTmdb}
+                            disabled={updateMetadataSettings.isPending}
+                            className="h-10 rounded-[20px] border border-white/14 bg-white/[0.04] px-4 text-[13px] font-medium text-white transition hover:bg-white/[0.09] disabled:opacity-60"
+                          >
+                            Remove my key
+                          </button>
+                        )}
                       </div>
                       {tmdbError && (
                         <p className="mt-2 text-[12px] text-[#FF6B5E]">{tmdbError}</p>
@@ -960,14 +1007,25 @@ export function SettingsPage() {
 
               <div>
                 <label className="block text-[12px] font-medium text-white/52">Folder Path</label>
-                <input
-                  type="text"
-                  required
-                  value={folderPath}
-                  onChange={(e) => setFolderPath(e.target.value)}
-                  placeholder="/Volumes/Media/Movies"
-                  className="mt-1.5 h-[44px] w-full rounded-[12px] border border-white/10 bg-white/[0.06] px-4 font-mono text-[13px] text-white placeholder:text-white/30"
-                />
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={folderPath}
+                    onChange={(e) => setFolderPath(e.target.value)}
+                    placeholder="/Volumes/Media/Movies"
+                    className="h-[44px] min-w-0 flex-1 rounded-[12px] border border-white/10 bg-white/[0.06] px-4 font-mono text-[13px] text-white placeholder:text-white/30"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void folderBrowse.browse()}
+                    disabled={folderBrowse.waitingForNative}
+                    className="flex h-[44px] shrink-0 items-center gap-1.5 rounded-[12px] border border-white/10 bg-white/[0.06] px-3.5 text-[13px] font-medium text-white/85 transition hover:bg-white/10 hover:text-white disabled:opacity-60"
+                  >
+                    <Folder className="h-4 w-4 text-[#F0854C]" />
+                    {folderBrowse.waitingForNative ? 'Choosing…' : 'Browse…'}
+                  </button>
+                </div>
               </div>
 
               <div className="flex justify-end gap-2.5 pt-2">
@@ -988,6 +1046,17 @@ export function SettingsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {folderBrowse.pickerOpen && (
+        <FolderPicker
+          initialPath={folderPath}
+          onClose={folderBrowse.closePicker}
+          onSelect={(picked) => {
+            setFolderPath(picked);
+            folderBrowse.closePicker();
+          }}
+        />
       )}
     </div>
   );

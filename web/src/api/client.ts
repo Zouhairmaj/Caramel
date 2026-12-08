@@ -6,21 +6,27 @@ import type {
   HeroItem,
   CreateLibraryPayload,
   CreateUserPayload,
+  DirectoryListing,
   LibraryFolder,
   MediaItem,
   MediaType,
   MetadataSettings,
   OnboardingPayload,
+  PosterWall,
+  ScanJobStatus,
   ServerStatus,
   SessionUser,
   SkipSegment,
   SubtitleCue,
+  VideoCount,
 } from './types';
 
 const API_BASE = '/api/v1';
 const CATALOG_LIMIT = 2000;
 const REQUEST_TIMEOUT_MS = 8000;
 const LONG_REQUEST_TIMEOUT_MS = 300_000;
+/** The server closes a forgotten system folder dialog after 5 minutes. */
+const NATIVE_DIALOG_TIMEOUT_MS = 330_000;
 const STORAGE_KEY_LIBRARIES = 'caramel.preview.libraries.v1';
 const STORAGE_KEY_STATUS = 'caramel.preview.status.v1';
 const STORAGE_KEY_PROGRESS = 'caramel.preview.progress.v1';
@@ -266,6 +272,20 @@ async function isOfflinePreview(): Promise<boolean> {
   }
 }
 
+/** Offline preview (no server): the onboarding scan is over at once. */
+const PREVIEW_SCAN_DONE: ScanJobStatus = {
+  state: 'done',
+  startedAt: null,
+  finishedAt: null,
+  totalFiles: 0,
+  processedFiles: 0,
+  matched: 0,
+  needsAttention: 0,
+  currentFile: null,
+  libraries: [],
+  recent: [],
+};
+
 export const caramelApi = {
   /** Current session user, `null` when signed out. The offline preview is always signed in. */
   async getSessionUser(): Promise<SessionUser | null> {
@@ -404,6 +424,69 @@ export const caramelApi = {
       if (!isUnavailableError(err)) throw err;
       const { MOCK_LIBRARIES } = await loadMockData();
       return readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
+    }
+  },
+
+  /** Folders on the server (roots when `path` is empty), for the folder picker. */
+  async listDirectories(path?: string): Promise<DirectoryListing> {
+    const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    return fetchJson<DirectoryListing>(`/filesystem/directories${query}`);
+  },
+
+  /** Whether "Browse…" can open the system folder dialog (browser on the server's computer). */
+  async nativeFolderPickerAvailable(): Promise<boolean> {
+    try {
+      const res = await fetchJson<{ available: boolean }>('/filesystem/native-picker');
+      return Boolean(res?.available);
+    } catch {
+      return false;
+    }
+  },
+
+  /** Opens Finder / Explorer on the server's computer; `null` when the user cancels. */
+  async openNativeFolderPicker(): Promise<string | null> {
+    const res = await fetchJson<{ path: string | null }>(
+      '/filesystem/native-picker',
+      { method: 'POST' },
+      NATIVE_DIALOG_TIMEOUT_MS,
+    );
+    return res?.path ?? null;
+  },
+
+  /** Welcome screen posters; none when the server is unreachable (preview). */
+  async getPosterWall(): Promise<PosterWall> {
+    try {
+      return await fetchJson<PosterWall>('/onboarding/posters', undefined, 40_000);
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      return { posters: [] };
+    }
+  },
+
+  async countVideos(path: string): Promise<VideoCount> {
+    return fetchJson<VideoCount>(
+      `/filesystem/video-count?path=${encodeURIComponent(path)}`,
+      undefined,
+      30_000,
+    );
+  },
+
+  /** Scan every library in the background; progress via {@link getScanStatus}. */
+  async startScanAll(): Promise<ScanJobStatus> {
+    try {
+      return await fetchJson<ScanJobStatus>('/libraries/scan', { method: 'POST' });
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return PREVIEW_SCAN_DONE;
+    }
+  },
+
+  async getScanStatus(): Promise<ScanJobStatus> {
+    try {
+      return await fetchJson<ScanJobStatus>('/libraries/scan');
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return PREVIEW_SCAN_DONE;
     }
   },
 

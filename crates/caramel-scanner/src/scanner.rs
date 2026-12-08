@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
 
@@ -47,6 +48,37 @@ pub struct ScanReport {
     pub errors: Vec<String>,
     /// Total wall-clock duration of the scan in milliseconds.
     pub duration_ms: u64,
+}
+
+/// Live counters of a running scan, read by the server to show progress (onboarding scan).
+///
+/// Every field only grows during one scan; reading them while the scan runs is cheap.
+#[derive(Debug, Default)]
+pub struct ScanProgress {
+    /// Supported video files found on disk (known once the folder walk is done).
+    pub total_files: AtomicUsize,
+    /// Files looked at so far: unchanged, probed, unrecognized or failed.
+    pub processed_files: AtomicUsize,
+    /// Video files whose names could not be read as a movie or an episode.
+    pub unrecognized_files: AtomicUsize,
+    /// Files that could not be probed.
+    pub failed_files: AtomicUsize,
+    /// Name of the last file being read (file name only, never the full path).
+    pub current_file: std::sync::Mutex<Option<String>>,
+}
+
+impl ScanProgress {
+    fn set_current(&self, path: &Path) {
+        if let Ok(mut current) = self.current_file.lock() {
+            *current = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        }
+    }
+
+    /// File name currently being read, if any.
+    #[must_use]
+    pub fn current(&self) -> Option<String> {
+        self.current_file.lock().ok().and_then(|c| c.clone())
+    }
 }
 
 const SKIPPED_WALK_DIRS: &[&str] = &[
@@ -106,6 +138,15 @@ enum ProbeOutcome {
 /// Perform a parallel incremental scan of `library`, persisting new/modified media into `db`
 /// and cleaning up vanished files and orphaned catalog entries.
 pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<ScanReport> {
+    scan_library_with_progress(db, library, None).await
+}
+
+/// [`scan_library`], updating `progress` as files are looked at.
+pub async fn scan_library_with_progress(
+    db: &Database,
+    library: &Library,
+    progress: Option<Arc<ScanProgress>>,
+) -> CaramelResult<ScanReport> {
     // One scan per library at a time: the watcher, the tray and HTTP routes can all trigger
     // scans, and two overlapping scans could create the same item twice or prune an item the
     // other one has created but not yet attached its file to.
@@ -141,6 +182,9 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
             .await
             .map_err(|err| CaramelError::Internal(format!("scanner walk task panicked: {err}")))?;
 
+    if let Some(p) = &progress {
+        p.total_files.store(discovered.len(), Ordering::Relaxed);
+    }
     let mut report = ScanReport {
         scanned_files: discovered.len(),
         errors: walk_errors,
@@ -159,6 +203,9 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
         if let Some(existing) = existing_files.get(&file.path_str) {
             if existing.size_bytes == file.size_bytes && existing.modified_at == file.modified_at {
                 report.skipped_unchanged += 1;
+                if let Some(p) = &progress {
+                    p.processed_files.fetch_add(1, Ordering::Relaxed);
+                }
                 let stored = external_subtitles.remove(&existing.id).unwrap_or_default();
                 let found: Vec<String> = file
                     .sidecars
@@ -199,10 +246,28 @@ pub async fn scan_library(db: &Database, library: &Library) -> CaramelResult<Sca
     // 4. Parse filenames & probe headers in parallel with rayon (skip when nothing changed)
     if !pending.is_empty() {
         let root_for_parse = root.clone();
+        let progress_for_probe = progress.clone();
         let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
             pending
                 .into_par_iter()
-                .map(|item| process_candidate(&root_for_parse, item))
+                .map(|item| {
+                    let Some(p) = progress_for_probe.as_deref() else {
+                        return process_candidate(&root_for_parse, item);
+                    };
+                    p.set_current(&item.file.path);
+                    let outcome = process_candidate(&root_for_parse, item);
+                    match &outcome {
+                        ProbeOutcome::Unrecognized(_) => {
+                            p.unrecognized_files.fetch_add(1, Ordering::Relaxed);
+                        }
+                        ProbeOutcome::Error(_) => {
+                            p.failed_files.fetch_add(1, Ordering::Relaxed);
+                        }
+                        ProbeOutcome::Ready(_) => {}
+                    }
+                    p.processed_files.fetch_add(1, Ordering::Relaxed);
+                    outcome
+                })
                 .collect()
         })
         .await
@@ -302,12 +367,9 @@ pub fn library_scan_lock(library_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
     Arc::clone(locks.entry(library_id).or_default())
 }
 
-fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
-    let mut files = Vec::new();
-    let mut subtitles = Vec::new();
-    let mut errors = Vec::new();
-
-    let walker = WalkDir::new(root).skip_hidden(true).process_read_dir(
+/// The folder walk the scanner uses: hidden folders, NAS system folders and extras skipped.
+fn library_walker(root: &Path) -> WalkDir {
+    WalkDir::new(root).skip_hidden(true).process_read_dir(
         |_depth, _path, _read_dir_state, children| {
             children.retain(|entry_res| match entry_res {
                 Ok(entry) if entry.file_type.is_dir() => {
@@ -317,7 +379,37 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
                 _ => true,
             });
         },
-    );
+    )
+}
+
+/// Count the video files a scan of `root` would look at, stopping at `limit` files or at
+/// `deadline`.
+///
+/// Returns the count and whether it stopped early. Blocking: call it from `spawn_blocking`.
+/// Reads folder entries only (no file is opened).
+#[must_use]
+pub fn count_video_files(root: &Path, limit: usize, deadline: Option<Instant>) -> (usize, bool) {
+    let mut count = 0usize;
+    for entry in library_walker(root).into_iter().flatten() {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return (count, true);
+        }
+        if entry.file_type.is_file() && is_supported_video(&entry.path()) {
+            count += 1;
+            if count >= limit {
+                return (count, true);
+            }
+        }
+    }
+    (count, false)
+}
+
+fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut subtitles = Vec::new();
+    let mut errors = Vec::new();
+
+    let walker = library_walker(root);
 
     for entry_res in walker {
         let entry = match entry_res {

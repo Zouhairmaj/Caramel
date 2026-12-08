@@ -141,6 +141,16 @@ describe('compareByReleaseDateDesc', () => {
       'No Date',
     ]);
   });
+
+  it('groups by the year shown on the card even if the date disagrees', () => {
+    const items = [item('Early 2010', 2010, '2010-01-05'), item('Late Dated', 2010, '2009-12-18')];
+    items.push(item('Mid 2009', 2009, '2009-06-01'));
+    expect(items.sort(compareByReleaseDateDesc).map((i) => i.title)).toEqual([
+      'Early 2010',
+      'Late Dated',
+      'Mid 2009',
+    ]);
+  });
 });
 
 describe('subtitleTrackLabel', () => {

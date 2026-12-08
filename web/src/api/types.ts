@@ -214,8 +214,13 @@ export interface CreateLibraryPayload {
   path: string;
 }
 
+/** Where the TMDB key in use comes from (the key itself is never sent to the browser). */
+export type TmdbKeySource = 'own' | 'environment' | 'builtIn' | 'none';
+
 export interface MetadataSettings {
   tmdbConfigured: boolean;
+  /** Absent on servers older than v0.3.0. */
+  tmdbKeySource?: TmdbKeySource;
   /** Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (on by default). */
   onlineSkipTimes?: boolean;
 }
@@ -288,4 +293,65 @@ export function formatRemaining(durationSeconds: number, progressSeconds: number
 /** One slide of the home hero carousel (`GET /home/featured`). */
 export interface HeroItem extends MediaItem {
   resume?: HeroResume;
+}
+
+/** One folder on the Caramel server, offered by the folder picker. */
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+}
+
+/** `GET /api/v1/filesystem/directories`: the roots (path null) or the subfolders of a folder. */
+export interface DirectoryListing {
+  path: string | null;
+  parent: string | null;
+  directories: DirectoryEntry[];
+  truncated: boolean;
+}
+
+/** One poster of the welcome screen wall (`GET /api/v1/onboarding/posters`). */
+export interface WallPoster {
+  title: string;
+  url: string;
+  /** One of the titles always shown, placed in the first visible slots. */
+  fixed: boolean;
+}
+
+export interface PosterWall {
+  /** Empty without a TMDB key or Internet: cards in Caramel colours are shown instead. */
+  posters: WallPoster[];
+}
+
+/** `GET /api/v1/filesystem/video-count` */
+export interface VideoCount {
+  path: string;
+  count: number;
+  /** Counting stopped early (huge folder): `count` is a minimum. */
+  truncated: boolean;
+}
+
+export type LibraryScanState = 'pending' | 'scanning' | 'metadata' | 'done' | 'failed';
+
+export interface LibraryScanStatus {
+  id: string;
+  name: string;
+  path: string;
+  state: LibraryScanState;
+  totalFiles: number;
+  processedFiles: number;
+  error: string | null;
+}
+
+/** Background scan of every library (`/api/v1/libraries/scan`). */
+export interface ScanJobStatus {
+  state: 'idle' | 'running' | 'done';
+  startedAt: string | null;
+  finishedAt: string | null;
+  totalFiles: number;
+  processedFiles: number;
+  matched: number;
+  needsAttention: number;
+  currentFile: string | null;
+  libraries: LibraryScanStatus[];
+  recent: { id: string; title: string; posterUrl: string | null }[];
 }
