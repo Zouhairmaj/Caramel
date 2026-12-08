@@ -201,7 +201,8 @@
 
     const panel = document.getElementById('panel');
     panel.innerHTML = h.join('');
-    requestAnimationFrame(() => send({ action: 'resize', height: Math.ceil(panel.getBoundingClientRect().height) }));
+    // Not requestAnimationFrame: it never fires while the window is hidden.
+    setTimeout(() => send({ action: 'resize', height: Math.ceil(panel.getBoundingClientRect().height) }), 0);
   }
 
   document.addEventListener('click', (e) => {

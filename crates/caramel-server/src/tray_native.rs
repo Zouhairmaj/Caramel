@@ -18,7 +18,8 @@ use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{Window, WindowBuilder};
 use tracing::{error, info, warn};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use wry::{WebView, WebViewBuilder};
 
 use crate::tray::{
@@ -39,6 +40,8 @@ const PLAYING_WINDOW_SECS: i64 = 45;
 const SPIN_FRAME: Duration = Duration::from_millis(110);
 /// Gap between the icon and the panel, in logical pixels.
 const PANEL_GAP: f64 = 6.0;
+/// Height used until the page reports its own (logical pixels).
+const DEFAULT_PANEL_HEIGHT: f64 = 420.0;
 
 /// Data gathered off the main thread.
 #[derive(Debug)]
@@ -111,7 +114,20 @@ pub fn run(
     } else {
         builder.with_icon_templated(first_icon)
     };
+    // Right click: a plain native menu, so there is always something to use even if the
+    // drawn panel (left click) cannot be shown.
+    let fallback_menu = Menu::new();
+    fallback_menu
+        .append_items(&[
+            &MenuItem::with_id("open_ui", "Open Caramel", true, None),
+            &MenuItem::with_id("scan_all", "Scan All Libraries", true, None),
+            &MenuItem::with_id("show_logs", "Show Logs", true, None),
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id("quit", "Quit Caramel", true, None),
+        ])
+        .map_err(|err| TrayError::Init(format!("failed to build the fallback menu: {err}")))?;
     let tray = builder
+        .with_menu(Box::new(fallback_menu))
         .with_menu_on_left_click(false)
         .build()
         .map_err(|err| TrayError::Init(format!("failed to create tray icon: {err}")))?;
@@ -119,6 +135,14 @@ pub fn run(
     let proxy = event_loop.create_proxy();
     TrayIconEvent::set_event_handler(Some(move |event| {
         let _ = proxy.send_event(UserEvent::Tray(event));
+    }));
+    let menu_proxy = event_loop.create_proxy();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let raw = format!(r#"{{"action":"{}"}}"#, event.id().0);
+        if let Some(action) = PanelAction::parse(&raw) {
+            info!(item = %event.id().0, "fallback menu item chosen");
+            let _ = menu_proxy.send_event(UserEvent::Panel(action));
+        }
     }));
 
     let db = server.as_ref().map(|s| s.db.clone());
@@ -165,7 +189,6 @@ pub fn run(
     let mut closed_at: Option<Instant> = None;
     let mut spin_frame = 0usize;
     let mut shown_icon = state.icon();
-    let mut first_refresh = true;
     let mut tray_slot = Some(tray);
 
     info!(url = %web_url, "Caramel menu bar app active");
@@ -186,15 +209,6 @@ pub fn run(
                 state.now_playing = snap.now_playing;
                 state.local_url = snap.local_url;
                 state.offline = snap.offline;
-                if first_refresh {
-                    first_refresh = false;
-                    // First launch: the panel opens by itself with the setup steps.
-                    if state.first_run
-                        && let Some(rect) = tray_slot.as_ref().and_then(TrayIcon::rect)
-                    {
-                        panel = open_panel(target, &proxy, rect, windows, &state);
-                    }
-                }
                 push_state(panel.as_ref(), &state);
             }
             Event::UserEvent(UserEvent::ScanProgress {
@@ -217,7 +231,7 @@ pub fn run(
             }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
                 rect,
-                button: MouseButton::Left | MouseButton::Right,
+                button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
             })) => {
@@ -243,8 +257,12 @@ pub fn run(
                 }
             }
             Event::UserEvent(UserEvent::Panel(action)) => match action {
-                PanelAction::Ready => push_state(panel.as_ref(), &state),
+                PanelAction::Ready => {
+                    info!("menu bar panel page loaded");
+                    push_state(panel.as_ref(), &state);
+                }
                 PanelAction::Resize { height } => {
+                    info!(height, "menu bar panel measured");
                     if let Some(p) = panel.as_mut() {
                         place_panel(p, height, windows);
                     }
@@ -420,7 +438,7 @@ fn open_panel(
         .with_resizable(false)
         .with_always_on_top(true)
         .with_visible(false)
-        .with_inner_size(LogicalSize::new(PANEL_WIDTH, 420.0));
+        .with_inner_size(LogicalSize::new(PANEL_WIDTH, DEFAULT_PANEL_HEIGHT));
     #[cfg(target_os = "windows")]
     let builder = {
         use tao::platform::windows::WindowBuilderExtWindows;
@@ -440,6 +458,7 @@ fn open_panel(
             return None;
         }
     };
+    info!("menu bar panel window created");
 
     let ipc_proxy = proxy.clone();
     let html = panel_page(state, windows);
@@ -460,12 +479,18 @@ fn open_panel(
         }
     };
 
-    Some(Panel {
+    info!("menu bar panel webview created");
+
+    let mut panel = Panel {
         window,
         webview,
         anchor,
         shown: false,
-    })
+    };
+    // Show it at once: a hidden WebKit view may never draw or report its height, which
+    // would keep the panel invisible. The page's own measure resizes it right after.
+    place_panel(&mut panel, DEFAULT_PANEL_HEIGHT, windows);
+    Some(panel)
 }
 
 /// Size the panel to its content and put it under (macOS) or above (Windows) the icon,
@@ -502,6 +527,7 @@ fn place_panel(panel: &mut Panel, height: f64, windows: bool) {
         panel.shown = true;
         panel.window.set_visible(true);
         panel.window.set_focus();
+        info!(x, y, height, scale, "menu bar panel shown");
     }
 }
 
