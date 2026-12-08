@@ -194,11 +194,26 @@ pub fn run(
     let mut tray_slot = Some(tray);
 
     info!(url = %web_url, "Caramel menu bar app active");
+    // CARAMEL_TRAY_OPEN_PANEL=1 opens the panel at launch, without a click: used by the
+    // Windows CI job that captures the real panel on a GitHub Windows machine.
+    let open_at_launch = std::env::var("CARAMEL_TRAY_OPEN_PANEL").ok().as_deref() == Some("1");
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
+            Event::NewEvents(StartCause::Init) if open_at_launch => {
+                let rect = tray_slot
+                    .as_ref()
+                    .and_then(tray_icon::TrayIcon::rect)
+                    .unwrap_or_default();
+                info!(
+                    x = rect.position.x,
+                    y = rect.position.y,
+                    "opening the panel at launch"
+                );
+                panel = open_panel(target, &proxy, rect, windows, &state);
+            }
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 spin_frame = spin_frame.wrapping_add(1);
             }
