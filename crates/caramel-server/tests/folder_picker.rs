@@ -225,3 +225,38 @@ async fn native_dialog_only_for_this_computer() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{peer} {host}");
     }
 }
+
+/// First-time setup (CAR-153): whoever completes it becomes admin, so never from the Internet.
+#[tokio::test]
+async fn onboarding_only_from_home_network() {
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+
+    let db = Database::connect_in_memory().await.unwrap();
+    let app = build_router(AppState::for_tests(db));
+    let body = json!({ "username": "zouhair", "password": "admin-password-1" }).to_string();
+    let post = |peer: &'static str, forwarded: bool| {
+        let app = app.clone();
+        let body = body.clone();
+        async move {
+            let mut builder = Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/onboarding")
+                .header(header::CONTENT_TYPE, "application/json")
+                .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+            if forwarded {
+                builder = builder.header("x-forwarded-for", "203.0.113.9");
+            }
+            app.oneshot(builder.body(Body::from(body)).unwrap())
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+
+    assert_eq!(post("203.0.113.9:5000", false).await, StatusCode::FORBIDDEN);
+    // Tailscale Funnel / reverse proxy: loopback peer carrying a remote visitor.
+    assert_eq!(post("127.0.0.1:5000", true).await, StatusCode::FORBIDDEN);
+    // A phone or PC at home.
+    assert_eq!(post("192.168.31.20:5000", false).await, StatusCode::CREATED);
+}
