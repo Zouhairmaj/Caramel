@@ -29,6 +29,8 @@ caramel-streamer = { path = "../caramel-streamer" }
 chrono.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+# Network interfaces, to show the home network address when a VPN holds the default route.
+if-addrs = "0.16.0"
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
