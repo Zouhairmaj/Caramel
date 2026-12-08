@@ -57,8 +57,8 @@ command -v curl >/dev/null 2>&1 || fail "curl is required."
 command -v ditto >/dev/null 2>&1 || fail "ditto is required (part of macOS)."
 
 MACOS_MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
-if [ "$MACOS_MAJOR" -lt 11 ]; then
-  fail "Caramel needs macOS 11 Big Sur or later (this Mac runs $(sw_vers -productVersion))."
+if [ "$MACOS_MAJOR" -lt 12 ]; then
+  fail "Caramel needs macOS 12 Monterey or later (this Mac runs $(sw_vers -productVersion))."
 fi
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/caramel-install.XXXXXX")"
