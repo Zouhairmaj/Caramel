@@ -29,11 +29,37 @@ export interface EmbeddedFont {
   url: string;
 }
 
+/** JASSUB's weight names (`worker/util.ts` WEIGHT_MAP), which it appends to a family to find a face. */
+const WEIGHT_WORDS: [RegExp, string][] = [
+  [/(extra|ultra)light/, 'extralight'],
+  [/(semi|demi)bold/, 'semibold'],
+  [/(extra|ultra)bold/, 'extrabold'],
+  [/ultrablack/, 'ultrablack'],
+  [/(black|heavy)/, 'black'],
+  [/thin|hairline/, 'thin'],
+  [/light/, 'light'],
+  [/medium/, 'medium'],
+  [/bold/, 'bold'],
+];
+
+/** Weight name and slant of a font's subfamily (`Bold Italic` → `bold`, italic). */
+export function parseSubfamily(subfamily: string | null | undefined): {
+  weight: string;
+  italic: boolean;
+} {
+  const s = (subfamily ?? '').toLowerCase().replace(/[\s_-]+/g, '');
+  const italic = /italic|oblique|slanted/.test(s);
+  const weight = WEIGHT_WORDS.find(([re]) => re.test(s))?.[1] ?? 'regular';
+  return { weight, italic };
+}
+
 /**
- * JASSUB font options for a file's attachments. Fonts with a known family go to
- * `availableFonts`, so libass downloads only the ones the script really uses (an anime
- * release can carry dozens of megabytes of fonts). Fonts without a readable family name are
- * loaded up front, since libass could not ask for them by name.
+ * JASSUB font options for a file's attachments. Upright faces go to `availableFonts`, so libass
+ * downloads only the ones the script really uses (an anime release can carry dozens of
+ * megabytes of fonts). JASSUB looks a face up as `"<family> <weight>"`, then `"<family>"`: each
+ * family also gets a plain key, on its regular face or else its first face, so a family shipped
+ * only as Medium or Italic is still found. JASSUB never asks for italic faces by name, so those
+ * (and fonts without a readable family) are loaded up front; otherwise libass would fake the slant.
  */
 export function jassubFontOptions(fonts: EmbeddedFont[]): {
   fonts: string[];
@@ -41,18 +67,29 @@ export function jassubFontOptions(fonts: EmbeddedFont[]): {
 } {
   const eager: string[] = [];
   const available: Record<string, string> = {};
+  const plain = new Map<string, { url: string; rank: number }>();
   for (const font of fonts) {
-    const family = font.family?.trim();
+    const family = font.family?.trim().toLowerCase();
     if (!family) {
       eager.push(font.url);
       continue;
     }
-    const sub = font.subfamily?.trim();
-    const key = (
-      sub && !/^(regular|normal|book|roman)$/i.test(sub) ? `${family} ${sub}` : family
-    ).toLowerCase();
-    // First one wins: a duplicate attachment must not replace the regular face.
+    const { weight, italic } = parseSubfamily(font.subfamily);
+    // Plain family key: regular upright first, then any upright face, then an italic one.
+    const rank = italic ? 2 : weight === 'regular' ? 0 : 1;
+    const best = plain.get(family);
+    if (!best || rank < best.rank) plain.set(family, { url: font.url, rank });
+    if (italic) {
+      eager.push(font.url);
+      continue;
+    }
+    const key = `${family} ${weight}`;
+    // First one wins: a duplicate attachment must not replace the face already listed.
     if (!(key in available)) available[key] = font.url;
+  }
+  for (const [family, { url, rank }] of plain) {
+    if (!(family in available) && rank < 2) available[family] = url;
+    // A family with only italic faces is already loaded up front.
   }
   return { fonts: eager, availableFonts: available };
 }

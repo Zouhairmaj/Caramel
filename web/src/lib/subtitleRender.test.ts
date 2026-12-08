@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   activePgsCues,
   jassubFontOptions,
+  parseSubfamily,
   pgsCueKey,
   pgsCueRect,
   subtitleRenderKind,
@@ -32,23 +33,61 @@ describe('jassubFontOptions', () => {
     url: `/api/v1/media/m/fonts/${index}`,
   });
 
-  it('loads named fonts on demand and unnamed ones up front', () => {
+  it('loads upright faces on demand under JASSUB weight names', () => {
     const out = jassubFontOptions([
       font(0, 'Gandhi Sans', 'Regular'),
       font(1, 'Gandhi Sans', 'Bold'),
-      font(2),
-      font(3, '  '),
+      font(2, 'Gandhi Sans', 'Semi Bold'),
+      font(3),
+      font(4, '  '),
     ]);
     expect(out.availableFonts).toEqual({
-      'gandhi sans': '/api/v1/media/m/fonts/0',
+      'gandhi sans regular': '/api/v1/media/m/fonts/0',
       'gandhi sans bold': '/api/v1/media/m/fonts/1',
+      'gandhi sans semibold': '/api/v1/media/m/fonts/2',
+      'gandhi sans': '/api/v1/media/m/fonts/0',
     });
-    expect(out.fonts).toEqual(['/api/v1/media/m/fonts/2', '/api/v1/media/m/fonts/3']);
+    expect(out.fonts).toEqual(['/api/v1/media/m/fonts/3', '/api/v1/media/m/fonts/4']);
+  });
+
+  it('finds a family shipped without a regular face', () => {
+    const out = jassubFontOptions([font(0, 'FansubFont', 'Medium')]);
+    expect(out.availableFonts).toEqual({
+      'fansubfont medium': '/api/v1/media/m/fonts/0',
+      fansubfont: '/api/v1/media/m/fonts/0',
+    });
+  });
+
+  it('loads italic faces up front, since JASSUB never asks for them by name', () => {
+    const out = jassubFontOptions([
+      font(0, 'Serif', 'Book'),
+      font(1, 'Serif', 'Bold Italic'),
+      font(2, 'OnlyItalic', 'Italic'),
+    ]);
+    expect(out.fonts).toEqual(['/api/v1/media/m/fonts/1', '/api/v1/media/m/fonts/2']);
+    expect(out.availableFonts).toEqual({
+      'serif regular': '/api/v1/media/m/fonts/0',
+      serif: '/api/v1/media/m/fonts/0',
+    });
   });
 
   it('keeps the first font of a family when an attachment is repeated', () => {
     const out = jassubFontOptions([font(0, 'Arial'), font(1, 'arial', 'Normal')]);
-    expect(out.availableFonts).toEqual({ arial: '/api/v1/media/m/fonts/0' });
+    expect(out.availableFonts).toEqual({
+      'arial regular': '/api/v1/media/m/fonts/0',
+      arial: '/api/v1/media/m/fonts/0',
+    });
+  });
+});
+
+describe('parseSubfamily', () => {
+  it('maps subfamily names to JASSUB weights and slant', () => {
+    expect(parseSubfamily('Bold Italic')).toEqual({ weight: 'bold', italic: true });
+    expect(parseSubfamily('ExtraBold')).toEqual({ weight: 'extrabold', italic: false });
+    expect(parseSubfamily('Demi-Bold')).toEqual({ weight: 'semibold', italic: false });
+    expect(parseSubfamily('Heavy Oblique')).toEqual({ weight: 'black', italic: true });
+    expect(parseSubfamily('Book')).toEqual({ weight: 'regular', italic: false });
+    expect(parseSubfamily(undefined)).toEqual({ weight: 'regular', italic: false });
   });
 });
 

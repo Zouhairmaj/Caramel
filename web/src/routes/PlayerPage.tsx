@@ -249,7 +249,12 @@ export function PlayerPage() {
     subtitleKind === 'ass' && subtitleTrack && !assFallbackIds.has(subtitleTrack.id)
       ? subtitleTrack.id
       : undefined;
-  const pgsSubtitleId = subtitleKind === 'pgs' ? subtitleTrack?.id : undefined;
+  // PGS tracks the server could not deliver: hidden, and marked as such in the track menu.
+  const [failedSubIds, setFailedSubIds] = useState<ReadonlySet<string>>(() => new Set());
+  const pgsSubtitleId =
+    subtitleKind === 'pgs' && subtitleTrack && !failedSubIds.has(subtitleTrack.id)
+      ? subtitleTrack.id
+      : undefined;
   const textSubtitleId =
     subtitleTrack &&
     subtitleTrack.id !== 'off' &&
@@ -515,6 +520,7 @@ export function PlayerPage() {
           mediaId={playable.id}
           trackId={pgsSubtitleId}
           offsetSeconds={subOffset}
+          onFailure={() => setFailedSubIds((ids) => new Set(ids).add(pgsSubtitleId))}
         />
       )}
 
@@ -691,6 +697,9 @@ export function PlayerPage() {
                     >
                       <span className="truncate">
                         {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
+                        {failedSubIds.has(track.id) && (
+                          <span className="text-white/40"> · could not be loaded</span>
+                        )}
                         {track.id !== 'off' && subtitleRenderKind(track.format) === 'none' && (
                           <span className="text-white/40">
                             {' '}

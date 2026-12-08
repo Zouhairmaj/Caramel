@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import { caramelApi } from '@/api/client';
+import { ApiHttpError, caramelApi } from '@/api/client';
 import {
   activePgsCues,
   jassubFontOptions,
@@ -31,7 +31,7 @@ interface Props {
  */
 export function AssSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFailure }: Props) {
   const layerRef = useRef<HTMLDivElement>(null);
-  const instanceRef = useRef<{ timeOffset: number } | null>(null);
+  const instanceRef = useRef<{ timeOffset: number; resize: (force?: boolean) => Promise<void> } | null>(null);
   const offsetRef = useRef(offsetSeconds);
   offsetRef.current = offsetSeconds;
   const onFailureRef = useRef(onFailure);
@@ -42,7 +42,7 @@ export function AssSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFail
     const layer = layerRef.current;
     if (!video || !layer) return;
     let cancelled = false;
-    let instance: { destroy: () => Promise<void>; timeOffset: number } | null = null;
+    let instance: InstanceType<typeof import('jassub').default> | null = null;
 
     void (async () => {
       try {
@@ -83,7 +83,11 @@ export function AssSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFail
   }, [videoRef, mediaId, trackId]);
 
   useEffect(() => {
-    if (instanceRef.current) instanceRef.current.timeOffset = -offsetSeconds;
+    const instance = instanceRef.current;
+    if (!instance) return;
+    instance.timeOffset = -offsetSeconds;
+    // JASSUB redraws on video frames only: repaint now so a paused picture follows the offset.
+    void instance.resize(true).catch(() => undefined);
   }, [offsetSeconds]);
 
   return <div ref={layerRef} className="pointer-events-none absolute inset-0" aria-hidden="true" />;
@@ -99,10 +103,30 @@ async function decodeBitmap(pngBase64: string): Promise<ImageBitmap> {
   return createImageBitmap(new Blob([bytes], { type: 'image/png' }));
 }
 
+/** Wait before asking again for a window whose request failed for a passing reason. */
+const PGS_RETRY_MS = 5_000;
+/** Consecutive failed windows after which the track is reported as broken. */
+const PGS_MAX_FAILURES = 3;
+
+/** A track the server says it cannot decode: asking again will not help. */
+function isPermanentPgsError(err: unknown): boolean {
+  return err instanceof ApiHttpError && [400, 403, 415].includes(err.status);
+}
+
+/** Load order: the window on screen first, then the next one, then the rest. */
+function loadOrder(wanted: number[], current: number): number[] {
+  return [...wanted].sort((a, b) => {
+    const rank = (w: number) => (w === current ? 0 : w === current + 1 ? 1 : 2 + Math.abs(w - current));
+    return rank(a) - rank(b);
+  });
+}
+
 /**
  * Blu-ray PGS subtitles: the server decodes each composition to a PNG, this draws the ones on
- * screen onto a canvas laid over the picture (letterbox bars excluded), redrawn only when the
- * set of visible bitmaps or the player size changes.
+ * screen onto a canvas laid over the picture (letterbox bars excluded). It redraws only when
+ * the visible bitmaps, the player size or the picture size change, and runs a frame loop only
+ * while the video plays. Requests for windows no longer needed are cancelled, so scrubbing does
+ * not pile decode jobs up on the server.
  */
 export function PgsSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFailure }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -110,7 +134,7 @@ export function PgsSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFail
   offsetRef.current = offsetSeconds;
   const onFailureRef = useRef(onFailure);
   onFailureRef.current = onFailure;
-  const redrawRef = useRef<() => void>(() => undefined);
+  const refreshRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -121,23 +145,37 @@ export function PgsSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFail
     let cancelled = false;
     let failures = 0;
     const windows = new Map<number, LoadedCue[]>();
-    const loading = new Set<number>();
+    const inFlight = new Map<number, AbortController>();
+    const retryAfter = new Map<number, number>();
     let drawnSignature = '';
     let frame = 0;
 
+    /** Subtitle time on screen now: the sync offset shifts which cues (and windows) are due. */
+    const subtitleTimeMs = () => video.currentTime * 1000 - offsetRef.current * 1000;
+
     const ensureWindows = () => {
-      const wanted = windowsAround(video.currentTime * 1000, PGS_WINDOW_MS);
-      // Free bitmaps far from the playhead (a seek across the film keeps memory flat).
+      const timeMs = subtitleTimeMs();
+      const wanted = windowsAround(timeMs, PGS_WINDOW_MS);
+      // Free bitmaps far from the playhead (a seek across the film keeps memory flat) and
+      // cancel requests that are no longer needed.
       for (const [w, cues] of windows) {
         if (wanted.includes(w)) continue;
         for (const cue of cues) cue.bitmap?.close();
         windows.delete(w);
       }
-      for (const w of wanted) {
-        if (windows.has(w) || loading.has(w)) continue;
-        loading.add(w);
+      for (const [w, controller] of inFlight) {
+        if (wanted.includes(w)) continue;
+        controller.abort();
+        inFlight.delete(w);
+      }
+      const current = Math.max(0, Math.floor(timeMs / PGS_WINDOW_MS));
+      for (const w of loadOrder(wanted, current)) {
+        if (windows.has(w) || inFlight.has(w)) continue;
+        if ((retryAfter.get(w) ?? 0) > Date.now()) continue;
+        const controller = new AbortController();
+        inFlight.set(w, controller);
         caramelApi
-          .getPgsCues(mediaId, trackId, w * PGS_WINDOW_MS, (w + 1) * PGS_WINDOW_MS)
+          .getPgsCues(mediaId, trackId, w * PGS_WINDOW_MS, (w + 1) * PGS_WINDOW_MS, controller.signal)
           .then(async (cues) => {
             const loaded: LoadedCue[] = await Promise.all(
               cues.map(async (cue) => ({
@@ -147,20 +185,28 @@ export function PgsSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFail
                 pngBase64: '',
               })),
             );
-            if (cancelled || !windowsAround(video.currentTime * 1000, PGS_WINDOW_MS).includes(w)) {
+            if (cancelled || controller.signal.aborted) {
               for (const cue of loaded) cue.bitmap?.close();
               return;
             }
+            failures = 0;
+            retryAfter.delete(w);
             windows.set(w, loaded);
-            drawnSignature = '';
+            draw();
           })
-          .catch(() => {
-            // Kept as an empty window: no request storm on every frame for a broken track.
-            windows.set(w, []);
+          .catch((err: unknown) => {
+            if (cancelled || controller.signal.aborted) return;
+            if (isPermanentPgsError(err)) {
+              windows.set(w, []); // never asked again for this playback
+            } else {
+              retryAfter.set(w, Date.now() + PGS_RETRY_MS); // a slow NAS or a network blip
+            }
             failures += 1;
-            if (failures === 3) onFailureRef.current?.();
+            if (failures === PGS_MAX_FAILURES) onFailureRef.current?.();
           })
-          .finally(() => loading.delete(w));
+          .finally(() => {
+            if (inFlight.get(w) === controller) inFlight.delete(w);
+          });
       }
     };
 
@@ -176,14 +222,17 @@ export function PgsSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFail
         canvas.height = pixelHeight;
       }
 
-      const timeMs = video.currentTime * 1000;
       const seen = new Set<string>();
-      const active = activePgsCues(
-        Array.from(windows.values()).flat(),
-        timeMs,
-        offsetRef.current * 1000,
-      ).filter((cue) => cue.bitmap && !seen.has(cue.key) && seen.add(cue.key));
-      const signature = active.map((c) => c.key).join('|');
+      const active: LoadedCue[] = [];
+      for (const cues of windows.values()) {
+        for (const cue of activePgsCues(cues, subtitleTimeMs())) {
+          if (!cue.bitmap || seen.has(cue.key)) continue;
+          seen.add(cue.key);
+          active.push(cue);
+        }
+      }
+      // The picture size is part of it: bitmaps drawn before metadata must move once it arrives.
+      const signature = `${video.videoWidth}x${video.videoHeight}|${active.map((c) => c.key).join('|')}`;
       if (!resized && signature === drawnSignature) return;
       drawnSignature = signature;
 
@@ -196,34 +245,51 @@ export function PgsSubtitles({ videoRef, mediaId, trackId, offsetSeconds, onFail
         ctx.drawImage(cue.bitmap as ImageBitmap, r.x, r.y, r.width, r.height);
       }
     };
-    redrawRef.current = () => {
-      drawnSignature = '\u0000';
-      draw();
-    };
 
     const loop = () => {
       draw();
-      frame = requestAnimationFrame(loop);
+      frame = video.paused || video.ended ? 0 : requestAnimationFrame(loop);
     };
-    ensureWindows();
-    loop();
+    const start = () => {
+      if (!frame) loop();
+    };
+    const refresh = () => {
+      ensureWindows();
+      draw();
+    };
+    refreshRef.current = refresh;
+
+    const resizeObserver = new ResizeObserver(() => draw());
+    resizeObserver.observe(canvas);
+    video.addEventListener('play', start);
     video.addEventListener('timeupdate', ensureWindows);
-    video.addEventListener('seeking', ensureWindows);
+    video.addEventListener('seeking', refresh);
+    video.addEventListener('seeked', refresh);
+    video.addEventListener('loadedmetadata', draw);
+    video.addEventListener('resize', draw);
+    refresh();
+    start();
 
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
+      video.removeEventListener('play', start);
       video.removeEventListener('timeupdate', ensureWindows);
-      video.removeEventListener('seeking', ensureWindows);
+      video.removeEventListener('seeking', refresh);
+      video.removeEventListener('seeked', refresh);
+      video.removeEventListener('loadedmetadata', draw);
+      video.removeEventListener('resize', draw);
+      for (const controller of inFlight.values()) controller.abort();
       for (const cues of windows.values()) for (const cue of cues) cue.bitmap?.close();
       windows.clear();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      redrawRef.current = () => undefined;
+      refreshRef.current = () => undefined;
     };
   }, [videoRef, mediaId, trackId]);
 
   useEffect(() => {
-    redrawRef.current();
+    refreshRef.current();
   }, [offsetSeconds]);
 
   return (

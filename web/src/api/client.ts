@@ -114,6 +114,11 @@ async function fetchJson<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  // A caller's own signal (e.g. a subtitle window no longer needed) cancels the request too.
+  const callerSignal = init?.signal;
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal?.aborted) controller.abort();
+  else callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 
   try {
     let response: Response;
@@ -180,6 +185,7 @@ async function fetchJson<T>(
     return JSON.parse(text) as T;
   } finally {
     window.clearTimeout(timeout);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
   }
 }
 
@@ -567,11 +573,12 @@ export const caramelApi = {
     trackId: string,
     startMs: number,
     endMs: number,
+    signal?: AbortSignal,
   ): Promise<PgsCue[]> {
     const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
     return fetchJson<PgsCue[]>(
       `/media/${encodeURIComponent(mediaId)}/subtitles/${encodeURIComponent(trackId)}/pgs?${query}`,
-      undefined,
+      { signal },
       60_000,
     );
   },
