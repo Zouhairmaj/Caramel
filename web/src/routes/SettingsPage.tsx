@@ -168,6 +168,8 @@ export function SettingsPage() {
 
   const handleSaveTmdb = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Removing the key has its own button: a blank save must not delete it by surprise.
+    if (!tmdbKey.trim()) return;
     setTmdbError(null);
     setTmdbSaved(false);
     try {
@@ -478,7 +480,9 @@ export function SettingsPage() {
                           ? 'Add a TMDB API key to fetch posters, backdrops and cast photos automatically.'
                           : tmdbKeySource === 'builtIn'
                             ? "Posters, backdrops and cast photos come from TMDB with Caramel's built-in key. Nothing to set up."
-                            : 'Posters, backdrops and cast photos come from TMDB with your own key.'}
+                            : tmdbKeySource === 'environment'
+                              ? "Posters, backdrops and cast photos come from TMDB with the key set in the server's environment."
+                              : 'Posters, backdrops and cast photos come from TMDB with your own key.'}
                       </p>
                     </div>
                   </div>
@@ -547,7 +551,7 @@ export function SettingsPage() {
                         </div>
                         <button
                           type="submit"
-                          disabled={updateMetadataSettings.isPending}
+                          disabled={updateMetadataSettings.isPending || !tmdbKey.trim()}
                           className="h-10 rounded-[20px] bg-white px-5 text-[13px] font-semibold text-[#141110] transition hover:bg-white/90 disabled:opacity-60"
                         >
                           {updateMetadataSettings.isPending ? 'Saving…' : 'Save Key'}
