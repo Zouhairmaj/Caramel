@@ -3,6 +3,7 @@ import { Eye, EyeOff, Folder } from 'lucide-react';
 import { useState } from 'react';
 import { useCompleteOnboarding } from '@/api/queries';
 import { CaramelLogo } from '@/components/BrandMarks';
+import { FolderPicker } from '@/components/FolderPicker';
 
 export function OnboardingPage() {
   const navigate = useNavigate();
@@ -12,6 +13,7 @@ export function OnboardingPage() {
   const [password, setPassword] = useState('caramel-local');
   const [showPassword, setShowPassword] = useState(false);
   const [libraryPath, setLibraryPath] = useState('/Volumes/Media/Movies');
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -122,7 +124,7 @@ export function OnboardingPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setLibraryPath('/Volumes/Media/Movies')}
+                onClick={() => setFolderPickerOpen(true)}
                 className="shrink-0 text-[12px] text-white/55 transition hover:text-white"
               >
                 Browse…
@@ -146,6 +148,17 @@ export function OnboardingPage() {
           </div>
         </form>
       </div>
+
+      {folderPickerOpen && (
+        <FolderPicker
+          initialPath={libraryPath}
+          onClose={() => setFolderPickerOpen(false)}
+          onSelect={(picked) => {
+            setLibraryPath(picked);
+            setFolderPickerOpen(false);
+          }}
+        />
+      )}
     </div>
   );
 }
