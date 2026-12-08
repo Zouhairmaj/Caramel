@@ -3,6 +3,22 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.0 bêta 1 — 2026-12-08 — Sous-titres Blu-ray et animes stylés dans le navigateur, et fiches série justes
+
+Le lecteur web affiche maintenant les sous-titres image des Blu-ray et les sous-titres ASS stylés avec leurs propres polices, et les fiches série décrivent les vrais fichiers de leurs épisodes.
+
+### Nouveautés
+
+- Le lecteur web affiche les sous-titres Blu-ray PGS et les sous-titres ASS/SSA stylés (couleurs, positions, panneaux), avec les polices rangées dans le MKV. La vidéo n'est pas réencodée, et le décalage de ±0,5 s marche aussi avec eux. Si le navigateur ne sait pas dessiner les sous-titres ASS, le lecteur repasse en texte simple. (#132)
+
+### Améliorations
+
+- Le README ne liste plus que ce que Caramel fait vraiment, avec une partie « Pas encore là », et ne promet plus de chiffre de mémoire fixe. (#131)
+
+### Corrections
+
+- La fiche d'une série affiche maintenant la qualité, le son et les sous-titres de son meilleur épisode, la plage de résolutions quand les épisodes diffèrent (par exemple 1080p–4K), la taille totale de ses fichiers et le vrai nombre de saisons et d'épisodes. Elle affichait avant des valeurs par défaut comme 1080p, AAC 2.0 et 0.0 GB. Chaque épisode affiche aussi sa résolution et sa durée. (#130, #133)
+
 ## 0.2.0 — 2026-12-08 — Caramel 0.2 : des comptes pour la famille, un accueil pour chacun, et un son qui passe partout
 
 La deuxième version stable de Caramel. Elle réunit tout ce qui a été testé pendant les dix bêtas 0.2 : comptes pour les amis et la famille, navigation par genre, Passer l'intro, aperçus sur la barre de lecture, et son Dolby, DTS et TrueHD qui se lit dans le navigateur et sur plus de TV.
