@@ -336,6 +336,15 @@ pub(crate) fn language_name(code: &str) -> Option<&'static str> {
         .map(|(name, ..)| *name)
 }
 
+/// Name of a language in `Filters2`: as [`language_name`], plus `und` ("Undetermined"),
+/// which Jellyfin 12.4 lists for tracks without a language.
+fn filter_language_name(code: &str) -> Option<&'static str> {
+    if code == "und" {
+        return Some("Undetermined");
+    }
+    language_name(code)
+}
+
 /// Audio or subtitle languages of the movies and episodes asked for, as Jellyfin 12
 /// lists them in `Filters2`: `{ "Name": "English (eng)", "Value": "eng" }`, the code as
 /// stored in the files, lowercased. Without `IncludeItemTypes` the list is empty, as in Jellyfin 12.4.
@@ -344,6 +353,11 @@ async fn library_languages(
     q: &JfQuery,
     kind: TrackKind,
 ) -> ApiResult<Vec<Value>> {
+    // Only `IncludeItemTypes` opens the lists: `MediaTypes=Video` alone leaves them empty,
+    // as in Jellyfin 12.4 (checked).
+    if q.get("includeitemtypes").is_none() {
+        return Ok(Vec::new());
+    }
     let Some(kinds) = requested_kinds(q) else {
         return Ok(Vec::new());
     };
@@ -362,20 +376,48 @@ async fn library_languages(
     if playable.is_empty() {
         return Ok(Vec::new());
     }
-    let library = match q.get("parentid") {
+    let parent = match q.get("parentid") {
         Some(raw) if !is_root_id(raw) => Some(parse_id(raw)?),
         _ => None,
     };
-    let mut codes = state
-        .db
-        .list_track_languages_of(kind.as_str(), library, &playable)
-        .await?;
-    codes.sort_by_key(|c| (language_name(c).unwrap_or(c).to_owned(), c.clone()));
+    let mut codes = match parent {
+        // Under a series or a season: the languages of its episodes (Jellyfin 12.4).
+        Some(id) if state.db.get_library(id).await?.is_none() => {
+            let mut ids = std::collections::HashSet::new();
+            let mut todo = vec![id];
+            while let Some(next) = todo.pop() {
+                ids.insert(next);
+                todo.extend(
+                    state
+                        .db
+                        .list_child_media_items(next)
+                        .await?
+                        .into_iter()
+                        .map(|c| c.id),
+                );
+            }
+            let by_item = state.db.list_item_track_languages(kind.as_str()).await?;
+            by_item
+                .into_iter()
+                .filter(|(item, _)| ids.contains(item))
+                .flat_map(|(_, langs)| langs)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        }
+        library => {
+            state
+                .db
+                .list_track_languages_of(kind.as_str(), library, &playable)
+                .await?
+        }
+    };
+    codes.sort_by_key(|c| (filter_language_name(c).unwrap_or(c).to_owned(), c.clone()));
     Ok(codes
         .into_iter()
         .map(|code| {
-            let name =
-                language_name(&code).map_or_else(|| code.clone(), |n| format!("{n} ({code})"));
+            let name = filter_language_name(&code)
+                .map_or_else(|| code.clone(), |n| format!("{n} ({code})"));
             json!({ "Name": name, "Value": code })
         })
         .collect())

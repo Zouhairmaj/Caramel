@@ -804,6 +804,18 @@
  },
  {
   "method": "GET",
+  "path": "/Items/Filters2?IncludeItemTypes=Episode&ParentId={series}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Filters2?IncludeItemTypes=Episode&ParentId={season}"
+ },
+ {
+  "method": "GET",
+  "path": "/Items/Filters2?MediaTypes=Video"
+ },
+ {
+  "method": "GET",
   "path": "/Items/Filters2"
  },
  {

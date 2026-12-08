@@ -1053,20 +1053,19 @@ impl Database {
     }
 
     /// Languages of the audio or subtitle tracks (`kind` is `audio` or `subtitle`) of every
-    /// title, by title id: the codes as stored, lowercased, without `und` or empty ones.
+    /// title, by title id: the codes as stored, lowercased; a track without one counts as `und`
+    /// (as in Jellyfin 12.4).
     pub async fn list_item_track_languages(
         &self,
         kind: &str,
     ) -> CaramelResult<HashMap<Uuid, Vec<String>>> {
         let rows = sqlx::query(
             r#"
-            SELECT DISTINCT f.media_item_id AS media_item_id, lower(trim(t.language)) AS language
+            SELECT DISTINCT f.media_item_id AS media_item_id,
+                   CASE WHEN t.language IS NULL OR trim(t.language) = '' THEN 'und' ELSE lower(trim(t.language)) END AS language
             FROM media_tracks t
             JOIN media_files f ON f.id = t.media_file_id
             WHERE t.kind = ?1
-              AND t.language IS NOT NULL
-              AND trim(t.language) <> ''
-              AND lower(trim(t.language)) <> 'und'
             ORDER BY media_item_id, language
             "#,
         )
@@ -1086,7 +1085,7 @@ impl Database {
         Ok(out)
     }
 
-    /// Distinct languages (lowercased, without `und` or empty ones) of the audio or subtitle
+    /// Distinct languages (lowercased; `und` for a track without one) of the audio or subtitle
     /// tracks (`kind` is `audio` or `subtitle`) of the titles of `item_kinds`, in one
     /// library or in all of them. One query: no title is loaded.
     pub async fn list_track_languages_of(
@@ -1104,16 +1103,13 @@ impl Database {
             .join(", ");
         let sql = format!(
             r#"
-            SELECT DISTINCT lower(trim(t.language)) AS language
+            SELECT DISTINCT CASE WHEN t.language IS NULL OR trim(t.language) = '' THEN 'und' ELSE lower(trim(t.language)) END AS language
             FROM media_tracks t
             JOIN media_files f ON f.id = t.media_file_id
             JOIN media_items i ON i.id = f.media_item_id
             WHERE t.kind = ?1
               AND (?2 IS NULL OR i.library_id = ?2)
               AND i.kind IN ({placeholders})
-              AND t.language IS NOT NULL
-              AND trim(t.language) <> ''
-              AND lower(trim(t.language)) <> 'und'
             ORDER BY language
             "#
         );

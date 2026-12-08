@@ -2427,6 +2427,9 @@ async fn jellyfin_12_language_filters_collections_and_new_fields() {
     // The movie gets an English audio track; the episodes keep French audio and subtitles.
     let mut eng = track(fx.movie_file, 1, TrackKind::Audio, "eac3");
     eng.language = Some("eng".to_owned());
+    // A second audio track without a language: Jellyfin 12.4 lists it as `und`.
+    let mut untagged = track(fx.movie_file, 3, TrackKind::Audio, "aac");
+    untagged.language = None;
     fx.db
         .replace_media_tracks(
             fx.movie_file,
@@ -2434,6 +2437,7 @@ async fn jellyfin_12_language_filters_collections_and_new_fields() {
                 track(fx.movie_file, 0, TrackKind::Video, "hevc"),
                 eng,
                 track(fx.movie_file, 2, TrackKind::Subtitle, "srt"),
+                untagged,
             ],
         )
         .await
@@ -2472,8 +2476,30 @@ async fn jellyfin_12_language_filters_collections_and_new_fields() {
     let filters = get_json(&fx.app, "/Items/Filters2?IncludeItemTypes=Movie", &token).await;
     assert_eq!(
         filters["AudioLanguages"],
-        json!([{ "Name": "English (eng)", "Value": "eng" }])
+        json!([
+            { "Name": "English (eng)", "Value": "eng" },
+            { "Name": "Undetermined (und)", "Value": "und" }
+        ])
     );
+    let und = get_json(&fx.app, &format!("{base}&audioLanguages=und"), &token).await;
+    assert_eq!(ids(&und), [jf(fx.movie)]);
+    // Under a series: the languages of its episodes.
+    let under_series = get_json(
+        &fx.app,
+        &format!(
+            "/Items/Filters2?IncludeItemTypes=Episode&ParentId={}",
+            jf(fx.series)
+        ),
+        &token,
+    )
+    .await;
+    assert_eq!(
+        under_series["AudioLanguages"],
+        json!([{ "Name": "French (fre)", "Value": "fre" }])
+    );
+    // `MediaTypes` alone does not open the lists.
+    let media_types = get_json(&fx.app, "/Items/Filters2?MediaTypes=Video", &token).await;
+    assert_eq!(media_types["AudioLanguages"], json!([]));
     assert_eq!(
         filters["SubtitleLanguages"],
         json!([{ "Name": "French (fre)", "Value": "fre" }])
