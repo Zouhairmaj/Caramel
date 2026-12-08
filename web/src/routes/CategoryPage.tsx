@@ -174,7 +174,7 @@ export function CategoryPage() {
             backgroundImage: `linear-gradient(90deg, ${color}F2 30%, ${color}00 75%)`,
           }}
         />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[200px] bg-[linear-gradient(180deg,rgba(20, 17, 16,0)_0%,#141110_100%)]" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[200px] bg-[linear-gradient(180deg,rgba(20,17,16,0)_0%,#141110_100%)]" />
 
         <div className="relative flex flex-col gap-2.5">
           <p className="text-[13px] font-semibold text-white/65">
@@ -219,7 +219,7 @@ export function CategoryPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <label className="relative flex h-9 items-center rounded-[18px] border border-white/10 bg-white/[0.06] pr-9 pl-4 text-[14px] font-semibold whitespace-nowrap text-white transition focus-within:shadow-[0_0_0_2px_rgba(226, 91, 19,0.7)] hover:bg-white/[0.1]">
+            <label className="relative flex h-9 items-center rounded-[18px] border border-white/10 bg-white/[0.06] pr-9 pl-4 text-[14px] font-semibold whitespace-nowrap text-white transition focus-within:shadow-[0_0_0_2px_rgba(226,91,19,0.7)] hover:bg-white/[0.1]">
               <span>
                 Sort: {sortBy === 'shuffle' ? 'Shuffled' : SORT_LABELS[sortBy]}
               </span>
