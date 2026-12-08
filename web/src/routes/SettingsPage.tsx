@@ -35,6 +35,7 @@ import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
 import { CaramelIcon } from '@/components/BrandMarks';
+import { FolderPicker } from '@/components/FolderPicker';
 
 type SettingsTab =
   | 'library'
@@ -107,6 +108,7 @@ export function SettingsPage() {
 
   // Add folder modal state
   const [addFolderOpen, setAddFolderOpen] = useState(false);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [folderName, setFolderName] = useState('');
   const [folderType, setFolderType] = useState<MediaType>('movie');
   const [folderPath, setFolderPath] = useState('/Volumes/Media/4K Movies');
@@ -960,14 +962,24 @@ export function SettingsPage() {
 
               <div>
                 <label className="block text-[12px] font-medium text-white/52">Folder Path</label>
-                <input
-                  type="text"
-                  required
-                  value={folderPath}
-                  onChange={(e) => setFolderPath(e.target.value)}
-                  placeholder="/Volumes/Media/Movies"
-                  className="mt-1.5 h-[44px] w-full rounded-[12px] border border-white/10 bg-white/[0.06] px-4 font-mono text-[13px] text-white placeholder:text-white/30"
-                />
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={folderPath}
+                    onChange={(e) => setFolderPath(e.target.value)}
+                    placeholder="/Volumes/Media/Movies"
+                    className="h-[44px] min-w-0 flex-1 rounded-[12px] border border-white/10 bg-white/[0.06] px-4 font-mono text-[13px] text-white placeholder:text-white/30"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setFolderPickerOpen(true)}
+                    className="flex h-[44px] shrink-0 items-center gap-1.5 rounded-[12px] border border-white/10 bg-white/[0.06] px-3.5 text-[13px] font-medium text-white/85 transition hover:bg-white/10 hover:text-white"
+                  >
+                    <Folder className="h-4 w-4 text-[#F0854C]" />
+                    Browse…
+                  </button>
+                </div>
               </div>
 
               <div className="flex justify-end gap-2.5 pt-2">
@@ -988,6 +1000,17 @@ export function SettingsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {folderPickerOpen && (
+        <FolderPicker
+          initialPath={folderPath}
+          onClose={() => setFolderPickerOpen(false)}
+          onSelect={(picked) => {
+            setFolderPath(picked);
+            setFolderPickerOpen(false);
+          }}
+        />
       )}
     </div>
   );

@@ -35,7 +35,7 @@ pub use state::AppState;
 /// cached WebP artwork serving, and embedded static SPA fallback.
 pub fn build_router(state: AppState) -> Router {
     // Reachable without a session: health, status (onboarding detection), onboarding,
-    // sign-in/out, and `/auth/me` (answers 401 itself).
+    // sign-in/out, `/auth/me` (answers 401 itself) and the folder picker (see its module).
     let public_v1 = Router::new()
         .route("/health", get(routes::system::health))
         .route("/status", get(routes::system::status))
@@ -44,7 +44,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/onboarding/complete", post(routes::auth::onboarding))
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/logout", post(routes::auth::logout))
-        .route("/auth/me", get(routes::auth::me));
+        .route("/auth/me", get(routes::auth::me))
+        // Folder picker: checks itself (open during first-run onboarding, admin-only after).
+        .route(
+            "/filesystem/directories",
+            get(routes::filesystem::list_directories),
+        );
 
     // Everything else needs a signed-in user: once the server is reachable from the
     // Internet (Tailscale Funnel), nothing in the library may be browsed or streamed
