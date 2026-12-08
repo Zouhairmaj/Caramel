@@ -282,7 +282,7 @@ pub fn is_valid_artwork_filename(filename: &str) -> bool {
 
 /// Redact any `api_key=...` query parameters from error messages before logging so TMDB keys never leak.
 #[must_use]
-fn redact_secrets(text: &str) -> String {
+pub(crate) fn redact_secrets(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(idx) = rest.to_ascii_lowercase().find("api_key=") {

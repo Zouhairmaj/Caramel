@@ -217,6 +217,42 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
   }
 }
 
+/* Onboarding welcome poster wall: each column scrolls slowly in a loop, neighbours in
+   opposite directions. A column holds its posters twice, so moving it by half its height
+   lands on the same picture and the loop has no seam. Only `transform` animates. */
+@keyframes caramel-wall-up {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(0, -50%, 0);
+  }
+}
+
+@keyframes caramel-wall-down {
+  from {
+    transform: translate3d(0, -50%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.caramel-wall-up {
+  animation: caramel-wall-up var(--wall-duration, 150s) linear infinite;
+}
+
+.caramel-wall-down {
+  animation: caramel-wall-down var(--wall-duration, 150s) linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caramel-wall-up,
+  .caramel-wall-down {
+    animation: none;
+  }
+}
+
 /* Squircle corners (iOS-icon outline) for posters and category cards.
    Kite draws them with clip-path: path(), which needs the size in pixels. Here the same
    corner curve is a mask: four corner tiles plus two bands, so it follows any size and
