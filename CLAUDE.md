@@ -71,3 +71,4 @@ PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──�
 - **Design & Maquettes (Kite) :** https://kite.new/p/8jxb3pd62kxkr7qc
 - **Skills d'agents :** copiés et figés dans `.claude/skills/` (avec leurs licences) ; `CLAUDE.md` l'emporte toujours.
 - **Relecture :** suivre `REVIEW.md` ; relecture automatique **CodeRabbit** (`.coderabbit.yaml`, gratuit en open-source) + relecture locale indépendante (`Relu: <sha>`).
+| `window-vibrancy` | `0.8.1` | Fond Acrylic Windows 11 du panneau de la zone de notification (DWM system backdrop), Windows seulement, vérifié le 8/12/2026 (MSRV 1.77) | 2027-03 |
