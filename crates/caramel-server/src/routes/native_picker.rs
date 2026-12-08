@@ -15,6 +15,10 @@
 //! because Tailscale Funnel/Serve or a local reverse proxy also connect from loopback while
 //! carrying a remote visitor's request. Otherwise a remote admin could pop dialogs on the
 //! server's screen. One dialog at a time.
+//!
+//! Limit: a plain local forwarder that adds no proxy header and keeps `Host: 127.0.0.1`
+//! (bare nginx `proxy_pass`, `ssh -L`, socat) makes remote visitors look local. Caramel
+//! does not set one up; whoever adds one should also add `X-Forwarded-For`.
 
 use std::net::IpAddr;
 use std::process::{Command, Stdio};
@@ -78,7 +82,7 @@ pub async fn availability(
     ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
 ) -> ApiResult<Json<NativePickerAvailability>> {
-    require_browse_access(&state, user.as_ref()).await?;
+    require_browse_access(&state, user.as_ref(), client_ip, &headers).await?;
     let available = is_same_computer(client_ip, &headers) && dialog_command().is_some();
     Ok(Json(NativePickerAvailability { available }))
 }
@@ -90,7 +94,7 @@ pub async fn open(
     ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
 ) -> ApiResult<Json<NativePickerResult>> {
-    require_browse_access(&state, user.as_ref()).await?;
+    require_browse_access(&state, user.as_ref(), client_ip, &headers).await?;
     if !is_same_computer(client_ip, &headers) || !is_same_origin_post(&headers) {
         return Err(ApiError::forbidden(
             "the system folder dialog is only available on the computer running Caramel",

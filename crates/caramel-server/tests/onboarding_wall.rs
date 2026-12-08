@@ -49,6 +49,35 @@ async fn get_json(app: &Router, uri: &str, token: Option<&str>) -> (StatusCode, 
     )
 }
 
+/// Unauthenticated GET from a TCP peer (`None`: no connect info) with a given `Host`.
+async fn get_local(
+    app: &Router,
+    uri: &str,
+    peer: Option<&'static str>,
+    host: &'static str,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri(uri)
+        .header(header::HOST, host);
+    if let Some(peer) = peer {
+        builder = builder.extension(axum::extract::ConnectInfo(
+            peer.parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    }
+    let res = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
 async fn token_for(app: &Router, username: &str, password: &str) -> String {
     let req = Request::builder()
         .method(Method::POST)
@@ -229,12 +258,31 @@ async fn video_count_and_background_scan() {
         url_encode(&media.path().to_string_lossy())
     );
 
-    // First run: open, like the folder picker.
-    let (status, body) = get_json(&app, &count_uri, None).await;
+    // First run, like the folder picker (CAR-152): only the browser on Caramel's own
+    // computer may read folders; another device (NAS set up from a PC) gets 403 and the
+    // onboarding screen just shows no count.
+    let (status, _) = get_local(
+        &app,
+        &count_uri,
+        Some("192.168.31.20:5000"),
+        "192.168.31.70:8096",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get_local(&app, &count_uri, None, "localhost:8096").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) =
+        get_local(&app, &count_uri, Some("127.0.0.1:5000"), "localhost:8096").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["count"], 2);
     assert_eq!(body["truncated"], false);
-    let (status, _) = get_json(&app, "/api/v1/filesystem/video-count?path=relative", None).await;
+    let (status, _) = get_local(
+        &app,
+        "/api/v1/filesystem/video-count?path=relative",
+        Some("127.0.0.1:5000"),
+        "localhost:8096",
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     db.create_user("admin", "Admin", "password123", UserRole::Admin)

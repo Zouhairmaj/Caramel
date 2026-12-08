@@ -53,7 +53,7 @@ pub fn build_router(state: AppState) -> Router {
             "/onboarding/posters/{file}",
             get(routes::onboarding::poster_image),
         )
-        // Folder picker: checks itself (open during first-run onboarding, admin-only after).
+        // Folder picker: checks itself (local-only during first-run onboarding, admin-only after).
         .route(
             "/filesystem/directories",
             get(routes::filesystem::list_directories),

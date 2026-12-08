@@ -122,8 +122,13 @@ export function OnboardingPage() {
               ? {
                   ...f,
                   counting: false,
-                  // An older server without the count: just no number.
-                  error: capitalize(apiErrorMessage(err, '')) || null,
+                  // An older server without the count, or setup from another device
+                  // (403: folders are only readable from Caramel's own computer until
+                  // the admin exists): just no number, the folder is still added.
+                  error:
+                    err instanceof ApiHttpError && err.status === 403
+                      ? null
+                      : capitalize(apiErrorMessage(err, '')) || null,
                 }
               : f,
           ),

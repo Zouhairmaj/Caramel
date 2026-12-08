@@ -4,20 +4,22 @@
 //! anyway, so the web app browses the *server's* folders through this endpoint (like
 //! Jellyfin's "Select path" dialog) to fill a library path.
 //!
-//! Security: admin only once an account exists; before that (first-run onboarding, where the
-//! admin account is being created) anyone reaching the server may browse, exactly like they
-//! may create that first account. Only folder names are listed: files, file contents, sizes
-//! and dates are never returned.
+//! Security: admin only once an account exists; before that (first-run onboarding) only a
+//! browser on the computer running Caramel may browse (CAR-152). Only folder names are
+//! listed: files, file contents, sizes and dates are never returned.
 
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 use axum::Json;
 use axum::extract::{Query, State};
+use axum::http::HeaderMap;
 use caramel_core::{User, UserRole};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::OptionalAuthUser;
+use crate::auth::{ClientIp, OptionalAuthUser};
 use crate::error::{ApiError, ApiResult};
+use crate::routes::native_picker::{is_same_computer, is_same_origin_post};
 use crate::state::AppState;
 
 /// Upper bound on the folders returned for one listing (a huge download folder must not
@@ -49,8 +51,16 @@ pub struct DirectoriesResponse {
     pub truncated: bool,
 }
 
-/// Admin only once an account exists; open while no account exists (first-run onboarding).
-pub(crate) async fn require_browse_access(state: &AppState, user: Option<&User>) -> ApiResult<()> {
+/// Admin only once an account exists. Before the first account (first-run onboarding) the
+/// server listens on every interface with no one to sign in as, so browsing is limited to a
+/// browser on the computer running Caramel (see [`is_same_computer`]); a NAS set up from
+/// another device types its first path, then browses from Settings once the admin exists.
+pub(crate) async fn require_browse_access(
+    state: &AppState,
+    user: Option<&User>,
+    client_ip: Option<IpAddr>,
+    headers: &HeaderMap,
+) -> ApiResult<()> {
     if state.db.has_any_user().await? {
         match user {
             None => return Err(ApiError::unauthorized("sign in required")),
@@ -59,17 +69,29 @@ pub(crate) async fn require_browse_access(state: &AppState, user: Option<&User>)
             }
             Some(_) => {}
         }
+    } else if !is_same_computer(client_ip, headers) || !origin_absent_or_same(headers) {
+        return Err(ApiError::forbidden(
+            "Type the folder path for now. You can browse folders in Settings once your account is created.",
+        ));
     }
     Ok(())
+}
+
+/// No `Origin` (plain navigation, same-origin GET) or exactly this server: another page on a
+/// different localhost port must not read the listing through the permissive CORS layer.
+fn origin_absent_or_same(headers: &HeaderMap) -> bool {
+    !headers.contains_key(axum::http::header::ORIGIN) || is_same_origin_post(headers)
 }
 
 /// `GET /api/v1/filesystem/directories?path=…`
 pub async fn list_directories(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    ClientIp(client_ip): ClientIp,
+    headers: HeaderMap,
     Query(query): Query<DirectoriesQuery>,
 ) -> ApiResult<Json<DirectoriesResponse>> {
-    require_browse_access(&state, user.as_ref()).await?;
+    require_browse_access(&state, user.as_ref(), client_ip, &headers).await?;
 
     let requested = query
         .path
@@ -180,9 +202,11 @@ pub struct VideoCountResponse {
 pub async fn count_videos(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    ClientIp(client_ip): ClientIp,
+    headers: HeaderMap,
     Query(query): Query<DirectoriesQuery>,
 ) -> ApiResult<Json<VideoCountResponse>> {
-    require_browse_access(&state, user.as_ref()).await?;
+    require_browse_access(&state, user.as_ref(), client_ip, &headers).await?;
     let raw = query
         .path
         .as_deref()
