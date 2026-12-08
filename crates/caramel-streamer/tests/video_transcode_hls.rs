@@ -148,30 +148,21 @@ fn stream_colour(path: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// Y/U/V min, average and max of the first three frames (8-bit scale), for failure reports.
-fn frame_levels(path: &Path) -> String {
+/// MD5 of the first three decoded frames of `path` after `filters`, for failure reports: tells
+/// whether the converted picture or ffmpeg's view of the source changed between machines.
+fn frame_md5s(path: &Path, filters: &str) -> String {
     let out = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
-        .args([
-            "-frames:v",
-            "3",
-            "-vf",
-            "format=yuv420p,signalstats,metadata=print:file=-",
-            "-f",
-            "null",
-            "-",
-        ])
+        .args(["-map", "0:v:0", "-frames:v", "3", "-vf", filters])
+        .args(["-f", "framemd5", "-"])
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter(|l| {
-            ["YMIN", "YAVG", "YMAX", "UAVG", "VAVG"]
-                .iter()
-                .any(|k| l.contains(&format!("signalstats.{k}=")))
-        })
-        .map(|l| l.trim_start_matches("lavfi.signalstats."))
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.rsplit(',').next())
+        .map(str::trim)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -258,24 +249,26 @@ fn check_transcode(src: &Path, max_height: u32, size: (u32, u32), frames: usize)
     let (psnr, per_frame) = luma_psnr(src, &all, size.0, size.1);
     eprintln!("luma PSNR vs ffmpeg-scaled source: {psnr:.1} dB");
     // About 36-40 dB here; a broken picture (wrong plane, a frame off, green screen) is far below.
-    assert!(
-        psnr > 32.0,
-        "picture must match the source (PSNR {psnr:.1} dB)\nper frame: {per_frame}\nsource: {}\n{}\noutput: {}\n{}\n{}",
-        stream_colour(src),
-        frame_levels(src),
-        stream_colour(&all),
-        frame_levels(&all),
-        String::from_utf8_lossy(
-            &Command::new("ffmpeg")
-                .arg("-version")
-                .output()
-                .unwrap()
-                .stdout
-        )
-        .lines()
-        .next()
-        .unwrap_or_default()
-    );
+    if psnr <= 32.0 {
+        let scale = format!(
+            "format=yuv420p,yadif,scale={}:{}:flags=bicubic,format=gray",
+            size.0, size.1
+        );
+        let ffmpeg = Command::new("ffmpeg").arg("-version").output().unwrap();
+        panic!(
+            "picture must match the source (PSNR {psnr:.1} dB)\nper frame: {per_frame}\nsource: {}\n{} | scaled: {}\noutput: {}\n{} | gray: {}\n{}",
+            stream_colour(src),
+            frame_md5s(src, "null"),
+            frame_md5s(src, &scale),
+            stream_colour(&all),
+            frame_md5s(&all, "null"),
+            frame_md5s(&all, "format=gray"),
+            String::from_utf8_lossy(&ffmpeg.stdout)
+                .lines()
+                .next()
+                .unwrap_or_default()
+        );
+    }
 }
 
 #[test]
