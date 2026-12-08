@@ -326,11 +326,17 @@ pub async fn playback_info(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let item_id = parse_id(&id)?;
-    let item = state
-        .db
-        .get_media_item(item_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("item not found"))?;
+    let Some(item) = state.db.get_media_item(item_id).await? else {
+        // A library has nothing to play: Jellyfin 12.4 answers 400 (checked).
+        if state.db.get_library(item_id).await?.is_some() {
+            return Err(ApiError::bad_request("item has no media sources"));
+        }
+        return Err(ApiError::not_found("item not found"));
+    };
+    // Nor has a series or a season: 400 too in Jellyfin 12.4 (checked).
+    if matches!(item.kind, MediaKind::Series | MediaKind::Season) {
+        return Err(ApiError::bad_request("item has no media sources"));
+    }
     let (files, tracks) = load_media(&state, item.id).await?;
 
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -891,6 +897,8 @@ async fn set_played(
         } else {
             i32::try_from(episodes).unwrap_or(i32::MAX)
         });
+        // Jellyfin 12 also sends the share of episodes watched (checked on 12.4).
+        data.played_percentage = Some(if played && episodes > 0 { 100.0 } else { 0.0 });
     }
     Ok(Json(data))
 }

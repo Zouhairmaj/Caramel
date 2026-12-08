@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{MediaItem, MediaKind};
+use caramel_core::{MediaItem, MediaKind, TrackKind};
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -316,7 +316,111 @@ pub async fn filters(
         .iter()
         .map(|name| json!({ "Name": name, "Id": genre_id(name) }))
         .collect();
-    Ok(Json(json!({ "Genres": genres, "Tags": [] })))
+    let audio = library_languages(&state, &q, TrackKind::Audio).await?;
+    let subtitles = library_languages(&state, &q, TrackKind::Subtitle).await?;
+    Ok(Json(json!({
+        "Genres": genres,
+        "Tags": [],
+        "AudioLanguages": audio,
+        "SubtitleLanguages": subtitles,
+    })))
+}
+
+/// English name of a language code (`eng`, `fre`, `fr`…), from the cultures Caramel offers.
+#[must_use]
+pub(crate) fn language_name(code: &str) -> Option<&'static str> {
+    let code = code.trim().to_ascii_lowercase();
+    CULTURES
+        .iter()
+        .find(|(_, two, three, all)| code == *two || code == *three || all.contains(&code.as_str()))
+        .map(|(name, ..)| *name)
+}
+
+/// Name of a language in `Filters2`: as [`language_name`], plus `und` ("Undetermined"),
+/// which Jellyfin 12.4 lists for tracks without a language.
+fn filter_language_name(code: &str) -> Option<&'static str> {
+    if code == "und" {
+        return Some("Undetermined");
+    }
+    language_name(code)
+}
+
+/// Audio or subtitle languages of the movies and episodes asked for, as Jellyfin 12
+/// lists them in `Filters2`: `{ "Name": "English (eng)", "Value": "eng" }`, the code as
+/// stored in the files, lowercased. Without `IncludeItemTypes` the list is empty, as in Jellyfin 12.4.
+async fn library_languages(
+    state: &AppState,
+    q: &JfQuery,
+    kind: TrackKind,
+) -> ApiResult<Vec<Value>> {
+    // Only `IncludeItemTypes` opens the lists: `MediaTypes=Video` alone leaves them empty,
+    // as in Jellyfin 12.4 (checked).
+    if q.get("includeitemtypes").is_none() {
+        return Ok(Vec::new());
+    }
+    let Some(kinds) = requested_kinds(q) else {
+        return Ok(Vec::new());
+    };
+    let mut playable = Vec::new();
+    if kinds.contains(&MediaKind::Movie) {
+        playable.push(MediaKind::Movie);
+    }
+    if kinds.iter().any(|k| {
+        matches!(
+            k,
+            MediaKind::Series | MediaKind::Season | MediaKind::Episode
+        )
+    }) {
+        playable.push(MediaKind::Episode);
+    }
+    if playable.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parent = match q.get("parentid") {
+        Some(raw) if !is_root_id(raw) => Some(parse_id(raw)?),
+        _ => None,
+    };
+    let mut codes = match parent {
+        // Under a series or a season: the languages of its episodes (Jellyfin 12.4).
+        Some(id) if state.db.get_library(id).await?.is_none() => {
+            let mut ids = std::collections::HashSet::new();
+            let mut todo = vec![id];
+            while let Some(next) = todo.pop() {
+                ids.insert(next);
+                todo.extend(
+                    state
+                        .db
+                        .list_child_media_items(next)
+                        .await?
+                        .into_iter()
+                        .map(|c| c.id),
+                );
+            }
+            let by_item = state.db.list_item_track_languages(kind.as_str()).await?;
+            by_item
+                .into_iter()
+                .filter(|(item, _)| ids.contains(item))
+                .flat_map(|(_, langs)| langs)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        }
+        library => {
+            state
+                .db
+                .list_track_languages_of(kind.as_str(), library, &playable)
+                .await?
+        }
+    };
+    codes.sort_by_key(|c| (filter_language_name(c).unwrap_or(c).to_owned(), c.clone()));
+    Ok(codes
+        .into_iter()
+        .map(|code| {
+            let name = filter_language_name(&code)
+                .map_or_else(|| code.clone(), |n| format!("{n} ({code})"));
+            json!({ "Name": name, "Value": code })
+        })
+        .collect())
 }
 
 /// `GET /Items/Counts`
@@ -379,6 +483,26 @@ pub async fn empty_result_for_name(
     AxumPath(_name): AxumPath<String>,
 ) -> Json<Value> {
     Json(empty_query_result())
+}
+
+/// `GET /Items/{id}/Collections` (Jellyfin 12) — the collections an item belongs to.
+/// Caramel's Jellyfin API offers no collection (`BoxSet`) items yet, so the list is empty,
+/// as Jellyfin's is for an item in no collection; an unknown item is a 404 (checked on 12.4).
+pub async fn item_collections(
+    State(state): State<AppState>,
+    JellyfinUser(_user): JellyfinUser,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Params,
+) -> ApiResult<Json<Value>> {
+    require_item(&state, &id).await?;
+    let q = JfQuery::from_pairs(params);
+    let start = q
+        .get("startindex")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    Ok(Json(
+        json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": start }),
+    ))
 }
 
 /// `GET /Items/{id}/CriticReviews` — always empty in Jellyfin too, whatever the id.
@@ -495,6 +619,7 @@ fn by_name_item(state: &AppState, kind: &str, name: &str) -> Value {
         "Studios": [],
         "GenreItems": [],
         "LocalTrailerCount": 0,
+        "Chapters": [],
     });
     let rest = json!({
         "UserData": {

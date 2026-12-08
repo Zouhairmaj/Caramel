@@ -126,7 +126,16 @@ pub struct MediaStreamDto {
     #[serde(rename = "IsAVC")]
     pub is_avc: bool,
     pub is_hearing_impaired: bool,
+    /// Jellyfin 12: whether the track is in the title's original language. Caramel does
+    /// not know the original language, so `false`, like Jellyfin without metadata.
+    pub is_original: bool,
     pub audio_spatial_format: &'static str,
+    /// Jellyfin 12: the language's English name (`English`), when the code is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_language: Option<&'static str>,
+    /// Jellyfin 12: the word "Original", sent on audio tracks only (checked on 12.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localized_original: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub localized_default: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -266,11 +275,21 @@ impl MediaStreamDto {
             is_interlaced: false,
             is_avc: is_video && track.codec == "h264",
             is_hearing_impaired: false,
+            is_original: false,
             audio_spatial_format: if atmos_profile(track).is_some() {
                 "DolbyAtmos"
             } else {
                 "None"
             },
+            localized_language: if is_video {
+                None
+            } else {
+                track
+                    .language
+                    .as_deref()
+                    .and_then(super::extras::language_name)
+            },
+            localized_original: (track.kind == TrackKind::Audio).then_some("Original"),
             localized_default: (!is_video).then_some("Default"),
             localized_external: (!is_video).then_some("External"),
             localized_forced: is_subtitle.then_some("Forced"),
@@ -311,7 +330,13 @@ impl MediaStreamDto {
             is_interlaced: false,
             is_avc: false,
             is_hearing_impaired: false,
+            is_original: false,
             audio_spatial_format: "None",
+            localized_language: track
+                .language
+                .as_deref()
+                .and_then(super::extras::language_name),
+            localized_original: Some("Original"),
             localized_default: Some("Default"),
             localized_external: Some("External"),
             localized_forced: None,
@@ -572,8 +597,8 @@ pub struct BaseItemDto {
     pub width: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chapters: Option<Vec<String>>,
+    /// Always sent, empty: Jellyfin 12 sends it on every item, folders included.
+    pub chapters: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trickplay: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -798,7 +823,6 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
             .collect();
         if let Some(first) = sources.first() {
             dto.path = Some(first.path.clone());
-            dto.chapters = Some(Vec::new());
             dto.trickplay = Some(BTreeMap::new());
             let has_subtitles = first.media_streams.iter().any(|s| s.kind == "Subtitle");
             dto.has_subtitles = has_subtitles.then_some(true);
