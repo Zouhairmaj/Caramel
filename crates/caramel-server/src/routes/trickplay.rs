@@ -8,7 +8,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{StatusCode, header};
@@ -82,15 +83,16 @@ pub async fn media_thumbnail(
         }
     };
 
+    let source = resolve_source(&state, &file, &tracks).await?;
+
     // Thumbnails live on a fixed 10 s grid: every `t` inside one slot shares one image, so
     // scrubbing back and forth never decodes the same keyframe twice.
-    let mut slot = ts_ms / (TRICKPLAY_INTERVAL_SECS * 1000);
-    // Never past the end of the film: otherwise every distinct `t` would add a file on disk.
-    if let Some(last) = last_slot(file.duration_seconds) {
-        slot = slot.min(last);
-    }
+    // Never past the end of the film (or a sane cap when duration is unknown): otherwise
+    // arbitrary `?t=999999999` could create unbounded files on disk.
+    let slot = clamp_slot(ts_ms, file.duration_seconds);
     let cache_key = TrickplayCacheKey {
         media_id: file.id,
+        modified_secs: source.modified_secs,
         bucket_ts_sec: slot * TRICKPLAY_INTERVAL_SECS,
         width,
     };
@@ -102,8 +104,6 @@ pub async fn media_thumbnail(
             return Ok(thumbnail_response(hit.content_type, hit.bytes.clone()));
         }
     }
-
-    let source = resolve_source(&state, &file, &tracks).await?;
 
     // Second path: thumbnails already written to `<data_dir>/cache/trickplay/`.
     let disk_path = slot_path(&state.data_dir, &source, width, slot);
@@ -120,7 +120,8 @@ pub async fn media_thumbnail(
         hdr_hint: source.hdr_hint,
     };
 
-    // One on-demand keyframe decode at a time (plus one warm-up) so scrubbing never starves active streaming.
+    // Single shared semaphore (1 permit) across on-demand and background decodes so Caramel
+    // never runs two concurrent 4K 10-bit HEVC decodes on a 1 GB RAM NAS.
     let _permit = state
         .trickplay_permits
         .acquire()
@@ -143,7 +144,19 @@ pub async fn media_thumbnail(
         remember(&state, cache_key, bytes.clone(), width).await;
     }
     if use_disk {
+        let dir_existed = disk_path.parent().is_some_and(|dir| dir.exists());
         write_slot(&disk_path, &bytes).await;
+        if !dir_existed {
+            let data_dir = state.data_dir.clone();
+            let keep_id = source.file_id;
+            tokio::task::spawn_blocking(move || {
+                prune_trickplay_disk_cache(
+                    &data_dir,
+                    MAX_TRICKPLAY_DISK_CACHE_BYTES,
+                    Some(keep_id),
+                );
+            });
+        }
         start_warmer(&state, &source, file.duration_seconds);
     }
 
@@ -260,6 +273,28 @@ async fn decode_slot(
     .map_err(|err| CaramelError::Internal(format!("trickplay decode task panicked: {err}")))?
 }
 
+/// Hard upper bound on slot index when `duration_seconds` is unknown (5 hours at 10 s intervals).
+const MAX_UNKNOWN_DURATION_SLOT: u64 = 1800;
+/// Maximum total size of `<data_dir>/cache/trickplay/` on disk (256 MiB).
+const MAX_TRICKPLAY_DISK_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+/// Gentle pause between background warm-up slots (and when yielding to on-demand decodes).
+const WARM_SLOT_DELAY: Duration = Duration::from_millis(150);
+
+/// Monotonic counter ensuring concurrent writers never collide on the same `.jpg.tmp` path.
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("slot");
+    path.with_file_name(format!("{stem}.{seq}.jpg.tmp"))
+}
+
+fn clamp_slot(ts_ms: u64, duration_seconds: Option<f64>) -> u64 {
+    let slot = ts_ms / (TRICKPLAY_INTERVAL_SECS * 1000);
+    let max_slot = last_slot(duration_seconds).unwrap_or(MAX_UNKNOWN_DURATION_SLOT);
+    slot.min(max_slot)
+}
+
 /// Best effort: a thumbnail that cannot be written is simply decoded again next time.
 async fn write_slot(path: &Path, bytes: &[u8]) {
     let Some(dir) = path.parent() else {
@@ -268,9 +303,13 @@ async fn write_slot(path: &Path, bytes: &[u8]) {
     if tokio::fs::create_dir_all(dir).await.is_err() {
         return;
     }
-    let tmp = path.with_extension("jpg.tmp");
+    let tmp = unique_tmp_path(path);
     if tokio::fs::write(&tmp, bytes).await.is_ok() {
-        let _ = tokio::fs::rename(&tmp, path).await;
+        if tokio::fs::rename(&tmp, path).await.is_err() {
+            let _ = tokio::fs::remove_file(&tmp).await;
+        }
+    } else {
+        let _ = tokio::fs::remove_file(&tmp).await;
     }
 }
 
@@ -361,26 +400,16 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
     let state = state.clone();
     let source = source.clone();
     tokio::spawn(async move {
-        // One warm-up at a time: a previous film's warm-up gives the permit back as soon as
-        // it sees it is no longer the target.
-        let Ok(permit) = Arc::clone(&state.trickplay_warm_permit)
-            .acquire_owned()
-            .await
-        else {
-            return;
-        };
         remove_stale_sets(&state.data_dir, &source).await;
-        let target = Arc::clone(&state.trickplay_warm_target);
-        let data_dir = state.data_dir.clone();
-        let blocking_source = source.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            warm_film(&target, &data_dir, &blocking_source, last);
+        let prune_dir = state.data_dir.clone();
+        let keep_id = source.file_id;
+        let _ = tokio::task::spawn_blocking(move || {
+            prune_trickplay_disk_cache(&prune_dir, MAX_TRICKPLAY_DISK_CACHE_BYTES, Some(keep_id));
         })
         .await;
-        if let Err(err) = result {
-            tracing::debug!(file_id = %source.file_id, error = %err, "trickplay warm-up task failed");
-        }
+
+        warm_film(&state, &source, last).await;
+
         let mut target = state
             .trickplay_warm_target
             .lock()
@@ -393,14 +422,16 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
     });
 }
 
-fn warm_film(
-    target: &std::sync::Mutex<Option<WarmTarget>>,
-    data_dir: &Path,
-    source: &ThumbnailSource,
-    last: u64,
-) {
+enum WarmSlotOutcome {
+    Decoded,
+    Failed,
+    CannotOpen,
+}
+
+async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
     let still_wanted = || {
-        target
+        state
+            .trickplay_warm_target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some_and(|t| {
@@ -414,42 +445,88 @@ fn warm_film(
         format: ThumbnailFormat::Jpeg,
         hdr_hint: source.hdr_hint,
     };
-    let mut reader = None;
+    let mut reader: Option<KeyframeReader> = None;
     let mut failures_in_a_row = 0u32;
-    for slot in 0..=last {
+    let mut slot = 0u64;
+
+    while slot <= last {
         if !still_wanted() {
             return;
         }
-        let path = slot_path(data_dir, source, DEFAULT_THUMBNAIL_WIDTH, slot);
-        if path.exists() {
+        let path = slot_path(&state.data_dir, source, DEFAULT_THUMBNAIL_WIDTH, slot);
+        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            slot += 1;
             continue;
         }
-        if reader.is_none() {
-            match KeyframeReader::open(
-                &source.path,
-                source.cached_cues.as_deref().map(Vec::as_slice),
-            ) {
-                Ok(opened) => reader = Some(opened),
+
+        // Yield to any active on-demand thumbnail decode: both paths share the single
+        // `trickplay_permits` semaphore (1 permit), so Caramel never runs 2 concurrent
+        // 4K 10-bit HEVC decodes on a 1 GB RAM NAS.
+        let Ok(permit) = Arc::clone(&state.trickplay_permits).try_acquire_owned() else {
+            tokio::time::sleep(WARM_SLOT_DELAY).await;
+            continue;
+        };
+
+        let blocking_source = source.clone();
+        let blocking_path = path;
+        let current_reader = reader.take();
+        let step = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut r = match current_reader {
+                Some(existing) => existing,
+                None => match KeyframeReader::open(
+                    &blocking_source.path,
+                    blocking_source.cached_cues.as_deref().map(Vec::as_slice),
+                ) {
+                    Ok(opened) => opened,
+                    Err(err) => {
+                        tracing::debug!(
+                            file_id = %blocking_source.file_id,
+                            error = %err,
+                            "trickplay warm-up cannot open file"
+                        );
+                        return (None, WarmSlotOutcome::CannotOpen);
+                    }
+                },
+            };
+            match r.thumbnail_at(slot * TRICKPLAY_INTERVAL_SECS * 1000, options) {
+                Ok(thumb) => {
+                    write_slot_blocking(&blocking_path, &thumb.bytes);
+                    (Some(r), WarmSlotOutcome::Decoded)
+                }
                 Err(err) => {
-                    tracing::debug!(file_id = %source.file_id, error = %err, "trickplay warm-up cannot open file");
-                    return;
+                    tracing::debug!(
+                        file_id = %blocking_source.file_id,
+                        slot,
+                        error = %err,
+                        "trickplay warm-up failed"
+                    );
+                    (Some(r), WarmSlotOutcome::Failed)
                 }
             }
-        }
-        let Some(reader) = reader.as_mut() else {
-            return;
-        };
-        match reader.thumbnail_at(slot * TRICKPLAY_INTERVAL_SECS * 1000, options) {
-            Ok(thumb) => {
+        })
+        .await;
+
+        match step {
+            Ok((returned_reader, WarmSlotOutcome::Decoded)) => {
+                reader = returned_reader;
                 failures_in_a_row = 0;
-                write_slot_blocking(&path, &thumb.bytes);
+                slot += 1;
+                tokio::time::sleep(WARM_SLOT_DELAY).await;
             }
-            Err(err) => {
+            Ok((returned_reader, WarmSlotOutcome::Failed)) => {
+                reader = returned_reader;
                 failures_in_a_row += 1;
-                tracing::debug!(file_id = %source.file_id, slot, error = %err, "trickplay warm-up failed");
                 if failures_in_a_row >= 5 {
                     return;
                 }
+                slot += 1;
+                tokio::time::sleep(WARM_SLOT_DELAY).await;
+            }
+            Ok((_, WarmSlotOutcome::CannotOpen)) => return,
+            Err(err) => {
+                tracing::debug!(file_id = %source.file_id, error = %err, "trickplay warm-up task failed");
+                return;
             }
         }
     }
@@ -463,10 +540,88 @@ fn write_slot_blocking(path: &Path, bytes: &[u8]) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let tmp = path.with_extension("jpg.tmp");
+    let tmp = unique_tmp_path(path);
     if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
+}
+
+/// Evicts oldest film directories under `<data_dir>/cache/trickplay/` until total disk usage
+/// is at or below `max_bytes`. Never evicts `keep_file_id` (the currently active film).
+fn prune_trickplay_disk_cache(data_dir: &Path, max_bytes: u64, keep_file_id: Option<Uuid>) {
+    let root = data_dir.join("cache").join("trickplay");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+
+    let keep_name = keep_file_id.map(|id| id.to_string());
+    let mut dirs: Vec<(PathBuf, u64, SystemTime, bool)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let is_kept = keep_name
+            .as_deref()
+            .is_some_and(|k| entry.file_name().to_string_lossy() == k);
+        let (size, latest_mtime) = dir_size_and_mtime(&path);
+        total_bytes = total_bytes.saturating_add(size);
+        dirs.push((path, size, latest_mtime, is_kept));
+    }
+
+    if total_bytes <= max_bytes {
+        return;
+    }
+
+    // Oldest film directories first.
+    dirs.sort_by_key(|(_, _, mtime, _)| *mtime);
+    for (path, size, _, is_kept) in dirs {
+        if total_bytes <= max_bytes {
+            break;
+        }
+        if is_kept {
+            continue;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(size);
+        }
+    }
+}
+
+fn dir_size_and_mtime(dir: &Path) -> (u64, SystemTime) {
+    let mut total = 0u64;
+    let mut latest = std::fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .unwrap_or(UNIX_EPOCH);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if let Ok(mtime) = meta.modified()
+                && mtime > latest
+            {
+                latest = mtime;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    (total, latest)
 }
 
 fn thumbnail_response(content_type: &'static str, bytes: Vec<u8>) -> Response {
@@ -487,5 +642,60 @@ fn map_trickplay_error(err: CaramelError) -> ApiError {
             ApiError::forbidden(msg)
         }
         other => ApiError::from(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_tmp_paths_never_collide() {
+        let target = Path::new("/tmp/trickplay/0.jpg");
+        let a = unique_tmp_path(target);
+        let b = unique_tmp_path(target);
+        assert_ne!(a, b);
+        assert!(a.to_string_lossy().ends_with(".jpg.tmp"));
+        assert!(b.to_string_lossy().ends_with(".jpg.tmp"));
+    }
+
+    #[test]
+    fn clamp_slot_bounds_unknown_duration() {
+        assert_eq!(clamp_slot(999_999_999_000, None), MAX_UNKNOWN_DURATION_SLOT);
+        assert_eq!(clamp_slot(25_000, None), 2);
+        assert_eq!(clamp_slot(999_999_999_000, Some(120.0)), 12);
+    }
+
+    #[test]
+    fn prune_trickplay_disk_cache_evicts_oldest_first_and_keeps_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache").join("trickplay");
+        let old_id = Uuid::new_v4();
+        let mid_id = Uuid::new_v4();
+        let active_id = Uuid::new_v4();
+
+        let old_dir = root.join(old_id.to_string()).join("100_w320");
+        let mid_dir = root.join(mid_id.to_string()).join("200_w320");
+        let active_dir = root.join(active_id.to_string()).join("300_w320");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join("0.jpg"), vec![0u8; 400]).unwrap();
+        // Sleep briefly so filesystem mtimes are strictly ordered.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::create_dir_all(&mid_dir).unwrap();
+        std::fs::write(mid_dir.join("0.jpg"), vec![0u8; 400]).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::create_dir_all(&active_dir).unwrap();
+        std::fs::write(active_dir.join("0.jpg"), vec![0u8; 400]).unwrap();
+
+        // Cap at 850 bytes: total is 1200, so only the oldest film directory should be evicted.
+        prune_trickplay_disk_cache(dir.path(), 850, Some(active_id));
+        assert!(!root.join(old_id.to_string()).exists());
+        assert!(root.join(mid_id.to_string()).exists());
+        assert!(root.join(active_id.to_string()).exists());
+
+        // Cap at 100 bytes: mid_id is evicted, active_id is preserved because it is kept.
+        prune_trickplay_disk_cache(dir.path(), 100, Some(active_id));
+        assert!(!root.join(mid_id.to_string()).exists());
+        assert!(root.join(active_id.to_string()).exists());
     }
 }

@@ -371,12 +371,15 @@ export function PlayerPage() {
   // "Skip Intro" / "Skip Credits" times from the server (file chapters, then TheIntroDB).
   const { data: skipSegments } = useMediaSegments(playable?.id, Boolean(streamSource.url));
   const activeSegment = streamSource.url ? activeSkipSegment(skipSegments, currentTime) : undefined;
-  const autoSkippedRef = useRef<string | null>(null);
+  const autoSkippedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    autoSkippedRef.current.clear();
+  }, [id, activeEpisode?.id]);
   useEffect(() => {
     if (!activeSegment || !isAutoSkippable(activeSegment.kind) || !readAutoSkipIntro()) return;
     const key = `${playable?.id}:${activeSegment.kind}:${activeSegment.startSeconds}`;
-    if (autoSkippedRef.current === key) return; // once: seeking back into it is a choice
-    autoSkippedRef.current = key;
+    if (autoSkippedRef.current.has(key)) return; // once per segment: seeking back into it is a choice
+    autoSkippedRef.current.add(key);
     seekTo(activeSegment.endSeconds);
   }, [activeSegment, playable?.id, seekTo]);
 

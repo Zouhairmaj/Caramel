@@ -109,6 +109,7 @@ pub enum YuvColorSpace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrickplayCacheKey {
     pub media_id: Uuid,
+    pub modified_secs: i64,
     pub bucket_ts_sec: u64,
     pub width: u32,
 }
@@ -1024,16 +1025,19 @@ mod tests {
         };
         let k1 = TrickplayCacheKey {
             media_id: id,
+            modified_secs: 1_700_000_000,
             bucket_ts_sec: 10,
             width: 320,
         };
         let k2 = TrickplayCacheKey {
             media_id: id,
+            modified_secs: 1_700_000_000,
             bucket_ts_sec: 20,
             width: 320,
         };
         let k3 = TrickplayCacheKey {
             media_id: id,
+            modified_secs: 1_700_000_000,
             bucket_ts_sec: 30,
             width: 320,
         };
