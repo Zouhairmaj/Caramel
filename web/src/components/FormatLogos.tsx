@@ -111,7 +111,7 @@ export function RatingsStrip({
 
       {/* IMDb */}
       <span className="inline-flex items-center gap-[7px]">
-        <span className="inline-flex h-[20px] items-center rounded-[4px] bg-[#F5C518] px-1.5 text-[11px] font-extrabold tracking-tight text-[#0A0A0B]">
+        <span className="inline-flex h-[20px] items-center rounded-[4px] bg-[#F5C518] px-1.5 text-[11px] font-extrabold tracking-tight text-[#141110]">
           IMDb
         </span>
         <span>{imdb}</span>
@@ -119,7 +119,7 @@ export function RatingsStrip({
 
       {/* Metacritic */}
       <span className="inline-flex items-center gap-[7px]">
-        <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[#FFCC34] bg-[#0A0A0B] text-[10px] font-extrabold text-[#FFCC34]">
+        <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[#FFCC34] bg-[#141110] text-[10px] font-extrabold text-[#FFCC34]">
           m
         </span>
         <span>{metacritic}</span>

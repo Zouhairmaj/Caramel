@@ -510,7 +510,7 @@ export const caramelApi = {
           id: `lib-${Date.now()}`,
           name:
             payload.libraryName.trim() ||
-            (payload.libraryType === 'movie' ? 'Movies' : 'TV Shows'),
+            (payload.libraryType === 'movie' ? 'Movies' : 'Series'),
           type: payload.libraryType,
           path: payload.libraryPath.trim(),
           itemCount: payload.libraryType === 'movie' ? 8 : 4,

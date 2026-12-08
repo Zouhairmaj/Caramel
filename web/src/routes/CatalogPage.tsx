@@ -66,11 +66,11 @@ export function CatalogPage({ type }: CatalogPageProps) {
     });
   }, [items, activeFilter, sortBy]);
 
-  const heading = type === 'movie' ? 'Movies' : 'TV Shows';
-  const unit = type === 'movie' ? 'movies' : 'shows';
+  const heading = type === 'movie' ? 'Movies' : 'Series';
+  const unit = type === 'movie' ? 'movies' : 'series';
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pt-[104px] pb-20">
+    <div className="min-h-screen bg-[#141110] pt-[104px] pb-20">
       <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
         {/* Header Row — exact Kite 2.1 Movies / 2.2 TV Shows */}
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -91,16 +91,16 @@ export function CatalogPage({ type }: CatalogPageProps) {
               aria-label="Sort order"
               className="cursor-pointer appearance-none bg-transparent pr-5 text-[13px] font-medium text-white"
             >
-              <option value="recent" className="bg-[#141416] text-white">
+              <option value="recent" className="bg-[#1E1916] text-white">
                 Recently Added
               </option>
-              <option value="title" className="bg-[#141416] text-white">
+              <option value="title" className="bg-[#1E1916] text-white">
                 Title A–Z
               </option>
-              <option value="released" className="bg-[#141416] text-white">
+              <option value="released" className="bg-[#1E1916] text-white">
                 Release Date
               </option>
-              <option value="rating" className="bg-[#141416] text-white">
+              <option value="rating" className="bg-[#1E1916] text-white">
                 Top Rated
               </option>
             </select>
@@ -119,7 +119,7 @@ export function CatalogPage({ type }: CatalogPageProps) {
                 onClick={() => setActiveFilter(chip)}
                 className={`flex h-[34px] items-center rounded-[17px] px-[14px] text-[13px] whitespace-nowrap transition ${
                   active
-                    ? 'bg-white font-semibold text-[#0A0A0B]'
+                    ? 'bg-white font-semibold text-[#141110]'
                     : 'border border-white/[0.08] bg-white/[0.05] font-medium text-white/72 hover:bg-white/[0.1] hover:text-white'
                 }`}
               >
@@ -145,7 +145,7 @@ export function CatalogPage({ type }: CatalogPageProps) {
             <button
               type="button"
               onClick={() => setActiveFilter('All')}
-              className="mt-5 h-9 rounded-full bg-white px-4 text-[13px] font-semibold text-[#0A0A0B]"
+              className="mt-5 h-9 rounded-full bg-white px-4 text-[13px] font-semibold text-[#141110]"
             >
               Show All
             </button>

@@ -6,9 +6,11 @@ import {
   getMediaStreamSource,
   getOrderedCast,
   getPlaybackItem,
+  getPlaybackSource,
   withOpusAudio,
   isTextSubtitle,
   subtitleTrackLabel,
+  unplayableVideoReason,
 } from './viewModel';
 
 const base = { cast: [] } as unknown as MediaItem;
@@ -191,5 +193,93 @@ describe('getPlaybackItem', () => {
 
   it('plays nothing without a media item', () => {
     expect(getPlaybackItem(undefined, undefined, undefined, true)).toBeUndefined();
+  });
+});
+
+describe('unplayableVideoReason', () => {
+  const withCodec = (videoCodec: string, container = 'MKV') =>
+    ({ specs: { videoCodec, container } }) as unknown as MediaItem;
+  const plays = (ok: string[]) => (mime: string) => ok.some((c) => mime.includes(c));
+
+  it('lets H.264 and HEVC through without asking the browser', () => {
+    expect(unplayableVideoReason(withCodec('H.264'), plays([]))).toBeUndefined();
+    expect(unplayableVideoReason(withCodec('HEVC'), plays([]))).toBeUndefined();
+  });
+
+  it('plays AV1 and VP9 only where the browser decodes them', () => {
+    expect(unplayableVideoReason(withCodec('AV1'), plays(['av01']))).toBeUndefined();
+    expect(unplayableVideoReason(withCodec('VP9'), plays(['vp09']))).toBeUndefined();
+    expect(unplayableVideoReason(withCodec('AV1'), plays(['vp09']))).toContain('cannot play AV1');
+    expect(unplayableVideoReason(withCodec('VP9'), plays([]))).toContain('cannot play VP9');
+  });
+
+  it('explains formats Caramel cannot stream yet', () => {
+    expect(unplayableVideoReason(withCodec('MPEG-2'), plays(['av01']))).toContain('MPEG-2');
+    expect(unplayableVideoReason(withCodec('VC1'), plays([]))).toContain('cannot stream yet');
+  });
+
+  it('leaves files the browser plays directly (VP8 WebM, MP4) to the browser', () => {
+    expect(unplayableVideoReason(withCodec('VP8', 'WEBM'), plays([]))).toBeUndefined();
+    expect(unplayableVideoReason(withCodec('MPEG4', 'MP4'), plays([]))).toBeUndefined();
+  });
+
+  it('says nothing when the codec is unknown', () => {
+    expect(unplayableVideoReason({} as MediaItem, plays([]))).toBeUndefined();
+  });
+});
+
+describe('getPlaybackSource', () => {
+  const plays = (ok: string[]) => (mime: string) => ok.some((c) => mime.includes(c));
+  const item = (videoCodec: string, transcodeUrl?: string, container = 'MKV') =>
+    ({
+      specs: { videoCodec, container },
+      hlsUrl: '/api/v1/hls/x/master.m3u8',
+      streamUrl: '/api/v1/stream/x',
+      transcodeUrl,
+    }) as unknown as MediaItem;
+  const convert = '/api/v1/hls/x/master.m3u8?video=h264';
+
+  it('streams a video the browser decodes as it is', () => {
+    const source = getPlaybackSource(item('H.264', convert), {
+      needsOpusAudio: false,
+      playsVideoType: plays([]),
+    });
+    expect(source).toMatchObject({ url: '/api/v1/hls/x/master.m3u8', transcoding: false });
+  });
+
+  it('converts a DVD (MPEG-2) or an AV1 film this browser cannot decode', () => {
+    for (const codec of ['MPEG-2', 'AV1']) {
+      const source = getPlaybackSource(item(codec, convert), {
+        needsOpusAudio: false,
+        playsVideoType: plays(['vp09']),
+      });
+      expect(source).toEqual({ url: convert, isHls: true, transcoding: true });
+    }
+  });
+
+  it('keeps the Opus audio conversion on the converted stream', () => {
+    const source = getPlaybackSource(item('MPEG-2', convert), {
+      needsOpusAudio: true,
+      playsVideoType: plays([]),
+    });
+    expect(source.url).toBe(`${convert}&audio=opus`);
+  });
+
+  it('switches to the conversion after a decode error (HEVC in Firefox)', () => {
+    const source = getPlaybackSource(item('HEVC', convert), {
+      forceTranscode: true,
+      needsOpusAudio: false,
+      playsVideoType: plays([]),
+    });
+    expect(source).toMatchObject({ url: convert, transcoding: true });
+  });
+
+  it('explains when the server cannot convert the video either', () => {
+    const source = getPlaybackSource(item('VC1'), {
+      needsOpusAudio: false,
+      playsVideoType: plays([]),
+    });
+    expect(source.url).toBeUndefined();
+    expect(source.message).toContain('cannot stream yet');
   });
 });

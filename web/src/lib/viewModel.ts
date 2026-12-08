@@ -27,6 +27,7 @@ export interface ExtendedCredit {
 
 type ExtendedMediaRecord = MediaItem & {
   hlsUrl?: string;
+  transcodeUrl?: string;
   credits?: ExtendedCredit[];
   rtCritics?: number;
   rtAudience?: number;
@@ -58,6 +59,17 @@ export function getMediaHlsUrl(item: MediaItem): string | undefined {
 }
 
 /**
+ * The server's HLS stream with the video converted to H.264 (MPEG-2 DVDs, 10-bit H.264, HEVC in
+ * Firefox, AV1/VP9 on older devices), when it can convert this item's video.
+ */
+export function getMediaTranscodeUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.transcodeUrl === 'string' && ext.transcodeUrl.length > 0
+    ? ext.transcodeUrl
+    : undefined;
+}
+
+/**
  * True when this browser can play Opus in fMP4 but not Dolby Digital (AC-3) or Dolby Digital
  * Plus (E-AC-3), as in Chrome and Firefox. The server then converts AC-3 / E-AC-3 audio to Opus
  * during the HLS remux (the video is untouched); other audio codecs are unaffected.
@@ -68,6 +80,49 @@ export function browserNeedsOpusAudio(): boolean {
   if (typeof ms?.isTypeSupported !== 'function') return false;
   const plays = (codec: string) => ms.isTypeSupported?.(`audio/mp4; codecs="${codec}"`) === true;
   return plays('opus') && !(plays('ec-3') && plays('ac-3'));
+}
+
+/** Video codecs the server streams as they are (copied into HLS, never converted). */
+const STREAMED_VIDEO_CODECS = new Set(['H.264', 'HEVC', 'AV1', 'VP9']);
+
+/** A typical stream of each codec this browser may lack, to ask the browser about. */
+const VIDEO_CODEC_PROBES: Record<string, string> = {
+  AV1: 'video/mp4; codecs="av01.0.08M.08"',
+  VP9: 'video/mp4; codecs="vp09.00.41.08"',
+};
+
+/** Whether this browser decodes `mime` (Media Source Extensions or native playback). */
+export function browserPlaysVideoType(mime: string): boolean {
+  const ms = (globalThis as { MediaSource?: { isTypeSupported?: (type: string) => boolean } })
+    .MediaSource;
+  if (typeof ms?.isTypeSupported === 'function' && ms.isTypeSupported(mime)) return true;
+  if (typeof document === 'undefined') return false;
+  return document.createElement('video').canPlayType(mime) !== '';
+}
+
+/**
+ * Why this item's video cannot play here as it is, or `undefined` when it can (or when we cannot
+ * tell, e.g. HEVC, which browsers report unreliably: a decode error then switches to the
+ * converted stream). A Matroska codec the server cannot stream as is (MPEG-2, VC-1, MPEG-4
+ * Part 2…) or one this browser cannot decode (AV1, VP9 on older devices) would otherwise leave
+ * a black player. The server converts most of them ([`getPlaybackSource`]).
+ */
+export function unplayableVideoReason(
+  item: MediaItem,
+  playsVideoType: (mime: string) => boolean = browserPlaysVideoType,
+): string | undefined {
+  const codec = item.specs?.videoCodec;
+  if (!codec) return undefined;
+  // Only Matroska always goes through the server's HLS remux; other files (MP4, WebM…) play
+  // directly, where the browser itself may decode codecs such as VP8.
+  if (item.specs?.container === 'MKV' && !STREAMED_VIDEO_CODECS.has(codec)) {
+    return `This video is in ${codec}, a format Caramel cannot stream yet.`;
+  }
+  const probe = VIDEO_CODEC_PROBES[codec];
+  if (probe && !playsVideoType(probe)) {
+    return `This browser cannot play ${codec} video. Try a recent Chrome, Edge or Firefox, or a newer device.`;
+  }
+  return undefined;
 }
 
 /** Adds `audio=opus` to an HLS URL (keeping any existing query string). */
@@ -111,6 +166,42 @@ export function getMediaStreamSource(
     return { url: item.streamUrl, isHls: lower.includes('.m3u8') };
   }
   return { url: undefined, isHls: false };
+}
+
+/** What the player loads: a stream (maybe converted to H.264 by the server), or why it can't. */
+export interface PlaybackSource {
+  url?: string;
+  isHls: boolean;
+  /** The server decodes the video and encodes it again as H.264 for this browser. */
+  transcoding: boolean;
+  /** Shown instead of a black player when nothing here can play the video. */
+  message?: string;
+}
+
+/**
+ * Picks the stream for `item`: as it is when this browser can decode the video, else the
+ * server's H.264 conversion (also after a decode error, `forceTranscode`), else a message.
+ */
+export function getPlaybackSource(
+  item: MediaItem,
+  options: {
+    forceTranscode?: boolean;
+    needsOpusAudio?: boolean;
+    playsVideoType?: (mime: string) => boolean;
+  } = {},
+): PlaybackSource {
+  const needsOpusAudio = options.needsOpusAudio ?? browserNeedsOpusAudio();
+  const reason = unplayableVideoReason(item, options.playsVideoType ?? browserPlaysVideoType);
+  const transcodeUrl = getMediaTranscodeUrl(item);
+  if ((reason || options.forceTranscode) && transcodeUrl) {
+    return {
+      url: needsOpusAudio ? withOpusAudio(transcodeUrl) : transcodeUrl,
+      isHls: true,
+      transcoding: true,
+    };
+  }
+  if (reason) return { isHls: false, transcoding: false, message: reason };
+  return { ...getMediaStreamSource(item, needsOpusAudio), transcoding: false };
 }
 
 export interface CastViewModel extends CastMember {

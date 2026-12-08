@@ -148,7 +148,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
       role="dialog"
       aria-modal="true"
       aria-label="Search library"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-[#0A0A0B]/75 px-4 pt-[12vh] backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[#141110]/75 px-4 pt-[12vh] backdrop-blur-md"
       onClick={onClose}
     >
       {/* Exact Kite 2.3 Search modal */}
@@ -158,13 +158,13 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
       >
         {/* Top Search Input Bar */}
         <div className="flex h-[64px] items-center gap-3.5 border-b border-white/[0.08] px-5">
-          <Search className="h-[19px] w-[19px] shrink-0 text-[#F0A04B]" strokeWidth={2} />
+          <Search className="h-[19px] w-[19px] shrink-0 text-[#F0854C]" strokeWidth={2} />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search movies, shows, directors, cast…"
+            placeholder="Search movies, series, directors, cast…"
             className="w-full bg-transparent text-[18px] font-medium text-white placeholder:text-white/35 focus-visible:shadow-none"
           />
           <div className="flex shrink-0 items-center gap-3">
@@ -191,7 +191,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                 <>
                   <p className="text-[15px] font-semibold text-white">Search your library</p>
                   <p className="mt-1 text-[13px] text-white/45">
-                    Type a movie, show, director, actor, or genre.
+                    Type a movie, series, director, actor, or genre.
                   </p>
                 </>
               ) : isSearching || debouncedQuery !== query.trim() ? (
@@ -238,7 +238,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                           }`}
                         >
                           <div className="flex min-w-0 items-center gap-3.5">
-                            <div className="squircle squircle-xs h-[56px] w-[38px] shrink-0 overflow-hidden bg-[#141416]">
+                            <div className="squircle squircle-xs h-[56px] w-[38px] shrink-0 overflow-hidden bg-[#1E1916]">
                               <MediaArtwork
                                 src={getMediaPosterUrl(item)}
                                 alt={item.title}
@@ -301,7 +301,7 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
                           }`}
                         >
                           <div className="flex min-w-0 items-center gap-3.5">
-                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#F0A04B]/15 text-[#F0A04B]">
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#E25B13]/15 text-[#F0854C]">
                               <Clapperboard className="h-[18px] w-[18px]" />
                             </span>
                             <div className="min-w-0">

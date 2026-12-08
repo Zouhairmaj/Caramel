@@ -4,6 +4,7 @@
 
 pub mod ac3;
 pub mod audio_transcode;
+pub mod av1_vp9;
 pub mod dolby_vision;
 pub mod dts;
 pub mod fmp4;
@@ -11,6 +12,7 @@ pub mod hdr10plus_dv;
 pub mod hls;
 pub mod mkv_reader;
 pub mod mp4_reader;
+pub mod video_transcode;
 
 pub use audio_transcode::AudioOutputCodec;
 pub use dolby_vision::{

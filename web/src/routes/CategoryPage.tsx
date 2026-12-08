@@ -88,7 +88,7 @@ export function CategoryPage() {
 
   if (!category) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#0A0A0B] px-6 text-center">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#141110] px-6 text-center">
         {!isPending && (
           <>
             <p className="text-[18px] font-semibold text-white">
@@ -109,14 +109,14 @@ export function CategoryPage() {
   const color = genreColor(category.name);
   const scope =
     category.movieCount > 0 && category.showCount > 0
-      ? 'Movies & TV Shows'
+      ? 'Movies & Series'
       : category.movieCount > 0
         ? 'Movies'
-        : 'TV Shows';
+        : 'Series';
   const summary = [
     plural(items.length, 'title', 'titles'),
     movies.length > 0 ? plural(movies.length, 'movie', 'movies') : null,
-    shows.length > 0 ? plural(shows.length, 'show', 'shows') : null,
+    shows.length > 0 ? plural(shows.length, 'series', 'series') : null,
     `${unwatched.length} unwatched`,
   ]
     .filter(Boolean)
@@ -125,12 +125,12 @@ export function CategoryPage() {
   const tabs: { key: CategoryTab | undefined; label: string; count: number }[] = [
     { key: undefined, label: 'All', count: items.length },
     { key: 'movies', label: 'Movies', count: movies.length },
-    { key: 'shows', label: 'TV Shows', count: shows.length },
+    { key: 'shows', label: 'Series', count: shows.length },
     { key: 'unwatched', label: 'Unwatched', count: unwatched.length },
   ];
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pb-[72px]">
+    <div className="min-h-screen bg-[#141110] pb-[72px]">
       {/* Colour banner: the genre colour and its three best rated posters, tinted. */}
       <section
         className="relative flex h-[400px] w-full flex-col justify-end overflow-hidden px-6 pb-10 md:px-12"
@@ -174,7 +174,7 @@ export function CategoryPage() {
             backgroundImage: `linear-gradient(90deg, ${color}F2 30%, ${color}00 75%)`,
           }}
         />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[200px] bg-[linear-gradient(180deg,rgba(10,10,11,0)_0%,#0A0A0B_100%)]" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[200px] bg-[linear-gradient(180deg,rgba(20, 17, 16,0)_0%,#141110_100%)]" />
 
         <div className="relative flex flex-col gap-2.5">
           <p className="text-[13px] font-semibold text-white/65">
@@ -219,7 +219,7 @@ export function CategoryPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <label className="relative flex h-9 items-center rounded-[18px] border border-white/10 bg-white/[0.06] pr-9 pl-4 text-[14px] font-semibold whitespace-nowrap text-white transition focus-within:shadow-[0_0_0_2px_rgba(240,160,75,0.7)] hover:bg-white/[0.1]">
+            <label className="relative flex h-9 items-center rounded-[18px] border border-white/10 bg-white/[0.06] pr-9 pl-4 text-[14px] font-semibold whitespace-nowrap text-white transition focus-within:shadow-[0_0_0_2px_rgba(226, 91, 19,0.7)] hover:bg-white/[0.1]">
               <span>
                 Sort: {sortBy === 'shuffle' ? 'Shuffled' : SORT_LABELS[sortBy]}
               </span>
@@ -235,7 +235,7 @@ export function CategoryPage() {
                   </option>
                 )}
                 {(Object.keys(SORT_LABELS) as (keyof typeof SORT_LABELS)[]).map((key) => (
-                  <option key={key} value={key} className="bg-[#141416] text-white">
+                  <option key={key} value={key} className="bg-[#1E1916] text-white">
                     {SORT_LABELS[key]}
                   </option>
                 ))}

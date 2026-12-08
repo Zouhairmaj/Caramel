@@ -86,6 +86,8 @@ pub struct HlsSessionKey {
     pub audio_track: Option<u32>,
     pub dv_mode: DvHlsMode,
     pub dts_core: bool,
+    /// Video decoded and encoded again as H.264 (`CAR-18`).
+    pub video_transcode: bool,
 }
 
 /// Small bounded LRU cache of opened [`HlsSession`] instances so consecutive segment

@@ -4,7 +4,7 @@ export type Resolution = '4K' | '1080p' | '720p';
 
 export type HdrFormat = 'Dolby Vision' | 'HDR10+' | 'HDR10' | 'SDR';
 
-export type VideoCodec = 'HEVC' | 'AV1' | 'H.264';
+export type VideoCodec = 'HEVC' | 'AV1' | 'H.264' | 'VP9' | (string & {});
 
 export type AudioFormat = 'Dolby Atmos' | 'DTS-HD MA' | 'TrueHD 7.1' | 'EAC3 5.1' | 'AAC 5.1';
 
@@ -133,6 +133,8 @@ export interface MediaItem {
   logoUrl?: string;
   streamUrl?: string;
   hlsUrl?: string;
+  /** HLS stream with the video converted to H.264 by the server (CAR-18). */
+  transcodeUrl?: string;
   art: ArtPalette;
   specs: TechnicalSpecs;
   audioTracks: AudioTrack[];

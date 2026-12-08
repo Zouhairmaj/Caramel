@@ -31,6 +31,7 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `flate2` | `1.1.11` | Décompression zlib (`miniz_oxide` Rust pur) pour pistes MKV compressées, vérifié le 7/12/2026 (MSRV 1.67) | 2027-03 |
 | `oxideav-dts` | `0.0.3` | Décodeur DTS Core Rust pur (sans `oxideav-core`), vérifié le 7/12/2026 contre FFmpeg (MSRV 1.95) | 2027-03 |
 | `truehd` | `0.8.1` | Décodeur Dolby TrueHD Rust pur, vérifié le 7/12/2026 contre FFmpeg (MSRV 1.88) | 2027-03 |
+| `craft-video` / `craft-media` | git `storytold/craft-libs` @ `0f07a23b` | Codecs vidéo Rust pur (décodeurs H.264 8 bits, HEVC, VP9, AV1, MPEG-2 ; encodeur H.264) pour le transcodage de secours `CAR-18`, pas sur crates.io (les `filmcraft-*` 0.9.0 en sont des copies figées), MIT/Apache, vérifié le 8/12/2026 (MSRV 1.95) | 2027-03 |
 | Node.js / pnpm | `24.22.1` / `10.30.1` | Dernières stables locales | 2027-03 |
 | FFmpeg / ffprobe | `7.1` | Référence pour tests différentiels & fallback GPU | 2027-03 |
 

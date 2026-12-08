@@ -351,6 +351,10 @@ pub struct MediaSummaryDto {
     pub stream_url: String,
     #[serde(rename = "hlsUrl", skip_serializing_if = "Option::is_none")]
     pub hls_url: Option<String>,
+    /// HLS stream with the video decoded and encoded again as H.264 (`CAR-18`), for a player
+    /// that cannot decode the source video (MPEG-2, 10-bit H.264, HEVC in Firefox…).
+    #[serde(rename = "transcodeUrl", skip_serializing_if = "Option::is_none")]
+    pub transcode_url: Option<String>,
     pub art: ArtPaletteDto,
     pub specs: TechnicalSpecsDto,
     #[serde(rename = "audioTracks")]
@@ -690,6 +694,27 @@ pub fn build_media_summary_with_options(
         });
     let hls_url =
         (is_mkv || mp4_needs_hls_audio).then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
+    // The streamer transcodes the default decodable video track of a Matroska, WebM or MP4 file
+    // (MPEG-2 only from Matroska: the MP4 reader does not know it). Not offered for Dolby Vision
+    // Profile 5 (IPT colours, no HDR10 base: the picture would come out wrong), nor above 1080p
+    // on ARM boards and NAS, whose RAM cannot hold the decoder's 4K reference pictures.
+    let transcodable = |t: &&MediaTrack| crate::playback::is_transcodable_video_codec(&t.codec);
+    let transcode_track = video_tracks_iter()
+        .find(|t| t.is_default && transcodable(t))
+        .or_else(|| video_tracks_iter().find(transcodable));
+    let small_enough = |t: &MediaTrack| {
+        cfg!(any(target_arch = "x86_64", target_os = "macos")) || t.height.is_none_or(|h| h <= 1088)
+    };
+    let transcode_url = (transcode_track
+        .is_some_and(|t| t.dv_profile != Some(5) && small_enough(t))
+        && primary_file.is_some_and(|f| {
+            let mkv = crate::playback::is_hls_container(f)
+                || f.container.trim().eq_ignore_ascii_case("webm");
+            let mpeg2 =
+                transcode_track.is_some_and(|t| !crate::playback::is_hls_video_codec(&t.codec));
+            mkv || (crate::playback::is_mp4_container(f) && !mpeg2)
+        }))
+    .then(|| format!("/api/v1/hls/{}/master.m3u8?video=h264", item.id));
     let poster_url = item
         .poster_path
         .as_deref()
@@ -730,6 +755,7 @@ pub fn build_media_summary_with_options(
         logo_url,
         stream_url: format!("/api/v1/stream/{}", item.id),
         hls_url,
+        transcode_url,
         art: ArtPaletteDto::for_uuid(item.id),
         specs: TechnicalSpecsDto {
             resolution,
@@ -812,6 +838,8 @@ fn format_video_codec(codec: &str) -> String {
     match codec.to_ascii_lowercase().as_str() {
         "hevc" | "h265" | "h.265" => "HEVC".to_owned(),
         "av1" => "AV1".to_owned(),
+        "vp9" => "VP9".to_owned(),
+        "mpeg2video" => "MPEG-2".to_owned(),
         "h264" | "avc" | "h.264" => "H.264".to_owned(),
         other => other.to_ascii_uppercase(),
     }
@@ -1063,12 +1091,40 @@ mod tests {
         let item = item();
         let mkv = file(&item, "/m/film.mkv");
         let tracks = vec![
-            track(&mkv, TrackKind::Video, "av1", true),
+            track(&mkv, TrackKind::Video, "mpeg2video", true),
             track(&mkv, TrackKind::Video, "hevc", false),
             track(&mkv, TrackKind::Audio, "aac", true),
         ];
         let summary = build_media_summary(&item, &[mkv], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_some());
         assert_eq!(summary.specs.video_codec, "HEVC");
+    }
+
+    #[test]
+    fn offers_a_transcode_for_decodable_video_only() {
+        let item = item();
+        for (path, codec, offered) in [
+            ("/m/dvd.mkv", "mpeg2video", true),
+            ("/m/film.mp4", "hevc", true),
+            ("/m/anime.mkv", "h264", true),
+            ("/m/old.mkv", "mpeg4", false),
+            ("/m/clip.webm", "vp9", true),
+            ("/m/clip.avi", "mpeg2video", false),
+            ("/m/dvd.mp4", "mpeg2video", false),
+        ] {
+            let f = file(&item, path);
+            let tracks = vec![
+                track(&f, TrackKind::Video, codec, true),
+                track(&f, TrackKind::Audio, "aac", true),
+            ];
+            let summary = build_media_summary(&item, &[f], &tracks, &[], Vec::new(), None);
+            assert_eq!(
+                summary.transcode_url.as_deref(),
+                offered
+                    .then(|| format!("/api/v1/hls/{}/master.m3u8?video=h264", item.id))
+                    .as_deref(),
+                "{path} ({codec})"
+            );
+        }
     }
 }
