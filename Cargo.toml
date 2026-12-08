@@ -16,12 +16,14 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/Zouhairmaj/caramel"
 homepage = "https://caramel.video"
-rust-version = "1.94"
+rust-version = "1.95"
 
 [workspace.dependencies]
 argon2 = "0.6.0"
 axum = "0.8.9"
 base64 = "0.23.1"
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "0f07a23b502d7eccfef002ae6da21ab7eff9b2a7", default-features = false, features = ["h264", "hevc-decode", "mpeg2-decode", "vp9-decode", "av1-decode", "threads"] }
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "0f07a23b502d7eccfef002ae6da21ab7eff9b2a7", default-features = false }
 chrono = { version = "0.4.45", features = ["serde"] }
 dolby_vision = "3.4.0"
 fast_image_resize = { version = "6.2.0", features = ["image"] }
@@ -74,3 +76,20 @@ lto = "thin"
 codegen-units = 1
 strip = true
 opt-level = 3
+
+# The video codecs are unusably slow unoptimised: tests that transcode (CAR-18) would take minutes.
+[profile.dev.package.craft-video]
+opt-level = 3
+
+[profile.dev.package.craft-media]
+opt-level = 3
+
+[profile.dev.package.rust_h264]
+opt-level = 3
+
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+
+# Its per-pixel loops (scaling, deinterlacing, audio DSP) too: 14 s → 2 s per transcode test.
+[profile.dev.package.caramel-streamer]
+opt-level = 2

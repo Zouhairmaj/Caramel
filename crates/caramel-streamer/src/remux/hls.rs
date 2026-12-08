@@ -34,6 +34,9 @@ use crate::remux::hdr10plus_dv::{
 };
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
 use crate::remux::mp4_reader::{Mp4Index, looks_like_mp4};
+use crate::remux::video_transcode::{
+    VideoTranscodeTarget, VideoTranscoder, decoder_codec, transcode_turn,
+};
 
 /// Container index behind an [`HlsSession`]: Matroska (Cues + clusters) or MP4 (sample tables).
 enum SourceIndex {
@@ -65,6 +68,22 @@ impl SourceIndex {
             Self::Mkv(i) => i.primary_video_track(),
             Self::Mp4(i) => i.primary_video_track(),
         }
+    }
+
+    /// The video track to transcode: the default one the decoders know, else the first.
+    fn transcodable_video_track(&self) -> Option<&MkvTrack> {
+        let tracks = match self {
+            Self::Mkv(i) => i.tracks.as_slice(),
+            Self::Mp4(i) => i.tracks.as_slice(),
+        };
+        let usable = |t: &&MkvTrack| {
+            t.kind == caramel_core::TrackKind::Video && decoder_codec(&t.codec).is_some()
+        };
+        tracks
+            .iter()
+            .filter(usable)
+            .find(|t| t.is_default)
+            .or_else(|| tracks.iter().find(usable))
     }
 
     fn primary_audio_track(
@@ -241,6 +260,10 @@ pub struct HlsOptions {
     /// stripping the `EXSS` extension substream on the fly (0 % CPU) to produce standard DTS 5.1
     /// Core frames (`CAR-88`). Defaults to `false` because web browsers cannot decode `dtsc`.
     pub dts_core_passthrough: bool,
+    /// When set, the video is decoded and encoded again as 8-bit H.264 (`CAR-18`) for players
+    /// that cannot decode the source codec (MPEG-2, 10-bit H.264, HEVC, AV1, VP9). Dolby Vision
+    /// and HDR10+ conversions are then off: the output is a plain H.264 picture.
+    pub video_transcode: Option<VideoTranscodeTarget>,
 }
 
 impl Default for HlsOptions {
@@ -255,6 +278,7 @@ impl Default for HlsOptions {
             audio_track: None,
             hdr10plus_to_dv81: false,
             dts_core_passthrough: false,
+            video_transcode: None,
         }
     }
 }
@@ -301,6 +325,8 @@ pub struct HlsSession {
     dts_core_track: Option<u64>,
     /// Whether the selected audio track can be served through the Night Mode DSP pipeline.
     supports_night_mode: bool,
+    /// Set when the video is transcoded to H.264 on the fly.
+    video_transcoder: Option<VideoTranscoder>,
 }
 
 impl HlsSession {
@@ -335,7 +361,10 @@ impl HlsSession {
         let dv_sanitize = options
             .dv_sanitize
             .or_else(|| options.convert_dv_p7_to_81.then(DvSanitizeConfig::p7_to_81));
-        let transform: Arc<dyn FrameTransform> = if let Some(cfg) = dv_sanitize {
+        let transform: Arc<dyn FrameTransform> = if options.video_transcode.is_some() {
+            // A transcoded picture is plain H.264: no Dolby Vision metadata to rewrite.
+            Arc::new(IdentityTransform)
+        } else if let Some(cfg) = dv_sanitize {
             let dv_transform = index
                 .primary_video_track()
                 .map(|v| DvSanitizeTransform::from_hvcc(&v.codec_private, cfg))
@@ -360,6 +389,7 @@ impl HlsSession {
             options.night_mode,
             options.audio_track,
             generated_dv_config,
+            options.video_transcode,
         )
     }
 
@@ -388,6 +418,7 @@ impl HlsSession {
             false,
             None,
             None,
+            None,
         )
     }
 
@@ -403,11 +434,36 @@ impl HlsSession {
         night_mode: bool,
         audio_track: Option<u32>,
         generated_dv_config: Option<Vec<u8>>,
+        video_transcode: Option<VideoTranscodeTarget>,
     ) -> CaramelResult<Self> {
         let mut tracks = Vec::new();
         let mut next_track_id = 1u32;
+        let mut video_transcoder = None;
 
-        if let Some(video) = index.primary_video_track() {
+        if let Some(target) = video_transcode {
+            let video = index.transcodable_video_track().ok_or_else(|| {
+                CaramelError::Validation("no video track can be transcoded".into())
+            })?;
+            let offset = index.first_cluster_offset().ok_or_else(|| {
+                CaramelError::Validation("video track has no readable frames".into())
+            })?;
+            let file = File::open(path)?;
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let first_packets =
+                index.read_frames(&mut reader, offset, 0, 5_000, &[video.track_number])?;
+            let transcoder = VideoTranscoder::new(video, &first_packets, target)?;
+            let (width, height) = transcoder.output_size();
+            let mut output = video.clone();
+            output.codec = MkvCodec::H264;
+            output.codec_private = transcoder.avcc().to_vec();
+            output.width = Some(width);
+            output.height = Some(height);
+            output.dv_config = None;
+            output.default_duration_ns = Some(transcoder.frame_duration_ns());
+            tracks.push(Fmp4TrackConfig::from_mkv_track(&output, next_track_id)?);
+            next_track_id += 1;
+            video_transcoder = Some(transcoder);
+        } else if let Some(video) = index.primary_video_track() {
             let mut config = Fmp4TrackConfig::from_mkv_track(video, next_track_id)?;
             // VP9 carries no mandatory configuration record, and Matroska's optional
             // `CodecPrivate` uses its own feature-list format (not `vpcC`): read it off the first
@@ -607,6 +663,7 @@ impl HlsSession {
             opus_audio,
             dts_core_track,
             supports_night_mode,
+            video_transcoder,
         })
     }
 
@@ -722,6 +779,12 @@ impl HlsSession {
         dolby_vision_hls_signal(&output)
     }
 
+    /// Returns `true` when the video is decoded and encoded again as H.264 (`CAR-18`).
+    #[must_use]
+    pub fn transcodes_video(&self) -> bool {
+        self.video_transcoder.is_some()
+    }
+
     /// Returns `true` when this session converts its selected audio track on the fly.
     #[must_use]
     pub fn converts_audio_to_opus(&self) -> bool {
@@ -822,11 +885,17 @@ impl HlsSession {
         let read_end_ms = if is_last { u64::MAX } else { seg.end_ms };
 
         let opus_track = self.opus_audio.as_ref().map(|a| a.track_number);
+        let video_transcode_track = self.video_transcoder.as_ref().map(|_| {
+            self.tracks
+                .iter()
+                .find(|t| t.kind == caramel_core::TrackKind::Video)
+                .map_or(0, |t| t.mkv_track_number)
+        });
         let track_numbers: Vec<u64> = self
             .tracks
             .iter()
             .map(|t| t.mkv_track_number)
-            .filter(|n| Some(*n) != opus_track)
+            .filter(|n| Some(*n) != opus_track && Some(*n) != video_transcode_track)
             .collect();
         let file = File::open(&self.path)?;
         let mut reader = BufReader::with_capacity(64 * 1024, file);
@@ -838,6 +907,29 @@ impl HlsSession {
             read_end_ms,
             &track_numbers,
         )?;
+
+        if let (Some(transcoder), Some(track)) = (&self.video_transcoder, video_transcode_track) {
+            let _turn = transcode_turn();
+            // Read a little past the end: open-GOP pictures shown at the end of this segment
+            // come after the next key frame in decode order.
+            let source = self.index.read_frames(
+                &mut reader,
+                seg.cluster_offset,
+                seg.start_ms,
+                read_end_ms.saturating_add(2_000),
+                &[track],
+            )?;
+            let end_ns = if is_last {
+                u64::MAX
+            } else {
+                seg.end_ms.saturating_mul(1_000_000)
+            };
+            frames.extend(transcoder.transcode_segment(
+                &source,
+                seg.start_ms.saturating_mul(1_000_000),
+                end_ns,
+            )?);
+        }
 
         if let Some(opus) = &self.opus_audio {
             // Decode a little audio before the segment too, to warm the encoder up.

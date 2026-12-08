@@ -12,6 +12,7 @@ pub mod hdr10plus_dv;
 pub mod hls;
 pub mod mkv_reader;
 pub mod mp4_reader;
+pub mod video_transcode;
 
 pub use audio_transcode::AudioOutputCodec;
 pub use dolby_vision::{

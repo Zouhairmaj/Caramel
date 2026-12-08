@@ -670,6 +670,8 @@ pub async fn video_hls(
         AudioOutputCodec::from_query(query_value(&uri, "audio_codec").as_deref())
             .unwrap_or_default();
     let audio_track = query_value(&uri, "audio_track").and_then(|s| s.parse::<u32>().ok());
+    let video_transcode =
+        query_value(&uri, "video").is_some_and(|v| v.eq_ignore_ascii_case("h264"));
     let session = crate::routes::hls::resolve_or_open_session(
         &state,
         target,
@@ -679,6 +681,7 @@ pub async fn video_hls(
         audio_track,
         dv_mode,
         dts_core,
+        video_transcode,
     )
     .await?;
     let raw_query = uri.query().filter(|q| !q.is_empty());

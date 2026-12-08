@@ -1,7 +1,8 @@
 //! Playback capability rules shared by the HLS endpoints and the media DTOs.
 //!
 //! The HLS remuxer (`caramel-streamer`) copies streams (H.264, HEVC, AV1, VP9) into
-//! CMAF/fMP4 without video transcoding, and decodes AC-3, E-AC-3, DTS, and Dolby TrueHD audio to
+//! CMAF/fMP4, re-encodes the video as H.264 only when a player asks for it (`?video=h264`,
+//! `CAR-18`), and decodes AC-3, E-AC-3, DTS, and Dolby TrueHD audio to
 //! Opus 5.1 (or Night Mode 2.0) in pure Rust when browsers cannot decode them.
 
 use caramel_core::{MediaFile, MediaTrack, TrackKind};
@@ -26,6 +27,18 @@ pub fn is_universal_video_codec(codec: &str) -> bool {
         codec.to_ascii_lowercase().as_str(),
         "h264" | "avc" | "avc1" | "hevc" | "h265"
     )
+}
+
+/// Returns `true` if the server can decode `codec` (canonical probe name) and encode it again as
+/// 8-bit H.264 for a player that cannot decode it (`CAR-18`): H.264 (10-bit), HEVC, AV1, VP9 and
+/// MPEG-2 (DVD). MPEG-4 Part 2 (DivX/Xvid), VC-1 and VP8 cannot be decoded yet.
+#[must_use]
+pub fn is_transcodable_video_codec(codec: &str) -> bool {
+    is_hls_video_codec(codec)
+        || matches!(
+            codec.to_ascii_lowercase().as_str(),
+            "mpeg2video" | "mpeg2" | "mpeg1video"
+        )
 }
 
 /// Returns `true` if `codec` (canonical probe name) can be copied directly into fMP4/HLS

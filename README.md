@@ -20,6 +20,7 @@ Everything in this section exists in the code of the current release. The detail
 
 - **Direct Play** of the original file over HTTP range requests, with signed stream links.
 - **MKV/MP4 → HLS remux in pure Rust** (HEVC, H.264, AV1) for browsers and TVs that can't open the file as is. The video is never re-encoded and no FFmpeg process is started.
+- **Fallback video conversion in pure Rust**: when a browser can't play a film's video (DVD MPEG-2, 10-bit H.264, HEVC in Firefox, AV1/VP9 on older devices), Caramel converts it to H.264 on the fly, capped at 720p (480p on ARM boards and NAS), still without FFmpeg.
 - **Dolby Vision Profile 7 → 8.1** converted on the fly, so UHD Blu-ray rips play in Dolby Vision on Android TV boxes instead of showing green/purple images. Caramel switches to it automatically when the player says it can't do Profile 7.
 - **HDR10+ → Dolby Vision 8.1** on the fly, for Dolby Vision TVs that don't support HDR10+.
 - **Dolby Vision clean-up** for older or HDR10-only TVs (L5 crop reset, CM v4.0 → v2.9, clean HDR10 fallback).
@@ -73,7 +74,7 @@ Everything in this section exists in the code of the current release. The detail
 
 These are planned but **not** in Caramel today:
 
-- **Video transcoding** — a file whose video codec the device can't play does not start. Fallback transcoding is planned.
+- **Faster video conversion** with the Mac's video chip, HDR → SDR tone mapping of converted films, and conversion for the Jellyfin apps (today only the web player asks for it).
 - **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
 - **Ready-made builds for macOS, Windows, Linux, Docker and Raspberry Pi** — today only the Synology package is published; other systems build from source.
 - **One-line installer** on caramel.video.

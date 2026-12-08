@@ -130,6 +130,9 @@ pub enum MkvCodec {
     Av1,
     /// VP9 (`V_VP9` / `vp09`): copied as is into fMP4 (`vp09` + `vpcC` built from the stream).
     Vp9,
+    /// MPEG-2 / MPEG-1 video (`V_MPEG2`, `V_MPEG1`, DVD rips): no browser plays it, so it is
+    /// only ever transcoded to H.264.
+    Mpeg2,
     Aac,
     Ac3,
     Eac3,
@@ -162,6 +165,7 @@ impl MkvCodec {
             "V_MPEGH/ISO/HEVC" => Self::Hevc,
             "V_AV1" => Self::Av1,
             "V_VP9" => Self::Vp9,
+            "V_MPEG2" | "V_MPEG1" => Self::Mpeg2,
             "A_AAC" => Self::Aac,
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
