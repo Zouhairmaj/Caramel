@@ -129,11 +129,12 @@ pub fn run(
 
     let first_icon = icon_for(state.icon(), windows, 0)?;
     let builder = TrayIconBuilder::new().with_tooltip(state.tooltip());
-    let builder = if windows {
-        builder.with_icon(first_icon)
-    } else {
-        builder.with_icon_templated(first_icon)
-    };
+    // Windows: the candy in colour. macOS: a template icon drawn in the menu bar's colour
+    // (`with_icon_templated` only exists on macOS).
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(first_icon);
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_templated(first_icon);
     // Windows, right click: a plain native menu, so there is always something to use even
     // if the drawn panel (left click) cannot be shown.
     #[cfg(target_os = "windows")]
@@ -236,11 +237,28 @@ pub fn run(
     let mut tray_slot = Some(tray);
 
     info!(url = %web_url, "Caramel menu bar app active");
+    // CARAMEL_TRAY_OPEN_PANEL=1 opens the panel at launch, without a click: used by the
+    // Windows CI job that captures the real panel on a GitHub Windows machine.
+    #[cfg(target_os = "windows")]
+    let open_at_launch = std::env::var("CARAMEL_TRAY_OPEN_PANEL").ok().as_deref() == Some("1");
 
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
+            #[cfg(target_os = "windows")]
+            Event::NewEvents(StartCause::Init) if open_at_launch => {
+                let rect = tray_slot
+                    .as_ref()
+                    .and_then(tray_icon::TrayIcon::rect)
+                    .unwrap_or_default();
+                info!(
+                    x = rect.position.x,
+                    y = rect.position.y,
+                    "opening the panel at launch"
+                );
+                panel = open_panel(_target, &proxy, rect, windows, &state);
+            }
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 spin_frame = spin_frame.wrapping_add(1);
             }
@@ -423,11 +441,10 @@ pub fn run(
             && (icon != shown_icon || icon == TrayIconKind::Loading)
         {
             if let Ok(image) = icon_for(icon, windows, spin_frame) {
-                let _ = if windows {
-                    tray.set_icon(Some(image))
-                } else {
-                    tray.set_icon_templated(Some(image))
-                };
+                #[cfg(not(target_os = "macos"))]
+                let _ = tray.set_icon(Some(image));
+                #[cfg(target_os = "macos")]
+                let _ = tray.set_icon_templated(Some(image));
             }
             let _ = tray.set_tooltip(Some(state.tooltip()));
             shown_icon = icon;
@@ -518,9 +535,10 @@ fn open_panel(
         }
     };
     info!("menu bar panel window created");
+    let acrylic = windows_backdrop(&window);
 
     let ipc_proxy = proxy.clone();
-    let html = panel_page(state, windows);
+    let html = panel_page(state, windows, acrylic);
     let webview = match WebViewBuilder::new()
         .with_html(html)
         .with_transparent(true)
@@ -550,6 +568,22 @@ fn open_panel(
     // would keep the panel invisible. The page's own measure resizes it right after.
     place_panel(&mut panel, DEFAULT_PANEL_HEIGHT, windows);
     Some(panel)
+}
+
+/// Windows 11 look of the panel window: dark title theme (so the system draws the dark
+/// Acrylic, border and shadow) and the Acrylic backdrop used by system flyouts. The
+/// rounded 8 px corners come from the undecorated shadow. Returns whether Acrylic is on;
+/// without it (Windows 10, Windows 11 before 22H2) the page paints a solid background.
+#[cfg(target_os = "windows")]
+fn windows_backdrop(window: &Window) -> bool {
+    window.set_theme(Some(tao::window::Theme::Dark));
+    match window_vibrancy::apply_acrylic(window, None) {
+        Ok(()) => true,
+        Err(err) => {
+            info!(error = %err, "no Acrylic backdrop for the menu bar panel, solid background");
+            false
+        }
+    }
 }
 
 /// Size the panel to its content and put it under (macOS) or above (Windows) the icon,

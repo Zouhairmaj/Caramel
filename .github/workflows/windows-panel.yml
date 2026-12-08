@@ -1,0 +1,85 @@
+name: Windows panel (real screenshot)
+
+# Builds Caramel for Windows with the tray, launches it on a GitHub Windows machine with
+# the panel opened at launch (CARAMEL_TRAY_OPEN_PANEL=1) and captures the screen.
+# Nobody on the team has a Windows PC: this is the only real Windows check of the panel.
+
+on:
+  pull_request:
+    paths:
+      - "crates/caramel-server/src/tray*.rs"
+      - "crates/caramel-server/assets/tray/**"
+      - "crates/caramel-server/Cargo.toml"
+      - ".github/workflows/windows-panel.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # A check run carries a small JPEG of the panel (base64), readable through the API
+  # where the artifact storage is not.
+  checks: write
+
+jobs:
+  panel:
+    name: Build, launch and capture the panel
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Caramel with the tray
+        run: cargo build -p caramel-server --features tray
+      - name: Launch Caramel and capture the panel
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "caramel-data"
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $env:CARAMEL_DATA_DIR = $data
+          $env:CARAMEL_LOG_FILE = Join-Path $env:RUNNER_TEMP "caramel.log"
+          $env:CARAMEL_TRAY_OPEN_PANEL = "1"
+          $env:CARAMEL_DISABLE_WATCHER = "1"
+          $p = Start-Process -FilePath "target\debug\caramel.exe" -ArgumentList "--tray" -PassThru
+          Start-Sleep -Seconds 25
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+          New-Item -ItemType Directory -Force -Path shots | Out-Null
+          $bmp.Save("shots\windows-panel-full.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          # Bottom-right corner (panel above the notification area), small JPEG.
+          $w = [Math]::Min(560, $b.Width); $h = [Math]::Min(760, $b.Height)
+          $crop = $bmp.Clone((New-Object System.Drawing.Rectangle ($b.Width - $w), ($b.Height - $h), $w, $h), $bmp.PixelFormat)
+          $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }
+          $par = New-Object System.Drawing.Imaging.EncoderParameters 1
+          $par.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 70L
+          $crop.Save("shots\windows-panel-corner.jpg", $enc, $par)
+          "Screen: $($b.Width)x$($b.Height)"
+          $os = Get-CimInstance Win32_OperatingSystem
+          "OS: $($os.Caption) build $($os.BuildNumber)"
+          "Caramel still running: $(-not $p.HasExited)"
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      - name: Caramel log
+        if: always()
+        shell: pwsh
+        run: if (Test-Path "$env:RUNNER_TEMP\caramel.log") { Get-Content "$env:RUNNER_TEMP\caramel.log" -Tail 80 | Tee-Object -FilePath shots\caramel-log-tail.txt }
+      - name: Publish the capture as a check run
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const jpg = fs.existsSync('shots/windows-panel-corner.jpg') ? fs.readFileSync('shots/windows-panel-corner.jpg').toString('base64') : '';
+            const log = fs.existsSync('shots/caramel-log-tail.txt') ? fs.readFileSync('shots/caramel-log-tail.txt', 'utf8').slice(-6000) : '';
+            await github.rest.checks.create({
+              owner: context.repo.owner, repo: context.repo.repo,
+              head_sha: context.payload.pull_request.head.sha,
+              name: 'Windows panel capture', status: 'completed', conclusion: 'neutral',
+              output: { title: 'Panel capture (base64 JPEG in text)', summary: 'Log tail:\n```\n' + log + '\n```', text: jpg.slice(0, 65000) }
+            });
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-panel
+          path: shots/

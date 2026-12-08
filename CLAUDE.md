@@ -17,6 +17,7 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `tower-http` | `0.7.1` | Dernière stable crates.io | 2027-03 |
 | `rust-embed` | `8.14.0` | Dernière stable crates.io | 2027-03 |
 | `tray-icon` | `0.28.0` | Dernière stable crates.io (vérifié le 8/12/2026) | 2027-03 |
+| `window-vibrancy` | `0.8.1` | Fond Acrylic Windows 11 du panneau de la zone de notification (DWM system backdrop), Windows seulement, vérifié le 8/12/2026 (MSRV 1.77) | 2027-03 |
 | `tao` | `0.38.0` | Boucle d'événements et fenêtre sans bordure du menu barre de menus (macOS/Windows), vérifié le 8/12/2026 | 2027-03 |
 | `wry` | `0.58.2` | Webview système (WKWebView / WebView2) du panneau du menu, HTML embarqué, vérifié le 8/12/2026 | 2027-03 |
 | `if-addrs` | `0.16.0` | Interfaces réseau : adresse du réseau local dans le menu quand un VPN (Tailscale) tient la route par défaut, vérifié le 8/12/2026 | 2027-03 |

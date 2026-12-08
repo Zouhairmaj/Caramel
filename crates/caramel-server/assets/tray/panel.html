@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=340">
+<meta name="viewport" content="width=device-width">
 <!-- Caramel menu bar panel (CAR-147). Copied from the Kite frames 9.1 to 9.8 (page MAC)
-     and W.1 to W.8 (page WINDOWS): same sizes, colours and spacing. -->
+     and 11.1 to 11.9 (page « WINDOWS — style Windows 11 »): same sizes, colours and spacing. -->
 <style>
   /*FONTS*/
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -106,6 +106,95 @@
   /* Scan submenu (Kite « Sous-menu Scan », shown over the menu). */
   .submenu { position: absolute; width: 176px; padding: 5px; border-radius: 12px; border: 0.5px solid rgba(255,255,255,0.16); background-color: #2E2622; box-shadow: 0 18px 50px rgba(0,0,0,0.55); display: flex; flex-direction: column; right: 8px; z-index: 2; }
   body.windows .submenu { border-radius: 8px; }
+  /* Windows 11 (Kite page « WINDOWS — style Windows 11 », frames 11.1 to 11.9). Sizes from
+     WinUI (microsoft-ui-xaml): menu 8 px corners and 2 px padding, items 28 px high with
+     4 px side margins, 11 px padding, 4 px corners; 14 px body, 12 px captions. */
+  .sev { display: none; }
+  .sw { display: none; }
+  body.windows { font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: auto; }
+  body.windows .mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
+  body.windows #panel { width: 360px; padding: 2px 0; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background-color: #2C2C2C; }
+  /* Acrylic drawn by Windows behind the page, corners and border from the system. A dark
+     tint stays on top: Windows may draw a light Acrylic (light theme, transparency off,
+     remote session, no GPU) and the white text must stay readable on it. */
+  body.windows.acrylic #panel { background-color: rgba(32,32,32,0.78); border: 0; border-radius: 0; }
+  body.windows .head { padding: 10px 15px 8px; }
+  body.windows .head.row { gap: 8px; }
+  body.windows .stat .sub { font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
+  body.windows .pill { padding: 2px 8px 2px 9px; font-size: 12px; line-height: 16px; border: 0; background-color: rgba(108,203,95,0.16); color: #6CCB5F; }
+  body.windows .pill.orange { background-color: rgba(226,91,19,0.22); color: #F0854C; }
+  body.windows .pill.red { background-color: rgba(255,153,164,0.14); color: #FF99A4; }
+  body.windows .dot { width: 6px; height: 6px; background-color: #6CCB5F; }
+  body.windows .dot.orange { background-color: #E25B13; }
+  body.windows .dot.red { background-color: #FF99A4; }
+  body.windows .scanbar, body.windows .pbar { height: 3px; border-radius: 0; overflow: visible; background: linear-gradient(rgba(255,255,255,0.54), rgba(255,255,255,0.54)) no-repeat 0 1px / 100% 1px; }
+  body.windows .scanbar > i, body.windows .pbar > i { border-radius: 1.5px; height: 3px; }
+  body.windows .sep { margin: 1px 0; background-color: rgba(255,255,255,0.08); }
+  body.windows .label { padding: 8px 15px 4px; font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
+  body.windows .addr { padding: 6px 15px; gap: 12px; }
+  body.windows .addr .txt { gap: 2px; }
+  body.windows .addr .k { font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
+  body.windows .addr .v { font-size: 13px; line-height: 18px; color: #FFFFFF; }
+  body.windows .copy { width: 32px; height: 32px; border-radius: 4px; background-color: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.07); }
+  body.windows .copy:hover { background-color: rgba(255,255,255,0.08); }
+  body.windows .copy svg { width: 16px; height: 16px; stroke: #FFFFFF; stroke-width: 1.5px; }
+  body.windows .copy.done svg { stroke: #6CCB5F; }
+  body.windows .play { padding: 6px 15px; gap: 12px; }
+  body.windows .avatar { width: 32px; height: 32px; font-size: 13px; border: 0; background-color: rgba(226,91,19,0.28); color: #F0854C; }
+  body.windows .play .txt { gap: 4px; }
+  body.windows .play .t { font-size: 14px; line-height: 20px; }
+  body.windows .pbar { width: 100%; margin-top: 4px; }
+  body.windows .item { width: auto; height: 28px; margin: 2px 4px; padding: 0 11px; border-radius: 4px; gap: 12px; font-size: 14px; color: #FFFFFF; }
+  body.windows .item .r { font-size: 12px; color: rgba(255,255,255,0.77); }
+  body.windows .item .r.orange { color: #F0854C; }
+  body.windows .item svg { width: 16px; height: 16px; stroke: #FFFFFF; stroke-width: 1.5px; }
+  body.windows .item svg.chev { width: 12px; height: 12px; stroke: #FFFFFF; stroke-width: 2px; }
+  body.windows .item .sp { width: 16px; }
+  /* Hover: subtle grey like every Windows 11 menu (not the orange of the Mac). */
+  body.windows .item:not(.off):hover, body.windows .item.hl { background-color: rgba(255,255,255,0.06); }
+  body.windows .item:not(.off):active { background-color: rgba(255,255,255,0.04); }
+  body.windows .item:not(.off):hover .grow, body.windows .item.hl .grow { color: #FFFFFF; }
+  body.windows .item:not(.off):hover .r, body.windows .item.hl .r { color: rgba(255,255,255,0.77); }
+  body.windows .item:not(.off):hover svg, body.windows .item.hl svg { stroke: #FFFFFF; }
+  body.windows .item.off, body.windows .item.off .r { color: rgba(255,255,255,0.36); }
+  body.windows .item.off svg { stroke: rgba(255,255,255,0.36); }
+  /* Windows 11 toggle switch: 40 × 20, 12 px knob, black on the accent when on. */
+  body.windows .sw { display: flex; align-items: center; justify-content: flex-start; width: 40px; height: 20px; padding: 0 3px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.54); flex-shrink: 0; }
+  body.windows .sw > i { width: 12px; height: 12px; border-radius: 50%; background-color: rgba(255,255,255,0.77); }
+  body.windows .sw.on { justify-content: flex-end; border-color: #E25B13; background-color: #E25B13; }
+  body.windows .sw.on > i { background-color: #000000; }
+  /* Accent button (Start Server, Continue Setup): 32 px, 4 px corners. */
+  body.windows .big { height: 32px; margin: 2px 15px 12px; padding: 0 11px; border-radius: 4px; gap: 8px; font-size: 14px; font-weight: 400; }
+  body.windows .big.top8 { margin-top: 8px; }
+  body.windows .big svg { width: 16px; height: 16px; stroke-width: 1.5px; }
+  /* First run */
+  body.windows .head:not(.row) { padding: 14px 15px 12px; gap: 8px; }
+  body.windows .logo.lbig { width: 92px; height: 31.1px; }
+  body.windows .htxt { gap: 4px; }
+  body.windows .hello { font-family: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; font-size: 20px; line-height: 28px; }
+  body.windows .status { gap: 8px; font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
+  body.windows .step { padding: 6px 15px; gap: 12px; align-items: flex-start; }
+  body.windows .num { width: 24px; height: 24px; font-size: 12px; border-color: rgba(255,255,255,0.54); color: #FFFFFF; }
+  body.windows .num.first { border-color: #E25B13; color: #F0854C; }
+  body.windows .step .txt { gap: 2px; }
+  body.windows .step .t { font-size: 14px; line-height: 20px; }
+  body.windows .step .s { font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
+  /* Alerts = Windows 11 InfoBar: caution (offline) and critical (folder not found). */
+  body.windows .alert { margin: 2px 4px 6px; padding: 11px 11px 12px; gap: 12px; border-radius: 4px; border: 1px solid rgba(0,0,0,0.1); background-color: #433519; }
+  body.windows .alert.red { background-color: #442726; border-color: rgba(0,0,0,0.1); }
+  body.windows .alert > svg { display: none; }
+  body.windows .sev { display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; flex-shrink: 0; background-color: #FCE100; color: #000000; font-size: 11px; line-height: 11px; font-weight: 700; }
+  body.windows .alert.red .sev { background-color: #FF99A4; }
+  body.windows .sev svg { width: 10px; height: 10px; fill: none; stroke: #000000; stroke-width: 3px; stroke-linecap: round; }
+  body.windows .alert .txt { gap: 4px; }
+  body.windows .alert .t { font-size: 14px; line-height: 20px; }
+  body.windows .alert .p { font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
+  body.windows .alert .d { white-space: normal; font-size: 14px; line-height: 20px; color: rgba(255,255,255,0.9); }
+  body.windows .alert .btns { gap: 8px; margin-top: 6px; }
+  body.windows .mini { height: 32px; padding: 0 11px; border-radius: 4px; font-size: 14px; color: #FFFFFF; }
+  body.windows .mini.solid { font-weight: 400; background-color: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.07); }
+  body.windows .mini:hover { background-color: rgba(255,255,255,0.08); }
+  body.windows .submenu { width: 240px; padding: 2px 0; right: 4px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background-color: #2C2C2C; box-shadow: 0 8px 16px rgba(0,0,0,0.37); }
 </style>
 </head>
 <body>
@@ -122,6 +211,10 @@
     settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
     check: '<path d="M20 6L9 17l-5-5"/>',
     chev: '<path d="m9 18l6-6l-6-6"/>',
+    power: '<path d="M12 2v10m6.4-5.4a9 9 0 1 1-12.77.04"/>',
+    restart: '<path d="M3 12a9 9 0 1 0 9-9a9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    logout: '<path d="m16 17l5-5l-5-5m5 5H9m0 9H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>',
+    x: '<path d="M18 6L6 18M6 6l12 12"/>',
     chevl: '<path d="m15 18l-6-6l6-6"/>',
     copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     play: '<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>',
@@ -148,7 +241,9 @@
     const icon = o.icon ? svg(o.icon, o.icon === 'check' ? 'check' : '') : (o.bare ? '' : '<span class="sp"></span>');
     const right = o.right ? '<span class="r' + (o.rightClass ? ' ' + o.rightClass : '') + '">' + esc(o.right) + '</span>' : '';
     const chev = o.chev ? svg('chev', 'chev') : '';
-    return '<button class="' + cls.join(' ') + '"' + (o.act ? ' data-act="' + esc(o.act) + '"' : '') + (o.arg ? ' data-arg="' + esc(o.arg) + '"' : '') + (o.off ? ' disabled' : '') + '>' + icon + '<span class="grow">' + esc(o.text) + '</span>' + right + chev + '</button>';
+    // Windows 11 toggle switch (Kite 11.x « Start with Windows »).
+    const sw = o.sw === undefined ? '' : '<span class="sw' + (o.sw ? ' on' : '') + '"><i></i></span>';
+    return '<button class="' + cls.join(' ') + '"' + (o.act ? ' data-act="' + esc(o.act) + '"' : '') + (o.arg ? ' data-arg="' + esc(o.arg) + '"' : '') + (o.off ? ' disabled' : '') + '>' + icon + '<span class="grow">' + esc(o.text) + '</span>' + right + chev + sw + '</button>';
   }
 
   // Kite « version C » : logo à gauche ; à droite, texte gris puis pastille d'état (point à droite du mot).
@@ -173,8 +268,12 @@
     const here = mac ? 'this Mac' : 'this PC';
     const key = (c) => mac ? c : '';
     const accounts = s.users === 1 ? '1 account' : fmt(s.users) + ' accounts';
-    const login = item({ icon: s.autostart ? 'check' : null, text: mac ? 'Launch at Login' : 'Start with Windows', act: 'toggle_autostart', right: s.first_run && k !== 'stopped' && k !== 'starting' ? 'Recommended' : '' });
-    const quit = item({ text: 'Quit Caramel', act: 'quit', right: key('⌘Q') });
+    const recommended = s.first_run && k !== 'stopped' && k !== 'starting' ? 'Recommended' : '';
+    // Mac: check mark. Windows 11: power icon and a toggle switch.
+    const login = mac
+      ? item({ icon: s.autostart ? 'check' : null, text: 'Launch at Login', act: 'toggle_autostart', right: recommended })
+      : item({ icon: 'power', text: 'Start with Windows', act: 'toggle_autostart', right: recommended, sw: !!s.autostart });
+    const quit = item({ icon: mac ? null : 'logout', text: 'Quit Caramel', act: 'quit', right: key('⌘Q') });
     const h = [];
 
     if (k === 'stopped') {
@@ -234,10 +333,10 @@
       h.push(header(s, mac, head));
 
       if (offline) {
-        h.push('<div class="alert">' + svg('wifioff') + '<div class="txt"><div class="t">Friends can’t reach Caramel</div><div class="d">No internet connection. You can still watch on ' + here + '. Caramel reconnects by itself.</div></div></div>');
+        h.push('<div class="alert">' + svg('wifioff') + '<span class="sev">!</span><div class="txt"><div class="t">Friends can’t reach Caramel</div><div class="d">No internet connection. You can still watch on ' + here + '. Caramel reconnects by itself.</div></div></div>');
       }
       missing.forEach((m) => {
-        h.push('<div class="alert red">' + svg('drive') + '<div class="txt"><div class="t">' + esc(m.library) + ' folder not found</div><div class="p mono">' + esc(m.path) + '</div>' +
+        h.push('<div class="alert red">' + svg('drive') + '<span class="sev">' + svg('x') + '</span><div class="txt"><div class="t">' + esc(m.library) + ' folder not found</div><div class="p mono">' + esc(m.path) + '</div>' +
           '<div class="d">Plug the drive back in. Your ' + esc(m.library.toLowerCase()) + ' stay in Caramel meanwhile.</div>' +
           '<div class="btns"><button class="mini solid" data-act="open_path" data-arg="/settings">Locate Folder…</button><button class="mini" data-act="ready">Retry</button></div></div></div>');
       });
@@ -280,7 +379,7 @@
       }
       h.push(item({ icon: 'settings', text: 'Settings…', act: 'open_path', arg: '/settings', right: key('⌘,') }));
       h.push('<div class="sep"></div>', login);
-      if (!offline && !missing.length) h.push(item({ text: 'Restart Server', act: 'restart' }));
+      if (!offline && !missing.length) h.push(item({ icon: mac ? null : 'restart', text: 'Restart Server', act: 'restart' }));
       h.push(quit);
     }
 
