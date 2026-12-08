@@ -493,6 +493,28 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// List the most recently added movies and series (no seasons or episodes).
+    pub async fn list_recent_titles(&self, limit: u32) -> CaramelResult<Vec<MediaItem>> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, library_id, parent_id, kind, title, sort_title, original_title,
+                year, season_number, episode_number, overview, tagline, runtime_seconds,
+                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+            FROM media_items
+            WHERE kind IN ('movie', 'series')
+            ORDER BY added_at DESC
+            LIMIT ?1
+            "#,
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        rows.iter().map(row_to_media_item).collect()
+    }
+
     /// List the most recently added movies and series that have a backdrop image,
     /// newest first (home hero carousel).
     pub async fn list_recent_with_backdrop(&self, limit: u32) -> CaramelResult<Vec<MediaItem>> {

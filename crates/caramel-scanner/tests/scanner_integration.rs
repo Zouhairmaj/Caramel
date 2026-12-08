@@ -6,7 +6,12 @@ use std::time::Duration;
 
 use caramel_core::{HdrFormat, LibraryKind, MediaKind, TrackKind};
 use caramel_db::Database;
-use caramel_scanner::{LibraryWatcher, scan_library};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use caramel_scanner::{
+    LibraryWatcher, ScanProgress, count_video_files, scan_library, scan_library_with_progress,
+};
 use tempfile::TempDir;
 
 // -----------------------------------------------------------------------------
@@ -647,4 +652,44 @@ async fn subtitle_files_next_to_a_video_become_subtitle_tracks() {
     fs::remove_file(root.join(dir).join("One.Piece.Film.Gold.2016.fr.srt")).unwrap();
     scan_library(&db, &library).await.expect("cleanup scan");
     assert!(subtitles(db.list_media_tracks(files[0].id).await.unwrap()).is_empty());
+}
+
+#[tokio::test]
+async fn progress_counts_every_file_and_count_matches_the_scan() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    write_fixture(root, "The Matrix (1999).mkv", &mkv);
+    write_fixture(root, "Heat (1995)/Heat (1995).mkv", &mkv);
+    write_fixture(root, "deadbeef12345678.mkv", &mkv);
+    write_fixture(root, "@eaDir/thumb.mkv", &mkv);
+    write_fixture(root, "readme.txt", b"hello");
+
+    assert_eq!(count_video_files(root, 100, None), (3, false));
+    assert_eq!(count_video_files(root, 2, None), (2, true));
+    let past = std::time::Instant::now();
+    assert!(count_video_files(root, 100, Some(past)).1);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("Movies", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+
+    let progress = Arc::new(ScanProgress::default());
+    let report = scan_library_with_progress(&db, &library, Some(Arc::clone(&progress)))
+        .await
+        .expect("scan");
+    assert_eq!(report.scanned_files, 3);
+    assert_eq!(progress.total_files.load(Ordering::Relaxed), 3);
+    assert_eq!(progress.processed_files.load(Ordering::Relaxed), 3);
+    assert_eq!(progress.unrecognized_files.load(Ordering::Relaxed), 1);
+    assert!(progress.current().is_some_and(|name| !name.contains('/')));
+
+    // Second scan: everything unchanged still counts as looked at.
+    let again = Arc::new(ScanProgress::default());
+    scan_library_with_progress(&db, &library, Some(Arc::clone(&again)))
+        .await
+        .expect("rescan");
+    assert_eq!(again.processed_files.load(Ordering::Relaxed), 3);
 }

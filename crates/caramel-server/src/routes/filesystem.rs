@@ -4,20 +4,22 @@
 //! anyway, so the web app browses the *server's* folders through this endpoint (like
 //! Jellyfin's "Select path" dialog) to fill a library path.
 //!
-//! Security: admin only once an account exists; before that (first-run onboarding, where the
-//! admin account is being created) anyone reaching the server may browse, exactly like they
-//! may create that first account. Only folder names are listed: files, file contents, sizes
-//! and dates are never returned.
+//! Security: admin only once an account exists; before that (first-run onboarding) only a
+//! browser on the computer running Caramel may browse (CAR-152). Only folder names are
+//! listed: files, file contents, sizes and dates are never returned.
 
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 use axum::Json;
 use axum::extract::{Query, State};
+use axum::http::HeaderMap;
 use caramel_core::{User, UserRole};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::OptionalAuthUser;
+use crate::auth::{ClientIp, OptionalAuthUser};
 use crate::error::{ApiError, ApiResult};
+use crate::routes::native_picker::{is_same_computer, is_same_origin_post};
 use crate::state::AppState;
 
 /// Upper bound on the folders returned for one listing (a huge download folder must not
@@ -49,8 +51,16 @@ pub struct DirectoriesResponse {
     pub truncated: bool,
 }
 
-/// Admin only once an account exists; open while no account exists (first-run onboarding).
-pub(crate) async fn require_browse_access(state: &AppState, user: Option<&User>) -> ApiResult<()> {
+/// Admin only once an account exists. Before the first account (first-run onboarding) the
+/// server listens on every interface with no one to sign in as, so browsing is limited to a
+/// browser on the computer running Caramel (see [`is_same_computer`]); a NAS set up from
+/// another device types its first path, then browses from Settings once the admin exists.
+pub(crate) async fn require_browse_access(
+    state: &AppState,
+    user: Option<&User>,
+    client_ip: Option<IpAddr>,
+    headers: &HeaderMap,
+) -> ApiResult<()> {
     if state.db.has_any_user().await? {
         match user {
             None => return Err(ApiError::unauthorized("sign in required")),
@@ -59,17 +69,29 @@ pub(crate) async fn require_browse_access(state: &AppState, user: Option<&User>)
             }
             Some(_) => {}
         }
+    } else if !is_same_computer(client_ip, headers) || !origin_absent_or_same(headers) {
+        return Err(ApiError::forbidden(
+            "Type the folder path for now. You can browse folders in Settings once your account is created.",
+        ));
     }
     Ok(())
+}
+
+/// No `Origin` (plain navigation, same-origin GET) or exactly this server: another page on a
+/// different localhost port must not read the listing through the permissive CORS layer.
+fn origin_absent_or_same(headers: &HeaderMap) -> bool {
+    !headers.contains_key(axum::http::header::ORIGIN) || is_same_origin_post(headers)
 }
 
 /// `GET /api/v1/filesystem/directories?path=…`
 pub async fn list_directories(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
+    ClientIp(client_ip): ClientIp,
+    headers: HeaderMap,
     Query(query): Query<DirectoriesQuery>,
 ) -> ApiResult<Json<DirectoriesResponse>> {
-    require_browse_access(&state, user.as_ref()).await?;
+    require_browse_access(&state, user.as_ref(), client_ip, &headers).await?;
 
     let requested = query
         .path
@@ -95,24 +117,7 @@ pub async fn list_directories(
 
 /// Folders of `path`, sorted by name (case-insensitive), hidden and NAS system folders left out.
 fn list_subfolders(path: &Path) -> ApiResult<DirectoriesResponse> {
-    if !path.is_absolute() {
-        return Err(ApiError::bad_request("path must be absolute"));
-    }
-    // `..` would make the Up button and the saved library path confusing: refuse it.
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-    {
-        return Err(ApiError::bad_request("path must not contain '.' or '..'"));
-    }
-    // Windows: `\\host\share` is "absolute" and opening it makes the server authenticate to
-    // that host over SMB (leaking the service account's NTLM hash). Only local drives.
-    if cfg!(windows) {
-        let raw = path.to_string_lossy();
-        if raw.starts_with("\\\\") || raw.starts_with("//") {
-            return Err(ApiError::bad_request("network paths are not supported"));
-        }
-    }
+    validate_path(path)?;
     let read = std::fs::read_dir(path).map_err(|err| match err.kind() {
         std::io::ErrorKind::PermissionDenied => {
             ApiError::bad_request("Caramel is not allowed to open this folder")
@@ -153,6 +158,85 @@ fn list_subfolders(path: &Path) -> ApiResult<DirectoriesResponse> {
         directories,
         truncated,
     })
+}
+
+/// Absolute, no `.`/`..`, no Windows network path.
+fn validate_path(path: &Path) -> ApiResult<()> {
+    if !path.is_absolute() {
+        return Err(ApiError::bad_request("path must be absolute"));
+    }
+    // `..` would make the Up button and the saved library path confusing: refuse it.
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(ApiError::bad_request("path must not contain '.' or '..'"));
+    }
+    // Windows: `\\host\share` is "absolute" and opening it makes the server authenticate to
+    // that host over SMB (leaking the service account's NTLM hash). Only local drives.
+    if cfg!(windows) {
+        let raw = path.to_string_lossy();
+        if raw.starts_with("\\\\") || raw.starts_with("//") {
+            return Err(ApiError::bad_request("network paths are not supported"));
+        }
+    }
+    Ok(())
+}
+
+/// Stop counting past this many files, or after [`COUNT_TIME_LIMIT`].
+const COUNT_LIMIT: usize = 100_000;
+const COUNT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCountResponse {
+    pub path: String,
+    /// Video files a scan of this folder would read (same rules as the scanner).
+    pub count: usize,
+    /// `true` when counting stopped early (huge folder): `count` is then a minimum.
+    pub truncated: bool,
+}
+
+/// `GET /api/v1/filesystem/video-count?path=…` — how many video files a folder holds, for
+/// the onboarding folder list ("412 video files found"). Same access rule as the picker.
+pub async fn count_videos(
+    State(state): State<AppState>,
+    OptionalAuthUser(user): OptionalAuthUser,
+    ClientIp(client_ip): ClientIp,
+    headers: HeaderMap,
+    Query(query): Query<DirectoriesQuery>,
+) -> ApiResult<Json<VideoCountResponse>> {
+    require_browse_access(&state, user.as_ref(), client_ip, &headers).await?;
+    let raw = query
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| ApiError::bad_request("path is required"))?
+        .to_owned();
+    let path = PathBuf::from(&raw);
+    validate_path(&path)?;
+    if !path.is_dir() {
+        return Err(ApiError::bad_request("folder not found"));
+    }
+    // Public before the first account: at most two counts at a time, so repeated requests
+    // cannot tie up the server's threads.
+    static COUNTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = COUNTS
+        .acquire()
+        .await
+        .map_err(|_| ApiError::internal("counting unavailable"))?;
+    let (count, truncated) = tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + COUNT_TIME_LIMIT;
+        caramel_scanner::count_video_files(&path, COUNT_LIMIT, Some(deadline))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("counting failed: {err}")))?;
+    Ok(Json(VideoCountResponse {
+        path: raw,
+        count,
+        truncated,
+    }))
 }
 
 /// Dot folders, plus the system folders Synology (`@eaDir`, `@appstore`…, `#recycle`,
