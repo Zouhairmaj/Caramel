@@ -12,10 +12,13 @@ import type {
   MediaType,
   MetadataSettings,
   OnboardingPayload,
+  PosterWall,
+  ScanJobStatus,
   ServerStatus,
   SessionUser,
   SkipSegment,
   SubtitleCue,
+  VideoCount,
 } from './types';
 
 const API_BASE = '/api/v1';
@@ -269,6 +272,20 @@ async function isOfflinePreview(): Promise<boolean> {
   }
 }
 
+/** Offline preview (no server): the onboarding scan is over at once. */
+const PREVIEW_SCAN_DONE: ScanJobStatus = {
+  state: 'done',
+  startedAt: null,
+  finishedAt: null,
+  totalFiles: 0,
+  processedFiles: 0,
+  matched: 0,
+  needsAttention: 0,
+  currentFile: null,
+  libraries: [],
+  recent: [],
+};
+
 export const caramelApi = {
   /** Current session user, `null` when signed out. The offline preview is always signed in. */
   async getSessionUser(): Promise<SessionUser | null> {
@@ -434,6 +451,43 @@ export const caramelApi = {
       NATIVE_DIALOG_TIMEOUT_MS,
     );
     return res?.path ?? null;
+  },
+
+  /** Welcome screen posters; none when the server is unreachable (preview). */
+  async getPosterWall(): Promise<PosterWall> {
+    try {
+      return await fetchJson<PosterWall>('/onboarding/posters', undefined, 40_000);
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      return { posters: [] };
+    }
+  },
+
+  async countVideos(path: string): Promise<VideoCount> {
+    return fetchJson<VideoCount>(
+      `/filesystem/video-count?path=${encodeURIComponent(path)}`,
+      undefined,
+      30_000,
+    );
+  },
+
+  /** Scan every library in the background; progress via {@link getScanStatus}. */
+  async startScanAll(): Promise<ScanJobStatus> {
+    try {
+      return await fetchJson<ScanJobStatus>('/libraries/scan', { method: 'POST' });
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return PREVIEW_SCAN_DONE;
+    }
+  },
+
+  async getScanStatus(): Promise<ScanJobStatus> {
+    try {
+      return await fetchJson<ScanJobStatus>('/libraries/scan');
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return PREVIEW_SCAN_DONE;
+    }
   },
 
   async addLibrary(payload: CreateLibraryPayload): Promise<LibraryFolder> {

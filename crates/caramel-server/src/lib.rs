@@ -14,6 +14,8 @@ pub mod playback;
 pub mod prewake;
 pub mod request_log;
 pub mod routes;
+pub mod scan_job;
+pub mod showcase;
 pub mod skip_segments;
 pub mod state;
 pub mod tray;
@@ -45,6 +47,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/me", get(routes::auth::me))
+        // Welcome screen poster wall (public TMDB artwork, fetched only before the first account).
+        .route("/onboarding/posters", get(routes::onboarding::poster_wall))
+        .route(
+            "/onboarding/posters/{file}",
+            get(routes::onboarding::poster_image),
+        )
         // Folder picker: checks itself (local-only during first-run onboarding, admin-only after).
         .route(
             "/filesystem/directories",
@@ -54,6 +62,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/filesystem/native-picker",
             get(routes::native_picker::availability).post(routes::native_picker::open),
+        )
+        .route(
+            "/filesystem/video-count",
+            get(routes::filesystem::count_videos),
         );
 
     // Everything else needs a signed-in user: once the server is reachable from the
@@ -80,6 +92,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/libraries",
             get(routes::libraries::list_libraries).post(routes::libraries::create_library),
+        )
+        .route(
+            "/libraries/scan",
+            get(scan_job::scan_all_status).post(scan_job::start_scan_all),
         )
         .route("/libraries/{id}", delete(routes::libraries::delete_library))
         .route(
