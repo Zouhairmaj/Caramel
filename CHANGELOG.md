@@ -3,6 +3,20 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.4.0 bêta 1 — 2026-12-09 — Un nouveau bonbon partout, et une couleur par compte
+
+La première bêta 0.4 : la nouvelle icône bonbon de Caramel sur le Mac, Windows, le Synology, la barre des menus et l'onglet du navigateur, et des avatars de compte qu'on distingue d'un coup d'œil.
+
+### Nouveautés
+
+- Nouvelle icône : le bonbon dessiné pour Caramel, sur l'app Mac (avec le style de macOS 26 quand le système le gère), l'app Windows, le paquet Synology, les icônes de la barre des menus et de la zone de notification, et l'onglet et l'écran d'accueil de l'app web. (#195)
+- Une couleur par compte : l'avatar de chaque compte est une couleur pleine, toujours la même, avec son initiale en blanc gras. On le voit dans le menu du compte, la liste Utilisateurs et famille, et « En lecture » dans le menu Mac et le panneau Windows. (#194)
+
+### Bon à savoir
+
+- L'icône Windows n'a pas encore été essayée sur un vrai PC Windows.
+- La nouvelle icône Mac a été vérifiée sur un macOS récent ; les versions plus anciennes (macOS 12 à 25) utilisent le fichier d'icône classique, avec le même bonbon.
+
 ## 0.3.1 — 2026-12-09 — Les titres restent quand un disque ou un partage se débranche
 
 Une version de correction : l'analyse d'une bibliothèque n'efface plus vos titres, ni ce que vous avez vu, quand le disque ou le partage réseau de cette bibliothèque est débranché.
