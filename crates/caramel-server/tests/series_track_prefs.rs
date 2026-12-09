@@ -371,12 +371,12 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
     assert_eq!(source["DefaultAudioStreamIndex"], 2);
     assert_eq!(source["DefaultSubtitleStreamIndex"], 3);
 
-    // Episode 3 only has an external English `.srt`, which Jellyfin apps are not shown:
-    // PlaybackInfo must not point at it, and the -1 the app then reports is no "off".
+    // Episode 3 only has an external English `.srt`: Jellyfin apps get it too (CAR-210), so
+    // the remembered English subtitles point at it, and picking it keeps English.
     let source = playback_info(&fx.app, &token, fx.episodes[2]).await;
     assert_eq!(source["DefaultAudioStreamIndex"], 2);
-    assert_ne!(source["DefaultSubtitleStreamIndex"], 10_000);
-    stopped(&fx.app, &token, fx.episodes[2], 2, -1).await;
+    assert_eq!(source["DefaultSubtitleStreamIndex"], 10_000);
+    stopped(&fx.app, &token, fx.episodes[2], 2, 10_000).await;
     let source = playback_info(&fx.app, &token, fx.episodes[1]).await;
     assert_eq!(source["DefaultSubtitleStreamIndex"], 3);
 
