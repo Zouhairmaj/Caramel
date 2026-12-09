@@ -3,6 +3,43 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.0 bêta 5 — 2026-12-09 — Plus rapide sur un petit NAS, et l'app Mac se met à jour toute seule
+
+Les pages et les apps TV répondent depuis la mémoire tant que rien ne change, les fichiers sont lus avec beaucoup moins d'appels au disque, et l'app Mac trouve et installe elle-même les nouvelles versions.
+
+### Nouveautés
+
+- Mises à jour de l'app : l'app Mac et Windows cherche une nouvelle version de Caramel au lancement, puis une fois par jour, et quand vous cliquez sur « Check for Updates… ». Sur Mac, « Update » la télécharge, la vérifie et redémarre Caramel en un clic. Sur Windows, le bouton ouvre la page de la version. Une bêta se voit proposer les bêtas et les stables, une stable seulement les stables. La vérification lit seulement la liste publique des versions sur GitHub, n'envoie rien sur vous, et se coupe avec `CARAMEL_UPDATE_CHECK_DISABLED=1`. (#166)
+- Interrupteur TMDB : les Réglages ont un interrupteur « Get posters and details from TMDB ». Coupé, Caramel ne contacte jamais TMDB, même avec sa clé intégrée, et utilise seulement les fichiers `.nfo` et les images à côté de vos films. `CARAMEL_TMDB_DISABLED=1` le coupe dès le premier lancement. (#164)
+
+### Améliorations
+
+- Accueil, Movies et Series chargent une liste de titres beaucoup plus légère (environ 2,4 Mo au lieu de 11 Mo pour une grosse bibliothèque), gardée en mémoire et resservie tant que la bibliothèque ne change pas. Un navigateur qui l'a déjà reçoit une réponse vide. (#165)
+- Infuse et les autres apps Jellyfin : séries, saisons, épisodes et genres sont partagés entre les nombreuses requêtes d'un écran de TV, au lieu d'être relus pour chacune. Sur un serveur de test, la liste des séries est passée de 283 ms à 6 ms. (#165)
+- Les fichiers sont lus avec beaucoup moins d'appels au disque : analyser un film est passé d'environ 11 000 appels système à 8, et convertir le son d'un film ne lit plus son image. (#169)
+- Les pages Movies, Series et catégories de milliers de titres s'ouvrent et se retrient plus vite : le navigateur ne met en page que les affiches proches de l'écran. Les rangées de l'accueil montrent 24 cartes, « See All » ouvre le reste. (#171)
+- La recherche dans Infuse et les autres apps Jellyfin donne le nombre exact de résultats et des pages pleines au-delà des 200 premiers. (#172)
+- Les scans analysent les fichiers dans l'ordre des dossiers, par lots, avec quelques threads, et enregistrent chaque lot avant le suivant : les nouveaux films apparaissent pendant le scan, et un scan laisse le processeur à qui regarde un film. (#169)
+- Les pistes de sous-titres entières (ASS, PGS Blu-ray) sont gardées sur le disque après la première fois, jusqu'à 256 Mo, au lieu de relire le film à chaque fois. (#169)
+- « Recently Added » est trié par date d'arrivée du fichier sur le disque, comme Jellyfin, et non par le scan qui l'a trouvé. Un nouvel épisode fait remonter sa série. Les bibliothèques existantes sont corrigées au prochain scan. (#170)
+- Menu Mac : Launch at Login est le vrai interrupteur macOS, la pastille d'état reste sur une ligne, et quand le serveur s'est arrêté, la raison a sa propre ligne. (#168)
+- Quit et Restart dans les menus Mac et Windows ne figent plus pendant la lecture d'un film : le serveur laisse 3 secondes aux connexions ouvertes, puis s'arrête. (#164)
+
+### Corrections
+
+- Le serveur refuse de convertir une vidéo qu'il ne peut pas traiter (Dolby Vision Profil 5, et au-delà de 1080p sur un NAS, dont la mémoire est trop petite), même quand l'adresse est tapée à la main. (#164)
+- Une conversion abandonnée par le lecteur (saut dans le film, onglet fermé) s'arrête au lieu de faire attendre la suivante. (#164)
+- La première installation refuse une page arrivée par un nom de domaine public dirigé vers votre NAS (DNS rebinding). (#164)
+- « Retry » dans le menu relit les dossiers tout de suite, et « Settings… » est grisé quand le serveur ne tourne pas. (#164)
+- Les sous-titres Blu-ray que le serveur refuse le disent tout de suite au lieu d'échouer sans rien dire. (#164)
+
+### Bon à savoir
+
+- Ces gains ont été mesurés sur un serveur de test, pas encore sur un NAS Synology.
+- La première fois qu'une piste de sous-titres sert, le film entier est encore lu une fois pour l'extraire.
+- Les mises à jour depuis l'app commencent avec cette version : un Mac en beta.4 ou avant se met à jour une dernière fois avec le script d'installation.
+- L'app Mac n'est toujours pas signée par Apple. Le panneau Windows n'a pas encore été essayé sur un PC Windows 11.
+
 ## 0.3.0 bêta 4 — 2026-12-08 — Un vrai menu Mac et un panneau Windows 11
 
 L'icône Caramel de la barre des menus ouvre maintenant un vrai menu macOS, et le panneau Windows prend le style de Windows 11.
