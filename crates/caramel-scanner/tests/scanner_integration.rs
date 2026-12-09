@@ -921,7 +921,7 @@ async fn renamed_file_keeps_progress_and_collections() {
     );
 
     // The note is used up: a later scan has nothing left to give back.
-    assert_eq!(db.restore_moved_history().await.unwrap(), 0);
+    assert_eq!(db.restore_moved_history(library.id).await.unwrap(), 0);
 }
 
 /// CAR-129: a file moved from one library to another keeps its progress, whichever
@@ -1031,4 +1031,62 @@ async fn deleted_file_does_not_give_its_progress_to_another_file() {
             .unwrap()
             .is_none()
     );
+}
+
+/// CAR-129: two versions of a title vanish in one scan, one of them moved: the history
+/// follows the moved one, whichever was deleted last. Deleting only one version of a
+/// title that keeps the other leaves no note behind.
+#[tokio::test]
+async fn history_follows_whichever_version_moved() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let hd = build_synthetic_mkv(6_000_000.0, 1920, 1080, None);
+    let mut uhd = build_synthetic_mkv(6_000_000.0, 3840, 2160, None);
+    uhd.extend_from_slice(&[0u8; 11]);
+    let mut extra = build_synthetic_mkv(6_000_000.0, 1280, 720, None);
+    extra.extend_from_slice(&[0u8; 23]);
+    write_fixture(root, "Old/Heat (1995)/Heat (1995) - 1080p.mkv", &hd);
+    write_fixture(root, "Old/Heat (1995)/Heat (1995) - 2160p.mkv", &uhd);
+    write_fixture(root, "Old/Heat (1995)/Heat (1995) - 720p.mkv", &extra);
+    let db = Database::connect_in_memory().await.unwrap();
+    let library = db
+        .create_library("Films", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .unwrap();
+    scan_library(&db, &library).await.unwrap();
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1, "three versions of one title");
+    let old = items[0].clone();
+    let user = db
+        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .await
+        .unwrap();
+    watch(&db, user.id, old.id, 777, true).await;
+
+    // One version deleted, the title stays: its note is forgotten at the end of the scan.
+    fs::remove_file(root.join("Old/Heat (1995)/Heat (1995) - 720p.mkv")).unwrap();
+    scan_library(&db, &library).await.unwrap();
+    let notes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vanished_files")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(notes, 0);
+
+    // The 1080p is deleted, the 4K moves to a name read as another title.
+    fs::remove_file(root.join("Old/Heat (1995)/Heat (1995) - 1080p.mkv")).unwrap();
+    rename(
+        root,
+        "Old/Heat (1995)/Heat (1995) - 2160p.mkv",
+        "Films/Chaleur (1995)/Chaleur (1995).mkv",
+    );
+    scan_library(&db, &library).await.unwrap();
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_ne!(items[0].id, old.id);
+    let progress = db
+        .get_watch_progress(user.id, items[0].id)
+        .await
+        .unwrap()
+        .expect("history follows the moved 4K");
+    assert!(progress.completed);
 }

@@ -1,6 +1,6 @@
 -- Keep what each account did with a title when its file is moved or renamed (CAR-129).
 --
--- When the last file of a movie or episode vanishes from disk, the scan writes down the
+-- When a file of a movie or episode vanishes from disk, the scan writes down the
 -- file's fingerprint (exact size + container + kind) with the progress and collections
 -- of its title, just before the title is pruned. When a file with the same fingerprint
 -- is (or already was) indexed under another title, in any library, the scan copies them
@@ -32,3 +32,7 @@ CREATE TABLE vanished_collection_items (
     added_at         TEXT NOT NULL,
     PRIMARY KEY (vanished_file_id, collection_id)
 ) WITHOUT ROWID;
+
+-- Progress of one title, for every account: read when a file vanishes (and by the cascade
+-- that deletes a pruned title's progress). The primary key starts with user_id.
+CREATE INDEX idx_watch_progress_media_item ON watch_progress (media_item_id);

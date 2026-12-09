@@ -1025,9 +1025,11 @@ impl Database {
         let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
         let now = fmt_ts(Utc::now());
 
-        // The last file of a movie or episode: note its fingerprint with what each account
-        // did with the title, so a move or a rename can give it back (CAR-129, see
-        // `restore_moved_history`). Only titles that have something to keep are noted.
+        // A file of a movie or episode: note its fingerprint with what each account did
+        // with the title, so a move or a rename can give it back (CAR-129, see
+        // `restore_moved_history`). Every file of the title is noted, not only the last
+        // one: when two versions vanish in one scan, either may be the one that moved. A
+        // note only acts once its title is gone. Only titles with something to keep.
         let noted = sqlx::query(
             r#"
             INSERT INTO vanished_files (source_item_id, kind, size_bytes, container, vanished_at)
@@ -1036,10 +1038,6 @@ impl Database {
             JOIN media_items m ON m.id = f.media_item_id
             WHERE f.path = ?1
               AND m.kind IN ('movie', 'episode')
-              AND NOT EXISTS (
-                  SELECT 1 FROM media_files o
-                  WHERE o.media_item_id = f.media_item_id AND o.id <> f.id
-              )
               AND (
                   EXISTS (SELECT 1 FROM watch_progress wp WHERE wp.media_item_id = f.media_item_id)
                   OR EXISTS (SELECT 1 FROM collection_items ci WHERE ci.media_item_id = f.media_item_id)
@@ -1100,7 +1098,35 @@ impl Database {
     /// copies progress (the most recent wins, "watched" is kept) and collections to their
     /// titles. Applied notes are forgotten; notes older than 30 days too. Returns how many
     /// notes were applied.
-    pub async fn restore_moved_history(&self) -> CaramelResult<u64> {
+    ///
+    /// A note can give its history to several titles when identical copies are indexed
+    /// (a hard link in a download library, for example). A file replaced by another one
+    /// (an upgrade, a new size) is a different file and gets nothing.
+    ///
+    /// `library_id` is the library whose scan just pruned its empty titles: notes of its
+    /// titles that are still there (a version deleted, a rename onto the same title) have
+    /// nothing to give back and are forgotten. Scans of one library never overlap, so a
+    /// note is never forgotten while its title waits to be pruned.
+    pub async fn restore_moved_history(&self, library_id: Uuid) -> CaramelResult<u64> {
+        sqlx::query(
+            r#"
+            DELETE FROM vanished_files
+            WHERE source_item_id IN (SELECT id FROM media_items WHERE library_id = ?1)
+            "#,
+        )
+        .bind(library_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        // Nearly always empty: then nothing else is read (every library scan calls this).
+        let any: i64 = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vanished_files)")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        if any == 0 {
+            return Ok(0);
+        }
         let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
 
         // Notes whose title is gone, and the titles now holding a file with that fingerprint.

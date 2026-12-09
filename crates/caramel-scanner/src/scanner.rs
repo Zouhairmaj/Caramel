@@ -374,7 +374,7 @@ pub async fn scan_library_with_progress(
 
     // A file moved or renamed (here, or into another library) keeps what each account did
     // with its title: watched, progress, collections (CAR-129). Cheap when nothing moved.
-    match db.restore_moved_history().await {
+    match db.restore_moved_history(library.id).await {
         Ok(restored) if restored > 0 => {
             debug!(library_id = %library.id, restored, "kept history of moved files");
         }
