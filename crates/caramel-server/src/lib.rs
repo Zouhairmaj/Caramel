@@ -87,6 +87,11 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::settings::get_metadata_settings)
                 .put(routes::settings::update_metadata_settings),
         )
+        .route(
+            "/settings/updates",
+            get(routes::settings::get_update_settings)
+                .put(routes::settings::update_update_settings),
+        )
         .route("/account/password", post(routes::auth::update_password))
         // Users (self preferences + admin management)
         .route("/users/me", patch(routes::users::update_me))

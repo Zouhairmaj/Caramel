@@ -1,4 +1,5 @@
-//! Metadata settings endpoints (`GET/PUT /api/v1/settings/metadata`).
+//! Settings endpoints: metadata (`GET/PUT /api/v1/settings/metadata`) and app updates
+//! (`GET/PUT /api/v1/settings/updates`).
 
 use axum::Json;
 use axum::extract::State;
@@ -112,4 +113,52 @@ pub async fn update_metadata_settings(
         tmdb_disabled_by_environment: tmdb_disabled_by_environment(),
         online_skip_times: online_lookup_enabled(&state.data_dir),
     }))
+}
+
+/// « Receive Beta Updates » of the desktop app (CAR-209).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSettingsResponse {
+    /// `true` when this server is the desktop app, which updates itself. `false` on a NAS or
+    /// a plain server: Settings then hides the switch.
+    pub available: bool,
+    /// Offer betas as well as stables.
+    pub receive_beta_updates: bool,
+    /// The version that runs is a beta (the default of the switch until it is changed).
+    pub installed_is_beta: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateUpdateSettingsRequest {
+    #[serde(alias = "receive_beta_updates")]
+    pub receive_beta_updates: bool,
+}
+
+fn update_settings(state: &AppState) -> UpdateSettingsResponse {
+    UpdateSettingsResponse {
+        available: crate::updates::updater_running(),
+        receive_beta_updates: crate::updates::beta_updates_enabled(&state.data_dir),
+        installed_is_beta: crate::updates::installed_is_beta(),
+    }
+}
+
+/// `GET /api/v1/settings/updates` — the update channel of the desktop app.
+pub async fn get_update_settings(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> ApiResult<Json<UpdateSettingsResponse>> {
+    Ok(Json(update_settings(&state)))
+}
+
+/// `PUT /api/v1/settings/updates` — turn « Receive Beta Updates » on or off; the menu bar
+/// app checks again at once.
+pub async fn update_update_settings(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(payload): Json<UpdateUpdateSettingsRequest>,
+) -> ApiResult<Json<UpdateSettingsResponse>> {
+    crate::updates::set_beta_updates(&state.data_dir, payload.receive_beta_updates)
+        .map_err(caramel_core::CaramelError::from)?;
+    Ok(Json(update_settings(&state)))
 }

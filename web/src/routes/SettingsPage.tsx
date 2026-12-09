@@ -29,8 +29,10 @@ import {
   useServerStatus,
   useSession,
   useSetOnlineSkipTimes,
+  useSetReceiveBetaUpdates,
   useSetTmdbEnabled,
   useUpdateMetadataSettings,
+  useUpdateSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
@@ -94,6 +96,9 @@ export function SettingsPage() {
   const updateMetadataSettings = useUpdateMetadataSettings();
   const setOnlineSkipTimes = useSetOnlineSkipTimes();
   const setTmdbEnabled = useSetTmdbEnabled();
+  // « Receive Beta Updates » (CAR-209): only the Mac/Windows app updates itself.
+  const { data: updateSettings } = useUpdateSettings(isAdmin);
+  const setReceiveBetaUpdates = useSetReceiveBetaUpdates();
 
   const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(null);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
@@ -975,6 +980,38 @@ export function SettingsPage() {
                     </div>
                   </div>
                 </div>
+
+                {updateSettings?.available && (
+                  <div>
+                    <p className="mb-2.5 text-[12px] font-medium text-white/45">App Updates</p>
+                    <div className="kite-settings-card">
+                      <div className="flex items-center justify-between gap-4 px-5 py-4">
+                        <div>
+                          <p className="text-[14px] font-medium text-white">
+                            Receive Beta Updates
+                          </p>
+                          <p className="mt-0.5 text-[12.5px] text-white/45">
+                            {updateSettings.receiveBetaUpdates
+                              ? 'Get new features first. Betas may have rough edges.'
+                              : updateSettings.installedIsBeta
+                                ? 'This beta stays installed until the next stable version.'
+                                : 'Only stable versions are offered.'}
+                          </p>
+                          {setReceiveBetaUpdates.isError && (
+                            <p role="alert" className="mt-1 text-[12.5px] text-red-400">
+                              Could not change this setting. Try again.
+                            </p>
+                          )}
+                        </div>
+                        <ToggleSwitch
+                          checked={updateSettings.receiveBetaUpdates}
+                          onChange={(next) => setReceiveBetaUpdates.mutate(next)}
+                          label="Receive Beta Updates"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

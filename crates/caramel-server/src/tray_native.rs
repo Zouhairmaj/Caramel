@@ -254,7 +254,7 @@ pub fn run(
     }
 
     let mut updater = Updater::new(&config, rt.clone(), event_loop.create_proxy());
-    updater.spawn_daily_checks(config.data_dir.clone());
+    updater.spawn_automatic_checks();
 
     let web_url = TrayStatus::new(config.listen_addr, 0, false).web_ui_url();
     let proxy = event_loop.create_proxy();
@@ -767,9 +767,10 @@ fn place_panel(panel: &mut Panel, height: f64, windows: bool) {
 
 /// How long « Up to Date » / « Couldn’t Check » stay next to « Check for Updates… ».
 const UPDATE_NOTE_FOR: Duration = Duration::from_secs(60);
-/// The daily check wakes up this often to see whether a day has passed (a sleeping Mac
-/// does not count time on monotonic clocks, the wall clock does).
-const UPDATE_WAKE_EVERY: Duration = Duration::from_secs(60 * 60);
+/// The automatic check wakes up this often to see whether [`updates::CHECK_EVERY`] has
+/// passed (a sleeping Mac does not count time on monotonic clocks, the wall clock does):
+/// after a night asleep, the check runs within this delay of waking up.
+const UPDATE_WAKE_EVERY: Duration = Duration::from_secs(10 * 60);
 /// First automatic check, a little after launch so start-up stays quick.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
 
@@ -780,6 +781,8 @@ struct Updater {
     client: Option<reqwest::Client>,
     /// `Caramel.app` this process runs from (macOS); `None`: nothing to install here.
     bundle: Option<PathBuf>,
+    /// Data folder: holds the channel chosen in Settings (« Receive Beta Updates »).
+    data_dir: PathBuf,
     found: Option<Update>,
     cancel: Option<CancellationToken>,
 }
@@ -807,6 +810,7 @@ impl Updater {
             proxy,
             client,
             bundle,
+            data_dir: config.data_dir.clone(),
             found: None,
             cancel: None,
         }
@@ -825,21 +829,28 @@ impl Updater {
         state.update.as_ref().is_some_and(UpdateView::busy)
     }
 
-    /// At launch, then once a day while the machine is online, unless turned off.
-    fn spawn_daily_checks(&self, data_dir: PathBuf) {
+    /// At launch, then every [`updates::CHECK_EVERY`] while the machine is online, unless
+    /// turned off; and at once when « Receive Beta Updates » changes in Settings (the person
+    /// asked for it, like a click).
+    fn spawn_automatic_checks(&self) {
         let Some(client) = self.client.clone() else {
             return;
         };
+        let data_dir = self.data_dir.clone();
+        updates::mark_updater_running();
         let proxy = self.proxy.clone();
         let target = self.target();
         self.rt.spawn(async move {
             tokio::time::sleep(FIRST_CHECK_AFTER).await;
             let mut last: Option<std::time::SystemTime> = None;
+            let mut asked = false;
             loop {
                 let due =
                     last.is_none_or(|t| t.elapsed().unwrap_or_default() >= updates::CHECK_EVERY);
-                if due && updates::automatic_checks_enabled(&data_dir) && lan_ip().is_some() {
-                    let result = updates::check(&client, target).await;
+                let allowed = asked || updates::automatic_checks_enabled(&data_dir);
+                if (due || asked) && allowed && lan_ip().is_some() {
+                    let betas = updates::beta_updates_enabled(&data_dir);
+                    let result = updates::check(&client, target, betas).await;
                     if result.is_ok() {
                         last = Some(std::time::SystemTime::now());
                     }
@@ -857,7 +868,10 @@ impl Updater {
                         break;
                     }
                 }
-                tokio::time::sleep(UPDATE_WAKE_EVERY).await;
+                asked = tokio::select! {
+                    () = tokio::time::sleep(UPDATE_WAKE_EVERY) => false,
+                    () = updates::recheck_requested() => true,
+                };
             }
         });
     }
@@ -873,8 +887,9 @@ impl Updater {
             return;
         };
         let target = self.target();
+        let betas = updates::beta_updates_enabled(&self.data_dir);
         self.rt.spawn(async move {
-            let result = updates::check(&client, target)
+            let result = updates::check(&client, target, betas)
                 .await
                 .map_err(|e| e.to_string());
             let _ = proxy.send_event(UserEvent::UpdateChecked {
