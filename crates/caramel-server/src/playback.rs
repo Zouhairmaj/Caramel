@@ -215,10 +215,26 @@ pub fn night_mode_display_title(language: Option<&str>) -> String {
     format!("{lang} — Mode Nuit (2.0)")
 }
 
-/// Ranks how well a file plays through HLS: playable video counts most (H.264 / HEVC above
-/// AV1 / VP9, which fewer devices decode), then playable audio, and a Matroska file (the
-/// container the remuxer reads best) breaks ties.
-fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
+/// Returns `true` for audio that browsers and Jellyfin apps decode themselves inside an MP4
+/// played directly (no server work): AAC, MP3, Opus and FLAC.
+#[must_use]
+pub fn is_direct_play_audio_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "aac" | "mp4a" | "mp3" | "opus" | "flac"
+    )
+}
+
+/// Ranks how well a file plays: playable video counts most (H.264 / HEVC above AV1 / VP9,
+/// which fewer devices decode), then playable audio, and a Matroska file (usually the
+/// fuller version: more tracks, the remuxer reads it best) breaks ties.
+///
+/// A Matroska file goes through the HLS remuxer, so it is judged by what the remuxer
+/// carries. An MP4 plays directly (CAR-35): its audio counts when players decode it
+/// themselves (AAC, MP3, Opus, FLAC) as well as when the HLS remux converts it (AC-3,
+/// E-AC-3, DTS, TrueHD).
+fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
+    let mp4 = is_mp4_container(file);
     let mut video = 0u8;
     let mut audio = false;
     for track in tracks.iter().filter(|t| t.media_file_id == file.id) {
@@ -231,7 +247,10 @@ fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
                 };
                 video = video.max(score);
             }
-            TrackKind::Audio => audio |= is_hls_audio_codec(&track.codec),
+            TrackKind::Audio => {
+                audio |= is_hls_audio_codec(&track.codec)
+                    || (mp4 && is_direct_play_audio_codec(&track.codec));
+            }
             TrackKind::Subtitle => {}
         }
     }
@@ -260,9 +279,9 @@ pub fn hls_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&Me
 }
 
 /// Picks the file to play for a media item that has several versions: the first file
-/// (in scan order) with the best HLS rank, so a version with a remuxable audio track
-/// wins over one that only carries DTS-HD MA or TrueHD, and Matroska wins between
-/// equals. Used by the HLS, Direct Play and DTO paths so they all describe and serve
+/// (in scan order) with the best rank ([`playback_rank`]), so a version with playable
+/// audio wins over one whose sound no player gets, and a version that needs no
+/// Matroska wins between equals. Used by the HLS, Direct Play and DTO paths so they all describe and serve
 /// the same file.
 #[must_use]
 pub fn preferred_playback_file<'a>(
@@ -271,7 +290,7 @@ pub fn preferred_playback_file<'a>(
 ) -> Option<&'a MediaFile> {
     let mut best: Option<(&MediaFile, u8)> = None;
     for file in files {
-        let rank = hls_rank(file, tracks);
+        let rank = playback_rank(file, tracks);
         if best.is_none_or(|(_, best_rank)| rank > best_rank) {
             best = Some((file, rank));
         }
@@ -397,6 +416,45 @@ mod tests {
         assert_eq!(
             transcode_video_track(&tracks, true).map(|t| t.id),
             Some(main.id)
+        );
+    }
+
+    #[test]
+    fn mp4_with_direct_play_audio_is_not_judged_by_the_remuxer() {
+        // MP3 / Opus / FLAC in an MP4 play directly: the MP4 beats a Matroska whose only
+        // sound no player gets (before, the MP4 counted as silent and the Matroska won).
+        for codec in ["mp3", "opus", "flac"] {
+            let mkv = file("/m/a.mkv");
+            let mp4 = file("/m/b.mp4");
+            let tracks = vec![
+                track(&mkv, TrackKind::Video, "h264"),
+                track(&mkv, TrackKind::Audio, "wma"),
+                track(&mp4, TrackKind::Video, "h264"),
+                track(&mp4, TrackKind::Audio, codec),
+            ];
+            let files = [mkv, mp4];
+            assert_eq!(
+                preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+                Some("/m/b.mp4"),
+                "{codec}"
+            );
+        }
+    }
+
+    #[test]
+    fn matroska_still_wins_between_equals() {
+        let mp4 = file("/m/a.mp4");
+        let mkv = file("/m/b.mkv");
+        let tracks = vec![
+            track(&mp4, TrackKind::Video, "hevc"),
+            track(&mp4, TrackKind::Audio, "opus"),
+            track(&mkv, TrackKind::Video, "hevc"),
+            track(&mkv, TrackKind::Audio, "eac3"),
+        ];
+        let files = [mp4, mkv];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/b.mkv")
         );
     }
 
