@@ -50,7 +50,7 @@ export function MediaArtwork({
       role="img"
       className={`relative h-full w-full overflow-hidden select-none ${className}`}
       style={{
-        background: `linear-gradient(155deg, ${art.mid} 0%, ${art.base} 62%, #0A0A0B 100%)`,
+        background: `linear-gradient(155deg, ${art.mid} 0%, ${art.base} 62%, #141110 100%)`,
       }}
     >
       <div

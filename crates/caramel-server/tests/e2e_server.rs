@@ -187,6 +187,11 @@ async fn full_server_e2e_flow() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -232,6 +237,11 @@ async fn full_server_e2e_flow() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -675,6 +685,11 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -697,9 +712,11 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
 
     // Verify GET/PUT /api/v1/settings/metadata persists TMDB key cleanly without leaking it.
     // Account for host env vars (CARAMEL_TMDB_API_KEY / TMDB_API_KEY) so the test stays isolated.
+    // Release builds also carry the Caramel key built in at compile time (CARAMEL_TMDB_DEFAULT_KEY).
     let env_has_tmdb = ["CARAMEL_TMDB_API_KEY", "TMDB_API_KEY"]
         .iter()
-        .any(|var| std::env::var(var).is_ok_and(|val| !val.trim().is_empty()));
+        .any(|var| std::env::var(var).is_ok_and(|val| !val.trim().is_empty()))
+        || option_env!("CARAMEL_TMDB_DEFAULT_KEY").is_some_and(|key| !key.trim().is_empty());
     let key_file = data_dir.path().join(".tmdb_api_key");
     assert!(!key_file.exists());
 
@@ -739,6 +756,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     assert!(!saved_body.contains("test-secret-tmdb-key-123"));
     let saved_json: Value = serde_json::from_str(&saved_body).unwrap();
     assert_eq!(saved_json["tmdbConfigured"], json!(true));
+    assert_eq!(saved_json["tmdbKeySource"], json!("own"));
     assert!(key_file.is_file());
 
     // Clear the test TMDB key before scanning so the scan runs offline from local .nfo + poster.png.
@@ -880,6 +898,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         tagline: None,
         runtime_seconds: None,
         rating: None,
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,
@@ -1150,4 +1169,207 @@ async fn system_logs_are_served_to_admins_only() {
     let (status, body) = get_status_and_text(&app, "/api/v1/system/logs", Some(&admin_token)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("not_found"));
+}
+
+/// A series has no file of its own: its page must describe its episodes' files, not defaults.
+#[tokio::test]
+async fn series_page_describes_its_episode_files() {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    let app = build_router(AppState::for_tests(db));
+
+    let tmp_lib = TempDir::new().expect("create temp library dir");
+    let season = tmp_lib.path().join("House of the Dragon").join("Season 3");
+    fs::create_dir_all(&season).expect("season dir");
+    let ep1 = build_synthetic_mkv(3_600_000.0, 3840, 2160);
+    let ep2 = build_synthetic_mkv(3_600_000.0, 1920, 1080);
+    // Episode 1 also has a 1080p version listed first: the series must describe the 4K file.
+    let ep1_hd = build_synthetic_mkv(3_600_000.0, 1920, 1080);
+    let total_bytes = (ep1.len() + ep1_hd.len() + ep2.len()) as f64;
+    fs::write(season.join("House.of.the.Dragon.S03E01.1080p.mkv"), &ep1_hd).expect("ep1 hd");
+    fs::write(season.join("House.of.the.Dragon.S03E01.2160p.mkv"), &ep1).expect("ep1");
+    fs::write(season.join("House.of.the.Dragon.S03E02.1080p.mkv"), &ep2).expect("ep2");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "username": "zouhair",
+                        "password": "super-secret-password",
+                        "libraryName": "TV Shows",
+                        "libraryType": "shows",
+                        "libraryPath": tmp_lib.path().to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let onboard = read_json(res.into_body()).await;
+    let token = onboard["token"].as_str().expect("token").to_owned();
+    let library_id = onboard["library"]["id"]
+        .as_str()
+        .expect("library")
+        .to_owned();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/libraries/{library_id}/scan"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let found = get_json(&app, "/api/v1/search?q=Dragon", &token).await;
+    let series = found
+        .as_array()
+        .expect("search array")
+        .iter()
+        .find(|i| i["kind"] == json!("series"))
+        .expect("series in search")
+        .clone();
+    // The list/search card gets the same rollup as the page.
+    assert_eq!(series["specs"]["resolution"], json!("4K"));
+    assert_eq!(series["seasonCount"], json!(1));
+    assert_eq!(series["episodeCount"], json!(2));
+
+    let id = series["id"].as_str().expect("series id");
+    let detail = get_json(&app, &format!("/api/v1/media/{id}"), &token).await;
+    assert_eq!(detail["specs"]["resolution"], json!("4K"));
+    assert_eq!(detail["specs"]["width"], json!(3840));
+    assert_eq!(detail["specs"]["resolutionRange"], json!("1080p–4K"));
+    assert_eq!(detail["specs"]["hdr"], json!("HDR10"));
+    assert_eq!(detail["specs"]["bitrateMbps"], json!(0.0));
+    let gb = (total_bytes / 1_073_741_824.0 * 100.0).round() / 100.0;
+    assert_eq!(detail["specs"]["fileSizeGb"], json!(gb));
+    assert_eq!(detail["seasonCount"], json!(1));
+    assert_eq!(detail["episodeCount"], json!(2));
+    assert_eq!(detail["audioTracks"][0]["channels"], json!("5.1"));
+    let episodes = detail["episodes"].as_array().expect("episodes");
+    assert_eq!(episodes[0]["seasonNumber"], json!(3));
+    assert_eq!(episodes[0]["resolution"], json!("4K"));
+    assert_eq!(episodes[1]["resolution"], json!("1080p"));
+}
+
+/// CAR-190: a library scan started from the web page must finish (files and metadata) even when
+/// the page goes away before the answer comes back. The scan used to run inside the request, so
+/// a reload dropped it halfway and the remaining titles kept no poster and no real title.
+#[tokio::test]
+async fn library_scan_finishes_when_the_client_goes_away() {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    let data_dir = TempDir::new().expect("temp data_dir");
+    let db_handle = db.clone();
+    let state = AppState::for_tests_with_data_dir(db, data_dir.path().to_path_buf());
+    let app = build_router(state);
+
+    let tmp_lib = TempDir::new().expect("create temp library dir");
+    let stem = "Lady.Snowblood.1973.REMASTERED.1080p.BluRay.x264";
+    fs::write(
+        tmp_lib.path().join(format!("{stem}.mkv")),
+        build_synthetic_mkv(5_820_000.0, 1920, 1080),
+    )
+    .expect("write synthetic MKV");
+    fs::write(
+        tmp_lib.path().join(format!("{stem}.nfo")),
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<movie>
+  <title>Lady Snowblood</title>
+  <plot>A woman trained from birth seeks revenge.</plot>
+  <year>1973</year>
+</movie>
+"#,
+    )
+    .expect("write local .nfo");
+
+    // Onboarding creates the library without scanning it.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/onboarding")
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "username": "zouhair",
+                        "password": "super-secret-password",
+                        "libraryName": "Torrent NAS",
+                        "libraryType": "movie",
+                        "libraryPath": tmp_lib.path().to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let onboard_json = read_json(res.into_body()).await;
+    let token = onboard_json["token"].as_str().unwrap().to_owned();
+    let library_id: Uuid = onboard_json["library"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Hold the library's scan lock so the scan is still waiting when the client leaves.
+    let lock = caramel_scanner::library_scan_lock(library_id);
+    let guard = lock.lock().await;
+    let request = app.clone().oneshot(
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/v1/libraries/{library_id}/scan"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    );
+    // The client goes away: the request future is dropped before it answers.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), request)
+            .await
+            .is_err(),
+        "the scan cannot answer while the lock is held"
+    );
+    drop(guard);
+
+    // The scan and the metadata step still run to the end.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let items = db_handle
+            .list_library_top_level_items(library_id)
+            .await
+            .expect("list items");
+        if let Some(item) = items.first()
+            && item.overview.is_some()
+        {
+            assert_eq!(item.title, "Lady Snowblood");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the scan stopped when the client went away"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }

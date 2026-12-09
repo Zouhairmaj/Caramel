@@ -12,6 +12,7 @@
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use std::fmt::Write as _;
 
+use crate::remux::av1_vp9::{av1_codec_string, is_valid_av1c, is_valid_vpcc, vp9_codec_string};
 use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvTrack};
 
 /// Standard MPEG/CMAF timescale for video tracks (90 kHz).
@@ -165,6 +166,12 @@ impl Fmp4TrackConfig {
             }
             MkvCodec::Hevc => hevc_codec_string(&self.codec_private)
                 .unwrap_or_else(|| "hvc1.1.6.L120.90".to_string()),
+            MkvCodec::Av1 => {
+                av1_codec_string(&self.codec_private).unwrap_or_else(|| "av01.0.08M.08".to_string())
+            }
+            MkvCodec::Vp9 => {
+                vp9_codec_string(&self.codec_private).unwrap_or_else(|| "vp09.00.41.08".to_string())
+            }
             MkvCodec::Aac => {
                 let obj_type = self
                     .codec_private
@@ -183,6 +190,7 @@ impl Fmp4TrackConfig {
             MkvCodec::Mp3 => "mp4a.40.34".to_string(),
             MkvCodec::Vorbis => "vorbis".to_string(),
             MkvCodec::PcmIntLe | MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe => "lpcm".to_string(),
+            MkvCodec::Mpeg2 => "mp2v".to_string(),
             MkvCodec::Other(ref s) => s.clone(),
         }
     }
@@ -340,6 +348,10 @@ pub fn build_init_segment(
     Ok(out)
 }
 
+/// Size of the `styp` box that opens every media segment: header (8), major brand (4),
+/// minor version (4), three compatible brands (12).
+const STYP_BOX_LEN: usize = 28;
+
 /// Builds a CMAF/fMP4 media segment (`styp` + `moof` + `mdat`) from extracted MKV frames.
 pub fn build_media_segment(
     tracks: &[Fmp4TrackConfig],
@@ -366,7 +378,11 @@ pub fn build_media_segment(
         base_decode_time: u64,
         has_cto: bool,
         samples: Vec<PreparedSample>,
-        mdat_bytes: Vec<u8>,
+        /// The samples themselves, in decode order. They stay where the reader (or the
+        /// transform) put them until they are written straight into the segment.
+        payloads: Vec<Vec<u8>>,
+        /// Sum of the lengths of `payloads`.
+        mdat_len: usize,
     }
 
     struct PreparedSample {
@@ -394,7 +410,8 @@ pub fn build_media_segment(
 
         let base_decode_time = dts_ticks[0];
         let mut samples = Vec::with_capacity(raw_frames.len());
-        let mut mdat_bytes = Vec::new();
+        let mut payloads = Vec::with_capacity(raw_frames.len());
+        let mut mdat_len = 0usize;
 
         for (i, frame) in raw_frames.into_iter().enumerate() {
             let ctx = FrameContext {
@@ -407,7 +424,8 @@ pub fn build_media_segment(
             let payload = transform.transform_frame(&ctx, frame.data)?;
             let size = u32::try_from(payload.len())
                 .map_err(|_| CaramelError::Validation("media sample exceeds u32 length".into()))?;
-            mdat_bytes.extend_from_slice(&payload);
+            mdat_len = mdat_len.saturating_add(payload.len());
+            payloads.push(payload);
 
             let duration = if i + 1 < dts_ticks.len() {
                 let delta = dts_ticks[i + 1].saturating_sub(dts_ticks[i]);
@@ -442,13 +460,14 @@ pub fn build_media_segment(
             });
         }
 
-        total_mdat_len = total_mdat_len.saturating_add(mdat_bytes.len());
+        total_mdat_len = total_mdat_len.saturating_add(mdat_len);
         prepared_tracks.push(PreparedTrack {
             track_id: cfg.track_id,
             base_decode_time,
             has_cto,
             samples,
-            mdat_bytes,
+            payloads,
+            mdat_len,
         });
     }
 
@@ -458,18 +477,11 @@ pub fn build_media_segment(
         )));
     }
 
-    let mut out = Vec::with_capacity(512 + total_mdat_len);
+    // The moof is built first, on the side: it is small, and once its size is known the
+    // segment is allocated once, at its exact size, and every sample is copied into it once.
+    // A 4K remux segment is tens of megabytes: a copy more is that much memory on the NAS.
 
-    // 1. styp
-    write_box(&mut out, *b"styp", |buf| {
-        buf.extend_from_slice(b"msdh");
-        buf.extend_from_slice(&0u32.to_be_bytes());
-        buf.extend_from_slice(b"msdh");
-        buf.extend_from_slice(b"msix");
-        buf.extend_from_slice(b"cmfc");
-    });
-
-    // 2. moof (track data_offset patch positions relative to moof_buf start)
+    // moof (track data_offset patch positions relative to moof_buf start)
     let mut moof_buf = Vec::with_capacity(256 + prepared_tracks.len() * 256);
     // Reserve 8-byte moof header
     moof_buf.extend_from_slice(&0u32.to_be_bytes());
@@ -535,7 +547,7 @@ pub fn build_media_segment(
         let traf_size = (moof_buf.len() - traf_start) as u32;
         moof_buf[traf_start..traf_start + 4].copy_from_slice(&traf_size.to_be_bytes());
 
-        running_mdat_offset = running_mdat_offset.saturating_add(pt.mdat_bytes.len());
+        running_mdat_offset = running_mdat_offset.saturating_add(pt.mdat_len);
     }
 
     let moof_size = moof_buf.len();
@@ -550,15 +562,38 @@ pub fn build_media_segment(
         moof_buf[patch_pos..patch_pos + 4].copy_from_slice(&data_offset.to_be_bytes());
     }
 
-    out.extend_from_slice(&moof_buf);
-
-    // 3. mdat
     let mdat_size = u32::try_from(8usize.saturating_add(total_mdat_len))
         .map_err(|_| CaramelError::Validation("mdat box exceeds u32 size".into()))?;
+
+    let mut out = Vec::with_capacity(
+        STYP_BOX_LEN
+            .saturating_add(moof_size)
+            .saturating_add(8)
+            .saturating_add(total_mdat_len),
+    );
+
+    // 1. styp
+    write_box(&mut out, *b"styp", |buf| {
+        buf.extend_from_slice(b"msdh");
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(b"msdh");
+        buf.extend_from_slice(b"msix");
+        buf.extend_from_slice(b"cmfc");
+    });
+    debug_assert_eq!(out.len(), STYP_BOX_LEN);
+
+    // 2. moof
+    out.extend_from_slice(&moof_buf);
+    drop(moof_buf);
+
+    // 3. mdat: each sample is copied once and freed at once, so the samples and the segment
+    // are never both whole in memory.
     out.extend_from_slice(&mdat_size.to_be_bytes());
     out.extend_from_slice(b"mdat");
     for pt in prepared_tracks {
-        out.extend_from_slice(&pt.mdat_bytes);
+        for payload in pt.payloads {
+            out.extend_from_slice(&payload);
+        }
     }
 
     Ok(out)
@@ -734,6 +769,29 @@ fn write_stsd_box(
                 }
             });
         }
+        MkvCodec::Av1 => {
+            if !is_valid_av1c(codec_config) {
+                return Err(CaramelError::Validation(
+                    "AV1 track has no valid av1C record (CodecPrivate)".into(),
+                ));
+            }
+            write_box(&mut entry, *b"av01", |buf| {
+                write_visual_sample_entry_header(buf, track.width, track.height);
+                write_raw_box(buf, *b"av1C", codec_config);
+            });
+        }
+        MkvCodec::Vp9 => {
+            if !is_valid_vpcc(codec_config) {
+                return Err(CaramelError::Validation(
+                    "VP9 track has no vpcC record (no readable key frame)".into(),
+                ));
+            }
+            write_box(&mut entry, *b"vp09", |buf| {
+                write_visual_sample_entry_header(buf, track.width, track.height);
+                // `codec_config` is the whole `vpcC` full box body (version + flags included).
+                write_raw_box(buf, *b"vpcC", codec_config);
+            });
+        }
         MkvCodec::Aac => {
             let asc = if codec_config.is_empty() {
                 synthesize_aac_lc_asc(track.sample_rate, track.channels)
@@ -808,6 +866,11 @@ fn write_stsd_box(
                 "codec {:?} must be transcoded before fMP4 muxing",
                 track.codec
             )));
+        }
+        MkvCodec::Mpeg2 => {
+            return Err(CaramelError::Validation(
+                "MPEG-2 video is only transcoded, never muxed into fMP4".into(),
+            ));
         }
         MkvCodec::Other(ref other) => {
             return Err(CaramelError::Validation(format!(
@@ -993,6 +1056,163 @@ mod tests {
         for i in 0..pts.len() {
             assert_eq!((dts[i] as i64 + i64::from(cto[i])) as u64, pts[i]);
         }
+    }
+
+    fn test_track(track_id: u32, kind: TrackKind, codec: MkvCodec) -> Fmp4TrackConfig {
+        Fmp4TrackConfig {
+            track_id,
+            mkv_track_number: u64::from(track_id),
+            kind,
+            codec,
+            timescale: 90_000,
+            default_duration_ticks: 3_600,
+            codec_private: Vec::new(),
+            dv_config: None,
+            language: None,
+            width: 1920,
+            height: 1080,
+            sample_rate: 48_000,
+            channels: 2,
+        }
+    }
+
+    fn test_frame(track: u64, kind: TrackKind, pts_ms: u64, data: &[u8]) -> MkvFrame {
+        MkvFrame {
+            track_number: track,
+            kind,
+            pts_ns: pts_ms * 1_000_000,
+            duration_ns: Some(40_000_000),
+            is_keyframe: pts_ms == 0,
+            data: data.to_vec(),
+        }
+    }
+
+    /// Reads the boxes at the top of a segment: `(type, offset, size)`.
+    fn top_boxes(segment: &[u8]) -> Vec<([u8; 4], usize, usize)> {
+        let mut boxes = Vec::new();
+        let mut at = 0;
+        while at + 8 <= segment.len() {
+            let size = u32::from_be_bytes(segment[at..at + 4].try_into().unwrap()) as usize;
+            boxes.push((segment[at + 4..at + 8].try_into().unwrap(), at, size));
+            at += size;
+        }
+        assert_eq!(at, segment.len(), "the boxes cover the segment exactly");
+        boxes
+    }
+
+    #[test]
+    fn a_media_segment_is_allocated_once_and_holds_each_track_in_one_run() {
+        let tracks = [
+            test_track(1, TrackKind::Video, MkvCodec::H264),
+            test_track(2, TrackKind::Audio, MkvCodec::Aac),
+        ];
+        // Interleaved as a file gives them: video, audio, video, audio.
+        let frames = vec![
+            test_frame(1, TrackKind::Video, 0, b"VIDEO-ONE"),
+            test_frame(2, TrackKind::Audio, 0, b"aa"),
+            test_frame(1, TrackKind::Video, 40, b"VIDEO-TWO!"),
+            test_frame(2, TrackKind::Audio, 21, b"bbb"),
+        ];
+
+        let segment = build_media_segment(&tracks, frames, 7, &IdentityTransform).unwrap();
+
+        // The buffer was sized exactly before the first byte was written: it never grew.
+        // (`Vec::with_capacity` may give more than asked; for bytes it gives exactly that.)
+        assert_eq!(segment.capacity(), segment.len());
+
+        let boxes = top_boxes(&segment);
+        let kinds: Vec<&[u8; 4]> = boxes.iter().map(|(kind, _, _)| kind).collect();
+        assert_eq!(kinds, [b"styp", b"moof", b"mdat"]);
+        assert_eq!(boxes[0].2, STYP_BOX_LEN);
+
+        // mdat: all of the video track, then all of the audio track, each in decode order.
+        let (_, moof_at, moof_size) = boxes[1];
+        let (_, mdat_at, mdat_size) = boxes[2];
+        let payload = &segment[mdat_at + 8..mdat_at + mdat_size];
+        assert_eq!(payload, b"VIDEO-ONEVIDEO-TWO!aabbb");
+
+        // Each `trun` points at the first byte of its own track (offsets count from `moof`).
+        let moof = &segment[moof_at..moof_at + moof_size];
+        let data_offsets: Vec<usize> = moof
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"trun")
+            // trun: type, version + flags (4), sample_count (4), data_offset (4)
+            .map(|(at, _)| i32::from_be_bytes(moof[at + 12..at + 16].try_into().unwrap()) as usize)
+            .collect();
+        assert_eq!(data_offsets.len(), 2);
+        let video_at = moof_at + data_offsets[0];
+        let audio_at = moof_at + data_offsets[1];
+        assert_eq!(&segment[video_at..video_at + 9], b"VIDEO-ONE");
+        assert_eq!(&segment[audio_at..audio_at + 5], b"aabbb");
+    }
+
+    /// Doubles every video sample and empties every audio one: sizes in the `trun` and the
+    /// place of each track in the `mdat` must follow what the transform returns.
+    struct Resizing;
+
+    impl FrameTransform for Resizing {
+        fn transform_frame(&self, ctx: &FrameContext, payload: Vec<u8>) -> CaramelResult<Vec<u8>> {
+            Ok(match ctx.track_kind {
+                TrackKind::Video => payload.repeat(2),
+                _ => Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_media_segment_follows_a_transform_that_resizes_samples_and_skips_an_empty_track() {
+        let tracks = [
+            test_track(1, TrackKind::Video, MkvCodec::H264),
+            // No frame of this track in the segment: it gets no `traf` and no bytes.
+            test_track(2, TrackKind::Audio, MkvCodec::Aac),
+            test_track(3, TrackKind::Audio, MkvCodec::Aac),
+        ];
+        // Video in decode order with a B-frame (shown at 40 ms, decoded after the one at 80 ms).
+        let frames = vec![
+            test_frame(1, TrackKind::Video, 0, b"I"),
+            test_frame(3, TrackKind::Audio, 0, b"dropped"),
+            test_frame(1, TrackKind::Video, 80, b"Pp"),
+            test_frame(1, TrackKind::Video, 40, b"Bbb"),
+        ];
+
+        let segment = build_media_segment(&tracks, frames, 0, &Resizing).unwrap();
+        assert_eq!(segment.capacity(), segment.len());
+
+        let boxes = top_boxes(&segment);
+        let (_, moof_at, moof_size) = boxes[1];
+        let (_, mdat_at, mdat_size) = boxes[2];
+        assert_eq!(&segment[mdat_at + 8..mdat_at + mdat_size], b"IIPpPpBbbBbb");
+
+        let moof = &segment[moof_at..moof_at + moof_size];
+        let truns: Vec<usize> = moof
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"trun")
+            .map(|(at, _)| at)
+            .collect();
+        // Tracks 1 and 3 only; track 3 holds one sample of no byte.
+        assert_eq!(truns.len(), 2);
+
+        // Video `trun`: version 1 (signed composition offsets), three samples whose sizes are
+        // the transformed ones. Layout after the type: version + flags (4), sample_count (4),
+        // data_offset (4), then duration, size, flags, offset (4 bytes each) per sample.
+        let video = &moof[truns[0] + 4..];
+        assert_eq!(video[0], 1);
+        assert_eq!(u32::from_be_bytes(video[4..8].try_into().unwrap()), 3);
+        let sizes: Vec<u32> = (0..3)
+            .map(|i| {
+                u32::from_be_bytes(video[12 + i * 16 + 4..12 + i * 16 + 8].try_into().unwrap())
+            })
+            .collect();
+        assert_eq!(sizes, [2, 4, 6]);
+        let data_offset = i32::from_be_bytes(video[8..12].try_into().unwrap()) as usize;
+        assert_eq!(moof_at + data_offset, mdat_at + 8);
+
+        // The emptied audio track starts where the video ends: at the end of the `mdat`.
+        let audio = &moof[truns[1] + 4..];
+        let data_offset = i32::from_be_bytes(audio[8..12].try_into().unwrap()) as usize;
+        assert_eq!(moof_at + data_offset, segment.len());
     }
 
     /// `hvcC` head of a 4K Blu-ray: Main 10, High tier, level 5.1 (general_level_idc 153).

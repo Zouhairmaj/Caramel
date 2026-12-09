@@ -1,12 +1,13 @@
 import { Link } from '@tanstack/react-router';
 import { Check, Info, Play, Plus } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { formatRemaining } from '@/api/types';
+import { formatRemaining, formatRuntime } from '@/api/types';
 import type { HeroItem } from '@/api/types';
-import { FormatStrip, RatingsStrip } from '@/components/FormatLogos';
+import { FormatStrip } from '@/components/FormatLogos';
+import { TmdbRating } from '@/components/TmdbRating';
 import { HeroTitle } from '@/components/HeroTitle';
 import { MediaArtwork } from '@/components/MediaArtwork';
-import { getMediaBackdropUrl, getMediaLogoUrl, getRatings } from '@/lib/viewModel';
+import { getMediaBackdropUrl, getMediaLogoUrl } from '@/lib/viewModel';
 
 /** Time each slide stays on screen before the carousel moves on. */
 const SLIDE_MS = 8000;
@@ -70,11 +71,11 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
       <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
 
       {/* Text block centered between the navbar and the first rail. */}
-      <div className="relative flex h-full w-full flex-col justify-center px-6 pt-[80px] pb-[40px] md:px-12">
+      <div className="relative flex h-full w-full flex-col justify-center px-6 pt-[128px] md:pt-[80px] pb-[40px] md:px-12">
         <HeroSlide key={hero.id} hero={hero} />
 
         {count > 1 && (
-          <div className="mt-8 flex items-center gap-2" role="group" aria-label="Choose a title">
+          <div className="mt-6 flex items-center gap-2" role="group" aria-label="Choose a title">
             {items.map((item, i) => (
               <button
                 key={item.id}
@@ -98,9 +99,17 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
   );
 }
 
+/** « 2019 · 3h 8m » after the format logos; parts the server does not know are left out. */
+function yearAndRuntime(hero: HeroItem): string | undefined {
+  const parts = [
+    hero.year > 0 ? String(hero.year) : undefined,
+    hero.type === 'movie' && hero.runtimeMinutes > 0 ? formatRuntime(hero.runtimeMinutes) : undefined,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
 function HeroSlide({ hero }: { hero: HeroItem }) {
   const [inMyList, setInMyList] = useState(false);
-  const ratings = getRatings(hero);
   // Without a known duration there is no honest progress to show.
   const resume = hero.resume && hero.resume.durationSeconds > 0 ? hero.resume : undefined;
   const ratio = resume ? resume.positionSeconds / resume.durationSeconds : 0;
@@ -121,30 +130,34 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
       {/* No "Movie · year · runtime" line: the space goes to a bigger logo (asked 7/12). */}
       <HeroTitle title={hero.title} logoUrl={getMediaLogoUrl(hero)} size="home" />
 
-      <div className="mt-[26px]">
-        <RatingsStrip {...ratings} />
-      </div>
-
-      <div className="mt-4">
+      {/* Kite « Notes » page, chosen 9/12: logo, formats · year · runtime, synopsis, stars,
+          buttons, 24 px between blocks. */}
+      <div className="mt-6">
         <FormatStrip
           resolution={hero.specs.resolution}
+          resolutionLabel={hero.specs.resolutionRange}
           hdr={hero.specs.hdr}
           audio={hero.specs.audioFormat}
-          extraText={
-            hero.audioTracks[0]?.language ? `${hero.audioTracks[0].language} · CC` : 'English · CC'
-          }
+          extraText={yearAndRuntime(hero)}
         />
       </div>
 
-      <p className="mt-[18px] line-clamp-3 max-w-[520px] text-[16px] leading-[1.55] text-white/78">
+      <p className="mt-6 line-clamp-3 max-w-[520px] text-[16px] leading-[1.55] text-white/78">
         {hero.synopsis}
       </p>
 
+      {hero.score > 0 && (
+        <div className="mt-6">
+          <TmdbRating score={hero.score} votes={hero.scoreVotes} />
+        </div>
+      )}
+
+      {/* Progress sits right above « Resume », the button it belongs to. */}
       {resume && progressLabel && (
-        <div className="mt-[22px] flex items-center gap-3">
+        <div className="mt-6 flex items-center gap-3">
           <div className="h-1 w-[180px] overflow-hidden rounded-[2px] bg-white/22">
             <div
-              className="h-full rounded-[2px] bg-[#F0A04B]"
+              className="h-full rounded-[2px] bg-[#E25B13]"
               style={{ width: `${Math.max(5, Math.round(ratio * 100))}%` }}
             />
           </div>
@@ -157,7 +170,7 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
           to="/play/$id"
           params={{ id: hero.id }}
           search={resume?.episodeId ? { episode: resume.episodeId } : {}}
-          className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[15px] font-semibold text-[#0A0A0B] transition hover:bg-white/92"
+          className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[15px] font-semibold text-[#141110] transition hover:bg-white/92"
         >
           <Play className="h-[17px] w-[17px] fill-current" />
           <span>{resume ? 'Resume' : 'Play'}</span>
@@ -177,7 +190,7 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
           onClick={() => setInMyList((v) => !v)}
           aria-label={inMyList ? 'Remove from My List' : 'Add to My List'}
           className={`kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full transition ${
-            inMyList ? 'border-[#F0A04B]/60 text-[#F0A04B]' : 'text-white'
+            inMyList ? 'border-[#E25B13]/60 text-[#F0854C]' : 'text-white'
           }`}
         >
           {inMyList ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}

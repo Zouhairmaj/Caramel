@@ -73,6 +73,11 @@ async fn media_thumbnail_endpoint_serves_cached_jpeg_and_enforces_auth() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -115,6 +120,7 @@ async fn media_thumbnail_endpoint_serves_cached_jpeg_and_enforces_auth() {
         tagline: None,
         runtime_seconds: Some(25),
         rating: None,
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,

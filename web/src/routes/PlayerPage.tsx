@@ -1,8 +1,8 @@
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useParams, useSearch } from '@tanstack/react-router';
 import type Hls from 'hls.js';
 import {
+  ArrowLeft,
   Check,
-  ChevronLeft,
   Info,
   Maximize,
   Minimize,
@@ -15,10 +15,13 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
 import { ScrubPreview } from '@/components/ScrubPreview';
+import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
+import { subtitleRenderKind } from '@/lib/subtitleRender';
+import { useGoBack } from '@/lib/backNavigation';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
@@ -31,14 +34,21 @@ import {
 } from '@/lib/skipSegments';
 import {
   getMediaBackdropUrl,
-  getMediaStreamSource,
   getPlaybackItem,
   isTextSubtitle,
   subtitleTrackLabel,
+  getMediaTranscodeUrl,
+  getPlaybackSource,
+  type PlaybackSource,
 } from '@/lib/viewModel';
+
+/** Gap kept between the top of the window and the Audio & Subtitles panel. */
+const TRACKS_POPOVER_TOP_GAP = 24;
 
 /** Subtitles are fetched in windows of this length as playback advances. */
 const SUBTITLE_WINDOW_MS = 120_000;
+/** First position save after playback starts, so the play shows up as « Now playing » quickly. */
+const FIRST_SAVE_DELAY_MS = 3_000;
 
 export function PlayerPage() {
   const { id } = useParams({ strict: false }) as { id: string };
@@ -49,7 +59,14 @@ export function PlayerPage() {
     stats?: string;
     panel?: string;
   };
-  const navigate = useNavigate();
+  const goBack = useGoBack();
+  // Up to the film page: back through history when we came from it (so its own Back
+  // doesn't return here), otherwise replace the player with it.
+  const backToDetails = useCallback(
+    (mediaId: string) =>
+      goBack({ to: '/media/$id', params: { id: mediaId } }, { onlyTo: `/media/${mediaId}` }),
+    [goBack],
+  );
 
   const { data: media } = useMediaItem(id);
   const { data: serverStatus } = useServerStatus();
@@ -89,6 +106,22 @@ export function PlayerPage() {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [showTracksPopover, setShowTracksPopover] = useState(search.panel === 'tracks');
+  // Callback ref: the panel can mount after the first render (media still loading).
+  const [tracksPopoverEl, setTracksPopoverEl] = useState<HTMLDivElement | null>(null);
+  const [tracksMaxHeight, setTracksMaxHeight] = useState<number | null>(null);
+  // Keep the Audio & Subtitles panel inside the window: it grows upwards from the
+  // controls, so its height is capped by the space above its bottom edge.
+  useLayoutEffect(() => {
+    const anchor = tracksPopoverEl?.parentElement;
+    if (!anchor) return;
+    const fit = () => {
+      const spaceAbove = anchor.getBoundingClientRect().bottom - TRACKS_POPOVER_TOP_GAP;
+      setTracksMaxHeight(Math.max(160, Math.floor(spaceAbove)));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [tracksPopoverEl]);
   const [showStats, setShowStats] = useState(
     search.stats === '1' ||
       String(search.stats) === '1' ||
@@ -109,11 +142,14 @@ export function PlayerPage() {
   // Only initialize position and default tracks once per (media, episode) pair so background
   // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
   const initializedKeyRef = useRef<string | null>(null);
+  // Tracks the viewer picked by hand: a late answer about the series must not undo them.
+  const pickedRef = useRef({ audio: false, sub: false });
   const initKey = media && playable ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
 
   useEffect(() => {
     if (!media || !playable || !initKey || initializedKeyRef.current === initKey) return;
     initializedKeyRef.current = initKey;
+    pickedRef.current = { audio: false, sub: false };
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
     setSelectedAudioId(
       search.audio ??
@@ -127,17 +163,76 @@ export function PlayerPage() {
         playable.subtitleTracks[0]?.id ??
         'off',
     );
+    // An episode starts in the languages this account last chose in the series (CAR-111),
+    // unless the address names the tracks.
+    const episodeId = activeEpisode?.id;
+    if (!episodeId || (search.audio && search.sub)) return;
+    // No cleanup: a refetch of `media` re-runs this effect, which must not drop the answer;
+    // the key check below ignores it once another episode is playing.
+    caramelApi
+      .getTrackPrefs(episodeId)
+      .then((prefs) => {
+        if (initializedKeyRef.current !== initKey) return;
+        const audioId = prefs.audioTrackId;
+        if (
+          !search.audio &&
+          !pickedRef.current.audio &&
+          audioId &&
+          playable.audioTracks.some((a) => a.id === audioId)
+        ) {
+          setSelectedAudioId(audioId);
+        }
+        const subId = prefs.subtitleTrackId;
+        if (
+          !search.sub &&
+          !pickedRef.current.sub &&
+          subId &&
+          (subId === 'off' || playable.subtitleTracks.some((t) => t.id === subId))
+        ) {
+          setSelectedSubId(subId);
+        }
+      })
+      .catch(() => undefined);
   }, [initKey, media, playable, activeEpisode, search.audio, search.sub]);
+
+  // Remember a track the viewer picks, for the next episodes of the series.
+  const rememberTracks = (prefs: { audioTrackId?: string; subtitleTrackId?: string }) => {
+    if (!activeEpisode?.id) return;
+    caramelApi.saveTrackPrefs(activeEpisode.id, prefs).catch(() => undefined);
+  };
 
   // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
   // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
-  const resolvedSource = playable ? getMediaStreamSource(playable) : { url: undefined, isHls: false };
+  // A video this browser cannot decode plays through the server's H.264 conversion, chosen up
+  // front (MPEG-2, AV1/VP9 here unsupported) or after a decode error (HEVC in Firefox, 10-bit
+  // H.264). Only when the server cannot convert it either does the player say why.
+  const [transcodeFor, setTranscodeFor] = useState<string | undefined>(undefined);
+  const forceTranscode = playable !== undefined && transcodeFor === playable.id;
+  const resolvedSource: PlaybackSource = playable
+    ? getPlaybackSource(playable, { forceTranscode })
+    : { isHls: false, transcoding: false };
+  const unplayableReason = resolvedSource.message;
   const streamUrl = resolvedSource.url;
   const streamIsHls = resolvedSource.isHls;
   const streamSource = useMemo(
     () => ({ url: streamUrl, isHls: streamIsHls }),
     [streamUrl, streamIsHls],
   );
+  // Set when the browser gives up on the stream (unsupported or broken media).
+  const [streamError, setStreamError] = useState<string | undefined>(undefined);
+  useEffect(() => setStreamError(undefined), [streamUrl]);
+  const playbackMessage = unplayableReason ?? streamError;
+  // Where the converted stream picks up after a decode error (the viewer's current position).
+  const fallbackStartRef = useRef<number | null>(null);
+  const handleDecodeFailureRef = useRef<() => void>(() => undefined);
+  handleDecodeFailureRef.current = () => {
+    if (playable && !resolvedSource.transcoding && getMediaTranscodeUrl(playable)) {
+      fallbackStartRef.current = videoRef.current?.currentTime ?? null;
+      setTranscodeFor(playable.id);
+    } else {
+      setStreamError('This video cannot be played on this device.');
+    }
+  };
   const audioConvertedToOpus = Boolean(streamUrl?.includes('audio=opus'));
 
   // Where a real stream starts: the saved position ("Resume"), read when the stream is attached.
@@ -153,8 +248,16 @@ export function PlayerPage() {
     if (!video || !streamSource.url) return;
 
     // Resume where the viewer stopped (a few seconds earlier, or from the start near the end).
+    // After a switch to the converted stream, pick up exactly where the viewer was.
+    const fallbackStart = fallbackStartRef.current;
+    fallbackStartRef.current = null;
     const saved = resumeAtRef.current;
-    const startAt = saved > 5 && saved < totalDurationRef.current - 30 ? saved - 2 : 0;
+    const startAt =
+      fallbackStart !== null && fallbackStart > 0
+        ? fallbackStart
+        : saved > 5 && saved < totalDurationRef.current - 30
+          ? saved - 2
+          : 0;
     lastSavedRef.current = Math.floor(saved);
     const seekToStart = () => {
       if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
@@ -167,6 +270,15 @@ export function PlayerPage() {
       void import('hls.js').then(({ default: Hls }) => {
         if (cancelled || !Hls.isSupported()) return;
         hls = new Hls({ enableWorker: true, startPosition: startAt > 0 ? startAt : -1 });
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          // A codec this browser cannot decode never reaches the <video> element's `error`.
+          const codecError =
+            data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
+            data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR;
+          if (codecError || (data.fatal && data.type === Hls.ErrorTypes.MEDIA_ERROR)) {
+            handleDecodeFailureRef.current();
+          }
+        });
         hls.loadSource(url);
         hls.attachMedia(video);
       });
@@ -186,12 +298,12 @@ export function PlayerPage() {
 
   // Simulated playback clock when previewing without a live video stream
   useEffect(() => {
-    if (streamSource.url || !isPlaying) return;
+    if (streamSource.url || !isPlaying || unplayableReason) return;
     const timer = window.setInterval(() => {
       setCurrentTime((prev) => (prev + 1 >= totalDuration ? totalDuration : prev + 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [streamSource.url, isPlaying, totalDuration]);
+  }, [streamSource.url, isPlaying, totalDuration, unplayableReason]);
 
   // Sync play/pause & volume with real <video>
   useEffect(() => {
@@ -226,9 +338,22 @@ export function PlayerPage() {
     const timer = window.setInterval(() => {
       if (!video.paused) save();
     }, 15000);
+    // A first save a few seconds after playback starts (or resumes): the server's « Now playing »
+    // (menu bar, other screens) only knows about a play once it has a saved position, and the
+    // 15 s timer alone left the first 15 to 20 seconds of every play unseen.
+    let firstSave: number | undefined;
+    const onPlaying = () => {
+      window.clearTimeout(firstSave);
+      firstSave = window.setTimeout(() => {
+        if (!video.paused) save();
+      }, FIRST_SAVE_DELAY_MS);
+    };
+    video.addEventListener('playing', onPlaying);
     video.addEventListener('pause', save);
     return () => {
       window.clearInterval(timer);
+      window.clearTimeout(firstSave);
+      video.removeEventListener('playing', onPlaying);
       video.removeEventListener('pause', save);
       save();
     };
@@ -239,8 +364,32 @@ export function PlayerPage() {
   const [subtitleLines, setSubtitleLines] = useState<string[]>([]);
   const subtitleCacheRef = useRef(new Map<string, { windows: Set<number>; cues: SubtitleCue[] }>());
   const subtitleTrack = playable?.subtitleTracks.find((s) => s.id === selectedSubId);
+  const subtitleKind =
+    subtitleTrack && subtitleTrack.id !== 'off' ? subtitleRenderKind(subtitleTrack.format) : 'none';
+  // ASS tracks whose styled renderer failed (old browser, no WebAssembly…) fall back to plain text.
+  const [assFallbackIds, setAssFallbackIds] = useState<ReadonlySet<string>>(() => new Set());
+  const assSubtitleId =
+    subtitleKind === 'ass' && subtitleTrack && !assFallbackIds.has(subtitleTrack.id)
+      ? subtitleTrack.id
+      : undefined;
+  // PGS tracks the server could not deliver: hidden, and marked as such in the track menu.
+  const [failedSubIds, setFailedSubIds] = useState<ReadonlySet<string>>(() => new Set());
+  const pgsSubtitleId =
+    subtitleKind === 'pgs' && subtitleTrack && !failedSubIds.has(subtitleTrack.id)
+      ? subtitleTrack.id
+      : undefined;
+  // A new film or episode starts clean: each failure belongs to one playback.
+  const playableId = playable?.id;
+  useEffect(() => {
+    setAssFallbackIds((ids) => (ids.size ? new Set() : ids));
+    setFailedSubIds((ids) => (ids.size ? new Set() : ids));
+  }, [playableId]);
   const textSubtitleId =
-    subtitleTrack && subtitleTrack.id !== 'off' && isTextSubtitle(subtitleTrack.format)
+    subtitleTrack &&
+    subtitleTrack.id !== 'off' &&
+    !assSubtitleId &&
+    !pgsSubtitleId &&
+    isTextSubtitle(subtitleTrack.format)
       ? subtitleTrack.id
       : undefined;
   useEffect(() => {
@@ -416,28 +565,30 @@ export function PlayerPage() {
         if (showTracksPopover) {
           setShowTracksPopover(false);
         } else {
-          void navigate({ to: '/media/$id', params: { id } });
+          backToDetails(id);
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, navigate, id]);
+  }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, backToDetails, id]);
 
   if (!media || !playable) {
-    return <div className="fixed inset-0 bg-[#0A0A0B]" />;
+    return <div className="fixed inset-0 bg-[#141110]" />;
   }
 
   const progressPct = totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0;
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
   // Offline preview (no server): the Kite mock-up's sample Skip Intro window.
   const inPreviewIntroWindow = !streamSource.url && currentTime >= 15 && currentTime <= 180;
-  const skipPill = activeSegment
-    ? { label: skipLabel(activeSegment.kind), to: activeSegment.endSeconds }
-    : inPreviewIntroWindow || (showStats && !streamSource.url)
-      ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
-      : undefined;
+  const skipPill = playbackMessage
+    ? undefined
+    : activeSegment
+      ? { label: skipLabel(activeSegment.kind), to: activeSegment.endSeconds }
+      : inPreviewIntroWindow || (showStats && !streamSource.url)
+        ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
+        : undefined;
   const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
@@ -449,7 +600,7 @@ export function PlayerPage() {
     <div
       ref={containerRef}
       onMouseMove={bumpHud}
-      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#0A0A0B] p-8 text-white select-none md:p-10"
+      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#141110] p-8 text-white select-none md:p-10"
     >
       {/* Video / Backdrop Surface */}
       {streamSource.url ? (
@@ -457,6 +608,13 @@ export function PlayerPage() {
           ref={videoRef}
           className="absolute inset-0 h-full w-full object-contain"
           playsInline
+          onError={(e) => {
+            // MEDIA_ERR_DECODE (3) / MEDIA_ERR_SRC_NOT_SUPPORTED (4): the format cannot play here.
+            const code = e.currentTarget.error?.code;
+            if (code === 3 || code === 4) {
+              handleDecodeFailureRef.current();
+            }
+          }}
           onTimeUpdate={(e) => {
             if (!isScrubbingRef.current) {
               setCurrentTime(Math.floor(e.currentTarget.currentTime));
@@ -482,6 +640,28 @@ export function PlayerPage() {
         }`}
       />
 
+      {/* Styled ASS and Blu-ray PGS subtitles, drawn over the picture above the scrims */}
+      {streamSource.url && assSubtitleId && (
+        <AssSubtitles
+          key={`ass:${playable.id}:${assSubtitleId}`}
+          videoRef={videoRef}
+          mediaId={playable.id}
+          trackId={assSubtitleId}
+          offsetSeconds={subOffset}
+          onFailure={() => setAssFallbackIds((ids) => new Set(ids).add(assSubtitleId))}
+        />
+      )}
+      {streamSource.url && pgsSubtitleId && (
+        <PgsSubtitles
+          key={`pgs:${playable.id}:${pgsSubtitleId}`}
+          videoRef={videoRef}
+          mediaId={playable.id}
+          trackId={pgsSubtitleId}
+          offsetSeconds={subOffset}
+          onFailure={() => setFailedSubIds((ids) => new Set(ids).add(pgsSubtitleId))}
+        />
+      )}
+
       {/* TOP HUD */}
       <div
         className={`relative z-10 flex items-start justify-between gap-4 transition-opacity duration-300 ${
@@ -492,11 +672,12 @@ export function PlayerPage() {
           <div className="flex items-center gap-4">
             <button
               type="button"
-              onClick={() => void navigate({ to: '/media/$id', params: { id: media.id } })}
+              onClick={() => backToDetails(media.id)}
               aria-label="Back to details"
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/12 text-white backdrop-blur-[24px] transition hover:bg-white/20"
+              className="kite-glass-nav flex h-10 items-center gap-2 rounded-[20px] pr-4 pl-3 text-[14px] font-semibold text-white transition hover:bg-white/15"
             >
-              <ChevronLeft className="h-5 w-5" />
+              <ArrowLeft className="h-[18px] w-[18px]" strokeWidth={2} />
+              Back
             </button>
             <div className="flex flex-col gap-0.5">
               <h1 className="text-[16px] leading-tight font-semibold text-white">{media.title}</h1>
@@ -577,7 +758,7 @@ export function PlayerPage() {
         <div className="relative flex min-h-[220px] items-end justify-center">
           {/* Subtitle Pill (exact Kite 3.4 Player): the active cues of the chosen text track */}
           {streamSource.url && subtitleLines.length > 0 && (
-            <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] md:text-[24px]">
+            <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[22px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] md:text-[24px]">
               {subtitleLines.map((line, i) => (
                 <div key={i}>
                   <CueText text={line} />
@@ -585,9 +766,18 @@ export function PlayerPage() {
               ))}
             </div>
           )}
+          {/* Why the video cannot play (same pill as subtitles, so no new layout). */}
+          {playbackMessage && (
+            <div
+              role="alert"
+              className="max-w-[640px] rounded-[10px] bg-[#141110]/72 px-5 py-3 text-center text-[17px] leading-[1.4] font-medium text-white backdrop-blur-[8px]"
+            >
+              {playbackMessage}
+            </div>
+          )}
           {/* Offline preview only: the mock-up's sample subtitle. */}
-          {subtitlesEnabled && !showStats && !streamSource.url && (
-            <div className="rounded-[10px] bg-[#0A0A0B]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
+          {subtitlesEnabled && !showStats && !streamSource.url && !playbackMessage && (
+            <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
               {media.tagline || 'May thy knife chip and shatter.'}
             </div>
           )}
@@ -597,7 +787,7 @@ export function PlayerPage() {
             <button
               type="button"
               onClick={() => seekTo(skipPill.to)}
-              className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#0A0A0B] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
+              className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#141110] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
             >
               <span>{skipPill.label}</span>
               <SkipForward className="h-4 w-4" />
@@ -606,69 +796,89 @@ export function PlayerPage() {
 
           {/* Audio & Subtitles Popover — exact Kite 3.4 Player */}
           {showTracksPopover && (
-            <div className="absolute right-0 bottom-0 w-[320px] rounded-[18px] border border-white/10 bg-[#141416]/88 p-4 shadow-[0_24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px]">
-              <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
-                Audio
-              </p>
-              <div className="mt-2 space-y-1">
-                {playable.audioTracks.map((track) => {
-                  const selected = track.id === selectedAudioId;
-                  return (
-                    <button
-                      key={track.id}
-                      type="button"
-                      onClick={() => setSelectedAudioId(track.id)}
-                      className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
-                        selected
-                          ? 'bg-white/10 font-semibold text-white'
-                          : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      <span className="truncate">
-                        {track.language} · {track.codec}
-                        {track.codec.includes(track.channels) ? '' : ` ${track.channels}`}
-                      </span>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0A04B]" />}
-                    </button>
-                  );
-                })}
+            <div
+              ref={setTracksPopoverEl}
+              style={tracksMaxHeight ? { maxHeight: tracksMaxHeight } : undefined}
+              className="absolute right-0 bottom-0 flex w-[320px] max-w-[calc(100vw-4rem)] flex-col rounded-[18px] border border-white/10 bg-[#1E1916]/88 shadow-[0_24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px]"
+            >
+              {/* Long track lists (30+ subtitles) scroll inside the panel; Sync Offset stays pinned. */}
+              <div
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-0"
+              >
+                <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
+                  Audio
+                </p>
+                <div className="mt-2 space-y-1">
+                  {playable.audioTracks.map((track) => {
+                    const selected = track.id === selectedAudioId;
+                    return (
+                      <button
+                        key={track.id}
+                        type="button"
+                        onClick={() => {
+                          pickedRef.current.audio = true;
+                          setSelectedAudioId(track.id);
+                          rememberTracks({ audioTrackId: track.id });
+                        }}
+                        className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
+                          selected
+                            ? 'bg-white/10 font-semibold text-white'
+                            : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <span className="truncate">
+                          {track.language} · {track.codec}
+                          {track.codec.includes(track.channels) ? '' : ` ${track.channels}`}
+                        </span>
+                        {selected && <Check className="h-4 w-4 shrink-0 text-[#F0854C]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="my-3.5 h-px bg-white/10" />
+
+                <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
+                  Subtitles
+                </p>
+                <div className="mt-2 space-y-1">
+                  {playable.subtitleTracks.map((track) => {
+                    const selected = track.id === selectedSubId;
+                    return (
+                      <button
+                        key={track.id}
+                        type="button"
+                        onClick={() => {
+                          pickedRef.current.sub = true;
+                          setSelectedSubId(track.id);
+                          rememberTracks({ subtitleTrackId: track.id });
+                        }}
+                        className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
+                          selected
+                            ? 'bg-white/10 font-semibold text-white'
+                            : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <span className="truncate">
+                          {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
+                          {failedSubIds.has(track.id) && (
+                            <span className="text-white/40"> · could not be loaded</span>
+                          )}
+                          {track.id !== 'off' && subtitleRenderKind(track.format) === 'none' && (
+                            <span className="text-white/40">
+                              {' '}
+                              · {track.format}, not shown in the browser
+                            </span>
+                          )}
+                        </span>
+                        {selected && <Check className="h-4 w-4 shrink-0 text-[#F0854C]" />}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="my-3.5 h-px bg-white/10" />
-
-              <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
-                Subtitles
-              </p>
-              <div className="mt-2 space-y-1">
-                {playable.subtitleTracks.map((track) => {
-                  const selected = track.id === selectedSubId;
-                  return (
-                    <button
-                      key={track.id}
-                      type="button"
-                      onClick={() => setSelectedSubId(track.id)}
-                      className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
-                        selected
-                          ? 'bg-white/10 font-semibold text-white'
-                          : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      <span className="truncate">
-                        {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
-                        {track.id !== 'off' && !isTextSubtitle(track.format) && (
-                          <span className="text-white/40">
-                            {' '}
-                            · {track.format}, not shown in the browser
-                          </span>
-                        )}
-                      </span>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0A04B]" />}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-3">
+              <div className="mx-4 mt-3 mb-4 flex shrink-0 items-center justify-between border-t border-white/10 pt-3">
                 <span className="text-[12px] text-white/48">Sync Offset</span>
                 <div className="flex items-center gap-1.5 font-mono text-[11px]">
                   <button
@@ -722,7 +932,7 @@ export function PlayerPage() {
             )}
             <div className="relative h-1 w-full rounded-[2px] bg-white/22">
               <div
-                className="h-full rounded-[2px] bg-[#F0A04B]"
+                className="h-full rounded-[2px] bg-[#E25B13]"
                 style={{ width: `${progressPct}%` }}
               />
               <div
@@ -793,7 +1003,7 @@ export function PlayerPage() {
               type="button"
               onClick={() => setIsPlaying((p) => !p)}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#0A0A0B] transition hover:bg-white/92"
+              className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#141110] transition hover:bg-white/92"
             >
               {isPlaying ? (
                 <Pause className="h-5 w-5 fill-current" />
@@ -895,7 +1105,11 @@ export function PlayerPage() {
   );
 }
 
-const CUE_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+const CUE_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+};
 
 /** Renders cue text from the server: only <i>, <b>, <u> markup and &amp; &lt; &gt; entities. */
 function CueText({ text }: { text: string }) {

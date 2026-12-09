@@ -12,12 +12,11 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use caramel_core::{CaramelResult, TrackKind};
+use caramel_core::{CaramelResult, TrackKind, TrackedReader};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use libpgs::pgs::{
@@ -34,8 +33,28 @@ use crate::remux::mp4_reader::{looks_like_mp4, read_subtitle_samples};
 /// How long a cue stays up when the container gives no duration.
 const DEFAULT_CUE_MS: u64 = 4_000;
 
-/// Read buffer for Matroska subtitle block scanning (256 KiB cuts HDD syscalls on 4K remuxes).
+/// Read buffer when a Matroska subtitle track is read by walking every block of the window
+/// (256 KiB cuts HDD syscalls on 4K remuxes).
 const MKV_SUBTITLE_READ_BUF_BYTES: usize = 256 * 1024;
+
+/// Read buffer when the file's cue entries lead straight to each subtitle block: every block
+/// is a jump elsewhere in the file, and a large buffer would read 256 KiB of film each time
+/// for a line of text.
+const MKV_SUBTITLE_JUMP_BUF_BYTES: usize = 8 * 1024;
+
+/// Opens `path` to read the blocks of subtitle track `track_number` of `index`.
+fn mkv_subtitle_reader(
+    index: &MkvIndex,
+    track_number: u64,
+    path: &Path,
+) -> CaramelResult<TrackedReader<File>> {
+    let capacity = if index.jumps_to_subtitle_blocks(track_number) {
+        MKV_SUBTITLE_JUMP_BUF_BYTES
+    } else {
+        MKV_SUBTITLE_READ_BUF_BYTES
+    };
+    Ok(TrackedReader::with_capacity(capacity, File::open(path)?))
+}
 
 /// One subtitle cue (times in milliseconds from the start of the film).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +96,7 @@ pub fn read_text_subtitle_cues(
         };
         (format, samples)
     } else {
-        let index = MkvIndex::open(path)?;
+        let index = MkvIndex::open_for_subtitle_track(path, ordinal)?;
         let Some(track) = index
             .tracks
             .iter()
@@ -92,8 +111,7 @@ pub fn read_text_subtitle_cues(
             "S_TEXT/WEBVTT" => TextFormat::WebVtt,
             _ => return Ok(None),
         };
-        let file = File::open(path)?;
-        let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+        let mut reader = mkv_subtitle_reader(&index, track.track_number, path)?;
         let samples =
             index.read_sparse_blocks(&mut reader, track.track_number, start_ms, end_ms)?;
         (format, samples)
@@ -409,7 +427,7 @@ pub fn read_ass_subtitle_script(path: &Path, ordinal: usize) -> CaramelResult<Op
     if looks_like_mp4(path) {
         return Ok(None);
     }
-    let index = MkvIndex::open(path)?;
+    let index = MkvIndex::open_for_subtitle_track(path, ordinal)?;
     let Some(track) = index
         .tracks
         .iter()
@@ -423,8 +441,7 @@ pub fn read_ass_subtitle_script(path: &Path, ordinal: usize) -> CaramelResult<Op
         return Ok(None);
     }
 
-    let file = File::open(path)?;
-    let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+    let mut reader = mkv_subtitle_reader(&index, track.track_number, path)?;
     let samples = index.read_sparse_blocks(&mut reader, track.track_number, 0, u64::MAX)?;
 
     let header = String::from_utf8_lossy(&track.codec_private)
@@ -550,7 +567,7 @@ fn scan_embedded_fonts(
 ) -> CaramelResult<(Vec<EmbeddedFont>, Option<Vec<u8>>)> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let attachments = parse_mkv_attachments(&mut reader, size)?;
 
     let mut fonts = Vec::new();
@@ -781,7 +798,7 @@ fn read_pgs_blocks(
     if looks_like_mp4(path) {
         return Ok(None);
     }
-    let index = MkvIndex::open(path)?;
+    let index = MkvIndex::open_for_subtitle_track(path, ordinal)?;
     let Some(track) = index
         .tracks
         .iter()
@@ -794,8 +811,7 @@ fn read_pgs_blocks(
         return Ok(None);
     }
 
-    let file = File::open(path)?;
-    let mut reader = BufReader::with_capacity(MKV_SUBTITLE_READ_BUF_BYTES, file);
+    let mut reader = mkv_subtitle_reader(&index, track.track_number, path)?;
     let blocks = index.read_sparse_blocks(&mut reader, track.track_number, start_ms, end_ms)?;
     Ok(Some(blocks))
 }

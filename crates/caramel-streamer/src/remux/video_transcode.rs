@@ -1,0 +1,828 @@
+//! Fallback video transcoding in pure Rust (`CAR-18`, step 2).
+//!
+//! When a player cannot decode a film's video (MPEG-2 from a DVD, 10-bit H.264, HEVC in Firefox,
+//! AV1/VP9 in an older Safari), each HLS segment is decoded with `craft-video`, deinterlaced if
+//! needed, scaled down to fit the server's size budget, and encoded again as 8-bit H.264 High.
+//!
+//! Every segment starts on a source key frame and is encoded by a fresh encoder whose first
+//! picture is an IDR, so segments stay independent: seeking works, and two segments can be built
+//! at the same time. All encoders share one configuration, so their SPS/PPS (the `avcC` of the
+//! init segment) are identical.
+//!
+//! The pipeline streams picture by picture (decode → scale → encode) to keep memory flat on a
+//! 1 GB NAS: only the scaled pictures waiting in the encoder's lookahead are held.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use craft_media::{CodecId, CodecParams};
+use craft_video::TrackDecoder;
+use craft_video::frame::{ColorFamily, FieldOrder, Plane, Samples, Subsampling, VideoFrame};
+use craft_video::h264::{
+    ColorConfig, Encoder, EncoderConfig, PacketFormat, Preset, Profile, RateControl, YuvFrame,
+};
+use fast_image_resize::images::Image;
+use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+
+use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvTrack};
+
+/// Default output height when nothing else is configured: 720p on a desktop-class CPU,
+/// 480p on ARM boards and NAS (measured on a DS223j: 24 fps at 480p, 9 fps at 720p).
+#[must_use]
+pub fn default_max_height() -> u32 {
+    if cfg!(any(target_arch = "x86_64", target_os = "macos")) {
+        720
+    } else {
+        480
+    }
+}
+
+/// Tallest source picture the fallback transcode accepts: unlimited on a desktop-class CPU,
+/// 1088 lines on ARM boards and NAS, whose RAM (1 GB on a DS223j) cannot hold the 4K reference
+/// pictures of the decoder.
+#[must_use]
+pub fn max_source_height() -> Option<u32> {
+    if cfg!(any(target_arch = "x86_64", target_os = "macos")) {
+        None
+    } else {
+        Some(1088)
+    }
+}
+
+/// `true` when a source picture `height` lines tall is too big to transcode on this machine
+/// (see [`max_source_height`]).
+#[must_use]
+pub fn source_too_tall(height: u32) -> bool {
+    max_source_height().is_some_and(|max| height > max)
+}
+
+/// Serialises video transcodes across every session of the server.
+static TRANSCODE_TURN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// This server's transcode turn, held while the value lives.
+#[derive(Debug)]
+pub struct TranscodeTurn {
+    _permit: Option<tokio::sync::SemaphorePermit<'static>>,
+}
+
+/// Waits for this server's transcode turn. One conversion runs at a time: each already uses
+/// every core, and two at once would only double the memory (a NAS has 1 GB) and make both
+/// late.
+///
+/// Wait here *before* handing the work to a blocking thread: a request whose player went away
+/// (seek, tab closed) is dropped while it waits and leaves the queue at once, holding no file
+/// and no frame. Move the turn into the blocking task so it lasts until the work really ends.
+pub async fn transcode_turn() -> TranscodeTurn {
+    // The semaphore is never closed, so `acquire` cannot fail.
+    TranscodeTurn {
+        _permit: TRANSCODE_TURN.acquire().await.ok(),
+    }
+}
+
+/// Error text of a transcode stopped because its request was dropped.
+pub(crate) const CANCELLED: &str = "video transcode cancelled: the player went away";
+
+/// Constant quality of the H.264 output (roughly the QP of P frames).
+const OUTPUT_CRF: f32 = 23.0;
+
+/// Packets read from the start of the film to find the first decodable picture at open.
+const PROBE_PACKETS: usize = 120;
+
+/// Output size and quality of a fallback transcode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VideoTranscodeTarget {
+    /// The picture fits in a 16:9 box this tall (720 → 1280×720). Never upscaled.
+    pub max_height: u32,
+}
+
+impl Default for VideoTranscodeTarget {
+    fn default() -> Self {
+        Self {
+            max_height: default_max_height(),
+        }
+    }
+}
+
+/// The `craft-video` codec behind a container codec this module can decode.
+#[must_use]
+pub fn decoder_codec(codec: &MkvCodec) -> Option<CodecId> {
+    match codec {
+        MkvCodec::H264 => Some(CodecId::H264),
+        MkvCodec::Hevc => Some(CodecId::Hevc),
+        MkvCodec::Av1 => Some(CodecId::Av1),
+        MkvCodec::Vp9 => Some(CodecId::Vp9),
+        MkvCodec::Mpeg2 => Some(CodecId::Mpeg2Video),
+        _ => None,
+    }
+}
+
+/// What the first decoded picture says about the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourcePicture {
+    pub width: u32,
+    pub height: u32,
+    pub bit_depth: u8,
+    /// Sample aspect ratio (`1:1` for square pixels; DVDs are anamorphic).
+    pub sar: (u32, u32),
+    pub interlaced: bool,
+}
+
+/// A configured fallback transcoder for one video track.
+#[derive(Debug, Clone)]
+pub struct VideoTranscoder {
+    params: CodecParams,
+    track_number: u64,
+    source: SourcePicture,
+    out_width: u32,
+    out_height: u32,
+    fps_num: u32,
+    fps_den: u32,
+    frame_duration_ns: u64,
+    color: ColorConfig,
+    avcc: Vec<u8>,
+    /// H.264 above 8 bits: decoded by `rust_h264`.
+    deep_h264: bool,
+}
+
+impl VideoTranscoder {
+    /// Prepares the transcode of `track`, decoding its first picture from `first_packets`
+    /// (the first frames of the film, in decode order) to learn its real size and format.
+    pub fn new(
+        track: &MkvTrack,
+        first_packets: &[MkvFrame],
+        target: VideoTranscodeTarget,
+    ) -> CaramelResult<Self> {
+        let codec = decoder_codec(&track.codec).ok_or_else(|| {
+            CaramelError::Validation(format!(
+                "video codec {} cannot be transcoded",
+                track.codec_id
+            ))
+        })?;
+        let mut params = CodecParams::new(codec);
+        params.extradata.clone_from(&track.codec_private);
+        params.width = track.width;
+        params.height = track.height;
+        // Checked on the track really read (the server only guesses which one an MP4 with
+        // several video tracks gives): Profile 5 has no HDR10 base, its colours would be wrong.
+        if is_dolby_vision_profile_5(track.dv_config.as_deref()) {
+            return Err(CaramelError::Validation(
+                "Dolby Vision Profile 5 video cannot be converted".into(),
+            ));
+        }
+        // Refused before any picture is decoded: the decoder's own buffers are the problem.
+        if let Some(height) = track.height.filter(|h| source_too_tall(*h)) {
+            return Err(too_tall_error(height));
+        }
+
+        let (first, deep_h264) = first_picture(&params, first_packets)?;
+        // The container header can be missing or wrong: the decoded picture has the last word.
+        if source_too_tall(first.height()) {
+            return Err(too_tall_error(first.height()));
+        }
+        let source = SourcePicture {
+            width: first.width(),
+            height: first.height(),
+            bit_depth: first.bit_depth(),
+            sar: first
+                .sar
+                .filter(|(n, d)| *n > 0 && *d > 0)
+                .unwrap_or((1, 1)),
+            interlaced: first.field_order != FieldOrder::Progressive,
+        };
+        let (out_width, out_height) = output_size(&source, target.max_height);
+
+        let frame_duration_ns = track
+            .default_duration_ns
+            .filter(|ns| *ns >= 1_000_000)
+            .unwrap_or(41_708_333); // 23.976 fps
+        let (fps_num, fps_den) = frame_rate(frame_duration_ns);
+        let color = output_color(&first);
+
+        let encoder = Encoder::new(encoder_config(
+            out_width, out_height, fps_num, fps_den, color,
+        ))
+        .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))?;
+        let avcc = encoder.avcc();
+
+        Ok(Self {
+            params,
+            track_number: track.track_number,
+            source,
+            out_width,
+            out_height,
+            fps_num,
+            fps_den,
+            frame_duration_ns,
+            color,
+            avcc,
+            deep_h264,
+        })
+    }
+
+    /// The `avcC` record of every segment this transcoder writes.
+    #[must_use]
+    pub fn avcc(&self) -> &[u8] {
+        &self.avcc
+    }
+
+    /// Output picture size.
+    #[must_use]
+    pub fn output_size(&self) -> (u32, u32) {
+        (self.out_width, self.out_height)
+    }
+
+    /// What the first decoded picture said about the source.
+    #[must_use]
+    pub fn source(&self) -> SourcePicture {
+        self.source
+    }
+
+    /// Duration of one output frame, in nanoseconds.
+    #[must_use]
+    pub fn frame_duration_ns(&self) -> u64 {
+        self.frame_duration_ns
+    }
+
+    /// Decodes the video `packets` of one segment and encodes them again as length-prefixed
+    /// H.264 samples, in decode order.
+    ///
+    /// `packets` are in decode order, starting on the segment's key frame, and should run a
+    /// little past `end_ns`: with open GOPs, the last pictures of a segment come after the next
+    /// key frame in decode order and need it as a reference. Only pictures shown in
+    /// `[start_ns, end_ns)` are encoded. A packet the decoder rejects (a leading picture whose
+    /// reference lies in the previous segment) is skipped.
+    ///
+    /// `cancel` is read before every packet: once set (the request was dropped), the work
+    /// stops with an error instead of converting a segment nobody will read.
+    pub fn transcode_segment(
+        &self,
+        packets: &[MkvFrame],
+        start_ns: u64,
+        end_ns: u64,
+        cancel: &AtomicBool,
+    ) -> CaramelResult<Vec<MkvFrame>> {
+        let packets: Vec<&MkvFrame> = packets
+            .iter()
+            .filter(|p| p.track_number == self.track_number)
+            .collect();
+        // Every picture shown before `end_ns` is decoded once the last such packet is in. With
+        // open GOPs those last pictures follow the next key frame in decode order, so that key
+        // frame (their reference) is included too.
+        let needed = packets
+            .iter()
+            .rposition(|p| p.pts_ns < end_ns)
+            .map_or(0, |i| i + 1);
+        let mut decoder = SourceDecoder::new(&self.params, self.deep_h264)?;
+        let mut encoder = Encoder::new(encoder_config(
+            self.out_width,
+            self.out_height,
+            self.fps_num,
+            self.fps_den,
+            self.color,
+        ))
+        .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))?;
+        let mut scaler = Scaler::new(self.out_width, self.out_height);
+
+        // Presentation time (ns) of each picture handed to the encoder, by input index.
+        let mut pts_by_index: Vec<u64> = Vec::new();
+        let mut encoded = Vec::new();
+        let mut last_pts: Option<u64> = None;
+
+        let mut feed = |frame: VideoFrame,
+                        encoder: &mut Encoder,
+                        scaler: &mut Scaler,
+                        pts_by_index: &mut Vec<u64>,
+                        encoded: &mut Vec<craft_video::h264::Packet>|
+         -> CaramelResult<()> {
+            let Some(pts) = frame.pts.and_then(|p| u64::try_from(p).ok()) else {
+                return Ok(());
+            };
+            if pts < start_ns || pts >= end_ns {
+                return Ok(());
+            }
+            // Display order must move forward; a late leftover of the previous GOP is dropped.
+            if last_pts.is_some_and(|prev| pts <= prev) {
+                return Ok(());
+            }
+            last_pts = Some(pts);
+            let picture = scaler.scale(&frame)?;
+            let index = i64::try_from(pts_by_index.len()).unwrap_or(i64::MAX);
+            pts_by_index.push(pts);
+            let yuv = picture.yuv_frame();
+            encoded.extend(
+                encoder
+                    .encode(&yuv, index)
+                    .map_err(|e| CaramelError::Internal(format!("H.264 encode failed: {e}")))?,
+            );
+            Ok(())
+        };
+
+        for packet in &packets[..needed] {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CaramelError::Internal(CANCELLED.into()));
+            }
+            let pts = i64::try_from(packet.pts_ns).unwrap_or(i64::MAX);
+            for frame in decoder.decode(&packet.data, pts) {
+                feed(
+                    frame,
+                    &mut encoder,
+                    &mut scaler,
+                    &mut pts_by_index,
+                    &mut encoded,
+                )?;
+            }
+        }
+        for frame in decoder.flush() {
+            feed(
+                frame,
+                &mut encoder,
+                &mut scaler,
+                &mut pts_by_index,
+                &mut encoded,
+            )?;
+        }
+        encoded.extend(encoder.flush());
+
+        let mut out = Vec::with_capacity(encoded.len());
+        for (i, packet) in encoded.into_iter().enumerate() {
+            let index = usize::try_from(packet.pts).unwrap_or(usize::MAX);
+            let Some(&pts_ns) = pts_by_index.get(index) else {
+                continue;
+            };
+            let next = pts_by_index.get(index + 1).copied();
+            let duration_ns = next
+                .map(|n| n.saturating_sub(pts_ns))
+                .filter(|d| *d > 0)
+                .unwrap_or(self.frame_duration_ns);
+            out.push(MkvFrame {
+                track_number: self.track_number,
+                kind: TrackKind::Video,
+                pts_ns,
+                duration_ns: Some(duration_ns),
+                // Only the first picture of a segment is an IDR (no B-frames, no scene cuts).
+                is_keyframe: packet.keyframe || i == 0,
+                data: packet.data,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Whether a `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC` payload) announces Profile 5:
+/// `dv_profile` is the top 7 bits of its third byte.
+fn is_dolby_vision_profile_5(record: Option<&[u8]>) -> bool {
+    record.is_some_and(|r| r.len() >= 3 && r[2] >> 1 == 5)
+}
+
+fn too_tall_error(height: u32) -> CaramelError {
+    CaramelError::Validation(format!(
+        "this video ({height} lines) is too big to convert on this machine"
+    ))
+}
+
+/// Decodes `packets` until the first picture comes out. Returns it, and whether the stream is
+/// H.264 deeper than 8 bits (which `craft-video` does not decode yet: `rust_h264` does).
+fn first_picture(params: &CodecParams, packets: &[MkvFrame]) -> CaramelResult<(VideoFrame, bool)> {
+    let mut last_error = String::new();
+    for deep_h264 in [false, true] {
+        if deep_h264 && params.codec != CodecId::H264 {
+            break;
+        }
+        let mut decoder = SourceDecoder::new(params, deep_h264)?;
+        for packet in packets.iter().take(PROBE_PACKETS) {
+            let pts = i64::try_from(packet.pts_ns).unwrap_or(i64::MAX);
+            if let Some(frame) = decoder.decode(&packet.data, pts).into_iter().next() {
+                return Ok((frame, deep_h264));
+            }
+        }
+        if let Some(frame) = decoder.flush().into_iter().next() {
+            return Ok((frame, deep_h264));
+        }
+        last_error = decoder
+            .last_error
+            .take()
+            .unwrap_or_else(|| format!("{} packets read", packets.len().min(PROBE_PACKETS)));
+    }
+    Err(CaramelError::Validation(format!(
+        "no picture could be decoded from the video track ({last_error})"
+    )))
+}
+
+/// The decoder behind a transcode: `craft-video` for every codec, `rust_h264` for H.264
+/// above 8 bits (Hi10P anime).
+enum DecoderKind {
+    Craft(TrackDecoder),
+    DeepH264 {
+        decoder: Box<rust_h264::decoder::OrderedDecoder<i64>>,
+        length_size: usize,
+    },
+}
+
+/// A decoder that never fails a segment: a rejected packet is skipped (and remembered).
+struct SourceDecoder {
+    kind: DecoderKind,
+    last_error: Option<String>,
+}
+
+impl SourceDecoder {
+    fn new(params: &CodecParams, deep_h264: bool) -> CaramelResult<Self> {
+        let kind =
+            if deep_h264 {
+                let mut decoder = Box::new(rust_h264::decoder::OrderedDecoder::new());
+                let config = rust_h264::nal::parse_avcc_config(&params.extradata).map_err(|e| {
+                    CaramelError::Validation(format!("H.264 configuration unreadable: {e}"))
+                })?;
+                for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
+                    decoder
+                        .decode_nal_with_meta(nal, 0)
+                        .map_err(|e| CaramelError::Validation(format!("H.264 SPS/PPS: {e}")))?;
+                }
+                DecoderKind::DeepH264 {
+                    decoder,
+                    length_size: config.length_size,
+                }
+            } else {
+                DecoderKind::Craft(TrackDecoder::new(params).map_err(|e| {
+                    CaramelError::Validation(format!("video cannot be decoded: {e}"))
+                })?)
+            };
+        Ok(Self {
+            kind,
+            last_error: None,
+        })
+    }
+
+    fn decode(&mut self, packet: &[u8], pts: i64) -> Vec<VideoFrame> {
+        match &mut self.kind {
+            DecoderKind::Craft(decoder) => match decoder.decode(packet, pts) {
+                Ok(frames) => frames,
+                Err(e) => {
+                    self.last_error = Some(e.to_string());
+                    Vec::new()
+                }
+            },
+            DecoderKind::DeepH264 {
+                decoder,
+                length_size,
+            } => {
+                let mut out = Vec::new();
+                for nal in rust_h264::nal::parse_avcc(packet, *length_size) {
+                    // The decoder panics on input it considers impossible: keep the server up.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        decoder.decode_nal_with_meta(&nal, pts)
+                    }));
+                    match result {
+                        Ok(Ok(frames)) => out.extend(frames.into_iter().filter_map(deep_frame)),
+                        Ok(Err(e)) => self.last_error = Some(e.to_string()),
+                        Err(_) => self.last_error = Some("H.264 decoder panicked".into()),
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    fn flush(&mut self) -> Vec<VideoFrame> {
+        match &mut self.kind {
+            DecoderKind::Craft(decoder) => decoder.flush().unwrap_or_default(),
+            DecoderKind::DeepH264 { decoder, .. } => {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.flush_with_meta()))
+                    .map(|frames| frames.into_iter().filter_map(deep_frame).collect())
+                    .unwrap_or_default()
+            }
+        }
+    }
+}
+
+/// A `rust_h264` picture (packed, 16-bit little-endian above 8 bits) as a [`VideoFrame`].
+fn deep_frame((frame, pts): (rust_h264::decoder::Frame, i64)) -> Option<VideoFrame> {
+    let subsampling = match frame.chroma_format {
+        rust_h264::decoder::ChromaFormat::Yuv420 => Subsampling::S420,
+        rust_h264::decoder::ChromaFormat::Yuv422 => Subsampling::S422,
+    };
+    let (cw, ch) = (frame.chroma_width(), frame.chroma_height());
+    let plane = |data: &[u8], w: u32, h: u32| -> Option<Plane> {
+        let samples = if frame.bit_depth > 8 {
+            Samples::U16(
+                data.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u16::from_le_bytes(*b))
+                    .collect(),
+            )
+        } else {
+            Samples::U8(data.to_vec())
+        };
+        Plane::packed(w, h, frame.bit_depth, samples).ok()
+    };
+    let planes = vec![
+        plane(&frame.y, frame.width, frame.height)?,
+        plane(&frame.u, cw, ch)?,
+        plane(&frame.v, cw, ch)?,
+    ];
+    let mut out = VideoFrame::new(
+        frame.width,
+        frame.height,
+        ColorFamily::YCbCr,
+        subsampling,
+        planes,
+        None,
+    )
+    .ok()?;
+    out.pts = Some(pts);
+    Some(out)
+}
+
+/// Output size: square pixels, inside a 16:9 box `max_height` tall, never larger than the
+/// source, even on both sides (4:2:0).
+#[must_use]
+pub fn output_size(source: &SourcePicture, max_height: u32) -> (u32, u32) {
+    let (sar_n, sar_d) = source.sar;
+    let src_h = f64::from(source.height.max(2));
+    let display_w = f64::from(source.width.max(2)) * f64::from(sar_n) / f64::from(sar_d.max(1));
+    let box_h = f64::from(max_height.max(2)).min(src_h);
+    let box_w = (f64::from(max_height.max(2)) * 16.0 / 9.0).min(display_w);
+    let scale = (box_w / display_w).min(box_h / src_h);
+    let even = |v: f64| ((v / 2.0).round() as u32).max(1) * 2;
+    (even(display_w * scale), even(src_h * scale))
+}
+
+/// Frame rate as a fraction, from a frame duration in nanoseconds (NTSC rates exact).
+fn frame_rate(frame_duration_ns: u64) -> (u32, u32) {
+    let fps = 1e9 / frame_duration_ns as f64;
+    for (num, den) in [(24_000, 1001), (30_000, 1001), (60_000, 1001)] {
+        if (fps - f64::from(num) / f64::from(den)).abs() < 0.01 {
+            return (num, den);
+        }
+    }
+    let rounded = (fps * 1000.0).round().clamp(1.0, 240_000.0) as u32;
+    (rounded, 1000)
+}
+
+/// Colour description of the output: the source's, with SD sources defaulting to BT.601 and HD
+/// to BT.709 when the stream says nothing. HDR sources keep their tags until tone mapping lands.
+fn output_color(frame: &VideoFrame) -> ColorConfig {
+    let tags = frame.color;
+    let unspecified = |v: u8| v == 2 || v == 0;
+    let sd = frame.height() <= 576;
+    let default = if sd { 6 } else { 1 };
+    let pick = |v: u8| if unspecified(v) { default } else { v };
+    ColorConfig {
+        primaries: if unspecified(tags.primaries) {
+            if sd { 6 } else { 1 }
+        } else {
+            tags.primaries
+        },
+        transfer: pick(tags.transfer),
+        matrix: pick(tags.matrix),
+        full_range: false,
+    }
+}
+
+fn encoder_config(
+    width: u32,
+    height: u32,
+    fps_num: u32,
+    fps_den: u32,
+    color: ColorConfig,
+) -> EncoderConfig {
+    let mut cfg = EncoderConfig::new(width, height, fps_num, fps_den);
+    cfg.profile = Profile::High;
+    cfg.preset = Preset::Speed;
+    cfg.rate = RateControl::Crf(OUTPUT_CRF);
+    // One IDR at the start of each segment; the segment's own length bounds the GOP.
+    cfg.keyint = 100_000;
+    cfg.bframes = 0;
+    cfg.scenecut = false;
+    cfg.threads = 0;
+    cfg.format = PacketFormat::LengthPrefixed;
+    cfg.aud = false;
+    cfg.color = color;
+    cfg.writer = format!("Caramel {}", env!("CARGO_PKG_VERSION"));
+    cfg
+}
+
+/// An 8-bit 4:2:0 picture of the output size, planes tightly packed.
+struct Picture {
+    width: usize,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+impl Picture {
+    fn yuv_frame(&self) -> YuvFrame<'_> {
+        YuvFrame {
+            y: &self.y,
+            u: &self.u,
+            v: &self.v,
+            y_stride: self.width,
+            uv_stride: self.width / 2,
+        }
+    }
+}
+
+/// Converts decoded pictures (any bit depth or chroma layout) to the output size, 8-bit 4:2:0.
+struct Scaler {
+    out_width: u32,
+    out_height: u32,
+    resizer: Resizer,
+}
+
+impl Scaler {
+    fn new(out_width: u32, out_height: u32) -> Self {
+        Self {
+            out_width,
+            out_height,
+            resizer: Resizer::new(),
+        }
+    }
+
+    fn scale(&mut self, frame: &VideoFrame) -> CaramelResult<Picture> {
+        let planes = frame.planes();
+        let Some(luma) = planes.first() else {
+            return Err(CaramelError::Internal(
+                "decoded picture has no plane".into(),
+            ));
+        };
+        let interlaced = frame.field_order != FieldOrder::Progressive;
+        let (cw, ch) = (self.out_width / 2, self.out_height / 2);
+        let y = self.scale_plane(luma, self.out_width, self.out_height, interlaced)?;
+        let (u, v) = if planes.len() >= 3 {
+            (
+                self.scale_plane(&planes[1], cw, ch, interlaced)?,
+                self.scale_plane(&planes[2], cw, ch, interlaced)?,
+            )
+        } else {
+            // Monochrome (4:0:0): neutral grey chroma.
+            let grey = vec![128u8; (cw * ch) as usize];
+            (grey.clone(), grey)
+        };
+        Ok(Picture {
+            width: self.out_width as usize,
+            y,
+            u,
+            v,
+        })
+    }
+
+    fn scale_plane(
+        &mut self,
+        plane: &Plane,
+        width: u32,
+        height: u32,
+        interlaced: bool,
+    ) -> CaramelResult<Vec<u8>> {
+        let mut packed = plane_to_u8(plane);
+        let (pw, ph) = (plane.width(), plane.height());
+        if interlaced {
+            blend_fields(&mut packed, pw as usize, ph as usize);
+        }
+        if pw == width && ph == height {
+            return Ok(packed);
+        }
+        let src = Image::from_vec_u8(pw, ph, packed, PixelType::U8)
+            .map_err(|e| CaramelError::Internal(format!("invalid decoded plane: {e}")))?;
+        let mut dst = Image::new(width, height, PixelType::U8);
+        let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+        self.resizer
+            .resize(&src, &mut dst, &options)
+            .map_err(|e| CaramelError::Internal(format!("video scaling failed: {e}")))?;
+        Ok(dst.into_vec())
+    }
+}
+
+/// Copies a plane into a tightly packed 8-bit buffer (deeper samples are rounded down to 8 bits).
+fn plane_to_u8(plane: &Plane) -> Vec<u8> {
+    let (w, h, stride) = (
+        plane.width() as usize,
+        plane.height() as usize,
+        plane.stride(),
+    );
+    let mut out = Vec::with_capacity(w * h);
+    match plane.samples() {
+        Samples::U8(samples) => {
+            for row in 0..h {
+                let start = row * stride;
+                out.extend_from_slice(&samples[start..start + w]);
+            }
+        }
+        Samples::U16(samples) => {
+            let shift = u32::from(plane.bit_depth().saturating_sub(8));
+            let round = if shift > 0 { 1u32 << (shift - 1) } else { 0 };
+            for row in 0..h {
+                let start = row * stride;
+                out.extend(
+                    samples[start..start + w]
+                        .iter()
+                        .map(|&s| ((u32::from(s) + round) >> shift).min(255) as u8),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Cheap deinterlacing: a vertical `[1 2 1] / 4` blend that merges the two fields, removing the
+/// combing of moving edges at the cost of a little vertical softness (hidden by the downscale).
+fn blend_fields(buf: &mut [u8], width: usize, height: usize) {
+    if height < 3 || width == 0 {
+        return;
+    }
+    let mut prev = buf[..width].to_vec();
+    let mut saved = vec![0u8; width];
+    for row in 1..height - 1 {
+        let start = row * width;
+        saved.copy_from_slice(&buf[start..start + width]);
+        for x in 0..width {
+            let below = buf[start + width + x];
+            let sum = u16::from(prev[x]) + 2 * u16::from(saved[x]) + u16::from(below);
+            buf[start + x] = ((sum + 2) / 4) as u8;
+        }
+        std::mem::swap(&mut prev, &mut saved);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src(width: u32, height: u32, sar: (u32, u32)) -> SourcePicture {
+        SourcePicture {
+            width,
+            height,
+            bit_depth: 8,
+            sar,
+            interlaced: false,
+        }
+    }
+
+    #[test]
+    fn dolby_vision_profile_5_is_read_from_the_configuration_record() {
+        assert!(is_dolby_vision_profile_5(Some(&[1, 0, 5 << 1, 0x35, 0])));
+        // Profile 8.1 (HDR10 base) and Profile 7 can be converted.
+        assert!(!is_dolby_vision_profile_5(Some(&[
+            1,
+            0,
+            8 << 1,
+            0x35,
+            0x10
+        ])));
+        assert!(!is_dolby_vision_profile_5(Some(&[
+            1,
+            0,
+            (7 << 1) | 1,
+            0x35,
+            0
+        ])));
+        assert!(!is_dolby_vision_profile_5(Some(&[1, 0])));
+        assert!(!is_dolby_vision_profile_5(None));
+    }
+
+    #[test]
+    fn output_size_fits_the_box_and_never_upscales() {
+        assert_eq!(output_size(&src(1920, 1080, (1, 1)), 720), (1280, 720));
+        assert_eq!(output_size(&src(3840, 2160, (1, 1)), 480), (854, 480));
+        // Scope film: width bound.
+        assert_eq!(output_size(&src(1920, 800, (1, 1)), 720), (1280, 534));
+        // Smaller than the box: kept.
+        assert_eq!(output_size(&src(640, 360, (1, 1)), 720), (640, 360));
+    }
+
+    #[test]
+    fn output_size_makes_anamorphic_dvds_square() {
+        // PAL 16:9 DVD: 720×576 with SAR 64:45 shows as 1024×576.
+        assert_eq!(output_size(&src(720, 576, (64, 45)), 480), (854, 480));
+        // NTSC 4:3 DVD: 720×480 with SAR 8:9 shows as 640×480.
+        assert_eq!(output_size(&src(720, 480, (8, 9)), 480), (640, 480));
+    }
+
+    #[test]
+    fn frame_rate_recognises_ntsc() {
+        assert_eq!(frame_rate(41_708_333), (24_000, 1001));
+        assert_eq!(frame_rate(33_366_667), (30_000, 1001));
+        assert_eq!(frame_rate(40_000_000), (25_000, 1000));
+    }
+
+    #[test]
+    fn blend_fields_removes_combing() {
+        // Alternating rows 0 / 200 (combing) become a flat middle grey inside the picture.
+        let (w, h) = (4, 6);
+        let mut buf: Vec<u8> = (0..h)
+            .flat_map(|r| std::iter::repeat_n(if r % 2 == 0 { 0 } else { 200 }, w))
+            .collect();
+        blend_fields(&mut buf, w, h);
+        for row in 1..h - 1 {
+            for x in 0..w {
+                let v = buf[row * w + x];
+                assert!((v as i32 - 100).abs() <= 1, "row {row}: {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn deep_planes_round_to_eight_bits() {
+        let plane = Plane::packed(2, 1, 10, Samples::U16(vec![1023, 512])).unwrap();
+        assert_eq!(plane_to_u8(&plane), vec![255, 128]);
+    }
+}

@@ -121,6 +121,9 @@ pub struct MediaItem {
     pub tagline: Option<String>,
     pub runtime_seconds: Option<i64>,
     pub rating: Option<f64>,
+    /// TMDB vote count behind `rating`; `None` when the rating is not TMDB's (local `.nfo`)
+    /// or was fetched before votes were stored.
+    pub rating_votes: Option<i64>,
     pub tmdb_id: Option<i64>,
     pub imdb_id: Option<String>,
     pub poster_path: Option<String>,

@@ -8,6 +8,7 @@ pub mod cache;
 pub mod genres;
 pub mod introdb;
 pub mod local;
+pub mod logo_tone;
 pub mod nfo;
 pub mod tmdb;
 
@@ -20,7 +21,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 pub use cache::{
-    ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH,
+    ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH, PreparedLogo,
     STILL_MAX_WIDTH,
 };
 pub use introdb::{DEFAULT_INTRODB_BASE_URL, IntroDbClient, IntroDbQuery};
@@ -76,13 +77,16 @@ pub struct ResolvedMetadata {
     pub tagline: Option<String>,
     pub runtime_seconds: Option<i64>,
     pub rating: Option<f64>,
+    /// TMDB vote count behind `rating`. Set only when `rating` is TMDB's own score (a local
+    /// `.nfo` rating wins and has no vote count), so the UI can name TMDB honestly.
+    pub rating_votes: Option<i64>,
     pub tmdb_id: Option<i64>,
     pub imdb_id: Option<String>,
     /// Local cached WebP poster path (`<cache_dir>/artwork/<media_id>_poster.webp`).
     pub poster_path: Option<PathBuf>,
     /// Local cached WebP backdrop path (`<cache_dir>/artwork/<media_id>_backdrop.webp`).
     pub backdrop_path: Option<PathBuf>,
-    /// Local cached transparent WebP title logo path (`<cache_dir>/artwork/<media_id>_logo.webp`).
+    /// Local cached transparent WebP title logo path (`<cache_dir>/artwork/<media_id>_logo_v2.webp`).
     pub logo_path: Option<PathBuf>,
     pub collection: Option<ResolvedCollection>,
     /// Genres under the names shared by movies and series (local `.nfo` first, then TMDB).
@@ -243,10 +247,15 @@ impl MetadataResolver {
             .and_then(|n| n.runtime_seconds)
             .or_else(|| tmdb_movie.as_ref().and_then(|t| t.runtime_seconds));
 
-        let rating = local_nfo
-            .as_ref()
-            .and_then(|n| n.rating)
-            .or_else(|| tmdb_movie.as_ref().and_then(|t| t.rating));
+        let nfo_rating = local_nfo.as_ref().and_then(|n| n.rating);
+        let rating = nfo_rating.or_else(|| tmdb_movie.as_ref().and_then(|t| t.rating));
+        let rating_votes = if nfo_rating.is_some() {
+            None
+        } else {
+            tmdb_movie
+                .as_ref()
+                .and_then(|t| t.rating.and(t.rating_votes))
+        };
 
         let tmdb_id = local_nfo
             .as_ref()
@@ -294,12 +303,13 @@ impl MetadataResolver {
             .await;
 
         let logo_path = self
-            .resolve_artwork_slot(
+            .resolve_logo(
                 media_id,
-                ArtworkKind::Logo,
                 local_art.logo.as_deref(),
-                tmdb_movie.as_ref().and_then(|t| t.logo_path.as_deref()),
-                TMDB_LOGO_SIZE,
+                tmdb_movie
+                    .as_ref()
+                    .map(logo_candidates_of_movie)
+                    .unwrap_or_default(),
             )
             .await;
 
@@ -315,6 +325,7 @@ impl MetadataResolver {
             tagline,
             runtime_seconds,
             rating,
+            rating_votes,
             tmdb_id,
             imdb_id,
             poster_path,
@@ -428,10 +439,13 @@ impl MetadataResolver {
             .and_then(|n| n.runtime_seconds)
             .or_else(|| tmdb_tv.as_ref().and_then(|t| t.runtime_seconds));
 
-        let rating = local_nfo
-            .as_ref()
-            .and_then(|n| n.rating)
-            .or_else(|| tmdb_tv.as_ref().and_then(|t| t.rating));
+        let nfo_rating = local_nfo.as_ref().and_then(|n| n.rating);
+        let rating = nfo_rating.or_else(|| tmdb_tv.as_ref().and_then(|t| t.rating));
+        let rating_votes = if nfo_rating.is_some() {
+            None
+        } else {
+            tmdb_tv.as_ref().and_then(|t| t.rating.and(t.rating_votes))
+        };
 
         let tmdb_id = local_nfo
             .as_ref()
@@ -474,12 +488,13 @@ impl MetadataResolver {
             .await;
 
         let logo_path = self
-            .resolve_artwork_slot(
+            .resolve_logo(
                 media_id,
-                ArtworkKind::Logo,
                 local_art.logo.as_deref(),
-                tmdb_tv.as_ref().and_then(|t| t.logo_path.as_deref()),
-                TMDB_LOGO_SIZE,
+                tmdb_tv
+                    .as_ref()
+                    .map(logo_candidates_of_tv)
+                    .unwrap_or_default(),
             )
             .await;
 
@@ -495,6 +510,7 @@ impl MetadataResolver {
             tagline,
             runtime_seconds,
             rating,
+            rating_votes,
             tmdb_id,
             imdb_id,
             poster_path,
@@ -646,6 +662,116 @@ impl MetadataResolver {
         }
     }
 
+    /// Re-pick the title logo of an item cached before logos were made readable.
+    ///
+    /// A local sidecar logo is re-cached first (whitened if dark and single-coloured), with
+    /// no network; when there is none, or it cannot be read, the item's TMDB logos are tried.
+    /// Returns `None` when neither source gives a logo; the caller then fixes the old file.
+    pub async fn refresh_logo(
+        &self,
+        media_id: Uuid,
+        local_logo: Option<&Path>,
+        tmdb_id: Option<i64>,
+        is_movie: bool,
+    ) -> Option<PathBuf> {
+        if local_logo.is_some()
+            && let Some(path) = self.resolve_logo(media_id, local_logo, Vec::new()).await
+        {
+            return Some(path);
+        }
+        let (Some(client), Some(id)) = (self.tmdb.as_ref(), tmdb_id) else {
+            return None;
+        };
+        let fetched = if is_movie {
+            client
+                .get_movie(id)
+                .await
+                .map(|d| logo_candidates_of_movie(&d))
+        } else {
+            client.get_tv(id).await.map(|d| logo_candidates_of_tv(&d))
+        };
+        let candidates = fetched.unwrap_or_else(|err| {
+            warn!(%media_id, tmdb_id = id, error = %err, "TMDB logo lookup failed");
+            Vec::new()
+        });
+        self.resolve_logo(media_id, None, candidates).await
+    }
+
+    /// Cache the title logo: a local sidecar wins; otherwise the first TMDB candidate that
+    /// reads well on a dark background, or failing that the best-ranked one. Dark single-colour
+    /// logos are painted white when cached (see [`logo_tone`]), so this runs once per scan,
+    /// never per request.
+    async fn resolve_logo(
+        &self,
+        media_id: Uuid,
+        local_path: Option<&Path>,
+        candidates: Vec<String>,
+    ) -> Option<PathBuf> {
+        if let Some(src) = local_path {
+            let cache = self.artwork_cache.clone();
+            let src_owned = src.to_path_buf();
+            let cached = tokio::task::spawn_blocking(move || {
+                let bytes = std::fs::read(&src_owned)?;
+                let logo = PreparedLogo::decode(&bytes)?;
+                cache.cache_logo(media_id, logo)
+            })
+            .await;
+            match cached {
+                Ok(Ok(path)) => return Some(path),
+                Ok(Err(err)) => {
+                    warn!(path = %src.display(), error = %err, "failed to cache local title logo");
+                }
+                Err(err) => {
+                    warn!(path = %src.display(), error = %err, "local title logo task panicked");
+                }
+            }
+        }
+
+        let client = self.tmdb.as_ref()?;
+        let mut fallback: Option<PreparedLogo> = None;
+        let mut chosen: Option<PreparedLogo> = None;
+        for remote_path in &candidates {
+            let bytes = match client.download_image(remote_path, TMDB_LOGO_SIZE).await {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    warn!(remote_path, error = %err, "failed to download TMDB title logo");
+                    continue;
+                }
+            };
+            let logo = match tokio::task::spawn_blocking(move || PreparedLogo::decode(&bytes)).await
+            {
+                Ok(Ok(logo)) => logo,
+                Ok(Err(err)) => {
+                    warn!(remote_path, error = %err, "failed to decode TMDB title logo");
+                    continue;
+                }
+                Err(err) => {
+                    warn!(remote_path, error = %err, "TMDB title logo task panicked");
+                    continue;
+                }
+            };
+            if !logo.is_dark() {
+                chosen = Some(logo);
+                break;
+            }
+            fallback.get_or_insert(logo);
+        }
+
+        let logo = chosen.or(fallback)?;
+        let cache = self.artwork_cache.clone();
+        match tokio::task::spawn_blocking(move || cache.cache_logo(media_id, logo)).await {
+            Ok(Ok(path)) => Some(path),
+            Ok(Err(err)) => {
+                warn!(%media_id, error = %err, "failed to cache TMDB title logo");
+                None
+            }
+            Err(err) => {
+                warn!(%media_id, error = %err, "TMDB title logo cache task panicked");
+                None
+            }
+        }
+    }
+
     async fn resolve_artwork_slot(
         &self,
         media_id: Uuid,
@@ -717,6 +843,24 @@ impl MetadataResolver {
                 None
             }
         }
+    }
+}
+
+/// TMDB logos to try for a movie, best first (falls back to the single `logo_path`).
+fn logo_candidates_of_movie(details: &TmdbMovieDetails) -> Vec<String> {
+    logo_candidates(&details.logo_candidates, details.logo_path.as_deref())
+}
+
+/// TMDB logos to try for a series, best first (falls back to the single `logo_path`).
+fn logo_candidates_of_tv(details: &TmdbTvDetails) -> Vec<String> {
+    logo_candidates(&details.logo_candidates, details.logo_path.as_deref())
+}
+
+fn logo_candidates(candidates: &[String], best: Option<&str>) -> Vec<String> {
+    if candidates.is_empty() {
+        best.map(|p| vec![p.to_owned()]).unwrap_or_default()
+    } else {
+        candidates.to_vec()
     }
 }
 
@@ -793,7 +937,7 @@ pub fn parse_iso_date(raw: &str) -> Option<String> {
         }
     };
     let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    if !(1880..=2200).contains(&year) || !(1..=12).contains(&month) {
+    if !(1800..=2200).contains(&year) || !(1..=12).contains(&month) {
         return None;
     }
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
@@ -835,7 +979,7 @@ mod release_date_tests {
             "21-10-2021",
             "2021/10/22",
             "2021-10-22x",
-            "1700-01-01",
+            "1799-12-31",
         ] {
             assert_eq!(parse_iso_date(raw), None, "{raw}");
         }

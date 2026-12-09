@@ -6,17 +6,20 @@ import { MediaRail } from './MediaRail';
 interface CategoryRailProps {
   categories: Category[];
   subtitle: string;
-  /** `titles` on Home (movies and series mixed), `split` elsewhere. */
+  /** `titles` on Home and Collections (movies and series mixed), `split` elsewhere. */
   label?: 'titles' | 'split';
-  /** On Movies / TV Shows: See All and the cards keep that type. */
+  /** Optional: See All and the cards keep that type (movies or series only). */
   tab?: CategoryTab;
+  /** `grid` wraps the cards onto several lines (Collections); `row` scrolls sideways (Home). */
+  layout?: 'grid' | 'row';
 }
 
 /** The "Categories" section: genre colour cards, largest genre first. */
-export function CategoryRail({ categories, subtitle, label, tab }: CategoryRailProps) {
+export function CategoryRail({ categories, subtitle, label, tab, layout = 'grid' }: CategoryRailProps) {
   if (categories.length === 0) return null;
   return (
     <MediaRail
+      grid={layout === 'grid'}
       title="Categories"
       subtitle={subtitle}
       seeAll={
@@ -30,7 +33,7 @@ export function CategoryRail({ categories, subtitle, label, tab }: CategoryRailP
       }
     >
       {categories.map((category) => (
-        <CategoryCard key={category.slug} category={category} label={label} tab={tab} />
+        <CategoryCard key={category.slug} category={category} label={label} tab={tab} fluid={layout === 'grid'} />
       ))}
     </MediaRail>
   );

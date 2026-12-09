@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::auth::JellyfinUser;
 use super::dto::{TICKS_PER_SECOND, UserItemDataDto, jf_id, jf_kind};
-use super::items::{JfQuery, Params, requested_kinds};
+use super::items::{JfQuery, MAX_LIMIT, Params, requested_kinds};
 use super::{parse_id, server_id};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -234,11 +234,16 @@ async fn library_genres(state: &AppState, q: &JfQuery) -> ApiResult<Vec<String>>
     if kinds.is_empty() {
         return Ok(Vec::new());
     }
-    let items = state.db.list_media_items_of_kinds(library, &kinds).await?;
-    let genres_by_item = state.db.list_all_media_genres().await?;
+    // Counter first, rows after (see `catalog_cache`).
+    let version = state.db.change_counters().await?.catalog;
+    let titles = super::items::shared_titles(state, version).await?;
+    let genres_by_item = super::items::shared_genres(state, version).await?;
     let mut names: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for item in &items {
+    for item in titles
+        .iter()
+        .filter(|i| library.is_none_or(|l| i.library_id == l) && kinds.contains(&i.kind))
+    {
         for genre in genres_by_item.get(&item.id).into_iter().flatten() {
             if seen.insert(genre.to_lowercase()) {
                 names.push(genre.clone());
@@ -735,23 +740,30 @@ pub async fn search_hints(
         .ok_or_else(|| ApiError::bad_request("The searchTerm field is required."))?;
     let kinds = requested_kinds(&q)
         .unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series, MediaKind::Episode]);
-    let found = state
+    // Exact total, and only the requested page read from the database.
+    let total = state
         .db
-        .search_media_fts_filtered(term, &kinds, None, 200)
+        .count_media_fts_filtered(term, &kinds, None)
         .await?;
-    let total = found.len();
     let start = q
         .get("startindex")
-        .and_then(|v| v.parse::<usize>().ok())
+        .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(0);
-    let limit = q
-        .get("limit")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(total);
+    // Same ceiling as `/Items`, so a one-letter search without `Limit` stays bounded.
+    let max = u32::try_from(MAX_LIMIT).unwrap_or(u32::MAX);
+    let limit = Some(
+        q.get("limit")
+            .and_then(|v| v.parse::<u32>().ok())
+            .map_or(max, |l| l.min(max)),
+    );
+    let found = state
+        .db
+        .search_media_fts_filtered(term, &kinds, None, start, limit)
+        .await?;
 
     let mut series_titles = HashMap::new();
     let mut hints = Vec::new();
-    for item in found.into_iter().skip(start).take(limit) {
+    for item in found {
         let id = jf_id(item.id);
         let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
         let mut fields = serde_json::Map::new();

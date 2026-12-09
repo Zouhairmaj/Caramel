@@ -19,11 +19,11 @@ export function CategoriesPage() {
   const tabs: { key: ListTab | undefined; label: string; count: number }[] = [
     { key: undefined, label: 'All', count: all.length },
     { key: 'movies', label: 'Movies', count: movies.length },
-    { key: 'shows', label: 'TV Shows', count: shows.length },
+    { key: 'shows', label: 'Series', count: shows.length },
   ];
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pt-[108px] pb-[72px]">
+    <div className="min-h-screen bg-[#141110] pt-[156px] md:pt-[108px] pb-[72px]">
       <div className="w-full px-6 md:px-12">
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -31,7 +31,7 @@ export function CategoriesPage() {
               Categories
             </h1>
             <p className="mt-2 text-[15px] text-white/50">
-              Movies and TV shows together, the biggest genres first.
+              Movies and series together, the biggest genres first.
             </p>
           </div>
 

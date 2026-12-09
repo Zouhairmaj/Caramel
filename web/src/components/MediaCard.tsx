@@ -51,7 +51,7 @@ export function MediaCard({
         search={activeEp ? { episode: activeEp.id } : {}}
         className="group block w-[300px] shrink-0"
       >
-        <div className="squircle squircle-landscape relative h-[169px] w-[300px] overflow-hidden bg-[#141416] transition-transform duration-300 group-hover:scale-[1.02]">
+        <div className="squircle squircle-landscape relative h-[169px] w-[300px] overflow-hidden bg-[#1E1916] transition-transform duration-300 group-hover:scale-[1.02]">
           <MediaArtwork
             src={getMediaBackdropUrl(item)}
             alt={item.title}
@@ -61,7 +61,7 @@ export function MediaCard({
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[60px] bg-gradient-to-t from-black/75 to-transparent" />
           <div className="absolute inset-x-3 bottom-2.5 h-[3px] overflow-hidden rounded-[2px] bg-white/22">
             <div
-              className="h-full rounded-[2px] bg-[#F0A04B]"
+              className="h-full rounded-[2px] bg-[#E25B13]"
               style={{ width: `${Math.max(4, Math.round(epRatio * 100))}%` }}
             />
           </div>
@@ -91,7 +91,7 @@ export function MediaCard({
       params={{ id: item.id }}
       className={`group block ${fluid ? 'w-full' : 'w-[168px] shrink-0'}`}
     >
-      <div className="squircle relative aspect-[2/3] w-full overflow-hidden bg-[#141416] transition-transform duration-300 group-hover:scale-[1.02]">
+      <div className="squircle relative aspect-[2/3] w-full overflow-hidden bg-[#1E1916] transition-transform duration-300 group-hover:scale-[1.02]">
         <MediaArtwork
           src={getMediaPosterUrl(item)}
           alt={item.title}
@@ -110,7 +110,7 @@ export function MediaCard({
         {watched && <WatchedBadge />}
 
         {!watched && unwatchedCount && unwatchedCount > 0 && item.type === 'show' && (
-          <span className="absolute top-2 right-2 flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-[#141416]/85 px-1.5 text-[11px] font-semibold text-white backdrop-blur-md">
+          <span className="absolute top-2 right-2 flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-[#1E1916]/85 px-1.5 text-[11px] font-semibold text-white backdrop-blur-md">
             {unwatchedCount}
           </span>
         )}
@@ -120,7 +120,7 @@ export function MediaCard({
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[56px] bg-gradient-to-t from-black/75 to-transparent" />
             <div className="absolute inset-x-2.5 bottom-2.5 h-[3px] overflow-hidden rounded-[2px] bg-white/22">
               <div
-                className="h-full rounded-[2px] bg-[#F0A04B]"
+                className="h-full rounded-[2px] bg-[#E25B13]"
                 style={{ width: `${Math.max(5, Math.round(ratio * 100))}%` }}
               />
             </div>

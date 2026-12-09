@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "caramel-site",
+  "account_id": "41b9b9ff2137fd7df2381353c507f439",
   "compatibility_date": "2026-12-04",
   "compatibility_flags": ["nodejs_compat"],
   "main": "./src/server.ts",

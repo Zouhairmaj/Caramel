@@ -14,7 +14,7 @@ import type { SessionUser } from '@/api/types';
 export const MIN_PASSWORD_LENGTH = 8;
 
 const AVATAR_TONES = [
-  'border-[#F0A04B]/60 bg-[#F0A04B]/12 text-white',
+  'border-[#E25B13]/60 bg-[#E25B13]/12 text-white',
   'border-[#5BC883]/50 bg-[#5BC883]/12 text-[#5BC883]',
   'border-[#7AA7FF]/50 bg-[#7AA7FF]/12 text-[#9CBDFF]',
   'border-[#E58FD0]/50 bg-[#E58FD0]/12 text-[#E58FD0]',
@@ -108,7 +108,7 @@ function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0B]/75 px-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#141110]/75 px-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
@@ -269,7 +269,7 @@ function AddProfileModal({ onClose }: { onClose: () => void }) {
                 onClick={() => setRole(r)}
                 className={`h-10 rounded-[10px] border text-[13px] font-medium transition ${
                   role === r
-                    ? 'border-[#F0A04B] bg-[#F0A04B]/15 text-white'
+                    ? 'border-[#E25B13] bg-[#E25B13]/15 text-white'
                     : 'border-white/10 bg-white/[0.04] text-white/65'
                 }`}
               >
@@ -295,7 +295,7 @@ function AddProfileModal({ onClose }: { onClose: () => void }) {
           <button
             type="submit"
             disabled={createUser.isPending}
-            className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold text-[#0A0A0B] hover:bg-white/90 disabled:opacity-60"
+            className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold text-[#141110] hover:bg-white/90 disabled:opacity-60"
           >
             {createUser.isPending ? 'Adding…' : 'Add Profile'}
           </button>
@@ -422,7 +422,7 @@ function EditProfileModal({
             <button
               type="submit"
               disabled={resetPassword.isPending}
-              className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold whitespace-nowrap text-[#0A0A0B] hover:bg-white/90 disabled:opacity-60"
+              className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold whitespace-nowrap text-[#141110] hover:bg-white/90 disabled:opacity-60"
             >
               Set Password
             </button>
@@ -453,7 +453,7 @@ export function UsersPanel({ currentUserId }: { currentUserId: string | undefine
         <button
           type="button"
           onClick={() => setAdding(true)}
-          className="flex h-10 items-center gap-2 rounded-full bg-white px-4 text-[13px] font-semibold text-[#0A0A0B] hover:bg-white/90"
+          className="flex h-10 items-center gap-2 rounded-full bg-white px-4 text-[13px] font-semibold text-[#141110] hover:bg-white/90"
         >
           <Plus className="h-4 w-4" />
           Add Profile
@@ -482,7 +482,7 @@ export function UsersPanel({ currentUserId }: { currentUserId: string | undefine
                   <p className="truncate text-[15px] font-medium text-white">
                     {user.display_name || user.username}
                     {user.role === 'admin' && (
-                      <span className="text-[12px] font-semibold text-[#F0A04B]"> · Admin</span>
+                      <span className="text-[12px] font-semibold text-[#F0854C]"> · Admin</span>
                     )}
                     {isSelf && <span className="text-[12px] text-white/45"> · You</span>}
                   </p>
@@ -589,7 +589,7 @@ export function ChangePasswordCard() {
         <button
           type="submit"
           disabled={updatePassword.isPending || !current || !next}
-          className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold text-[#0A0A0B] hover:bg-white/90 disabled:opacity-50"
+          className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold text-[#141110] hover:bg-white/90 disabled:opacity-50"
         >
           Change Password
         </button>

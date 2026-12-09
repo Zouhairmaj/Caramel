@@ -273,19 +273,29 @@ describe('caramelApi collections', () => {
     await caramelApi.getSessionUser();
 
     mockServer({
-      'GET /api/v1/media?limit=2000': () => new Response('Bad Gateway', { status: 502 }),
+      'GET /api/v1/media?limit=2000&fields=card': () => new Response('Bad Gateway', { status: 502 }),
     });
     await expect(caramelApi.getMediaList()).rejects.toThrow();
   });
 
-  it('requests up to 2000 catalog items by default and includes type filter when set', async () => {
+  it('requests up to 2000 catalog cards by default and includes type filter when set', async () => {
     mockServer({
-      'GET /api/v1/media?limit=2000': () => json(200, []),
-      'GET /api/v1/media?limit=2000&type=movie': () => json(200, []),
+      'GET /api/v1/media?limit=2000&fields=card': () => json(200, []),
+      'GET /api/v1/media?limit=2000&fields=card&type=movie': () => json(200, []),
     });
 
     expect(await caramelApi.getMediaList()).toEqual([]);
     expect(await caramelApi.getMediaList('movie')).toEqual([]);
+  });
+
+  it('asks the server for the titles related to one, eight by default', async () => {
+    mockServer({
+      'GET /api/v1/media/m1/related?limit=8': () => json(200, [{ id: 'm2', title: 'Arrival' }]),
+      'GET /api/v1/media/m1/related?limit=3': () => json(200, []),
+    });
+
+    expect(await caramelApi.getRelatedMedia('m1')).toEqual([{ id: 'm2', title: 'Arrival' }]);
+    expect(await caramelApi.getRelatedMedia('m1', 3)).toEqual([]);
   });
 
   it('queries FTS5 /api/v1/search with encoded query and limit=50', async () => {
@@ -357,5 +367,35 @@ describe('caramelApi.setWatched', () => {
     });
 
     await expect(caramelApi.setWatched('m1', false, 6780)).rejects.toBeDefined();
+  });
+
+  it('reads and saves the tracks remembered for a series (CAR-111)', async () => {
+    const bodies: unknown[] = [];
+    mockServer({
+      'GET /api/v1/media/e2/track-prefs': () =>
+        json(200, { audioTrackId: 'a2', subtitleTrackId: 'off' }),
+      'PUT /api/v1/media/e1/track-prefs': (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    await expect(caramelApi.getTrackPrefs('e2')).resolves.toEqual({
+      audioTrackId: 'a2',
+      subtitleTrackId: 'off',
+    });
+    await caramelApi.saveTrackPrefs('e1', { audioTrackId: 'a1:night' });
+    expect(bodies).toEqual([{ audioTrackId: 'a1:night' }]);
+  });
+
+  it('keeps the file defaults when the server has no remembered tracks', async () => {
+    mockServer({
+      'GET /api/v1/media/e3/track-prefs': () => json(404, { error: 'not found' }),
+    });
+
+    await expect(caramelApi.getTrackPrefs('e3')).resolves.toEqual({
+      audioTrackId: null,
+      subtitleTrackId: null,
+    });
   });
 });

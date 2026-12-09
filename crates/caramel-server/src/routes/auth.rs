@@ -1,14 +1,15 @@
 //! First-run onboarding, authentication, session cookies, and password management.
 
+use std::net::IpAddr;
 use std::path::Path;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::header::SET_COOKIE;
+use axum::http::header::{HOST, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use caramel_core::{LibraryKind, User, UserRole};
-use caramel_scanner::{ScanReport, scan_library};
+use caramel_scanner::ScanReport;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -18,6 +19,7 @@ use crate::auth::{
 };
 use crate::dto::{LibraryDto, ServerStatusDto, parse_library_kind};
 use crate::error::{ApiError, ApiResult};
+use crate::routes::native_picker::{has_proxy_headers, is_same_origin_post, strip_port};
 use crate::routes::system::build_server_status;
 use crate::state::AppState;
 
@@ -74,6 +76,55 @@ pub struct UpdatePasswordRequest {
     pub next_password: String,
 }
 
+/// Onboarding is accepted from this computer or a private network address (home LAN,
+/// link-local, IPv6 ULA), never from a public address nor through a proxy. Without a known
+/// client address the answer is no: `main` always serves with connect info, so `None` would
+/// mean a server wired differently, and whoever completes onboarding becomes admin.
+pub(crate) fn is_setup_network(client_ip: Option<IpAddr>, headers: &HeaderMap) -> bool {
+    if has_proxy_headers(headers) {
+        return false;
+    }
+    // A browser always sends `Origin` on this JSON POST: another website the owner visits
+    // (permissive CORS) must not create the admin account through their browser.
+    if headers.contains_key(ORIGIN) && !is_same_origin_post(headers) {
+        return false;
+    }
+    // DNS rebinding: a public website whose name is pointed at this server's private address
+    // reaches it "same-origin" from the owner's browser, with the site's name as `Host`.
+    let host = headers.get(HOST).and_then(|v| v.to_str().ok());
+    if host.is_some_and(|h| !is_private_network_host(strip_port(h))) {
+        return false;
+    }
+    client_ip.is_some_and(is_private_network_ip)
+}
+
+fn is_private_network_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+/// A `Host` (port removed) that can only name a machine of the home network: a private or
+/// loopback address, `localhost`, a bare name (`zounas`), or a name under a suffix reserved
+/// for local use (`zounas.local`, `nas.lan`, `nas.home.arpa`…). A public domain name is not.
+fn is_private_network_host(host: &str) -> bool {
+    const LOCAL_SUFFIXES: [&str; 6] = [
+        ".local",
+        ".lan",
+        ".home",
+        ".home.arpa",
+        ".internal",
+        ".localdomain",
+    ];
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return is_private_network_ip(ip);
+    }
+    !host.is_empty()
+        && (!host.contains('.') || LOCAL_SUFFIXES.iter().any(|suffix| host.ends_with(suffix)))
+}
+
 /// `POST /api/v1/onboarding` and `POST /api/v1/onboarding/complete`
 ///
 /// Only permitted when no user exists in the database yet.
@@ -87,6 +138,13 @@ pub async fn onboarding(
 ) -> ApiResult<impl IntoResponse> {
     if state.db.has_any_user().await? {
         return Err(ApiError::conflict("onboarding has already been completed"));
+    }
+    // Whoever completes onboarding becomes admin: never someone from the Internet (open port,
+    // Tailscale Funnel, reverse proxy), only this computer or the home network (CAR-153).
+    if !is_setup_network(client_ip, &request_headers) {
+        return Err(ApiError::forbidden(
+            "First-time setup only works from the network Caramel is on. Open Caramel from a device at home, with its local address (like http://192.168.1.20:8096).",
+        ));
     }
 
     let username = payload.username.trim();
@@ -128,7 +186,7 @@ pub async fn onboarding(
 
         let default_name = match kind {
             LibraryKind::Movies => "Movies",
-            LibraryKind::Shows => "TV Shows",
+            LibraryKind::Shows => "Series",
         };
         let lib_name = payload
             .library_name
@@ -149,8 +207,7 @@ pub async fn onboarding(
         }
 
         if payload.scan_now.unwrap_or(false) && Path::new(&lib.root_path).is_dir() {
-            let report = scan_library(&state.db, &lib).await?;
-            crate::metadata::enrich_library_metadata(&state.db, &lib, &state.data_dir).await;
+            let report = crate::routes::libraries::scan_and_enrich_detached(&state, &lib).await?;
             scan_report = Some(report);
         }
 
@@ -268,4 +325,95 @@ pub fn validate_new_password(password: &str) -> ApiResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod setup_network_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn ip(s: &str) -> Option<IpAddr> {
+        Some(s.parse().unwrap())
+    }
+
+    #[test]
+    fn home_network_may_set_up_internet_may_not() {
+        let none = HeaderMap::new();
+        for ok in [
+            "127.0.0.1",
+            "::1",
+            "192.168.31.20",
+            "10.0.0.5",
+            "172.20.1.2",
+            "169.254.3.4",
+            "fd12::1",
+            "fe80::1",
+            "::ffff:192.168.1.2",
+        ] {
+            assert!(is_setup_network(ip(ok), &none), "{ok}");
+        }
+        for bad in [
+            "203.0.113.9",
+            "8.8.8.8",
+            "100.101.102.103",
+            "2001:db8::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!is_setup_network(ip(bad), &none), "{bad}");
+        }
+        // Tailscale Funnel / reverse proxy on the same machine: loopback peer + proxy header.
+        let mut proxied = HeaderMap::new();
+        proxied.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        assert!(!is_setup_network(ip("127.0.0.1"), &proxied));
+        // Another website posting through the owner's browser.
+        let mut cross = HeaderMap::new();
+        cross.insert("host", HeaderValue::from_static("192.168.31.70:8096"));
+        cross.insert("origin", HeaderValue::from_static("https://evil.example"));
+        assert!(!is_setup_network(ip("192.168.31.20"), &cross));
+        cross.insert(
+            "origin",
+            HeaderValue::from_static("http://192.168.31.70:8096"),
+        );
+        assert!(is_setup_network(ip("192.168.31.20"), &cross));
+    }
+
+    #[test]
+    fn setup_is_refused_without_a_client_address() {
+        assert!(!is_setup_network(None, &HeaderMap::new()));
+    }
+
+    #[test]
+    fn setup_is_refused_through_a_rebound_public_name() {
+        let with_host = |host: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("host", HeaderValue::from_static(host));
+            // A rebinding page is "same-origin": its `Origin` matches its `Host`.
+            headers.insert(
+                "origin",
+                HeaderValue::from_str(&format!("http://{host}")).unwrap(),
+            );
+            headers
+        };
+        let lan = "192.168.31.20".parse().ok();
+        for ok in [
+            "192.168.31.70:8096",
+            "localhost:8096",
+            "[::1]:8096",
+            "[fd12::1]:8096",
+            "zounas:8096",
+            "ZouNAS.local:8096",
+            "nas.lan",
+            "nas.home.arpa:8096",
+        ] {
+            assert!(is_setup_network(lan, &with_host(ok)), "{ok}");
+        }
+        for bad in [
+            "evil.example:8096",
+            "rebind.attacker.com",
+            "8.8.8.8:8096",
+            "local.evil.example:8096",
+        ] {
+            assert!(!is_setup_network(lan, &with_host(bad)), "{bad}");
+        }
+    }
 }

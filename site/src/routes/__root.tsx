@@ -17,7 +17,7 @@ export const Route = createRootRoute({
         content:
           "A fast, lightweight, open-source media server written in Rust — built for Synology NAS, macOS, and Docker.",
       },
-      { name: "theme-color", content: "#0A0A0B" },
+      { name: "theme-color", content: "#141110" },
       { property: "og:title", content: "Caramel" },
       {
         property: "og:description",
@@ -29,7 +29,16 @@ export const Route = createRootRoute({
     ],
     links: [
       { rel: "stylesheet", href: appCss },
-      { rel: "icon", type: "image/png", href: "/favicon.png" },
+      { rel: "icon", type: "image/png", sizes: "16x16", href: "/favicon-16.png" },
+      { rel: "icon", type: "image/png", sizes: "32x32", href: "/favicon-32.png" },
+      { rel: "icon", type: "image/png", sizes: "192x192", href: "/favicon.png" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
+      { rel: "preconnect", href: "https://fonts.googleapis.com" },
+      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
+      {
+        rel: "stylesheet",
+        href: "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap",
+      },
     ],
   }),
   component: RootDocument,
@@ -41,7 +50,7 @@ function RootDocument() {
       <head>
         <HeadContent />
       </head>
-      <body className="min-h-screen bg-[#0A0A0B] text-[#F5F5F7] selection:bg-[#F0A04B]/30 selection:text-white">
+      <body className="min-h-screen bg-[#141110] text-[#FAF5EC] selection:bg-[#E25B13]/30 selection:text-white">
         <Outlet />
         <Scripts />
       </body>

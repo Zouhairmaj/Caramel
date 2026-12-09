@@ -1,0 +1,239 @@
+name: Build macOS app
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach Caramel.app to (empty = build only)"
+        required: false
+        default: ""
+  # Called by the Release workflow for every new release (see release.yml).
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build and attach the macOS zip to (e.g. v0.3.0-beta.3)"
+        required: true
+        type: string
+  pull_request:
+    branches: [alpha, beta, main]
+    paths:
+      - "packaging/macos/**"
+      - "crates/caramel-macos-menu/**"
+      - "crates/caramel-server/src/tray*.rs"
+      - "site/src/install.sh"
+      - ".github/workflows/build-macos.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-app:
+    name: Build Caramel.app (universal)
+    # Releases (and manual runs) build on Zouhair's Mac: the self-hosted runner that already
+    # runs the Release job. GitHub's macos-latest machines made beta.3/beta.4 wait 15-30 min.
+    # Pull requests keep macos-latest: no PR code runs on the personal Mac, and its disk
+    # (~30 GB free) is kept for releases.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-latest' || fromJSON('["self-hosted","macOS","caramel"]') }}
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: ${{ inputs.tag || '' }}
+      # Free space required on the Mac before building (GB). Two release targets take ~5-10 GB.
+      MIN_FREE_GB: ${{ vars.CARAMEL_MACOS_BUILD_MIN_FREE_GB || '10' }}
+    steps:
+      # --- Self-hosted only: refuse to start on a full disk, keep every file under one folder.
+      - name: Check free disk space (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          FREE_GB=$(( $(df -k "$RUNNER_TEMP" | awk 'NR==2 {print $4}') / 1024 / 1024 ))
+          echo "Free disk space: ${FREE_GB} GB (need ${MIN_FREE_GB} GB)"
+          if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
+            echo "::error::Only ${FREE_GB} GB free on the Mac, ${MIN_FREE_GB} GB needed to build Caramel.app. Free some space and re-run this job."
+            exit 1
+          fi
+
+      - name: Isolated build folder (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          # Toolchain, cargo registry, build output and pnpm store all live here, and the
+          # whole folder is deleted at the end of the job (see "Clean up"), even on failure.
+          WORK="$RUNNER_TEMP/caramel-macos-build"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          {
+            echo "WORK=$WORK"
+            echo "RUSTUP_HOME=$WORK/rustup"
+            echo "CARGO_HOME=$WORK/cargo"
+            echo "CARGO_TARGET_DIR=$WORK/target"
+            echo "npm_config_cache=$WORK/npm-cache"
+          } >> "$GITHUB_ENV"
+          echo "$WORK/cargo/bin" >> "$GITHUB_PATH"
+          # Node from Homebrew or nvm, like the Release job.
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          if [ -d "$HOME/.nvm/versions/node" ]; then
+            LATEST_NODE="$(ls -1 "$HOME/.nvm/versions/node" | sort -V | tail -n 1)"
+            [ -n "$LATEST_NODE" ] && echo "$HOME/.nvm/versions/node/$LATEST_NODE/bin" >> "$GITHUB_PATH"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      # --- Web UI (web/dist is embedded in the binary).
+      - uses: pnpm/action-setup@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build web/dist (github-hosted)
+        if: runner.environment == 'github-hosted'
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Build web/dist (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: web
+        run: |
+          node --version
+          PNPM="npx --yes pnpm@10"
+          $PNPM install --frozen-lockfile --store-dir "$WORK/pnpm-store" --cache-dir "$WORK/pnpm-cache"
+          $PNPM build
+
+      # --- Rust toolchain.
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          key: macos-universal
+      - name: Install Rust in the build folder (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$WORK/rustup-init.sh"
+          sh "$WORK/rustup-init.sh" -y --no-modify-path --profile minimal \
+            --default-toolchain stable \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustc --version
+          cargo --version
+
+      - name: Build arm64 and x86_64 binaries
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+          # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
+          CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+        run: |
+          cargo build --release --locked -p caramel-server --features tray --target aarch64-apple-darwin
+          cargo build --release --locked -p caramel-server --features tray --target x86_64-apple-darwin
+
+      - name: Merge into a universal binary
+        run: |
+          TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+          mkdir -p dist/macos
+          lipo -create -output dist/macos/caramel \
+            "$TARGET_DIR/aarch64-apple-darwin/release/caramel" \
+            "$TARGET_DIR/x86_64-apple-darwin/release/caramel"
+          lipo -info dist/macos/caramel
+
+      - name: Package Caramel.app
+        id: app
+        run: |
+          VERSION="${RELEASE_TAG:-$(cat VERSION)}"
+          VERSION="${VERSION#v}"
+          bash packaging/macos/build-app.sh "$VERSION" dist/macos/caramel dist/macos
+          echo "zip=dist/macos/Caramel-${VERSION}-macos-universal.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test (app starts and answers on HTTP)
+        run: |
+          # The bare binary (outside the bundle) runs headless; the app itself starts
+          # in menu bar mode, which needs a logged-in desktop session.
+          APP_BIN="dist/macos/caramel"
+          "$APP_BIN" --version
+          lipo -archs dist/macos/Caramel.app/Contents/MacOS/caramel | grep -q "x86_64 arm64"
+          export CARAMEL_DATA_DIR="${WORK:-$RUNNER_TEMP}/caramel-data"
+          "$APP_BIN" --port 18096 &
+          PID=$!
+          # Never leave the test server running on the Mac, even if the check fails.
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18096/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18096/ >/dev/null
+
+      - name: Install script syntax check
+        run: sh -n site/src/install.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: caramel-macos-universal
+          path: |
+            ${{ steps.app.outputs.zip }}
+            ${{ steps.app.outputs.zip }}.sha256
+          retention-days: 14
+
+      # Ed25519 signature of the .sha256 file (CAR-19): the Mac app only installs an update
+      # whose checksum file is signed by the key whose public half is in
+      # packaging/macos/update-signing.pub. The private key lives on the release Mac only
+      # (self-hosted runner), never in the repository: a file outside the checkout, or the
+      # CARAMEL_UPDATE_SIGNING_KEY secret if one is set. An empty .pub file means "no key
+      # yet": nothing is signed and the apps built here only point to the release page.
+      - name: Sign the update (Ed25519)
+        if: env.RELEASE_TAG != ''
+        env:
+          CARAMEL_UPDATE_SIGNING_KEY: ${{ secrets.CARAMEL_UPDATE_SIGNING_KEY }}
+          ZIP: ${{ steps.app.outputs.zip }}
+          # Same build settings as above, so cargo reuses what it built for this target.
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+          CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+        run: |
+          if [ ! -s packaging/macos/update-signing.pub ]; then
+            echo "::warning::No update signing key yet: Mac apps will not install this release by themselves."
+            exit 0
+          fi
+          KEY_FILE="${CARAMEL_UPDATE_SIGNING_KEY_FILE:-$HOME/.caramel-release/update-signing.key}"
+          SECRET_KEY="$CARAMEL_UPDATE_SIGNING_KEY"
+          unset CARAMEL_UPDATE_SIGNING_KEY
+          # Built first, without the key in the environment: no build script ever sees it.
+          HOST="$(rustc -vV | sed -n 's/^host: //p')"
+          cargo build --release --locked -p caramel-server --example sign_update --target "$HOST"
+          SIGNER="${CARGO_TARGET_DIR:-target}/$HOST/release/examples/sign_update"
+          if [ -z "$SECRET_KEY" ] && [ -f "$KEY_FILE" ]; then
+            SECRET_KEY="$(cat "$KEY_FILE")"
+          fi
+          if [ -z "$SECRET_KEY" ]; then
+            echo "::error::update-signing.pub is set but the signing key is missing on this runner ($KEY_FILE)."
+            exit 1
+          fi
+          echo "::add-mask::$SECRET_KEY"
+          CARAMEL_UPDATE_SIGNING_KEY="$SECRET_KEY" "$SIGNER" sign "$ZIP.sha256"
+
+      - name: Attach to GitHub Release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ZIP: ${{ steps.app.outputs.zip }}
+        run: |
+          FILES=("$ZIP" "$ZIP.sha256")
+          if [ -f "$ZIP.sha256.sig" ]; then FILES+=("$ZIP.sha256.sig"); fi
+          gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber
+
+      # --- Self-hosted only: give the disk back, whatever happened above.
+      - name: Clean up build folder and caches (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          rm -rf "$RUNNER_TEMP/caramel-macos-build"
+          # Checkout leftovers: web/node_modules, web/dist, dist/, target/ (if any).
+          if [ -d "$GITHUB_WORKSPACE/.git" ]; then
+            git -C "$GITHUB_WORKSPACE" clean -ffdxq
+          fi
+          FREE_GB=$(( $(df -k "$RUNNER_TEMP" | awk 'NR==2 {print $4}') / 1024 / 1024 ))
+          echo "Free disk space after cleanup: ${FREE_GB} GB"

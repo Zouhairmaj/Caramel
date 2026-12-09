@@ -1,3 +1,4 @@
+import type { EmbeddedFont, PgsCue } from '@/lib/subtitleRender';
 import { pickDiscoverItems } from '@/lib/discover';
 import { pickPreviewHeroItems } from '@/lib/heroSelection';
 import type {
@@ -5,21 +6,27 @@ import type {
   HeroItem,
   CreateLibraryPayload,
   CreateUserPayload,
+  DirectoryListing,
   LibraryFolder,
   MediaItem,
   MediaType,
   MetadataSettings,
   OnboardingPayload,
+  PosterWall,
+  ScanJobStatus,
   ServerStatus,
   SessionUser,
   SkipSegment,
   SubtitleCue,
+  VideoCount,
 } from './types';
 
 const API_BASE = '/api/v1';
 const CATALOG_LIMIT = 2000;
 const REQUEST_TIMEOUT_MS = 8000;
 const LONG_REQUEST_TIMEOUT_MS = 300_000;
+/** The server closes a forgotten system folder dialog after 5 minutes. */
+const NATIVE_DIALOG_TIMEOUT_MS = 330_000;
 const STORAGE_KEY_LIBRARIES = 'caramel.preview.libraries.v1';
 const STORAGE_KEY_STATUS = 'caramel.preview.status.v1';
 const STORAGE_KEY_PROGRESS = 'caramel.preview.progress.v1';
@@ -113,6 +120,11 @@ async function fetchJson<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  // A caller's own signal (e.g. a subtitle window no longer needed) cancels the request too.
+  const callerSignal = init?.signal;
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal?.aborted) controller.abort();
+  else callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 
   try {
     let response: Response;
@@ -179,6 +191,7 @@ async function fetchJson<T>(
     return JSON.parse(text) as T;
   } finally {
     window.clearTimeout(timeout);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
   }
 }
 
@@ -259,6 +272,20 @@ async function isOfflinePreview(): Promise<boolean> {
   }
 }
 
+/** Offline preview (no server): the onboarding scan is over at once. */
+const PREVIEW_SCAN_DONE: ScanJobStatus = {
+  state: 'done',
+  startedAt: null,
+  finishedAt: null,
+  totalFiles: 0,
+  processedFiles: 0,
+  matched: 0,
+  needsAttention: 0,
+  currentFile: null,
+  libraries: [],
+  recent: [],
+};
+
 export const caramelApi = {
   /** Current session user, `null` when signed out. The offline preview is always signed in. */
   async getSessionUser(): Promise<SessionUser | null> {
@@ -305,9 +332,14 @@ export const caramelApi = {
     }
   },
 
+  /**
+   * The catalog as cards: what grids and rails show (poster, title, genres, badges,
+   * progress). Cast, tracks and synopsis come empty; a title's own page loads them with
+   * `getMediaById`. About ten times lighter than the full records.
+   */
   async getMediaList(type?: MediaType, limit = CATALOG_LIMIT): Promise<MediaItem[]> {
     try {
-      const params = new URLSearchParams({ limit: String(limit) });
+      const params = new URLSearchParams({ limit: String(limit), fields: 'card' });
       if (type) params.set('type', type);
       return await fetchJson<MediaItem[]>(`/media?${params.toString()}`);
     } catch (err) {
@@ -379,6 +411,27 @@ export const caramelApi = {
     }
   },
 
+  /** Titles that share the most genres with `id`, as cards (the "More like this" row). */
+  async getRelatedMedia(id: string, limit = 8): Promise<MediaItem[]> {
+    try {
+      return await fetchJson<MediaItem[]>(
+        `/media/${encodeURIComponent(id)}/related?limit=${limit}`,
+      );
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
+      const items = applyPreviewProgress(MOCK_MEDIA);
+      const media = items.find((item) => item.id === id);
+      if (!media) return [];
+      const shared = (item: MediaItem) =>
+        item.genres.filter((g) => media.genres.includes(g)).length;
+      return items
+        .filter((item) => item.id !== id)
+        .sort((a, b) => shared(b) - shared(a))
+        .slice(0, limit);
+    }
+  },
+
   async getCollections(): Promise<Collection[]> {
     try {
       return await fetchJson<Collection[]>('/collections');
@@ -397,6 +450,69 @@ export const caramelApi = {
       if (!isUnavailableError(err)) throw err;
       const { MOCK_LIBRARIES } = await loadMockData();
       return readStored<LibraryFolder[]>(STORAGE_KEY_LIBRARIES, MOCK_LIBRARIES);
+    }
+  },
+
+  /** Folders on the server (roots when `path` is empty), for the folder picker. */
+  async listDirectories(path?: string): Promise<DirectoryListing> {
+    const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    return fetchJson<DirectoryListing>(`/filesystem/directories${query}`);
+  },
+
+  /** Whether "Browse…" can open the system folder dialog (browser on the server's computer). */
+  async nativeFolderPickerAvailable(): Promise<boolean> {
+    try {
+      const res = await fetchJson<{ available: boolean }>('/filesystem/native-picker');
+      return Boolean(res?.available);
+    } catch {
+      return false;
+    }
+  },
+
+  /** Opens Finder / Explorer on the server's computer; `null` when the user cancels. */
+  async openNativeFolderPicker(): Promise<string | null> {
+    const res = await fetchJson<{ path: string | null }>(
+      '/filesystem/native-picker',
+      { method: 'POST' },
+      NATIVE_DIALOG_TIMEOUT_MS,
+    );
+    return res?.path ?? null;
+  },
+
+  /** Welcome screen posters; none when the server is unreachable (preview). */
+  async getPosterWall(): Promise<PosterWall> {
+    try {
+      return await fetchJson<PosterWall>('/onboarding/posters', undefined, 40_000);
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+      return { posters: [] };
+    }
+  },
+
+  async countVideos(path: string): Promise<VideoCount> {
+    return fetchJson<VideoCount>(
+      `/filesystem/video-count?path=${encodeURIComponent(path)}`,
+      undefined,
+      30_000,
+    );
+  },
+
+  /** Scan every library in the background; progress via {@link getScanStatus}. */
+  async startScanAll(): Promise<ScanJobStatus> {
+    try {
+      return await fetchJson<ScanJobStatus>('/libraries/scan', { method: 'POST' });
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return PREVIEW_SCAN_DONE;
+    }
+  },
+
+  async getScanStatus(): Promise<ScanJobStatus> {
+    try {
+      return await fetchJson<ScanJobStatus>('/libraries/scan');
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      return PREVIEW_SCAN_DONE;
     }
   },
 
@@ -503,7 +619,7 @@ export const caramelApi = {
           id: `lib-${Date.now()}`,
           name:
             payload.libraryName.trim() ||
-            (payload.libraryType === 'movie' ? 'Movies' : 'TV Shows'),
+            (payload.libraryType === 'movie' ? 'Movies' : 'Series'),
           type: payload.libraryType,
           path: payload.libraryPath.trim(),
           itemCount: payload.libraryType === 'movie' ? 8 : 4,
@@ -530,6 +646,38 @@ export const caramelApi = {
     }
   },
 
+  /**
+   * Tracks an episode should start with, from the languages this account last chose in its
+   * series (CAR-111). `null` keeps the file's own default; `'off'` turns subtitles off.
+   */
+  async getTrackPrefs(
+    episodeId: string,
+  ): Promise<{ audioTrackId: string | null; subtitleTrackId: string | null }> {
+    try {
+      return await fetchJson<{ audioTrackId: string | null; subtitleTrackId: string | null }>(
+        `/media/${encodeURIComponent(episodeId)}/track-prefs`,
+      );
+    } catch (err) {
+      if (isUnavailableError(err)) return { audioTrackId: null, subtitleTrackId: null };
+      throw err;
+    }
+  },
+
+  /** Remembers the audio or subtitle track just picked in an episode, for its series. */
+  async saveTrackPrefs(
+    episodeId: string,
+    prefs: { audioTrackId?: string; subtitleTrackId?: string },
+  ): Promise<void> {
+    try {
+      await fetchJson<void>(`/media/${encodeURIComponent(episodeId)}/track-prefs`, {
+        method: 'PUT',
+        body: JSON.stringify(prefs),
+      });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+    }
+  },
+
   /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
   async getSubtitleCues(trackId: string, startMs: number, endMs: number): Promise<SubtitleCue[]> {
     const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
@@ -539,6 +687,41 @@ export const caramelApi = {
       60_000,
     );
     return body.cues;
+  },
+
+  /** MKV font attachments of a media file (ASS styling); empty when it has none. */
+  async getMediaFonts(mediaId: string): Promise<EmbeddedFont[]> {
+    try {
+      return await fetchJson<EmbeddedFont[]>(
+        `/media/${encodeURIComponent(mediaId)}/fonts`,
+        undefined,
+        30_000,
+      );
+    } catch (err) {
+      if (isUnavailableError(err)) return [];
+      throw err;
+    }
+  },
+
+  /** URL of the raw ASS/SSA script of an embedded track, for JASSUB. */
+  assSubtitleUrl(mediaId: string, trackId: string): string {
+    return `${API_BASE}/media/${encodeURIComponent(mediaId)}/subtitles/${encodeURIComponent(trackId)}.ass`;
+  },
+
+  /** Decoded Blu-ray PGS bitmaps of `trackId` shown in `[startMs, endMs)` (≤ 10 minutes). */
+  async getPgsCues(
+    mediaId: string,
+    trackId: string,
+    startMs: number,
+    endMs: number,
+    signal?: AbortSignal,
+  ): Promise<PgsCue[]> {
+    const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
+    return fetchJson<PgsCue[]>(
+      `/media/${encodeURIComponent(mediaId)}/subtitles/${encodeURIComponent(trackId)}/pgs?${query}`,
+      { signal },
+      60_000,
+    );
   },
 
   async updatePlaybackProgress(
@@ -641,6 +824,13 @@ export const caramelApi = {
     return await fetchJson<MetadataSettings>('/settings/metadata', {
       method: 'PUT',
       body: JSON.stringify({ onlineSkipTimes: enabled }),
+    });
+  },
+
+  async setTmdbEnabled(enabled: boolean): Promise<MetadataSettings> {
+    return await fetchJson<MetadataSettings>('/settings/metadata', {
+      method: 'PUT',
+      body: JSON.stringify({ tmdbEnabled: enabled }),
     });
   },
 

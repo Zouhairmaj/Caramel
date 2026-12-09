@@ -5,10 +5,10 @@
 //! `Cues` element, falls back cleanly to Cluster-by-Cluster header scanning.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackKind, TrackedReader};
 
 // Top-level & Segment EBML IDs
 const ID_EBML: u32 = 0x1A45_DFA3;
@@ -20,6 +20,7 @@ const ID_SEEK_POSITION: u32 = 0x53AC;
 const ID_INFO: u32 = 0x1549_A966;
 const ID_TIMESTAMP_SCALE: u32 = 0x002A_D7B1;
 const ID_DURATION: u32 = 0x4489;
+const ID_MUXING_APP: u32 = 0x4D80;
 const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_CUES: u32 = 0x1C53_BB6B;
 const ID_ATTACHMENTS: u32 = 0x1941_A469;
@@ -67,6 +68,15 @@ const ID_CUE_TIME: u32 = 0xB3;
 const ID_CUE_TRACK_POSITIONS: u32 = 0xB7;
 const ID_CUE_TRACK: u32 = 0xF7;
 const ID_CUE_CLUSTER_POSITION: u32 = 0xF1;
+const ID_CUE_RELATIVE_POSITION: u32 = 0xF0;
+const ID_CUE_DURATION: u32 = 0xB2;
+const ID_CUE_BLOCK_NUMBER: u32 = 0x5378;
+const ID_CUE_CODEC_STATE: u32 = 0xEA;
+const ID_CUE_REFERENCE: u32 = 0xDB;
+
+// Elements allowed anywhere
+const ID_VOID: u32 = 0xEC;
+const ID_CRC32: u32 = 0xBF;
 
 // Cluster & Block IDs
 const ID_CLUSTER_TIMESTAMP: u32 = 0xE7;
@@ -126,6 +136,13 @@ pub fn read_attachment_data<R: Read + Seek>(
 pub enum MkvCodec {
     H264,
     Hevc,
+    /// AV1 (`V_AV1` / `av01`): copied as is into fMP4 (`av01` + `av1C`).
+    Av1,
+    /// VP9 (`V_VP9` / `vp09`): copied as is into fMP4 (`vp09` + `vpcC` built from the stream).
+    Vp9,
+    /// MPEG-2 / MPEG-1 video (`V_MPEG2`, `V_MPEG1`, DVD rips): no browser plays it, so it is
+    /// only ever transcoded to H.264.
+    Mpeg2,
     Aac,
     Ac3,
     Eac3,
@@ -156,6 +173,9 @@ impl MkvCodec {
         match trimmed {
             "V_MPEG4/ISO/AVC" => Self::H264,
             "V_MPEGH/ISO/HEVC" => Self::Hevc,
+            "V_AV1" => Self::Av1,
+            "V_VP9" => Self::Vp9,
+            "V_MPEG2" | "V_MPEG1" => Self::Mpeg2,
             "A_AAC" => Self::Aac,
             "A_AC3" => Self::Ac3,
             "A_EAC3" => Self::Eac3,
@@ -178,7 +198,7 @@ impl MkvCodec {
     pub fn is_fmp4_compatible(&self) -> bool {
         matches!(
             self,
-            Self::H264 | Self::Hevc | Self::Aac | Self::Ac3 | Self::Eac3
+            Self::H264 | Self::Hevc | Self::Av1 | Self::Vp9 | Self::Aac | Self::Ac3 | Self::Eac3
         )
     }
 
@@ -253,8 +273,66 @@ pub struct CueEntry {
     pub track_number: u64,
 }
 
+/// A `Cues` entry that says where one block of a subtitle track is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SubtitleBlockCue {
+    track_number: u64,
+    /// Absolute byte offset of the `Cluster` element header in the file.
+    cluster_offset: u64,
+    /// Offset of the block inside the data of its cluster (`CueRelativePosition`).
+    relative_position: u64,
+    /// `CueTime`, in `TimestampScale` units: the timestamp of the block.
+    timestamp_ticks: u64,
+}
+
+/// Whether the muxer named by `MuxingApp` writes a `Cues` entry for every block of a
+/// subtitle track: mkvmerge (libmatroska) and FFmpeg (libavformat) do, checked on files
+/// from both. Matroska does not require it, so the entries of any other muxer are not
+/// taken as the list of a track's blocks.
+fn indexes_every_subtitle_block(muxing_app: &str) -> bool {
+    (muxing_app.starts_with("libebml v") && muxing_app.contains(" + libmatroska v"))
+        || muxing_app.starts_with("Lavf")
+}
+
+/// Gathers the `Cues` entries of one subtitle track while `Cues` is parsed.
+struct SubtitleCueSink {
+    /// The track to keep, once the tracks are known; before that every entry is kept.
+    track_number: Option<u64>,
+    /// `(track, cluster offset, position in the cluster, cue time)`.
+    entries: Vec<(u64, u64, Option<u64>, u64)>,
+    /// False once the list cannot be trusted to name every block: cut short, damaged, or
+    /// too long to keep.
+    whole: bool,
+}
+
+impl SubtitleCueSink {
+    fn push(&mut self, track: u64, cluster_offset: u64, in_cluster: Option<u64>, ticks: u64) {
+        if !self.whole || self.track_number.is_some_and(|wanted| wanted != track) {
+            return;
+        }
+        if self.entries.len() >= MAX_CUE_POINTS {
+            self.reject();
+            return;
+        }
+        self.entries
+            .push((track, cluster_offset, in_cluster, ticks));
+    }
+
+    fn reject(&mut self) {
+        self.whole = false;
+        self.entries = Vec::new();
+    }
+}
+
 /// A block of a sparse (subtitle) track: `(start_ns, duration_ns, payload)`.
 pub type SparseBlock = (u64, Option<u64>, Vec<u8>);
+
+/// What [`MkvIndex::read_sparse_blocks`] needs to know about the track it reads.
+struct SparseTrack {
+    number: u64,
+    header_strip_bytes: Vec<u8>,
+    zlib_compressed: bool,
+}
 
 /// Extracted media frame from a Matroska `SimpleBlock` or `BlockGroup`.
 #[derive(Debug, Clone)]
@@ -281,12 +359,31 @@ pub struct MkvIndex {
     pub tracks: Vec<MkvTrack>,
     pub cues: Vec<CueEntry>,
     pub has_native_cues: bool,
+    /// The `Cues` entries of one subtitle track, sorted by place in the file, when they can
+    /// be taken as the list of its blocks. Empty unless the index was opened with
+    /// [`MkvIndex::open_for_subtitle_track`]. Private: the readers rely on the order.
+    subtitle_cues: Vec<SubtitleBlockCue>,
 }
 
 impl MkvIndex {
     /// Parses an MKV file's header, tracks, and cues from disk.
     pub fn open(path: &Path) -> CaramelResult<Self> {
         Self::open_with_cached_cues(path, None)
+    }
+
+    /// Like [`Self::open`], and also keeps the `Cues` entries of the `ordinal`-th subtitle
+    /// track (counted in file order from 0), which [`Self::read_sparse_blocks`] then uses
+    /// to jump straight to each of its blocks.
+    ///
+    /// They are kept only when they can be taken as the list of the track's blocks: the
+    /// file comes from a muxer known to index every subtitle block, the `Cues` element was
+    /// read whole, and every entry of the track says where its block is in its cluster.
+    /// Otherwise the index is the one of [`Self::open`] and the track is read by walking.
+    pub fn open_for_subtitle_track(path: &Path, ordinal: usize) -> CaramelResult<Self> {
+        let file = File::open(path)?;
+        let size = file.metadata()?.len();
+        let mut reader = TrackedReader::new(file);
+        Self::parse_inner(&mut reader, size, None, Some(ordinal))
     }
 
     /// Parses an MKV file's header and tracks from disk, reusing pre-loaded `Cues` from SQLite
@@ -297,8 +394,18 @@ impl MkvIndex {
     ) -> CaramelResult<Self> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut reader = TrackedReader::new(file);
         Self::parse_with_cached_cues(&mut reader, size, cached_cues)
+    }
+
+    /// Parses an MKV stream like [`Self::parse`], keeping the `Cues` entries of one subtitle
+    /// track (see [`Self::open_for_subtitle_track`]).
+    pub fn parse_for_subtitle_track<R: Read + Seek>(
+        reader: &mut R,
+        file_size: u64,
+        ordinal: usize,
+    ) -> CaramelResult<Self> {
+        Self::parse_inner(reader, file_size, None, Some(ordinal))
     }
 
     /// Parses an MKV stream's header, tracks, and cues.
@@ -312,6 +419,15 @@ impl MkvIndex {
         reader: &mut R,
         file_size: u64,
         cached_cues: Option<&[MkvCuePoint]>,
+    ) -> CaramelResult<Self> {
+        Self::parse_inner(reader, file_size, cached_cues, None)
+    }
+
+    fn parse_inner<R: Read + Seek>(
+        reader: &mut R,
+        file_size: u64,
+        cached_cues: Option<&[MkvCuePoint]>,
+        subtitle_ordinal: Option<usize>,
     ) -> CaramelResult<Self> {
         seek_to(reader, 0)?;
 
@@ -381,6 +497,22 @@ impl MkvIndex {
         };
         let mut first_cluster_offset: Option<u64> = None;
         let mut seek_targets: Vec<(u32, u64)> = Vec::new();
+        let mut muxing_app: Option<String> = None;
+        let mut subtitle_sink = subtitle_ordinal.map(|_| SubtitleCueSink {
+            track_number: None,
+            entries: Vec::new(),
+            whole: true,
+        });
+        // The number of the wanted subtitle track (none in the file: a number no track has).
+        let wanted_subtitle_track = |tracks: &[MkvTrack]| {
+            subtitle_ordinal.map(|ordinal| {
+                tracks
+                    .iter()
+                    .filter(|t| t.kind == TrackKind::Subtitle)
+                    .nth(ordinal)
+                    .map_or(u64::MAX, |t| t.track_number)
+            })
+        };
 
         for _ in 0..MAX_HEADER_ELEMENTS {
             let pos = reader.stream_position()?;
@@ -394,13 +526,14 @@ impl MkvIndex {
             match header.id {
                 ID_INFO => {
                     let end = header.data_end(segment_end).unwrap_or(segment_end);
-                    let (scale, dur) = parse_info(reader, end)?;
+                    let (scale, dur, app) = parse_info(reader, end)?;
                     if let Some(s) = scale {
                         timestamp_scale = s;
                     }
                     if dur.is_some() {
                         raw_duration = dur;
                     }
+                    muxing_app = app;
                     info_parsed = true;
                     seek_to(reader, end)?;
                 }
@@ -413,7 +546,16 @@ impl MkvIndex {
                 ID_CUES => {
                     let end = header.data_end(segment_end).unwrap_or(segment_end);
                     if !cues_parsed {
-                        cues = parse_cues(reader, end, segment_data_start, timestamp_scale)?;
+                        if tracks_parsed && let Some(sink) = subtitle_sink.as_mut() {
+                            sink.track_number = wanted_subtitle_track(&tracks);
+                        }
+                        cues = parse_cues(
+                            reader,
+                            end,
+                            segment_data_start,
+                            timestamp_scale,
+                            subtitle_sink.as_mut(),
+                        )?;
                         cues_parsed = true;
                     }
                     seek_to(reader, end)?;
@@ -471,13 +613,14 @@ impl MkvIndex {
                             && h.id == ID_INFO
                         {
                             let end = h.data_end(segment_end).unwrap_or(segment_end);
-                            let (scale, dur) = parse_info(reader, end)?;
+                            let (scale, dur, app) = parse_info(reader, end)?;
                             if let Some(s) = scale {
                                 timestamp_scale = s;
                             }
                             if dur.is_some() {
                                 raw_duration = dur;
                             }
+                            muxing_app = app;
                             info_parsed = true;
                         }
                     }
@@ -497,7 +640,16 @@ impl MkvIndex {
                             && h.id == ID_CUES
                         {
                             let end = h.data_end(segment_end).unwrap_or(segment_end);
-                            cues = parse_cues(reader, end, segment_data_start, timestamp_scale)?;
+                            if tracks_parsed && let Some(sink) = subtitle_sink.as_mut() {
+                                sink.track_number = wanted_subtitle_track(&tracks);
+                            }
+                            cues = parse_cues(
+                                reader,
+                                end,
+                                segment_data_start,
+                                timestamp_scale,
+                                subtitle_sink.as_mut(),
+                            )?;
                             cues_parsed = true;
                         }
                     }
@@ -539,6 +691,38 @@ impl MkvIndex {
         cues.sort_by_key(|c| (c.timestamp_ms, c.cluster_offset));
         cues.dedup_by(|a, b| a.cluster_offset == b.cluster_offset);
 
+        // The entries of the wanted subtitle track, when they can be taken as the list of
+        // its blocks (see `open_for_subtitle_track`).
+        let mut subtitle_cues: Vec<SubtitleBlockCue> = Vec::new();
+        if let Some(sink) = subtitle_sink
+            && sink.whole
+            && muxing_app
+                .as_deref()
+                .is_some_and(indexes_every_subtitle_block)
+            && let Some(wanted) = wanted_subtitle_track(&tracks)
+        {
+            let of_track = sink.entries.iter().filter(|(track, ..)| *track == wanted);
+            // One entry without its place in the cluster, or that names a cluster outside
+            // the segment: the track is read by walking.
+            if of_track
+                .clone()
+                .all(|(_, offset, in_cluster, _)| in_cluster.is_some() && *offset < segment_end)
+            {
+                subtitle_cues = of_track
+                    .filter_map(|&(track_number, cluster_offset, in_cluster, ticks)| {
+                        Some(SubtitleBlockCue {
+                            track_number,
+                            cluster_offset,
+                            relative_position: in_cluster?,
+                            timestamp_ticks: ticks,
+                        })
+                    })
+                    .collect();
+                // Two entries for one place stay two: the reader finds them out and walks.
+                subtitle_cues.sort_unstable();
+            }
+        }
+
         let duration_ms = raw_duration
             .and_then(|d| {
                 if d.is_finite() && d > 0.0 && timestamp_scale > 0 {
@@ -559,6 +743,7 @@ impl MkvIndex {
             tracks,
             cues,
             has_native_cues,
+            subtitle_cues,
         })
     }
 
@@ -746,17 +931,17 @@ impl MkvIndex {
                         }
                     }
                     ID_SIMPLE_BLOCK if len > 0 && len <= MAX_BLOCK_BYTES => {
-                        let mut buf = vec![0u8; len as usize];
-                        reader.read_exact(&mut buf)?;
-                        self.parse_block_into_frames(
-                            &buf,
-                            cluster_ts_ticks,
-                            None,
-                            None,
-                            &mut window,
-                            track_numbers,
-                            &mut frames,
-                        )?;
+                        if let Some(buf) = self.read_block_if_wanted(reader, len, track_numbers)? {
+                            self.parse_block_into_frames(
+                                &buf,
+                                cluster_ts_ticks,
+                                None,
+                                None,
+                                &mut window,
+                                track_numbers,
+                                &mut frames,
+                            )?;
+                        }
                     }
                     ID_BLOCK_GROUP => {
                         self.parse_block_group(
@@ -800,17 +985,32 @@ impl MkvIndex {
         start_ms: u64,
         end_ms: u64,
     ) -> CaramelResult<Vec<SparseBlock>> {
-        // Subtitles have no keyframe cue of their own: start one cue point early so a
-        // block at the very start of the window is not missed.
-        let Some(offset) = self.seek_offset_for_ms(start_ms.saturating_sub(1)) else {
-            return Ok(Vec::new());
-        };
-        let (prefix, zlib_compressed) = self
+        let (header_strip_bytes, zlib_compressed) = self
             .tracks
             .iter()
             .find(|t| t.track_number == track_number)
             .map(|t| (t.header_strip_bytes.clone(), t.zlib_compressed))
             .unwrap_or_default();
+        let track = SparseTrack {
+            number: track_number,
+            header_strip_bytes,
+            zlib_compressed,
+        };
+
+        // The file's own cue entries for this track, when the index kept them: two small
+        // reads per block. Anything odd on that road (an entry that does not lead to a block
+        // of the track with the entry's timestamp, a cluster without a timestamp, a read
+        // error) falls back to the walk below, which needs no cue entry.
+        if let Ok(Some(blocks)) = self.read_sparse_blocks_by_cues(reader, &track, start_ms, end_ms)
+        {
+            return Ok(blocks);
+        }
+
+        // Without them: walk every block of the window, starting one cue point early so a
+        // block at the very start of the window is not missed.
+        let Some(offset) = self.seek_offset_for_ms(start_ms.saturating_sub(1)) else {
+            return Ok(Vec::new());
+        };
         seek_to(reader, offset)?;
         let mut out = Vec::new();
 
@@ -864,63 +1064,10 @@ impl MkvIndex {
                             break;
                         }
                     }
-                    ID_SIMPLE_BLOCK => {
-                        if let Some(block) = self.read_block_if_track(reader, len, track_number)? {
-                            self.push_sparse(
-                                &block,
-                                cluster_ts,
-                                None,
-                                &prefix,
-                                zlib_compressed,
-                                start_ms,
-                                end_ms,
-                                &mut out,
-                            );
-                        }
-                    }
-                    ID_BLOCK_GROUP => {
-                        let mut block = None;
-                        let mut duration = None;
-                        while reader.stream_position()? < sub_end {
-                            let g_pos = reader.stream_position()?;
-                            let Ok(g) = read_element_header(reader, sub_end) else {
-                                break;
-                            };
-                            let g_end = g.data_end(sub_end).unwrap_or(sub_end);
-                            let g_len = g_end.saturating_sub(g.data_start);
-                            match g.id {
-                                ID_BLOCK => {
-                                    block =
-                                        self.read_block_if_track(reader, g_len, track_number)?;
-                                    if block.is_none() {
-                                        break;
-                                    }
-                                }
-                                ID_BLOCK_DURATION if g_len <= 8 => {
-                                    duration = Some(
-                                        read_uint(reader, g_len)?
-                                            .saturating_mul(self.timestamp_scale),
-                                    );
-                                }
-                                _ => {}
-                            }
-                            if g_end <= g_pos {
-                                break;
-                            }
-                            seek_to(reader, g_end)?;
-                        }
-                        if let Some(block) = block {
-                            self.push_sparse(
-                                &block,
-                                cluster_ts,
-                                duration,
-                                &prefix,
-                                zlib_compressed,
-                                start_ms,
-                                end_ms,
-                                &mut out,
-                            );
-                        }
+                    ID_SIMPLE_BLOCK | ID_BLOCK_GROUP => {
+                        self.read_sparse_element(
+                            reader, sub, sub_end, &track, cluster_ts, start_ms, end_ms, &mut out,
+                        )?;
                     }
                     _ => {}
                 }
@@ -937,6 +1084,224 @@ impl MkvIndex {
             }
         }
         Ok(out)
+    }
+
+    /// Whether [`Self::read_sparse_blocks`] reaches the blocks of `track_number` by jumping to
+    /// each of them, so that a small read buffer serves it best.
+    pub fn jumps_to_subtitle_blocks(&self, track_number: u64) -> bool {
+        !self.subtitle_cues_of(track_number).is_empty()
+    }
+
+    /// How many `Cues` entries of a subtitle track the index kept.
+    pub fn subtitle_cue_count(&self) -> usize {
+        self.subtitle_cues.len()
+    }
+
+    fn subtitle_cues_of(&self, track_number: u64) -> &[SubtitleBlockCue] {
+        let from = self
+            .subtitle_cues
+            .partition_point(|c| c.track_number < track_number);
+        let to = self
+            .subtitle_cues
+            .partition_point(|c| c.track_number <= track_number);
+        self.subtitle_cues.get(from..to).unwrap_or_default()
+    }
+
+    /// Reads the blocks of a subtitle track through the track's own `Cues` entries: one
+    /// entry, one block.
+    ///
+    /// `Ok(None)` when the index kept no entry for the track, or when an entry of the
+    /// window does not lead to a block of the track that carries the entry's timestamp:
+    /// the caller then walks the window instead.
+    ///
+    /// Every entry must lie further in the file than what was read before it: the reads
+    /// only go forward, whatever the file claims. And a block of the track that sits right
+    /// behind a block just read must have the next entry for itself: a file that indexes
+    /// only the first of several blocks written together is walked. The last entry before
+    /// the window is followed too, for that check alone: the block behind it may be a
+    /// line of the window.
+    fn read_sparse_blocks_by_cues<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        track: &SparseTrack,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> CaramelResult<Option<Vec<SparseBlock>>> {
+        let cues = self.subtitle_cues_of(track.number);
+        if cues.is_empty() {
+            return Ok(None);
+        }
+        let mut out = Vec::new();
+
+        // The cluster being read: (offset, start of its data, end of its data, timestamp).
+        let mut cluster: Option<(u64, u64, u64, u64)> = None;
+        // Where the entries have led so far: the next one must lead further.
+        let mut read_up_to: u64 = 0;
+
+        // The same sum as for the block itself (`push_sparse`), which must carry this very
+        // timestamp: the entries of the window are the blocks of the window.
+        let cue_ms = |cue: &SubtitleBlockCue| {
+            cue.timestamp_ticks.saturating_mul(self.timestamp_scale) / 1_000_000
+        };
+        let in_window = |cue: &SubtitleBlockCue| (start_ms..end_ms).contains(&cue_ms(cue));
+        // The last entry before the window, in the file as in time: followed without
+        // keeping its block.
+        let first_in_window = cues.iter().position(in_window).unwrap_or(cues.len());
+        let before_window = cues
+            .get(..first_in_window)
+            .unwrap_or_default()
+            .iter()
+            .rposition(|cue| cue_ms(cue) < start_ms);
+
+        // Sorted by place in the file: the blocks come out in file order, like the walk.
+        for (i, cue) in cues.iter().enumerate() {
+            let (start_ms, end_ms) = if Some(i) == before_window {
+                (0, 0)
+            } else if in_window(cue) {
+                (start_ms, end_ms)
+            } else {
+                continue;
+            };
+            let (data_start, cluster_end, cluster_ts) = match cluster {
+                Some((offset, data_start, end, ts)) if offset == cue.cluster_offset => {
+                    (data_start, end, ts)
+                }
+                _ => {
+                    if cue.cluster_offset < read_up_to {
+                        return Ok(None);
+                    }
+                    seek_to(reader, cue.cluster_offset)?;
+                    let header = read_element_header(reader, self.segment_end)?;
+                    if header.id != ID_CLUSTER {
+                        return Ok(None);
+                    }
+                    let end = header
+                        .data_end(self.segment_end)
+                        .unwrap_or(self.segment_end);
+                    let Some(ts) = peek_cluster_timestamp_ticks(reader, end)? else {
+                        return Ok(None);
+                    };
+                    cluster = Some((cue.cluster_offset, header.data_start, end, ts));
+                    read_up_to = reader.stream_position()?;
+                    (header.data_start, end, ts)
+                }
+            };
+
+            let block_pos = match data_start.checked_add(cue.relative_position) {
+                Some(pos) if pos >= read_up_to && pos < cluster_end => pos,
+                _ => return Ok(None),
+            };
+            seek_to(reader, block_pos)?;
+            let sub = read_element_header(reader, cluster_end)?;
+            let sub_end = match sub.data_end(cluster_end) {
+                Some(end) if matches!(sub.id, ID_SIMPLE_BLOCK | ID_BLOCK_GROUP) => end,
+                _ => return Ok(None),
+            };
+            let ticks = self.read_sparse_element(
+                reader, sub, sub_end, track, cluster_ts, start_ms, end_ms, &mut out,
+            )?;
+            if ticks != Some(cue.timestamp_ticks) {
+                return Ok(None);
+            }
+            read_up_to = sub_end;
+
+            // The element right behind: when it is a block of the track too, the next entry
+            // must be the one that names it.
+            if sub_end < cluster_end {
+                seek_to(reader, sub_end)?;
+                if let Ok(next) = read_element_header(reader, cluster_end)
+                    && matches!(next.id, ID_SIMPLE_BLOCK | ID_BLOCK_GROUP)
+                    && let Some(next_end) = next.data_end(cluster_end)
+                {
+                    let of_track = self
+                        .read_sparse_element(
+                            reader,
+                            next,
+                            next_end,
+                            track,
+                            cluster_ts,
+                            0,
+                            0,
+                            &mut Vec::new(),
+                        )
+                        .is_ok_and(|ticks| ticks.is_some());
+                    let has_its_entry = cues.get(i + 1).is_some_and(|following| {
+                        following.cluster_offset == cue.cluster_offset
+                            && data_start.checked_add(following.relative_position) == Some(sub_end)
+                    });
+                    if of_track && !has_its_entry {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Reads the cluster element `sub` (a `SimpleBlock` or a `BlockGroup`) when it holds a
+    /// block of `track`, and adds it to `out` if it starts in `[start_ms, end_ms)`.
+    ///
+    /// Returns the timestamp of the block, in `TimestampScale` units, when it was a block
+    /// of that track. Of another track's block only the track number is read. The reader
+    /// is left somewhere inside the element.
+    #[allow(clippy::too_many_arguments)]
+    fn read_sparse_element<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        sub: EbmlHeader,
+        sub_end: u64,
+        track: &SparseTrack,
+        cluster_ts: u64,
+        start_ms: u64,
+        end_ms: u64,
+        out: &mut Vec<SparseBlock>,
+    ) -> CaramelResult<Option<u64>> {
+        let len = sub_end.saturating_sub(sub.data_start);
+        let (block, duration) = if sub.id == ID_SIMPLE_BLOCK {
+            (self.read_block_if_track(reader, len, track.number)?, None)
+        } else {
+            let mut block = None;
+            let mut duration = None;
+            while reader.stream_position()? < sub_end {
+                let g_pos = reader.stream_position()?;
+                let Ok(g) = read_element_header(reader, sub_end) else {
+                    break;
+                };
+                let g_end = g.data_end(sub_end).unwrap_or(sub_end);
+                let g_len = g_end.saturating_sub(g.data_start);
+                match g.id {
+                    ID_BLOCK => {
+                        block = self.read_block_if_track(reader, g_len, track.number)?;
+                        if block.is_none() {
+                            break;
+                        }
+                    }
+                    ID_BLOCK_DURATION if g_len <= 8 => {
+                        duration =
+                            Some(read_uint(reader, g_len)?.saturating_mul(self.timestamp_scale));
+                    }
+                    _ => {}
+                }
+                if g_end <= g_pos {
+                    break;
+                }
+                seek_to(reader, g_end)?;
+            }
+            (block, duration)
+        };
+        let Some(block) = block else {
+            return Ok(None);
+        };
+        Ok(self.push_sparse(
+            &block,
+            cluster_ts,
+            duration,
+            &track.header_strip_bytes,
+            track.zlib_compressed,
+            start_ms,
+            end_ms,
+            out,
+        ))
     }
 
     /// Seeks directly to the nearest keyframe at or before `ts_ms` (or the first keyframe in
@@ -1160,6 +1525,32 @@ impl MkvIndex {
         Ok(Some(buf))
     }
 
+    /// Reads a (Simple)Block body of `len` bytes when its track is one of `track_numbers`.
+    /// Otherwise only its track number is read and `None` comes back: the caller then
+    /// jumps over the body. Converting the sound of a 4K film used to read (and allocate)
+    /// every video frame of the segment just to drop it.
+    fn read_block_if_wanted<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        len: u64,
+        track_numbers: &[u64],
+    ) -> CaramelResult<Option<Vec<u8>>> {
+        let mut head = [0u8; 8];
+        let n = usize::try_from(len.min(8)).unwrap_or(8);
+        reader.read_exact(&mut head[..n])?;
+        // A track number never takes more than 8 bytes: same answer as on the whole block.
+        let (track_number, _) = read_slice_vint(&head[..n])?;
+        if !track_numbers.contains(&track_number) {
+            return Ok(None);
+        }
+        let mut buf = vec![0u8; len as usize];
+        buf[..n].copy_from_slice(&head[..n]);
+        reader.read_exact(&mut buf[n..])?;
+        Ok(Some(buf))
+    }
+
+    /// Adds a block of a sparse track to `out` when it starts in `[start_ms, end_ms)`.
+    /// Returns its timestamp in `TimestampScale` units (`None`: no readable block header).
     #[allow(clippy::too_many_arguments)]
     fn push_sparse(
         &self,
@@ -1171,19 +1562,17 @@ impl MkvIndex {
         start_ms: u64,
         end_ms: u64,
         out: &mut Vec<SparseBlock>,
-    ) {
-        let Ok((_, consumed)) = read_slice_vint(block) else {
-            return;
-        };
+    ) -> Option<u64> {
+        let (_, consumed) = read_slice_vint(block).ok()?;
         if block.len() < consumed + 3 {
-            return;
+            return None;
         }
         let rel = i16::from_be_bytes([block[consumed], block[consumed + 1]]);
         let ticks = (cluster_ts as i64).saturating_add(i64::from(rel)).max(0) as u64;
         let start_ns = ticks.saturating_mul(self.timestamp_scale);
         let ms = start_ns / 1_000_000;
         if ms < start_ms || ms >= end_ms {
-            return;
+            return Some(ticks);
         }
         let mut data = prefix.to_vec();
         data.extend_from_slice(&block[consumed + 3..]);
@@ -1196,10 +1585,11 @@ impl MkvIndex {
             let mut decompressed = Vec::new();
             match decoder.read_to_end(&mut decompressed) {
                 Ok(n) if (n as u64) <= MAX_BLOCK_BYTES => data = decompressed,
-                _ => return,
+                _ => return Some(ticks),
             }
         }
         out.push((start_ns, duration_ns, data));
+        Some(ticks)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1226,9 +1616,7 @@ impl MkvIndex {
 
             match sub.id {
                 ID_BLOCK if len > 0 && len <= MAX_BLOCK_BYTES => {
-                    let mut buf = vec![0u8; len as usize];
-                    reader.read_exact(&mut buf)?;
-                    block_data = Some(buf);
+                    block_data = self.read_block_if_wanted(reader, len, track_numbers)?;
                 }
                 ID_BLOCK_DURATION if len <= 8 => {
                     let ticks = read_uint(reader, len)?;
@@ -1633,9 +2021,10 @@ fn parse_seek_head<R: Read + Seek>(
 fn parse_info<R: Read + Seek>(
     reader: &mut R,
     end: u64,
-) -> CaramelResult<(Option<u64>, Option<f64>)> {
+) -> CaramelResult<(Option<u64>, Option<f64>, Option<String>)> {
     let mut timestamp_scale = None;
     let mut duration = None;
+    let mut muxing_app = None;
     for _ in 0..MAX_HEADER_ELEMENTS {
         let pos = reader.stream_position()?;
         if pos >= end {
@@ -1651,11 +2040,14 @@ fn parse_info<R: Read + Seek>(
             ID_DURATION if len == 4 || len == 8 => {
                 duration = Some(read_float(reader, len)?);
             }
+            ID_MUXING_APP if len <= 256 => {
+                muxing_app = Some(read_string(reader, len)?);
+            }
             _ => {}
         }
         seek_to(reader, elem_end)?;
     }
-    Ok((timestamp_scale, duration))
+    Ok((timestamp_scale, duration, muxing_app))
 }
 
 fn parse_tracks<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<Vec<MkvTrack>> {
@@ -2203,24 +2595,40 @@ fn parse_cues<R: Read + Seek>(
     end: u64,
     segment_data_start: u64,
     timestamp_scale: u64,
+    mut subtitle_sink: Option<&mut SubtitleCueSink>,
 ) -> CaramelResult<Vec<CueEntry>> {
     let mut cues = Vec::new();
-    for _ in 0..MAX_CUE_POINTS {
+    // Whether the whole element was read: not cut short by the cap, and no entry lost to
+    // damage.
+    let mut complete = false;
+    let mut intact = true;
+    for read in 0..=MAX_CUE_POINTS {
         let pos = reader.stream_position()?;
         if pos >= end {
+            complete = true;
+            break;
+        }
+        if read == MAX_CUE_POINTS {
             break;
         }
         let Ok(header) = read_element_header(reader, end) else {
             break;
         };
         let elem_end = header.data_end(end).unwrap_or(end);
+        if header.id != ID_CUE_POINT && !matches!(header.id, ID_VOID | ID_CRC32) {
+            intact = false;
+        }
         if header.id == ID_CUE_POINT {
+            if header.size.is_none() {
+                intact = false;
+            }
             let mut cue_time_ticks: Option<u64> = None;
-            let mut track_positions: Vec<(u64, u64)> = Vec::new();
+            let mut track_positions: Vec<(u64, u64, Option<u64>)> = Vec::new();
 
             while reader.stream_position()? < elem_end {
                 let sub_pos = reader.stream_position()?;
                 let Ok(sub) = read_element_header(reader, elem_end) else {
+                    intact = false;
                     break;
                 };
                 let sub_end = sub.data_end(elem_end).unwrap_or(elem_end);
@@ -2231,10 +2639,13 @@ fn parse_cues<R: Read + Seek>(
                     }
                     ID_CUE_TRACK_POSITIONS => {
                         let mut cue_track: u64 = 0;
+                        let mut names_its_track = false;
                         let mut cluster_rel: Option<u64> = None;
+                        let mut in_cluster: Option<u64> = None;
                         while reader.stream_position()? < sub_end {
                             let tp_pos = reader.stream_position()?;
                             let Ok(tp) = read_element_header(reader, sub_end) else {
+                                intact = false;
                                 break;
                             };
                             let tp_end = tp.data_end(sub_end).unwrap_or(sub_end);
@@ -2242,24 +2653,40 @@ fn parse_cues<R: Read + Seek>(
                             match tp.id {
                                 ID_CUE_TRACK if tp_len <= 8 => {
                                     cue_track = read_uint(reader, tp_len)?;
+                                    names_its_track = true;
                                 }
                                 ID_CUE_CLUSTER_POSITION if tp_len <= 8 => {
                                     cluster_rel = Some(read_uint(reader, tp_len)?);
                                 }
-                                _ => {}
+                                ID_CUE_RELATIVE_POSITION if tp_len <= 8 => {
+                                    in_cluster = Some(read_uint(reader, tp_len)?);
+                                }
+                                ID_CUE_DURATION | ID_CUE_BLOCK_NUMBER | ID_CUE_CODEC_STATE
+                                | ID_CUE_REFERENCE | ID_VOID | ID_CRC32 => {}
+                                // Not a child of this element: a damaged size has swallowed
+                                // what follows.
+                                _ => intact = false,
                             }
                             if tp_end <= tp_pos {
                                 break;
                             }
                             seek_to(reader, tp_end)?;
                         }
+                        if !names_its_track {
+                            intact = false;
+                        }
                         if let Some(rel) = cluster_rel
                             && let Some(abs) = segment_data_start.checked_add(rel)
                         {
-                            track_positions.push((cue_track, abs));
+                            track_positions.push((cue_track, abs, in_cluster));
+                        } else {
+                            intact = false;
                         }
                     }
-                    _ => {}
+                    ID_VOID | ID_CRC32 => {}
+                    // Not a child of this element (or a time too long to be one): a
+                    // damaged size has swallowed what follows.
+                    _ => intact = false,
                 }
                 if sub_end <= sub_pos {
                     break;
@@ -2269,19 +2696,31 @@ fn parse_cues<R: Read + Seek>(
 
             if let Some(ticks) = cue_time_ticks {
                 let timestamp_ms = ticks.saturating_mul(timestamp_scale) / 1_000_000;
-                for (track_number, cluster_offset) in track_positions {
+                for (track_number, cluster_offset, relative_position) in track_positions {
                     cues.push(CueEntry {
                         timestamp_ms,
                         cluster_offset,
                         track_number,
                     });
+                    if let Some(sink) = subtitle_sink.as_deref_mut() {
+                        sink.push(track_number, cluster_offset, relative_position, ticks);
+                    }
                 }
+            } else {
+                intact = false;
             }
         }
         if elem_end <= pos {
             break;
         }
         seek_to(reader, elem_end)?;
+    }
+    // A list cut short still serves seeking, but reading subtitles through it would lose
+    // every line after the cut without a sign: leave those to the walk.
+    if !(complete && intact)
+        && let Some(sink) = subtitle_sink
+    {
+        sink.reject();
     }
     Ok(cues)
 }
@@ -2340,6 +2779,16 @@ fn peek_cluster_timestamp_ms<R: Read + Seek>(
     cluster_end: u64,
     timestamp_scale: u64,
 ) -> CaramelResult<u64> {
+    Ok(peek_cluster_timestamp_ticks(reader, cluster_end)?
+        .map_or(0, |ticks| ticks.saturating_mul(timestamp_scale) / 1_000_000))
+}
+
+/// The `Timestamp` of the cluster whose data starts at the reader's position, in
+/// `TimestampScale` units; `None` when a block comes before it or it is missing.
+fn peek_cluster_timestamp_ticks<R: Read + Seek>(
+    reader: &mut R,
+    cluster_end: u64,
+) -> CaramelResult<Option<u64>> {
     for _ in 0..16 {
         let pos = reader.stream_position()?;
         if pos >= cluster_end {
@@ -2351,8 +2800,7 @@ fn peek_cluster_timestamp_ms<R: Read + Seek>(
         let sub_end = sub.data_end(cluster_end).unwrap_or(cluster_end);
         let len = sub_end.saturating_sub(sub.data_start);
         if sub.id == ID_CLUSTER_TIMESTAMP && len <= 8 {
-            let ticks = read_uint(reader, len)?;
-            return Ok(ticks.saturating_mul(timestamp_scale) / 1_000_000);
+            return Ok(Some(read_uint(reader, len)?));
         }
         if matches!(sub.id, ID_SIMPLE_BLOCK | ID_BLOCK_GROUP) {
             break;
@@ -2362,7 +2810,7 @@ fn peek_cluster_timestamp_ms<R: Read + Seek>(
         }
         seek_to(reader, sub_end)?;
     }
-    Ok(0)
+    Ok(None)
 }
 
 /// Moves `reader` to the absolute offset `target`.
@@ -2520,6 +2968,8 @@ fn read_string<R: Read>(reader: &mut R, len: u64) -> CaramelResult<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::BufReader;
+
     use super::*;
 
     /// Writes one EBML element with an 8-byte size field.
@@ -2609,6 +3059,613 @@ mod tests {
             "read {} bytes to index a {file_size}-byte file",
             bytes_read.get()
         );
+    }
+
+    /// Converting the sound of a film must not read its picture: the blocks of the other
+    /// tracks are jumped over after their track number, not loaded and dropped.
+    #[test]
+    fn reading_one_track_does_not_load_the_blocks_of_the_others() {
+        const PAIRS: u64 = 40;
+        const VIDEO_FRAME_BYTES: usize = 256 * 1024;
+
+        let info = ebml_uint(ID_TIMESTAMP_SCALE, 1_000_000);
+        let mut tracks = Vec::new();
+        for (number, kind, codec) in [(1, 1, &b"V_MPEGH/ISO/HEVC"[..]), (2, 2, &b"A_AAC"[..])] {
+            let mut entry = ebml_uint(ID_TRACK_NUMBER, number);
+            entry.extend(ebml_uint(ID_TRACK_TYPE, kind));
+            entry.extend(ebml(ID_CODEC_ID, codec));
+            tracks.extend(ebml(ID_TRACK_ENTRY, &entry));
+        }
+        let tracks = ebml(ID_TRACKS, &tracks);
+        let info = ebml(ID_INFO, &info);
+        let cues_for = |cluster_position: u64| {
+            let mut positions = ebml_uint(ID_CUE_TRACK, 1);
+            positions.extend(ebml_uint(ID_CUE_CLUSTER_POSITION, cluster_position));
+            let mut point = ebml_uint(ID_CUE_TIME, 0);
+            point.extend(ebml(ID_CUE_TRACK_POSITIONS, &positions));
+            ebml(ID_CUES, &ebml(ID_CUE_POINT, &point))
+        };
+        // Every size and number is written on 8 bytes: the length does not depend on the value.
+        let cluster_position = (info.len() + tracks.len() + cues_for(0).len()) as u64;
+
+        let mut cluster = ebml_uint(ID_CLUSTER_TIMESTAMP, 0);
+        for i in 0..PAIRS {
+            let time = (i as i16).to_be_bytes();
+            let mut video = vec![0x81, time[0], time[1], 0x80];
+            video.resize(4 + VIDEO_FRAME_BYTES, 0xAB);
+            let mut audio = vec![0x82, time[0], time[1], 0x80];
+            audio.extend_from_slice(&[i as u8; 100]);
+            // Both ways a file stores a block: bare, and inside a group with a duration.
+            for block in [video, audio] {
+                if i % 2 == 0 {
+                    cluster.extend(ebml(ID_SIMPLE_BLOCK, &block));
+                } else {
+                    let mut group = ebml(ID_BLOCK, &block);
+                    group.extend(ebml_uint(ID_BLOCK_DURATION, 20));
+                    cluster.extend(ebml(ID_BLOCK_GROUP, &group));
+                }
+            }
+        }
+
+        let mut segment = info;
+        segment.extend(tracks);
+        segment.extend(cues_for(cluster_position));
+        segment.extend(ebml(ID_CLUSTER, &cluster));
+        let mut file = ebml(ID_EBML, &[]);
+        file.extend(ebml(ID_SEGMENT, &segment));
+        let file_size = file.len() as u64;
+
+        let bytes_read = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let counting = CountingReader {
+            inner: std::io::Cursor::new(file),
+            bytes_read: std::rc::Rc::clone(&bytes_read),
+        };
+        let mut reader = TrackedReader::new(counting);
+        let index = MkvIndex::parse(&mut reader, file_size).expect("index");
+        let offset = index.seek_offset_for_ms(0).expect("a cue");
+        let before = bytes_read.get();
+
+        let audio = index
+            .read_frames_from_offset(&mut reader, offset, 0, u64::MAX, &[2])
+            .expect("audio frames");
+        assert_eq!(audio.len() as u64, PAIRS);
+        assert!(audio.iter().all(|frame| frame.data.len() == 100));
+        let read_for_audio = bytes_read.get() - before;
+        assert!(
+            read_for_audio < file_size / 2,
+            "read {read_for_audio} bytes of a {file_size}-byte file for 4 KB of sound"
+        );
+
+        // The picture itself still comes out whole.
+        let video = index
+            .read_frames_from_offset(&mut reader, offset, 0, u64::MAX, &[1])
+            .expect("video frames");
+        assert_eq!(video.len() as u64, PAIRS);
+        assert!(video.iter().all(|f| f.data.len() == VIDEO_FRAME_BYTES));
+    }
+
+    /// How the test film below indexes its subtitle blocks.
+    #[derive(Clone, Copy, PartialEq)]
+    enum SubtitleCues {
+        /// No entry for the subtitle tracks (the picture only).
+        Absent,
+        /// One entry per block, with its position inside the cluster (mkvmerge, FFmpeg).
+        PerBlock,
+        /// The same entries, in a file that does not say it comes from mkvmerge or FFmpeg.
+        PerBlockOtherMuxer,
+        /// Track 2: one entry per block, without that position (old muxers).
+        NoPosition,
+        /// Entries of track 2 that lead to a picture block.
+        Wrong,
+        /// Entries of track 2 that carry the time of the cluster, not of the block.
+        WrongTime,
+        /// One entry per block, but the list is unreadable from its middle on.
+        Damaged,
+        /// One entry per block, but one of them holds an element that has no place there
+        /// (what a damaged size leaves behind).
+        StrangeChild,
+        /// Track 2: of two lines written side by side, only the first has an entry.
+        FirstOfRun,
+        /// Track 2: of two lines written side by side, both entries name the first.
+        SamePlaceTwice,
+        /// Fifty more entries that all lead to the first line of track 2, each through a
+        /// made-up cluster of its own.
+        ManyRoadsToOneBlock,
+        /// Track 2: one entry per block, and one more that names a cluster past the end of
+        /// the file.
+        OutsideSegment,
+        /// Track 2: of two lines written side by side, the second starts half a second
+        /// later and has no entry.
+        LateNeighbour,
+    }
+
+    const SUB_CLUSTERS: u64 = 30;
+    const SUB_VIDEO_FRAME_BYTES: usize = 64 * 1024;
+    const SUB_MADE_UP_CLUSTERS: u64 = 50;
+
+    /// A film of 30 one-second clusters: picture on track 1 (two 64 KiB frames per cluster),
+    /// subtitles on tracks 2 and 3. Track 2 has a line in two clusters out of three, as a
+    /// `BlockGroup` with a duration, sometimes two lines side by side; track 3 has a
+    /// `SimpleBlock` every five clusters, and now and then a line that starts 40 ms before
+    /// the cluster that holds it (FFmpeg writes those).
+    fn subtitle_film(style: SubtitleCues) -> Vec<u8> {
+        let app: &[u8] = if style == SubtitleCues::PerBlockOtherMuxer {
+            b"SomeMuxer 1.0"
+        } else {
+            b"libebml v1.4.5 + libmatroska v1.7.1"
+        };
+        let mut info = ebml_uint(ID_TIMESTAMP_SCALE, 1_000_000);
+        info.extend(ebml(ID_MUXING_APP, app));
+        let info = ebml(ID_INFO, &info);
+        let mut tracks = Vec::new();
+        for (number, kind, codec) in [
+            (1, 1, &b"V_MPEGH/ISO/HEVC"[..]),
+            (2, 17, &b"S_TEXT/UTF8"[..]),
+            (3, 17, &b"S_TEXT/UTF8"[..]),
+        ] {
+            let mut entry = ebml_uint(ID_TRACK_NUMBER, number);
+            entry.extend(ebml_uint(ID_TRACK_TYPE, kind));
+            entry.extend(ebml(ID_CODEC_ID, codec));
+            tracks.extend(ebml(ID_TRACK_ENTRY, &entry));
+        }
+        let tracks = ebml(ID_TRACKS, &tracks);
+
+        // (track, time in ms, cluster, offset in the cluster's data, offset of the line of
+        // the same track written just before it)
+        let mut placed: Vec<(u64, u64, u64, u64, Option<u64>)> = Vec::new();
+        let mut clusters: Vec<Vec<u8>> = Vec::new();
+        for c in 0..SUB_CLUSTERS {
+            let mut data = ebml_uint(ID_CLUSTER_TIMESTAMP, c * 1000);
+            let video = |rel: i16| {
+                let t = rel.to_be_bytes();
+                let mut block = vec![0x81, t[0], t[1], 0x80];
+                block.resize(4 + SUB_VIDEO_FRAME_BYTES, 0xAB);
+                ebml(ID_SIMPLE_BLOCK, &block)
+            };
+            let text = |track: u8, rel: i16, line: String| {
+                let t = rel.to_be_bytes();
+                let mut block = vec![0x80 | track, t[0], t[1], 0x00];
+                block.extend_from_slice(line.as_bytes());
+                block
+            };
+            placed.push((1, c * 1000, c, data.len() as u64, None));
+            data.extend(video(0));
+            if c % 7 == 3 {
+                placed.push((3, c * 1000 - 40, c, data.len() as u64, None));
+                data.extend(ebml(ID_SIMPLE_BLOCK, &text(3, -40, format!("early {c}"))));
+            }
+            if c % 3 != 2 {
+                let lines = if c % 6 == 0 { 2 } else { 1 };
+                let mut before = None;
+                for n in 0..lines {
+                    let rel = if style == SubtitleCues::LateNeighbour && n == 1 {
+                        600
+                    } else {
+                        100
+                    };
+                    let mut group = ebml(ID_BLOCK, &text(2, rel, format!("line {c}.{n}")));
+                    group.extend(ebml_uint(ID_BLOCK_DURATION, 800 + n));
+                    placed.push((2, c * 1000 + rel as u64, c, data.len() as u64, before));
+                    before = Some(data.len() as u64);
+                    data.extend(ebml(ID_BLOCK_GROUP, &group));
+                }
+            }
+            data.extend(video(500));
+            if c % 5 == 0 {
+                placed.push((3, c * 1000 + 600, c, data.len() as u64, None));
+                data.extend(ebml(ID_SIMPLE_BLOCK, &text(3, 600, format!("other {c}"))));
+            }
+            clusters.push(data);
+        }
+
+        // A made-up cluster: a header that claims everything up to the end of the first
+        // real cluster, and the same timestamp as that cluster.
+        let made_up_clusters = if style == SubtitleCues::ManyRoadsToOneBlock {
+            SUB_MADE_UP_CLUSTERS
+        } else {
+            0
+        };
+        let cluster_header = ebml(ID_CLUSTER, &[]).len() as u64;
+        let made_up_len = cluster_header + ebml_uint(ID_CLUSTER_TIMESTAMP, 0).len() as u64;
+        let first_line_in_cluster = placed
+            .iter()
+            .find(|entry| entry.0 == 2)
+            .map(|entry| entry.3)
+            .unwrap();
+
+        let cue_point =
+            |track: u64, time: u64, cluster_at: u64, in_cluster: Option<u64>, extra: &[u8]| {
+                let mut positions = ebml_uint(ID_CUE_TRACK, track);
+                positions.extend(ebml_uint(ID_CUE_CLUSTER_POSITION, cluster_at));
+                if let Some(in_cluster) = in_cluster {
+                    positions.extend(ebml_uint(ID_CUE_RELATIVE_POSITION, in_cluster));
+                }
+                let mut point = ebml_uint(ID_CUE_TIME, time);
+                point.extend(ebml(ID_CUE_TRACK_POSITIONS, &positions));
+                point.extend_from_slice(extra);
+                ebml(ID_CUE_POINT, &point)
+            };
+        let build_cues = |first_made_up: u64| {
+            let first_cluster = first_made_up + made_up_clusters * made_up_len;
+            let mut offsets = Vec::new();
+            let mut at = first_cluster;
+            for data in &clusters {
+                offsets.push(at);
+                at += cluster_header + data.len() as u64;
+            }
+            let mut cues = Vec::new();
+            for i in 0..made_up_clusters {
+                let made_up_at = first_made_up + i * made_up_len;
+                let data_start = made_up_at + cluster_header;
+                let block_at = first_cluster + cluster_header + first_line_in_cluster;
+                cues.extend(cue_point(
+                    2,
+                    100,
+                    made_up_at,
+                    Some(block_at - data_start),
+                    &[],
+                ));
+            }
+            if style == SubtitleCues::OutsideSegment {
+                cues.extend(cue_point(2, 100, 1 << 40, Some(0), &[]));
+            }
+            for &(track, time, c, in_cluster, before) in &placed {
+                let mut time = time;
+                let mut in_cluster = Some(in_cluster);
+                if track != 1 {
+                    match style {
+                        SubtitleCues::Absent => continue,
+                        SubtitleCues::FirstOfRun | SubtitleCues::LateNeighbour
+                            if track == 2 && before.is_some() =>
+                        {
+                            continue;
+                        }
+                        SubtitleCues::SamePlaceTwice if track == 2 && before.is_some() => {
+                            in_cluster = before;
+                        }
+                        SubtitleCues::NoPosition if track == 2 => in_cluster = None,
+                        // The first picture frame of the cluster, right after its timestamp.
+                        SubtitleCues::Wrong if track == 2 => {
+                            in_cluster = Some(ebml_uint(ID_CLUSTER_TIMESTAMP, 0).len() as u64);
+                        }
+                        SubtitleCues::WrongTime if track == 2 => time = c * 1000,
+                        _ => {}
+                    }
+                }
+                if style == SubtitleCues::Damaged && c == SUB_CLUSTERS / 2 && track == 1 {
+                    // An element ID can never be 0x00: reading the list stops here.
+                    cues.push(0x00);
+                }
+                let strange =
+                    style == SubtitleCues::StrangeChild && c == SUB_CLUSTERS / 2 && track == 1;
+                let extra = if strange {
+                    ebml_uint(ID_MUXING_APP, 0)
+                } else {
+                    Vec::new()
+                };
+                cues.extend(cue_point(
+                    track,
+                    time,
+                    offsets[c as usize],
+                    in_cluster,
+                    &extra,
+                ));
+            }
+            (ebml(ID_CUES, &cues), first_cluster)
+        };
+        // Every size and number is written on 8 bytes: the length does not depend on the value.
+        let first_made_up = (info.len() + tracks.len() + build_cues(0).0.len()) as u64;
+        let (cues, first_cluster) = build_cues(first_made_up);
+
+        let mut segment = info;
+        segment.extend(tracks);
+        segment.extend(cues);
+        let first_cluster_end = first_cluster + cluster_header + clusters[0].len() as u64;
+        for i in 0..made_up_clusters {
+            let data_start = first_made_up + i * made_up_len + cluster_header;
+            let mut header = ebml(ID_CLUSTER, &[]);
+            let size_at = header.len() - 8;
+            let mut size = (first_cluster_end - data_start).to_be_bytes();
+            size[0] = 0x01;
+            header[size_at..].copy_from_slice(&size);
+            segment.extend(header);
+            segment.extend(ebml_uint(ID_CLUSTER_TIMESTAMP, 0));
+        }
+        assert_eq!(segment.len() as u64, first_cluster);
+        for data in &clusters {
+            segment.extend(ebml(ID_CLUSTER, data));
+        }
+        let mut file = ebml(ID_EBML, &[]);
+        file.extend(ebml(ID_SEGMENT, &segment));
+        file
+    }
+
+    /// The index of `file`, opened for the subtitle track `track` (2 or 3) the way the
+    /// subtitle readers open it.
+    fn subtitle_index(file: &[u8], track: u64) -> MkvIndex {
+        let ordinal = (track - 2) as usize;
+        MkvIndex::parse_for_subtitle_track(
+            &mut std::io::Cursor::new(file),
+            file.len() as u64,
+            ordinal,
+        )
+        .expect("index")
+    }
+
+    /// Reads `track` in `[start_ms, end_ms)` and tells how many bytes of the file that took.
+    /// `by_cues` opens the film the way the subtitle readers do, read buffer included;
+    /// without it the film is opened like before and the window is walked.
+    fn read_subtitles(
+        file: &[u8],
+        by_cues: bool,
+        track: u64,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> (Vec<SparseBlock>, u64) {
+        let size = file.len() as u64;
+        let index = if by_cues {
+            subtitle_index(file, track)
+        } else {
+            MkvIndex::parse(&mut std::io::Cursor::new(file), size).expect("index")
+        };
+        let capacity = if index.jumps_to_subtitle_blocks(track) {
+            8 * 1024
+        } else {
+            256 * 1024
+        };
+        let bytes_read = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let counting = CountingReader {
+            inner: std::io::Cursor::new(file.to_vec()),
+            bytes_read: std::rc::Rc::clone(&bytes_read),
+        };
+        let mut reader = TrackedReader::with_capacity(capacity, counting);
+        let blocks = index
+            .read_sparse_blocks(&mut reader, track, start_ms, end_ms)
+            .expect("subtitle blocks");
+        (blocks, bytes_read.get())
+    }
+
+    /// Follows the cue entries of `track` alone, as [`MkvIndex::read_sparse_blocks`] first
+    /// tries to: how many blocks they gave, or `None` when they sent the reader to the walk.
+    fn follow_cue_entries(file: &[u8], track: u64, start_ms: u64, end_ms: u64) -> Option<usize> {
+        let index = subtitle_index(file, track);
+        let sparse = SparseTrack {
+            number: track,
+            header_strip_bytes: Vec::new(),
+            zlib_compressed: false,
+        };
+        index
+            .read_sparse_blocks_by_cues(
+                &mut TrackedReader::with_capacity(8 * 1024, std::io::Cursor::new(file)),
+                &sparse,
+                start_ms,
+                end_ms,
+            )
+            .expect("no read error")
+            .map(|blocks| blocks.len())
+    }
+
+    const SUB_WINDOWS: [(u64, u64); 8] = [
+        (0, u64::MAX),
+        (0, 5_000),
+        (4_100, 9_100),
+        (4_101, 9_100),
+        (6_100, 6_101),
+        (12_000, 13_000),
+        (29_000, 40_000),
+        (50_000, 60_000),
+    ];
+
+    fn assert_same_as_the_walk(film: &[u8], what: &str) {
+        for track in [2, 3] {
+            for (start, end) in SUB_WINDOWS {
+                let (walked, _) = read_subtitles(film, false, track, start, end);
+                let (read, _) = read_subtitles(film, true, track, start, end);
+                assert_eq!(read, walked, "{what}, track {track}, {start}..{end}");
+            }
+        }
+    }
+
+    /// The lines read through the file's cue entries are the very ones found by walking
+    /// every block, in the same order, for both tracks and every window, and reading them
+    /// no longer goes through the picture.
+    #[test]
+    fn subtitle_blocks_reached_by_their_cue_entries_match_the_walk() {
+        let film = subtitle_film(SubtitleCues::PerBlock);
+        assert_same_as_the_walk(&film, "one entry per block");
+
+        assert_eq!(follow_cue_entries(&film, 2, 0, u64::MAX), Some(25));
+        assert_eq!(follow_cue_entries(&film, 3, 0, u64::MAX), Some(10));
+        assert_eq!(follow_cue_entries(&film, 2, 50_000, 60_000), Some(0));
+        let (all, jumped_bytes) = read_subtitles(&film, true, 2, 0, u64::MAX);
+        assert_eq!(all.len(), 25);
+        assert_eq!(
+            all[0],
+            (100_000_000, Some(800_000_000), b"line 0.0".to_vec())
+        );
+        assert_eq!(
+            all[1],
+            (100_000_000, Some(801_000_000), b"line 0.1".to_vec())
+        );
+        let (_, walked_bytes) = read_subtitles(&film, false, 2, 0, u64::MAX);
+        assert!(
+            walked_bytes > SUB_CLUSTERS * 2 * SUB_VIDEO_FRAME_BYTES as u64 * 9 / 10,
+            "the walk read {walked_bytes} bytes"
+        );
+        assert!(
+            jumped_bytes < 25 * 2 * 8 * 1024,
+            "read {jumped_bytes} bytes for 25 lines of text"
+        );
+
+        // The entries of the asked track only, and only for the subtitle readers: every
+        // other index stays as small as before.
+        let index = subtitle_index(&film, 2);
+        assert_eq!(index.subtitle_cue_count(), 25);
+        assert!(index.jumps_to_subtitle_blocks(2));
+        assert!(!index.jumps_to_subtitle_blocks(3));
+        assert!(!index.jumps_to_subtitle_blocks(1));
+        assert_eq!(subtitle_index(&film, 3).subtitle_cue_count(), 10);
+        let size = film.len() as u64;
+        let plain = MkvIndex::parse(&mut std::io::Cursor::new(&film), size).expect("index");
+        assert_eq!(plain.subtitle_cue_count(), 0);
+        assert_eq!(plain.cues, index.cues);
+        assert_eq!(plain.duration_ms, index.duration_ms);
+    }
+
+    /// A line that starts just before the cluster that holds it belongs to the window of
+    /// its own time. Read by one-second windows, every line of the track comes out once.
+    #[test]
+    fn a_subtitle_line_placed_before_its_cluster_time_is_found_in_its_window() {
+        let film = subtitle_film(SubtitleCues::PerBlock);
+        let (early, _) = read_subtitles(&film, true, 3, 2_000, 3_000);
+        assert_eq!(early, [(2_960_000_000, None, b"early 3".to_vec())]);
+        let (after, _) = read_subtitles(&film, true, 3, 3_000, 4_000);
+        assert!(after.is_empty());
+
+        let (whole, _) = read_subtitles(&film, false, 3, 0, u64::MAX);
+        assert_eq!(whole.len(), 10);
+        let mut by_windows = Vec::new();
+        for second in 0..SUB_CLUSTERS {
+            let (blocks, _) = read_subtitles(&film, true, 3, second * 1000, (second + 1) * 1000);
+            by_windows.extend(blocks);
+        }
+        assert_eq!(by_windows, whole);
+    }
+
+    /// The cue entries are used only when they can be taken as the list of the track's
+    /// blocks. In every other file the lines still come out, by walking.
+    #[test]
+    fn subtitle_cue_entries_that_cannot_be_trusted_leave_the_track_to_the_walk() {
+        // Matroska does not ask a muxer to index every block: only the muxers known to
+        // do it are believed.
+        let other = subtitle_film(SubtitleCues::PerBlockOtherMuxer);
+        assert_eq!(subtitle_index(&other, 2).subtitle_cue_count(), 0);
+        assert_eq!(subtitle_index(&other, 3).subtitle_cue_count(), 0);
+        assert_same_as_the_walk(&other, "another muxer");
+        assert!(indexes_every_subtitle_block(
+            "libebml v1.3.5 + libmatroska v1.4.8"
+        ));
+        assert!(indexes_every_subtitle_block("Lavf61.7.100"));
+        assert!(!indexes_every_subtitle_block(
+            "libebml2 v0.21.3 + libmatroska2 v0.22.3"
+        ));
+        assert!(!indexes_every_subtitle_block("libmakemkv v1.17.7"));
+
+        // No entry at all for the subtitles.
+        let absent = subtitle_film(SubtitleCues::Absent);
+        assert_eq!(subtitle_index(&absent, 2).subtitle_cue_count(), 0);
+        assert_same_as_the_walk(&absent, "no entry");
+
+        // No place in the cluster: nowhere to jump. The other track keeps its entries.
+        let no_position = subtitle_film(SubtitleCues::NoPosition);
+        assert_eq!(subtitle_index(&no_position, 2).subtitle_cue_count(), 0);
+        assert_eq!(subtitle_index(&no_position, 3).subtitle_cue_count(), 10);
+        assert_same_as_the_walk(&no_position, "no position");
+
+        // An entry that names a cluster outside the file: the list is not the file's.
+        let outside = subtitle_film(SubtitleCues::OutsideSegment);
+        assert_eq!(subtitle_index(&outside, 2).subtitle_cue_count(), 0);
+        assert_eq!(subtitle_index(&outside, 3).subtitle_cue_count(), 10);
+        assert_same_as_the_walk(&outside, "an entry outside the file");
+
+        // Half a list of entries would silently lose the second half of the film.
+        let damaged = subtitle_film(SubtitleCues::Damaged);
+        let index = subtitle_index(&damaged, 2);
+        assert!(!index.cues.is_empty());
+        assert_eq!(index.subtitle_cue_count(), 0);
+        assert_same_as_the_walk(&damaged, "damaged list");
+
+        // The same with an element that has no place in the list.
+        let strange = subtitle_film(SubtitleCues::StrangeChild);
+        let index = subtitle_index(&strange, 2);
+        assert!(!index.cues.is_empty());
+        assert_eq!(index.subtitle_cue_count(), 0);
+        assert_same_as_the_walk(&strange, "strange child");
+
+        // Entries kept, then found out when followed: one that leads to another track's
+        // block, one that carries another time than its block, a line written right behind
+        // another without an entry of its own, two entries for one place.
+        for (style, what) in [
+            (SubtitleCues::Wrong, "wrong place"),
+            (SubtitleCues::WrongTime, "wrong time"),
+            (SubtitleCues::FirstOfRun, "first of a run only"),
+            (SubtitleCues::SamePlaceTwice, "same place twice"),
+        ] {
+            let film = subtitle_film(style);
+            assert!(
+                subtitle_index(&film, 2).jumps_to_subtitle_blocks(2),
+                "{what}"
+            );
+            assert_eq!(follow_cue_entries(&film, 2, 0, u64::MAX), None, "{what}");
+            // The other track of the same file is in order.
+            assert_eq!(
+                follow_cue_entries(&film, 3, 0, u64::MAX),
+                Some(10),
+                "{what}"
+            );
+            let (walked, _) = read_subtitles(&film, false, 2, 0, u64::MAX);
+            let (read, _) = read_subtitles(&film, true, 2, 0, u64::MAX);
+            assert_eq!(read, walked, "{what}");
+            assert_eq!(read.len(), 25, "{what}");
+        }
+        for style in [
+            SubtitleCues::Wrong,
+            SubtitleCues::FirstOfRun,
+            SubtitleCues::SamePlaceTwice,
+        ] {
+            assert_same_as_the_walk(&subtitle_film(style), "entries found out");
+        }
+    }
+
+    /// A line without an entry, written right behind a line that has one and starts before
+    /// the window: the entries of the window alone would not show it. The entry just before
+    /// the window is followed as well, and the line behind it sends the reader to the walk.
+    #[test]
+    fn a_subtitle_line_without_entry_behind_a_line_before_the_window_is_not_lost() {
+        let film = subtitle_film(SubtitleCues::LateNeighbour);
+        assert!(subtitle_index(&film, 2).jumps_to_subtitle_blocks(2));
+        // Cluster 0 holds "line 0.0" at 100 ms, with an entry, and right behind it
+        // "line 0.1" at 600 ms, without one.
+        for (start, end) in [(600, 601), (600, 5_000), (200, 1_000), (0, u64::MAX)] {
+            assert_eq!(
+                follow_cue_entries(&film, 2, start, end),
+                None,
+                "{start}..{end}"
+            );
+        }
+        let (walked, _) = read_subtitles(&film, false, 2, 600, 601);
+        let (read, _) = read_subtitles(&film, true, 2, 600, 601);
+        assert_eq!(walked.len(), 1);
+        assert_eq!(walked[0].2, b"line 0.1");
+        assert_eq!(read, walked);
+        assert_same_as_the_walk(&film, "a late line without entry");
+
+        // In a file in order, the entry before the window costs one more small read and
+        // changes nothing to what comes out.
+        let film = subtitle_film(SubtitleCues::PerBlock);
+        assert_eq!(follow_cue_entries(&film, 2, 600, 601), Some(0));
+        assert_eq!(follow_cue_entries(&film, 2, 1_000, 2_000), Some(1));
+    }
+
+    /// A file cannot make the reader read the same block again and again: an entry that
+    /// does not lie after the block read before it ends the jumps.
+    #[test]
+    fn subtitle_cue_entries_never_read_a_block_twice() {
+        let film = subtitle_film(SubtitleCues::ManyRoadsToOneBlock);
+        assert_eq!(
+            subtitle_index(&film, 2).subtitle_cue_count() as u64,
+            25 + SUB_MADE_UP_CLUSTERS
+        );
+        assert_eq!(follow_cue_entries(&film, 2, 0, u64::MAX), None);
+        let (walked, walked_bytes) = read_subtitles(&film, false, 2, 0, u64::MAX);
+        let (read, read_bytes) = read_subtitles(&film, true, 2, 0, u64::MAX);
+        assert_eq!(walked.len(), 25);
+        assert_eq!(read, walked);
+        assert!(
+            read_bytes < walked_bytes + 64 * 1024,
+            "read {read_bytes} bytes, the walk alone {walked_bytes}"
+        );
+        assert_same_as_the_walk(&film, "many roads to one block");
     }
 
     #[test]

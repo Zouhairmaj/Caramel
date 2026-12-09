@@ -28,7 +28,7 @@ export function DolbyAtmosLogo({ className = 'h-4 w-[113px]' }: { className?: st
   );
 }
 
-export function ResolutionBox({ resolution }: { resolution: Resolution }) {
+export function ResolutionBox({ resolution }: { resolution: Resolution | string }) {
   return (
     <span className="inline-flex h-[22px] items-center rounded-[5px] border-[1.5px] border-white/85 px-[7px] text-[12px] font-bold tracking-[0.04em] text-white">
       {resolution}
@@ -38,18 +38,21 @@ export function ResolutionBox({ resolution }: { resolution: Resolution }) {
 
 export function FormatStrip({
   resolution,
+  resolutionLabel,
   hdr,
   audio,
   extraText,
 }: {
   resolution: Resolution;
+  /** Shown instead of `resolution`, e.g. a series' `1080p–4K` range. */
+  resolutionLabel?: string;
   hdr: HdrFormat;
   audio: AudioFormat;
   extraText?: string;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-[14px]">
-      <ResolutionBox resolution={resolution} />
+      <ResolutionBox resolution={resolutionLabel ?? resolution} />
 
       {hdr !== 'SDR' && (
         <>
@@ -75,52 +78,6 @@ export function FormatStrip({
           <span className="text-[13px] text-white/70">{extraText}</span>
         </>
       )}
-    </div>
-  );
-}
-
-export function RatingsStrip({
-  critics,
-  audience,
-  imdb,
-  metacritic,
-}: {
-  critics: number;
-  audience: number;
-  imdb: string;
-  metacritic: number;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-5 text-[13px] font-semibold text-white">
-      {/* Critics / Rotten Tomatoes */}
-      <span className="inline-flex items-center gap-[7px]">
-        <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-[#FA320A] text-[9px] font-extrabold text-white">
-          🍅
-        </span>
-        <span>{critics}%</span>
-      </span>
-
-      {/* Audience */}
-      <span className="inline-flex items-center gap-[7px]">
-        <span className="inline-flex h-4 w-4 items-center justify-center text-[12px]">🍿</span>
-        <span>{audience}%</span>
-      </span>
-
-      {/* IMDb */}
-      <span className="inline-flex items-center gap-[7px]">
-        <span className="inline-flex h-[20px] items-center rounded-[4px] bg-[#F5C518] px-1.5 text-[11px] font-extrabold tracking-tight text-[#0A0A0B]">
-          IMDb
-        </span>
-        <span>{imdb}</span>
-      </span>
-
-      {/* Metacritic */}
-      <span className="inline-flex items-center gap-[7px]">
-        <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[#FFCC34] bg-[#0A0A0B] text-[10px] font-extrabold text-[#FFCC34]">
-          m
-        </span>
-        <span>{metacritic}</span>
-      </span>
     </div>
   );
 }

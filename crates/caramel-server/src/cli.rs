@@ -70,6 +70,8 @@ impl CliArgs {
         while let Some(arg) = iter.next() {
             match arg.as_str() {
                 "--tray" => parsed.tray = true,
+                // Older macOS versions pass a process serial number to apps opened from the Finder.
+                psn if psn.starts_with("-psn_") => {}
                 "--version" | "-V" => parsed.show_version = true,
                 "--help" | "-h" => parsed.show_help = true,
                 "--config" | "-c" => {
@@ -134,6 +136,12 @@ fn parse_port(raw: &str) -> Result<u16, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_finder_process_serial_number() {
+        let args = CliArgs::parse_from(["-psn_0_12345"], None).expect("parse psn");
+        assert!(!args.tray);
+    }
 
     #[test]
     fn parses_empty_args_with_defaults() {

@@ -1,18 +1,97 @@
 //! Playback capability rules shared by the HLS endpoints and the media DTOs.
 //!
-//! The HLS remuxer (`caramel-streamer`) copies streams into CMAF/fMP4 without
-//! video transcoding, and decodes AC-3, E-AC-3, DTS, and Dolby TrueHD audio to
+//! The HLS remuxer (`caramel-streamer`) copies streams (H.264, HEVC, AV1, VP9) into
+//! CMAF/fMP4, re-encodes the video as H.264 only when a player asks for it (`?video=h264`,
+//! `CAR-18`), and decodes AC-3, E-AC-3, DTS, and Dolby TrueHD audio to
 //! Opus 5.1 (or Night Mode 2.0) in pure Rust when browsers cannot decode them.
 
 use caramel_core::{MediaFile, MediaTrack, TrackKind};
 
-/// Returns `true` if `codec` (canonical probe name) can be remuxed into HLS/fMP4 video.
+/// Returns `true` if `codec` (canonical probe name) can be remuxed into HLS/fMP4 video:
+/// H.264, HEVC, AV1 and VP9 are copied untouched (`avc1`, `hvc1`, `av01`, `vp09`).
 #[must_use]
 pub fn is_hls_video_codec(codec: &str) -> bool {
+    is_universal_video_codec(codec)
+        || matches!(
+            codec.to_ascii_lowercase().as_str(),
+            "av1" | "av01" | "vp9" | "vp09"
+        )
+}
+
+/// Returns `true` for H.264 and HEVC, the video codecs (almost) every player decodes. AV1 and
+/// VP9 remux too, but older TVs, Apple devices before the M3/A17 and some browsers cannot
+/// decode them, so a version in H.264 / HEVC is preferred when a film has both.
+#[must_use]
+pub fn is_universal_video_codec(codec: &str) -> bool {
     matches!(
         codec.to_ascii_lowercase().as_str(),
         "h264" | "avc" | "avc1" | "hevc" | "h265"
     )
+}
+
+/// Returns `true` if the server can decode `codec` (canonical probe name) and encode it again as
+/// 8-bit H.264 for a player that cannot decode it (`CAR-18`): H.264 (10-bit), HEVC, AV1, VP9 and
+/// MPEG-2 (DVD). MPEG-4 Part 2 (DivX/Xvid), VC-1 and VP8 cannot be decoded yet.
+#[must_use]
+pub fn is_transcodable_video_codec(codec: &str) -> bool {
+    is_hls_video_codec(codec)
+        || matches!(
+            codec.to_ascii_lowercase().as_str(),
+            "mpeg2video" | "mpeg2" | "mpeg1video"
+        )
+}
+
+/// The video track a fallback transcode (`?video=h264`) works on, like the streamer picks it:
+/// the default track the decoders know, else the first one.
+#[must_use]
+pub fn transcode_video_track<'a>(
+    tracks: impl IntoIterator<Item = &'a MediaTrack> + Clone,
+    mp4: bool,
+) -> Option<&'a MediaTrack> {
+    let usable =
+        |t: &&MediaTrack| t.kind == TrackKind::Video && is_transcodable_video_codec(&t.codec);
+    if mp4 {
+        // The MP4 reader keeps one video track only, whatever its default flag says: the
+        // first one HLS can carry as is, else the first (`Mp4Index::open`).
+        let video = |t: &&MediaTrack| t.kind == TrackKind::Video;
+        return tracks
+            .clone()
+            .into_iter()
+            .find(|t| video(t) && is_hls_video_codec(&t.codec))
+            .or_else(|| tracks.into_iter().find(video))
+            .filter(usable);
+    }
+    tracks
+        .clone()
+        .into_iter()
+        .find(|t| t.is_default && usable(t))
+        .or_else(|| tracks.into_iter().find(usable))
+}
+
+/// Why this server must not transcode `track`, in words for the player; `None` when it may.
+///
+/// - Dolby Vision Profile 5 (IPT colours, no HDR10 base): the picture would come out wrong.
+/// - Taller than `max_source_height` (1088 lines on ARM boards and NAS, see
+///   `caramel_streamer::remux::video_transcode::max_source_height`): the decoder's 4K
+///   reference pictures do not fit in the RAM of a small NAS, which would kill the server.
+///
+/// The media DTO uses it to offer `transcodeUrl` or not, and the HLS routes to refuse a
+/// `?video=h264` typed by hand or sent by a client that ignores the DTO.
+#[must_use]
+pub fn video_transcode_refusal(
+    track: &MediaTrack,
+    max_source_height: Option<u32>,
+) -> Option<&'static str> {
+    if track.dv_profile == Some(5) {
+        return Some("Dolby Vision Profile 5 video cannot be converted");
+    }
+    let too_tall = max_source_height
+        .zip(track.height)
+        .is_some_and(|(max, height)| i64::from(height) > i64::from(max));
+    if too_tall {
+        return Some("this video is too big to convert on this machine (1080p at most)");
+    }
+    None
 }
 
 /// Returns `true` if `codec` (canonical probe name) can be copied directly into fMP4/HLS
@@ -136,19 +215,52 @@ pub fn night_mode_display_title(language: Option<&str>) -> String {
     format!("{lang} — Mode Nuit (2.0)")
 }
 
-/// Ranks how well a file plays through HLS: playable video counts most, then playable
-/// audio, and a Matroska file (the only container the remuxer reads) breaks ties.
-fn hls_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
-    let mut video = false;
-    let mut audio = false;
+/// Returns `true` for audio that browsers and Jellyfin apps decode themselves inside an MP4
+/// played directly (no server work): AAC, MP3, Opus and FLAC.
+#[must_use]
+pub fn is_direct_play_audio_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "aac" | "mp4a" | "mp3" | ".mp3" | "opus" | "flac"
+    )
+}
+
+/// Ranks how well a file plays: playable video counts most (H.264 / HEVC above AV1 / VP9,
+/// which fewer devices decode), then playable audio, and a Matroska file (usually the
+/// fuller version: more tracks, the remuxer reads it best) breaks ties.
+///
+/// A Matroska file goes through the HLS remuxer, so it is judged by what the remuxer
+/// carries. An MP4 plays directly (CAR-35): its audio counts when players decode it
+/// themselves (MP3, Opus, FLAC), but less than audio the HLS remux also carries (AAC,
+/// AC-3, E-AC-3, DTS, TrueHD), which keeps its sound in a video conversion, in Jellyfin
+/// remuxes and on players without Opus.
+fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
+    let mp4 = is_mp4_container(file);
+    let mut video = 0u8;
+    // 2: the remuxer carries it (and so do players), 1: only players decode it, 0: none.
+    let mut audio = 0u8;
     for track in tracks.iter().filter(|t| t.media_file_id == file.id) {
         match track.kind {
-            TrackKind::Video => video |= is_hls_video_codec(&track.codec),
-            TrackKind::Audio => audio |= is_hls_audio_codec(&track.codec),
+            TrackKind::Video => {
+                let score = if is_universal_video_codec(&track.codec) {
+                    2
+                } else {
+                    u8::from(is_hls_video_codec(&track.codec))
+                };
+                video = video.max(score);
+            }
+            TrackKind::Audio => {
+                let score = if is_hls_audio_codec(&track.codec) {
+                    2
+                } else {
+                    u8::from(mp4 && is_direct_play_audio_codec(&track.codec))
+                };
+                audio = audio.max(score);
+            }
             TrackKind::Subtitle => {}
         }
     }
-    u8::from(video) * 4 + u8::from(audio) * 2 + u8::from(is_hls_container(file))
+    video * 8 + audio * 2 + u8::from(is_hls_container(file))
 }
 
 /// The audio track the HLS remuxer carries for a file, chosen as the remuxer chooses it: the
@@ -173,10 +285,10 @@ pub fn hls_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&Me
 }
 
 /// Picks the file to play for a media item that has several versions: the first file
-/// (in scan order) with the best HLS rank, so a version with a remuxable audio track
-/// wins over one that only carries DTS-HD MA or TrueHD, and Matroska wins between
-/// equals. Used by the HLS, Direct Play and DTO paths so they all describe and serve
-/// the same file.
+/// (in scan order) with the best rank ([`playback_rank`]), so a version with playable
+/// audio wins over one whose sound no player gets, and Matroska wins between equals.
+/// Used by the HLS, Direct Play and DTO paths so they all describe and serve the same
+/// file.
 #[must_use]
 pub fn preferred_playback_file<'a>(
     files: &'a [MediaFile],
@@ -184,7 +296,7 @@ pub fn preferred_playback_file<'a>(
 ) -> Option<&'a MediaFile> {
     let mut best: Option<(&MediaFile, u8)> = None;
     for file in files {
-        let rank = hls_rank(file, tracks);
+        let rank = playback_rank(file, tracks);
         if best.is_none_or(|(_, best_rank)| rank > best_rank) {
             best = Some((file, rank));
         }
@@ -233,6 +345,140 @@ mod tests {
             atmos: false,
             external_path: None,
         }
+    }
+
+    #[test]
+    fn transcode_is_refused_for_dolby_vision_5_and_for_4k_on_small_machines() {
+        let f = file("/m/film.mkv");
+        let nas = Some(1088);
+        let mut video = track(&f, TrackKind::Video, "hevc");
+        video.height = Some(1080);
+        assert_eq!(video_transcode_refusal(&video, nas), None);
+        // 1920x1088 is how some encoders store 1080p.
+        video.height = Some(1088);
+        assert_eq!(video_transcode_refusal(&video, nas), None);
+        video.height = Some(2160);
+        assert!(video_transcode_refusal(&video, nas).is_some());
+        // A desktop-class machine has no limit.
+        assert_eq!(video_transcode_refusal(&video, None), None);
+        // Unknown height: the streamer checks the decoded picture itself.
+        video.height = None;
+        assert_eq!(video_transcode_refusal(&video, nas), None);
+        video.dv_profile = Some(5);
+        assert!(video_transcode_refusal(&video, None).is_some());
+        video.dv_profile = Some(8);
+        assert_eq!(video_transcode_refusal(&video, None), None);
+    }
+
+    #[test]
+    fn transcode_picks_the_default_decodable_video_track() {
+        let f = file("/m/film.mkv");
+        let mut cover = track(&f, TrackKind::Video, "mjpeg");
+        cover.is_default = true;
+        let mut first = track(&f, TrackKind::Video, "mpeg2video");
+        first.is_default = false;
+        let mut main = track(&f, TrackKind::Video, "hevc");
+        main.is_default = true;
+        let audio = track(&f, TrackKind::Audio, "ac3");
+        let tracks = vec![cover.clone(), first.clone(), main.clone(), audio];
+        assert_eq!(
+            transcode_video_track(&tracks, false).map(|t| t.id),
+            Some(main.id)
+        );
+        let tracks = vec![cover, first.clone()];
+        assert_eq!(
+            transcode_video_track(&tracks, false).map(|t| t.id),
+            Some(first.id)
+        );
+    }
+
+    #[test]
+    fn transcode_follows_the_mp4_reader_which_keeps_the_first_video_track() {
+        let f = file("/m/film.mp4");
+        let mut sdr = track(&f, TrackKind::Video, "hevc");
+        sdr.is_default = false;
+        let mut dolby = track(&f, TrackKind::Video, "hevc");
+        dolby.is_default = true;
+        dolby.dv_profile = Some(5);
+        // MP4: the first track is the one read, default or not. Matroska: the default one.
+        let tracks = vec![sdr.clone(), dolby.clone()];
+        assert_eq!(
+            transcode_video_track(&tracks, true).map(|t| t.id),
+            Some(sdr.id)
+        );
+        assert_eq!(
+            transcode_video_track(&tracks, false).map(|t| t.id),
+            Some(dolby.id)
+        );
+        let tracks = vec![dolby.clone(), sdr];
+        assert_eq!(
+            transcode_video_track(&tracks, true).map(|t| t.id),
+            Some(dolby.id)
+        );
+        // A first track HLS cannot carry gives way to one it can, as in the reader.
+        let old = track(&f, TrackKind::Video, "mpeg2video");
+        let main = track(&f, TrackKind::Video, "h264");
+        let tracks = vec![old, main.clone()];
+        assert_eq!(
+            transcode_video_track(&tracks, true).map(|t| t.id),
+            Some(main.id)
+        );
+    }
+
+    #[test]
+    fn mp4_with_direct_play_audio_is_not_judged_by_the_remuxer() {
+        // MP3 / Opus / FLAC in an MP4 play directly: the MP4 beats a Matroska whose only
+        // sound no player gets (before, the MP4 counted as silent and the Matroska won).
+        for codec in ["mp3", "opus", "flac"] {
+            let mkv = file("/m/a.mkv");
+            let mp4 = file("/m/b.mp4");
+            let tracks = vec![
+                track(&mkv, TrackKind::Video, "h264"),
+                track(&mkv, TrackKind::Audio, "wma"),
+                track(&mp4, TrackKind::Video, "h264"),
+                track(&mp4, TrackKind::Audio, codec),
+            ];
+            let files = [mkv, mp4];
+            assert_eq!(
+                preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+                Some("/m/b.mp4"),
+                "{codec}"
+            );
+        }
+    }
+
+    #[test]
+    fn mp4_with_audio_the_remuxer_carries_beats_one_with_opus_only() {
+        let opus = file("/m/a.mp4");
+        let aac = file("/m/b.mp4");
+        let tracks = vec![
+            track(&opus, TrackKind::Video, "h264"),
+            track(&opus, TrackKind::Audio, "opus"),
+            track(&aac, TrackKind::Video, "h264"),
+            track(&aac, TrackKind::Audio, "aac"),
+        ];
+        let files = [opus, aac];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/b.mp4")
+        );
+    }
+
+    #[test]
+    fn matroska_still_wins_between_equals() {
+        let mp4 = file("/m/a.mp4");
+        let mkv = file("/m/b.mkv");
+        let tracks = vec![
+            track(&mp4, TrackKind::Video, "hevc"),
+            track(&mp4, TrackKind::Audio, "opus"),
+            track(&mkv, TrackKind::Video, "hevc"),
+            track(&mkv, TrackKind::Audio, "eac3"),
+        ];
+        let files = [mp4, mkv];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/b.mkv")
+        );
     }
 
     #[test]
@@ -293,6 +539,23 @@ mod tests {
         let mkv = file("/m/a.mkv");
         let mp4 = file("/m/b.mp4");
         let tracks = vec![
+            track(&mkv, TrackKind::Video, "mpeg2video"),
+            track(&mkv, TrackKind::Audio, "aac"),
+            track(&mp4, TrackKind::Video, "h264"),
+            track(&mp4, TrackKind::Audio, "aac"),
+        ];
+        let files = [mkv, mp4];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/b.mp4")
+        );
+    }
+
+    #[test]
+    fn prefers_h264_over_av1_when_a_film_has_both() {
+        let mkv = file("/m/a.mkv");
+        let mp4 = file("/m/b.mp4");
+        let tracks = vec![
             track(&mkv, TrackKind::Video, "av1"),
             track(&mkv, TrackKind::Audio, "aac"),
             track(&mp4, TrackKind::Video, "h264"),
@@ -333,7 +596,12 @@ mod tests {
         assert!(is_hls_audio_codec("mlp"));
         assert!(!is_hls_audio_codec("wma"));
         assert!(is_hls_video_codec("hevc"));
-        assert!(!is_hls_video_codec("av1"));
+        assert!(is_hls_video_codec("av1"));
+        assert!(is_hls_video_codec("vp9"));
+        assert!(!is_hls_video_codec("mpeg2video"));
+        assert!(!is_hls_video_codec("vc1"));
+        assert!(is_universal_video_codec("h264"));
+        assert!(!is_universal_video_codec("av1"));
 
         for codec in [
             "ac3",

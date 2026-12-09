@@ -323,6 +323,7 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                                 ]
                             },
                             "vote_average": 8.4,
+                            "vote_count": 37200,
                             "poster_path": "/interstellar_poster.jpg",
                             "backdrop_path": "/interstellar_backdrop.png",
                             "images": {
@@ -552,6 +553,9 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
     assert_eq!(resolved.tmdb_id, Some(157_336));
     assert_eq!(resolved.imdb_id.as_deref(), Some("tt0816692"));
     assert_eq!(resolved.runtime_seconds, Some(169 * 60));
+    // TMDB score comes with its own vote count (shown as « on TMDB · 37.2K votes »).
+    assert_eq!(resolved.rating, Some(8.4));
+    assert_eq!(resolved.rating_votes, Some(37_200));
 
     // Genres by TMDB id: the same English names whatever the answer's language.
     // Movie keywords come as {"keywords": [...]}: the Space theme follows the genres.
@@ -605,6 +609,7 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
         r#"<movie>
   <title>Interstellar (Custom Local Title)</title>
   <tmdbid>157336</tmdbid>
+  <rating>7.0</rating>
 </movie>"#,
     )
     .expect("write local nfo");
@@ -631,6 +636,9 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
     assert_eq!(movie.source, MetadataSource::Merged);
     // Local title wins over TMDB title.
     assert_eq!(movie.title, "Interstellar (Custom Local Title)");
+    // A local .nfo score wins, and TMDB's vote count must not be attached to it.
+    assert_eq!(movie.rating, Some(7.0));
+    assert_eq!(movie.rating_votes, None);
     // Missing overview & tagline are enriched from TMDB.
     assert_eq!(
         movie.tagline.as_deref(),
@@ -813,4 +821,39 @@ fn nfo_genres_are_read_from_the_root_only_and_normalized() {
         meta.genres,
         ["Science Fiction", "Fantasy", "Action", "Adventure", "Drama"]
     );
+}
+
+#[tokio::test]
+async fn a_client_stops_calling_tmdb_once_its_off_switch_exists() {
+    let (base, image_hits) = start_mock_tmdb().await;
+    let dir = TempDir::new().expect("temp dir");
+    let flag = dir.path().join(".tmdb_disabled");
+    let client = TmdbClient::new(
+        TmdbConfig::new("test-key")
+            .with_base_url(format!("{base}/3"))
+            .with_image_base_url(format!("{base}/t/p"))
+            .with_min_request_interval(Duration::ZERO)
+            .with_off_switch(&flag),
+    )
+    .expect("create TMDB client");
+
+    client
+        .download_image("/poster.jpg", "w500")
+        .await
+        .expect("on: the picture is fetched");
+    let hits = image_hits.load(Ordering::SeqCst);
+
+    // Turned off while the client is alive: nothing more leaves, JSON or picture.
+    fs::write(&flag, b"").expect("write flag");
+    assert!(client.download_image("/poster.jpg", "w500").await.is_err());
+    assert!(
+        client
+            .search_movie("Interstellar", Some(2014))
+            .await
+            .is_err()
+    );
+    assert_eq!(image_hits.load(Ordering::SeqCst), hits);
+
+    fs::remove_file(&flag).expect("remove flag");
+    assert!(client.download_image("/poster.jpg", "w500").await.is_ok());
 }

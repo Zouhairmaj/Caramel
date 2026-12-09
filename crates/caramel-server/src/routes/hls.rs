@@ -19,13 +19,19 @@ use caramel_streamer::remux::hls::{
     HlsOptions, HlsSession, MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_media_session,
     serve_hls_segment_session,
 };
+use caramel_streamer::remux::video_transcode::{
+    VideoTranscodeTarget, max_source_height, transcode_turn,
+};
 use caramel_streamer::resolve_safe_media_path;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::OptionalAuthUser;
 use crate::error::{ApiError, ApiResult};
-use crate::playback::{night_mode_display_title, preferred_playback_file};
+use crate::playback::{
+    is_mp4_container, night_mode_display_title, preferred_playback_file, transcode_video_track,
+    video_transcode_refusal,
+};
 use crate::state::{AppState, DvHlsMode, HlsSessionKey};
 
 /// Query parameters shared by every HLS endpoint.
@@ -60,6 +66,28 @@ pub struct HlsQuery {
     /// for TVs / soundbars that support `dts` without `dtshd` (`CAR-88`).
     #[serde(default)]
     dts_core: Option<String>,
+    /// `h264`: decode the video and encode it again as 8-bit H.264 (`CAR-18`) for players that
+    /// cannot decode the source codec (MPEG-2, 10-bit H.264, HEVC, AV1, VP9).
+    #[serde(default)]
+    video: Option<String>,
+}
+
+/// Query parameter that turns fallback video transcoding on.
+pub(crate) const VIDEO_TRANSCODE_QUERY: &str = "video=h264";
+
+/// Size budget of fallback video transcoding: `CARAMEL_TRANSCODE_MAX_HEIGHT` (240 to 2160),
+/// else 720p on a desktop-class CPU and 480p on ARM boards and NAS.
+pub(crate) fn video_transcode_target() -> VideoTranscodeTarget {
+    static TARGET: std::sync::OnceLock<VideoTranscodeTarget> = std::sync::OnceLock::new();
+    *TARGET.get_or_init(|| {
+        std::env::var("CARAMEL_TRANSCODE_MAX_HEIGHT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|h| (240..=2160).contains(h))
+            .map_or_else(VideoTranscodeTarget::default, |max_height| {
+                VideoTranscodeTarget { max_height }
+            })
+    })
 }
 
 pub(crate) fn is_truthy_query(value: Option<&str>) -> bool {
@@ -92,6 +120,12 @@ impl HlsQuery {
 
     fn dts_core_passthrough(&self) -> bool {
         is_truthy_query(self.dts_core.as_deref())
+    }
+
+    fn video_transcode(&self) -> bool {
+        self.video
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("h264"))
     }
 }
 
@@ -194,6 +228,7 @@ pub async fn hls_master(
         query.audio_track,
         dv_mode,
         dts_core,
+        query.video_transcode(),
     )
     .await?;
     // The master playlist is fetched once per playback (a HEAD probe is not one).
@@ -207,6 +242,7 @@ pub async fn hls_master(
             audio_track = ?query.audio_track,
             dv_mode = ?dv_mode,
             dts_core,
+            video_h264 = query.video_transcode(),
             "playback start"
         );
     }
@@ -232,6 +268,9 @@ pub async fn hls_master(
     if let Some(param) = audio_output_codec.query_param() {
         playlist = append_playlist_query_param(playlist, param);
     }
+    if query.video_transcode() {
+        playlist = append_playlist_query_param(playlist, VIDEO_TRANSCODE_QUERY);
+    }
     Ok(playlist_response(playlist))
 }
 
@@ -252,12 +291,18 @@ pub async fn hls_media(
         query.audio_track,
         dv_mode,
         query.dts_core_passthrough(),
+        query.video_transcode(),
     )
     .await?;
     let extra_track = query.audio_track.map(|idx| format!("audio_track={idx}"));
     let extra_dv = dv_mode.query_param();
     let extra_audio_codec = audio_output_codec.query_param();
-    if extra_track.is_some() || extra_dv.is_some() || extra_audio_codec.is_some() {
+    let extra_video = query.video_transcode().then_some(VIDEO_TRANSCODE_QUERY);
+    if extra_track.is_some()
+        || extra_dv.is_some()
+        || extra_audio_codec.is_some()
+        || extra_video.is_some()
+    {
         let mut playlist = session.build_media_playlist("init.mp4", "");
         if let Some(param) = extra_track.as_deref() {
             playlist = append_playlist_query_param(playlist, param);
@@ -266,6 +311,9 @@ pub async fn hls_media(
             playlist = append_playlist_query_param(playlist, param);
         }
         if let Some(param) = extra_audio_codec {
+            playlist = append_playlist_query_param(playlist, param);
+        }
+        if let Some(param) = extra_video {
             playlist = append_playlist_query_param(playlist, param);
         }
         Ok(playlist_response(playlist))
@@ -289,6 +337,7 @@ pub async fn hls_init(
         query.audio_track,
         query.dv_mode(),
         query.dts_core_passthrough(),
+        query.video_transcode(),
     )
     .await?;
     serve_hls_init_session(session).await.map_err(map_hls_error)
@@ -310,6 +359,7 @@ pub async fn hls_segment(
         query.audio_track,
         query.dv_mode(),
         query.dts_core_passthrough(),
+        query.video_transcode(),
     )
     .await?;
     serve_hls_segment_session(session, segment_index)
@@ -339,6 +389,7 @@ pub(crate) async fn resolve_or_open_session(
     audio_track: Option<u32>,
     dv_mode: DvHlsMode,
     dts_core: bool,
+    video_transcode: bool,
 ) -> ApiResult<Arc<HlsSession>> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
     // For an item with several versions, play the one whose audio HLS can carry.
@@ -360,6 +411,15 @@ pub(crate) async fn resolve_or_open_session(
             (file, all_tracks)
         }
     };
+
+    // Refused here too, not only hidden from the media DTO: a 4K transcode on a 1 GB NAS
+    // would exhaust its memory, whoever asks for it (old client, hand-typed URL).
+    if video_transcode
+        && let Some(reason) = transcode_video_track(&tracks, is_mp4_container(&file))
+            .and_then(|t| video_transcode_refusal(t, max_source_height()))
+    {
+        return Err(ApiError::bad_request(reason));
+    }
 
     let item = state
         .db
@@ -443,6 +503,7 @@ pub(crate) async fn resolve_or_open_session(
         audio_track,
         dv_mode: effective_dv_mode,
         dts_core,
+        video_transcode,
     };
 
     {
@@ -461,6 +522,7 @@ pub(crate) async fn resolve_or_open_session(
         audio_track,
         hdr10plus_to_dv81,
         dts_core_passthrough: dts_core,
+        video_transcode: video_transcode.then(video_transcode_target),
         ..HlsOptions::default()
     };
     let modified_secs = metadata
@@ -483,8 +545,23 @@ pub(crate) async fn resolve_or_open_session(
     // big file is being indexed, the work still ends in the cache for its next try instead
     // of being thrown away and started again from zero.
     let sessions = Arc::clone(&state.hls_sessions);
+    // Opening a transcoding session decodes the first picture and sets an encoder up: it
+    // waits for the transcode turn like a segment does (one conversion at a time, the RAM
+    // of a NAS holds no more). The wait stays in the request: a player that gives up leaves
+    // the queue instead of opening a session nobody reads. Another request may have opened
+    // it meanwhile.
+    let turn = if video_transcode {
+        let turn = transcode_turn().await;
+        if let Some(session) = sessions.lock().await.get(&cache_key) {
+            return Ok(session);
+        }
+        Some(turn)
+    } else {
+        None
+    };
     tokio::spawn(async move {
         let opened = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
             HlsSession::open_with_options_and_cues(&safe_path, options, cached_cues.as_deref())
         })
         .await

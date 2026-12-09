@@ -16,6 +16,8 @@ pub mod auth;
 pub mod dto;
 mod extras;
 mod items;
+pub(crate) use extras::language_name;
+pub use items::Tv as TvSnapshot;
 mod playback;
 mod system;
 

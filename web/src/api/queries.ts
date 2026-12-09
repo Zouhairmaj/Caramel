@@ -6,6 +6,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { caramelApi } from './client';
+import { isUserScopedQuery } from './queryClient';
 import type {
   CreateLibraryPayload,
   CreateUserPayload,
@@ -21,6 +22,7 @@ export const queryKeys = {
   mediaList: (type?: MediaType) => ['media', 'list', type ?? 'all'] as const,
   mediaSearch: (query: string) => ['media', 'search', query] as const,
   mediaItem: (id: string) => ['media', 'item', id] as const,
+  mediaRelated: (id: string) => ['media', 'related', id] as const,
   mediaSegments: (id: string) => ['media', 'segments', id] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
@@ -60,7 +62,7 @@ export function useLogin() {
     onSuccess: (user) => {
       // Drop data cached for a previous account (progress, settings) before the new
       // user's views mount, so it never flashes; it refetches for this user.
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+      queryClient.removeQueries({ predicate: isUserScopedQuery });
       queryClient.setQueryData(queryKeys.session, user);
     },
   });
@@ -77,7 +79,7 @@ export function useLogout() {
       await queryClient.cancelQueries({ queryKey: queryKeys.session });
       queryClient.setQueryData(queryKeys.session, null);
       // Drop the previous user's progress and settings so they never flash for the next one.
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+      queryClient.removeQueries({ predicate: isUserScopedQuery });
     },
   });
 }
@@ -123,6 +125,15 @@ export function useMediaItem(id: string, enabled: boolean = true) {
     queryKey: queryKeys.mediaItem(id),
     queryFn: () => caramelApi.getMediaById(id),
     staleTime: 30_000,
+    enabled,
+  });
+}
+
+export function useRelatedMedia(id: string, enabled: boolean = true) {
+  return useQuery({
+    queryKey: queryKeys.mediaRelated(id),
+    queryFn: () => caramelApi.getRelatedMedia(id),
+    staleTime: 60_000,
     enabled,
   });
 }
@@ -280,6 +291,16 @@ export function useMediaSegments(id: string | undefined, enabled = true) {
     queryFn: () => caramelApi.getMediaSegments(id ?? ''),
     enabled: enabled && Boolean(id),
     staleTime: 10 * 60_000,
+  });
+}
+
+export function useSetTmdbEnabled() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => caramelApi.setTmdbEnabled(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
+    },
   });
 }
 

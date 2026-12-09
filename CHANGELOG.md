@@ -3,6 +3,158 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.0 bêta 6 — 2026-12-09 — Les séries retiennent vos langues, les fichiers déplacés gardent leur historique
+
+Un épisode démarre dans la langue audio et les sous-titres choisis en dernier dans sa série, un film déplacé ou renommé sur le disque garde « Vu » et sa reprise, et la lecture 4K demande beaucoup moins de mémoire.
+
+### Nouveautés
+
+- Langues par série : la langue audio et les sous-titres choisis dans un épisode servent aux épisodes suivants de la série, pour chaque compte, dans les apps Jellyfin (Infuse, Swiftfin, Android TV…). Le lecteur web retient les sous-titres, et le fait de les couper ; il lit encore la piste audio par défaut du fichier. Une piste choisie à la main, ou nommée dans l'adresse, l'emporte toujours. (#178)
+- Les fichiers déplacés ou renommés gardent leur historique : quand un film ou un épisode change de dossier, de bibliothèque ou de nom, les scans suivants lui rendent « Vu », l'endroit où vous vous étiez arrêté et ses collections. Seul un fichier de même taille et de même durée compte. (#173)
+
+### Améliorations
+
+- Des notes honnêtes : l'accueil et la fiche d'un film affichent la note de TMDB en étoiles, avec son nombre de votes (« 8.2 on TMDB · 29.7K votes »). Les pastilles Rotten Tomatoes, IMDb et Metacritic, qui n'étaient pas de vraies notes, disparaissent. Les bibliothèques existantes reçoivent le nombre de votes au scan suivant. (#183)
+- La lecture 4K demande beaucoup moins de mémoire : chaque morceau de vidéo est fabriqué une seule fois, à sa taille exacte, et les fichiers lus directement partent sans copies en trop. Sur un serveur de test, le pic de mémoire d'un film à 70 Mbit/s est passé de 81 Mo à 44 Mo. (#175)
+- Les sous-titres d'un MKV démarrent beaucoup plus vite la première fois : Caramel va droit aux lignes grâce à l'index du fichier au lieu de lire tout le film (sur 5 fichiers de test, 859 Mo lus sont devenus 2,3 Mo). Un fichier dont l'index semble incomplet est encore lu à l'ancienne. (#179)
+- Le menu Audio et sous-titres du lecteur web reste dans l'écran : une longue liste de pistes défile à l'intérieur. (#180)
+- Quand un film existe en MP4 et en MKV avec la même image, le MP4 compte désormais le son que les navigateurs lisent eux-mêmes (MP3, Opus, FLAC) : il n'est plus écarté au profit d'une version dont le son ne se lit pas. (#176)
+- Les vignettes d'aperçu des films retirés de vos bibliothèques sont supprimées, au démarrage et quand on survole la barre d'un autre film. (#177)
+
+### Corrections
+
+- Un scan lancé depuis la page web va au bout même si vous fermez ou rechargez l'onglet : avant, les titres suivants gardaient leur nom de fichier et aucune affiche. Un scan lancé depuis le menu Mac récupère aussi les affiches et les détails. (#181)
+- « Qui regarde » affiche une lecture au bout de 3 secondes au lieu de 15 à 20, et le menu Mac ouvert met sa ligne à jour aussitôt. (#181)
+- Infuse et les autres apps Jellyfin gardent la langue audio retenue pour la série quand elles reçoivent le flux converti. (#182)
+- Un fichier déplacé ne retrouve un historique que si sa taille (jamais 0) et sa durée correspondent : deux fichiers sans rapport de même taille ne se le partagent plus. (#182)
+
+### Sécurité
+
+- Les mises à jour de l'app Mac sont signées : l'app installe une mise à jour seulement si elle porte la signature de Caramel (faite avec une clé qui ne quitte jamais le Mac de publication), vient de GitHub en HTTPS et a un nom de fichier sûr. Un téléchargement interrompu est toujours supprimé. (#182)
+
+### Bon à savoir
+
+- Les chiffres de mémoire ont été mesurés sur un serveur de test, pas encore sur un NAS Synology.
+- Les langues sont retenues à partir de cette version : le premier épisode regardé les fixe.
+- L'historique est rendu par le scan qui suit le déplacement : il apparaît une fois les deux dossiers scannés.
+
+## 0.3.0 bêta 5 — 2026-12-09 — Plus rapide sur un petit NAS, et l'app Mac se met à jour toute seule
+
+Les pages et les apps TV répondent depuis la mémoire tant que rien ne change, les fichiers sont lus avec beaucoup moins d'appels au disque, et l'app Mac trouve et installe elle-même les nouvelles versions.
+
+### Nouveautés
+
+- Mises à jour de l'app : l'app Mac et Windows cherche une nouvelle version de Caramel au lancement, puis une fois par jour, et quand vous cliquez sur « Check for Updates… ». Sur Mac, « Update » la télécharge, la vérifie et redémarre Caramel en un clic. Sur Windows, le bouton ouvre la page de la version. Une bêta se voit proposer les bêtas et les stables, une stable seulement les stables. La vérification lit seulement la liste publique des versions sur GitHub, n'envoie rien sur vous, et se coupe avec `CARAMEL_UPDATE_CHECK_DISABLED=1`. (#166)
+- Interrupteur TMDB : les Réglages ont un interrupteur « Get posters and details from TMDB ». Coupé, Caramel ne contacte jamais TMDB, même avec sa clé intégrée, et utilise seulement les fichiers `.nfo` et les images à côté de vos films. `CARAMEL_TMDB_DISABLED=1` le coupe dès le premier lancement. (#164)
+
+### Améliorations
+
+- Accueil, Movies et Series chargent une liste de titres beaucoup plus légère (environ 2,4 Mo au lieu de 11 Mo pour une grosse bibliothèque), gardée en mémoire et resservie tant que la bibliothèque ne change pas. Un navigateur qui l'a déjà reçoit une réponse vide. (#165)
+- Infuse et les autres apps Jellyfin : séries, saisons, épisodes et genres sont partagés entre les nombreuses requêtes d'un écran de TV, au lieu d'être relus pour chacune. Sur un serveur de test, la liste des séries est passée de 283 ms à 6 ms. (#165)
+- Les fichiers sont lus avec beaucoup moins d'appels au disque : analyser un film est passé d'environ 11 000 appels système à 8, et convertir le son d'un film ne lit plus son image. (#169)
+- Les pages Movies, Series et catégories de milliers de titres s'ouvrent et se retrient plus vite : le navigateur ne met en page que les affiches proches de l'écran. Les rangées de l'accueil montrent 24 cartes, « See All » ouvre le reste. (#171)
+- La recherche dans Infuse et les autres apps Jellyfin donne le nombre exact de résultats et des pages pleines au-delà des 200 premiers. (#172)
+- Les scans analysent les fichiers dans l'ordre des dossiers, par lots, avec quelques threads, et enregistrent chaque lot avant le suivant : les nouveaux films apparaissent pendant le scan, et un scan laisse le processeur à qui regarde un film. (#169)
+- Les pistes de sous-titres entières (ASS, PGS Blu-ray) sont gardées sur le disque après la première fois, jusqu'à 256 Mo, au lieu de relire le film à chaque fois. (#169)
+- « Recently Added » est trié par date d'arrivée du fichier sur le disque, comme Jellyfin, et non par le scan qui l'a trouvé. Un nouvel épisode fait remonter sa série. Les bibliothèques existantes sont corrigées au prochain scan. (#170)
+- Menu Mac : Launch at Login est le vrai interrupteur macOS, la pastille d'état reste sur une ligne, et quand le serveur s'est arrêté, la raison a sa propre ligne. (#168)
+- Quit et Restart dans les menus Mac et Windows ne figent plus pendant la lecture d'un film : le serveur laisse 3 secondes aux connexions ouvertes, puis s'arrête. (#164)
+
+### Corrections
+
+- Le serveur refuse de convertir une vidéo qu'il ne peut pas traiter (Dolby Vision Profil 5, et au-delà de 1080p sur un NAS, dont la mémoire est trop petite), même quand l'adresse est tapée à la main. (#164)
+- Une conversion abandonnée par le lecteur (saut dans le film, onglet fermé) s'arrête au lieu de faire attendre la suivante. (#164)
+- La première installation refuse une page arrivée par un nom de domaine public dirigé vers votre NAS (DNS rebinding). (#164)
+- « Retry » dans le menu relit les dossiers tout de suite, et « Settings… » est grisé quand le serveur ne tourne pas. (#164)
+- Les sous-titres Blu-ray que le serveur refuse le disent tout de suite au lieu d'échouer sans rien dire. (#164)
+
+### Bon à savoir
+
+- Ces gains ont été mesurés sur un serveur de test, pas encore sur un NAS Synology.
+- La première fois qu'une piste de sous-titres sert, le film entier est encore lu une fois pour l'extraire.
+- Les mises à jour depuis l'app commencent avec cette version : un Mac en beta.4 ou avant se met à jour une dernière fois avec le script d'installation.
+- L'app Mac n'est toujours pas signée par Apple. Le panneau Windows n'a pas encore été essayé sur un PC Windows 11.
+
+## 0.3.0 bêta 4 — 2026-12-08 — Un vrai menu Mac et un panneau Windows 11
+
+L'icône Caramel de la barre des menus ouvre maintenant un vrai menu macOS, et le panneau Windows prend le style de Windows 11.
+
+### Nouveautés
+
+- Menu Mac natif : un clic sur l'icône Caramel ouvre un vrai menu macOS, avec son effet verre, la navigation au clavier et le sous-menu Scan. Il affiche l'état du serveur avec une pastille « Live » (verte, orange ou rouge), les adresses locales avec un bouton copier, la lecture en cours avec sa progression, l'accueil de la première installation et les alertes (serveur hors ligne, dossier introuvable). Launch at Login devient un interrupteur. (#159)
+- Panneau Windows 11 : le panneau de la zone de notification prend le fond translucide de Windows 11, ses coins arrondis et son ombre, la police Segoe UI Variable, des icônes devant chaque action, un interrupteur Windows 11 pour « Start with Windows » et des alertes en bandeaux Windows. Là où le fond translucide n'existe pas (Windows 10), le panneau est gris foncé uni. (#160)
+
+### Améliorations
+
+- « Running » devient « Live » partout : menu Mac, panneau Windows et infobulle de l'icône. (#159, #160)
+- « On This Network » affiche l'adresse du réseau de la maison même quand un VPN comme Tailscale tient la route par défaut. (#159)
+- Les catégories reviennent sur l'accueil, en une rangée qui défile de côté avant New Movies, et ne se répètent plus sur les pages Movies et Series. (#163)
+- Le mur d'affiches du premier lancement se remplit tout seul quand TMDB est lent la première fois, sans recharger la page, et gagne une cinquième colonne pour ne plus laisser de coin vide sur grand écran.
+
+### Corrections
+
+- La version Windows du menu compile de nouveau. (#160)
+
+### Bon à savoir
+
+- L'app Mac demande maintenant macOS 12 (Monterey) ou plus récent. Le script d'installation s'arrête avec un message clair sur un Mac plus ancien.
+- L'app Mac n'est toujours pas signée par Apple : une copie téléchargée avec un navigateur est bloquée à la première ouverture.
+- Le panneau Windows a été vérifié sur une machine Windows Server 2025 de GitHub, pas encore sur un PC Windows 11.
+- L'accès à distance et la recherche de mises à jour ne sont pas encore dans le menu. « Check for Updates » ouvre la page des versions.
+
+## 0.3.0 bêta 3 — 2026-12-08 — Caramel sur Mac, un nouveau premier lancement, et des affiches sans rien configurer
+
+Caramel tourne maintenant comme une app Mac dans la barre des menus. Le premier lancement vous guide devant un mur d'affiches, les affiches et résumés arrivent sans clé TMDB, et vous choisissez les dossiers de la bibliothèque au lieu de taper leur chemin.
+
+### Nouveautés
+
+- Caramel.app pour Mac (Apple Silicon et Intel) : elle vit dans la barre des menus, sans icône dans le Dock, et range ses données dans votre dossier Bibliothèque. Chaque release contient maintenant aussi un zip Mac à côté des paquets Synology. L'app n'est pas encore signée par Apple : une copie téléchargée avec un navigateur est bloquée à la première ouverture. (#143)
+- Panneau de la barre des menus, sur Mac et Windows : état du serveur avec une pastille de couleur, adresse locale avec un bouton copier, lecture en cours, analyse des bibliothèques, Show Logs, Launch at Login, Restart et Quit. Si le serveur ne démarre pas (port déjà pris, pas d'accès au dossier de données), Caramel reste dans la barre des menus et dit pourquoi. (#147, #155)
+- Nouveau premier lancement en 3 étapes : un mur d'affiches qui défile doucement, puis le compte admin, puis vos dossiers avec le nombre de vidéos de chacun, et l'avancement de l'analyse en direct avant l'ouverture de l'accueil. (#149)
+- Affiches et résumés sans rien configurer : les versions de Caramel contiennent une clé TMDB intégrée, comme Jellyfin. Votre propre clé dans les Réglages reste prioritaire si vous en mettez une. (#146)
+- Bouton « Browse… » pour choisir les dossiers de la bibliothèque. Sur l'ordinateur où tourne Caramel, il ouvre le Finder ou l'Explorateur ; ailleurs, il liste les dossiers du serveur, pour l'admin seulement. (#144, #145)
+
+### Améliorations
+
+- Les logos de titre sombres sont lisibles sur la bannière de l'accueil : un logo sombre d'une seule couleur est dessiné en blanc, les logos en couleur restent tels quels. (#141)
+- Les catégories passent en bas de la page Collections, dans une grille qui revient à la ligne au lieu de défiler de côté. Movies, Series et Collections prennent toute la largeur de l'écran. (#142)
+- La page d'une catégorie retrouve son dégradé et affiche cinq affiches sur grand écran. (#148)
+- Le tri « Release Date » regroupe les titres par l'année affichée sur la carte, et les apps Jellyfin trient sur la même date que celle qu'elles affichent. (#151)
+- Pendant une panne de TMDB, une analyse n'attend plus TMDB pour chaque titre sans date de sortie ; elle réessaie à l'analyse suivante. (#156)
+- Le menu du haut est toujours centré, que le logo ou Retour soit affiché, et passe sur une deuxième ligne sur téléphone. (#157)
+- Les champs remplis par le navigateur gardent le thème sombre au lieu de devenir bleu clair. (#140)
+
+## 0.3.0 bêta 2 — 2026-12-08 — Les vidéos que le navigateur ne lit pas passent enfin, les films AV1 et VP9, et un nouveau look
+
+Quand le navigateur ne sait pas lire la vidéo d'un film, Caramel la convertit maintenant à la volée, sans FFmpeg. Les films AV1 et VP9 se lisent sans conversion, le bouton Retour va là où on l'attend, et Caramel change de look.
+
+### Nouveautés
+
+- Conversion vidéo de secours : quand le navigateur ne sait pas lire la vidéo d'un film (MPEG-2 de DVD, H.264 10 bits, HEVC dans Firefox, AV1 ou VP9 sur les vieux appareils), le lecteur web demande à Caramel de la convertir en H.264 à la volée, toujours sans FFmpeg. Elle est limitée au 720p sur un ordinateur ou un NAS Intel, et au 480p sur un NAS ARM comme le DS223j, qui ne convertit pas les films 4K. Un seul morceau de vidéo est converti à la fois, et les films que votre navigateur sait lire ne sont jamais convertis. (#137)
+- Les films AV1 et VP9 en MKV et MP4 se lisent dans le lecteur web sans conversion. Quand un appareil ne peut vraiment pas lire une vidéo, le lecteur le dit au lieu de rester noir. (#135)
+- Un nouveau look : nouveau logo et nouvelles icônes dans l'app web, la barre des menus, le Centre de paquets Synology et l'onglet du navigateur, et une nouvelle bannière dans le README. (#138)
+
+### Améliorations
+
+- Retour remonte à la page d'où vous venez : fiche film → lecteur → Retour → fiche film → Retour ramène maintenant à la liste au lieu de relancer le film. Échap dans le lecteur revient à la fiche, et le bouton Retour a le même style partout. (#136)
+- « TV Shows » s'appelle maintenant « Series » partout dans l'app web. (#136)
+
+## 0.3.0 bêta 1 — 2026-12-08 — Sous-titres Blu-ray et animes stylés dans le navigateur, et fiches série justes
+
+Le lecteur web affiche maintenant les sous-titres image des Blu-ray et les sous-titres ASS stylés avec leurs propres polices, et les fiches série décrivent les vrais fichiers de leurs épisodes.
+
+### Nouveautés
+
+- Le lecteur web affiche les sous-titres Blu-ray PGS et les sous-titres ASS/SSA stylés (couleurs, positions, panneaux), avec les polices rangées dans le MKV. La vidéo n'est pas réencodée, et le décalage de ±0,5 s marche aussi avec eux. Si le navigateur ne sait pas dessiner les sous-titres ASS, le lecteur repasse en texte simple. (#132)
+
+### Améliorations
+
+- Le README ne liste plus que ce que Caramel fait vraiment, avec une partie « Pas encore là », et ne promet plus de chiffre de mémoire fixe. (#131)
+
+### Corrections
+
+- La fiche d'une série affiche maintenant la qualité, le son et les sous-titres de son meilleur épisode, la plage de résolutions quand les épisodes diffèrent (par exemple 1080p–4K), la taille totale de ses fichiers et le vrai nombre de saisons et d'épisodes. Elle affichait avant des valeurs par défaut comme 1080p, AAC 2.0 et 0.0 GB. Chaque épisode affiche aussi sa résolution et sa durée. (#130, #133)
+
 ## 0.2.0 — 2026-12-08 — Caramel 0.2 : des comptes pour la famille, un accueil pour chacun, et un son qui passe partout
 
 La deuxième version stable de Caramel. Elle réunit tout ce qui a été testé pendant les dix bêtas 0.2 : comptes pour les amis et la famille, navigation par genre, Passer l'intro, aperçus sur la barre de lecture, et son Dolby, DTS et TrueHD qui se lit dans le navigateur et sur plus de TV.

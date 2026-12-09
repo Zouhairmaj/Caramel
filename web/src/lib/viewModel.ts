@@ -27,10 +27,8 @@ export interface ExtendedCredit {
 
 type ExtendedMediaRecord = MediaItem & {
   hlsUrl?: string;
+  transcodeUrl?: string;
   credits?: ExtendedCredit[];
-  rtCritics?: number;
-  rtAudience?: number;
-  metacritic?: number;
   logoUrl?: string;
   watched?: boolean;
 };
@@ -58,6 +56,17 @@ export function getMediaHlsUrl(item: MediaItem): string | undefined {
 }
 
 /**
+ * The server's HLS stream with the video converted to H.264 (MPEG-2 DVDs, 10-bit H.264, HEVC in
+ * Firefox, AV1/VP9 on older devices), when it can convert this item's video.
+ */
+export function getMediaTranscodeUrl(item: MediaItem): string | undefined {
+  const ext = item as ExtendedMediaRecord;
+  return typeof ext.transcodeUrl === 'string' && ext.transcodeUrl.length > 0
+    ? ext.transcodeUrl
+    : undefined;
+}
+
+/**
  * True when this browser can play Opus in fMP4 but not Dolby Digital (AC-3) or Dolby Digital
  * Plus (E-AC-3), as in Chrome and Firefox. The server then converts AC-3 / E-AC-3 audio to Opus
  * during the HLS remux (the video is untouched); other audio codecs are unaffected.
@@ -68,6 +77,49 @@ export function browserNeedsOpusAudio(): boolean {
   if (typeof ms?.isTypeSupported !== 'function') return false;
   const plays = (codec: string) => ms.isTypeSupported?.(`audio/mp4; codecs="${codec}"`) === true;
   return plays('opus') && !(plays('ec-3') && plays('ac-3'));
+}
+
+/** Video codecs the server streams as they are (copied into HLS, never converted). */
+const STREAMED_VIDEO_CODECS = new Set(['H.264', 'HEVC', 'AV1', 'VP9']);
+
+/** A typical stream of each codec this browser may lack, to ask the browser about. */
+const VIDEO_CODEC_PROBES: Record<string, string> = {
+  AV1: 'video/mp4; codecs="av01.0.08M.08"',
+  VP9: 'video/mp4; codecs="vp09.00.41.08"',
+};
+
+/** Whether this browser decodes `mime` (Media Source Extensions or native playback). */
+export function browserPlaysVideoType(mime: string): boolean {
+  const ms = (globalThis as { MediaSource?: { isTypeSupported?: (type: string) => boolean } })
+    .MediaSource;
+  if (typeof ms?.isTypeSupported === 'function' && ms.isTypeSupported(mime)) return true;
+  if (typeof document === 'undefined') return false;
+  return document.createElement('video').canPlayType(mime) !== '';
+}
+
+/**
+ * Why this item's video cannot play here as it is, or `undefined` when it can (or when we cannot
+ * tell, e.g. HEVC, which browsers report unreliably: a decode error then switches to the
+ * converted stream). A Matroska codec the server cannot stream as is (MPEG-2, VC-1, MPEG-4
+ * Part 2…) or one this browser cannot decode (AV1, VP9 on older devices) would otherwise leave
+ * a black player. The server converts most of them ([`getPlaybackSource`]).
+ */
+export function unplayableVideoReason(
+  item: MediaItem,
+  playsVideoType: (mime: string) => boolean = browserPlaysVideoType,
+): string | undefined {
+  const codec = item.specs?.videoCodec;
+  if (!codec) return undefined;
+  // Only Matroska always goes through the server's HLS remux; other files (MP4, WebM…) play
+  // directly, where the browser itself may decode codecs such as VP8.
+  if (item.specs?.container === 'MKV' && !STREAMED_VIDEO_CODECS.has(codec)) {
+    return `This video is in ${codec}, a format Caramel cannot stream yet.`;
+  }
+  const probe = VIDEO_CODEC_PROBES[codec];
+  if (probe && !playsVideoType(probe)) {
+    return `This browser cannot play ${codec} video. Try a recent Chrome, Edge or Firefox, or a newer device.`;
+  }
+  return undefined;
 }
 
 /** Adds `audio=opus` to an HLS URL (keeping any existing query string). */
@@ -111,6 +163,42 @@ export function getMediaStreamSource(
     return { url: item.streamUrl, isHls: lower.includes('.m3u8') };
   }
   return { url: undefined, isHls: false };
+}
+
+/** What the player loads: a stream (maybe converted to H.264 by the server), or why it can't. */
+export interface PlaybackSource {
+  url?: string;
+  isHls: boolean;
+  /** The server decodes the video and encodes it again as H.264 for this browser. */
+  transcoding: boolean;
+  /** Shown instead of a black player when nothing here can play the video. */
+  message?: string;
+}
+
+/**
+ * Picks the stream for `item`: as it is when this browser can decode the video, else the
+ * server's H.264 conversion (also after a decode error, `forceTranscode`), else a message.
+ */
+export function getPlaybackSource(
+  item: MediaItem,
+  options: {
+    forceTranscode?: boolean;
+    needsOpusAudio?: boolean;
+    playsVideoType?: (mime: string) => boolean;
+  } = {},
+): PlaybackSource {
+  const needsOpusAudio = options.needsOpusAudio ?? browserNeedsOpusAudio();
+  const reason = unplayableVideoReason(item, options.playsVideoType ?? browserPlaysVideoType);
+  const transcodeUrl = getMediaTranscodeUrl(item);
+  if ((reason || options.forceTranscode) && transcodeUrl) {
+    return {
+      url: needsOpusAudio ? withOpusAudio(transcodeUrl) : transcodeUrl,
+      isHls: true,
+      transcoding: true,
+    };
+  }
+  if (reason) return { isHls: false, transcoding: false, message: reason };
+  return { ...getMediaStreamSource(item, needsOpusAudio), transcoding: false };
 }
 
 export interface CastViewModel extends CastMember {
@@ -197,44 +285,19 @@ export function getProgressRatio(item: MediaItem): number {
   return Math.max(0, Math.min(1, item.progressSeconds / item.durationSeconds));
 }
 
-export function getRatings(item: MediaItem): {
-  critics: number;
-  audience: number;
-  imdb: string;
-  metacritic: number;
-} {
-  const ext = item as ExtendedMediaRecord;
-  const base = Math.min(99, Math.max(60, Math.round(item.score * 10.6)));
-  return {
-    critics: ext.rtCritics ?? Math.min(99, base + 2),
-    audience: ext.rtAudience ?? Math.min(98, base + 1),
-    imdb: item.score.toFixed(1),
-    metacritic: ext.metacritic ?? Math.min(95, Math.max(58, Math.round(item.score * 9.3))),
-  };
-}
-
 /**
- * Sort key for "Release Date": the full date when known, else just the year, so titles
- * from the same year follow their real release order instead of falling back to A–Z.
+ * "Release Date" order: newest first. Titles are grouped by the year shown on their card,
+ * then ordered inside that year by their full release date, so titles from the same year
+ * follow their real release order instead of falling back to A–Z. A same-year title with
+ * no full date goes after the dated ones; titles with no year at all go last.
  */
-function releaseSortKey(item: MediaItem): string {
-  if (item.releaseDate) return item.releaseDate;
-  return item.year > 0 ? String(item.year).padStart(4, '0') : '';
-}
-
-/** Newest release first; titles without any date go last, ties fall back to the title. */
 export function compareByReleaseDateDesc(a: MediaItem, b: MediaItem): number {
-  const ka = releaseSortKey(a);
-  const kb = releaseSortKey(b);
-  if (ka !== kb) {
-    if (!ka) return 1;
-    if (!kb) return -1;
-    // Compare the year first so a year-only item stays with its year.
-    const ya = ka.slice(0, 4);
-    const yb = kb.slice(0, 4);
-    if (ya !== yb) return ya < yb ? 1 : -1;
-    return ka < kb ? 1 : -1;
-  }
+  const ya = a.year > 0 ? a.year : -Infinity;
+  const yb = b.year > 0 ? b.year : -Infinity;
+  if (ya !== yb) return yb - ya > 0 ? 1 : -1;
+  const da = a.releaseDate ?? '';
+  const db = b.releaseDate ?? '';
+  if (da !== db) return da < db ? 1 : -1;
   return a.title.localeCompare(b.title);
 }
 

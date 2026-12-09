@@ -29,11 +29,14 @@ import {
   useServerStatus,
   useSession,
   useSetOnlineSkipTimes,
+  useSetTmdbEnabled,
   useUpdateMetadataSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
+import { CaramelIcon } from '@/components/BrandMarks';
+import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 
 type SettingsTab =
   | 'library'
@@ -62,7 +65,7 @@ function ToggleSwitch({
       aria-label={label}
       onClick={() => onChange(!checked)}
       className={`relative inline-flex h-[26px] w-[46px] shrink-0 items-center rounded-full transition-colors ${
-        checked ? 'bg-[#F0A04B]' : 'bg-white/[0.16]'
+        checked ? 'bg-[#E25B13]' : 'bg-white/[0.16]'
       }`}
     >
       <span
@@ -90,6 +93,7 @@ export function SettingsPage() {
   const removeLibrary = useRemoveLibrary();
   const updateMetadataSettings = useUpdateMetadataSettings();
   const setOnlineSkipTimes = useSetOnlineSkipTimes();
+  const setTmdbEnabled = useSetTmdbEnabled();
 
   const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(null);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
@@ -109,6 +113,7 @@ export function SettingsPage() {
   const [folderName, setFolderName] = useState('');
   const [folderType, setFolderType] = useState<MediaType>('movie');
   const [folderPath, setFolderPath] = useState('/Volumes/Media/4K Movies');
+  const folderBrowse = useBrowseFolder(setFolderPath);
 
   // Library toggles
   const [watchFolders, setWatchFolders] = useState(true);
@@ -138,9 +143,41 @@ export function SettingsPage() {
   const [autoSubtitles, setAutoSubtitles] = useState(true);
 
   const tmdbConfigured = metadataSettings?.tmdbConfigured ?? false;
+  // Older servers don't say where the key comes from: a configured key was always the user's own.
+  const tmdbKeySource =
+    metadataSettings?.tmdbKeySource ?? (tmdbConfigured ? 'own' : 'none');
+  const tmdbBadge =
+    tmdbKeySource === 'own'
+      ? 'Your Key'
+      : tmdbKeySource === 'builtIn'
+        ? 'Built-in Key'
+        : tmdbKeySource === 'environment'
+          ? 'Key Configured'
+          : tmdbKeySource === 'disabled'
+            ? 'Turned Off'
+            : 'Needs Key';
+  // Older servers cannot turn TMDB off: it is always on there.
+  const tmdbEnabled = metadataSettings?.tmdbEnabled ?? true;
+  const tmdbLockedOff = metadataSettings?.tmdbDisabledByEnvironment ?? false;
+  const canToggleTmdb = metadataSettings?.tmdbEnabled !== undefined && !tmdbLockedOff;
+
+  const handleClearTmdb = async () => {
+    setTmdbError(null);
+    setTmdbSaved(false);
+    try {
+      await updateMetadataSettings.mutateAsync('');
+      setTmdbKey('');
+      setTmdbSaved(true);
+      window.setTimeout(() => setTmdbSaved(false), 2400);
+    } catch (err) {
+      setTmdbError(err instanceof Error ? err.message : 'Failed to remove TMDB API key');
+    }
+  };
 
   const handleSaveTmdb = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Removing the key has its own button: a blank save must not delete it by surprise.
+    if (!tmdbKey.trim()) return;
     setTmdbError(null);
     setTmdbSaved(false);
     try {
@@ -157,7 +194,7 @@ export function SettingsPage() {
     e.preventDefault();
     if (!folderPath.trim()) return;
     await addLibrary.mutateAsync({
-      name: folderName.trim() || (folderType === 'movie' ? 'Movies' : 'TV Shows'),
+      name: folderName.trim() || (folderType === 'movie' ? 'Movies' : 'Series'),
       type: folderType,
       path: folderPath.trim(),
     });
@@ -199,7 +236,7 @@ export function SettingsPage() {
   ).filter((tab) => isAdmin || !adminOnlyTabs.includes(tab.id));
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pt-[104px] pb-24">
+    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-24">
       <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
         <h1 className="text-[32px] leading-tight font-bold tracking-[-0.8px] text-white">
           Settings
@@ -223,7 +260,7 @@ export function SettingsPage() {
                   }`}
                 >
                   <Icon
-                    className={`h-[17px] w-[17px] ${active ? 'text-[#F0A04B]' : 'text-white/55'}`}
+                    className={`h-[17px] w-[17px] ${active ? 'text-[#F0854C]' : 'text-white/55'}`}
                     strokeWidth={1.9}
                   />
                   <span>{tab.label}</span>
@@ -248,7 +285,7 @@ export function SettingsPage() {
                   }`}
                 >
                   <Icon
-                    className={`h-[17px] w-[17px] ${active ? 'text-[#F0A04B]' : 'text-white/55'}`}
+                    className={`h-[17px] w-[17px] ${active ? 'text-[#F0854C]' : 'text-white/55'}`}
                     strokeWidth={1.9}
                   />
                   <span>{tab.label}</span>
@@ -268,7 +305,7 @@ export function SettingsPage() {
                       Library
                     </h2>
                     <p className="mt-1 text-[13px] text-white/50">
-                      Choose the folders where Caramel finds your movies and TV shows.
+                      Choose the folders where Caramel finds your movies and series.
                     </p>
                   </div>
 
@@ -282,7 +319,7 @@ export function SettingsPage() {
                       className="flex h-[36px] items-center gap-2 rounded-[18px] border border-white/14 bg-white/[0.04] px-4 text-[13px] font-medium text-white transition hover:bg-white/[0.09]"
                     >
                       <RefreshCw
-                        className={`h-3.5 w-3.5 ${scanningId ? 'animate-spin text-[#F0A04B]' : 'text-white/70'}`}
+                        className={`h-3.5 w-3.5 ${scanningId ? 'animate-spin text-[#F0854C]' : 'text-white/70'}`}
                       />
                       <span>Scan Library</span>
                     </button>
@@ -293,14 +330,14 @@ export function SettingsPage() {
                 <div className="kite-settings-card overflow-hidden">
                   <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-4">
                     <div className="flex items-center gap-3.5">
-                      <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[#F0A04B]/[0.12] text-[#F0A04B]">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[#E25B13]/[0.12] text-[#F0854C]">
                         <Folder className="h-[18px] w-[18px]" />
                       </span>
                       <div>
                         <p className="text-[16px] font-semibold text-white">Media Folders</p>
                         <p className="text-[12.5px] text-white/48">
-                          Caramel sorts movies and TV shows automatically · {movieCount} movies ·{' '}
-                          {showCount} shows
+                          Caramel sorts movies and series automatically · {movieCount} movies ·{' '}
+                          {showCount} series
                         </p>
                       </div>
                     </div>
@@ -308,7 +345,7 @@ export function SettingsPage() {
                     <button
                       type="button"
                       onClick={() => setAddFolderOpen(true)}
-                      className="flex h-9 items-center gap-1.5 rounded-[18px] bg-white px-4 text-[13px] font-semibold text-[#0A0A0B] transition hover:bg-white/90"
+                      className="flex h-9 items-center gap-1.5 rounded-[18px] bg-white px-4 text-[13px] font-semibold text-[#141110] transition hover:bg-white/90"
                     >
                       <Plus className="h-4 w-4" strokeWidth={2.4} />
                       <span>Add Folder</span>
@@ -330,7 +367,7 @@ export function SettingsPage() {
                                 {lib.path}
                               </p>
                               <p className="mt-0.5 text-[12px] text-white/45">
-                                {lib.itemCount} {lib.type === 'show' ? 'shows' : 'movies'} ·{' '}
+                                {lib.itemCount} {lib.type === 'show' ? 'series' : 'movies'} ·{' '}
                                 {lib.lastScannedAt}
                               </p>
                             </div>
@@ -339,11 +376,11 @@ export function SettingsPage() {
                           <div className="flex items-center gap-3">
                             {isScanning ? (
                               <div className="flex flex-col items-end gap-1">
-                                <span className="text-[12px] font-medium text-[#F0A04B]">
+                                <span className="text-[12px] font-medium text-[#F0854C]">
                                   Scanning…
                                 </span>
                                 <div className="h-[3px] w-[110px] overflow-hidden rounded-[2px] bg-white/15">
-                                  <div className="h-full w-2/3 rounded-[2px] bg-[#F0A04B]" />
+                                  <div className="h-full w-2/3 rounded-[2px] bg-[#E25B13]" />
                                 </div>
                               </div>
                             ) : (
@@ -437,9 +474,9 @@ export function SettingsPage() {
                 </div>
 
                 {/* Unmatched Files Banner (exact Kite 5.2) */}
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-[#F0A04B]/25 bg-[#F0A04B]/[0.06] px-5 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-[#E25B13]/25 bg-[#E25B13]/[0.06] px-5 py-4">
                   <div className="flex items-center gap-3.5">
-                    <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[#F0A04B]/15 text-[#F0A04B]">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[#E25B13]/15 text-[#F0854C]">
                       <AlertCircle className="h-5 w-5" />
                     </span>
                     <div>
@@ -447,8 +484,15 @@ export function SettingsPage() {
                         TMDB Metadata Enrichment
                       </p>
                       <p className="text-[12.5px] text-white/55">
-                        Add your personal TMDB API key or Read Access Token to fetch posters,
-                        backdrops and cast photos automatically.
+                        {tmdbKeySource === 'disabled'
+                          ? 'TMDB is turned off. Caramel does not contact TMDB and only uses the .nfo files and pictures next to your films.'
+                          : tmdbKeySource === 'none'
+                          ? 'Add a TMDB API key to fetch posters, backdrops and cast photos automatically.'
+                          : tmdbKeySource === 'builtIn'
+                            ? "Posters, backdrops and cast photos come from TMDB with Caramel's built-in key. Nothing to set up."
+                            : tmdbKeySource === 'environment'
+                              ? "Posters, backdrops and cast photos come from TMDB with the key set in the server's environment."
+                              : 'Posters, backdrops and cast photos come from TMDB with your own key.'}
                       </p>
                     </div>
                   </div>
@@ -456,10 +500,12 @@ export function SettingsPage() {
                     className={`rounded-full px-3 py-1 text-[12px] font-semibold ${
                       tmdbConfigured
                         ? 'bg-[#5BC883]/15 text-[#5BC883]'
-                        : 'bg-[#F0A04B] text-[#0A0A0B]'
+                        : tmdbKeySource === 'disabled'
+                          ? 'bg-white/[0.08] text-white/70'
+                          : 'bg-[#E25B13] text-white'
                     }`}
                   >
-                    {tmdbConfigured ? 'Key Configured' : 'Needs Key'}
+                    {tmdbBadge}
                   </span>
                 </div>
 
@@ -470,11 +516,15 @@ export function SettingsPage() {
                     <form onSubmit={handleSaveTmdb} className="px-5 py-4">
                       <div className="flex flex-wrap items-center justify-between gap-4">
                         <div className="flex items-center gap-2.5">
-                          <KeyRound className="h-4 w-4 text-[#F0A04B]" />
+                          <KeyRound className="h-4 w-4 text-[#F0854C]" />
                           <div>
-                            <p className="text-[14px] font-medium text-white">TMDB API Key</p>
+                            <p className="text-[14px] font-medium text-white">
+                              Use your own TMDB key
+                            </p>
                             <p className="text-[12px] text-white/45">
-                              Used locally by your Caramel server to query themoviedb.org.
+                              {tmdbKeySource === 'none'
+                                ? 'Used locally by your Caramel server to query themoviedb.org.'
+                                : "Optional. Your key takes priority over Caramel's built-in key."}
                             </p>
                           </div>
                         </div>
@@ -486,15 +536,15 @@ export function SettingsPage() {
                       </div>
 
                       <div className="mt-3 flex flex-wrap items-center gap-2.5">
-                        <div className="relative flex h-10 min-w-[260px] flex-1 items-center rounded-[10px] border border-white/10 bg-white/[0.05] px-3.5 focus-within:border-[#F0A04B]/60">
+                        <div className="relative flex h-10 min-w-[260px] flex-1 items-center rounded-[10px] border border-white/10 bg-white/[0.05] px-3.5 focus-within:border-[#E25B13]/60">
                           <input
                             type={showTmdbKey ? 'text' : 'password'}
                             value={tmdbKey}
                             onChange={(e) => setTmdbKey(e.target.value)}
                             placeholder={
-                              tmdbConfigured
-                                ? 'Key configured — enter new key to replace or leave blank to clear'
-                                : 'eyJhbGciOiJIUzI1NiJ9… or v3 API key'
+                              tmdbKeySource === 'own'
+                                ? 'Your key is in use. Enter a new key to replace it'
+                                : 'TMDB API key (v3), optional'
                             }
                             className="w-full bg-transparent pr-8 font-mono text-[12.5px] text-white placeholder:text-white/28"
                           />
@@ -513,11 +563,21 @@ export function SettingsPage() {
                         </div>
                         <button
                           type="submit"
-                          disabled={updateMetadataSettings.isPending}
-                          className="h-10 rounded-[20px] bg-white px-5 text-[13px] font-semibold text-[#0A0A0B] transition hover:bg-white/90 disabled:opacity-60"
+                          disabled={updateMetadataSettings.isPending || !tmdbKey.trim()}
+                          className="h-10 rounded-[20px] bg-white px-5 text-[13px] font-semibold text-[#141110] transition hover:bg-white/90 disabled:opacity-60"
                         >
                           {updateMetadataSettings.isPending ? 'Saving…' : 'Save Key'}
                         </button>
+                        {tmdbKeySource === 'own' && (
+                          <button
+                            type="button"
+                            onClick={handleClearTmdb}
+                            disabled={updateMetadataSettings.isPending}
+                            className="h-10 rounded-[20px] border border-white/14 bg-white/[0.04] px-4 text-[13px] font-medium text-white transition hover:bg-white/[0.09] disabled:opacity-60"
+                          >
+                            Remove my key
+                          </button>
+                        )}
                       </div>
                       {tmdbError && (
                         <p className="mt-2 text-[12px] text-[#FF6B5E]">{tmdbError}</p>
@@ -526,14 +586,31 @@ export function SettingsPage() {
 
                     <div className="flex items-center justify-between gap-4 px-5 py-4">
                       <div>
-                        <p className="text-[14px] font-medium text-white">Metadata source</p>
-                        <p className="mt-0.5 text-[12.5px] text-white/45">
-                          Posters, descriptions, cast and ratings.
+                        <p className="text-[14px] font-medium text-white">
+                          Get posters and details from TMDB
                         </p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          {tmdbLockedOff
+                            ? 'Turned off on the server (CARAMEL_TMDB_DISABLED). Only the .nfo files and pictures next to your films are used.'
+                            : 'Posters, descriptions, cast and ratings. Turn off and Caramel never contacts TMDB: only the .nfo files and pictures next to your films are used. Skip-intro lookups have their own switch below.'}
+                        </p>
+                        {setTmdbEnabled.isError && (
+                          <p role="alert" className="mt-1 text-[12.5px] text-red-400">
+                            Could not change this setting. Try again.
+                          </p>
+                        )}
                       </div>
-                      <span className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white">
-                        TMDB
-                      </span>
+                      {canToggleTmdb ? (
+                        <ToggleSwitch
+                          checked={tmdbEnabled}
+                          onChange={(enabled) => setTmdbEnabled.mutate(enabled)}
+                          label="Get posters and details from TMDB"
+                        />
+                      ) : (
+                        <span className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white">
+                          {tmdbLockedOff ? 'Off' : 'TMDB'}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between gap-4 px-5 py-4">
@@ -548,13 +625,13 @@ export function SettingsPage() {
                         onChange={(e) => setMetaLang(e.target.value)}
                         className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white"
                       >
-                        <option value="English" className="bg-[#141416]">
+                        <option value="English" className="bg-[#1E1916]">
                           English
                         </option>
-                        <option value="French" className="bg-[#141416]">
+                        <option value="French" className="bg-[#1E1916]">
                           French
                         </option>
-                        <option value="Japanese" className="bg-[#141416]">
+                        <option value="Japanese" className="bg-[#1E1916]">
                           Japanese
                         </option>
                       </select>
@@ -572,13 +649,13 @@ export function SettingsPage() {
                         onChange={(e) => setAgeRating(e.target.value)}
                         className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white"
                       >
-                        <option value="United States" className="bg-[#141416]">
+                        <option value="United States" className="bg-[#1E1916]">
                           United States
                         </option>
-                        <option value="France" className="bg-[#141416]">
+                        <option value="France" className="bg-[#1E1916]">
                           France
                         </option>
-                        <option value="United Kingdom" className="bg-[#141416]">
+                        <option value="United Kingdom" className="bg-[#1E1916]">
                           United Kingdom
                         </option>
                       </select>
@@ -785,7 +862,7 @@ export function SettingsPage() {
                     Appearance
                   </h2>
                   <p className="mt-1 text-[13px] text-white/50">
-                    Cinema dark obsidian canvas (#0A0A0B) with caramel accent (#F0A04B).
+                    Night canvas (#141110) with caramel orange accent (#E25B13).
                   </p>
                 </div>
                 <div className="kite-settings-card p-5">
@@ -797,7 +874,7 @@ export function SettingsPage() {
                       </p>
                     </div>
                     <span className="rounded-full border border-white/12 bg-white/[0.08] px-3.5 py-1 text-[12.5px] font-medium text-white">
-                      Obsidian Dark
+                      Caramel Night
                     </span>
                   </div>
                 </div>
@@ -819,7 +896,7 @@ export function SettingsPage() {
 
                 <div className="kite-settings-card flex flex-wrap items-center justify-between gap-4 p-5">
                   <div className="flex items-center gap-4">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#F0A04B]/60 bg-[#F0A04B]/12 text-[17px] font-semibold text-white">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#E25B13]/60 bg-[#E25B13]/12 text-[17px] font-semibold text-white">
                       {(accountName.charAt(0) || '?').toUpperCase()}
                     </div>
                     <div>
@@ -854,11 +931,7 @@ export function SettingsPage() {
 
                 <div className="kite-settings-card divide-y divide-white/[0.07]">
                   <div className="flex items-center gap-4 p-5">
-                    <img
-                      src="/caramel-icon.png"
-                      alt="Caramel"
-                      className="h-12 w-12 rounded-[12px] object-contain"
-                    />
+                    <CaramelIcon className="h-12 w-12 shrink-0" />
                     <div>
                       <p className="text-[16px] font-semibold text-white">Caramel Media Server</p>
                       <p className="text-[13px] text-white/50">
@@ -911,7 +984,7 @@ export function SettingsPage() {
       {/* Add Folder Modal */}
       {addFolderOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0B]/75 px-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#141110]/75 px-4 backdrop-blur-md"
           onClick={() => setAddFolderOpen(false)}
         >
           <div
@@ -951,11 +1024,11 @@ export function SettingsPage() {
                       onClick={() => setFolderType(t)}
                       className={`h-10 rounded-[10px] border text-[13px] font-medium transition ${
                         folderType === t
-                          ? 'border-[#F0A04B] bg-[#F0A04B]/15 text-white'
+                          ? 'border-[#E25B13] bg-[#E25B13]/15 text-white'
                           : 'border-white/10 bg-white/[0.04] text-white/65'
                       }`}
                     >
-                      {t === 'movie' ? 'Movies' : 'TV Shows'}
+                      {t === 'movie' ? 'Movies' : 'Series'}
                     </button>
                   ))}
                 </div>
@@ -963,14 +1036,25 @@ export function SettingsPage() {
 
               <div>
                 <label className="block text-[12px] font-medium text-white/52">Folder Path</label>
-                <input
-                  type="text"
-                  required
-                  value={folderPath}
-                  onChange={(e) => setFolderPath(e.target.value)}
-                  placeholder="/Volumes/Media/Movies"
-                  className="mt-1.5 h-[44px] w-full rounded-[12px] border border-white/10 bg-white/[0.06] px-4 font-mono text-[13px] text-white placeholder:text-white/30"
-                />
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={folderPath}
+                    onChange={(e) => setFolderPath(e.target.value)}
+                    placeholder="/Volumes/Media/Movies"
+                    className="h-[44px] min-w-0 flex-1 rounded-[12px] border border-white/10 bg-white/[0.06] px-4 font-mono text-[13px] text-white placeholder:text-white/30"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void folderBrowse.browse()}
+                    disabled={folderBrowse.waitingForNative}
+                    className="flex h-[44px] shrink-0 items-center gap-1.5 rounded-[12px] border border-white/10 bg-white/[0.06] px-3.5 text-[13px] font-medium text-white/85 transition hover:bg-white/10 hover:text-white disabled:opacity-60"
+                  >
+                    <Folder className="h-4 w-4 text-[#F0854C]" />
+                    {folderBrowse.waitingForNative ? 'Choosing…' : 'Browse…'}
+                  </button>
+                </div>
               </div>
 
               <div className="flex justify-end gap-2.5 pt-2">
@@ -983,7 +1067,7 @@ export function SettingsPage() {
                 </button>
                 <button
                   type="submit"
-                  className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold text-[#0A0A0B] hover:bg-white/90"
+                  className="h-10 rounded-full bg-white px-5 text-[13px] font-semibold text-[#141110] hover:bg-white/90"
                 >
                   Add Folder
                 </button>
@@ -991,6 +1075,17 @@ export function SettingsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {folderBrowse.pickerOpen && (
+        <FolderPicker
+          initialPath={folderPath}
+          onClose={folderBrowse.closePicker}
+          onSelect={(picked) => {
+            setFolderPath(picked);
+            folderBrowse.closePicker();
+          }}
+        />
       )}
     </div>
   );

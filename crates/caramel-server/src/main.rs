@@ -10,8 +10,11 @@ use caramel_db::Database;
 use caramel_scanner::{DEFAULT_DEBOUNCE, LibraryWatcher, scan_library};
 use caramel_server::cli::{CliArgs, USAGE, format_version};
 use caramel_server::logfile::{DEFAULT_KEEP, LogFileGuard, spawn_log_file};
+use caramel_server::macos_app::{AppBundleDefaults, current_app_bundle_defaults};
 use caramel_server::metadata::enrich_library_metadata;
-use caramel_server::tray::{TrayRuntimeConfig, is_tray_supported, run_tray_loop};
+use caramel_server::tray::{
+    TrayRuntimeConfig, TrayServer, is_tray_supported, run_tray_loop, stopped_reason,
+};
 use caramel_server::{AppState, auth::load_or_create_secret, build_router};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
@@ -19,7 +22,7 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 fn main() {
-    let cli = match CliArgs::parse_env() {
+    let mut cli = match CliArgs::parse_env() {
         Ok(args) => args,
         Err(err) => {
             eprintln!("caramel: {err}");
@@ -37,6 +40,12 @@ fn main() {
         return;
     }
 
+    // Opened as Caramel.app (Finder, login item, Homebrew cask): menu bar mode by default.
+    let app_bundle = current_app_bundle_defaults();
+    if app_bundle.is_some() && is_tray_supported() {
+        cli.tray = true;
+    }
+
     if cli.tray && !is_tray_supported() {
         eprintln!(
             "caramel: --tray mode is only available on macOS and Windows desktop builds compiled with the 'tray' feature."
@@ -44,16 +53,31 @@ fn main() {
         std::process::exit(1);
     }
 
-    if let Err(err) = run(cli) {
+    if let Err(err) = run(cli, app_bundle) {
         eprintln!("caramel-server fatal error: {err}");
         std::process::exit(1);
     }
 }
 
-fn run(cli: CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+fn run(
+    cli: CliArgs,
+    app_bundle: Option<AppBundleDefaults>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let boot_start = Instant::now();
-    let mut config = CaramelConfig::load(cli.config.as_deref())?;
+    // Finder starts apps in `/`: Caramel.app keeps data and logs in the user's Library.
+    let mut config = match &app_bundle {
+        Some(defaults) => CaramelConfig::load_with_default_data_dir(
+            cli.config.as_deref(),
+            defaults.data_dir.clone(),
+        )?,
+        None => CaramelConfig::load(cli.config.as_deref())?,
+    };
     cli.apply_to_config(&mut config);
+    if let Some(defaults) = app_bundle
+        && config.log_file.is_none()
+    {
+        config.log_file = Some(defaults.log_file);
+    }
 
     // Dropped when `run` returns: every queued log line is written before exit.
     let _log_guard = init_tracing(&config);
@@ -81,10 +105,14 @@ fn run_server(
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        rt.block_on(async move {
+        let served = rt.block_on(async move {
             let server = bootstrap_server(&config, boot_start).await?;
             serve_until_shutdown(server, None).await
-        })
+        });
+        // Dropping the runtime waits for every blocking task (a subtitle extraction stuck on
+        // a sleeping disk…): bound that too, or `systemctl stop` hangs past the grace.
+        rt.shutdown_timeout(SHUTDOWN_GRACE);
+        served
     }
 }
 
@@ -116,6 +144,15 @@ async fn bootstrap_server(
         }
     };
 
+    // Thumbnails of files removed while the server was off (CAR-97).
+    {
+        let db = db.clone();
+        let data_dir = config.data_dir.clone();
+        tokio::spawn(async move {
+            caramel_server::routes::trickplay::forget_removed_files(&db, &data_dir).await;
+        });
+    }
+
     // Libraries enriched before genres were stored get them now, in the background.
     {
         let db = db.clone();
@@ -128,6 +165,17 @@ async fn bootstrap_server(
     let initial_media_count = db.count_media_items().await.unwrap_or(0);
     let state = AppState::new(db.clone(), secret, config.data_dir.clone(), watcher_handle)
         .with_log_file(config.log_file.clone());
+    // Catalog answers nobody asked for in a while give their memory back.
+    {
+        let cache = Arc::clone(&state.catalog_cache);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                cache.purge_idle(caramel_server::catalog_cache::IDLE_TTL);
+            }
+        });
+    }
     let app = build_router(state);
 
     let listener = TcpListener::bind(config.listen_addr).await?;
@@ -149,21 +197,47 @@ async fn bootstrap_server(
     })
 }
 
+/// How long open connections get to finish once the server is asked to stop.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 async fn serve_until_shutdown(
     server: BootstrappedServer,
     external_shutdown: Option<oneshot::Receiver<()>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Connect info gives the request log the client's IP address.
-    axum::serve(
+    let (asked_tx, asked_rx) = oneshot::channel::<()>();
+    let serve = axum::serve(
         server.listener,
         server
             .app
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(external_shutdown))
-    .await?;
+    .with_graceful_shutdown(async move {
+        shutdown_signal(external_shutdown).await;
+        let _ = asked_tx.send(());
+    });
+    // A graceful shutdown waits for every open connection, and a film being streamed (or an
+    // idle keep-alive) can hold one for hours: Quit, Restart and `systemctl stop` must not.
+    let grace = async {
+        if asked_rx.await.is_ok() {
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
 
-    info!("Caramel Media Server shut down cleanly");
+    tokio::select! {
+        result = std::future::IntoFuture::into_future(serve) => {
+            result?;
+            info!("Caramel Media Server shut down cleanly");
+        }
+        () = grace => {
+            warn!(
+                grace_secs = SHUTDOWN_GRACE.as_secs(),
+                "connections still open after the shutdown grace period, stopping anyway"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -177,10 +251,33 @@ fn run_with_tray(
         .build()?;
     let rt_handle = rt.handle().clone();
 
-    let server = rt.block_on(bootstrap_server(&config, boot_start))?;
+    let executable_path =
+        std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("caramel"));
+    let mut tray_config = TrayRuntimeConfig {
+        listen_addr: config.listen_addr,
+        initial_media_count: 0,
+        config_path: cli.config,
+        port_override: cli.port,
+        executable_path,
+        log_file: config.log_file.clone(),
+        data_dir: config.data_dir.clone(),
+    };
+
+    // A server that cannot start (port already used…) still gets its menu bar icon,
+    // showing why and offering to start again, instead of silently exiting.
+    let server = match rt.block_on(bootstrap_server(&config, boot_start)) {
+        Ok(server) => server,
+        Err(err) => {
+            let reason = stopped_reason(&err.to_string(), config.listen_addr.port());
+            error!(error = %err, %reason, "server could not start, menu bar app shows it as stopped");
+            let _keep_runtime_alive = rt;
+            run_tray_loop(tray_config, None, Some(reason), rt_handle)?;
+            return Ok(());
+        }
+    };
     let db = server.db.clone();
-    let local_addr = server.local_addr;
-    let initial_media_count = server.initial_media_count;
+    tray_config.listen_addr = server.local_addr;
+    tray_config.initial_media_count = server.initial_media_count;
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let (server_done_tx, server_done_rx) = oneshot::channel::<()>();
@@ -192,26 +289,20 @@ fn run_with_tray(
                 error!(error = %err, "HTTP server exited with error");
             }
             let _ = server_done_tx.send(());
+            // Same bound as without the tray: never wait for a stuck blocking task.
+            rt.shutdown_timeout(SHUTDOWN_GRACE);
         })?;
-
-    let executable_path =
-        std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("caramel"));
-
-    let tray_config = TrayRuntimeConfig {
-        listen_addr: local_addr,
-        initial_media_count,
-        config_path: cli.config,
-        port_override: cli.port,
-        executable_path,
-    };
 
     run_tray_loop(
         tray_config,
-        db,
+        Some(TrayServer {
+            db,
+            shutdown_tx,
+            server_done_rx,
+            server_thread,
+        }),
+        None,
         rt_handle,
-        shutdown_tx,
-        server_done_rx,
-        server_thread,
     )?;
 
     Ok(())

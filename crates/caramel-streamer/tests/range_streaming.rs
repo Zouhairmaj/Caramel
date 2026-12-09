@@ -405,16 +405,16 @@ async fn path_traversal_and_symlink_escapes_are_rejected() {
 }
 
 #[tokio::test]
-async fn ring_buffer_streams_large_full_partial_and_early_drop_cleanly() {
+async fn read_ahead_streams_large_full_partial_and_early_drop_cleanly() {
     use http_body_util::BodyExt;
 
     let dir = tempdir().unwrap();
-    // 2.5 MiB > READAHEAD_MIN_RANGE_BYTES (2 MiB), so this exercises RingBufferReader.
+    // 2.5 MiB > READAHEAD_MIN_RANGE_BYTES (2 MiB), so this exercises the read-ahead stream.
     let payload = deterministic_payload(2 * 1024 * 1024 + 512 * 1024 + 19);
     let file_path = dir.path().join("4k_remux.mkv");
     fs::write(&file_path, &payload).unwrap();
 
-    // 1. Full 200 OK stream via bounded read-ahead ring buffer.
+    // 1. Full 200 OK stream via the bounded read-ahead.
     let full = test_router(file_path.clone())
         .oneshot(
             Request::builder()
@@ -428,7 +428,7 @@ async fn ring_buffer_streams_large_full_partial_and_early_drop_cleanly() {
     assert_eq!(full.status(), StatusCode::OK);
     assert_eq!(collect_body(full).await, payload);
 
-    // 2. Partial 206 Range >= 2 MiB via bounded read-ahead ring buffer.
+    // 2. Partial 206 Range >= 2 MiB via the bounded read-ahead.
     let start = 123_456usize;
     let end = payload.len() - 1;
     let partial = test_router(file_path.clone())
@@ -444,6 +444,23 @@ async fn ring_buffer_streams_large_full_partial_and_early_drop_cleanly() {
         .unwrap();
     assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(collect_body(partial).await, &payload[start..=end]);
+
+    // 2b. A range that goes through the read-ahead and ends before the end of the file, in
+    // the middle of a read-ahead chunk: the body stops at the last byte asked for.
+    let (start, end) = (100usize, 2_300_099usize);
+    let inner = test_router(file_path.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/stream")
+                .header(header::RANGE, format!("bytes={start}-{end}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inner.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(collect_body(inner).await, &payload[start..=end]);
 
     // 3. Early client disconnect: read first frame then drop the body.
     let mut response = test_router(file_path)

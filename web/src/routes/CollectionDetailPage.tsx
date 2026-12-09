@@ -32,7 +32,7 @@ export function CollectionDetailPage() {
 
   if (!collection) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#0A0A0B] px-6 text-center">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#141110] px-6 text-center">
         {!isPending && (
           <>
             <p className="text-[18px] font-semibold text-white">
@@ -63,7 +63,7 @@ export function CollectionDetailPage() {
   const progressPct = items.length > 0 ? Math.round((watchedCount / items.length) * 100) : 0;
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pb-24">
+    <div className="min-h-screen bg-[#141110] pb-24">
       {/* Full-bleed Hero (exact Kite 4.3 Detail) */}
       <section className="relative h-[640px] w-full overflow-hidden">
         <div className="absolute inset-0">
@@ -80,7 +80,7 @@ export function CollectionDetailPage() {
 
         <div className="relative mx-auto h-full w-full max-w-[1440px] px-6 md:px-12">
           <div className="flex max-w-[620px] flex-col items-start pt-[168px]">
-            <p className="text-[11px] font-bold tracking-[0.14em] text-[#F0A04B] uppercase">
+            <p className="text-[11px] font-bold tracking-[0.14em] text-[#F0854C] uppercase">
               Movie Collection
             </p>
             <h1 className="mt-2 text-[48px] leading-[1.06] font-bold tracking-[-0.03em] text-white">
@@ -97,7 +97,7 @@ export function CollectionDetailPage() {
             <div className="mt-5 flex items-center gap-3">
               <div className="h-1 w-[180px] overflow-hidden rounded-[2px] bg-white/20">
                 <div
-                  className="h-full rounded-[2px] bg-[#F0A04B]"
+                  className="h-full rounded-[2px] bg-[#E25B13]"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
@@ -111,7 +111,7 @@ export function CollectionDetailPage() {
                 <Link
                   to="/play/$id"
                   params={{ id: nextToPlay.id }}
-                  className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[14px] font-semibold text-[#0A0A0B] transition hover:bg-white/92"
+                  className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[14px] font-semibold text-[#141110] transition hover:bg-white/92"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   <span>
@@ -161,7 +161,7 @@ export function CollectionDetailPage() {
                   <span className="w-5 text-center text-[14px] font-medium text-white/38">
                     {idx + 1}
                   </span>
-                  <div className="squircle squircle-xs h-[84px] w-[56px] shrink-0 overflow-hidden bg-[#141416]">
+                  <div className="squircle squircle-xs h-[84px] w-[56px] shrink-0 overflow-hidden bg-[#1E1916]">
                     <MediaArtwork
                       src={getMediaPosterUrl(item)}
                       alt={item.title}
@@ -179,7 +179,7 @@ export function CollectionDetailPage() {
 
                 <div className="flex items-center gap-4">
                   {watched ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F0A04B]/15 px-3 py-1 text-[12px] font-semibold text-[#F0A04B]">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E25B13]/15 px-3 py-1 text-[12px] font-semibold text-[#F0854C]">
                       <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
                       Watched
                     </span>
@@ -190,7 +190,7 @@ export function CollectionDetailPage() {
                       </span>
                       <div className="h-[3px] w-[140px] overflow-hidden rounded-[2px] bg-white/18">
                         <div
-                          className="h-full rounded-[2px] bg-[#F0A04B]"
+                          className="h-full rounded-[2px] bg-[#E25B13]"
                           style={{ width: `${Math.round(ratio * 100)}%` }}
                         />
                       </div>
@@ -202,7 +202,7 @@ export function CollectionDetailPage() {
                       to="/play/$id"
                       params={{ id: item.id }}
                       aria-label={`Play ${item.title}`}
-                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#0A0A0B] transition hover:bg-white/90"
+                      className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#141110] transition hover:bg-white/90"
                     >
                       <Play className="ml-0.5 h-4 w-4 fill-current" />
                     </Link>

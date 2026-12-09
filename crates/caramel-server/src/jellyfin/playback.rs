@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, WatchProgress};
+use caramel_core::{HdrFormat, MediaItem, MediaKind, MediaTrack, TrackKind, WatchProgress};
 use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::hls::{
     MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
@@ -22,7 +22,8 @@ use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticke
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_dts_audio_codec,
-    is_hls_container, is_mp4_container, is_truehd_audio_codec, supports_night_mode_track,
+    is_hls_audio_codec, is_hls_container, is_mp4_container, is_truehd_audio_codec,
+    supports_night_mode_track,
 };
 use crate::routes::hls::is_truthy_query;
 use crate::routes::stream::stream_impl;
@@ -426,6 +427,11 @@ pub async fn playback_info(
                 .and_then(|n| i32::try_from(n).ok())
         });
 
+    // Languages chosen last in this series (CAR-111), unless the client asks for a track.
+    let series_prefs = crate::track_prefs::prefs_for(&state, user.id, &item).await?;
+    let requested_subtitle = query_value(&uri, "SubtitleStreamIndex").is_some()
+        || body_field(&body, "SubtitleStreamIndex").is_some_and(|v| !v.is_null());
+
     let sources: Vec<MediaSourceDto> = order_files(&files, &tracks)
         .into_iter()
         .filter(|f| wanted.is_none_or(|w| w == f.id))
@@ -436,6 +442,32 @@ pub async fn playback_info(
                 &tracks,
                 user.show_night_mode_tracks,
             );
+            if let Some(prefs) = &series_prefs {
+                if requested_audio_index.is_none()
+                    && let Some(audio) = crate::track_prefs::audio_track(f.id, &tracks, prefs)
+                {
+                    dto.default_audio_stream_index = Some(audio.stream_index);
+                }
+                if !requested_subtitle {
+                    // External `.srt` files are not in the `MediaStreams` Jellyfin apps get
+                    // (CAR-37): never point them at one.
+                    let embedded: Vec<MediaTrack> = tracks
+                        .iter()
+                        .filter(|t| t.external_path.is_none())
+                        .cloned()
+                        .collect();
+                    match crate::track_prefs::subtitle_choice(f.id, &embedded, prefs) {
+                        crate::track_prefs::SubtitleChoice::Keep => {}
+                        crate::track_prefs::SubtitleChoice::Off(forced) => {
+                            dto.default_subtitle_stream_index =
+                                forced.map_or(-1, |t| t.stream_index);
+                        }
+                        crate::track_prefs::SubtitleChoice::Track(t) => {
+                            dto.default_subtitle_stream_index = t.stream_index;
+                        }
+                    }
+                }
+            }
             // Jellyfin Android TV and Wholphin hand `getVideoStreamUrl(tag = source.eTag)` to
             // ExoPlayer without auth headers; signing `ETag` authorizes that item stream safely.
             dto.e_tag.clone_from(&stream_ticket);
@@ -456,9 +488,29 @@ pub async fn playback_info(
             // The remux copies one audio track; a file whose only audio it cannot copy
             // (TrueHD, DTS without dts_core) would play silent, so that one stays on Direct Play.
             let primary_audio = default_audio_track(f.id, &tracks);
-            let extract_dts_core =
-                wants_dts_core && primary_audio.is_some_and(|t| is_dts_audio_codec(&t.codec));
-            let remux_audio = if extract_dts_core {
+            // The audio the person wants, when a remux has to pick one: the track the app
+            // asked for, else the language last chosen in this series (CAR-111). Only a track
+            // the remux can carry (copied, or converted to Opus/AAC); otherwise the remux
+            // keeps its own choice, as before.
+            let wanted_audio = match requested_audio_index {
+                Some(idx) if idx < NIGHT_MODE_STREAM_INDEX_OFFSET => tracks.iter().find(|t| {
+                    t.media_file_id == f.id
+                        && t.kind == TrackKind::Audio
+                        && t.stream_index == idx
+                }),
+                Some(_) => None,
+                None => series_prefs
+                    .as_ref()
+                    .and_then(|prefs| crate::track_prefs::audio_track(f.id, &tracks, prefs)),
+            }
+            .filter(|t| is_hls_audio_codec(&t.codec));
+            let extract_dts_core = wants_dts_core
+                && wanted_audio
+                    .or(primary_audio)
+                    .is_some_and(|t| is_dts_audio_codec(&t.codec));
+            let remux_audio = if wanted_audio.is_some() {
+                wanted_audio
+            } else if extract_dts_core {
                 primary_audio
             } else {
                 hls_audio_track(f.id, &tracks)
@@ -526,6 +578,7 @@ pub async fn playback_info(
                 };
                 let night_query = night_mode_real_track
                     .map(|t| format!("&audio_track={}&night=1", t.stream_index))
+                    .or_else(|| wanted_audio.map(|t| format!("&audio_track={}", t.stream_index)))
                     .unwrap_or_default();
                 let transcodes_audio = night_mode_real_track.is_some()
                     || (!extract_dts_core
@@ -670,6 +723,8 @@ pub async fn video_hls(
         AudioOutputCodec::from_query(query_value(&uri, "audio_codec").as_deref())
             .unwrap_or_default();
     let audio_track = query_value(&uri, "audio_track").and_then(|s| s.parse::<u32>().ok());
+    let video_transcode =
+        query_value(&uri, "video").is_some_and(|v| v.eq_ignore_ascii_case("h264"));
     let session = crate::routes::hls::resolve_or_open_session(
         &state,
         target,
@@ -679,6 +734,7 @@ pub async fn video_hls(
         audio_track,
         dv_mode,
         dts_core,
+        video_transcode,
     )
     .await?;
     let raw_query = uri.query().filter(|q| !q.is_empty());
@@ -877,6 +933,84 @@ async fn save_position(
     })
 }
 
+/// Remember the audio and subtitle tracks a playback report names, for the next episodes
+/// of the series (CAR-111). Only the start and the end of a playback are used: progress
+/// reports come every few seconds and would write each time.
+async fn remember_tracks(state: &AppState, user_id: Uuid, body: &Value) -> ApiResult<()> {
+    let int = |name: &str| {
+        body_field(body, name)
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+    };
+    let audio_index = int("AudioStreamIndex");
+    let subtitle_index = int("SubtitleStreamIndex");
+    if audio_index.is_none() && subtitle_index.is_none() {
+        return Ok(());
+    }
+    let Some(item_id) = body_field(body, "ItemId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    else {
+        return Ok(());
+    };
+    let Some(item) = state.db.get_media_item(item_id).await? else {
+        return Ok(());
+    };
+    if item.kind != MediaKind::Episode {
+        return Ok(());
+    }
+    let (files, tracks) = load_media(state, item.id).await?;
+    let source = body_field(body, "MediaSourceId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let Some(file) = source
+        .and_then(|id| files.iter().find(|f| f.id == id))
+        .or_else(|| crate::playback::preferred_playback_file(&files, &tracks))
+    else {
+        return Ok(());
+    };
+    let find = |kind: TrackKind, index: i32| {
+        tracks
+            .iter()
+            .find(|t| t.media_file_id == file.id && t.kind == kind && t.stream_index == index)
+    };
+    // A Night Mode track (index + 1000) stands for its real track.
+    let audio = audio_index
+        .map(|i| {
+            if i >= NIGHT_MODE_STREAM_INDEX_OFFSET {
+                i - NIGHT_MODE_STREAM_INDEX_OFFSET
+            } else {
+                i
+            }
+        })
+        .and_then(|i| find(TrackKind::Audio, i));
+    let subtitle = match subtitle_index {
+        None => None,
+        // Apps send -1 whenever nothing shows, also when there was nothing to pick: only
+        // count it as "subtitles off" when the episode offered a full subtitle track in the
+        // remembered language (or any, when none is remembered).
+        Some(i) if i < 0 => {
+            let remembered = crate::track_prefs::prefs_for(state, user_id, &item)
+                .await?
+                .and_then(|p| p.subtitle_language);
+            let offered = tracks.iter().any(|t| {
+                t.media_file_id == file.id
+                    && t.kind == TrackKind::Subtitle
+                    && !t.is_forced
+                    && t.external_path.is_none()
+                    && remembered.as_deref().is_none_or(|lang| {
+                        t.language
+                            .as_deref()
+                            .is_some_and(|l| crate::track_prefs::same_language(l, lang))
+                    })
+            });
+            offered.then_some(None)
+        }
+        Some(i) => find(TrackKind::Subtitle, i).map(Some),
+    };
+    crate::track_prefs::remember(state, user_id, &item, audio, subtitle).await
+}
+
 /// `POST /Sessions/Playing` — a playback starts.
 pub async fn playing_started(
     State(state): State<AppState>,
@@ -885,6 +1019,9 @@ pub async fn playing_started(
 ) -> ApiResult<StatusCode> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     save_position(&state, user.id, &body, Report::Start).await?;
+    if let Err(err) = remember_tracks(&state, user.id, &body).await {
+        tracing::debug!(error = ?err, "could not remember the tracks of a playback");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -908,6 +1045,9 @@ pub async fn playing_stopped(
 ) -> ApiResult<StatusCode> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let saved = save_position(&state, user.id, &body, Report::Progress).await?;
+    if let Err(err) = remember_tracks(&state, user.id, &body).await {
+        tracing::debug!(error = ?err, "could not remember the tracks of a playback");
+    }
     // Only a parsed id reaches the log, never the raw string of the request.
     let item = body_field(&body, "ItemId")
         .and_then(Value::as_str)

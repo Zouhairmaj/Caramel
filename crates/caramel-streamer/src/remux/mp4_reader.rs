@@ -9,10 +9,10 @@
 //! Fragmented MP4 (`moof`) and encrypted tracks are not supported: they keep Direct Play.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, TrackKind, TrackedReader};
 
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvTrack};
 
@@ -88,7 +88,7 @@ impl Mp4Index {
     pub fn open(path: &Path) -> CaramelResult<Self> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut reader = TrackedReader::with_capacity(64 * 1024, file);
         Self::parse(&mut reader, size)
     }
 
@@ -658,6 +658,20 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
                 .find_map(|k| child(children, k))
                 .map(<[u8]>::to_vec);
         }
+        b"av01" | b"vp09" => {
+            track.width = be16(body, 24).map(u32::from);
+            track.height = be16(body, 26).map(u32::from);
+            let children = body.get(78..).unwrap_or_default();
+            let (config_box, codec) = if fourcc == b"av01" {
+                (b"av1C", MkvCodec::Av1)
+            } else {
+                (b"vpcC", MkvCodec::Vp9)
+            };
+            if let Some(cfg) = child(children, config_box) {
+                track.codec = codec;
+                track.codec_private = cfg.to_vec();
+            }
+        }
         b"mp4a" | b"ac-3" | b"ec-3" | b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" | b"dtsx" | b"fLaC"
         | b"Opus" | b".mp3" => {
             let version = be16(body, 8).unwrap_or(0);
@@ -954,7 +968,7 @@ pub fn read_subtitle_samples(
 ) -> CaramelResult<Option<SparseSamples>> {
     let file = File::open(path)?;
     let file_size = file.metadata()?.len();
-    let mut reader = BufReader::with_capacity(8 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(8 * 1024, file);
     let moov = read_moov(&mut reader, file_size)?;
     let movie_timescale = child(&moov, b"mvhd")
         .and_then(parse_mvhd)

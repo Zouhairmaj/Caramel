@@ -3,20 +3,29 @@
 
 pub mod auth;
 pub mod autostart;
+pub mod catalog_cache;
 pub mod cli;
 pub mod dto;
 pub mod error;
 pub mod jellyfin;
 pub mod logfile;
 pub mod login_limit;
+pub mod macos_app;
 pub mod metadata;
 pub mod playback;
 pub mod prewake;
 pub mod request_log;
 pub mod routes;
+pub mod scan_job;
+pub mod showcase;
 pub mod skip_segments;
 pub mod state;
+pub mod track_prefs;
 pub mod tray;
+#[cfg(all(feature = "tray", any(target_os = "macos", target_os = "windows")))]
+mod tray_native;
+pub mod tray_panel;
+pub mod updates;
 
 use axum::Router;
 use axum::body::HttpBody;
@@ -35,7 +44,7 @@ pub use state::AppState;
 /// cached WebP artwork serving, and embedded static SPA fallback.
 pub fn build_router(state: AppState) -> Router {
     // Reachable without a session: health, status (onboarding detection), onboarding,
-    // sign-in/out, and `/auth/me` (answers 401 itself).
+    // sign-in/out, `/auth/me` (answers 401 itself) and the folder picker (see its module).
     let public_v1 = Router::new()
         .route("/health", get(routes::system::health))
         .route("/status", get(routes::system::status))
@@ -44,7 +53,27 @@ pub fn build_router(state: AppState) -> Router {
         .route("/onboarding/complete", post(routes::auth::onboarding))
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/logout", post(routes::auth::logout))
-        .route("/auth/me", get(routes::auth::me));
+        .route("/auth/me", get(routes::auth::me))
+        // Welcome screen poster wall (public TMDB artwork, fetched only before the first account).
+        .route("/onboarding/posters", get(routes::onboarding::poster_wall))
+        .route(
+            "/onboarding/posters/{file}",
+            get(routes::onboarding::poster_image),
+        )
+        // Folder picker: checks itself (local-only during first-run onboarding, admin-only after).
+        .route(
+            "/filesystem/directories",
+            get(routes::filesystem::list_directories),
+        )
+        // Native Finder/Explorer dialog: also checks the request comes from this computer.
+        .route(
+            "/filesystem/native-picker",
+            get(routes::native_picker::availability).post(routes::native_picker::open),
+        )
+        .route(
+            "/filesystem/video-count",
+            get(routes::filesystem::count_videos),
+        );
 
     // Everything else needs a signed-in user: once the server is reachable from the
     // Internet (Tailscale Funnel), nothing in the library may be browsed or streamed
@@ -71,6 +100,10 @@ pub fn build_router(state: AppState) -> Router {
             "/libraries",
             get(routes::libraries::list_libraries).post(routes::libraries::create_library),
         )
+        .route(
+            "/libraries/scan",
+            get(scan_job::scan_all_status).post(scan_job::start_scan_all),
+        )
         .route("/libraries/{id}", delete(routes::libraries::delete_library))
         .route(
             "/libraries/{id}/scan",
@@ -79,11 +112,16 @@ pub fn build_router(state: AppState) -> Router {
         // Media, Home, Search, Collections, Progress
         .route("/media", get(routes::media::list_media))
         .route("/media/{id}", get(routes::media::get_media_detail))
+        .route("/media/{id}/related", get(routes::media::related_media))
         .route(
             "/media/{id}/thumbnail",
             get(routes::trickplay::media_thumbnail),
         )
         .route("/media/{id}/progress", put(routes::media::update_progress))
+        .route(
+            "/media/{id}/track-prefs",
+            get(routes::track_prefs::get_track_prefs).put(routes::track_prefs::put_track_prefs),
+        )
         .route(
             "/media/{id}/segments",
             get(routes::media::get_media_segments),

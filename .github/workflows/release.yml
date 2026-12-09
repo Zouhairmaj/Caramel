@@ -82,3 +82,16 @@ jobs:
     uses: ./.github/workflows/build-spk.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
+    # Passes CARAMEL_TMDB_DEFAULT_KEY (the built-in TMDB key) to the build.
+    secrets: inherit
+
+  # Build Caramel.app (universal) for every new release and attach the zip (CAR-145).
+  macos:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-macos.yml
+    secrets: inherit
+    with:
+      tag: ${{ needs.release.outputs.tag }}

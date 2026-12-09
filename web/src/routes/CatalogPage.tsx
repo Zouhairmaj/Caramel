@@ -2,9 +2,7 @@ import { ArrowUpDown, ChevronDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useMediaList } from '@/api/queries';
 import type { MediaType } from '@/api/types';
-import { CategoryRail } from '@/components/CategoryRail';
-import { MediaCard } from '@/components/MediaCard';
-import { buildCategories, tabForType } from '@/lib/categories';
+import { PosterGrid } from '@/components/PosterGrid';
 import { compareByReleaseDateDesc, getProgressRatio, isItemWatched } from '@/lib/viewModel';
 
 interface CatalogPageProps {
@@ -30,9 +28,6 @@ export function CatalogPage({ type }: CatalogPageProps) {
       .slice(0, 4)
       .map(([g]) => g);
   }, [items]);
-
-  // Categories of this page only: a card counts the movies (or the series) alone.
-  const categories = useMemo(() => buildCategories(items), [items]);
 
   const filterChips = useMemo(
     () => ['All', 'Unwatched', 'In Progress', '4K Dolby Vision', ...topGenres],
@@ -66,12 +61,12 @@ export function CatalogPage({ type }: CatalogPageProps) {
     });
   }, [items, activeFilter, sortBy]);
 
-  const heading = type === 'movie' ? 'Movies' : 'TV Shows';
-  const unit = type === 'movie' ? 'movies' : 'shows';
+  const heading = type === 'movie' ? 'Movies' : 'Series';
+  const unit = type === 'movie' ? 'movies' : 'series';
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] pt-[104px] pb-20">
-      <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
+    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-20">
+      <div className="w-full px-6 md:px-12">
         {/* Header Row — exact Kite 2.1 Movies / 2.2 TV Shows */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -91,16 +86,16 @@ export function CatalogPage({ type }: CatalogPageProps) {
               aria-label="Sort order"
               className="cursor-pointer appearance-none bg-transparent pr-5 text-[13px] font-medium text-white"
             >
-              <option value="recent" className="bg-[#141416] text-white">
+              <option value="recent" className="bg-[#1E1916] text-white">
                 Recently Added
               </option>
-              <option value="title" className="bg-[#141416] text-white">
+              <option value="title" className="bg-[#1E1916] text-white">
                 Title A–Z
               </option>
-              <option value="released" className="bg-[#141416] text-white">
+              <option value="released" className="bg-[#1E1916] text-white">
                 Release Date
               </option>
-              <option value="rating" className="bg-[#141416] text-white">
+              <option value="rating" className="bg-[#1E1916] text-white">
                 Top Rated
               </option>
             </select>
@@ -119,7 +114,7 @@ export function CatalogPage({ type }: CatalogPageProps) {
                 onClick={() => setActiveFilter(chip)}
                 className={`flex h-[34px] items-center rounded-[17px] px-[14px] text-[13px] whitespace-nowrap transition ${
                   active
-                    ? 'bg-white font-semibold text-[#0A0A0B]'
+                    ? 'bg-white font-semibold text-[#141110]'
                     : 'border border-white/[0.08] bg-white/[0.05] font-medium text-white/72 hover:bg-white/[0.1] hover:text-white'
                 }`}
               >
@@ -145,27 +140,14 @@ export function CatalogPage({ type }: CatalogPageProps) {
             <button
               type="button"
               onClick={() => setActiveFilter('All')}
-              className="mt-5 h-9 rounded-full bg-white px-4 text-[13px] font-semibold text-[#0A0A0B]"
+              className="mt-5 h-9 rounded-full bg-white px-4 text-[13px] font-semibold text-[#141110]"
             >
               Show All
             </button>
           </div>
         ) : (
-          <div className="mt-7 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7">
-            {filtered.map((item) => (
-              <MediaCard key={item.id} item={item} variant="poster" fluid />
-            ))}
-          </div>
+          <PosterGrid items={filtered} className="mt-7" />
         )}
-
-        {/* Categories, at the bottom of the page (Kite 2.1 Movies / 2.2 TV Shows) */}
-        <div className="mt-12">
-          <CategoryRail
-            categories={categories}
-            subtitle={`Browse ${unit} by genre`}
-            tab={tabForType(type)}
-          />
-        </div>
       </div>
     </div>
   );

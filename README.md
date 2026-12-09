@@ -6,41 +6,133 @@
 
 **Your private cinema. Engineered in Rust.**
 
-Caramel is an ultra-lightweight, open-source media server written in pure Rust — designed to stream 4K HDR / Dolby Vision bit-perfect while idling at **~20 MB of RAM**, with zero cloud account, zero ads, and zero bloat.
+Caramel is a lightweight, open-source media server written in Rust. It plays your 4K HDR and Dolby Vision films without transcoding the video, uses very little memory, and needs no cloud account, no ads and no telemetry.
 
-> Website & 1-line installer: **https://caramel.video**
-
----
-
-## Highlights
-
-- **~20 MB RAM idle** — single static binary (`Axum` + `Tokio` + `SQLite WAL/FTS5` + embedded web UI).
-- **Native MKV/MP4 header parser** — scans 10,000 files in seconds with zero `ffprobe` process spawning.
-- **Home-Cinema Signal Fidelity** — Direct Play bit-perfect, pure-Rust MKV→HLS remux, on-the-fly **Dolby Vision Profile 7 → 8.1** RPU rewrite, TrueHD Atmos / DTS:X passthrough, and auto-detected GPU transcoding (VideoToolbox, NVENC, Intel QSV, VAAPI) with HDR→SDR tone-mapping.
-- **Zero-Transcode Subtitles** — PGS/ASS client-side rendering + built-in OpenSubtitles hash matching (replaces Bazarr).
-- **Keep Your Favorite TV Apps** — drop-in Jellyfin API compatibility for **Infuse**, **Kodi**, **Swiftfin**, **Findroid**, and **Jellyseerr**, plus 1-click Plex/Jellyfin migration and native 2-way **Trakt.tv** sync.
-- **Native Everywhere** — macOS menu bar app (`/Applications/Caramel.app`), Synology NAS (`.spk` & 18 MB Docker), Windows, Linux & Raspberry Pi, with 1-click **Tailscale** remote access.
+Current stable release: **v0.2.0** — [releases](https://github.com/Zouhairmaj/caramel/releases) · website: **https://caramel.video**
 
 ---
 
-## Monorepo Layout
+## What Caramel does today
+
+Everything in this section exists in the code of the current release. The detailed list, with the source file behind each line, is in [`docs/FEATURES.md`](docs/FEATURES.md).
+
+### Picture & HDR
+
+- **Direct Play** of the original file over HTTP range requests, with signed stream links.
+- **MKV/MP4 → HLS remux in pure Rust** (HEVC, H.264, AV1) for browsers and TVs that can't open the file as is. The video is never re-encoded and no FFmpeg process is started.
+- **Fallback video conversion in pure Rust**: when a browser can't play a film's video (DVD MPEG-2, 10-bit H.264, HEVC in Firefox, AV1/VP9 on older devices), Caramel converts it to H.264 on the fly, capped at 720p (480p on ARM boards and NAS), still without FFmpeg.
+- **Dolby Vision Profile 7 → 8.1** converted on the fly, so UHD Blu-ray rips play in Dolby Vision on Android TV boxes instead of showing green/purple images. Caramel switches to it automatically when the player says it can't do Profile 7.
+- **HDR10+ → Dolby Vision 8.1** on the fly, for Dolby Vision TVs that don't support HDR10+.
+- **Dolby Vision clean-up** for older or HDR10-only TVs (L5 crop reset, CM v4.0 → v2.9, clean HDR10 fallback).
+- **HDR10, HDR10+, Dolby Vision (P5/P7/P8) and HLG detected at scan time**, shown as badges on each title.
+- **Preview thumbnails** when hovering the seek bar, decoded in pure Rust, with HDR10 tone-mapped to SDR.
+
+### Sound
+
+- **Dolby Digital / Dolby Digital Plus (AC-3, E-AC-3), DTS and TrueHD play in the browser**: converted to Opus 5.1 on the fly, video untouched.
+- **AAC-LC and lossless FLAC audio for HLS** when the player asks for them (Safari, Apple TV, smart TVs, Hi-Fi clients).
+- **Dolby Atmos (E-AC-3 JOC) kept in HLS**, with a Dolby Atmos badge.
+- **DTS core extracted from DTS-HD MA / DTS:X** for TVs and sound bars that only decode plain DTS.
+- **Lossless tracks (TrueHD Atmos, DTS-HD MA, DTS:X) passed through untouched** in Direct Play.
+- **Night mode / clear voices**: a 2.0 track with boosted dialogue and compressed dynamics, offered as an extra audio track, set per account.
+
+### Subtitles
+
+- **Embedded text subtitles** (SRT, ASS/SSA, WebVTT) read straight from the MKV, no extraction step.
+- **External `.srt` / `.vtt` files** next to the film or in a `Subs/` folder, with language and "forced" read from the file name.
+- **Blu-ray PGS and styled ASS/SSA subtitles in the web player**, using the fonts stored in the MKV, without re-encoding the video.
+
+### Library & metadata
+
+- **Native MKV/MP4 header parser**: no `ffprobe` process per file, so scans stay fast on a small NAS.
+- **Automatic rescan** when files are added or removed (file watcher).
+- **Metadata from local `.nfo` files and artwork**, and from **TMDB** out of the box (Caramel ships with its own TMDB key, nothing to set up). You can use your own TMDB key in Settings instead.
+- Films, series (seasons and episodes), **collections** and **categories (genres)**, search, "continue watching" and watched status.
+- **Skip intro / recap / credits / preview** buttons, from the MKV chapter names (no audio analysis), plus the free TheIntroDB service if you turn it on.
+
+### Accounts & access
+
+- **Several accounts** (admin and members) with their own progress and preferences; the admin creates members and resets their passwords.
+- Passwords hashed with Argon2, login rate limiting.
+- **Every library page, API call and stream requires a signed-in user**, so the server can safely be exposed through a reverse proxy or Tailscale Funnel.
+
+### Apps
+
+- **Web app** embedded in the server (React), nothing else to install.
+- **Jellyfin-compatible API** (Caramel presents itself as Jellyfin 12.4, older 10.11 routes kept), checked in CI against the real Jellyfin API. It is built for Jellyfin clients such as Infuse, Swiftfin, Findroid, Jellyfin for Android TV and Wholphin. Testing with each app is still in progress.
+
+### Footprint
+
+- One self-contained binary with a **small memory footprint**, web UI embedded, no FFmpeg, Node.js or .NET at runtime. It runs comfortably on a 1 GB Synology DS223j.
+- SQLite with full-text search, batched queries, gzip responses.
+- **NAS-friendly**: the hard drives can stay asleep while you browse, and are woken up as soon as a film page is opened.
+- **Zero telemetry**: the server sends nothing about you anywhere.
+
+---
+
+## Not there yet
+
+These are planned but **not** in Caramel today:
+
+- **Faster video conversion** with the Mac's video chip, HDR → SDR tone mapping of converted films, and conversion for the Jellyfin apps (today only the web player asks for it).
+- **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
+- **Ready-made builds for macOS, Windows, Linux, Docker and Raspberry Pi** — today only the Synology package is published; other systems build from source.
+- **One-line installer** on caramel.video.
+- In the Jellyfin API: favorites, live TV, music, the WebSocket, Quick Connect.
+
+---
+
+## Install
+
+### Synology NAS (DSM 7)
+
+1. In **Package Center → Settings → Package Sources**, add `https://caramel.video/synology`.
+2. Install **Caramel** from Package Center. Updates then arrive there too.
+
+The `.spk` files (ARMv8 and x86_64) are also attached to each [GitHub release](https://github.com/Zouhairmaj/caramel/releases).
+
+### From source (macOS, Linux, Windows)
+
+Requires a recent stable Rust (1.95 or later) and Node.js 24 with pnpm (for the web UI).
+
+```bash
+git clone https://github.com/Zouhairmaj/caramel && cd caramel
+(cd web && pnpm install && pnpm build)
+cargo run --release -p caramel-server
+```
+
+Then open http://localhost:8096 and follow the first-run setup. On macOS and Windows, a build with the `tray` feature can run with `--tray` to get a menu bar / system tray icon.
+
+### Options
+
+| Option | Meaning |
+| :--- | :--- |
+| `-p, --port <PORT>` | HTTP port (default `8096`) |
+| `-c, --config <PATH>` | TOML config file (or `CARAMEL_CONFIG`) |
+| `CARAMEL_LISTEN_ADDR` | Address to listen on (default `0.0.0.0:8096`) |
+| `CARAMEL_DATA_DIR` | Where the database and caches live |
+| `CARAMEL_LOG_LEVEL`, `CARAMEL_LOG_FILE` | Logging |
+| `CARAMEL_DISABLE_WATCHER=1` | Turn off automatic rescans |
+
+---
+
+## Monorepo layout
 
 ```text
 caramel/
-├── crates/             # Rust Cargo workspace (core, db, probe, scanner, metadata, subtitles, streamer, jellyfin-compat, server)
-├── web/                # Embedded Cinema & Admin UI (React + Vite + TanStack Router/Query + Tailwind)
-├── site/               # Companion site caramel.video (TanStack Start + Cloudflare Workers)
-├── assets/             # Brand & 3D Amber Glass assets (.blend, .glb, .png)
-├── tools/              # agent-build.sh (shared Rust cache + disk guard), ci/merge-guard.mjs
-└── docs/               # Product & technical specification
+├── crates/      # Rust workspace: core, db, probe, scanner, metadata, streamer, server (incl. Jellyfin API)
+├── web/         # Embedded web app (React + Vite + TanStack Router/Query + Tailwind)
+├── site/        # caramel.video (TanStack Start on Cloudflare Workers) and the Synology package feed
+├── packaging/   # Synology .spk build
+├── assets/      # Brand assets
+├── tools/       # agent-build.sh, CI helpers, Jellyfin compatibility suite
+└── docs/        # FEATURES.md (what ships) and SPEC.md (product spec)
 ```
 
----
-
-## Quick Dev Start
+## Development
 
 ```bash
-# Check & test the Rust workspace (uses shared target cache + disk guard)
+# Check & test the Rust workspace (shared target cache + disk guard)
 ./tools/agent-build.sh check
 ./tools/agent-build.sh test
 
@@ -48,7 +140,7 @@ caramel/
 cargo run -p caramel-server
 ```
 
----
+See [`CLAUDE.md`](CLAUDE.md) for the branch rules (`alpha` → `beta` → `main`) and [`REVIEW.md`](REVIEW.md) for reviews.
 
 ## License
 
