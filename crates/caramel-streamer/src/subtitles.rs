@@ -96,7 +96,7 @@ pub fn read_text_subtitle_cues(
         };
         (format, samples)
     } else {
-        let index = MkvIndex::open_with_subtitle_cues(path)?;
+        let index = MkvIndex::open_for_subtitle_track(path, ordinal)?;
         let Some(track) = index
             .tracks
             .iter()
@@ -427,7 +427,7 @@ pub fn read_ass_subtitle_script(path: &Path, ordinal: usize) -> CaramelResult<Op
     if looks_like_mp4(path) {
         return Ok(None);
     }
-    let index = MkvIndex::open_with_subtitle_cues(path)?;
+    let index = MkvIndex::open_for_subtitle_track(path, ordinal)?;
     let Some(track) = index
         .tracks
         .iter()
@@ -798,7 +798,7 @@ fn read_pgs_blocks(
     if looks_like_mp4(path) {
         return Ok(None);
     }
-    let index = MkvIndex::open_with_subtitle_cues(path)?;
+    let index = MkvIndex::open_for_subtitle_track(path, ordinal)?;
     let Some(track) = index
         .tracks
         .iter()

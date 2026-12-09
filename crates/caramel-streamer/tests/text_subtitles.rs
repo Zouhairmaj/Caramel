@@ -127,16 +127,29 @@ fn mkv_subtitle_cue_entries_give_the_blocks_of_the_walk() {
     for (name, codec) in [("subs.mkv", "srt"), ("ass.mkv", "ass")] {
         let path = build(dir.path(), name, codec);
         let plain = MkvIndex::open(&path).unwrap();
-        let with_cues = MkvIndex::open_with_subtitle_cues(&path).unwrap();
+        let with_cues = MkvIndex::open_for_subtitle_track(&path, 0).unwrap();
         let track = plain
             .tracks
             .iter()
             .find(|t| t.kind == TrackKind::Subtitle)
             .unwrap()
             .track_number;
-        assert!(plain.subtitle_cues.is_empty());
-        assert_eq!(with_cues.subtitle_cues.len(), 3, "{name}");
+        assert_eq!(plain.subtitle_cue_count(), 0);
+        assert!(!plain.jumps_to_subtitle_blocks(track));
+        // One entry per line, each with its place in its cluster: the jumps are used.
+        assert_eq!(with_cues.subtitle_cue_count(), 3, "{name}");
+        assert!(with_cues.jumps_to_subtitle_blocks(track), "{name}");
+        // No second subtitle track: nothing kept.
+        let none = MkvIndex::open_for_subtitle_track(&path, 1).unwrap();
+        assert_eq!(none.subtitle_cue_count(), 0);
 
+        let read = |index: &MkvIndex, start: u64, end: u64| {
+            let file = fs::File::open(&path).unwrap();
+            let mut reader = TrackedReader::new(file);
+            index
+                .read_sparse_blocks(&mut reader, track, start, end)
+                .unwrap()
+        };
         for (start, end) in [
             (0, u64::MAX),
             (0, 3000),
@@ -144,26 +157,12 @@ fn mkv_subtitle_cue_entries_give_the_blocks_of_the_walk() {
             (4000, 4001),
             (8000, 9000),
         ] {
-            let read = |index: &MkvIndex| {
-                let file = fs::File::open(&path).unwrap();
-                let mut reader = TrackedReader::new(file);
-                index
-                    .read_sparse_blocks(&mut reader, track, start, end)
-                    .unwrap()
-            };
-            assert_eq!(read(&with_cues), read(&plain), "{name} {start}..{end}");
+            assert_eq!(
+                read(&with_cues, start, end),
+                read(&plain, start, end),
+                "{name} {start}..{end}"
+            );
         }
-        assert_eq!(
-            with_cues
-                .read_sparse_blocks(
-                    &mut TrackedReader::new(fs::File::open(&path).unwrap()),
-                    track,
-                    0,
-                    u64::MAX
-                )
-                .unwrap()
-                .len(),
-            3
-        );
+        assert_eq!(read(&with_cues, 0, u64::MAX).len(), 3);
     }
 }
