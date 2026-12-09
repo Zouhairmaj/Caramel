@@ -1,0 +1,29 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.18039,0.14902,0.13333,1.00000",
+      "srgb:0.07843,0.06667,0.06275,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "candy.png",
+          "name": "candy"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
