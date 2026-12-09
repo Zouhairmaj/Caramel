@@ -2,7 +2,7 @@ import { ArrowUpDown, ChevronDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useMediaList } from '@/api/queries';
 import type { MediaType } from '@/api/types';
-import { MediaCard } from '@/components/MediaCard';
+import { PosterGrid } from '@/components/PosterGrid';
 import { compareByReleaseDateDesc, getProgressRatio, isItemWatched } from '@/lib/viewModel';
 
 interface CatalogPageProps {
@@ -146,11 +146,7 @@ export function CatalogPage({ type }: CatalogPageProps) {
             </button>
           </div>
         ) : (
-          <div className="mt-7 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7">
-            {filtered.map((item) => (
-              <MediaCard key={item.id} item={item} variant="poster" fluid />
-            ))}
-          </div>
+          <PosterGrid items={filtered} className="mt-7" />
         )}
       </div>
     </div>

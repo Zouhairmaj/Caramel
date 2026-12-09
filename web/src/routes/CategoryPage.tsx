@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMediaList } from '@/api/queries';
 import type { MediaItem } from '@/api/types';
 import { CategoryCard } from '@/components/CategoryCard';
-import { MediaCard } from '@/components/MediaCard';
+import { PosterGrid } from '@/components/PosterGrid';
 import {
   type CategoryTab,
   buildCategories,
@@ -275,11 +275,7 @@ export function CategoryPage() {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7">
-            {shown.map((item) => (
-              <MediaCard key={item.id} item={item} variant="poster" fluid />
-            ))}
-          </div>
+          <PosterGrid items={shown} />
         )}
 
         {related.length > 0 && (
