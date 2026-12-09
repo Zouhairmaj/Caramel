@@ -51,16 +51,6 @@ fn body_field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
         .map(|(_, v)| v)
 }
 
-/// Inspect `DeviceProfile.CodecProfiles` in a Jellyfin `PlaybackInfo` body to determine
-/// whether the client explicitly rejects Dolby Vision Profile 7 (`DOVIWithEL`).
-///
-/// Android TV (`deviceProfile.kt`) and Wholphin (`WholphinVideoRangeType.kt`) populate HEVC
-/// `VideoRangeType` conditions from Android's `MediaCodecList`:
-/// - `Condition: "NotEquals"` with `DOVIWithEL` / `DOVIWithELHDR10Plus` / `DOVI` in `Value`
-/// - or `Condition: "EqualsAny"` / `"Equals"` omitting `DOVIWithEL`
-///
-/// Clients that send no `DeviceProfile` or no HEVC `VideoRangeType` restriction (e.g. Infuse,
-/// Nvidia Shield Pro with EL support) return `false` and keep Direct Play.
 /// Formats (lowercase) the `DeviceProfile.SubtitleProfiles` of a `PlaybackInfo` body take
 /// with `Method: External` (CAR-210).
 fn device_profile_external_subtitle_formats(body: &Value) -> Vec<String> {
@@ -81,6 +71,16 @@ fn device_profile_external_subtitle_formats(body: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Inspect `DeviceProfile.CodecProfiles` in a Jellyfin `PlaybackInfo` body to determine
+/// whether the client explicitly rejects Dolby Vision Profile 7 (`DOVIWithEL`).
+///
+/// Android TV (`deviceProfile.kt`) and Wholphin (`WholphinVideoRangeType.kt`) populate HEVC
+/// `VideoRangeType` conditions from Android's `MediaCodecList`:
+/// - `Condition: "NotEquals"` with `DOVIWithEL` / `DOVIWithELHDR10Plus` / `DOVI` in `Value`
+/// - or `Condition: "EqualsAny"` / `"Equals"` omitting `DOVIWithEL`
+///
+/// Clients that send no `DeviceProfile` or no HEVC `VideoRangeType` restriction (e.g. Infuse,
+/// Nvidia Shield Pro with EL support) return `false` and keep Direct Play.
 pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
     let Some(profile) = body_field(body, "DeviceProfile") else {
         return false;
