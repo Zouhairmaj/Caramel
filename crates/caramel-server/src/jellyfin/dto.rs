@@ -448,17 +448,30 @@ impl MediaSourceDto {
     /// `/Videos/{item}/{source}/Subtitles/{index}/0/Stream.{srt|vtt}`, as Jellyfin's
     /// `PlaybackInfo` does (CAR-210). `query` signs the link (`tag=…`): Jellyfin puts the
     /// session token there; a stream ticket for this item only is enough.
-    pub fn set_subtitle_delivery_urls(&mut self, item_id: Uuid, query: &str) {
+    ///
+    /// `external_formats` are the formats the app's `DeviceProfile` takes as `External`
+    /// subtitles (lowercase): an app that takes only `vtt` gets an `.srt` file as `vtt`, and
+    /// the other way round; the route converts.
+    pub fn set_subtitle_delivery_urls(
+        &mut self,
+        item_id: Uuid,
+        query: &str,
+        external_formats: &[String],
+    ) {
+        let takes = |names: [&str; 2]| external_formats.iter().any(|f| names.contains(&f.as_str()));
+        let (takes_srt, takes_vtt) = (takes(["srt", "subrip"]), takes(["vtt", "webvtt"]));
         let source = self.id.clone();
         for stream in &mut self.media_streams {
             if !stream.is_external {
                 continue;
             }
-            let ext = if stream.codec == "webvtt" {
-                "vtt"
+            let is_vtt = stream.codec == "webvtt";
+            let as_vtt = if is_vtt {
+                takes_vtt || !takes_srt
             } else {
-                "srt"
+                takes_vtt && !takes_srt
             };
+            let ext = if as_vtt { "vtt" } else { "srt" };
             stream.delivery_url = Some(format!(
                 "/Videos/{}/{source}/Subtitles/{}/0/Stream.{ext}?{query}",
                 jf_id(item_id),

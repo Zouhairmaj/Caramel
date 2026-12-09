@@ -61,6 +61,26 @@ fn body_field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
 ///
 /// Clients that send no `DeviceProfile` or no HEVC `VideoRangeType` restriction (e.g. Infuse,
 /// Nvidia Shield Pro with EL support) return `false` and keep Direct Play.
+/// Formats (lowercase) the `DeviceProfile.SubtitleProfiles` of a `PlaybackInfo` body take
+/// with `Method: External` (CAR-210).
+fn device_profile_external_subtitle_formats(body: &Value) -> Vec<String> {
+    body_field(body, "DeviceProfile")
+        .and_then(|p| body_field(p, "SubtitleProfiles"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|sp| {
+            body_field(sp, "Method")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.eq_ignore_ascii_case("external"))
+        })
+        .filter_map(|sp| body_field(sp, "Format").and_then(Value::as_str))
+        .flat_map(|f| f.split(','))
+        .map(|f| f.trim().to_ascii_lowercase())
+        .filter(|f| !f.is_empty())
+        .collect()
+}
+
 pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
     let Some(profile) = body_field(body, "DeviceProfile") else {
         return false;
@@ -414,6 +434,7 @@ pub async fn playback_info(
         .and_then(|raw| Uuid::parse_str(&raw).ok());
 
     let stream_ticket = issue_stream_ticket(&state, item.id, &user).await?;
+    let external_subtitle_formats = device_profile_external_subtitle_formats(&body);
     let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
     let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);
     let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
@@ -464,7 +485,11 @@ pub async fn playback_info(
             // Jellyfin Android TV and Wholphin hand `getVideoStreamUrl(tag = source.eTag)` to
             // ExoPlayer without auth headers; signing `ETag` authorizes that item stream safely.
             dto.e_tag.clone_from(&stream_ticket);
-            dto.set_subtitle_delivery_urls(item.id, &format!("tag={stream_ticket}"));
+            dto.set_subtitle_delivery_urls(
+                item.id,
+                &format!("tag={stream_ticket}"),
+                &external_subtitle_formats,
+            );
 
             let is_mkv = is_hls_container(f);
             let is_remux_container = is_mkv || is_mp4_container(f);

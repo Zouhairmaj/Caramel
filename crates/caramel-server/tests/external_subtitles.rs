@@ -239,6 +239,39 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
         "{url}"
     );
 
+    // An app that takes only WebVTT files gets the `.srt` as `vtt`.
+    let (status, info) = raw(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{item}/PlaybackInfo"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-Emby-Token", &jf_token)
+            .body(Body::from(
+                json!({"DeviceProfile": {"SubtitleProfiles": [
+                    {"Format": "vtt", "Method": "External"},
+                    {"Format": "srt", "Method": "Embed"}
+                ]}})
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    let info: Value = serde_json::from_str(&info).unwrap();
+    let vtt_url = info["MediaSources"][0]["MediaStreams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["IsExternal"] == true)
+        .and_then(|s| s["DeliveryUrl"].as_str())
+        .unwrap()
+        .to_owned();
+    assert!(
+        vtt_url.contains("/Subtitles/10000/0/Stream.vtt?tag="),
+        "{vtt_url}"
+    );
+
     // …downloaded with the link alone (the app adds no header), re-encoded in UTF-8…
     let get = |uri: String| Request::builder().uri(uri).body(Body::empty()).unwrap();
     let (status, text) = raw(&app, get(url.clone())).await;
