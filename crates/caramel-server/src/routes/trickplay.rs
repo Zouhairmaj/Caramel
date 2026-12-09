@@ -373,6 +373,8 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
     let Some(last) = last_slot(duration_seconds) else {
         return;
     };
+    // Another film than the last one scrubbed: the moment the disk cache grows.
+    let new_film;
     {
         let mut target = state
             .trickplay_warm_target
@@ -387,7 +389,9 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
                 return;
             }
             t.running = true;
+            new_film = false;
         } else {
+            new_film = true;
             *target = Some(WarmTarget {
                 file_id: source.file_id,
                 modified_secs: source.modified_secs,
@@ -401,7 +405,9 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
     let source = source.clone();
     tokio::spawn(async move {
         remove_stale_sets(&state.data_dir, &source).await;
-        forget_removed_files(&state.db, &state.data_dir).await;
+        if new_film {
+            forget_removed_files(&state.db, &state.data_dir).await;
+        }
         let prune_dir = state.data_dir.clone();
         let keep_id = source.file_id;
         let _ = tokio::task::spawn_blocking(move || {
@@ -552,9 +558,10 @@ fn write_slot_blocking(path: &Path, bytes: &[u8]) {
 }
 
 /// Deletes the thumbnails of files no longer in any library (CAR-97): the size cap alone
-/// would keep them until newer films push them out. Called when a film starts warming (the
-/// moment the cache grows) and once at startup. Directories whose name is not a file id
-/// are left alone.
+/// would keep them until newer films push them out. Called when another film than the last
+/// one starts warming (the moment the cache grows) and once at startup. Directories whose
+/// name is not a file id are left alone. A directory created for a file indexed during the
+/// call may go too: it is written again on the next request.
 pub async fn forget_removed_files(db: &caramel_db::Database, data_dir: &Path) {
     let root = data_dir.join("cache").join("trickplay");
     if !root.is_dir() {
@@ -567,7 +574,14 @@ pub async fn forget_removed_files(db: &caramel_db::Database, data_dir: &Path) {
             return;
         }
     };
-    let _ = tokio::task::spawn_blocking(move || remove_unknown_file_dirs(&root, &known)).await;
+    if let Ok(removed @ 1..) =
+        tokio::task::spawn_blocking(move || remove_unknown_file_dirs(&root, &known)).await
+    {
+        tracing::debug!(
+            removed,
+            "trickplay cleanup: thumbnails of removed files deleted"
+        );
+    }
 }
 
 /// Removes the directories of `root` named after a file id that is not in `known`.
