@@ -232,6 +232,16 @@ export interface MetadataSettings {
   onlineSkipTimes?: boolean;
 }
 
+/** Update channel of the desktop app (CAR-209). */
+export interface UpdateSettings {
+  /** `true` only when this server is the Mac/Windows app, which updates itself. */
+  available: boolean;
+  /** Offer betas as well as stable versions. */
+  receiveBetaUpdates: boolean;
+  /** The version that runs is a beta (the default of the switch until it is changed). */
+  installedIsBeta: boolean;
+}
+
 /** A skippable part of a movie or episode (CAR-26). */
 export type SkipSegmentKind = 'recap' | 'intro' | 'credits' | 'preview';
 

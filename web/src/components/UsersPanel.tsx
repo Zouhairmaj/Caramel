@@ -1,6 +1,7 @@
 import { AlertCircle, Plus, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { apiErrorMessage } from '@/api/client';
+import { AlertCard } from '@/components/AlertCard';
 import {
   useCreateUser,
   useDeleteUser,
@@ -451,9 +452,11 @@ export function UsersPanel({ currentUserId }: { currentUserId: string | undefine
       <div className="kite-settings-card divide-y divide-white/[0.07]">
         {isLoading && <p className="px-5 py-4 text-[13px] text-white/50">Loading profiles…</p>}
         {error && (
-          <p className="px-5 py-4 text-[13px] text-[#FF6B5E]">
-            {apiErrorMessage(error, 'Profiles could not be loaded.')}
-          </p>
+          <div className="px-5 py-4">
+            <AlertCard icon={AlertCircle} title="Can’t load profiles">
+              {apiErrorMessage(error, 'The server didn’t answer. Reload the page to try again.')}
+            </AlertCard>
+          </div>
         )}
         {users.map((user) => {
           const isSelf = user.id === currentUserId;

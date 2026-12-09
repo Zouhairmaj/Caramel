@@ -146,9 +146,18 @@ pub struct MediaStreamDto {
     pub localized_undefined: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub localized_hearing_impaired: Option<&'static str>,
-    /// Subtitles stay inside the file: Caramel only offers Direct Play.
+    /// `Embed` for a subtitle inside the file (Caramel only offers Direct Play), `External`
+    /// for a subtitle file next to the video (CAR-210).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_method: Option<&'static str>,
+    /// Where an app downloads an external subtitle (set by `PlaybackInfo` only, like Jellyfin).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_external_url: Option<bool>,
+    /// Path of an external subtitle file, as Jellyfin sends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub is_text_subtitle_stream: bool,
     pub supports_external_stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -242,7 +251,14 @@ impl MediaStreamDto {
             TrackKind::Subtitle => {
                 let lang = language.clone().unwrap_or_else(|| "Unknown".to_owned());
                 let forced = if track.is_forced { " (Forced)" } else { "" };
-                let title = format!("{lang} - {}{forced}", codec.to_ascii_uppercase());
+                // Jellyfin 12.4 names a subtitle file next to the video
+                // `English - SUBRIP - External` (checked).
+                let external = if track.external_path.is_some() {
+                    " - External"
+                } else {
+                    ""
+                };
+                let title = format!("{lang} - {}{forced}{external}", codec.to_ascii_uppercase());
                 let text = matches!(track.codec.as_str(), "srt" | "ass" | "ssa" | "webvtt");
                 ("Subtitle", title, text)
             }
@@ -261,6 +277,7 @@ impl MediaStreamDto {
         };
         let is_subtitle = track.kind == TrackKind::Subtitle;
         let is_video = track.kind == TrackKind::Video;
+        let is_external = is_subtitle && track.external_path.is_some();
         Self {
             index: track.stream_index,
             kind,
@@ -271,7 +288,7 @@ impl MediaStreamDto {
             profile: atmos_profile(track),
             is_default: track.is_default,
             is_forced: track.is_forced,
-            is_external: false,
+            is_external,
             is_interlaced: false,
             is_avc: is_video && track.codec == "h264",
             is_hearing_impaired: false,
@@ -295,9 +312,20 @@ impl MediaStreamDto {
             localized_forced: is_subtitle.then_some("Forced"),
             localized_undefined: is_subtitle.then_some("Undefined"),
             localized_hearing_impaired: is_subtitle.then_some("Hearing Impaired"),
-            delivery_method: is_subtitle.then_some("Embed"),
+            delivery_method: if is_external {
+                Some("External")
+            } else {
+                is_subtitle.then_some("Embed")
+            },
+            delivery_url: None,
+            is_external_url: None,
+            path: if is_external {
+                track.external_path.clone()
+            } else {
+                None
+            },
             is_text_subtitle_stream: is_text,
-            supports_external_stream: false,
+            supports_external_stream: is_external,
             width: track.width,
             height: track.height,
             channels: track.channels,
@@ -343,6 +371,9 @@ impl MediaStreamDto {
             localized_undefined: None,
             localized_hearing_impaired: None,
             delivery_method: None,
+            delivery_url: None,
+            is_external_url: None,
+            path: None,
             is_text_subtitle_stream: false,
             supports_external_stream: false,
             width: None,
@@ -413,6 +444,43 @@ fn jf_container(container: &str) -> String {
 }
 
 impl MediaSourceDto {
+    /// Points every subtitle file next to the video at
+    /// `/Videos/{item}/{source}/Subtitles/{index}/0/Stream.{srt|vtt}`, as Jellyfin's
+    /// `PlaybackInfo` does (CAR-210). `query` signs the link (`tag=…`): Jellyfin puts the
+    /// session token there; a stream ticket for this item only is enough.
+    ///
+    /// `external_formats` are the formats the app's `DeviceProfile` takes as `External`
+    /// subtitles (lowercase): an app that takes only `vtt` gets an `.srt` file as `vtt`, and
+    /// the other way round; the route converts.
+    pub fn set_subtitle_delivery_urls(
+        &mut self,
+        item_id: Uuid,
+        query: &str,
+        external_formats: &[String],
+    ) {
+        let takes = |names: [&str; 2]| external_formats.iter().any(|f| names.contains(&f.as_str()));
+        let (takes_srt, takes_vtt) = (takes(["srt", "subrip"]), takes(["vtt", "webvtt"]));
+        let source = self.id.clone();
+        for stream in &mut self.media_streams {
+            if !stream.is_external {
+                continue;
+            }
+            let is_vtt = stream.codec == "webvtt";
+            let as_vtt = if is_vtt {
+                takes_vtt || !takes_srt
+            } else {
+                takes_vtt && !takes_srt
+            };
+            let ext = if as_vtt { "vtt" } else { "srt" };
+            stream.delivery_url = Some(format!(
+                "/Videos/{}/{source}/Subtitles/{}/0/Stream.{ext}?{query}",
+                jf_id(item_id),
+                stream.index
+            ));
+            stream.is_external_url = Some(false);
+        }
+    }
+
     #[must_use]
     pub fn from_file(item: &MediaItem, file: &MediaFile, tracks: &[MediaTrack]) -> Self {
         Self::from_file_with_night_mode(item, file, tracks, true)
@@ -425,10 +493,12 @@ impl MediaSourceDto {
         tracks: &[MediaTrack],
         show_night_mode_tracks: bool,
     ) -> Self {
-        // Subtitle files next to the video are not served to Jellyfin clients yet (CAR-37).
+        // Subtitle files next to the video (`stream_index` from 10 000) come after the
+        // container's own streams. Jellyfin lists them first and renumbers the others; Caramel
+        // keeps the container's numbers, which apps send back as `AudioStreamIndex` (CAR-210).
         let mut file_tracks: Vec<&MediaTrack> = tracks
             .iter()
-            .filter(|t| t.media_file_id == file.id && t.external_path.is_none())
+            .filter(|t| t.media_file_id == file.id)
             .collect();
         file_tracks.sort_by_key(|t| t.stream_index);
         let audio: Vec<&&MediaTrack> = file_tracks
@@ -440,9 +510,22 @@ impl MediaSourceDto {
             .find(|t| t.is_default)
             .or_else(|| audio.first())
             .map(|t| t.stream_index);
+        // Jellyfin's "Default" subtitle mode (`MediaStreamSelector`, 12.4): the first file next
+        // to the video, else the default track, else a forced one (CAR-210).
         let default_subtitle = file_tracks
             .iter()
-            .find(|t| t.kind == TrackKind::Subtitle && (t.is_forced || t.is_default))
+            .filter(|t| {
+                t.kind == TrackKind::Subtitle
+                    && (t.external_path.is_some() || t.is_default || t.is_forced)
+            })
+            .min_by_key(|t| {
+                (
+                    t.external_path.is_none(),
+                    !t.is_default,
+                    !t.is_forced,
+                    t.stream_index,
+                )
+            })
             .map_or(-1, |t| t.stream_index);
         let name = std::path::Path::new(&file.path)
             .file_stem()

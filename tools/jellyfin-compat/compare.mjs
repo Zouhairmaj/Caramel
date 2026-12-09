@@ -218,6 +218,16 @@ async function context(server) {
     return r.Items[0].Id;
   };
   const series = await first('Series');
+  // The second movie has a subtitle file next to it: its index and media source differ
+  // between the servers (Jellyfin lists external files first), so they are read here.
+  const movie2 = (await get('/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&SortOrder=Ascending')).Items[1].Id;
+  const info = await call(server, 'POST', `/Items/${movie2}/PlaybackInfo`, {
+    token,
+    body: { UserId: userId, DeviceProfile: { SubtitleProfiles: [{ Format: 'srt', Method: 'External' }] } },
+  });
+  const source2 = info.json?.MediaSources?.[0];
+  const externalSub = source2?.MediaStreams?.find((s) => s.Type === 'Subtitle' && s.IsExternal);
+  if (!externalSub) throw new Error(`${server}: no external subtitle on the second movie`);
   const season = (await get(`/Shows/${series}/Seasons`)).Items[0].Id;
   const episodes = (await get(`/Shows/${series}/Episodes?SeasonId=${season}`)).Items;
   return {
@@ -228,6 +238,9 @@ async function context(server) {
       moviesView: view('movies'),
       showsView: view('tvshows'),
       movie: await first('Movie'),
+      movie2,
+      movie2Source: source2.Id,
+      externalSub: externalSub.Index,
       series,
       season,
       episode: episodes[0].Id,
@@ -306,6 +319,8 @@ for (const sc of all) {
     problem(label, `body is ${car.json !== undefined ? 'JSON' : car.type || 'empty'}, Jellyfin sends ${jf.json !== undefined ? 'JSON' : jf.type || 'empty'}`);
   else if (jf.json === undefined && sc.sameType !== false && jf.type !== car.type && jf.status < 400)
     problem(label, `content type ${car.type || 'none'}, Jellyfin sends ${jf.type || 'none'}`);
+  else if (sc.sameText && jf.text.replace(/\r/g, '').trimEnd() !== car.text.replace(/\r/g, '').trimEnd())
+    problem(label, `body differs: Caramel ${JSON.stringify(car.text)}, Jellyfin ${JSON.stringify(jf.text)}`);
 
   if (!sc.caramelStatus && car.json !== undefined && car.status < 400) {
     // `notInSpec`: a route the reference server still answers but hides from its OpenAPI

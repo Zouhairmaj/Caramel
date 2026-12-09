@@ -50,6 +50,8 @@ gen() { # <output> <seconds> [with-subtitle]
 if [ ! -f "$MEDIA/.done" ]; then
   gen "$MEDIA/movies/Caramel Test Movie (2021)/Caramel Test Movie (2021).mkv" 400 sub
   gen "$MEDIA/movies/Second Film (2019)/Second Film (2019).mp4" 12
+  # A subtitle file next to the video (an external track on both servers).
+  cp "$WORK/sub.srt" "$MEDIA/movies/Second Film (2019)/Second Film (2019).en.srt"
   for e in 1 2 3; do
     gen "$MEDIA/shows/Caramel Test Show (2020)/Season 01/Caramel Test Show - S01E0$e.mkv" 12
   done

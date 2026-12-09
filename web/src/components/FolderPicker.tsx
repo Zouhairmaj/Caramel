@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUp, ChevronRight, Folder, HardDrive, Loader2, X } from 'lucide-react';
+import { ArrowUp, ChevronRight, Folder, FolderX, HardDrive, Loader2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiHttpError, apiErrorMessage, caramelApi } from '@/api/client';
+import { AlertCard } from '@/components/AlertCard';
 
 interface FolderPickerProps {
   /** Folder to open first (the field's current value); falls back to the roots if missing. */
@@ -114,9 +115,14 @@ export function FolderPicker({ initialPath, onSelect, onClose }: FolderPickerPro
             </div>
           )}
           {listing.isError && !fellBack && (
-            <p className="px-3 py-6 text-center text-[13px] text-[#FF6B5E]">
-              {apiErrorMessage(listing.error, 'Unable to open this folder.')}
-            </p>
+            <AlertCard
+              icon={FolderX}
+              title="Can’t open this folder"
+              subjects={path ? [{ name: path.split(/[\\/]/).filter(Boolean).pop() ?? path, path }] : []}
+              className="m-1.5"
+            >
+              {apiErrorMessage(listing.error, 'Caramel has no access to it. Pick another folder.')}
+            </AlertCard>
           )}
           {data && entries.length === 0 && (
             <p className="px-3 py-6 text-center text-[13px] text-white/45">No folders in here.</p>

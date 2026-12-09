@@ -1,13 +1,15 @@
 //! Updates of the desktop app (CAR-167): find a newer Caramel in the GitHub releases and,
 //! on macOS, install it in one click.
 //!
-//! - The menu bar app checks at launch, then about once a day, and when the person clicks
+//! - The menu bar app checks at launch, then every few hours ([`CHECK_EVERY`]), right after
+//!   « Receive Beta Updates » changes in Settings, and when the person clicks
 //!   « Check for Updates… ». The only request is a GET of the public releases list: no
 //!   identifier, no usage data. Off when the machine is offline, or with
 //!   `CARAMEL_UPDATE_CHECK_DISABLED=1` / a `.update_check_disabled` file in the data folder
 //!   (the click still works: the person asked for it).
-//! - A beta follows betas and stables, a stable only stables (« channel » of the version
-//!   that runs).
+//! - Channel: « Receive Beta Updates » (Settings > About, CAR-209) offers betas and
+//!   stables; off, only stables. Until the person chooses, it follows the version that runs
+//!   (a beta stays on betas, a stable on stables). Never a downgrade either way.
 //! - macOS: the `.sha256` file of the release must carry a valid Ed25519 signature (`.sig`,
 //!   made in CI with a key only the release workflow holds) by the public key built into
 //!   this binary ([`UPDATE_PUBLIC_KEY`]). Then the zip is downloaded, checked against that
@@ -27,6 +29,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use semver::Version;
@@ -34,6 +38,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -42,8 +47,12 @@ pub const RELEASES_PAGE: &str = "https://github.com/Zouhairmaj/caramel/releases"
 /// Public list of releases, newest first.
 pub const RELEASES_API: &str =
     "https://api.github.com/repos/Zouhairmaj/caramel/releases?per_page=30";
-/// How often the menu bar app looks for a new version.
-pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often the menu bar app looks for a new version (CAR-200: a beta published in the
+/// morning is offered the same day, not the next one). One small GET, far under GitHub's
+/// 60 anonymous requests an hour.
+pub const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+/// File in the data folder holding the person's choice of channel: `beta` or `stable`.
+pub const CHANNEL_FILENAME: &str = ".update_channel";
 /// `CARAMEL_UPDATE_CHECK_DISABLED=1`: no automatic check, whatever the data folder says.
 pub const DISABLED_ENV: &str = "CARAMEL_UPDATE_CHECK_DISABLED";
 /// File in the data folder that turns the automatic check off.
@@ -101,6 +110,62 @@ pub fn automatic_checks_enabled(data_dir: &Path) -> bool {
         )
     });
     !env_off && !data_dir.join(DISABLED_FILENAME).exists()
+}
+
+/// Set once the menu bar app's updater runs in this process: only then does Settings show
+/// « Receive Beta Updates » (a NAS or a plain server updates another way).
+static UPDATER_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Woken when the channel changes, so the updater checks again at once.
+static RECHECK: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+/// The menu bar app calls this when its updater starts.
+pub fn mark_updater_running() {
+    UPDATER_RUNNING.store(true, Ordering::Relaxed);
+}
+
+/// `true` when this process can update itself (desktop app with its menu).
+#[must_use]
+pub fn updater_running() -> bool {
+    UPDATER_RUNNING.load(Ordering::Relaxed)
+}
+
+/// Resolves when Settings changed the channel.
+pub async fn recheck_requested() {
+    RECHECK.notified().await;
+}
+
+/// `true` when the version that runs is a beta (the default channel then).
+#[must_use]
+pub fn installed_is_beta() -> bool {
+    parse_version(env!("CARGO_PKG_VERSION")).is_some_and(|v| !v.pre.is_empty())
+}
+
+/// The person's choice saved in the data folder, `None` until they make one.
+#[must_use]
+pub fn saved_beta_choice(data_dir: &Path) -> Option<bool> {
+    let raw = std::fs::read_to_string(data_dir.join(CHANNEL_FILENAME)).ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "beta" => Some(true),
+        "stable" => Some(false),
+        _ => None,
+    }
+}
+
+/// « Receive Beta Updates »: the saved choice, else the channel of the version that runs.
+#[must_use]
+pub fn beta_updates_enabled(data_dir: &Path) -> bool {
+    saved_beta_choice(data_dir).unwrap_or_else(installed_is_beta)
+}
+
+/// Save « Receive Beta Updates » and ask the updater to check again now.
+pub fn set_beta_updates(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    let value: &[u8] = if enabled { b"beta\n" } else { b"stable\n" };
+    std::fs::write(data_dir.join(CHANNEL_FILENAME), value)?;
+    info!(beta = enabled, "update channel changed");
+    // `notify_one` keeps a permit if the updater is between checks: it is not lost.
+    RECHECK.notify_one();
+    Ok(())
 }
 
 /// One GitHub release (only the fields used here).
@@ -213,14 +278,15 @@ fn parse_version(raw: &str) -> Option<Version> {
     Version::parse(raw.trim().trim_start_matches('v')).ok()
 }
 
-/// The newest release newer than `current` on its channel, or `None`.
+/// The newest release newer than `current` on the chosen channel, or `None`.
 ///
-/// A beta (`0.3.0-beta.4`) is offered betas and stables; a stable only stables. For the
-/// Mac app, a release whose zip is not attached yet (still building) is skipped.
+/// With `betas`, betas and stables are offered; without, only stables (a beta installed
+/// then waits for the next stable). For the Mac app, a release whose zip is not attached
+/// yet (still building) is skipped.
 #[must_use]
-pub fn pick(current: &str, releases: &[Release], target: Target) -> Option<Update> {
+pub fn pick(current: &str, releases: &[Release], target: Target, betas: bool) -> Option<Update> {
     let current = parse_version(current)?;
-    let beta_channel = !current.pre.is_empty();
+    let beta_channel = betas;
     releases
         .iter()
         .filter(|r| !r.draft)
@@ -361,10 +427,11 @@ async fn fetch_small(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, Upd
     Ok(bytes)
 }
 
-/// Ask GitHub for the releases and pick the update for this machine.
+/// Ask GitHub for the releases and pick the update for this machine and channel.
 pub async fn check(
     client: &reqwest::Client,
     target: Target,
+    betas: bool,
 ) -> Result<Option<Update>, UpdateError> {
     let response = client
         .get(RELEASES_API)
@@ -376,9 +443,10 @@ pub async fn check(
         return Err(UpdateError::Status(response.status().as_u16()));
     }
     let releases: Vec<Release> = response.json().await?;
-    let found = pick(env!("CARGO_PKG_VERSION"), &releases, target);
+    let found = pick(env!("CARGO_PKG_VERSION"), &releases, target, betas);
     info!(
         current = env!("CARGO_PKG_VERSION"),
+        betas,
         found = found.as_ref().map(|u| u.version.as_str()),
         "update check done"
     );
@@ -712,6 +780,12 @@ pub async fn install_mac(
 mod tests {
     use super::*;
 
+    /// `pick` on the default channel: the one of the version that runs.
+    fn pick_default(current: &str, releases: &[Release], target: Target) -> Option<Update> {
+        let betas = !Version::parse(current).unwrap().pre.is_empty();
+        pick(current, releases, target, betas)
+    }
+
     fn release(tag: &str, pre: bool, mac: bool) -> Release {
         let mut assets = vec![Asset {
             name: format!("caramel-{}-armv8.spk", tag.trim_start_matches('v')),
@@ -753,7 +827,7 @@ mod tests {
             release("v0.3.0-beta.9", true, true),
             release("v0.2.0", false, true),
         ];
-        let up = pick("0.3.0-beta.4", &list, Target::MacApp).unwrap();
+        let up = pick_default("0.3.0-beta.4", &list, Target::MacApp).unwrap();
         assert_eq!(up.version, "0.3.0-beta.10");
         assert_eq!(
             up.download.unwrap().zip_name,
@@ -764,9 +838,50 @@ mod tests {
             release("v0.3.0-beta.9", true, true),
         ];
         assert_eq!(
-            pick("0.3.0-beta.4", &list, Target::MacApp).unwrap().version,
+            pick_default("0.3.0-beta.4", &list, Target::MacApp)
+                .unwrap()
+                .version,
             "0.3.0"
         );
+    }
+
+    #[test]
+    fn receive_beta_updates_switch() {
+        let list = [
+            release("v0.4.0-beta.2", true, true),
+            release("v0.4.0-beta.1", true, true),
+            release("v0.3.1", false, true),
+        ];
+        // A stable that turned betas on sees the newest beta.
+        assert_eq!(
+            pick("0.3.1", &list, Target::MacApp, true).unwrap().version,
+            "0.4.0-beta.2"
+        );
+        // A beta that turned them off waits for the next stable, never goes back to 0.3.1.
+        assert_eq!(pick("0.4.0-beta.1", &list, Target::MacApp, false), None);
+        let mut with_stable = list.to_vec();
+        with_stable.insert(0, release("v0.4.0", false, true));
+        assert_eq!(
+            pick("0.4.0-beta.1", &with_stable, Target::MacApp, false)
+                .unwrap()
+                .version,
+            "0.4.0"
+        );
+    }
+
+    #[test]
+    fn channel_choice_is_saved_in_the_data_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(saved_beta_choice(tmp.path()), None);
+        assert_eq!(beta_updates_enabled(tmp.path()), installed_is_beta());
+        set_beta_updates(tmp.path(), true).unwrap();
+        assert_eq!(saved_beta_choice(tmp.path()), Some(true));
+        assert!(beta_updates_enabled(tmp.path()));
+        set_beta_updates(tmp.path(), false).unwrap();
+        assert!(!beta_updates_enabled(tmp.path()));
+        // Anything else in the file: back to the default.
+        std::fs::write(tmp.path().join(CHANNEL_FILENAME), "nightly").unwrap();
+        assert_eq!(saved_beta_choice(tmp.path()), None);
     }
 
     #[test]
@@ -775,13 +890,15 @@ mod tests {
             release("v0.3.0-beta.5", true, true),
             release("v0.2.0", false, true),
         ];
-        assert_eq!(pick("0.2.0", &list, Target::MacApp), None);
+        assert_eq!(pick_default("0.2.0", &list, Target::MacApp), None);
         // A pre-release tag counts as a beta even if the release is not marked as one.
         let list = [release("v0.3.0-beta.5", false, true)];
-        assert_eq!(pick("0.2.0", &list, Target::Notify), None);
+        assert_eq!(pick_default("0.2.0", &list, Target::Notify), None);
         let list = [release("v0.3.0", false, true)];
         assert_eq!(
-            pick("0.2.0", &list, Target::MacApp).unwrap().version,
+            pick_default("0.2.0", &list, Target::MacApp)
+                .unwrap()
+                .version,
             "0.3.0"
         );
     }
@@ -792,10 +909,10 @@ mod tests {
             release("v0.3.0-beta.4", true, true),
             release("v0.3.0-beta.3", true, true),
         ];
-        assert_eq!(pick("0.3.0-beta.4", &list, Target::MacApp), None);
+        assert_eq!(pick_default("0.3.0-beta.4", &list, Target::MacApp), None);
         let mut draft = release("v0.3.0-beta.5", true, true);
         draft.draft = true;
-        assert_eq!(pick("0.3.0-beta.4", &[draft], Target::MacApp), None);
+        assert_eq!(pick_default("0.3.0-beta.4", &[draft], Target::MacApp), None);
     }
 
     #[test]
@@ -806,11 +923,13 @@ mod tests {
             release("v0.3.0-beta.4", true, true),
         ];
         assert_eq!(
-            pick("0.3.0-beta.3", &list, Target::MacApp).unwrap().version,
+            pick_default("0.3.0-beta.3", &list, Target::MacApp)
+                .unwrap()
+                .version,
             "0.3.0-beta.4"
         );
-        assert_eq!(pick("0.3.0-beta.4", &list, Target::MacApp), None);
-        let win = pick("0.3.0-beta.4", &list, Target::Notify).unwrap();
+        assert_eq!(pick_default("0.3.0-beta.4", &list, Target::MacApp), None);
+        let win = pick_default("0.3.0-beta.4", &list, Target::Notify).unwrap();
         assert_eq!(win.version, "0.3.0-beta.5");
         assert_eq!(win.download, None);
         assert!(win.notes_url.ends_with("/v0.3.0-beta.5"));
@@ -854,7 +973,7 @@ mod tests {
             "body":"notes","author":{"login":"x"}}]"#;
         let list: Vec<Release> = serde_json::from_str(json).unwrap();
         assert!(
-            pick("0.3.0-beta.2", &list, Target::MacApp)
+            pick_default("0.3.0-beta.2", &list, Target::MacApp)
                 .unwrap()
                 .download
                 .is_some()
@@ -932,15 +1051,15 @@ mod tests {
         let old = release("v0.3.0-beta.2", true, true);
         let mut r = release("v0.3.0-beta.9", true, false);
         r.assets.extend(old.assets.iter().skip(1).cloned());
-        assert_eq!(pick("0.3.0-beta.5", &[r], Target::MacApp), None);
+        assert_eq!(pick_default("0.3.0-beta.5", &[r], Target::MacApp), None);
 
         let mut r = release("v0.3.0-beta.6", true, true);
         r.assets[3].browser_download_url = "https://evil.example/Caramel.zip".into();
-        assert_eq!(pick("0.3.0-beta.5", &[r], Target::MacApp), None);
+        assert_eq!(pick_default("0.3.0-beta.5", &[r], Target::MacApp), None);
 
         let mut r = release("v0.3.0-beta.6", true, true);
         r.html_url = "file:///Applications/Calculator.app".into();
-        let up = pick("0.3.0-beta.5", &[r], Target::Notify).unwrap();
+        let up = pick_default("0.3.0-beta.5", &[r], Target::Notify).unwrap();
         assert_eq!(up.notes_url, RELEASES_PAGE);
     }
 
@@ -948,8 +1067,11 @@ mod tests {
     fn a_release_without_signature_is_not_installed() {
         let mut r = release("v0.3.0-beta.6", true, true);
         r.assets.retain(|a| !a.name.ends_with(SIGNATURE_SUFFIX));
-        assert_eq!(pick("0.3.0-beta.5", &[r.clone()], Target::MacApp), None);
-        assert!(pick("0.3.0-beta.5", &[r], Target::Notify).is_some());
+        assert_eq!(
+            pick_default("0.3.0-beta.5", &[r.clone()], Target::MacApp),
+            None
+        );
+        assert!(pick_default("0.3.0-beta.5", &[r], Target::Notify).is_some());
     }
 
     #[test]

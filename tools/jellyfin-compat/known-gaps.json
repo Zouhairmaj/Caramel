@@ -35,6 +35,7 @@
     "MediaStream[Audio].Profile": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Audio].SampleRate": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Audio].TimeBase": "not read by Caramel's probe (caramel-probe) yet",
+    "MediaStream[Subtitle].Score": "Jellyfin's internal ranking of subtitle tracks; Caramel follows the same \"Default\" mode order (external file, then default, then forced) without the score",
     "MediaStream[Subtitle].TimeBase": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Video].AspectRatio": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Video].AverageFrameRate": "not read by Caramel's probe (caramel-probe) yet",

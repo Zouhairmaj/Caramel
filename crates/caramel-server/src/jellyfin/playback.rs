@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{HdrFormat, MediaItem, MediaKind, MediaTrack, TrackKind, WatchProgress};
+use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, WatchProgress};
 use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::hls::{
     MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
@@ -49,6 +49,26 @@ fn body_field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .map(|(_, v)| v)
+}
+
+/// Formats (lowercase) the `DeviceProfile.SubtitleProfiles` of a `PlaybackInfo` body take
+/// with `Method: External` (CAR-210).
+fn device_profile_external_subtitle_formats(body: &Value) -> Vec<String> {
+    body_field(body, "DeviceProfile")
+        .and_then(|p| body_field(p, "SubtitleProfiles"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|sp| {
+            body_field(sp, "Method")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.eq_ignore_ascii_case("external"))
+        })
+        .filter_map(|sp| body_field(sp, "Format").and_then(Value::as_str))
+        .flat_map(|f| f.split(','))
+        .map(|f| f.trim().to_ascii_lowercase())
+        .filter(|f| !f.is_empty())
+        .collect()
 }
 
 /// Inspect `DeviceProfile.CodecProfiles` in a Jellyfin `PlaybackInfo` body to determine
@@ -414,6 +434,7 @@ pub async fn playback_info(
         .and_then(|raw| Uuid::parse_str(&raw).ok());
 
     let stream_ticket = issue_stream_ticket(&state, item.id, &user).await?;
+    let external_subtitle_formats = device_profile_external_subtitle_formats(&body);
     let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
     let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);
     let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
@@ -449,14 +470,7 @@ pub async fn playback_info(
                     dto.default_audio_stream_index = Some(audio.stream_index);
                 }
                 if !requested_subtitle {
-                    // External `.srt` files are not in the `MediaStreams` Jellyfin apps get
-                    // (CAR-37): never point them at one.
-                    let embedded: Vec<MediaTrack> = tracks
-                        .iter()
-                        .filter(|t| t.external_path.is_none())
-                        .cloned()
-                        .collect();
-                    match crate::track_prefs::subtitle_choice(f.id, &embedded, prefs) {
+                    match crate::track_prefs::subtitle_choice(f.id, &tracks, prefs) {
                         crate::track_prefs::SubtitleChoice::Keep => {}
                         crate::track_prefs::SubtitleChoice::Off(forced) => {
                             dto.default_subtitle_stream_index =
@@ -471,6 +485,11 @@ pub async fn playback_info(
             // Jellyfin Android TV and Wholphin hand `getVideoStreamUrl(tag = source.eTag)` to
             // ExoPlayer without auth headers; signing `ETag` authorizes that item stream safely.
             dto.e_tag.clone_from(&stream_ticket);
+            dto.set_subtitle_delivery_urls(
+                item.id,
+                &format!("tag={stream_ticket}"),
+                &external_subtitle_formats,
+            );
 
             let is_mkv = is_hls_container(f);
             let is_remux_container = is_mkv || is_mp4_container(f);
@@ -789,6 +808,157 @@ fn hls_playlist_response(playlist: String) -> Response {
         .into_response()
 }
 
+/// `GET /Videos/{id}/{source}/Subtitles/{index}/Stream.{format}` — a subtitle file next to the
+/// video (CAR-210), as `srt`/`subrip` or `vtt`/`webvtt`, re-encoded in UTF-8.
+pub async fn subtitle_stream(
+    State(state): State<AppState>,
+    AxumPath((id, source, index, file)): AxumPath<(String, String, String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    subtitle_impl(&state, &id, &source, &index, &file, &uri, &headers).await
+}
+
+/// `GET /Videos/{id}/{source}/Subtitles/{index}/{startPositionTicks}/Stream.{format}`: the
+/// same file. Jellyfin 12.4 serves an external file whole whatever the start (checked).
+pub async fn subtitle_stream_at(
+    State(state): State<AppState>,
+    AxumPath((id, source, index, _ticks, file)): AxumPath<(String, String, String, String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    subtitle_impl(&state, &id, &source, &index, &file, &uri, &headers).await
+}
+
+/// Subtitle formats an external file is served in (the path is already lowercased).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubtitleFormat {
+    Srt,
+    Vtt,
+}
+
+impl SubtitleFormat {
+    fn from_file_name(file: &str) -> Option<Self> {
+        match file.strip_prefix("stream.")? {
+            "srt" | "subrip" => Some(Self::Srt),
+            "vtt" | "webvtt" => Some(Self::Vtt),
+            _ => None,
+        }
+    }
+
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Srt => "application/x-subrip",
+            Self::Vtt => "text/vtt",
+        }
+    }
+}
+
+fn subtitle_timestamp(ms: u64, separator: char) -> String {
+    format!(
+        "{:02}:{:02}:{:02}{separator}{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+/// Writes `cues` as an SRT or WebVTT file. A blank line inside a cue would end it early in
+/// both formats, so blank lines are dropped.
+fn write_subtitle_file(cues: &[caramel_streamer::SubtitleCue], format: SubtitleFormat) -> String {
+    let mut out = String::new();
+    if format == SubtitleFormat::Vtt {
+        out.push_str("WEBVTT\n\n");
+    }
+    let separator = if format == SubtitleFormat::Srt {
+        ','
+    } else {
+        '.'
+    };
+    for (n, cue) in cues.iter().enumerate() {
+        if format == SubtitleFormat::Srt {
+            out.push_str(&format!("{}\n", n + 1));
+        }
+        out.push_str(&format!(
+            "{} --> {}\n",
+            subtitle_timestamp(cue.start_ms, separator),
+            subtitle_timestamp(cue.end_ms, separator)
+        ));
+        for line in cue.text.lines().filter(|l| !l.trim().is_empty()) {
+            out.push_str(line.trim_end_matches('\r'));
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out
+}
+
+async fn subtitle_impl(
+    state: &AppState,
+    id: &str,
+    source: &str,
+    index: &str,
+    file: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> ApiResult<Response> {
+    authorize_video_stream(state, id, uri, headers).await?;
+    let not_found = || ApiError::not_found("subtitle not found");
+    let format = SubtitleFormat::from_file_name(file).ok_or_else(not_found)?;
+    let item_id = parse_id(id)?;
+    let source_id = parse_id(source)?;
+    let index: i32 = index.parse().map_err(|_| not_found())?;
+    let (files, tracks) = load_media(state, item_id).await?;
+    // Apps may build the link with the item id as `mediaSourceId`, like Jellyfin's single
+    // version items: that is the version `PlaybackInfo` lists first.
+    let media_file = files
+        .iter()
+        .find(|f| f.id == source_id)
+        .or_else(|| {
+            (source_id == item_id)
+                .then(|| order_files(&files, &tracks).into_iter().next())
+                .flatten()
+        })
+        .ok_or_else(not_found)?;
+    let external = tracks
+        .iter()
+        .find(|t| {
+            t.media_file_id == media_file.id
+                && t.kind == TrackKind::Subtitle
+                && t.stream_index == index
+        })
+        .and_then(|t| t.external_path.clone())
+        .ok_or_else(not_found)?;
+    let item = state
+        .db
+        .get_media_item(item_id)
+        .await?
+        .ok_or_else(not_found)?;
+    let library = state
+        .db
+        .get_library(item.library_id)
+        .await?
+        .ok_or_else(not_found)?;
+    let path = caramel_streamer::resolve_safe_media_path(
+        std::path::Path::new(&library.root_path),
+        std::path::Path::new(&external),
+    )
+    .map_err(|_| not_found())?;
+    let cues = tokio::task::spawn_blocking(move || {
+        caramel_streamer::read_external_subtitle_cues(&path, 0, u64::MAX)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("subtitle task failed: {err}")))?
+    .map_err(|_| not_found())?
+    .ok_or_else(not_found)?;
+    Ok((
+        [(header::CONTENT_TYPE, format.content_type())],
+        write_subtitle_file(&cues, format),
+    )
+        .into_response())
+}
+
 /// `GET /Items/{id}/Download` — the original file.
 pub async fn download(
     State(state): State<AppState>,
@@ -997,7 +1167,6 @@ async fn remember_tracks(state: &AppState, user_id: Uuid, body: &Value) -> ApiRe
                 t.media_file_id == file.id
                     && t.kind == TrackKind::Subtitle
                     && !t.is_forced
-                    && t.external_path.is_none()
                     && remembered.as_deref().is_none_or(|lang| {
                         t.language
                             .as_deref()
