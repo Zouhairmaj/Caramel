@@ -191,10 +191,16 @@ pub async fn scan_library_with_progress(
     let Walk {
         files: discovered,
         errors: walk_errors,
-        gaps: walk_gaps,
+        gaps: mut walk_gaps,
+        mounts,
     } = tokio::task::spawn_blocking(move || walk_library_files(&root_for_walk))
         .await
         .map_err(|err| CaramelError::Internal(format!("scanner walk task panicked: {err}")))?;
+
+    for mount in missing_mounts(library.id, &mounts) {
+        warn!(library_id = %library.id, path = %mount.display(), "disk inside the library is not mounted, its files are kept");
+        walk_gaps.add(Some(&mount));
+    }
 
     // A share that goes away during the walk looks like an empty folder (CAR-199): every
     // title would be deleted, and with it what each account watched. Nothing is deleted
@@ -574,7 +580,8 @@ fn mass_vanish_check(library_id: Uuid, indexed: usize, vanished: &[&String]) -> 
 /// The error of a library whose folder is offline: nothing of it is deleted.
 fn offline_error(root: &Path, why: &str) -> CaramelError {
     CaramelError::NotFound(format!(
-        "library folder offline, nothing deleted: {} ({why})",
+        "library folder offline, nothing deleted: {} ({why}). Plug the disk or share back \
+         in and scan again; to forget these titles, remove the library",
         root.display()
     ))
 }
@@ -627,6 +634,27 @@ struct Walk {
     files: Vec<DiscoveredFile>,
     errors: Vec<String>,
     gaps: WalkGaps,
+    /// Folders inside the library that are another disk's mount point.
+    mounts: Vec<PathBuf>,
+}
+
+/// Disks seen mounted inside each library by earlier scans of this run. One that is no
+/// longer a mount point (an empty folder left behind) or gone is a gap: its files are kept.
+/// In memory only: after a restart, a disk already unplugged is not known.
+fn missing_mounts(library_id: Uuid, mounted_now: &[PathBuf]) -> Vec<PathBuf> {
+    static KNOWN: OnceLock<std::sync::Mutex<HashMap<Uuid, HashSet<PathBuf>>>> = OnceLock::new();
+    let mut known = KNOWN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = known.entry(library_id).or_default();
+    let missing: Vec<PathBuf> = entry
+        .iter()
+        .filter(|m| !mounted_now.contains(m))
+        .cloned()
+        .collect();
+    entry.extend(mounted_now.iter().cloned());
+    missing
 }
 
 /// Parts of the library the walk could not read: a file missing from the walk under one of
@@ -693,6 +721,9 @@ fn walk_library_files(root: &Path) -> Walk {
     let mut subtitles = Vec::new();
     let mut errors = Vec::new();
     let mut gaps = WalkGaps::default();
+    // Device of each folder walked, to find disks mounted inside the library.
+    let mut dir_devices: HashMap<PathBuf, u64> = HashMap::new();
+    let mut mounts: Vec<PathBuf> = Vec::new();
 
     let walker = library_walker(root);
 
@@ -706,6 +737,26 @@ fn walk_library_files(root: &Path) -> Walk {
             }
         };
 
+        // jwalk yields a folder it could not list as `Ok`, with the error on the side: a
+        // share dropping mid-walk, a permission, an I/O error. Its files are then missing
+        // from the walk without being gone.
+        if let Some(err) = entry.read_children.as_ref().and_then(|rc| rc.error()) {
+            let dir = entry.path();
+            gaps.add(Some(err.path().unwrap_or(&dir)));
+            errors.push(format!("walk error: {err}"));
+            continue;
+        }
+
+        if entry.file_type.is_dir() {
+            if let Some(dev) = device_of(&entry.path()) {
+                let parent_dev = dir_devices.get(entry.parent_path()).copied();
+                if entry.depth > 0 && parent_dev.is_some_and(|p| p != dev) {
+                    mounts.push(entry.path());
+                }
+                dir_devices.insert(entry.path(), dev);
+            }
+            continue;
+        }
         if !entry.file_type.is_file() {
             continue;
         }
@@ -771,7 +822,20 @@ fn walk_library_files(root: &Path) -> Walk {
         files,
         errors,
         gaps,
+        mounts,
     }
+}
+
+/// The device a folder lives on (`st_dev`), to tell a mount point from a plain folder.
+#[cfg(unix)]
+fn device_of(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| m.dev())
+}
+
+#[cfg(not(unix))]
+fn device_of(_path: &Path) -> Option<u64> {
+    None
 }
 
 /// The date a file was added to the library, as Jellyfin dates it (`DateCreated`, from the
@@ -1199,4 +1263,30 @@ async fn persist_probed_file(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod car199_tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_seen_mounted_then_gone_is_a_gap() {
+        let lib = Uuid::new_v4();
+        let disk = PathBuf::from("/lib/disk1");
+        assert!(missing_mounts(lib, std::slice::from_ref(&disk)).is_empty());
+        assert_eq!(missing_mounts(lib, &[]), vec![disk.clone()]);
+        // Still remembered: every scan while it is away keeps its files.
+        assert_eq!(missing_mounts(lib, &[]), vec![disk.clone()]);
+        assert!(missing_mounts(lib, &[disk]).is_empty());
+    }
+
+    #[test]
+    fn gaps_cover_whole_path_components_only() {
+        let mut gaps = WalkGaps::default();
+        gaps.add(Some(Path::new("/lib/Film")));
+        assert!(gaps.covers(Path::new("/lib/Film/a.mkv")));
+        assert!(!gaps.covers(Path::new("/lib/Film 2/a.mkv")));
+        gaps.add(None);
+        assert!(gaps.covers(Path::new("/elsewhere.mkv")));
+    }
 }
