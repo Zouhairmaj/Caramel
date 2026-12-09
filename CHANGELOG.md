@@ -3,6 +3,50 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.0 — 2026-12-09 — Caramel 0.3 : une app Mac, tous les sous-titres dans le navigateur, et beaucoup plus léger sur un petit NAS
+
+La troisième version stable de Caramel. Elle réunit tout ce qui a été testé pendant les six bêtas 0.3 : une app Mac dans la barre des menus qui se met à jour seule, les sous-titres Blu-ray et anime dans le lecteur web, les vidéos que le navigateur ne lit pas converties à la volée, un premier lancement sans rien à régler, et un serveur qui demande beaucoup moins à un petit NAS.
+
+### Nouveautés
+
+- Caramel.app pour Mac (macOS 12 ou plus, Apple Silicon et Intel) : un vrai menu dans la barre des menus avec l'état du serveur, les adresses locales, ce qui est en lecture, l'analyse des bibliothèques et le lancement à l'ouverture de session. Elle trouve les nouvelles versions seule et les installe en un clic, et n'installe qu'une mise à jour signée par Caramel. S'installe en une ligne depuis caramel.video/install.
+- Panneau de la zone de notification Windows au style Windows 11, avec les mêmes infos que le menu Mac.
+- Le lecteur web affiche les sous-titres Blu-ray PGS et les sous-titres ASS/SSA stylés avec les polices du fichier MKV.
+- Conversion vidéo de secours, sans FFmpeg : quand le navigateur ne lit pas la vidéo d'un film (DVD MPEG-2, H.264 10 bits, HEVC dans Firefox…), Caramel la convertit en H.264 à la volée, jusqu'en 720p sur un ordinateur et 480p sur un NAS ARM. Les films AV1 et VP9 se lisent sans conversion.
+- Premier lancement en 3 étapes sur un mur d'affiches : compte admin, puis vos dossiers, avec un bouton « Parcourir… » au lieu de taper les chemins.
+- Affiches et résumés sans rien à régler grâce à une clé TMDB intégrée, et un interrupteur dans les Réglages pour ne jamais contacter TMDB.
+- Langues par série : la langue audio et les sous-titres choisis dans un épisode servent aux suivants, pour chaque compte, dans les apps Jellyfin. Le lecteur web retient les sous-titres.
+- Les films et épisodes déplacés ou renommés sur le disque gardent « Vu », leur progression et leurs collections.
+- Un nouveau look : nouveau logo, nouvelles icônes et couleur orange partout.
+
+### Améliorations
+
+- Beaucoup plus léger sur un petit NAS : listes servies depuis la mémoire, fichiers lus avec bien moins d'appels disque, analyses par lots qui laissent la place à qui regarde, lecture 4K avec environ deux fois moins de mémoire, et sous-titres des fichiers MKV qui démarrent en 2 secondes environ au lieu de 16 à 20 sur le DS223j.
+- Films, Séries et l'accueil restent rapides avec des milliers de titres, et la recherche des apps Jellyfin pagine juste au-delà de 200 résultats.
+- Des notes honnêtes : la note TMDB en étoiles avec son nombre de votes, au lieu de fausses pastilles Rotten Tomatoes, IMDb et Metacritic.
+- Les fiches séries montrent la vraie qualité, le son, la taille et le nombre d'épisodes de leurs fichiers.
+- « Récemment ajoutés » suit la date d'arrivée du fichier sur le disque. Les catégories sont sur l'accueil, les logos de titre sombres sont lisibles, et Retour ramène à la page d'où vous venez.
+
+### Corrections
+
+- L'analyse d'une bibliothèque va au bout même si vous fermez l'onglet, et une analyse lancée depuis le menu Mac cherche aussi les affiches.
+- « Qui regarde » montre une lecture au bout de 3 secondes.
+- Quitter et Redémarrer depuis le menu ne bloquent plus pendant la lecture d'un film.
+
+### Sécurité
+
+- Tant que le premier compte n'existe pas, créer le compte admin et parcourir les dossiers ne marchent que depuis l'ordinateur où tourne Caramel ou le réseau de la maison, et refusent une page arrivée par un nom de domaine public.
+- Les mises à jour de l'app Mac doivent porter la signature de Caramel, venir de GitHub en HTTPS et avoir un nom de fichier sûr.
+
+### Bon à savoir
+
+- Vos bibliothèques et votre historique sont gardés. Le premier démarrage met à jour en arrière-plan le nombre de votes et les infos des fichiers.
+- Le premier compte ne peut pas être créé via Tailscale : faites-le depuis le Wi-Fi de la maison.
+- L'app Mac n'est pas encore signée par Apple : une copie téléchargée avec un navigateur est bloquée à la première ouverture. La ligne d'installation évite ce blocage.
+- Le lecteur web lit encore la piste audio par défaut d'un film : en choisir une autre, ou celle retenue pour la série, ne marche pour l'instant que dans les apps Jellyfin.
+- La conversion vidéo est lente sur un petit NAS ARM comme le DS223j : environ 0,7 fois le temps réel en 480p, donc elle peut saccader.
+- Le panneau Windows n'a pas encore été essayé sur un PC Windows 11.
+
 ## 0.3.0 bêta 6 — 2026-12-09 — Les séries retiennent vos langues, les fichiers déplacés gardent leur historique
 
 Un épisode démarre dans la langue audio et les sous-titres choisis en dernier dans sa série, un film déplacé ou renommé sur le disque garde « Vu » et sa reprise, et la lecture 4K demande beaucoup moins de mémoire.
