@@ -38,6 +38,7 @@ fn item(library: Uuid, parent: Option<Uuid>, kind: MediaKind, title: &str, n: i3
         tagline: None,
         runtime_seconds: Some(3_000),
         rating: Some(7.5),
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,

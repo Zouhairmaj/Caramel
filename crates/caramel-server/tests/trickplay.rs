@@ -120,6 +120,7 @@ async fn media_thumbnail_endpoint_serves_cached_jpeg_and_enforces_auth() {
         tagline: None,
         runtime_seconds: Some(25),
         rating: None,
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,

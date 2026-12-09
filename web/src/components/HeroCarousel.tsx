@@ -1,12 +1,13 @@
 import { Link } from '@tanstack/react-router';
 import { Check, Info, Play, Plus } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { formatRemaining } from '@/api/types';
+import { formatRemaining, formatRuntime } from '@/api/types';
 import type { HeroItem } from '@/api/types';
-import { FormatStrip, RatingsStrip } from '@/components/FormatLogos';
+import { FormatStrip } from '@/components/FormatLogos';
+import { TmdbRating } from '@/components/TmdbRating';
 import { HeroTitle } from '@/components/HeroTitle';
 import { MediaArtwork } from '@/components/MediaArtwork';
-import { getMediaBackdropUrl, getMediaLogoUrl, getRatings } from '@/lib/viewModel';
+import { getMediaBackdropUrl, getMediaLogoUrl } from '@/lib/viewModel';
 
 /** Time each slide stays on screen before the carousel moves on. */
 const SLIDE_MS = 8000;
@@ -74,7 +75,7 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
         <HeroSlide key={hero.id} hero={hero} />
 
         {count > 1 && (
-          <div className="mt-8 flex items-center gap-2" role="group" aria-label="Choose a title">
+          <div className="mt-6 flex items-center gap-2" role="group" aria-label="Choose a title">
             {items.map((item, i) => (
               <button
                 key={item.id}
@@ -98,9 +99,17 @@ export function HeroCarousel({ items }: HeroCarouselProps) {
   );
 }
 
+/** « 2019 · 3h 8m » after the format logos; parts the server does not know are left out. */
+function yearAndRuntime(hero: HeroItem): string | undefined {
+  const parts = [
+    hero.year > 0 ? String(hero.year) : undefined,
+    hero.type === 'movie' && hero.runtimeMinutes > 0 ? formatRuntime(hero.runtimeMinutes) : undefined,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
 function HeroSlide({ hero }: { hero: HeroItem }) {
   const [inMyList, setInMyList] = useState(false);
-  const ratings = getRatings(hero);
   // Without a known duration there is no honest progress to show.
   const resume = hero.resume && hero.resume.durationSeconds > 0 ? hero.resume : undefined;
   const ratio = resume ? resume.positionSeconds / resume.durationSeconds : 0;
@@ -121,28 +130,31 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
       {/* No "Movie · year · runtime" line: the space goes to a bigger logo (asked 7/12). */}
       <HeroTitle title={hero.title} logoUrl={getMediaLogoUrl(hero)} size="home" />
 
-      <div className="mt-[26px]">
-        <RatingsStrip {...ratings} />
-      </div>
-
-      <div className="mt-4">
+      {/* Kite « Notes » page, chosen 9/12: logo, formats · year · runtime, synopsis, stars,
+          buttons, 24 px between blocks. */}
+      <div className="mt-6">
         <FormatStrip
           resolution={hero.specs.resolution}
           resolutionLabel={hero.specs.resolutionRange}
           hdr={hero.specs.hdr}
           audio={hero.specs.audioFormat}
-          extraText={
-            hero.audioTracks[0]?.language ? `${hero.audioTracks[0].language} · CC` : 'English · CC'
-          }
+          extraText={yearAndRuntime(hero)}
         />
       </div>
 
-      <p className="mt-[18px] line-clamp-3 max-w-[520px] text-[16px] leading-[1.55] text-white/78">
+      <p className="mt-6 line-clamp-3 max-w-[520px] text-[16px] leading-[1.55] text-white/78">
         {hero.synopsis}
       </p>
 
+      {hero.score > 0 && (
+        <div className="mt-6">
+          <TmdbRating score={hero.score} votes={hero.scoreVotes} />
+        </div>
+      )}
+
+      {/* Progress sits right above « Resume », the button it belongs to. */}
       {resume && progressLabel && (
-        <div className="mt-[22px] flex items-center gap-3">
+        <div className="mt-6 flex items-center gap-3">
           <div className="h-1 w-[180px] overflow-hidden rounded-[2px] bg-white/22">
             <div
               className="h-full rounded-[2px] bg-[#E25B13]"

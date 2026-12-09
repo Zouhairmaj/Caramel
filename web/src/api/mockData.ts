@@ -14,6 +14,7 @@ export const MOCK_MEDIA: MediaItem[] = [
     progressSeconds: 74 * 60 + 18,
     rating: 'PG-13',
     score: 8.6,
+    scoreVotes: 37200,
     genres: ['Science Fiction', 'Adventure', 'Drama'],
     synopsis:
       'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family. Facing a choice between the love of his life and the fate of the universe, he endeavors to prevent a terrible future.',

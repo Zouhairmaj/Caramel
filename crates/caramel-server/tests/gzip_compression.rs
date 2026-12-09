@@ -168,6 +168,7 @@ async fn gzip_compresses_json_and_spa_but_skips_artwork_and_video_streams() {
         tagline: None,
         runtime_seconds: Some(3600),
         rating: None,
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,

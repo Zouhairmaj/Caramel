@@ -898,6 +898,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         tagline: None,
         runtime_seconds: None,
         rating: None,
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,

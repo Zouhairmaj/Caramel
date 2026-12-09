@@ -77,6 +77,9 @@ pub struct ResolvedMetadata {
     pub tagline: Option<String>,
     pub runtime_seconds: Option<i64>,
     pub rating: Option<f64>,
+    /// TMDB vote count behind `rating`. Set only when `rating` is TMDB's own score (a local
+    /// `.nfo` rating wins and has no vote count), so the UI can name TMDB honestly.
+    pub rating_votes: Option<i64>,
     pub tmdb_id: Option<i64>,
     pub imdb_id: Option<String>,
     /// Local cached WebP poster path (`<cache_dir>/artwork/<media_id>_poster.webp`).
@@ -244,10 +247,15 @@ impl MetadataResolver {
             .and_then(|n| n.runtime_seconds)
             .or_else(|| tmdb_movie.as_ref().and_then(|t| t.runtime_seconds));
 
-        let rating = local_nfo
-            .as_ref()
-            .and_then(|n| n.rating)
-            .or_else(|| tmdb_movie.as_ref().and_then(|t| t.rating));
+        let nfo_rating = local_nfo.as_ref().and_then(|n| n.rating);
+        let rating = nfo_rating.or_else(|| tmdb_movie.as_ref().and_then(|t| t.rating));
+        let rating_votes = if nfo_rating.is_some() {
+            None
+        } else {
+            tmdb_movie
+                .as_ref()
+                .and_then(|t| t.rating.and(t.rating_votes))
+        };
 
         let tmdb_id = local_nfo
             .as_ref()
@@ -317,6 +325,7 @@ impl MetadataResolver {
             tagline,
             runtime_seconds,
             rating,
+            rating_votes,
             tmdb_id,
             imdb_id,
             poster_path,
@@ -430,10 +439,13 @@ impl MetadataResolver {
             .and_then(|n| n.runtime_seconds)
             .or_else(|| tmdb_tv.as_ref().and_then(|t| t.runtime_seconds));
 
-        let rating = local_nfo
-            .as_ref()
-            .and_then(|n| n.rating)
-            .or_else(|| tmdb_tv.as_ref().and_then(|t| t.rating));
+        let nfo_rating = local_nfo.as_ref().and_then(|n| n.rating);
+        let rating = nfo_rating.or_else(|| tmdb_tv.as_ref().and_then(|t| t.rating));
+        let rating_votes = if nfo_rating.is_some() {
+            None
+        } else {
+            tmdb_tv.as_ref().and_then(|t| t.rating.and(t.rating_votes))
+        };
 
         let tmdb_id = local_nfo
             .as_ref()
@@ -498,6 +510,7 @@ impl MetadataResolver {
             tagline,
             runtime_seconds,
             rating,
+            rating_votes,
             tmdb_id,
             imdb_id,
             poster_path,

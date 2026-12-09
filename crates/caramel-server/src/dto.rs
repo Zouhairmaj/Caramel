@@ -334,6 +334,10 @@ pub struct MediaSummaryDto {
     pub watched: bool,
     pub rating: String,
     pub score: f64,
+    /// TMDB vote count behind `score`; absent when `score` is not TMDB's (local `.nfo`)
+    /// or was fetched before votes were stored. The UI names TMDB only when it is set.
+    #[serde(rename = "scoreVotes", skip_serializing_if = "Option::is_none")]
+    pub score_votes: Option<i64>,
     pub genres: Vec<String>,
     pub synopsis: String,
     pub overview: Option<String>,
@@ -745,6 +749,7 @@ pub fn build_media_summary_with_options(
         watched: progress.is_some_and(|p| p.completed),
         rating: "NR".to_owned(),
         score: item.rating.unwrap_or(0.0),
+        score_votes: item.rating_votes,
         // Filled by the caller from `media_genres` (one batch query for a whole list).
         genres: Vec::new(),
         synopsis: item.overview.clone().unwrap_or_default(),
@@ -905,6 +910,7 @@ mod tests {
             tagline: None,
             runtime_seconds: None,
             rating: None,
+            rating_votes: None,
             tmdb_id: None,
             imdb_id: None,
             poster_path: None,
