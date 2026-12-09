@@ -740,23 +740,24 @@ pub async fn search_hints(
         .ok_or_else(|| ApiError::bad_request("The searchTerm field is required."))?;
     let kinds = requested_kinds(&q)
         .unwrap_or_else(|| vec![MediaKind::Movie, MediaKind::Series, MediaKind::Episode]);
-    let found = state
+    // Exact total, and only the requested page read from the database.
+    let total = state
         .db
-        .search_media_fts_filtered(term, &kinds, None, 200)
+        .count_media_fts_filtered(term, &kinds, None)
         .await?;
-    let total = found.len();
     let start = q
         .get("startindex")
-        .and_then(|v| v.parse::<usize>().ok())
+        .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(0);
-    let limit = q
-        .get("limit")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(total);
+    let limit = q.get("limit").and_then(|v| v.parse::<u32>().ok());
+    let found = state
+        .db
+        .search_media_fts_filtered(term, &kinds, None, start, limit)
+        .await?;
 
     let mut series_titles = HashMap::new();
     let mut hints = Vec::new();
-    for item in found.into_iter().skip(start).take(limit) {
+    for item in found {
         let id = jf_id(item.id);
         let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
         let mut fields = serde_json::Map::new();

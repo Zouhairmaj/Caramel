@@ -714,9 +714,11 @@ async fn query_items(
             }
             None => (None, None),
         };
+        // Every match, so the filters, the sort and the page below see them all and
+        // `TotalRecordCount` is exact (the other branches load whole lists too).
         let found = state
             .db
-            .search_media_fts_filtered(term, &wanted, library, 200)
+            .search_media_fts_filtered(term, &wanted, library, 0, None)
             .await?;
         match scope_item {
             // Under a series or season: keep only its seasons and episodes.
