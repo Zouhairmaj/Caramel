@@ -21,7 +21,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 /// Hard cap on items returned by one query, whatever `Limit` asks for.
-const MAX_LIMIT: usize = 2_000;
+pub(crate) const MAX_LIMIT: usize = 2_000;
 
 /// Case-insensitive view over the query string (`ParentId`, `parentId`, …).
 #[derive(Debug, Default)]
@@ -714,9 +714,11 @@ async fn query_items(
             }
             None => (None, None),
         };
+        // Every match, so the filters, the sort and the page below see them all and
+        // `TotalRecordCount` is exact (the other branches load whole lists too).
         let found = state
             .db
-            .search_media_fts_filtered(term, &wanted, library, 200)
+            .search_media_fts_filtered(term, &wanted, library, 0, None)
             .await?;
         match scope_item {
             // Under a series or season: keep only its seasons and episodes.

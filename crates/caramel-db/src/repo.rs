@@ -364,6 +364,14 @@ fn row_to_watch_progress(row: &SqliteRow) -> CaramelResult<WatchProgress> {
     })
 }
 
+/// `?first, ?first+1, …` for `count` bound kinds.
+fn fts_kind_placeholders(count: usize, first: usize) -> String {
+    (0..count)
+        .map(|i| format!("?{}", i + first))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Sanitize a free-text user query into a safe FTS5 prefix MATCH expression.
 ///
 /// Splits on any non-alphanumeric / non-underscore character (matching `unicode61`
@@ -823,23 +831,23 @@ impl Database {
     ///
     /// The kind and library filters apply before `LIMIT`, so relevant rows of the
     /// requested kinds are never crowded out by better-ranked rows of other kinds.
+    /// Rows are ranked best first; `offset` skips that many, and `limit` (`None` = all)
+    /// caps what is read, so a page costs one page of rows in memory.
     pub async fn search_media_fts_filtered(
         &self,
         query: &str,
         kinds: &[MediaKind],
         library_id: Option<Uuid>,
-        limit: u32,
+        offset: u32,
+        limit: Option<u32>,
     ) -> CaramelResult<Vec<MediaItem>> {
         let Some(fts_query) = build_fts5_query(query) else {
             return Ok(Vec::new());
         };
-        if kinds.is_empty() {
+        if kinds.is_empty() || limit == Some(0) {
             return Ok(Vec::new());
         }
-        let placeholders = (0..kinds.len())
-            .map(|i| format!("?{}", i + 4))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let placeholders = fts_kind_placeholders(kinds.len(), 5);
         let sql = format!(
             r#"
             SELECT
@@ -851,21 +859,59 @@ impl Database {
             WHERE media_items_fts MATCH ?1
               AND (?2 IS NULL OR m.library_id = ?2)
               AND m.kind IN ({placeholders})
-            ORDER BY bm25(media_items_fts) ASC
-            LIMIT ?3
+            ORDER BY bm25(media_items_fts) ASC, m.id ASC
+            LIMIT ?3 OFFSET ?4
             "#
         );
         // Only generated `?N` placeholders are interpolated; every value is bound.
+        // SQLite reads a negative LIMIT as "no limit".
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(fts_query)
             .bind(library_id.map(|id| id.to_string()))
-            .bind(i64::from(limit));
+            .bind(limit.map_or(-1, i64::from))
+            .bind(i64::from(offset));
         for kind in kinds {
             query = query.bind(kind.as_str());
         }
         let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_media_item).collect()
+    }
+
+    /// Exact number of rows [`Self::search_media_fts_filtered`] can return for the same
+    /// query, kinds and library, without reading them.
+    pub async fn count_media_fts_filtered(
+        &self,
+        query: &str,
+        kinds: &[MediaKind],
+        library_id: Option<Uuid>,
+    ) -> CaramelResult<u64> {
+        let Some(fts_query) = build_fts5_query(query) else {
+            return Ok(0);
+        };
+        if kinds.is_empty() {
+            return Ok(0);
+        }
+        let placeholders = fts_kind_placeholders(kinds.len(), 3);
+        let sql = format!(
+            r#"
+            SELECT COUNT(*)
+            FROM media_items_fts
+            JOIN media_items m ON m.id = media_items_fts.media_item_id
+            WHERE media_items_fts MATCH ?1
+              AND (?2 IS NULL OR m.library_id = ?2)
+              AND m.kind IN ({placeholders})
+            "#
+        );
+        // Only generated `?N` placeholders are interpolated; every value is bound.
+        let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(fts_query)
+            .bind(library_id.map(|id| id.to_string()));
+        for kind in kinds {
+            query = query.bind(kind.as_str());
+        }
+        let count = query.fetch_one(&self.pool).await.map_err(map_sqlx_err)?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     /// List all media items belonging to a library.

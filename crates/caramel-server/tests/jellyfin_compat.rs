@@ -2771,3 +2771,57 @@ async fn aac_51_night_mode_and_tv_device_profile_routes_to_aac_hls() {
         "expected default Opus (no audio_codec=aac) when client supports opus: {opus_url}"
     );
 }
+
+/// CAR-63: a search with more than 200 matches gives the exact total, and every page
+/// (including the last ones) is filled, in `/Items` and in `/Search/Hints`.
+#[tokio::test]
+async fn search_counts_and_pages_past_200_matches() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+    for n in 0..230 {
+        let movie = item(
+            fx.movies_library,
+            None,
+            MediaKind::Movie,
+            &format!("Zebra {n:03}"),
+        );
+        fx.db.upsert_media_item(&movie).await.unwrap();
+    }
+
+    let first = get_json(
+        &fx.app,
+        "/Items?SearchTerm=Zebra&Recursive=true&Limit=20",
+        &token,
+    )
+    .await;
+    assert_eq!(first["TotalRecordCount"], 230);
+    assert_eq!(first["Items"].as_array().unwrap().len(), 20);
+    let last = get_json(
+        &fx.app,
+        "/Items?SearchTerm=Zebra&Recursive=true&StartIndex=220&Limit=20",
+        &token,
+    )
+    .await;
+    assert_eq!(last["TotalRecordCount"], 230);
+    assert_eq!(last["Items"].as_array().unwrap().len(), 10);
+
+    let mut seen = std::collections::HashSet::new();
+    for start in (0..230).step_by(50) {
+        let page = get_json(
+            &fx.app,
+            &format!("/Search/Hints?searchTerm=Zebra&StartIndex={start}&Limit=50"),
+            &token,
+        )
+        .await;
+        assert_eq!(page["TotalRecordCount"], 230, "start {start}");
+        let hints = page["SearchHints"].as_array().unwrap();
+        assert_eq!(hints.len(), (230 - start).min(50), "start {start}");
+        for hint in hints {
+            assert!(seen.insert(hint["Id"].as_str().unwrap().to_owned()));
+        }
+    }
+    assert_eq!(seen.len(), 230, "the pages cover every match once");
+
+    let all = get_json(&fx.app, "/Search/Hints?searchTerm=Zebra", &token).await;
+    assert_eq!(all["SearchHints"].as_array().unwrap().len(), 230);
+}
