@@ -2,11 +2,13 @@
 
 pub mod config;
 pub mod error;
+pub mod io;
 pub mod models;
 pub mod segments;
 
 pub use config::{CaramelConfig, DEFAULT_DB_FILENAME, DEFAULT_LISTEN_PORT, DEFAULT_LOG_LEVEL};
 pub use error::{CaramelError, CaramelResult};
+pub use io::TrackedReader;
 pub use models::{
     Collection, CreditRole, HdrFormat, Library, LibraryKind, MAX_CACHED_MKV_CUES, MediaFile,
     MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User, UserRole,

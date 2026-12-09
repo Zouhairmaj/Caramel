@@ -814,3 +814,38 @@ fn nfo_genres_are_read_from_the_root_only_and_normalized() {
         ["Science Fiction", "Fantasy", "Action", "Adventure", "Drama"]
     );
 }
+
+#[tokio::test]
+async fn a_client_stops_calling_tmdb_once_its_off_switch_exists() {
+    let (base, image_hits) = start_mock_tmdb().await;
+    let dir = TempDir::new().expect("temp dir");
+    let flag = dir.path().join(".tmdb_disabled");
+    let client = TmdbClient::new(
+        TmdbConfig::new("test-key")
+            .with_base_url(format!("{base}/3"))
+            .with_image_base_url(format!("{base}/t/p"))
+            .with_min_request_interval(Duration::ZERO)
+            .with_off_switch(&flag),
+    )
+    .expect("create TMDB client");
+
+    client
+        .download_image("/poster.jpg", "w500")
+        .await
+        .expect("on: the picture is fetched");
+    let hits = image_hits.load(Ordering::SeqCst);
+
+    // Turned off while the client is alive: nothing more leaves, JSON or picture.
+    fs::write(&flag, b"").expect("write flag");
+    assert!(client.download_image("/poster.jpg", "w500").await.is_err());
+    assert!(
+        client
+            .search_movie("Interstellar", Some(2014))
+            .await
+            .is_err()
+    );
+    assert_eq!(image_hits.load(Ordering::SeqCst), hits);
+
+    fs::remove_file(&flag).expect("remove flag");
+    assert!(client.download_image("/poster.jpg", "w500").await.is_ok());
+}

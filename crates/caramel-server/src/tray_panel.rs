@@ -56,6 +56,14 @@ pub enum PanelPhase {
     Stopped { reason: String },
 }
 
+impl PanelPhase {
+    /// `true` while the HTTP server answers, so a page of the web UI can be opened.
+    #[must_use]
+    pub fn serves_web_ui(&self) -> bool {
+        matches!(self, Self::Running | Self::Scanning { .. })
+    }
+}
+
 /// One person watching something right now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NowPlaying {
@@ -102,6 +110,49 @@ pub struct PanelState {
     pub now_playing: Vec<NowPlaying>,
     pub libraries: Vec<PanelLibrary>,
     pub missing_folders: Vec<MissingFolder>,
+    /// A newer Caramel (Kite 27.3 « X Is Ready », 27.9 « Updating »).
+    pub update: Option<UpdateView>,
+    /// Right-hand text of « Check for Updates… » after a check that found nothing
+    /// (« Checking… », « Up to Date », « Couldn’t Check »); the version otherwise.
+    pub update_note: Option<String>,
+}
+
+/// Where an update stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStage {
+    /// Found, waiting for a click on « Update ».
+    Available,
+    /// Downloading the zip (`percent`).
+    Downloading,
+    /// Unpacking, checking and swapping the app; Caramel restarts right after.
+    Installing,
+    /// The last try failed (`message`); « Update » tries again.
+    Failed,
+}
+
+/// A newer Caramel, as shown in the menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpdateView {
+    pub stage: UpdateStage,
+    /// `0.3.0-beta.5`.
+    pub version: String,
+    /// Download progress, 0–100.
+    pub percent: u8,
+    /// `true`: « Update » installs it here (Mac app). `false`: it opens the release page.
+    pub can_install: bool,
+    pub message: Option<String>,
+}
+
+impl UpdateView {
+    /// `true` while the download or the swap runs.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        matches!(
+            self.stage,
+            UpdateStage::Downloading | UpdateStage::Installing
+        )
+    }
 }
 
 impl PanelState {
@@ -126,6 +177,8 @@ impl PanelState {
             now_playing: Vec::new(),
             libraries: Vec::new(),
             missing_folders: Vec::new(),
+            update: None,
+            update_note: None,
         }
     }
 
@@ -141,9 +194,11 @@ impl PanelState {
         match &self.phase {
             PanelPhase::Starting | PanelPhase::Scanning { .. } => TrayIconKind::Loading,
             PanelPhase::Stopped { .. } => TrayIconKind::Stopped,
+            _ if self.update.as_ref().is_some_and(UpdateView::busy) => TrayIconKind::Updating,
             PanelPhase::Running if !self.missing_folders.is_empty() => TrayIconKind::Error,
             PanelPhase::Running if self.offline => TrayIconKind::Offline,
             PanelPhase::Running if !self.now_playing.is_empty() => TrayIconKind::Playing,
+            PanelPhase::Running if self.update.is_some() => TrayIconKind::UpdateAvailable,
             PanelPhase::Running => TrayIconKind::Running,
         }
     }
@@ -159,7 +214,11 @@ impl PanelState {
                 "Caramel — a library folder is missing".to_owned()
             }
             PanelPhase::Running if self.offline => "Caramel — offline".to_owned(),
-            PanelPhase::Running => format!("Caramel — live · {} items", self.media_count),
+            PanelPhase::Running => match &self.update {
+                Some(u) if u.busy() => format!("Caramel — updating to {}", u.version),
+                Some(u) => format!("Caramel — {} is ready", u.version),
+                None => format!("Caramel — live · {} items", self.media_count),
+            },
         }
     }
 }
@@ -175,6 +234,10 @@ pub enum TrayIconKind {
     Offline,
     /// Running with a red dot: something needs attention.
     Error,
+    /// Running with an orange dot: a newer Caramel is ready.
+    UpdateAvailable,
+    /// Tilted arrow: an update is downloading or installing.
+    Updating,
 }
 
 /// Number of frames of the spinning ring.
@@ -247,6 +310,8 @@ impl TrayIconKind {
                 Self::Stopped => win_icon!("stopped"),
                 Self::Offline => win_icon!("offline"),
                 Self::Error => win_icon!("running-badge-error"),
+                Self::UpdateAvailable => win_icon!("running-badge-update"),
+                Self::Updating => win_icon!("updating"),
             }
         } else {
             match self {
@@ -256,6 +321,8 @@ impl TrayIconKind {
                 Self::Stopped => mac_icon!("stopped"),
                 Self::Offline => mac_icon!("offline"),
                 Self::Error => mac_icon!("running-badge-error"),
+                Self::UpdateAvailable => mac_icon!("running-badge-update"),
+                Self::Updating => mac_icon!("updating"),
             }
         }
     }
@@ -267,6 +334,9 @@ impl TrayIconKind {
 pub enum PanelAction {
     /// The page has loaded and can receive state updates.
     Ready,
+    /// « Retry »: read the libraries, folders and network again now, without waiting for
+    /// the next periodic refresh.
+    Refresh,
     /// The panel finished drawing and measures `height` logical pixels.
     Resize {
         height: f64,
@@ -284,7 +354,14 @@ pub enum PanelAction {
         text: String,
     },
     ShowLogs,
+    /// Look for a newer Caramel now.
     CheckUpdates,
+    /// « Update » on the update card: install it (Mac app) or open its release page.
+    InstallUpdate,
+    /// « Cancel Update » while downloading.
+    CancelUpdate,
+    /// « What's New in … »: the release page of the update.
+    UpdateNotes,
     ToggleAutostart,
     Restart,
     Quit,
@@ -458,6 +535,33 @@ mod tests {
     }
 
     #[test]
+    fn update_icons_and_tooltip() {
+        let mut s = running();
+        s.update = Some(UpdateView {
+            stage: UpdateStage::Available,
+            version: "0.3.0-beta.5".into(),
+            percent: 0,
+            can_install: true,
+            message: None,
+        });
+        assert_eq!(s.icon(), TrayIconKind::UpdateAvailable);
+        assert_eq!(s.tooltip(), "Caramel — 0.3.0-beta.5 is ready");
+        let json = s.to_json();
+        assert!(json.contains(r#""update":{"stage":"available","version":"0.3.0-beta.5""#));
+        s.update.as_mut().unwrap().stage = UpdateStage::Downloading;
+        assert_eq!(s.icon(), TrayIconKind::Updating);
+        assert_eq!(s.tooltip(), "Caramel — updating to 0.3.0-beta.5");
+        assert_eq!(
+            PanelAction::parse(r#"{"action":"install_update"}"#),
+            Some(PanelAction::InstallUpdate)
+        );
+        assert_eq!(
+            PanelAction::parse(r#"{"action":"cancel_update"}"#),
+            Some(PanelAction::CancelUpdate)
+        );
+    }
+
+    #[test]
     fn icon_images_have_the_right_size() {
         for kind in [
             TrayIconKind::Running,
@@ -466,6 +570,8 @@ mod tests {
             TrayIconKind::Stopped,
             TrayIconKind::Offline,
             TrayIconKind::Error,
+            TrayIconKind::UpdateAvailable,
+            TrayIconKind::Updating,
         ] {
             for windows in [false, true] {
                 for frame in 0..LOADING_FRAMES {
@@ -524,6 +630,10 @@ mod tests {
         assert_eq!(
             PanelAction::parse(r#"{"action":"ready"}"#),
             Some(PanelAction::Ready)
+        );
+        assert_eq!(
+            PanelAction::parse(r#"{"action":"refresh"}"#),
+            Some(PanelAction::Refresh)
         );
         assert_eq!(PanelAction::parse(r#"{"action":"format_disk"}"#), None);
         assert_eq!(PanelAction::parse("not json"), None);

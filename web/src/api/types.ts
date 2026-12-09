@@ -215,12 +215,16 @@ export interface CreateLibraryPayload {
 }
 
 /** Where the TMDB key in use comes from (the key itself is never sent to the browser). */
-export type TmdbKeySource = 'own' | 'environment' | 'builtIn' | 'none';
+export type TmdbKeySource = 'own' | 'environment' | 'builtIn' | 'none' | 'disabled';
 
 export interface MetadataSettings {
   tmdbConfigured: boolean;
   /** Absent on servers older than v0.3.0. */
   tmdbKeySource?: TmdbKeySource;
+  /** `false`: TMDB is turned off, only local `.nfo` files and pictures are used. Absent on older servers. */
+  tmdbEnabled?: boolean;
+  /** `true`: turned off by `CARAMEL_TMDB_DISABLED` on the server; Settings cannot change it. */
+  tmdbDisabledByEnvironment?: boolean;
   /** Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (on by default). */
   onlineSkipTimes?: boolean;
 }

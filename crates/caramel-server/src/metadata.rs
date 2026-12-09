@@ -85,6 +85,50 @@ pub enum TmdbKeySource {
     BuiltIn,
     /// No key at all: local `.nfo` and artwork only.
     None,
+    /// TMDB turned off (Settings or `CARAMEL_TMDB_DISABLED`): no key is used, not even the
+    /// built-in one. Local `.nfo` and artwork only.
+    Disabled,
+}
+
+/// Flag file in the data directory: TMDB was turned off in Settings.
+pub(crate) const TMDB_DISABLED_FILENAME: &str = ".tmdb_disabled";
+
+/// Environment variable that turns TMDB off from the very first launch (`1`, `true`, `yes`,
+/// `on`), before anyone can reach Settings: for people who want no outgoing request at all.
+pub const TMDB_DISABLED_ENV: &str = "CARAMEL_TMDB_DISABLED";
+
+/// `true` when `CARAMEL_TMDB_DISABLED` turns TMDB off, whatever Settings say.
+#[must_use]
+pub fn tmdb_disabled_by_environment() -> bool {
+    std::env::var(TMDB_DISABLED_ENV).is_ok_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// `false` when TMDB is turned off (Settings or environment): Caramel then never contacts
+/// TMDB, with any key, and uses only the `.nfo` files and pictures next to the films.
+#[must_use]
+pub fn tmdb_enabled(data_dir: &Path) -> bool {
+    !tmdb_disabled_by_environment() && !data_dir.join(TMDB_DISABLED_FILENAME).exists()
+}
+
+/// Turn TMDB on or off from Settings (a flag file in the data directory). Has no effect on
+/// `CARAMEL_TMDB_DISABLED`, which always wins.
+pub fn set_tmdb_enabled(data_dir: &Path, enabled: bool) -> CaramelResult<()> {
+    let flag = data_dir.join(TMDB_DISABLED_FILENAME);
+    if enabled {
+        if flag.exists() {
+            fs::remove_file(&flag)?;
+        }
+    } else {
+        fs::create_dir_all(data_dir)?;
+        fs::write(&flag, b"TMDB turned off from Settings\n")?;
+    }
+    clear_metadata_negative_cache();
+    Ok(())
 }
 
 /// The Caramel key built into this binary, if this build has one.
@@ -97,9 +141,13 @@ pub fn builtin_tmdb_api_key() -> Option<&'static str> {
 
 /// Find the TMDB key to use and where it comes from: the user's own key first
 /// (`<data_dir>/.tmdb_api_key`), then the `CARAMEL_TMDB_API_KEY` / `TMDB_API_KEY` environment
-/// variables, then the Caramel key built into the binary.
+/// variables, then the Caramel key built into the binary. None of them when TMDB is turned
+/// off ([`tmdb_enabled`]): every TMDB caller goes through here.
 #[must_use]
 pub fn resolve_tmdb_api_key(data_dir: &Path) -> Option<(String, TmdbKeySource)> {
+    if !tmdb_enabled(data_dir) {
+        return None;
+    }
     let key_path = data_dir.join(TMDB_KEY_FILENAME);
     if let Ok(raw) = fs::read_to_string(&key_path) {
         let trimmed = raw.trim();
@@ -129,6 +177,9 @@ pub fn load_tmdb_api_key(data_dir: &Path) -> Option<String> {
 /// Where the TMDB key in use comes from ([`TmdbKeySource::None`] when there is none).
 #[must_use]
 pub fn tmdb_key_source(data_dir: &Path) -> TmdbKeySource {
+    if !tmdb_enabled(data_dir) {
+        return TmdbKeySource::Disabled;
+    }
     resolve_tmdb_api_key(data_dir).map_or(TmdbKeySource::None, |(_, source)| source)
 }
 
@@ -183,7 +234,11 @@ pub fn save_tmdb_api_key(data_dir: &Path, raw_key: &str) -> CaramelResult<bool> 
 /// Construct a [`MetadataResolver`] backed by `<data_dir>/cache` and an optional [`TmdbClient`].
 pub fn build_metadata_resolver(data_dir: &Path) -> CaramelResult<MetadataResolver> {
     let tmdb = match load_tmdb_api_key(data_dir) {
-        Some(api_key) => Some(TmdbClient::new(TmdbConfig::new(api_key))?),
+        // The flag is read before every request: work already running (scan, genre backfill)
+        // stops calling TMDB as soon as Settings turns it off.
+        Some(api_key) => Some(TmdbClient::new(
+            TmdbConfig::new(api_key).with_off_switch(data_dir.join(TMDB_DISABLED_FILENAME)),
+        )?),
         None => None,
     };
 
@@ -645,8 +700,9 @@ async fn run_genre_backfill(db: &Database, data_dir: &Path) {
         if run.added > 0 {
             info!(library = %library.name, genres_added = run.added, "genre backfill complete");
         }
-        if run.tmdb_unavailable {
-            // TMDB is down or refuses the key: the other libraries would fail the same way.
+        if run.tmdb_unavailable || !tmdb_enabled(data_dir) {
+            // TMDB is down, refuses the key or was just turned off: the other libraries
+            // would fail the same way.
             return;
         }
     }
@@ -1367,6 +1423,33 @@ mod tests {
         };
         assert_eq!(tmdb_key_source(tmp.path()), expected);
         assert_eq!(still_configured, expected != TmdbKeySource::None);
+    }
+
+    #[test]
+    fn turning_tmdb_off_hides_every_key_until_turned_back_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        save_tmdb_api_key(tmp.path(), "own-key").unwrap();
+        assert!(tmdb_enabled(tmp.path()));
+
+        set_tmdb_enabled(tmp.path(), false).unwrap();
+        assert!(!tmdb_enabled(tmp.path()));
+        assert_eq!(resolve_tmdb_api_key(tmp.path()), None);
+        assert!(!is_tmdb_configured(tmp.path()));
+        assert_eq!(tmdb_key_source(tmp.path()), TmdbKeySource::Disabled);
+        // No client at all: nothing can reach TMDB, built-in key included.
+        assert!(
+            build_metadata_resolver(tmp.path())
+                .unwrap()
+                .tmdb()
+                .is_none()
+        );
+
+        // The key the person saved is kept for when they turn TMDB back on.
+        set_tmdb_enabled(tmp.path(), true).unwrap();
+        assert_eq!(
+            resolve_tmdb_api_key(tmp.path()),
+            Some(("own-key".to_owned(), TmdbKeySource::Own))
+        );
     }
 
     #[test]

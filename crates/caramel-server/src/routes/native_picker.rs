@@ -139,7 +139,8 @@ pub(crate) fn has_proxy_headers(headers: &HeaderMap) -> bool {
 
 /// The request comes from a browser on this computer, not through a proxy.
 pub(crate) fn is_same_computer(client_ip: Option<IpAddr>, headers: &HeaderMap) -> bool {
-    if !client_ip.is_some_and(|ip| ip.is_loopback()) {
+    // `to_canonical`: a dual-stack listener reports an IPv4 peer as `::ffff:127.0.0.1`.
+    if !client_ip.is_some_and(|ip| ip.to_canonical().is_loopback()) {
         return false;
     }
     if has_proxy_headers(headers) {
@@ -177,7 +178,7 @@ pub(crate) fn is_same_origin_post(headers: &HeaderMap) -> bool {
     matches!((host, origin_authority), (Some(h), Some(o)) if h.trim().eq_ignore_ascii_case(o))
 }
 
-fn strip_port(authority: &str) -> &str {
+pub(crate) fn strip_port(authority: &str) -> &str {
     let authority = authority.trim().trim_end_matches('/');
     if let Some(rest) = authority.strip_prefix('[') {
         return rest.split(']').next().unwrap_or(rest);
@@ -328,6 +329,11 @@ mod tests {
     fn local_browser_is_accepted() {
         assert!(is_same_computer(
             LOOPBACK,
+            &headers(&[("host", "localhost:8096")])
+        ));
+        // Dual-stack listener: the IPv4 loopback peer arrives IPv4-mapped.
+        assert!(is_same_computer(
+            "::ffff:127.0.0.1".parse().ok(),
             &headers(&[("host", "localhost:8096")])
         ));
         assert!(is_same_computer(

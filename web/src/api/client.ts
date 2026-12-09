@@ -332,9 +332,14 @@ export const caramelApi = {
     }
   },
 
+  /**
+   * The catalog as cards: what grids and rails show (poster, title, genres, badges,
+   * progress). Cast, tracks and synopsis come empty; a title's own page loads them with
+   * `getMediaById`. About ten times lighter than the full records.
+   */
   async getMediaList(type?: MediaType, limit = CATALOG_LIMIT): Promise<MediaItem[]> {
     try {
-      const params = new URLSearchParams({ limit: String(limit) });
+      const params = new URLSearchParams({ limit: String(limit), fields: 'card' });
       if (type) params.set('type', type);
       return await fetchJson<MediaItem[]>(`/media?${params.toString()}`);
     } catch (err) {
@@ -403,6 +408,27 @@ export const caramelApi = {
       const { MOCK_MEDIA } = await loadMockData();
       const items = applyPreviewProgress(MOCK_MEDIA);
       return items.find((item) => item.id === id) ?? null;
+    }
+  },
+
+  /** Titles that share the most genres with `id`, as cards (the "More like this" row). */
+  async getRelatedMedia(id: string, limit = 8): Promise<MediaItem[]> {
+    try {
+      return await fetchJson<MediaItem[]>(
+        `/media/${encodeURIComponent(id)}/related?limit=${limit}`,
+      );
+    } catch (err) {
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
+      const { MOCK_MEDIA } = await loadMockData();
+      const items = applyPreviewProgress(MOCK_MEDIA);
+      const media = items.find((item) => item.id === id);
+      if (!media) return [];
+      const shared = (item: MediaItem) =>
+        item.genres.filter((g) => media.genres.includes(g)).length;
+      return items
+        .filter((item) => item.id !== id)
+        .sort((a, b) => shared(b) - shared(a))
+        .slice(0, limit);
     }
   },
 
@@ -766,6 +792,13 @@ export const caramelApi = {
     return await fetchJson<MetadataSettings>('/settings/metadata', {
       method: 'PUT',
       body: JSON.stringify({ onlineSkipTimes: enabled }),
+    });
+  },
+
+  async setTmdbEnabled(enabled: boolean): Promise<MetadataSettings> {
+    return await fetchJson<MetadataSettings>('/settings/metadata', {
+      method: 'PUT',
+      body: JSON.stringify({ tmdbEnabled: enabled }),
     });
   },
 

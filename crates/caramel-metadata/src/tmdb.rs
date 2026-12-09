@@ -48,6 +48,10 @@ pub struct TmdbConfig {
     pub language: String,
     pub min_request_interval: Duration,
     pub timeout: Duration,
+    /// When this file exists, the client sends nothing more: the server's "TMDB off" flag,
+    /// read before every request so a scan or backfill already running stops calling TMDB
+    /// the moment the switch is turned off.
+    pub off_switch: Option<std::path::PathBuf>,
 }
 
 impl TmdbConfig {
@@ -61,7 +65,15 @@ impl TmdbConfig {
             language: "en-US".to_owned(),
             min_request_interval: DEFAULT_MIN_REQUEST_INTERVAL,
             timeout: Duration::from_secs(15),
+            off_switch: None,
         }
+    }
+
+    /// Stop sending requests as soon as `flag` exists (see [`Self::off_switch`]).
+    #[must_use]
+    pub fn with_off_switch(mut self, flag: impl Into<std::path::PathBuf>) -> Self {
+        self.off_switch = Some(flag.into());
+        self
     }
 
     /// Override the API base URL (e.g. for local mock servers in tests).
@@ -466,6 +478,7 @@ impl TmdbClient {
     /// Download an artwork image from TMDB CDN (e.g. `image_path = "/abc.jpg"`, `size = "w780"`).
     pub async fn download_image(&self, image_path: &str, size: &str) -> CaramelResult<Vec<u8>> {
         self.pace_request().await;
+        self.ensure_on()?;
 
         let normalized_path = if image_path.starts_with('/') {
             image_path.to_owned()
@@ -539,6 +552,19 @@ impl TmdbClient {
         Ok(pick_best_poster(&images.posters, language))
     }
 
+    /// Refuses to send once the off switch exists.
+    fn ensure_on(&self) -> CaramelResult<()> {
+        if self
+            .config
+            .off_switch
+            .as_deref()
+            .is_some_and(std::path::Path::exists)
+        {
+            return Err(CaramelError::Validation("TMDB is turned off".into()));
+        }
+        Ok(())
+    }
+
     async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -547,6 +573,8 @@ impl TmdbClient {
         let mut attempt = 0u8;
         loop {
             self.pace_request().await;
+            // After the wait, not before: the switch may have been turned off meanwhile.
+            self.ensure_on()?;
 
             let resp = self
                 .http

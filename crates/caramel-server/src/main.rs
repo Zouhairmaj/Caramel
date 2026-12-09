@@ -105,10 +105,14 @@ fn run_server(
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        rt.block_on(async move {
+        let served = rt.block_on(async move {
             let server = bootstrap_server(&config, boot_start).await?;
             serve_until_shutdown(server, None).await
-        })
+        });
+        // Dropping the runtime waits for every blocking task (a subtitle extraction stuck on
+        // a sleeping disk…): bound that too, or `systemctl stop` hangs past the grace.
+        rt.shutdown_timeout(SHUTDOWN_GRACE);
+        served
     }
 }
 
@@ -152,6 +156,17 @@ async fn bootstrap_server(
     let initial_media_count = db.count_media_items().await.unwrap_or(0);
     let state = AppState::new(db.clone(), secret, config.data_dir.clone(), watcher_handle)
         .with_log_file(config.log_file.clone());
+    // Catalog answers nobody asked for in a while give their memory back.
+    {
+        let cache = Arc::clone(&state.catalog_cache);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                cache.purge_idle(caramel_server::catalog_cache::IDLE_TTL);
+            }
+        });
+    }
     let app = build_router(state);
 
     let listener = TcpListener::bind(config.listen_addr).await?;
@@ -173,21 +188,47 @@ async fn bootstrap_server(
     })
 }
 
+/// How long open connections get to finish once the server is asked to stop.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 async fn serve_until_shutdown(
     server: BootstrappedServer,
     external_shutdown: Option<oneshot::Receiver<()>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Connect info gives the request log the client's IP address.
-    axum::serve(
+    let (asked_tx, asked_rx) = oneshot::channel::<()>();
+    let serve = axum::serve(
         server.listener,
         server
             .app
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(external_shutdown))
-    .await?;
+    .with_graceful_shutdown(async move {
+        shutdown_signal(external_shutdown).await;
+        let _ = asked_tx.send(());
+    });
+    // A graceful shutdown waits for every open connection, and a film being streamed (or an
+    // idle keep-alive) can hold one for hours: Quit, Restart and `systemctl stop` must not.
+    let grace = async {
+        if asked_rx.await.is_ok() {
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
 
-    info!("Caramel Media Server shut down cleanly");
+    tokio::select! {
+        result = std::future::IntoFuture::into_future(serve) => {
+            result?;
+            info!("Caramel Media Server shut down cleanly");
+        }
+        () = grace => {
+            warn!(
+                grace_secs = SHUTDOWN_GRACE.as_secs(),
+                "connections still open after the shutdown grace period, stopping anyway"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -239,6 +280,8 @@ fn run_with_tray(
                 error!(error = %err, "HTTP server exited with error");
             }
             let _ = server_done_tx.send(());
+            // Same bound as without the tray: never wait for a stuck blocking task.
+            rt.shutdown_timeout(SHUTDOWN_GRACE);
         })?;
 
     run_tray_loop(

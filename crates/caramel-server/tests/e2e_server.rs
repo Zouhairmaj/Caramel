@@ -187,6 +187,11 @@ async fn full_server_e2e_flow() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -232,6 +237,11 @@ async fn full_server_e2e_flow() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -675,6 +685,11 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -1179,6 +1194,11 @@ async fn series_page_describes_its_episode_files() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/v1/onboarding")
+                // First-run setup is only accepted from a known home-network address.
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({

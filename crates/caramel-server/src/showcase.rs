@@ -131,7 +131,8 @@ impl Showcase {
             return cached.map(|c| c.posters).unwrap_or_default();
         }
 
-        let fetched = tokio::time::timeout(FETCH_TIMEOUT, self.fetch(&api_key, &dir, year)).await;
+        let fetched =
+            tokio::time::timeout(FETCH_TIMEOUT, self.fetch(&api_key, data_dir, &dir, year)).await;
         match fetched {
             Ok(Ok(posters)) if !posters.is_empty() => {
                 info!(
@@ -160,13 +161,16 @@ impl Showcase {
     async fn fetch(
         &self,
         api_key: &str,
+        data_dir: &Path,
         dir: &Path,
         year: i32,
     ) -> caramel_core::CaramelResult<Vec<WallPoster>> {
         let client = TmdbClient::new(
             TmdbConfig::new(api_key)
                 .with_base_url(self.tmdb_base_url.clone())
-                .with_image_base_url(self.tmdb_image_base_url.clone()),
+                .with_image_base_url(self.tmdb_image_base_url.clone())
+                // Re-read before each call: a wall being collected stops when TMDB is turned off.
+                .with_off_switch(data_dir.join(crate::metadata::TMDB_DISABLED_FILENAME)),
         )?;
 
         // The year's most popular movies, the fixed titles left out. Two pages are plenty:

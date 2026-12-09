@@ -5,10 +5,12 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
-use caramel_streamer::remux::hls::{HlsOptions, HlsSession};
-use caramel_streamer::remux::video_transcode::VideoTranscodeTarget;
+use caramel_streamer::remux::hls::{HlsOptions, HlsSession, serve_hls_segment_session};
+use caramel_streamer::remux::video_transcode::{VideoTranscodeTarget, transcode_turn};
 use tempfile::tempdir;
 
 /// Encodes a 4 s clip with AAC audio. `video` holds the source, size and codec options.
@@ -364,4 +366,110 @@ fn hevc_mp4_with_b_frames_transcodes() {
         return;
     }
     check_transcode(&src, 480, (854, 480), 96);
+}
+
+/// A film cut out of a recording keeps its clock: its first picture can sit far after zero,
+/// and the picture probed at open must be looked for there, not in the first five seconds.
+#[test]
+fn a_film_whose_clock_starts_late_transcodes() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("late.mkv");
+    if !make_clip(
+        &src,
+        "720x576:rate=25",
+        &[
+            "-c:v",
+            "mpeg2video",
+            "-b:v",
+            "6M",
+            "-g",
+            "12",
+            "-output_ts_offset",
+            "30",
+        ],
+    ) {
+        return;
+    }
+    assert!(first_frame_time(&src) >= 30.0, "the clip must start late");
+    check_transcode(&src, 480, (600, 480), 100);
+}
+
+fn open_dvd_clip(dir: &Path) -> Option<Arc<HlsSession>> {
+    let src = dir.join("dvd.mkv");
+    if !make_clip(
+        &src,
+        "720x576:rate=25",
+        &["-c:v", "mpeg2video", "-b:v", "6M", "-g", "12"],
+    ) {
+        return None;
+    }
+    let session = HlsSession::open_with_options(
+        &src,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            video_transcode: Some(VideoTranscodeTarget { max_height: 480 }),
+            ..HlsOptions::default()
+        },
+    )
+    .expect("HlsSession must open the clip for transcoding");
+    Some(Arc::new(session))
+}
+
+#[test]
+fn a_cancelled_segment_is_not_converted() {
+    let dir = tempdir().unwrap();
+    let Some(session) = open_dvd_clip(dir.path()) else {
+        return;
+    };
+    let err = session
+        .generate_media_segment_cancellable(0, &AtomicBool::new(true))
+        .expect_err("a cancelled conversion must not return a segment");
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    // The same session still converts for a request that stays.
+    session
+        .generate_media_segment_cancellable(0, &AtomicBool::new(false))
+        .expect("segment");
+}
+
+/// A player that seeks or closes drops its segment requests: those waiting for the transcode
+/// turn leave the queue, and the turn comes back, so the request that stays is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_segment_requests_leave_the_transcode_queue() {
+    let dir = tempdir().unwrap();
+    let Some(session) = open_dvd_clip(dir.path()) else {
+        return;
+    };
+
+    // Hold the turn so every request below has to wait for it.
+    let turn = transcode_turn().await;
+    let abandoned: Vec<_> = (0..3)
+        .map(|_| tokio::spawn(serve_hls_segment_session(Arc::clone(&session), 0)))
+        .collect();
+    let kept = tokio::spawn(serve_hls_segment_session(Arc::clone(&session), 1));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for request in &abandoned {
+        assert!(!request.is_finished(), "requests wait for the turn");
+        request.abort();
+    }
+    // They left the queue before the turn came: nothing of theirs still holds the session.
+    for request in abandoned {
+        assert!(request.await.unwrap_err().is_cancelled());
+    }
+    assert_eq!(
+        Arc::strong_count(&session),
+        2,
+        "only the test and the kept request"
+    );
+    drop(turn);
+
+    let response = tokio::time::timeout(Duration::from_secs(60), kept)
+        .await
+        .expect("the kept request is served")
+        .unwrap()
+        .expect("segment");
+    assert_eq!(response.status(), 200);
+    // Nothing abandoned is still holding the turn.
+    tokio::time::timeout(Duration::from_secs(60), transcode_turn())
+        .await
+        .expect("the transcode turn is free again");
 }

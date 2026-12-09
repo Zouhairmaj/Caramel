@@ -273,19 +273,29 @@ describe('caramelApi collections', () => {
     await caramelApi.getSessionUser();
 
     mockServer({
-      'GET /api/v1/media?limit=2000': () => new Response('Bad Gateway', { status: 502 }),
+      'GET /api/v1/media?limit=2000&fields=card': () => new Response('Bad Gateway', { status: 502 }),
     });
     await expect(caramelApi.getMediaList()).rejects.toThrow();
   });
 
-  it('requests up to 2000 catalog items by default and includes type filter when set', async () => {
+  it('requests up to 2000 catalog cards by default and includes type filter when set', async () => {
     mockServer({
-      'GET /api/v1/media?limit=2000': () => json(200, []),
-      'GET /api/v1/media?limit=2000&type=movie': () => json(200, []),
+      'GET /api/v1/media?limit=2000&fields=card': () => json(200, []),
+      'GET /api/v1/media?limit=2000&fields=card&type=movie': () => json(200, []),
     });
 
     expect(await caramelApi.getMediaList()).toEqual([]);
     expect(await caramelApi.getMediaList('movie')).toEqual([]);
+  });
+
+  it('asks the server for the titles related to one, eight by default', async () => {
+    mockServer({
+      'GET /api/v1/media/m1/related?limit=8': () => json(200, [{ id: 'm2', title: 'Arrival' }]),
+      'GET /api/v1/media/m1/related?limit=3': () => json(200, []),
+    });
+
+    expect(await caramelApi.getRelatedMedia('m1')).toEqual([{ id: 'm2', title: 'Arrival' }]);
+    expect(await caramelApi.getRelatedMedia('m1', 3)).toEqual([]);
   });
 
   it('queries FTS5 /api/v1/search with encoded query and limit=50', async () => {

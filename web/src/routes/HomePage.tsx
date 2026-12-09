@@ -1,7 +1,13 @@
 import { Link } from '@tanstack/react-router';
 import { Play } from 'lucide-react';
 import { useMemo } from 'react';
-import { useCollections, useHomeDiscover, useHomeFeatured, useMediaList } from '@/api/queries';
+import {
+  useCollections,
+  useHomeDiscover,
+  useHomeFeatured,
+  useMediaItem,
+  useMediaList,
+} from '@/api/queries';
 import type { HeroItem } from '@/api/types';
 import { CategoryRail } from '@/components/CategoryRail';
 import { CollectionCard } from '@/components/CollectionCard';
@@ -11,6 +17,9 @@ import { MediaRail } from '@/components/MediaRail';
 import { buildCategories } from '@/lib/categories';
 import { getProgressRatio } from '@/lib/viewModel';
 
+/** Cards drawn in one row of the home page. "See All" opens the whole list. */
+const RAIL_LIMIT = 24;
+
 export function HomePage() {
   const { data: media = [], isLoading } = useMediaList();
   const { data: collections = [] } = useCollections();
@@ -19,15 +28,31 @@ export function HomePage() {
   const { data: discover = [] } = useHomeDiscover();
 
   // If the carousel request fails or finds nothing, keep a single slide from the catalog.
+  const fallbackHero = useMemo(
+    () =>
+      featured.length > 0
+        ? undefined
+        : (media.find((item) => item.featured && !item.watched) ??
+          media.find((item) => !item.watched) ??
+          media[0]),
+    [featured, media],
+  );
+  // The catalog holds cards only: the slide's synopsis and languages come with the title's
+  // full record, so the slide waits for it instead of showing an empty one first.
+  const { data: fallbackHeroFull, isError: fallbackHeroFailed } = useMediaItem(
+    fallbackHero?.id ?? '',
+    Boolean(fallbackHero) && !featuredPending,
+  );
   const heroItems: HeroItem[] = useMemo(() => {
     if (featured.length > 0) return featured;
-    const first =
-      media.find((item) => item.featured && !item.watched) ??
-      media.find((item) => !item.watched) ??
-      media[0];
-    return first ? [first] : [];
-  }, [featured, media]);
+    if (fallbackHeroFull) return [fallbackHeroFull];
+    // The full record could not be read: the card is better than no slide.
+    return fallbackHero && fallbackHeroFailed ? [fallbackHero] : [];
+  }, [featured, fallbackHero, fallbackHeroFull, fallbackHeroFailed]);
   const hero = heroItems[0];
+  const heroPending =
+    featuredPending ||
+    (featured.length === 0 && Boolean(fallbackHero) && !fallbackHeroFull && !fallbackHeroFailed);
 
   const continueWatching = useMemo(
     () =>
@@ -46,12 +71,12 @@ export function HomePage() {
   );
 
   const newMovies = useMemo(
-    () => recentlyAdded.filter((item) => item.type === 'movie'),
+    () => recentlyAdded.filter((item) => item.type === 'movie').slice(0, RAIL_LIMIT),
     [recentlyAdded],
   );
 
   const newShows = useMemo(
-    () => recentlyAdded.filter((item) => item.type === 'show'),
+    () => recentlyAdded.filter((item) => item.type === 'show').slice(0, RAIL_LIMIT),
     [recentlyAdded],
   );
 
@@ -67,7 +92,7 @@ export function HomePage() {
     );
   }
 
-  if (!hero) {
+  if (!hero && !heroPending) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#141110] px-6 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-[18px] bg-white/[0.05] text-white/50">
@@ -92,7 +117,7 @@ export function HomePage() {
   return (
     <div className="min-h-screen bg-[#141110] pb-24">
       {/* Full-bleed hero carousel (760px — Kite 1.2 Home spec) */}
-      {featuredPending ? (
+      {heroPending ? (
         <div className="h-[760px] w-full animate-pulse bg-[#1E1916]" />
       ) : (
         <HeroCarousel items={heroItems} />
@@ -148,7 +173,7 @@ export function HomePage() {
             subtitle="Sagas & directors from your library"
             seeAllTo="/collections"
           >
-            {collections.map((collection) => {
+            {collections.slice(0, RAIL_LIMIT).map((collection) => {
               const colItems = collection.itemIds
                 .map((id) => mediaById.get(id))
                 .filter((m): m is NonNullable<typeof m> => Boolean(m));

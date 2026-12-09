@@ -499,6 +499,43 @@ async fn concurrent_scans_of_one_library_do_not_duplicate_items() {
     assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 8);
 }
 
+/// Files are probed and saved a batch at a time: a library larger than several batches
+/// must come out whole, with one item per film, and a second scan must find nothing to do.
+#[tokio::test]
+async fn a_library_larger_than_a_batch_is_scanned_whole() {
+    const FILMS: usize = 150;
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    for i in 0..FILMS {
+        write_fixture(
+            root,
+            &format!("Shelf {}/Movie Number {i} (2020).mkv", i % 7),
+            &mkv,
+        );
+    }
+    write_fixture(root, "Shelf 0/notes about nothing.mkv", b"not a film");
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("NAS Media", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+
+    let first = scan_library(&db, &library).await.expect("first scan");
+    assert_eq!(first.added, FILMS, "report: {first:?}");
+    assert_eq!(
+        db.list_library_files(library.id).await.unwrap().len(),
+        FILMS
+    );
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), FILMS);
+
+    let second = scan_library(&db, &library).await.expect("second scan");
+    assert_eq!((second.added, second.updated), (0, 0), "report: {second:?}");
+    assert_eq!(second.skipped_unchanged, FILMS);
+}
+
 /// NAS case after upgrade: an older build left an empty duplicate (same TMDB id) that holds
 /// the watch progress. Pruning it must carry the progress over to the movie that has the file.
 #[tokio::test]
@@ -692,4 +729,123 @@ async fn progress_counts_every_file_and_count_matches_the_scan() {
         .await
         .expect("rescan");
     assert_eq!(again.processed_files.load(Ordering::Relaxed), 3);
+}
+
+/// What the scanner should take as a file's arrival date (creation time, else last change).
+fn arrival_date(path: &Path) -> chrono::DateTime<chrono::Utc> {
+    use chrono::SubsecRound;
+    let meta = fs::metadata(path).expect("metadata");
+    let at = meta
+        .created()
+        .or_else(|_| meta.modified())
+        .expect("file date");
+    chrono::DateTime::<chrono::Utc>::from(at).trunc_subsecs(6)
+}
+
+async fn set_added_at(db: &Database, id: uuid::Uuid, at: &str) {
+    sqlx::query("UPDATE media_items SET added_at = ?1 WHERE id = ?2")
+        .bind(at)
+        .bind(id.to_string())
+        .execute(db.pool())
+        .await
+        .expect("set added_at");
+}
+
+#[tokio::test]
+async fn titles_are_dated_by_their_files_not_by_the_scan() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(3_000_000.0, 1920, 1080, None);
+    let movie_rel = "Arrival (2016)/Arrival.2016.mkv";
+    let ep1_rel = "Severance/Season 1/Severance.S01E01.mkv";
+    let ep2_rel = "Severance/Season 1/Severance.S01E02.mkv";
+    for rel in [movie_rel, ep1_rel, ep2_rel] {
+        write_fixture(root, rel, &mkv);
+    }
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let movies = db
+        .create_library(
+            "Films",
+            LibraryKind::Movies,
+            root.join("Arrival (2016)").to_str().unwrap(),
+        )
+        .await
+        .expect("create movies library");
+    let shows = db
+        .create_library(
+            "Séries",
+            LibraryKind::Shows,
+            root.join("Severance").to_str().unwrap(),
+        )
+        .await
+        .expect("create shows library");
+    scan_library(&db, &movies).await.expect("scan movies");
+    scan_library(&db, &shows).await.expect("scan shows");
+
+    let item_of = async |rel: &str| {
+        let path = root.join(rel);
+        let lib = if rel == movie_rel {
+            movies.id
+        } else {
+            shows.id
+        };
+        let file = db
+            .list_library_files(lib)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|f| Path::new(&f.path) == path)
+            .expect("file in db");
+        db.get_media_item(file.media_item_id)
+            .await
+            .unwrap()
+            .expect("item")
+    };
+
+    // A first scan dates each title by its file.
+    let movie = item_of(movie_rel).await;
+    assert_eq!(movie.added_at, arrival_date(&root.join(movie_rel)));
+    let ep1 = item_of(ep1_rel).await;
+    let ep2 = item_of(ep2_rel).await;
+    assert_eq!(ep1.added_at, arrival_date(&root.join(ep1_rel)));
+    assert_eq!(ep2.added_at, arrival_date(&root.join(ep2_rel)));
+    let season = db
+        .get_media_item(ep1.parent_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let series = db
+        .get_media_item(season.parent_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(series.kind, MediaKind::Series);
+    let newest = ep1.added_at.max(ep2.added_at);
+    assert_eq!(season.added_at, newest);
+    assert_eq!(series.added_at, newest);
+
+    // A library dated by an older Caramel (scan time, later than the files) is fixed by
+    // the next scan, although no file changed.
+    set_added_at(&db, movie.id, "2099-01-01T00:00:00.000000Z").await;
+    set_added_at(&db, ep2.id, "2099-01-01T00:00:00.000000Z").await;
+    let report = scan_library(&db, &movies).await.expect("rescan movies");
+    assert_eq!(report.skipped_unchanged, 1);
+    scan_library(&db, &shows).await.expect("rescan shows");
+    assert_eq!(item_of(movie_rel).await.added_at, movie.added_at);
+    assert_eq!(item_of(ep2_rel).await.added_at, ep2.added_at);
+
+    // A date only moves back for a movie or an episode; a series follows its newest episode.
+    set_added_at(&db, ep1.id, "2000-01-01T00:00:00.000000Z").await;
+    set_added_at(&db, series.id, "2000-01-01T00:00:00.000000Z").await;
+    scan_library(&db, &shows).await.expect("third scan");
+    let ep1_after = item_of(ep1_rel).await;
+    assert_eq!(ep1_after.added_at.to_rfc3339(), "2000-01-01T00:00:00+00:00");
+    let series_after = db.get_media_item(series.id).await.unwrap().unwrap();
+    assert_eq!(series_after.added_at, ep2.added_at);
+
+    // An unchanged library writes nothing, so the catalog caches stay valid.
+    let before = db.change_counters().await.unwrap();
+    scan_library(&db, &shows).await.expect("idle scan");
+    assert_eq!(db.change_counters().await.unwrap(), before);
 }

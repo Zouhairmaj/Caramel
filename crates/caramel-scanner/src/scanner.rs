@@ -108,6 +108,9 @@ struct DiscoveredFile {
     path_str: String,
     size_bytes: i64,
     modified_at: DateTime<Utc>,
+    /// When the file arrived in the library: its creation time on disk, else its last
+    /// change, never later than now (see [`file_added_at`]).
+    added_at: DateTime<Utc>,
     /// Subtitle files stored next to the video (see [`crate::sidecar`]).
     sidecars: Vec<PathBuf>,
 }
@@ -194,6 +197,12 @@ pub async fn scan_library_with_progress(
     // Subtitle files next to the video can appear or vanish without the video changing.
     let mut external_subtitles = db.list_library_external_subtitle_paths(library.id).await?;
 
+    // Every file's arrival date, applied to its title once the files are saved (step 6).
+    let added_dates: Vec<(String, DateTime<Utc>)> = discovered
+        .iter()
+        .map(|f| (f.path_str.clone(), f.added_at))
+        .collect();
+
     // 3. Diff discovered files against DB state
     let mut seen_paths: HashSet<String> = HashSet::with_capacity(discovered.len());
     let mut pending: Vec<PendingProbe> = Vec::new();
@@ -243,14 +252,27 @@ pub async fn scan_library_with_progress(
         }
     }
 
-    // 4. Parse filenames & probe headers in parallel with rayon (skip when nothing changed)
+    // 4. Parse filenames & probe headers, a batch of files at a time (skip when nothing
+    //    changed), and 5. persist each batch before the next one is read.
     if !pending.is_empty() {
-        let root_for_parse = root.clone();
-        let progress_for_probe = progress.clone();
-        let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
-            pending
-                .into_par_iter()
-                .map(|item| {
+        // Files of one folder sit next to each other on a disk: read in path order, the
+        // head of a mechanical drive moves less than in the order the walk found them.
+        pending.sort_by(|a, b| a.file.path.cmp(&b.file.path));
+        let pool = probe_pool();
+        // Only load the CatalogIndex if something is persisted.
+        let mut catalog: Option<CatalogIndex> = None;
+        let mut pending = pending.into_iter();
+
+        loop {
+            let batch: Vec<PendingProbe> = pending.by_ref().take(PROBE_BATCH_FILES).collect();
+            if batch.is_empty() {
+                break;
+            }
+            let root_for_parse = root.clone();
+            let progress_for_probe = progress.clone();
+            let pool = pool.clone();
+            let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
+                let probe_one = |item: PendingProbe| {
                     let Some(p) = progress_for_probe.as_deref() else {
                         return process_candidate(&root_for_parse, item);
                     };
@@ -267,66 +289,68 @@ pub async fn scan_library_with_progress(
                     }
                     p.processed_files.fetch_add(1, Ordering::Relaxed);
                     outcome
-                })
-                .collect()
-        })
-        .await
-        .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
-
-        // 5. Persist probed files and tracks into SQLite (only load CatalogIndex if needed)
-        let mut catalog: Option<CatalogIndex> = None;
-
-        for outcome in outcomes {
-            match outcome {
-                ProbeOutcome::Unrecognized(path) => {
-                    debug!(path = %path.display(), "skipping unrecognized media file");
-                    report.unrecognized.push(path);
+                };
+                match pool {
+                    Some(pool) => pool.install(|| batch.into_par_iter().map(probe_one).collect()),
+                    None => batch.into_iter().map(probe_one).collect(),
                 }
-                ProbeOutcome::Error(msg) => {
-                    warn!(error = %msg, "failed to probe media file");
-                    report.errors.push(msg);
-                }
-                ProbeOutcome::Ready(ready) => {
-                    let catalog_ref = match catalog.as_mut() {
-                        Some(c) => c,
-                        None => {
-                            let loaded =
-                                CatalogIndex::load(db, library.id, &root, &existing_files_vec)
-                                    .await?;
-                            catalog.insert(loaded)
-                        }
-                    };
-                    let ReadyProbe {
-                        file,
-                        existing_file_id,
-                        existing_created_at,
-                        parsed,
-                        probe,
-                    } = *ready;
-                    let is_update = existing_file_id.is_some();
-                    match persist_probed_file(
-                        db,
-                        catalog_ref,
-                        library.id,
-                        &file,
-                        existing_file_id,
-                        existing_created_at,
-                        &parsed,
-                        &probe,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            if is_update {
-                                report.updated += 1;
-                            } else {
-                                report.added += 1;
+            })
+            .await
+            .map_err(|err| CaramelError::Internal(format!("scanner probe task panicked: {err}")))?;
+
+            for outcome in outcomes {
+                match outcome {
+                    ProbeOutcome::Unrecognized(path) => {
+                        debug!(path = %path.display(), "skipping unrecognized media file");
+                        report.unrecognized.push(path);
+                    }
+                    ProbeOutcome::Error(msg) => {
+                        warn!(error = %msg, "failed to probe media file");
+                        report.errors.push(msg);
+                    }
+                    ProbeOutcome::Ready(ready) => {
+                        let catalog_ref = match catalog.as_mut() {
+                            Some(c) => c,
+                            None => {
+                                let loaded =
+                                    CatalogIndex::load(db, library.id, &root, &existing_files_vec)
+                                        .await?;
+                                catalog.insert(loaded)
                             }
-                        }
-                        Err(err) => {
-                            let msg = format!("failed to persist {}: {err}", file.path.display());
-                            warn!(error = %msg);
-                            report.errors.push(msg);
+                        };
+                        let ReadyProbe {
+                            file,
+                            existing_file_id,
+                            existing_created_at,
+                            parsed,
+                            probe,
+                        } = *ready;
+                        let is_update = existing_file_id.is_some();
+                        match persist_probed_file(
+                            db,
+                            catalog_ref,
+                            library.id,
+                            &file,
+                            existing_file_id,
+                            existing_created_at,
+                            &parsed,
+                            &probe,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                if is_update {
+                                    report.updated += 1;
+                                } else {
+                                    report.added += 1;
+                                }
+                            }
+                            Err(err) => {
+                                let msg =
+                                    format!("failed to persist {}: {err}", file.path.display());
+                                warn!(error = %msg);
+                                report.errors.push(msg);
+                            }
                         }
                     }
                 }
@@ -348,8 +372,71 @@ pub async fn scan_library_with_progress(
         debug!(library_id = %library.id, pruned, "pruned orphaned media items");
     }
 
+    // 7. Date titles by their files' arrival, not by the scan that found them. Also runs
+    // for unchanged files, so a library scanned before this existed is fixed on its next
+    // scan. Only rows whose date really changes are written.
+    match db.sync_added_dates(library.id, &added_dates).await {
+        Ok(changed) if changed > 0 => {
+            debug!(library_id = %library.id, changed, "dated titles from their files");
+        }
+        Ok(_) => {}
+        Err(err) => {
+            let msg = format!("failed to date titles from their files: {err}");
+            warn!(error = %msg);
+            report.errors.push(msg);
+        }
+    }
+
+    // Row counts moved: let SQLite refresh the statistics its query planner relies on.
+    if (report.added > 0 || report.removed > 0 || pruned > 0)
+        && let Err(err) = db.optimize().await
+    {
+        debug!(error = %err, "SQLite optimize after scan failed");
+    }
+
     report.duration_ms = started.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+/// Files probed, then persisted, before the next ones are read. A first scan of a big
+/// library used to keep the probe result of every file in memory until the last one was
+/// read, and nothing showed in the app before that.
+const PROBE_BATCH_FILES: usize = 64;
+
+/// How many files are probed at once: `CARAMEL_SCAN_PROBE_THREADS`, or half the cores
+/// (between 1 and 4). A probe reads a few places of a file: more readers than that only
+/// make the head of a mechanical drive jump between files, and a scan must leave cores
+/// to whoever is watching a film.
+fn probe_threads() -> usize {
+    std::env::var("CARAMEL_SCAN_PROBE_THREADS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .map_or_else(
+            || {
+                let cores = std::thread::available_parallelism().map_or(2, usize::from);
+                (cores / 2).clamp(1, 4)
+            },
+            |n| n.min(32),
+        )
+}
+
+/// The scanner's own small thread pool, apart from rayon's global one (as wide as the
+/// machine, and shared with the video conversions). `None` when its threads cannot be
+/// started right now (a NAS short of memory): the scan then probes one file at a time,
+/// and the next scan tries again.
+fn probe_pool() -> Option<Arc<rayon::ThreadPool>> {
+    static POOL: OnceLock<Arc<rayon::ThreadPool>> = OnceLock::new();
+    if let Some(pool) = POOL.get() {
+        return Some(Arc::clone(pool));
+    }
+    let built = rayon::ThreadPoolBuilder::new()
+        .num_threads(probe_threads())
+        .thread_name(|i| format!("caramel-probe-{i}"))
+        .build()
+        .map_err(|err| warn!(error = %err, "scanner probe threads did not start"))
+        .ok()?;
+    Some(Arc::clone(POOL.get_or_init(|| Arc::new(built))))
 }
 
 /// Return the per-library async mutex shared by [`scan_library`] and metadata enrichment.
@@ -446,6 +533,7 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
             .modified()
             .map(system_time_to_utc_micros)
             .unwrap_or_else(|_| Utc::now().trunc_subsecs(6));
+        let added_at = file_added_at(&meta, Utc::now().trunc_subsecs(6));
         let path_str = path.to_string_lossy().into_owned();
 
         files.push(DiscoveredFile {
@@ -453,6 +541,7 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
             path_str,
             size_bytes,
             modified_at,
+            added_at,
             sidecars: Vec::new(),
         });
     }
@@ -480,6 +569,28 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
 
     (files, errors)
 }
+
+/// The date a file was added to the library, as Jellyfin dates it (`DateCreated`, from the
+/// file's creation time by default): the creation (birth) time on disk, else the last change
+/// when the file system does not keep one. A date in the future (wrong clock on the machine
+/// that copied the file) is clamped to `now`. A date before [`EARLIEST_ADDED_AT`] (1970 from
+/// an archive, an upload date kept by a downloader) says nothing about when the file arrived:
+/// `now` is returned, which never moves a stored date (dates only move back, see
+/// `Database::sync_added_dates`).
+fn file_added_at(meta: &std::fs::Metadata, now: DateTime<Utc>) -> DateTime<Utc> {
+    let plausible = |at: SystemTime| {
+        let at = system_time_to_utc_micros(at);
+        (at.timestamp() >= EARLIEST_ADDED_AT).then_some(at)
+    };
+    meta.created()
+        .ok()
+        .and_then(plausible)
+        .or_else(|| meta.modified().ok().and_then(plausible))
+        .map_or(now, |at| at.min(now))
+}
+
+/// 1 January 2000, UTC: no file of a media library arrived on its server before that.
+const EARLIEST_ADDED_AT: i64 = 946_684_800;
 
 fn system_time_to_utc_micros(st: SystemTime) -> DateTime<Utc> {
     DateTime::<Utc>::from(st).trunc_subsecs(6)

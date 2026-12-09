@@ -38,16 +38,21 @@ use crate::tray::{
     open_path,
 };
 use crate::tray_panel::{
-    MissingFolder, NowPlaying, PanelAction, PanelLibrary, PanelPhase, PanelState, RELEASES_URL,
-    TrayIconKind, episode_subtitle, lan_ip, local_url, missing_folders, percent,
+    MissingFolder, NowPlaying, PanelAction, PanelLibrary, PanelPhase, PanelState, TrayIconKind,
+    UpdateStage, UpdateView, episode_subtitle, lan_ip, local_url, missing_folders, percent,
 };
 #[cfg(target_os = "windows")]
 use crate::tray_panel::{PANEL_WIDTH, panel_page};
+use crate::updates::{self, Target, Update};
+use tokio_util::sync::CancellationToken;
 
 /// How often the panel data (counts, now playing, folders, network) is refreshed.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
 /// A progress saved this recently counts as "now playing".
 const PLAYING_WINDOW_SECS: i64 = 45;
+/// Longest wait for the HTTP server to stop after Quit or Restart before leaving anyway.
+/// The server itself gives open connections a few seconds (`SHUTDOWN_GRACE` in `main.rs`).
+const STOP_TIMEOUT: Duration = Duration::from_secs(6);
 /// Spinning ring frame duration.
 const SPIN_FRAME: Duration = Duration::from_millis(110);
 /// Gap between the icon and the panel, in logical pixels.
@@ -81,6 +86,27 @@ enum UserEvent {
     },
     ScanDone,
     ServerStopped,
+    /// Result of a look at the GitHub releases; `manual` when the person clicked.
+    UpdateChecked {
+        result: Result<Option<Update>, String>,
+        manual: bool,
+    },
+    UpdateProgress(u8),
+    /// The new Caramel.app is in place; the old one waits in this folder.
+    UpdateInstalled(PathBuf),
+    UpdateFailed(String),
+    /// Put the version back on « Check for Updates… » after « Up to Date ».
+    ClearUpdateNote,
+}
+
+/// What Quit, Restart or an update asked for, done once the HTTP server has stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AfterStop {
+    Quit,
+    Restart,
+    /// Open the new Caramel.app once this process has quit, then delete the old one
+    /// (kept in this folder).
+    Update(PathBuf),
 }
 
 #[cfg(target_os = "windows")]
@@ -227,6 +253,9 @@ pub fn run(
         });
     }
 
+    let mut updater = Updater::new(&config, rt.clone(), event_loop.create_proxy());
+    updater.spawn_daily_checks(config.data_dir.clone());
+
     let web_url = TrayStatus::new(config.listen_addr, 0, false).web_ui_url();
     let proxy = event_loop.create_proxy();
     let mut panel: Option<Panel> = None;
@@ -235,6 +264,7 @@ pub fn run(
     let mut spin_frame = 0usize;
     let mut shown_icon = state.icon();
     let mut tray_slot = Some(tray);
+    let mut after_stop: Option<AfterStop> = None;
 
     info!(url = %web_url, "Caramel menu bar app active");
     // CARAMEL_TRAY_OPEN_PANEL=1 opens the panel at launch, without a click: used by the
@@ -342,7 +372,25 @@ pub fn run(
                         place_panel(p, height, windows);
                     }
                 }
+                PanelAction::Refresh => {
+                    if let Some(db) = db.clone() {
+                        let refresh_proxy = proxy.clone();
+                        let listen_addr = config.listen_addr;
+                        rt.spawn(async move {
+                            let snapshot = snapshot(&db, listen_addr).await;
+                            let _ =
+                                refresh_proxy.send_event(UserEvent::Refreshed(Box::new(snapshot)));
+                        });
+                    }
+                }
                 PanelAction::Close => panel = None,
+                // The web UI only answers while the server runs (the menus grey these
+                // entries out too; the Windows right-click menu cannot).
+                PanelAction::OpenUi | PanelAction::OpenPath { .. }
+                    if !state.phase.serves_web_ui() =>
+                {
+                    info!("web UI not opened: the server is not running");
+                }
                 PanelAction::OpenUi => {
                     panel = None;
                     open_url(&web_url);
@@ -368,8 +416,27 @@ pub fn run(
                     }
                 }
                 PanelAction::CheckUpdates => {
+                    if !updater.busy(&state) {
+                        state.update_note = Some("Checking…".to_owned());
+                        updater.check_now();
+                        push_state(panel.as_ref(), &state);
+                    }
+                }
+                PanelAction::InstallUpdate => {
+                    if updater.install(&mut state) {
+                        push_state(panel.as_ref(), &state);
+                    } else {
+                        // Nothing this app can install (Windows, bare binary): the release page.
+                        panel = None;
+                        open_url(&updater.notes_url());
+                    }
+                }
+                PanelAction::CancelUpdate => {
+                    updater.cancel();
+                }
+                PanelAction::UpdateNotes => {
                     panel = None;
-                    open_url(RELEASES_URL);
+                    open_url(&updater.notes_url());
                 }
                 PanelAction::ToggleAutostart => {
                     let desired = !state.autostart;
@@ -407,25 +474,77 @@ pub fn run(
                     info!("Restart requested from the menu bar");
                     state.phase = PanelPhase::Starting;
                     push_state(panel.as_ref(), &state);
-                    stop_server(&mut shutdown_tx, &mut server_thread);
-                    let args: Vec<String> = std::env::args().skip(1).collect();
-                    if let Err(err) = Command::new(&config.executable_path).args(&args).spawn() {
-                        error!(error = %err, "failed to restart Caramel");
+                    // The rest happens on `ServerStopped`: this thread draws the menu and
+                    // must not wait for the server (a film being streamed keeps it busy).
+                    if request_stop(&mut shutdown_tx, &proxy) {
+                        after_stop = Some(AfterStop::Restart);
+                    } else {
+                        restart_process(&config);
+                        let _ = tray_slot.take();
+                        std::process::exit(0);
                     }
-                    let _ = tray_slot.take();
-                    std::process::exit(0);
                 }
                 PanelAction::Quit => {
                     info!("Quit requested from the menu bar, shutting down Caramel");
                     panel = None;
-                    stop_server(&mut shutdown_tx, &mut server_thread);
+                    // The icon leaves at once; the process follows on `ServerStopped`.
+                    let _ = tray_slot.take();
+                    if request_stop(&mut shutdown_tx, &proxy) {
+                        after_stop = Some(AfterStop::Quit);
+                    } else {
+                        std::process::exit(0);
+                    }
+                }
+            },
+            Event::UserEvent(UserEvent::UpdateChecked { result, manual }) => {
+                updater.checked(&mut state, result, manual);
+                push_state(panel.as_ref(), &state);
+            }
+            Event::UserEvent(UserEvent::ClearUpdateNote) => {
+                if state.update_note.as_deref() != Some("Checking…") {
+                    state.update_note = None;
+                    push_state(panel.as_ref(), &state);
+                }
+            }
+            Event::UserEvent(UserEvent::UpdateProgress(percent)) => {
+                if let Some(u) = state.update.as_mut().filter(|u| u.busy()) {
+                    u.percent = percent;
+                    if percent >= 100 {
+                        u.stage = UpdateStage::Installing;
+                    }
+                    push_state(panel.as_ref(), &state);
+                }
+            }
+            Event::UserEvent(UserEvent::UpdateFailed(message)) => {
+                updater.failed(&mut state, message);
+                push_state(panel.as_ref(), &state);
+            }
+            Event::UserEvent(UserEvent::UpdateInstalled(stage_dir)) => {
+                info!("update in place, restarting Caramel");
+                if let Some(u) = state.update.as_mut() {
+                    u.stage = UpdateStage::Installing;
+                    u.percent = 100;
+                }
+                push_state(panel.as_ref(), &state);
+                if request_stop(&mut shutdown_tx, &proxy) {
+                    after_stop = Some(AfterStop::Update(stage_dir));
+                } else {
+                    updater.relaunch(&stage_dir);
                     let _ = tray_slot.take();
                     std::process::exit(0);
                 }
-            },
+            }
             Event::UserEvent(UserEvent::ServerStopped) => {
-                if let Some(handle) = server_thread.take() {
+                // Never wait here: after `STOP_TIMEOUT` the thread may still be busy.
+                if let Some(handle) = server_thread.take()
+                    && handle.is_finished()
+                {
                     let _ = handle.join();
+                }
+                match &after_stop {
+                    Some(AfterStop::Restart) => restart_process(&config),
+                    Some(AfterStop::Update(stage_dir)) => updater.relaunch(stage_dir),
+                    _ => {}
                 }
                 let _ = tray_slot.take();
                 info!("HTTP server stopped, quitting the menu bar app");
@@ -467,15 +586,35 @@ fn open_url(url: &str) {
     }
 }
 
-fn stop_server(
+/// Ask the HTTP server to stop, without waiting for it: `UserEvent::ServerStopped` follows
+/// when it has stopped, or after [`STOP_TIMEOUT`] if it has not. Returns `false` when there
+/// is no server to stop (never started, or already asked).
+fn request_stop(
     shutdown_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
-    server_thread: &mut Option<std::thread::JoinHandle<()>>,
-) {
-    if let Some(tx) = shutdown_tx.take() {
-        let _ = tx.send(());
+    proxy: &EventLoopProxy<UserEvent>,
+) -> bool {
+    let Some(tx) = shutdown_tx.take() else {
+        return false;
+    };
+    let _ = tx.send(());
+    let watchdog = proxy.clone();
+    let spawned = std::thread::Builder::new()
+        .name("caramel-tray-stop-watchdog".to_owned())
+        .spawn(move || {
+            std::thread::sleep(STOP_TIMEOUT);
+            let _ = watchdog.send_event(UserEvent::ServerStopped);
+        });
+    if let Err(err) = spawned {
+        warn!(error = %err, "failed to start the stop watchdog");
     }
-    if let Some(handle) = server_thread.take() {
-        let _ = handle.join();
+    true
+}
+
+/// Start Caramel again with the same arguments (the caller then exits).
+fn restart_process(config: &TrayRuntimeConfig) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(err) = Command::new(&config.executable_path).args(&args).spawn() {
+        error!(error = %err, "failed to restart Caramel");
     }
 }
 
@@ -622,6 +761,247 @@ fn place_panel(panel: &mut Panel, height: f64, windows: bool) {
         panel.window.set_visible(true);
         panel.window.set_focus();
         info!(x, y, height, scale, "menu bar panel shown");
+    }
+}
+
+/// How long « Up to Date » / « Couldn’t Check » stay next to « Check for Updates… ».
+const UPDATE_NOTE_FOR: Duration = Duration::from_secs(60);
+/// The daily check wakes up this often to see whether a day has passed (a sleeping Mac
+/// does not count time on monotonic clocks, the wall clock does).
+const UPDATE_WAKE_EVERY: Duration = Duration::from_secs(60 * 60);
+/// First automatic check, a little after launch so start-up stays quick.
+const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
+
+/// Finds and installs newer versions of Caramel (CAR-167); see `updates.rs`.
+struct Updater {
+    rt: tokio::runtime::Handle,
+    proxy: EventLoopProxy<UserEvent>,
+    client: Option<reqwest::Client>,
+    /// `Caramel.app` this process runs from (macOS); `None`: nothing to install here.
+    bundle: Option<PathBuf>,
+    found: Option<Update>,
+    cancel: Option<CancellationToken>,
+}
+
+impl Updater {
+    fn new(
+        config: &TrayRuntimeConfig,
+        rt: tokio::runtime::Handle,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Self {
+        let bundle = if cfg!(target_os = "macos") {
+            updates::bundle_of(&config.executable_path)
+        } else {
+            None
+        };
+        let client = match updates::client() {
+            Ok(c) => Some(c),
+            Err(err) => {
+                warn!(error = %err, "no HTTP client for update checks");
+                None
+            }
+        };
+        Self {
+            rt,
+            proxy,
+            client,
+            bundle,
+            found: None,
+            cancel: None,
+        }
+    }
+
+    fn target(&self) -> Target {
+        if self.bundle.is_some() {
+            Target::MacApp
+        } else {
+            Target::Notify
+        }
+    }
+
+    fn busy(&self, state: &PanelState) -> bool {
+        state.update.as_ref().is_some_and(UpdateView::busy)
+    }
+
+    /// At launch, then once a day while the machine is online, unless turned off.
+    fn spawn_daily_checks(&self, data_dir: PathBuf) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let proxy = self.proxy.clone();
+        let target = self.target();
+        self.rt.spawn(async move {
+            tokio::time::sleep(FIRST_CHECK_AFTER).await;
+            let mut last: Option<std::time::SystemTime> = None;
+            loop {
+                let due =
+                    last.is_none_or(|t| t.elapsed().unwrap_or_default() >= updates::CHECK_EVERY);
+                if due && updates::automatic_checks_enabled(&data_dir) && lan_ip().is_some() {
+                    let result = updates::check(&client, target).await;
+                    if result.is_ok() {
+                        last = Some(std::time::SystemTime::now());
+                    }
+                    let result = result.map_err(|e| e.to_string());
+                    if let Err(err) = &result {
+                        info!(error = %err, "automatic update check failed");
+                    }
+                    if proxy
+                        .send_event(UserEvent::UpdateChecked {
+                            result,
+                            manual: false,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                tokio::time::sleep(UPDATE_WAKE_EVERY).await;
+            }
+        });
+    }
+
+    /// « Check for Updates… »: always allowed, the person asked for it.
+    fn check_now(&self) {
+        let proxy = self.proxy.clone();
+        let Some(client) = self.client.clone() else {
+            let _ = proxy.send_event(UserEvent::UpdateChecked {
+                result: Err("No network client".to_owned()),
+                manual: true,
+            });
+            return;
+        };
+        let target = self.target();
+        self.rt.spawn(async move {
+            let result = updates::check(&client, target)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = proxy.send_event(UserEvent::UpdateChecked {
+                result,
+                manual: true,
+            });
+        });
+    }
+
+    fn checked(
+        &mut self,
+        state: &mut PanelState,
+        result: Result<Option<Update>, String>,
+        manual: bool,
+    ) {
+        if self.busy(state) {
+            return;
+        }
+        match result {
+            Ok(Some(update)) => {
+                state.update = Some(UpdateView {
+                    stage: UpdateStage::Available,
+                    version: update.version.clone(),
+                    percent: 0,
+                    can_install: update.download.is_some() && self.bundle.is_some(),
+                    message: None,
+                });
+                state.update_note = None;
+                self.found = Some(update);
+            }
+            Ok(None) => {
+                state.update = None;
+                self.found = None;
+                state.update_note = manual.then(|| "Up to Date".to_owned());
+            }
+            Err(err) => {
+                // Keep what was found before; only a click says it failed.
+                state.update_note = manual.then(|| "Couldn’t Check".to_owned());
+                if manual {
+                    warn!(error = %err, "update check failed");
+                }
+            }
+        }
+        if state.update_note.is_some() {
+            let proxy = self.proxy.clone();
+            self.rt.spawn(async move {
+                tokio::time::sleep(UPDATE_NOTE_FOR).await;
+                let _ = proxy.send_event(UserEvent::ClearUpdateNote);
+            });
+        }
+    }
+
+    /// Start downloading and installing. `false` when this app cannot install it itself.
+    fn install(&mut self, state: &mut PanelState) -> bool {
+        if self.busy(state) {
+            return true;
+        }
+        let (Some(update), Some(bundle), Some(client)) =
+            (self.found.clone(), self.bundle.clone(), self.client.clone())
+        else {
+            return false;
+        };
+        if update.download.is_none() {
+            return false;
+        }
+        info!(version = %update.version, "installing update");
+        if let Some(u) = state.update.as_mut() {
+            u.stage = UpdateStage::Downloading;
+            u.percent = 0;
+            u.message = None;
+        }
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone());
+        let proxy = self.proxy.clone();
+        let cache = std::env::temp_dir().join("caramel-update");
+        self.rt.spawn(async move {
+            let progress_proxy = proxy.clone();
+            let result = updates::install_mac(&client, &update, &bundle, &cache, &cancel, |pct| {
+                let _ = progress_proxy.send_event(UserEvent::UpdateProgress(pct));
+            })
+            .await;
+            let _ = tokio::fs::remove_dir_all(&cache).await;
+            let event = match result {
+                Ok(stage_dir) => UserEvent::UpdateInstalled(stage_dir),
+                Err(err) => {
+                    warn!(error = %err, "update failed");
+                    UserEvent::UpdateFailed(err.to_string())
+                }
+            };
+            let _ = proxy.send_event(event);
+        });
+        true
+    }
+
+    fn cancel(&mut self) {
+        if let Some(token) = self.cancel.take() {
+            info!("update cancelled");
+            token.cancel();
+        }
+    }
+
+    fn failed(&mut self, state: &mut PanelState, message: String) {
+        self.cancel = None;
+        let cancelled = message == updates::UpdateError::Cancelled.to_string();
+        if let Some(u) = state.update.as_mut() {
+            u.stage = if cancelled {
+                UpdateStage::Available
+            } else {
+                UpdateStage::Failed
+            };
+            u.percent = 0;
+            u.message = (!cancelled).then_some(message);
+        }
+    }
+
+    fn notes_url(&self) -> String {
+        self.found.as_ref().map_or_else(
+            || crate::tray_panel::RELEASES_URL.to_owned(),
+            |u| u.notes_url.clone(),
+        )
+    }
+
+    /// Open the new app once this process has quit.
+    fn relaunch(&self, stage_dir: &std::path::Path) {
+        if let Some(bundle) = &self.bundle
+            && let Err(err) = updates::relaunch_when_quit(bundle, stage_dir)
+        {
+            error!(error = %err, "failed to open the new Caramel");
+        }
     }
 }
 

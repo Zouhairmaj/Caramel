@@ -101,14 +101,18 @@ fn remember_failure(filename: &str) {
     }
 }
 
-async fn shared_tmdb_client(api_key: String) -> Option<TmdbClient> {
+async fn shared_tmdb_client(api_key: String, data_dir: &std::path::Path) -> Option<TmdbClient> {
     let mut slot = TMDB_CLIENT.lock().await;
     if let Some((key, client)) = slot.as_ref()
         && *key == api_key
     {
         return Some(client.clone());
     }
-    match TmdbClient::new(TmdbConfig::new(api_key.clone())) {
+    // The client re-reads the off switch before each call: a photo still queued when TMDB
+    // is turned off is not fetched.
+    let config = TmdbConfig::new(api_key.clone())
+        .with_off_switch(data_dir.join(crate::metadata::TMDB_DISABLED_FILENAME));
+    match TmdbClient::new(config) {
         Ok(client) => {
             *slot = Some((api_key, client.clone()));
             Some(client)
@@ -154,7 +158,7 @@ async fn fetch_person_photo(state: &AppState, filename: &str) -> Option<Vec<u8>>
         return Some(bytes);
     }
 
-    let client = shared_tmdb_client(api_key).await?;
+    let client = shared_tmdb_client(api_key, &state.data_dir).await?;
     let raw = match client
         .download_image(&tmdb_path, PERSON_PHOTO_TMDB_SIZE)
         .await

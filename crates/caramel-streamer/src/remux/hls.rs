@@ -2,14 +2,14 @@
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use caramel_core::{CaramelError, CaramelResult, MkvCuePoint};
+use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackedReader};
 
 use crate::path::resolve_safe_media_path;
 use crate::remux::ac3::{Ac3Config, parse_access_unit};
@@ -448,9 +448,17 @@ impl HlsSession {
                 CaramelError::Validation("video track has no readable frames".into())
             })?;
             let file = File::open(path)?;
-            let mut reader = BufReader::with_capacity(64 * 1024, file);
-            let first_packets =
-                index.read_frames(&mut reader, offset, 0, 5_000, &[video.track_number])?;
+            let mut reader = TrackedReader::with_capacity(64 * 1024, file);
+            // Five seconds from the first key frame, wherever the film's clock starts (a cut
+            // or recorded file can begin minutes after zero).
+            let (probe_offset, probe_start_ms) = first_cue(&index).unwrap_or((offset, 0));
+            let first_packets = index.read_frames(
+                &mut reader,
+                probe_offset,
+                probe_start_ms,
+                probe_start_ms.saturating_add(5_000),
+                &[video.track_number],
+            )?;
             let transcoder = VideoTranscoder::new(video, &first_packets, target)?;
             let (width, height) = transcoder.output_size();
             let mut output = video.clone();
@@ -875,7 +883,25 @@ impl HlsSession {
 
     /// Generates the CMAF/fMP4 media segment (`seg_{segment_index}.m4s`) on demand
     /// by seeking directly to the segment's MKV Cue cluster.
+    ///
+    /// A session that transcodes its video does not wait for the server's transcode turn here:
+    /// [`serve_hls_segment_session`] does, and can also stop the work half-way.
     pub fn generate_media_segment(&self, segment_index: u32) -> CaramelResult<Vec<u8>> {
+        self.generate_media_segment_cancellable(segment_index, &AtomicBool::new(false))
+    }
+
+    /// Like [`Self::generate_media_segment`], giving up as soon as `cancel` is set (the
+    /// request was dropped: the player seeked elsewhere or was closed).
+    pub fn generate_media_segment_cancellable(
+        &self,
+        segment_index: u32,
+        cancel: &AtomicBool,
+    ) -> CaramelResult<Vec<u8>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CaramelError::Internal(
+                crate::remux::video_transcode::CANCELLED.into(),
+            ));
+        }
         let seg = self.segments.get(segment_index as usize).ok_or_else(|| {
             CaramelError::NotFound(format!("HLS segment index {segment_index} out of range"))
         })?;
@@ -898,7 +924,7 @@ impl HlsSession {
             .filter(|n| Some(*n) != opus_track && Some(*n) != video_transcode_track)
             .collect();
         let file = File::open(&self.path)?;
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut reader = TrackedReader::with_capacity(64 * 1024, file);
 
         let mut frames = self.index.read_frames(
             &mut reader,
@@ -909,7 +935,6 @@ impl HlsSession {
         )?;
 
         if let (Some(transcoder), Some(track)) = (&self.video_transcoder, video_transcode_track) {
-            let _turn = transcode_turn();
             // Read a little past the end: open-GOP pictures shown at the end of this segment
             // come after the next key frame in decode order.
             let source = self.index.read_frames(
@@ -928,6 +953,7 @@ impl HlsSession {
                 &source,
                 seg.start_ms.saturating_mul(1_000_000),
                 end_ns,
+                cancel,
             )?);
         }
 
@@ -1027,7 +1053,7 @@ fn probe_first_dts_access_unit(
     let first = segments.first()?;
     let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let frames = index
         .read_frames(
             &mut reader,
@@ -1053,7 +1079,7 @@ fn probe_first_frame_pts(
     let first = segments.first()?;
     let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let frames = index
         .read_frames(
             &mut reader,
@@ -1077,7 +1103,7 @@ fn probe_first_ac3_access_unit(
     let first = segments.first()?;
     let offset = index.first_cluster_offset().unwrap_or(first.cluster_offset);
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let frames = index
         .read_frames(
             &mut reader,
@@ -1094,6 +1120,18 @@ fn probe_first_ac3_access_unit(
         .find_map(|f| parse_access_unit(&f.data, eac3))
 }
 
+/// Where segment 0 starts: byte offset and timestamp of the first key frame the index knows
+/// (`None` without any). Probes read from there, not from the top of the file: when the
+/// first cue is minutes in, everything before it would be loaded in memory for nothing.
+fn first_cue(index: &SourceIndex) -> Option<(u64, u64)> {
+    let cue = index.cues().first()?;
+    let offset = match index {
+        SourceIndex::Mkv(_) => cue.cluster_offset,
+        SourceIndex::Mp4(_) => 0,
+    };
+    Some((offset, cue.timestamp_ms))
+}
+
 /// Builds the `vpcC` record of a VP9 track from the uncompressed header of its first key frame.
 fn vp9_vpcc_from_first_keyframe(
     path: &Path,
@@ -1102,10 +1140,18 @@ fn vp9_vpcc_from_first_keyframe(
 ) -> Option<Vec<u8>> {
     let offset = index.first_cluster_offset()?;
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
+    // Segment 0 starts on a key frame: one second from it is enough to find one, wherever
+    // the film's clock starts.
+    let (offset, start_ms) = first_cue(index).unwrap_or((offset, 0));
     let frames = index
-        // Segment 0 starts on a key frame: the first second is enough to find one.
-        .read_frames(&mut reader, offset, 0, 1_000, &[video.track_number])
+        .read_frames(
+            &mut reader,
+            offset,
+            start_ms,
+            start_ms.saturating_add(1_000),
+            &[video.track_number],
+        )
         .ok()?;
     let info = frames
         .iter()
@@ -1138,7 +1184,7 @@ fn hdr10plus_to_dv_setup(
 
     let offset = index.first_cluster_offset()?;
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
     let frames = index
         .read_frames(&mut reader, offset, 0, 2_000, &[video.track_number])
         .ok()?;
@@ -1266,9 +1312,19 @@ pub async fn open_hls_session(
     options: HlsOptions,
 ) -> CaramelResult<HlsSession> {
     let safe_path = resolve_safe_media_path(library_root, media_path)?;
-    tokio::task::spawn_blocking(move || HlsSession::open_with_options(&safe_path, options))
-        .await
-        .map_err(|err| CaramelError::Internal(format!("HLS open task panicked: {err}")))?
+    // Opening a transcoding session decodes the first picture and sets an encoder up: it
+    // waits for its turn like a segment does.
+    let turn = if options.video_transcode.is_some() {
+        Some(transcode_turn().await)
+    } else {
+        None
+    };
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        HlsSession::open_with_options(&safe_path, options)
+    })
+    .await
+    .map_err(|err| CaramelError::Internal(format!("HLS open task panicked: {err}")))?
 }
 
 /// Axum helper: serves `master.m3u8` from an already-opened [`HlsSession`].
@@ -1298,14 +1354,37 @@ pub async fn serve_hls_init_session(session: Arc<HlsSession>) -> CaramelResult<R
     ))
 }
 
+/// Raises its flag when dropped, so blocking work started for a request stops with it.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Axum helper: serves `seg_{segment_index}.m4s` from an already-opened [`HlsSession`].
 pub async fn serve_hls_segment_session(
     session: Arc<HlsSession>,
     segment_index: u32,
 ) -> CaramelResult<Response> {
-    let bytes = tokio::task::spawn_blocking(move || session.generate_media_segment(segment_index))
+    let bytes = if session.transcodes_video() {
+        // One conversion at a time. Waiting here, not on a blocking thread, means a request
+        // dropped meanwhile (seek, player closed) leaves the queue without opening the file.
+        let turn = transcode_turn().await;
+        // Set when this future is dropped: a conversion already running stops at its next
+        // picture instead of working 6 to 15 s on a NAS for nobody.
+        let cancel = CancelOnDrop(Arc::new(AtomicBool::new(false)));
+        let flag = Arc::clone(&cancel.0);
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            session.generate_media_segment_cancellable(segment_index, &flag)
+        })
         .await
-        .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))??;
+    } else {
+        tokio::task::spawn_blocking(move || session.generate_media_segment(segment_index)).await
+    }
+    .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))??;
 
     Ok(build_bytes_response(
         bytes,

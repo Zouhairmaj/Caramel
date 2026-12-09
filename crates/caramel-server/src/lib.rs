@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod autostart;
+pub mod catalog_cache;
 pub mod cli;
 pub mod dto;
 pub mod error;
@@ -23,6 +24,7 @@ pub mod tray;
 #[cfg(all(feature = "tray", any(target_os = "macos", target_os = "windows")))]
 mod tray_native;
 pub mod tray_panel;
+pub mod updates;
 
 use axum::Router;
 use axum::body::HttpBody;
@@ -109,6 +111,7 @@ pub fn build_router(state: AppState) -> Router {
         // Media, Home, Search, Collections, Progress
         .route("/media", get(routes::media::list_media))
         .route("/media/{id}", get(routes::media::get_media_detail))
+        .route("/media/{id}/related", get(routes::media::related_media))
         .route(
             "/media/{id}/thumbnail",
             get(routes::trickplay::media_thumbnail),
