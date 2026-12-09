@@ -3,6 +3,24 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.1 — 2026-12-09 — Les titres restent quand un disque ou un partage se débranche
+
+Une version de correction : l'analyse d'une bibliothèque n'efface plus vos titres, ni ce que vous avez vu, quand le disque ou le partage réseau de cette bibliothèque est débranché.
+
+### Améliorations
+
+- Le nombre de votes TMDB affiché à côté de la note (« 8,2 sur TMDB · 29,7 k votes ») est récupéré au démarrage du serveur : une bibliothèque analysée avant la 0.3 l'obtient sans nouvelle analyse. (#189)
+- L'app Mac n'affiche plus qu'une barre de progression pendant sa mise à jour, et elle suit le téléchargement au lieu de sauter d'un coup à la fin. (#186)
+- Le README décrit ce que fait Caramel 0.3 et comment installer l'app Mac, et sa ligne de version se met désormais à jour seule à chaque version stable. (#188, #190)
+
+### Corrections
+
+- Une analyse lancée pendant que le disque ou le partage réseau d'une bibliothèque est débranché, ou en train de se démonter, n'efface plus ses titres ni leur état « Vu ». Un dossier vide, absent ou démonté n'efface rien : l'analyse s'arrête avec l'erreur « library folder offline ». Quand plus de la moitié d'une bibliothèque (au moins 5 fichiers) disparaît d'un coup, Caramel attend une deuxième analyse qui trouve les mêmes fichiers absents avant de supprimer quoi que ce soit. (#187)
+
+### Bon à savoir
+
+- Si vous videz exprès le dossier d'une bibliothèque, ses titres restent désormais. Pour les oublier, supprimez la bibliothèque dans les Réglages.
+
 ## 0.3.1 bêta 1 — 2026-12-09 — Les titres restent quand un disque ou un partage se débranche
 
 Une version de correction : l'analyse d'une bibliothèque n'efface plus vos titres, ni ce que vous avez vu, quand le disque ou le partage réseau de cette bibliothèque est débranché.
