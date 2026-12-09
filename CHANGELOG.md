@@ -3,6 +3,26 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.4.0 bêta 2 — 2026-12-09 — Des alertes plus claires, les bêtas au choix, et les sous-titres à côté du film dans Infuse
+
+La deuxième bêta 0.4 : toutes les alertes ont le même style sur le Mac, Windows et le web, tu choisis si l'app reçoit les bêtas, et les fichiers de sous-titres posés à côté des films apparaissent dans Infuse et les apps Jellyfin.
+
+### Nouveautés
+
+- Les fichiers de sous-titres posés à côté d'un film (.srt, .vtt) apparaissent maintenant dans Infuse et les autres apps Jellyfin, et sont choisis par défaut comme sur Jellyfin. Les langues retenues par série peuvent maintenant viser l'un de ces fichiers. (#199)
+- Interrupteur « Receive Beta Updates » dans Settings > About (admins, app Mac et Windows) : allumé, l'app reçoit les bêtas ; éteint, elle reste sur les versions stables. Le changer lance tout de suite une recherche de mise à jour. (#198)
+
+### Améliorations
+
+- Un seul style pour toutes les alertes du menu Mac, du panneau Windows et de l'app web : une carte encadrée avec le nom de la bibliothèque, le chemin du dossier, une phrase et les bons boutons. Rouge pour les erreurs, ambre pour les avertissements, et les dossiers introuvables regroupés dans une seule carte. (#193)
+- L'app cherche une nouvelle version toutes les 4 heures au lieu d'une fois par jour : une nouvelle version apparaît en 4 heures environ. (#198)
+- Le menu Mac et le panneau Windows n'affichent plus « Friends & Family » : les comptes se gèrent dans Settings. (#197)
+
+### Bon à savoir
+
+- Interrupteur éteint sur une bêta : l'app attend la prochaine stable, elle ne revient jamais à une version plus ancienne.
+- Les fichiers .ass posés à côté d'un film ne sont pas encore proposés à Infuse et aux apps Jellyfin.
+
 ## 0.4.0 bêta 1 — 2026-12-09 — Un nouveau bonbon partout, et une couleur par compte
 
 La première bêta 0.4 : la nouvelle icône bonbon de Caramel sur le Mac, Windows, le Synology, la barre des menus et l'onglet du navigateur, et des avatars de compte qu'on distingue d'un coup d'œil.
