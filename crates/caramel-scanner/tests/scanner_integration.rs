@@ -966,6 +966,9 @@ async fn file_moved_between_libraries_keeps_progress_in_either_scan_order() {
         )
         .unwrap();
         fs::remove_file(downloads.path().join("Arrival.2016.mkv")).unwrap();
+        // A downloads folder keeps something besides its films. Emptied entirely it would
+        // read as an unmounted share, which deletes nothing (CAR-199).
+        write_fixture(downloads.path(), "Arrival.2016.nfo", b"torrent notes");
 
         let order = if downloads_first {
             [&lib_downloads, &lib_movies]
@@ -1129,5 +1132,172 @@ async fn same_size_but_other_duration_is_another_file() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+// -----------------------------------------------------------------------------
+// CAR-199: a disk or share going away must never delete titles nor their history
+// -----------------------------------------------------------------------------
+
+async fn films_library(root: &Path, count: usize) -> (Database, caramel_core::Library) {
+    let mkv = build_synthetic_mkv(7_200_000.0, 1920, 1080, None);
+    for i in 0..count {
+        write_fixture(root, &format!("Film {i} ({})/Film {i}.mkv", 2000 + i), &mkv);
+    }
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("Torrent NAS", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .unwrap();
+    let first = scan_library(&db, &library).await.unwrap();
+    assert_eq!(first.added, count, "{first:?}");
+    (db, library)
+}
+
+/// The 9/12 case: the share was being ejected, the folder was still there but listed no
+/// file. The scan used to delete the 29 titles and what was watched.
+#[tokio::test]
+async fn a_folder_emptied_by_an_unmount_keeps_every_title_and_history() {
+    let tmp = TempDir::new().expect("tempdir");
+    let share = tmp.path().join("Torrents");
+    fs::create_dir_all(&share).unwrap();
+    let (db, library) = films_library(&share, 29).await;
+    let item = db.list_library_media_items(library.id).await.unwrap()[0].clone();
+    let user = db
+        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .await
+        .unwrap();
+    watch(&db, user.id, item.id, 7200, true).await;
+
+    // Unmounted: the mount point is left behind, empty.
+    let parked = tmp.path().join("parked");
+    fs::rename(&share, &parked).unwrap();
+    fs::create_dir_all(&share).unwrap();
+    let err = scan_library(&db, &library).await.expect_err("offline");
+    assert!(err.to_string().contains("offline"), "{err}");
+    assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 29);
+    assert_eq!(
+        db.list_library_media_items(library.id).await.unwrap().len(),
+        29
+    );
+
+    // Gone altogether (macOS removes /Volumes/X once the eject ends).
+    fs::remove_dir(&share).unwrap();
+    scan_library(&db, &library).await.expect_err("missing");
+    assert_eq!(db.list_library_files(library.id).await.unwrap().len(), 29);
+
+    // Mounted again: same titles, same history, nothing re-added.
+    fs::rename(&parked, &share).unwrap();
+    let back = scan_library(&db, &library).await.unwrap();
+    assert_eq!((back.added, back.removed), (0, 0), "{back:?}");
+    assert_eq!(back.skipped_unchanged, 29);
+    let progress = db
+        .get_watch_progress(user.id, item.id)
+        .await
+        .unwrap()
+        .expect("watched kept");
+    assert!(progress.completed);
+}
+
+/// Most of a library gone at once is held back; a second scan finding the same files
+/// missing confirms it was a real deletion.
+#[tokio::test]
+async fn most_of_a_library_vanishing_at_once_waits_for_a_second_scan() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let (db, library) = films_library(root, 10).await;
+    for i in 0..6 {
+        fs::remove_dir_all(root.join(format!("Film {i} ({})", 2000 + i))).unwrap();
+    }
+
+    let held = scan_library(&db, &library).await.unwrap();
+    assert_eq!((held.removed, held.kept_missing), (0, 6), "{held:?}");
+    assert_eq!(held.errors.len(), 1, "{held:?}");
+    assert_eq!(
+        db.list_library_media_items(library.id).await.unwrap().len(),
+        10
+    );
+
+    let confirmed = scan_library(&db, &library).await.unwrap();
+    assert_eq!(
+        (confirmed.removed, confirmed.kept_missing),
+        (6, 0),
+        "{confirmed:?}"
+    );
+    assert_eq!(
+        db.list_library_media_items(library.id).await.unwrap().len(),
+        4
+    );
+}
+
+/// Files that come back between the two scans are never deleted.
+#[tokio::test]
+async fn a_held_back_vanish_is_forgotten_when_the_files_come_back() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let (db, library) = films_library(root, 8).await;
+    let parked = TempDir::new().expect("tempdir");
+    for i in 0..5 {
+        let name = format!("Film {i} ({})", 2000 + i);
+        fs::rename(root.join(&name), parked.path().join(&name)).unwrap();
+    }
+    let held = scan_library(&db, &library).await.unwrap();
+    assert_eq!((held.removed, held.kept_missing), (0, 5), "{held:?}");
+
+    for i in 0..5 {
+        let name = format!("Film {i} ({})", 2000 + i);
+        fs::rename(parked.path().join(&name), root.join(&name)).unwrap();
+    }
+    let back = scan_library(&db, &library).await.unwrap();
+    assert_eq!(
+        (back.removed, back.kept_missing, back.added),
+        (0, 0, 0),
+        "{back:?}"
+    );
+    assert_eq!(
+        db.list_library_media_items(library.id).await.unwrap().len(),
+        8
+    );
+}
+
+/// A few films deleted by hand go at once, as before.
+#[tokio::test]
+async fn a_few_deleted_films_are_removed_at_once() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let (db, library) = films_library(root, 10).await;
+    for i in 0..3 {
+        fs::remove_dir_all(root.join(format!("Film {i} ({})", 2000 + i))).unwrap();
+    }
+    let report = scan_library(&db, &library).await.unwrap();
+    assert_eq!((report.removed, report.kept_missing), (3, 0), "{report:?}");
+    assert_eq!(
+        db.list_library_media_items(library.id).await.unwrap().len(),
+        7
+    );
+}
+
+/// A sub-folder that cannot be read (permissions, a share dropping mid-walk) keeps its
+/// files: missing from the walk is not proof they are gone.
+#[cfg(unix)]
+#[tokio::test]
+async fn files_of_an_unreadable_folder_are_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let (db, library) = films_library(root, 4).await;
+    let locked = root.join("Film 0 (2000)");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&locked).is_ok() {
+        // Running as root: permissions do not stop it, nothing to test here.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let report = scan_library(&db, &library).await.unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!((report.removed, report.kept_missing), (0, 1), "{report:?}");
+    assert_eq!(
+        db.list_library_media_items(library.id).await.unwrap().len(),
+        4
     );
 }
