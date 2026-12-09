@@ -153,12 +153,14 @@ async fn bootstrap_server(
         });
     }
 
-    // Libraries enriched before genres were stored get them now, in the background.
+    // Libraries enriched before genres and vote counts were stored get them now, in the background.
     {
         let db = db.clone();
         let data_dir = config.data_dir.clone();
         tokio::spawn(async move {
             caramel_server::metadata::backfill_genres_for_all_libraries(&db, &data_dir).await;
+            // Then the TMDB vote counts behind « 8.2 on TMDB · 29.7K votes » (CAR-195).
+            caramel_server::metadata::backfill_rating_votes_for_all_libraries(&db, &data_dir).await;
         });
     }
 

@@ -2002,3 +2002,23 @@ async fn watched_series_from_the_users_history_match_the_per_series_check() {
     let mine = db.list_watched_series(user.id).await.expect("history");
     assert_eq!(mine.into_iter().collect::<Vec<_>>(), [series_ids[3]]);
 }
+
+#[tokio::test]
+async fn tmdb_rating_and_votes_are_stored_without_touching_the_rest() {
+    let db = Database::connect_in_memory().await.unwrap();
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/votes")
+        .await
+        .unwrap();
+    let mut endgame = sample_movie(lib.id, "Avengers: Endgame", 2019, "Part of the journey.");
+    endgame.rating = Some(8.2);
+    db.upsert_media_item(&endgame).await.unwrap();
+
+    db.set_tmdb_rating(endgame.id, 8.247, 29_653).await.unwrap();
+
+    let saved = db.get_media_item(endgame.id).await.unwrap().unwrap();
+    assert_eq!(saved.rating, Some(8.247));
+    assert_eq!(saved.rating_votes, Some(29_653));
+    assert_eq!(saved.title, "Avengers: Endgame");
+    assert_eq!(saved.overview.as_deref(), Some("Part of the journey."));
+}
