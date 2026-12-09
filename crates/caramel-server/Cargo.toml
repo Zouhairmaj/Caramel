@@ -19,6 +19,8 @@ tray = ["dep:tray-icon", "dep:tao", "dep:wry", "dep:window-vibrancy", "dep:caram
 
 [dependencies]
 axum.workspace = true
+# Ed25519 check of the Mac updates (CAR-19). Already compiled for reqwest's TLS (rustls).
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 base64.workspace = true
 caramel-core = { path = "../caramel-core" }
 caramel-db = { path = "../caramel-db" }

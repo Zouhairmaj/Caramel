@@ -1,0 +1,75 @@
+name: Update signing key (one time)
+
+# Creates the Ed25519 key that signs the Mac updates (CAR-177), on the release Mac itself
+# (self-hosted runner), and prints its public half. Run once; running it again only prints
+# the public key of the key already there, it never replaces it.
+#
+# The private key is written to ~/.caramel-release/update-signing.key on that Mac (mode 600),
+# outside every checkout, and never leaves it: no artifact, no secret, nothing in the log
+# but the public key. The release build (build-macos.yml) signs with it. Keep a copy in a
+# safe place: without it, apps that trust this key can no longer update by themselves.
+#
+# The public key printed below goes into packaging/macos/update-signing.pub (by a PR).
+
+# Started by hand only (Actions > "Update signing key (one time)" > Run workflow), on alpha.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  key:
+    # Only from alpha: no other branch's version of this file runs on the release Mac.
+    if: github.ref == 'refs/heads/alpha'
+    runs-on: [self-hosted, macOS, caramel]
+    timeout-minutes: 30
+    steps:
+      - name: Isolated build folder
+        run: |
+          WORK="$RUNNER_TEMP/caramel-signing-key"
+          rm -rf "$WORK" && mkdir -p "$WORK"
+          {
+            echo "WORK=$WORK"
+            echo "RUSTUP_HOME=$WORK/rustup"
+            echo "CARGO_HOME=$WORK/cargo"
+            echo "CARGO_TARGET_DIR=$WORK/target"
+          } >> "$GITHUB_ENV"
+          echo "$WORK/cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust in the build folder
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$WORK/rustup-init.sh"
+          sh "$WORK/rustup-init.sh" -y --no-modify-path --profile minimal --default-toolchain stable
+
+      - name: Create the key (or read the one already there)
+        run: |
+          KEY_DIR="$HOME/.caramel-release"
+          KEY_FILE="$KEY_DIR/update-signing.key"
+          mkdir -p "$KEY_DIR" && chmod 700 "$KEY_DIR"
+          if [ -f "$KEY_FILE" ]; then
+            echo "A key already exists on this Mac: kept as is."
+            PUB="$(cargo run --release --locked -q -p caramel-server --example sign_update -- public "$KEY_FILE")"
+          else
+            PUB="$(cargo run --release --locked -q -p caramel-server --example sign_update -- keygen "$KEY_FILE")"
+            echo "New key written to $KEY_FILE"
+          fi
+          ls -l "$KEY_FILE"
+          echo "PUBLIC KEY: $PUB"
+          {
+            echo "### Update signing key"
+            echo ""
+            echo "Public key (for packaging/macos/update-signing.pub):"
+            echo ""
+            echo "    $PUB"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/caramel-signing-key"
+          git -C "$GITHUB_WORKSPACE" clean -ffdxq || true

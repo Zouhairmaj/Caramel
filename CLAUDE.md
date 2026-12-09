@@ -21,6 +21,7 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `tao` | `0.38.0` | Boucle d'événements du menu (macOS/Windows) et fenêtre sans bordure du panneau Windows, vérifié le 8/12/2026 | 2027-03 |
 | `wry` | `0.58.2` | Webview système (WebView2) du panneau de la zone de notification, HTML embarqué, Windows seulement (le menu macOS est un `NSMenu` natif en Swift, crate `caramel-macos-menu`), vérifié le 8/12/2026 | 2027-03 |
 | `semver` | `1.0.28` | Comparer la version installée aux releases GitHub (mises à jour de l'app, canal bêta/stable), vérifié le 8/12/2026 | 2027-03 |
+| `aws-lc-rs` | `1.19.0` | Vérification Ed25519 des mises à jour Mac (`CAR-19`) ; déjà compilé dans le binaire (TLS de `reqwest`/`rustls`), aucun code nouveau, vérifié le 9/12/2026 | 2027-03 |
 | `if-addrs` | `0.16.0` | Interfaces réseau : adresse du réseau local dans le menu quand un VPN (Tailscale) tient la route par défaut, vérifié le 8/12/2026 | 2027-03 |
 | `dolby_vision` | `3.4.0` | Dernière stable crates.io (MSRV 1.88) | 2027-03 |
 | `fast_image_resize` | `6.2.0` | Redimensionnement d'images SIMD pur Rust (ARMv8 NEON / x86 AVX), zéro `unsafe` côté appelant, feature `image` | 2027-03 |

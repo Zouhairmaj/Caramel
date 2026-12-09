@@ -812,7 +812,8 @@ impl Updater {
     }
 
     fn target(&self) -> Target {
-        if self.bundle.is_some() {
+        // Without the update key built in, nothing is installed: the release page opens.
+        if self.bundle.is_some() && updates::update_public_key().is_some() {
             Target::MacApp
         } else {
             Target::Notify
@@ -991,7 +992,13 @@ impl Updater {
     fn notes_url(&self) -> String {
         self.found.as_ref().map_or_else(
             || crate::tray_panel::RELEASES_URL.to_owned(),
-            |u| u.notes_url.clone(),
+            |u| {
+                if updates::is_allowed_url(&u.notes_url) {
+                    u.notes_url.clone()
+                } else {
+                    crate::tray_panel::RELEASES_URL.to_owned()
+                }
+            },
         )
     }
 

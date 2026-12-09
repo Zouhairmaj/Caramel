@@ -23,6 +23,7 @@ const MEMBER_PASSWORD: &str = "member-password-1";
 
 struct Fixture {
     app: Router,
+    db: Database,
     _data_dir: TempDir,
     _library_dir: TempDir,
     movie: Uuid,
@@ -226,9 +227,10 @@ async fn fixture() -> Fixture {
         episodes[n] = ep.id;
     }
 
-    let state = AppState::for_tests_with_data_dir(db, data_dir.path().to_path_buf());
+    let state = AppState::for_tests_with_data_dir(db.clone(), data_dir.path().to_path_buf());
     Fixture {
         app: build_router(state),
+        db,
         _data_dir: data_dir,
         _library_dir: library_dir,
         movie: movie.id,
@@ -478,4 +480,66 @@ async fn web_player_reads_and_saves_languages_per_account() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = web(&fx.app, Method::GET, &uri(Uuid::new_v4()), &admin, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A Dolby Vision 7 episode for a TV that cannot play it goes through the HLS remux, which
+/// carries one audio track: the one in the remembered language, named in the
+/// `TranscodingUrl`, and announced as such (audit of 9/12 on CAR-111).
+#[tokio::test]
+async fn hls_remux_keeps_the_remembered_audio_language() {
+    let fx = fixture().await;
+    let token = jellyfin_sign_in(&fx.app, "zouhair", PASSWORD).await;
+    let mut tracks = fx.tracks[1].clone();
+    let file_id = tracks[0].media_file_id;
+    tracks[0].codec = "hevc".to_owned();
+    tracks[0].dv_profile = Some(7);
+    fx.db.replace_media_tracks(file_id, &tracks).await.unwrap();
+
+    let remux_info = |audio: Option<i64>| {
+        let mut body = json!({"DeviceProfile": {"CodecProfiles": [{
+            "Type": "Video",
+            "Codec": "hevc",
+            "Conditions": [{
+                "Condition": "NotEquals",
+                "Property": "VideoRangeType",
+                "Value": "DOVIWithEL",
+            }],
+        }]}});
+        if let Some(audio) = audio {
+            body["AudioStreamIndex"] = json!(audio);
+        }
+        let app = fx.app.clone();
+        let token = token.clone();
+        let item = fx.episodes[1];
+        async move {
+            let (status, body) = jf_post(
+                &app,
+                &format!("/Items/{}/PlaybackInfo", jf(item)),
+                &token,
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["MediaSources"][0].clone()
+        }
+    };
+
+    // Nothing remembered: the file's default English track, no track forced in the URL.
+    let source = remux_info(None).await;
+    let url = source["TranscodingUrl"].as_str().expect("remuxed");
+    assert!(!url.contains("audio_track="), "{url}");
+    assert_eq!(source["DefaultAudioStreamIndex"], 1);
+
+    // French chosen in episode 1: the remux of episode 2 carries the French track.
+    stopped(&fx.app, &token, fx.episodes[0], 2, 3).await;
+    let source = remux_info(None).await;
+    let url = source["TranscodingUrl"].as_str().expect("remuxed");
+    assert!(url.contains("&audio_track=2"), "{url}");
+    assert_eq!(source["DefaultAudioStreamIndex"], 2);
+
+    // A track the app asks for wins over the remembered language.
+    let source = remux_info(Some(1)).await;
+    let url = source["TranscodingUrl"].as_str().expect("remuxed");
+    assert!(url.contains("&audio_track=1"), "{url}");
+    assert_eq!(source["DefaultAudioStreamIndex"], 1);
 }
