@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Met à jour la version dans VERSION, Cargo.toml (workspace.package),
-# Cargo.lock (crates caramel-*) et web/package.json (si présent).
+# Cargo.lock (crates caramel-*), web/package.json (si présent) et, pour une
+# version stable seulement (sans « - »), la ligne « Current stable release » du README.
 set -euo pipefail
 
 VERSION="${1:?usage: bump-version.sh <version>}"
@@ -50,6 +51,20 @@ if os.path.exists(web_pkg):
     if "version" in data:
         data["version"] = version
         open(web_pkg, "w", encoding="utf-8").write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+# 4. README.md : ligne « Current stable release » (stables seulement, une bêta ne la touche pas)
+readme = os.path.join(root, "README.md")
+if "-" not in version and os.path.exists(readme):
+    content = open(readme, encoding="utf-8").read()
+    updated, count = re.subn(
+        r"(Current stable release: \*\*v)[^*]+(\*\*)",
+        rf"\g<1>{version}\g<2>",
+        content,
+        count=1,
+    )
+    if count != 1:
+        sys.exit("bump-version: ligne « Current stable release: **v…** » introuvable dans README.md")
+    open(readme, "w", encoding="utf-8").write(updated)
 PY
 
 echo "[bump-version] version mise à jour vers $VERSION"
