@@ -520,7 +520,13 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) { rebuild() }
 
+    /// True while the menu is on screen.
+    var isOpen = false
+
+    func menuWillOpen(_ menu: NSMenu) { isOpen = true }
+
     func menuDidClose(_ menu: NSMenu) {
+        isOpen = false
         if let app = previousApp, app != NSRunningApplication.current { app.activate(options: []) }
         previousApp = nil
     }
@@ -695,13 +701,17 @@ public func caramel_menu_init(_ statusItem: UnsafeMutableRawPointer, _ logo: Uns
 }
 
 /// New PanelState JSON. An open menu updates its drawn rows at once; the native lines are
-/// rebuilt the next time it opens.
+/// rebuilt the next time it opens, except when someone starts or stops watching: the
+/// « Nobody is watching » line is native, so the open menu is rebuilt then, or a play that
+/// starts while the menu is open would only show up after closing and reopening it.
 @_cdecl("caramel_menu_update")
 public func caramel_menu_update(_ json: UnsafePointer<CChar>) {
     guard let menu = shared,
           let state = try? JSONDecoder().decode(MenuState.self, from: Data(String(cString: json).utf8)),
           state != menu.model.state else { return }
+    let watchersChanged = state.now_playing.map(\.id) != menu.model.state.now_playing.map(\.id)
     menu.model.state = state
+    if menu.isOpen && watchersChanged { menu.rebuild() }
 }
 
 /// Open the menu under the icon (on the next turn of the run loop, after the click's own

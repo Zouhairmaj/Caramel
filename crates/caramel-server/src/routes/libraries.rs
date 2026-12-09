@@ -5,7 +5,8 @@ use std::path::Path;
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use caramel_scanner::scan_library;
+use caramel_core::{CaramelError, CaramelResult, Library};
+use caramel_scanner::{ScanReport, scan_library};
 use serde::Deserialize;
 use tracing::warn;
 use uuid::Uuid;
@@ -93,6 +94,27 @@ pub async fn delete_library(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Scan `lib`, then fetch its metadata (TMDB, `.nfo`, artwork), in a task of its own.
+///
+/// Run inside the request, both steps were dropped as soon as the browser went away (page
+/// reloaded, tab closed): the titles after that point kept the file name as their title and no
+/// poster, and later scans skipped them as already known. A detached task finishes either way;
+/// the caller still gets the report when it is still there to read it.
+pub(crate) async fn scan_and_enrich_detached(
+    state: &AppState,
+    lib: &Library,
+) -> CaramelResult<ScanReport> {
+    let state = state.clone();
+    let lib = lib.clone();
+    tokio::spawn(async move {
+        let report = scan_library(&state.db, &lib).await?;
+        crate::metadata::enrich_library_metadata(&state.db, &lib, &state.data_dir).await;
+        Ok(report)
+    })
+    .await
+    .map_err(|err| CaramelError::Internal(format!("library scan task failed: {err}")))?
+}
+
 /// `POST /api/v1/libraries/{id}/scan` — Trigger an incremental scan via `caramel-scanner`.
 pub async fn scan_library_handler(
     State(state): State<AppState>,
@@ -106,14 +128,13 @@ pub async fn scan_library_handler(
         .ok_or_else(|| ApiError::not_found("library not found"))?;
 
     tracing::info!(library = %lib.name, "manual scan started");
-    let report = match scan_library(&state.db, &lib).await {
+    let report = match scan_and_enrich_detached(&state, &lib).await {
         Ok(report) => report,
         Err(err) => {
             tracing::error!(library = %lib.name, error = %err, "manual scan failed");
             return Err(err.into());
         }
     };
-    crate::metadata::enrich_library_metadata(&state.db, &lib, &state.data_dir).await;
     tracing::info!(
         library = %lib.name,
         added = report.added,
