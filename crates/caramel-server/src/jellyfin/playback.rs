@@ -22,7 +22,8 @@ use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticke
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_dts_audio_codec,
-    is_hls_container, is_mp4_container, is_truehd_audio_codec, supports_night_mode_track,
+    is_hls_audio_codec, is_hls_container, is_mp4_container, is_truehd_audio_codec,
+    supports_night_mode_track,
 };
 use crate::routes::hls::is_truthy_query;
 use crate::routes::stream::stream_impl;
@@ -487,9 +488,29 @@ pub async fn playback_info(
             // The remux copies one audio track; a file whose only audio it cannot copy
             // (TrueHD, DTS without dts_core) would play silent, so that one stays on Direct Play.
             let primary_audio = default_audio_track(f.id, &tracks);
-            let extract_dts_core =
-                wants_dts_core && primary_audio.is_some_and(|t| is_dts_audio_codec(&t.codec));
-            let remux_audio = if extract_dts_core {
+            // The audio the person wants, when a remux has to pick one: the track the app
+            // asked for, else the language last chosen in this series (CAR-111). Only a track
+            // the remux can carry (copied, or converted to Opus/AAC); otherwise the remux
+            // keeps its own choice, as before.
+            let wanted_audio = match requested_audio_index {
+                Some(idx) if idx < NIGHT_MODE_STREAM_INDEX_OFFSET => tracks.iter().find(|t| {
+                    t.media_file_id == f.id
+                        && t.kind == TrackKind::Audio
+                        && t.stream_index == idx
+                }),
+                Some(_) => None,
+                None => series_prefs
+                    .as_ref()
+                    .and_then(|prefs| crate::track_prefs::audio_track(f.id, &tracks, prefs)),
+            }
+            .filter(|t| is_hls_audio_codec(&t.codec));
+            let extract_dts_core = wants_dts_core
+                && wanted_audio
+                    .or(primary_audio)
+                    .is_some_and(|t| is_dts_audio_codec(&t.codec));
+            let remux_audio = if wanted_audio.is_some() {
+                wanted_audio
+            } else if extract_dts_core {
                 primary_audio
             } else {
                 hls_audio_track(f.id, &tracks)
@@ -557,6 +578,7 @@ pub async fn playback_info(
                 };
                 let night_query = night_mode_real_track
                     .map(|t| format!("&audio_track={}&night=1", t.stream_index))
+                    .or_else(|| wanted_audio.map(|t| format!("&audio_track={}", t.stream_index)))
                     .unwrap_or_default();
                 let transcodes_audio = night_mode_real_track.is_some()
                     || (!extract_dts_core
