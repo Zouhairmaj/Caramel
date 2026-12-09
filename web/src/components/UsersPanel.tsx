@@ -9,20 +9,10 @@ import {
   useUsers,
 } from '@/api/queries';
 import type { SessionUser } from '@/api/types';
+import { Avatar } from '@/components/Avatar';
 
 /** Same minimum as the server (`MIN_PASSWORD_LEN`). */
 export const MIN_PASSWORD_LENGTH = 8;
-
-const AVATAR_TONES = [
-  'border-[#E25B13]/60 bg-[#E25B13]/12 text-white',
-  'border-[#5BC883]/50 bg-[#5BC883]/12 text-[#5BC883]',
-  'border-[#7AA7FF]/50 bg-[#7AA7FF]/12 text-[#9CBDFF]',
-  'border-[#E58FD0]/50 bg-[#E58FD0]/12 text-[#E58FD0]',
-];
-
-function initial(user: SessionUser): string {
-  return (user.display_name || user.username).charAt(0).toUpperCase();
-}
 
 function since(user: SessionUser): string {
   return user.created_at.slice(0, 10);
@@ -308,11 +298,9 @@ function AddProfileModal({ onClose }: { onClose: () => void }) {
 /** Kite 8.1c Edit Profile (DRAFT): new password, or remove the profile. */
 function EditProfileModal({
   user,
-  tone,
   onClose,
 }: {
   user: SessionUser;
-  tone: string;
   onClose: () => void;
 }) {
   const resetPassword = useResetUserPassword();
@@ -358,11 +346,11 @@ function EditProfileModal({
       onClose={onClose}
       title={
         <div className="flex items-center gap-3.5">
-          <div
-            className={`flex h-11 w-11 items-center justify-center rounded-full border text-[16px] font-semibold ${tone}`}
-          >
-            {initial(user)}
-          </div>
+          <Avatar
+            username={user.username}
+            name={user.display_name}
+            className="h-11 w-11 text-[16px]"
+          />
           <div>
             <h2 className="text-[18px] font-semibold text-white">{name}</h2>
             <p className="text-[13px] text-white/50">
@@ -437,7 +425,7 @@ function EditProfileModal({
 export function UsersPanel({ currentUserId }: { currentUserId: string | undefined }) {
   const { data: users = [], isLoading, error } = useUsers(true);
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<{ user: SessionUser; tone: string } | null>(null);
+  const [editing, setEditing] = useState<SessionUser | null>(null);
 
   return (
     <div className="space-y-5">
@@ -467,17 +455,16 @@ export function UsersPanel({ currentUserId }: { currentUserId: string | undefine
             {apiErrorMessage(error, 'Profiles could not be loaded.')}
           </p>
         )}
-        {users.map((user, index) => {
-          const tone = AVATAR_TONES[index % AVATAR_TONES.length];
+        {users.map((user) => {
           const isSelf = user.id === currentUserId;
           return (
             <div key={user.id} className="flex items-center justify-between gap-4 px-5 py-4">
               <div className="flex min-w-0 items-center gap-4">
-                <div
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border text-[15px] font-semibold ${tone}`}
-                >
-                  {initial(user)}
-                </div>
+                <Avatar
+                  username={user.username}
+                  name={user.display_name}
+                  className="h-10 w-10 text-[15px]"
+                />
                 <div className="min-w-0">
                   <p className="truncate text-[15px] font-medium text-white">
                     {user.display_name || user.username}
@@ -497,7 +484,7 @@ export function UsersPanel({ currentUserId }: { currentUserId: string | undefine
               ) : (
                 <button
                   type="button"
-                  onClick={() => setEditing({ user, tone })}
+                  onClick={() => setEditing(user)}
                   className="h-8 w-[58px] shrink-0 rounded-full border border-white/12 bg-white/[0.04] text-[12.5px] font-medium text-white hover:bg-white/10"
                 >
                   Edit
@@ -510,11 +497,7 @@ export function UsersPanel({ currentUserId }: { currentUserId: string | undefine
 
       {adding && <AddProfileModal onClose={() => setAdding(false)} />}
       {editing && (
-        <EditProfileModal
-          user={editing.user}
-          tone={editing.tone}
-          onClose={() => setEditing(null)}
-        />
+        <EditProfileModal user={editing} onClose={() => setEditing(null)} />
       )}
     </div>
   );

@@ -1694,6 +1694,7 @@ async fn active_playback_lists_recent_unfinished_progress_only() {
         .expect("active playback");
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].user_name, "Sarah");
+    assert_eq!(active[0].username, "sarah");
     assert_eq!(active[0].title, "Dune: Part Two");
     assert_eq!(active[0].series_title, None);
     assert_eq!(active[0].position_seconds, 3000);
