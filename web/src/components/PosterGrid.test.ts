@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { POSTER_BLOCK_SIZE, posterBlocks } from './PosterGrid';
+import { POSTER_BLOCK_SIZE, POSTER_GRID_CLASSES, posterBlocks } from './PosterGrid';
 
 describe('posterBlocks', () => {
   it('cuts a list into full blocks and keeps the rest in a last one', () => {
@@ -15,9 +15,11 @@ describe('posterBlocks', () => {
   });
 
   it('ends every full block on a full row, whatever the number of columns', () => {
-    // The grid has 2, 3, 5 or 7 columns (grid-cols-2 sm:3 md:5 lg:7).
-    for (const columns of [2, 3, 5, 7]) {
-      expect(POSTER_BLOCK_SIZE % columns).toBe(0);
+    // The column counts come from the classes of the grid itself (grid-cols-2 sm:… lg:grid-cols-7).
+    const columns = [...POSTER_GRID_CLASSES.matchAll(/grid-cols-(\d+)/g)].map((m) => Number(m[1]));
+    expect(columns).toEqual([2, 3, 5, 7]);
+    for (const count of columns) {
+      expect(POSTER_BLOCK_SIZE % count).toBe(0);
     }
   });
 });

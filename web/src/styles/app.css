@@ -288,7 +288,7 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
    blocks of `--poster-block` cards (210: 30, 42, 70 or 105 full rows, by number of columns). A block far from
    the screen is not laid out nor painted (`content-visibility: auto`); it keeps the height
    it will have, worked out from the grid's width, so the scroll bar and the place the
-   browser comes back to do not move. The block is 6px larger than its cards on every side
+   browser comes back to do not move. The block is 12px larger than its cards on every side
    (and pulled back by as much) so the poster that grows under the pointer is not cut.
    `--poster-cols` follows the Tailwind breakpoints of the grid. */
 .poster-grid {
@@ -314,17 +314,24 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
   }
 }
 
-.poster-block {
-  --poster-rows: calc(var(--poster-block) / var(--poster-cols));
-  /* One card: poster (2:3 of the column) + title and line under it (48.2px). */
-  --poster-card: calc(
-    (100cqi - (var(--poster-cols) - 1) * 1rem) / var(--poster-cols) * 1.5 + 48.2px
-  );
-  margin: -6px;
-  padding: 6px;
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto
-    calc(var(--poster-rows) * var(--poster-card) + (var(--poster-rows) - 1) * 1.75rem);
+/* Only where the browser knows both `content-visibility` and the `cqi` unit: with the first
+   and not the second, a block away from the screen would have no height at all. */
+@supports (content-visibility: auto) and (width: 1cqi) {
+  .poster-block {
+    --poster-rows: calc(var(--poster-block) / var(--poster-cols));
+    /* One card: poster (2:3 of the column) + title and line under it (48.2px). */
+    --poster-card: calc(
+      (100cqi - (var(--poster-cols) - 1) * 1rem) / var(--poster-cols) * 1.5 + 48.2px
+    );
+    margin: -12px;
+    padding: 12px;
+    content-visibility: auto;
+    /* The height of a block that has not been on screen yet. Once it has been, the browser
+       remembers its real height; PosterGrid.tsx clears that memory when the width changes. */
+    contain-intrinsic-block-size: calc(
+      var(--poster-rows) * var(--poster-card) + (var(--poster-rows) - 1) * 1.75rem
+    );
+  }
 }
 
 .squircle-xs {
