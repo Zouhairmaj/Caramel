@@ -26,9 +26,10 @@ struct Fixture {
     _data_dir: TempDir,
     _library_dir: TempDir,
     movie: Uuid,
-    episodes: [Uuid; 2],
+    /// Episode 3 has no embedded subtitles, only an external English `.srt`.
+    episodes: [Uuid; 3],
     /// Per episode: tracks by stream index.
-    tracks: [Vec<MediaTrack>; 2],
+    tracks: [Vec<MediaTrack>; 3],
 }
 
 fn item(library_id: Uuid, parent_id: Option<Uuid>, kind: MediaKind, title: &str) -> MediaItem {
@@ -97,6 +98,7 @@ async fn add_file(
     item: &MediaItem,
     name: &str,
     fre: &str,
+    embedded_subtitles: bool,
 ) -> Vec<MediaTrack> {
     let path = dir.join(name);
     fs::write(&path, vec![0xAB; 4096]).expect("write media file");
@@ -112,14 +114,54 @@ async fn add_file(
         created_at: Utc::now(),
     };
     db.upsert_media_file(&file).await.expect("insert file");
-    let tracks = vec![
+    let mut tracks = vec![
         track(file.id, 0, TrackKind::Video, "h264", "und", true, false),
         track(file.id, 1, TrackKind::Audio, "aac", "eng", true, false),
         track(file.id, 2, TrackKind::Audio, "aac", fre, false, false),
-        track(file.id, 3, TrackKind::Subtitle, "srt", "eng", false, false),
-        track(file.id, 4, TrackKind::Subtitle, "srt", fre, false, false),
-        track(file.id, 5, TrackKind::Subtitle, "srt", fre, false, true),
     ];
+    if embedded_subtitles {
+        tracks.push(track(
+            file.id,
+            3,
+            TrackKind::Subtitle,
+            "srt",
+            "eng",
+            false,
+            false,
+        ));
+        tracks.push(track(
+            file.id,
+            4,
+            TrackKind::Subtitle,
+            "srt",
+            fre,
+            false,
+            false,
+        ));
+        tracks.push(track(
+            file.id,
+            5,
+            TrackKind::Subtitle,
+            "srt",
+            fre,
+            false,
+            true,
+        ));
+    } else {
+        let srt = dir.join(format!("{name}.en.srt"));
+        fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+        let mut external = track(
+            file.id,
+            10_000,
+            TrackKind::Subtitle,
+            "subrip",
+            "eng",
+            false,
+            false,
+        );
+        external.external_path = Some(srt.to_string_lossy().into_owned());
+        tracks.push(external);
+    }
     db.replace_media_tracks(file.id, &tracks)
         .await
         .expect("insert tracks");
@@ -152,16 +194,16 @@ async fn fixture() -> Fixture {
 
     let movie = item(movies.id, None, MediaKind::Movie, "Dune");
     db.upsert_media_item(&movie).await.unwrap();
-    add_file(&db, &movies_dir, &movie, "Dune.mkv", "fre").await;
+    add_file(&db, &movies_dir, &movie, "Dune.mkv", "fre", true).await;
 
     let series = item(shows.id, None, MediaKind::Series, "Hope");
     db.upsert_media_item(&series).await.unwrap();
     let mut season = item(shows.id, Some(series.id), MediaKind::Season, "Season 1");
     season.season_number = Some(1);
     db.upsert_media_item(&season).await.unwrap();
-    let mut episodes = [Uuid::nil(); 2];
-    let mut tracks: [Vec<MediaTrack>; 2] = [Vec::new(), Vec::new()];
-    for n in 0..2 {
+    let mut episodes = [Uuid::nil(); 3];
+    let mut tracks: [Vec<MediaTrack>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for n in 0..3 {
         let mut ep = item(
             shows.id,
             Some(season.id),
@@ -178,6 +220,7 @@ async fn fixture() -> Fixture {
             &ep,
             &format!("Hope.S01E0{}.mkv", n + 1),
             fre,
+            n < 2,
         )
         .await;
         episodes[n] = ep.id;
@@ -323,6 +366,15 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
     // …so episode 2 starts that way, although it writes French as `fra`.
     let source = playback_info(&fx.app, &token, fx.episodes[1]).await;
     assert_eq!(source["DefaultAudioStreamIndex"], 2);
+    assert_eq!(source["DefaultSubtitleStreamIndex"], 3);
+
+    // Episode 3 only has an external English `.srt`, which Jellyfin apps are not shown:
+    // PlaybackInfo must not point at it, and the -1 the app then reports is no "off".
+    let source = playback_info(&fx.app, &token, fx.episodes[2]).await;
+    assert_eq!(source["DefaultAudioStreamIndex"], 2);
+    assert_ne!(source["DefaultSubtitleStreamIndex"], 10_000);
+    stopped(&fx.app, &token, fx.episodes[2], 2, -1).await;
+    let source = playback_info(&fx.app, &token, fx.episodes[1]).await;
     assert_eq!(source["DefaultSubtitleStreamIndex"], 3);
 
     // Subtitles turned off: the forced French track stays, since French is the audio.

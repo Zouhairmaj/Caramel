@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, WatchProgress};
+use caramel_core::{HdrFormat, MediaItem, MediaKind, MediaTrack, TrackKind, WatchProgress};
 use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::hls::{
     MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
@@ -448,7 +448,14 @@ pub async fn playback_info(
                     dto.default_audio_stream_index = Some(audio.stream_index);
                 }
                 if !requested_subtitle {
-                    match crate::track_prefs::subtitle_choice(f.id, &tracks, prefs) {
+                    // External `.srt` files are not in the `MediaStreams` Jellyfin apps get
+                    // (CAR-37): never point them at one.
+                    let embedded: Vec<MediaTrack> = tracks
+                        .iter()
+                        .filter(|t| t.external_path.is_none())
+                        .cloned()
+                        .collect();
+                    match crate::track_prefs::subtitle_choice(f.id, &embedded, prefs) {
                         crate::track_prefs::SubtitleChoice::Keep => {}
                         crate::track_prefs::SubtitleChoice::Off(forced) => {
                             dto.default_subtitle_stream_index =
@@ -957,7 +964,26 @@ async fn remember_tracks(state: &AppState, user_id: Uuid, body: &Value) -> ApiRe
         .and_then(|i| find(TrackKind::Audio, i));
     let subtitle = match subtitle_index {
         None => None,
-        Some(i) if i < 0 => Some(None),
+        // Apps send -1 whenever nothing shows, also when there was nothing to pick: only
+        // count it as "subtitles off" when the episode offered a full subtitle track in the
+        // remembered language (or any, when none is remembered).
+        Some(i) if i < 0 => {
+            let remembered = crate::track_prefs::prefs_for(state, user_id, &item)
+                .await?
+                .and_then(|p| p.subtitle_language);
+            let offered = tracks.iter().any(|t| {
+                t.media_file_id == file.id
+                    && t.kind == TrackKind::Subtitle
+                    && !t.is_forced
+                    && t.external_path.is_none()
+                    && remembered.as_deref().is_none_or(|lang| {
+                        t.language
+                            .as_deref()
+                            .is_some_and(|l| crate::track_prefs::same_language(l, lang))
+                    })
+            });
+            offered.then_some(None)
+        }
         Some(i) => find(TrackKind::Subtitle, i).map(Some),
     };
     crate::track_prefs::remember(state, user_id, &item, audio, subtitle).await

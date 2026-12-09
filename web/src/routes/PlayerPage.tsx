@@ -121,11 +121,14 @@ export function PlayerPage() {
   // Only initialize position and default tracks once per (media, episode) pair so background
   // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
   const initializedKeyRef = useRef<string | null>(null);
+  // Tracks the viewer picked by hand: a late answer about the series must not undo them.
+  const pickedRef = useRef({ audio: false, sub: false });
   const initKey = media && playable ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
 
   useEffect(() => {
     if (!media || !playable || !initKey || initializedKeyRef.current === initKey) return;
     initializedKeyRef.current = initKey;
+    pickedRef.current = { audio: false, sub: false };
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
     setSelectedAudioId(
       search.audio ??
@@ -150,12 +153,18 @@ export function PlayerPage() {
       .then((prefs) => {
         if (initializedKeyRef.current !== initKey) return;
         const audioId = prefs.audioTrackId;
-        if (!search.audio && audioId && playable.audioTracks.some((a) => a.id === audioId)) {
+        if (
+          !search.audio &&
+          !pickedRef.current.audio &&
+          audioId &&
+          playable.audioTracks.some((a) => a.id === audioId)
+        ) {
           setSelectedAudioId(audioId);
         }
         const subId = prefs.subtitleTrackId;
         if (
           !search.sub &&
+          !pickedRef.current.sub &&
           subId &&
           (subId === 'off' || playable.subtitleTracks.some((t) => t.id === subId))
         ) {
@@ -765,6 +774,7 @@ export function PlayerPage() {
                       key={track.id}
                       type="button"
                       onClick={() => {
+                        pickedRef.current.audio = true;
                         setSelectedAudioId(track.id);
                         rememberTracks({ audioTrackId: track.id });
                       }}
@@ -797,6 +807,7 @@ export function PlayerPage() {
                       key={track.id}
                       type="button"
                       onClick={() => {
+                        pickedRef.current.sub = true;
                         setSelectedSubId(track.id);
                         rememberTracks({ subtitleTrackId: track.id });
                       }}
