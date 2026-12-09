@@ -223,10 +223,10 @@ def macos(candy: Image.Image) -> None:
             zoom=SMALL_ZOOM if size <= 16 else 1.0,
         )
 
-    big = mac_icon(1024)
     sizes = [16, 32, 64, 128, 256, 512, 1024]
     frames = {s: mac_icon(s) for s in sizes}
-    big.save(out / "AppIcon.icns", format="ICNS", append_images=[frames[s] for s in sizes[:-1]])
+    big = frames[1024]
+    write_icns(out / "AppIcon.icns", frames)
     save_png(big, out / "preview" / "AppIcon-1024.png")
     for s in (16, 32, 64, 128):
         save_png(frames[s], out / "preview" / f"AppIcon-{s}.png")
@@ -262,6 +262,30 @@ def macos(candy: Image.Image) -> None:
         )
         + "\n"
     )
+
+
+# Every slot iconutil writes for an .iconset (16 to 512 @1x and @2x), as PNG.
+ICNS_TYPES = [
+    (b"icp4", 16), (b"ic11", 32),  # 16, 16@2x
+    (b"icp5", 32), (b"ic12", 64),  # 32, 32@2x
+    (b"ic07", 128), (b"ic13", 256),  # 128, 128@2x
+    (b"ic08", 256), (b"ic14", 512),  # 256, 256@2x
+    (b"ic09", 512), (b"ic10", 1024),  # 512, 512@2x
+]
+
+
+def write_icns(path: Path, frames: dict[int, Image.Image]) -> None:
+    """Pillow leaves out 16 and 32 px @1x; write the container ourselves."""
+    import io
+    import struct
+
+    chunks = b""
+    for kind, size in ICNS_TYPES:
+        buf = io.BytesIO()
+        frames[size].save(buf, format="PNG", optimize=True)
+        data = buf.getvalue()
+        chunks += kind + struct.pack(">I", len(data) + 8) + data
+    path.write_bytes(b"icns" + struct.pack(">I", len(chunks) + 8) + chunks)
 
 
 def synology(candy: Image.Image) -> None:
