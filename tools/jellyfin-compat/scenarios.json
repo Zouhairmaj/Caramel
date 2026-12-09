@@ -980,6 +980,57 @@
  },
  {
   "method": "POST",
+  "path": "/Items/{movie2}/PlaybackInfo",
+  "body": {
+   "UserId": "{userId}",
+   "DeviceProfile": {
+    "MaxStreamingBitrate": 120000000,
+    "DirectPlayProfiles": [
+     {
+      "Type": "Video"
+     }
+    ],
+    "TranscodingProfiles": [],
+    "SubtitleProfiles": [
+     {
+      "Format": "srt",
+      "Method": "External"
+     },
+     {
+      "Format": "vtt",
+      "Method": "External"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/Items/{movie2}?userId={userId}"
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/0/Stream.srt",
+  "sameText": true
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/Stream.srt",
+  "sameText": true
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/Stream.vtt",
+  "sameText": true
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie2}/{movie2}/Subtitles/{externalSub}/Stream.subrip",
+  "sameText": true,
+  "sameType": false
+ },
+ {
+  "method": "POST",
   "path": "/Items/{episode}/PlaybackInfo",
   "body": {
    "UserId": "{userId}",

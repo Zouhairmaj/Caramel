@@ -333,6 +333,14 @@ pub fn router() -> Router<AppState> {
             get(playback::video_hls).head(playback::video_hls),
         )
         .route(
+            "/videos/{id}/{source}/subtitles/{index}/{file}",
+            get(playback::subtitle_stream),
+        )
+        .route(
+            "/videos/{id}/{source}/subtitles/{index}/{ticks}/{file}",
+            get(playback::subtitle_stream_at),
+        )
+        .route(
             "/videos/{id}/{file}",
             get(playback::video_stream).head(playback::video_stream_head),
         )
