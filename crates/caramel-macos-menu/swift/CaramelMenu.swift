@@ -211,8 +211,8 @@ struct HeaderView: View {
             return ("Scanning", sub, Palette.accent, Palette.accentText)
         default:
             if let u = s.update, u.busy {
-                let sub = u.stage == "downloading" ? "\(u.version) · \(u.percent)%" : u.version
-                return ("Updating", sub, Palette.accent, Palette.accentText)
+                // The card says which version and how far: the pill alone here.
+                return ("Updating", "", Palette.accent, Palette.accentText)
             }
             if s.offline { return ("Offline", "This Mac is offline", Palette.amber, Palette.amberText) }
             let n = s.missing_folders.count
@@ -231,79 +231,140 @@ extension Int {
     }
 }
 
-// MARK: - Update card (27.3): « 0.3.0-beta.5 Is Ready » + Update button
+// MARK: - Update card: same card as the alerts (Kite « Alertes », cadre E, 9/12)
 
+/// Available / downloading / installing: neutral Info card. Failed: red error card.
+/// One bar, inside the card; the header only shows the « Updating » pill.
 struct UpdateCard: View {
     @ObservedObject var model: Model
     let onInstall: () -> Void
     let onCancel: () -> Void
+    let onNotes: () -> Void
+    let onLogs: () -> Void
+    @Environment(\.colorScheme) var scheme
 
     var body: some View {
         if let u = model.state.update {
-            HStack(spacing: 10) {
-                Image(nsImage: symbol("sparkles")).renderingMode(.template)
-                    .foregroundColor(Palette.accentText)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(u.busy ? "Updating to \(u.version)" : "\(u.version) Is Ready")
-                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    Text(detail(u)).font(.system(size: 11))
-                        .foregroundColor(u.stage == "failed" ? Palette.redText : Palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    // The only update bar. Always laid out, hidden until « Update » is
-                    // clicked: the menu sizes this row once, when it opens. Drawn by
-                    // SwiftUI (like the Now Playing bars) rather than NSProgressIndicator,
-                    // whose own animation does not run while a menu is open.
-                    UpdateBar(fraction: u.fraction)
-                        .opacity(u.busy ? 1 : 0)
-                }
-                Spacer(minLength: 4)
-                if !u.busy || u.cancellable {
-                    Button(action: u.cancellable ? onCancel : onInstall) {
-                        Text(label(u)).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize()
-                            .foregroundColor(u.cancellable ? .primary : .white)
-                            .padding(.horizontal, 12).frame(height: 24)
-                            .background(Capsule().fill(u.cancellable
-                                ? Color.primary.opacity(0.12) : Palette.accent))
-                            .contentShape(Capsule())
+            let level: AlertLevel = u.stage == "failed" ? .error : .info
+            VStack(alignment: .leading, spacing: 9) {
+                AlertHeader(level: level, icon: icon(u), fallback: "arrow.down.circle", title: title(u))
+                // Both middles are always laid out, one hidden: the menu sizes this row
+                // once, when it opens, and the card goes from « ready » to « downloading »
+                // to « installing » while it stays open.
+                ZStack(alignment: .topLeading) {
+                    Text(sentence(u)).font(.system(size: 11)).foregroundColor(Palette.secondary)
+                        .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                        .opacity(u.busy ? 0 : 1)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(stage(u)).font(.system(size: 11)).foregroundColor(Palette.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text(amount(u)).font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(Palette.secondary).lineLimit(1)
+                        }
+                        // Drawn by SwiftUI rather than NSProgressIndicator, whose own
+                        // animation does not run while a menu is open.
+                        UpdateBar(fraction: u.fraction)
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .opacity(u.busy ? 1 : 0)
                 }
+                HStack(spacing: 8) {
+                    if u.cancellable {
+                        pill("Cancel", style: .neutral, action: onCancel)
+                    } else if !u.busy {
+                        pill(u.stage == "failed" ? "Try Again" : (u.can_install ? "Update" : "Download"),
+                             style: u.stage == "failed" ? .neutral : .accent, action: onInstall)
+                    }
+                    Spacer(minLength: 0)
+                    if u.busy {
+                        Text(u.cancellable ? "Caramel keeps running" : "Caramel restarts by itself")
+                            .font(.system(size: 11)).foregroundColor(Palette.secondary).lineLimit(1)
+                    } else {
+                        textButton(u.stage == "failed" ? "Show Logs" : "What’s New",
+                                   action: u.stage == "failed" ? onLogs : onNotes)
+                    }
+                }
+                .frame(height: 24)
             }
-            .padding(.horizontal, 7).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Palette.accent.opacity(0.2)))
-            .padding(.leading, leading - 7).padding(.trailing, trailing - 7).padding(.vertical, 2)
-            .frame(minWidth: rowWidth, maxWidth: .infinity, alignment: .leading)
+            .alertChrome(level, scheme: scheme)
         } else {
             // Gone while the menu was open: keep nothing visible until it closes.
             Color.clear.frame(minWidth: rowWidth, maxWidth: .infinity, minHeight: 1, maxHeight: 1)
         }
     }
 
-    func label(_ u: UpdateInfo) -> String {
-        if u.cancellable { return "Cancel" }
-        if !u.can_install { return "Download" }
-        return u.stage == "failed" ? "Try Again" : "Update"
+    func icon(_ u: UpdateInfo) -> String {
+        switch u.stage {
+        case "failed": return "exclamationmark.circle"
+        case "available": return "sparkles"
+        default: return "arrow.down.to.line"
+        }
     }
 
-    func detail(_ u: UpdateInfo) -> String {
+    func title(_ u: UpdateInfo) -> String {
+        switch u.stage {
+        case "failed": return "Update to \(u.version) failed"
+        case "available": return "Caramel \(u.version) is ready"
+        default: return "Updating to \(u.version)"
+        }
+    }
+
+    /// The sentence of the ready and failed cards.
+    func sentence(_ u: UpdateInfo) -> String {
+        if u.stage == "failed" {
+            let why = u.message ?? "The update stopped."
+            return why + (why.hasSuffix(".") ? "" : ".") + " Caramel keeps running."
+        }
+        if !u.can_install { return "Get it from the release page." }
+        return model.state.now_playing.isEmpty
+            ? "Caramel restarts in a few seconds. Nobody is watching."
+            : "Playback stops for a few seconds."
+    }
+
+    /// Left of the bar: what is happening.
+    func stage(_ u: UpdateInfo) -> String {
         switch u.stage {
         case "preparing": return "Checking the update…"
-        case "downloading":
-            if let done = u.done_bytes, let total = u.total_bytes, total > 0 {
-                return "Downloading · \(megabytes(done)) of \(megabytes(total)) MB"
-            }
-            return "Downloading · \(u.percent)%"
+        case "downloading": return "Downloading"
         case "verifying": return "Checking the download…"
         case "installing": return "Installing…"
         case "restarting": return "Restarting Caramel…"
-        case "failed": return u.message ?? "The update failed"
-        default:
-            if !u.can_install { return "Get it from the release page" }
-            return model.state.now_playing.isEmpty
-                ? "Caramel restarts in a few seconds"
-                : "Playback stops for a few seconds"
+        default: return ""
         }
+    }
+
+    /// Right of the bar: « 18.4 of 48.2 MB » while downloading.
+    func amount(_ u: UpdateInfo) -> String {
+        guard u.stage == "downloading" else { return "" }
+        if let done = u.done_bytes, let total = u.total_bytes, total > 0 {
+            return "\(megabytes(done)) of \(megabytes(total)) MB"
+        }
+        return "\(u.percent)%"
+    }
+
+    enum PillStyle { case accent, neutral }
+
+    func pill(_ title: String, style: PillStyle, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                .foregroundColor(style == .accent ? .white : .primary)
+                .padding(.horizontal, 12).frame(height: 24)
+                .background(Capsule().fill(style == .accent
+                    ? Palette.accent : Color.primary.opacity(scheme == .dark ? 0.18 : 0.1)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    func textButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                .foregroundColor(Palette.secondary)
+                .padding(.horizontal, 12).frame(height: 24)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }
 
@@ -372,9 +433,20 @@ struct WelcomeView: View {
 
 /// How serious an alert is: its colour, and nothing else.
 enum AlertLevel {
-    case error, warning
+    case error, warning, info
 
-    var color: Color { self == .error ? Palette.red : Palette.amber }
+    var color: Color {
+        switch self {
+        case .error: return Palette.red
+        case .warning: return Palette.amber
+        case .info: return Color.primary
+        }
+    }
+
+    /// Border, background and icon-circle strength (Kite « Alertes »).
+    var border: Double { self == .info ? 0.22 : 0.6 }
+    var fill: Double { self == .info ? 0.07 : 0.13 }
+    var circle: Double { self == .info ? 0.14 : 0.24 }
 
     /// Icon colour: light on the dark menu, deep enough to read on the light one.
     func iconColor(_ scheme: ColorScheme) -> Color {
@@ -382,7 +454,45 @@ enum AlertLevel {
         case (.error, .dark): return Color(red: 0xFF / 255, green: 0x8A / 255, blue: 0x80 / 255)
         case (.error, _): return Palette.redText
         case (.warning, _): return Palette.amberText
+        case (.info, _): return Color.primary
         }
+    }
+}
+
+/// Round icon + short title, first line of every alert card.
+struct AlertHeader: View {
+    let level: AlertLevel
+    let icon: String
+    var fallback = "exclamationmark.triangle"
+    let title: String
+    @Environment(\.colorScheme) var scheme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // Symbol drawn as text (not a resized image): SwiftUI centres it optically
+            // in the circle, whatever its width.
+            Image(systemName: symbolName(icon, or: fallback))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(level.iconColor(scheme))
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(level.color.opacity(level.circle)))
+            Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+        }
+    }
+}
+
+extension View {
+    /// The alert frame: tinted background, 1 px border, corners 10, same edges on both
+    /// sides of the menu.
+    func alertChrome(_ level: AlertLevel, scheme: ColorScheme) -> some View {
+        self.padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(level.color.opacity(level.fill)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(level.color.opacity(level.border), lineWidth: 1))
+            .padding(.leading, leading - 7).padding(.trailing, trailing - 7).padding(.vertical, 3)
+            .frame(minWidth: rowWidth, maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -410,16 +520,7 @@ struct AlertCard: View {
     var body: some View {
         let dark = scheme == .dark
         VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                // Symbole en police (pas en image redimensionnée) : SwiftUI le centre
-                // optiquement dans le rond, quelle que soit sa largeur.
-                Image(systemName: symbolName(icon, or: fallback))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(level.iconColor(scheme))
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(level.color.opacity(0.24)))
-                Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-            }
+            AlertHeader(level: level, icon: icon, fallback: fallback, title: title)
             if !subjects.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(subjects.enumerated()), id: \.offset) { i, m in
@@ -448,14 +549,7 @@ struct AlertCard: View {
                 }
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(level.color.opacity(0.13)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(level.color.opacity(0.6), lineWidth: 1))
-        // Same edges on both sides, lined up with the update card.
-        .padding(.leading, leading - 7).padding(.trailing, trailing - 7).padding(.vertical, 3)
-        .frame(minWidth: rowWidth, maxWidth: .infinity, alignment: .leading)
+        .alertChrome(level, scheme: scheme)
     }
 
     func button(_ b: AlertButton, main: Bool) -> some View {
@@ -765,7 +859,9 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
                 items.append(hosted(UpdateCard(
                     model: model,
                     onInstall: { [weak self] in self?.send(["action": "install_update"]) },
-                    onCancel: { [weak self] in self?.send(["action": "cancel_update"]) })))
+                    onCancel: { [weak self] in self?.send(["action": "cancel_update"]) },
+                    onNotes: { [weak self] in self?.run(["action": "update_notes"]) },
+                    onLogs: { [weak self] in self?.run(["action": "show_logs"]) })))
             }
 
             if s.offline {
@@ -822,7 +918,6 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             if let u = s.update, updating {
                 // 27.9
                 items.append(action("What’s New in \(u.shortName)", ["action": "update_notes"]))
-                items.append(action("Cancel Update", ["action": "cancel_update"], enabled: u.cancellable))
             } else if healthy {
                 let note = s.update_note
                 items.append(action("Check for Updates…", ["action": "check_updates"], right: note ?? s.version,

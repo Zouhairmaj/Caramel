@@ -110,19 +110,17 @@
   .mini { white-space: nowrap; height: 24px; padding: 0 12px; border-radius: 999px; display: flex; align-items: center; font-size: 12px; font-weight: 500; border: 0; background: none; color: rgba(255,255,255,0.8); font-family: inherit; }
   .mini.solid { background-color: rgba(255,255,255,0.18); color: #FFFFFF; }
   .mini:hover { background-color: rgba(255,255,255,0.24); }
-  /* Update card (Kite 27.3 / 11.3 « X is ready » + Update button) */
-  .upd { display: flex; align-items: center; gap: 10px; margin: 2px 5px 4px; padding: 10px 7px 10px 10px; border-radius: 8px; background-color: rgba(226,91,19,0.2); flex-shrink: 0; }
-  .upd > svg { width: 16px; height: 16px; fill: none; stroke: #F0854C; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
-  .upd .txt { display: flex; flex-direction: column; gap: 2px; flex-grow: 1; min-width: 0; }
-  .upd .t { white-space: nowrap; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-  .upd .d { font-size: 11px; line-height: 1.4; color: rgba(255,255,255,0.65); }
-  .upd .d.err { color: #FF8A80; }
-  .upd .go { white-space: nowrap; height: 24px; padding: 0 12px; border-radius: 999px; display: flex; align-items: center; font-size: 13px; font-weight: 500; background-color: #E25B13; color: #FFFFFF; border: 0; flex-shrink: 0; font-family: inherit; }
-  .upd .go:hover { filter: brightness(1.08); }
-  body.windows .upd { margin: 2px 4px 6px; border-radius: 4px; }
-  body.windows .upd .t { font-size: 14px; line-height: 20px; }
-  body.windows .upd .d { font-size: 12px; line-height: 16px; }
-  body.windows .upd .go { height: 32px; border-radius: 4px; font-size: 14px; }
+  /* Update card: the same card, Info level (neutral) while it is ready or running, red when it
+     failed (Kite « Alertes », cadre E). One bar, in the card. */
+  .alert.info { --c: 255,255,255; --ic: #FFFFFF; border-color: rgba(var(--c),0.22); background-color: rgba(var(--c),0.07); }
+  .alert.info .ico { background-color: rgba(var(--c),0.14); }
+  .alert .prog { display: flex; flex-direction: column; gap: 6px; }
+  .alert .prog .row2 { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: rgba(255,255,255,0.68); white-space: nowrap; }
+  .alert .ubar { height: 4px; border-radius: 2px; background-color: rgba(255,255,255,0.14); overflow: hidden; }
+  .alert .ubar > i { display: block; height: 4px; border-radius: 2px; background-color: #E25B13; transition: width 0.15s linear; }
+  .alert .aside { font-size: 11px; color: rgba(255,255,255,0.5); white-space: nowrap; }
+  .mini.accent { background-color: #E25B13; color: #FFFFFF; }
+  .mini.accent:hover { background-color: #E25B13; filter: brightness(1.08); }
   /* Scan submenu (Kite « Sous-menu Scan », shown over the menu). */
   .submenu { position: absolute; width: 176px; padding: 5px; border-radius: 12px; border: 0.5px solid rgba(255,255,255,0.16); background-color: #2E2622; box-shadow: 0 18px 50px rgba(0,0,0,0.55); display: flex; flex-direction: column; right: 8px; z-index: 2; }
   body.windows .submenu { border-radius: 8px; }
@@ -210,6 +208,8 @@
   body.windows .mini { height: 28px; padding: 0 12px; border-radius: 4px; font-size: 13px; font-weight: 400; color: rgba(255,255,255,0.85); }
   body.windows .mini.solid { background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.08); color: #FFFFFF; }
   body.windows .mini:hover { background-color: rgba(255,255,255,0.18); }
+  body.windows .mini.accent { background-color: #E25B13; border: 0; }
+  body.windows .alert .prog .row2, body.windows .alert .aside { font-size: 12px; }
   body.windows .submenu { width: 240px; padding: 2px 0; right: 4px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background-color: #2C2C2C; box-shadow: 0 8px 16px rgba(0,0,0,0.37); }
 </style>
 </head>
@@ -237,6 +237,7 @@
     arrow: '<path d="M7 7h10v10M7 17L17 7"/>',
     sparkles: '<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594zM20 2v4m2-2h-4"/><circle cx="4" cy="20" r="2"/>',
     wifioff: '<path d="M12 20h.01M8.5 16.429a5 5 0 0 1 7 0M5 12.859a10 10 0 0 1 5.17-2.69m8.83 2.69a10 10 0 0 0-2.007-1.523M2 8.82a15 15 0 0 1 4.177-2.643M22 8.82a15 15 0 0 0-11.288-3.764M2 2l20 20"/>',
+    alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/>',
     drive: '<path d="M10 16h.01m-7.798-4.423a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11zm19.734.436H2.054M6 16h.01"/>'
   };
   const svg = (name, cls, size) => '<svg viewBox="0 0 24 24"' + (cls ? ' class="' + cls + '"' : '') + (size ? ' width="' + size + '" height="' + size + '"' : '') + '>' + I[name] + '</svg>';
@@ -341,6 +342,9 @@
       if (scanning) {
         // Caramel ne connaît pas encore le nombre d'éléments à scanner : bibliothèque + barre indéterminée.
         head = { color: 'orange', pill: 'Scanning', sub: s.phase.library + (s.phase.total > 1 ? ' · ' + s.phase.index + ' of ' + s.phase.total : ''), extra: '<div class="scanbar"><i></i></div>' };
+      } else if (s.update && s.update.stage !== 'available' && s.update.stage !== 'failed') {
+        // The card says which version and how far: the pill alone here.
+        head = { color: 'orange', pill: 'Updating' };
       } else if (offline) {
         head = { color: 'amber', pill: 'Offline', sub: (mac ? 'This Mac' : 'This PC') + ' is offline' };
       } else if (missing.length) {
@@ -350,24 +354,39 @@
       }
       h.push(header(s, mac, head));
 
-      // Update card (27.3 / 11.3). Windows has no installer yet: « Download » opens the release.
+      // Update card (Kite « Alertes », cadre E). Windows has no installer yet: « Download »
+      // opens the release page.
       const u = s.update;
       if (u && !offline) {
-        const busy = u.stage !== 'available' && u.stage !== 'failed';
+        const failed = u.stage === 'failed';
+        const busy = u.stage !== 'available' && !failed;
         const cancellable = u.stage === 'preparing' || u.stage === 'downloading';
-        const title = busy ? 'Updating to ' + u.version : u.version + ' is ready';
         const mb = (b) => (b / 1e6).toFixed(1);
-        let detail = u.can_install ? 'Caramel restarts in a few seconds' : 'Get it from the release page';
-        if (u.stage === 'preparing') detail = 'Checking the update…';
-        if (u.stage === 'downloading') detail = u.total_bytes > 0 ? 'Downloading · ' + mb(u.done_bytes) + ' of ' + mb(u.total_bytes) + ' MB' : 'Downloading · ' + u.percent + '%';
-        if (u.stage === 'verifying') detail = 'Checking the download…';
-        if (u.stage === 'installing') detail = 'Installing…';
-        if (u.stage === 'restarting') detail = 'Restarting Caramel…';
-        if (u.stage === 'failed') detail = u.message || 'The update failed';
-        let btn = '';
-        if (cancellable) btn = '<button class="go" data-act="cancel_update">Cancel</button>';
-        else if (!busy) btn = '<button class="go" data-act="install_update">' + (!u.can_install ? 'Download' : u.stage === 'failed' ? 'Try again' : 'Update') + '</button>';
-        h.push('<div class="upd">' + svg('sparkles') + '<div class="txt"><div class="t">' + esc(title) + '</div><div class="d' + (u.stage === 'failed' ? ' err' : '') + '">' + esc(detail) + '</div></div>' + btn + '</div>');
+        const title = failed ? 'Update to ' + u.version + ' failed' : busy ? 'Updating to ' + u.version : 'Caramel ' + u.version + ' is ready';
+        let body;
+        if (busy) {
+          const stage = { preparing: 'Checking the update…', downloading: 'Downloading', verifying: 'Checking the download…', installing: 'Installing…', restarting: 'Restarting Caramel…' }[u.stage] || '';
+          const amount = u.stage !== 'downloading' ? '' : u.total_bytes > 0 ? mb(u.done_bytes) + ' of ' + mb(u.total_bytes) + ' MB' : u.percent + '%';
+          const frac = u.stage === 'preparing' ? 0 : u.stage === 'downloading' ? Math.max(0, Math.min(100, u.percent)) : 100;
+          body = '<div class="prog"><div class="row2"><span>' + esc(stage) + '</span><span class="mono">' + esc(amount) + '</span></div>' +
+            '<div class="ubar"><i style="width:' + frac + '%"></i></div></div>';
+        } else if (failed) {
+          const why = u.message || 'The update stopped.';
+          body = '<div class="d">' + esc(why + (why.endsWith('.') ? '' : '.') + ' Caramel keeps running.') + '</div>';
+        } else {
+          body = '<div class="d">' + (u.can_install ? 'Caramel restarts in a few seconds.' + (s.now_playing.length ? ' Playback stops for a moment.' : ' Nobody is watching.') : 'Get it from the release page.') + '</div>';
+        }
+        let btns;
+        if (busy) {
+          btns = (cancellable ? '<button class="mini solid" data-act="cancel_update">Cancel</button>' : '<span></span>') +
+            '<span class="aside">' + (cancellable ? 'Caramel keeps running' : 'Caramel restarts by itself') + '</span>';
+        } else if (failed) {
+          btns = '<button class="mini solid" data-act="install_update">Try Again</button><button class="mini" data-act="show_logs">Show Logs</button>';
+        } else {
+          btns = '<button class="mini accent" data-act="install_update">' + (u.can_install ? 'Update' : 'Download') + '</button><button class="mini" data-act="update_notes">What’s New</button>';
+        }
+        h.push('<div class="alert ' + (failed ? '' : 'info') + '"><div class="ah"><span class="ico">' + svg(failed ? 'alert' : busy ? 'download' : 'sparkles') + '</span><div class="t">' + esc(title) + '</div></div>' +
+          body + '<div class="btns">' + btns + '</div></div>');
       }
 
       if (offline) {
