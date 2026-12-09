@@ -1090,3 +1090,44 @@ async fn history_follows_whichever_version_moved() {
         .expect("history follows the moved 4K");
     assert!(progress.completed);
 }
+
+/// CAR-129 (audit of 9/12): two unrelated files of the very same size, container and kind
+/// but another duration are not the same file: no progress is passed on.
+#[tokio::test]
+async fn same_size_but_other_duration_is_another_file() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let mut heat = build_synthetic_mkv(6_000_000.0, 1920, 1080, None);
+    let mut ronin = build_synthetic_mkv(5_000_000.0, 1920, 1080, None);
+    let len = heat.len().max(ronin.len());
+    heat.resize(len, 0);
+    ronin.resize(len, 0);
+    write_fixture(root, "Heat.1995.mkv", &heat);
+    let db = Database::connect_in_memory().await.unwrap();
+    let library = db
+        .create_library("Films", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .unwrap();
+    scan_library(&db, &library).await.unwrap();
+    let old = db.list_library_media_items(library.id).await.unwrap()[0].clone();
+    let user = db
+        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .await
+        .unwrap();
+    watch(&db, user.id, old.id, 999, true).await;
+
+    fs::remove_file(root.join("Heat.1995.mkv")).unwrap();
+    write_fixture(root, "Ronin.1998.mkv", &ronin);
+    scan_library(&db, &library).await.unwrap();
+
+    let new = db.list_library_media_items(library.id).await.unwrap()[0].clone();
+    assert_eq!(new.title, "Ronin");
+    let files = db.list_media_files_for_item(new.id).await.unwrap();
+    assert_eq!(files[0].size_bytes as usize, len, "same size on purpose");
+    assert!(
+        db.get_watch_progress(user.id, new.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

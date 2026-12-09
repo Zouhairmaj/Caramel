@@ -1188,12 +1188,15 @@ impl Database {
         // note only acts once its title is gone. Only titles with something to keep.
         let noted = sqlx::query(
             r#"
-            INSERT INTO vanished_files (source_item_id, kind, size_bytes, container, vanished_at)
-            SELECT f.media_item_id, m.kind, f.size_bytes, f.container, ?2
+            INSERT INTO vanished_files
+                (source_item_id, kind, size_bytes, container, duration_seconds, vanished_at)
+            SELECT f.media_item_id, m.kind, f.size_bytes, f.container, f.duration_seconds, ?2
             FROM media_files f
             JOIN media_items m ON m.id = f.media_item_id
             WHERE f.path = ?1
               AND m.kind IN ('movie', 'episode')
+              AND f.size_bytes > 0
+              AND f.duration_seconds > 0
               AND (
                   EXISTS (SELECT 1 FROM watch_progress wp WHERE wp.media_item_id = f.media_item_id)
                   OR EXISTS (SELECT 1 FROM collection_items ci WHERE ci.media_item_id = f.media_item_id)
@@ -1250,7 +1253,8 @@ impl Database {
     /// Give a moved or renamed file back what each account did with its title (CAR-129).
     ///
     /// Matches the notes written by [`Self::delete_media_file_by_path`] whose title is gone
-    /// with indexed files of the same exact size, container and kind, in any library, and
+    /// with indexed files of the same exact size (not 0), container, kind and duration
+    /// (within a second, both read), in any library, and
     /// copies progress (the most recent wins, "watched" is kept) and collections to their
     /// titles. Applied notes are forgotten; notes older than 30 days too. Returns how many
     /// notes were applied.
@@ -1285,13 +1289,20 @@ impl Database {
         }
         let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
 
-        // Notes whose title is gone, and the titles now holding a file with that fingerprint.
+        // Notes whose title is gone, and the titles now holding a file with that fingerprint:
+        // same exact size (never 0), container, kind, and duration (within a second; a file
+        // whose duration could not be read matches nothing). Same size alone is not enough:
+        // empty, truncated or preallocated files can share one.
         const MATCHES: &str = r#"
             SELECT v.id AS note_id, f.media_item_id AS target_id
             FROM vanished_files v
             JOIN media_files f ON f.size_bytes = v.size_bytes AND f.container = v.container
             JOIN media_items t ON t.id = f.media_item_id AND t.kind = v.kind
             WHERE NOT EXISTS (SELECT 1 FROM media_items s WHERE s.id = v.source_item_id)
+              AND v.size_bytes > 0
+              AND v.duration_seconds > 0
+              AND f.duration_seconds > 0
+              AND ABS(f.duration_seconds - v.duration_seconds) < 1.0
         "#;
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
