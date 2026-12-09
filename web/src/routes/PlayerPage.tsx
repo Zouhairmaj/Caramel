@@ -47,6 +47,8 @@ const TRACKS_POPOVER_TOP_GAP = 24;
 
 /** Subtitles are fetched in windows of this length as playback advances. */
 const SUBTITLE_WINDOW_MS = 120_000;
+/** First position save after playback starts, so the play shows up as « Now playing » quickly. */
+const FIRST_SAVE_DELAY_MS = 3_000;
 
 export function PlayerPage() {
   const { id } = useParams({ strict: false }) as { id: string };
@@ -336,9 +338,22 @@ export function PlayerPage() {
     const timer = window.setInterval(() => {
       if (!video.paused) save();
     }, 15000);
+    // A first save a few seconds after playback starts (or resumes): the server's « Now playing »
+    // (menu bar, other screens) only knows about a play once it has a saved position, and the
+    // 15 s timer alone left the first 15 to 20 seconds of every play unseen.
+    let firstSave: number | undefined;
+    const onPlaying = () => {
+      window.clearTimeout(firstSave);
+      firstSave = window.setTimeout(() => {
+        if (!video.paused) save();
+      }, FIRST_SAVE_DELAY_MS);
+    };
+    video.addEventListener('playing', onPlaying);
     video.addEventListener('pause', save);
     return () => {
       window.clearInterval(timer);
+      window.clearTimeout(firstSave);
+      video.removeEventListener('playing', onPlaying);
       video.removeEventListener('pause', save);
       save();
     };

@@ -9,7 +9,7 @@ use axum::http::header::{HOST, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use caramel_core::{LibraryKind, User, UserRole};
-use caramel_scanner::{ScanReport, scan_library};
+use caramel_scanner::ScanReport;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -207,8 +207,7 @@ pub async fn onboarding(
         }
 
         if payload.scan_now.unwrap_or(false) && Path::new(&lib.root_path).is_dir() {
-            let report = scan_library(&state.db, &lib).await?;
-            crate::metadata::enrich_library_metadata(&state.db, &lib, &state.data_dir).await;
+            let report = crate::routes::libraries::scan_and_enrich_detached(&state, &lib).await?;
             scan_report = Some(report);
         }
 
