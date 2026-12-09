@@ -121,11 +121,14 @@ export function PlayerPage() {
   // Only initialize position and default tracks once per (media, episode) pair so background
   // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
   const initializedKeyRef = useRef<string | null>(null);
+  // Tracks the viewer picked by hand: a late answer about the series must not undo them.
+  const pickedRef = useRef({ audio: false, sub: false });
   const initKey = media && playable ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
 
   useEffect(() => {
     if (!media || !playable || !initKey || initializedKeyRef.current === initKey) return;
     initializedKeyRef.current = initKey;
+    pickedRef.current = { audio: false, sub: false };
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
     setSelectedAudioId(
       search.audio ??
@@ -139,7 +142,43 @@ export function PlayerPage() {
         playable.subtitleTracks[0]?.id ??
         'off',
     );
+    // An episode starts in the languages this account last chose in the series (CAR-111),
+    // unless the address names the tracks.
+    const episodeId = activeEpisode?.id;
+    if (!episodeId || (search.audio && search.sub)) return;
+    // No cleanup: a refetch of `media` re-runs this effect, which must not drop the answer;
+    // the key check below ignores it once another episode is playing.
+    caramelApi
+      .getTrackPrefs(episodeId)
+      .then((prefs) => {
+        if (initializedKeyRef.current !== initKey) return;
+        const audioId = prefs.audioTrackId;
+        if (
+          !search.audio &&
+          !pickedRef.current.audio &&
+          audioId &&
+          playable.audioTracks.some((a) => a.id === audioId)
+        ) {
+          setSelectedAudioId(audioId);
+        }
+        const subId = prefs.subtitleTrackId;
+        if (
+          !search.sub &&
+          !pickedRef.current.sub &&
+          subId &&
+          (subId === 'off' || playable.subtitleTracks.some((t) => t.id === subId))
+        ) {
+          setSelectedSubId(subId);
+        }
+      })
+      .catch(() => undefined);
   }, [initKey, media, playable, activeEpisode, search.audio, search.sub]);
+
+  // Remember a track the viewer picks, for the next episodes of the series.
+  const rememberTracks = (prefs: { audioTrackId?: string; subtitleTrackId?: string }) => {
+    if (!activeEpisode?.id) return;
+    caramelApi.saveTrackPrefs(activeEpisode.id, prefs).catch(() => undefined);
+  };
 
   // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
   // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
@@ -734,7 +773,11 @@ export function PlayerPage() {
                     <button
                       key={track.id}
                       type="button"
-                      onClick={() => setSelectedAudioId(track.id)}
+                      onClick={() => {
+                        pickedRef.current.audio = true;
+                        setSelectedAudioId(track.id);
+                        rememberTracks({ audioTrackId: track.id });
+                      }}
                       className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
                         selected
                           ? 'bg-white/10 font-semibold text-white'
@@ -763,7 +806,11 @@ export function PlayerPage() {
                     <button
                       key={track.id}
                       type="button"
-                      onClick={() => setSelectedSubId(track.id)}
+                      onClick={() => {
+                        pickedRef.current.sub = true;
+                        setSelectedSubId(track.id);
+                        rememberTracks({ subtitleTrackId: track.id });
+                      }}
                       className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
                         selected
                           ? 'bg-white/10 font-semibold text-white'

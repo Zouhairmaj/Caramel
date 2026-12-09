@@ -45,6 +45,17 @@ pub struct SeriesEpisodeStat {
     pub height: Option<i32>,
 }
 
+/// Audio and subtitle languages an account chose last in a series (CAR-111).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeriesTrackPrefs {
+    /// Language of the audio track, as stored on tracks (`fre`, `en`…), if known.
+    pub audio_language: Option<String>,
+    /// Language of the subtitle track, if subtitles were on and the track had one.
+    pub subtitle_language: Option<String>,
+    /// Subtitles were turned off.
+    pub subtitles_off: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentsCacheRow {
     /// JSON array of `caramel_core::MediaSegment`.
@@ -1075,6 +1086,93 @@ impl Database {
             .iter()
             .filter_map(|id| Uuid::parse_str(id).ok())
             .collect())
+    }
+
+    /// The series an episode (or season) belongs to, if any.
+    pub async fn series_of(&self, item_id: Uuid) -> CaramelResult<Option<Uuid>> {
+        let found: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT COALESCE(
+                (SELECT s.id FROM media_items e
+                    JOIN media_items p ON p.id = e.parent_id
+                    JOIN media_items s ON s.id = p.parent_id AND s.kind = 'series'
+                    WHERE e.id = ?1),
+                (SELECT s.id FROM media_items e
+                    JOIN media_items s ON s.id = e.parent_id AND s.kind = 'series'
+                    WHERE e.id = ?1)
+            )
+            "#,
+        )
+        .bind(item_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        found
+            .map(|id| parse_uuid(&id, "media_items.id"))
+            .transpose()
+    }
+
+    /// Languages `user_id` chose last in `series_id` (CAR-111).
+    pub async fn get_series_track_prefs(
+        &self,
+        user_id: Uuid,
+        series_id: Uuid,
+    ) -> CaramelResult<Option<SeriesTrackPrefs>> {
+        let row = sqlx::query(
+            r#"
+            SELECT audio_language, subtitle_language, subtitles_off
+            FROM series_track_prefs
+            WHERE user_id = ?1 AND series_id = ?2
+            "#,
+        )
+        .bind(user_id.to_string())
+        .bind(series_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        row.map(|row| {
+            let off: i64 = row.try_get("subtitles_off").map_err(map_sqlx_err)?;
+            Ok(SeriesTrackPrefs {
+                audio_language: row.try_get("audio_language").map_err(map_sqlx_err)?,
+                subtitle_language: row.try_get("subtitle_language").map_err(map_sqlx_err)?,
+                subtitles_off: off != 0,
+            })
+        })
+        .transpose()
+    }
+
+    /// Remember the languages `user_id` just chose in `series_id`. A `None` audio or
+    /// subtitle language keeps the one stored before (a track without a language tag says
+    /// nothing about what the user wants), except that turning subtitles off is kept.
+    pub async fn save_series_track_prefs(
+        &self,
+        user_id: Uuid,
+        series_id: Uuid,
+        prefs: &SeriesTrackPrefs,
+    ) -> CaramelResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO series_track_prefs
+                (user_id, series_id, audio_language, subtitle_language, subtitles_off, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT (user_id, series_id) DO UPDATE SET
+                audio_language = COALESCE(excluded.audio_language, series_track_prefs.audio_language),
+                subtitle_language = CASE WHEN excluded.subtitles_off = 1 THEN NULL
+                    ELSE COALESCE(excluded.subtitle_language, series_track_prefs.subtitle_language) END,
+                subtitles_off = excluded.subtitles_off,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(user_id.to_string())
+        .bind(series_id.to_string())
+        .bind(prefs.audio_language.as_deref())
+        .bind(prefs.subtitle_language.as_deref().filter(|_| !prefs.subtitles_off))
+        .bind(i64::from(prefs.subtitles_off))
+        .bind(fmt_ts(Utc::now()))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
     }
 
     /// Delete a physical media file by its exact path (cascades to its tracks).
