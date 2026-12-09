@@ -218,7 +218,6 @@
   const I = {
     window: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M10 4v4M2 8h20M6 4v4"/>',
     scan: '<path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
-    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3.128a4 4 0 0 1 0 7.744M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/>',
     logs: '<path d="M15 12h-5m5-4h-5m9 9V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
     download: '<path d="M12 15V3m9 12v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10l5 5l5-5"/>',
     settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
@@ -281,7 +280,6 @@
     const k = s.phase.kind;
     const here = mac ? 'this Mac' : 'this PC';
     const key = (c) => mac ? c : '';
-    const accounts = s.users === 1 ? '1 account' : fmt(s.users) + ' accounts';
     const recommended = s.first_run && k !== 'stopped' && k !== 'starting' ? 'Recommended' : '';
     // Mac: check mark. Windows 11: power icon and a toggle switch.
     const login = mac
@@ -297,7 +295,6 @@
       h.push('<div class="sep"></div>');
       h.push(item({ icon: 'window', text: 'Open Caramel', right: key('⌘O'), off: true }));
       h.push(item({ icon: 'scan', text: 'Scan Libraries', off: true }));
-      h.push(item({ icon: 'users', text: 'Friends & Family…', off: true }));
       h.push('<div class="sep"></div>');
       h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs', right: 'See why' }));
       // Settings is a page of the web UI: nothing answers while the server is down.
@@ -309,7 +306,6 @@
       h.push('<div class="sep"></div>');
       h.push(item({ icon: 'window', text: 'Open Caramel', off: true }));
       h.push(item({ icon: 'scan', text: 'Scan Libraries', off: true }));
-      h.push(item({ icon: 'users', text: 'Friends & Family…', off: true }));
       h.push('<div class="sep"></div>');
       h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs' }));
       h.push(item({ icon: 'settings', text: 'Settings…', right: key('⌘,'), off: true }));
@@ -408,7 +404,6 @@
       h.push('<div class="sep"></div>');
       h.push(item({ icon: 'window', text: 'Open Caramel', act: 'open_ui', right: key('⌘O') }));
       h.push(item({ icon: 'scan', text: 'Scan Libraries', act: 'toggle_scan', chev: !offline && !missing.length, hl: scanOpen, off: !canScan }));
-      h.push(item({ icon: 'users', text: 'Friends & Family…', act: 'open_path', arg: '/settings', right: accounts }));
       h.push('<div class="sep"></div>');
       h.push(item({ icon: 'logs', text: 'Show Logs', act: 'show_logs' }));
       if (!offline && !missing.length) {
