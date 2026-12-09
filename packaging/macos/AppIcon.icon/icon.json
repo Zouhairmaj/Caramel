@@ -13,6 +13,7 @@
           "name": "candy"
         }
       ],
+      "specular": false,
       "shadow": {
         "kind": "neutral",
         "opacity": 0.5

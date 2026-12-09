@@ -47,7 +47,22 @@ SMALL_ZOOM = 1.18  # 16 px: candy zoomed so the C stays readable (planche 03 and
 def load_candy() -> Image.Image:
     img = Image.open(SRC).convert("RGBA")
     assert img.size == (2048, 2048), img.size
-    return img
+    return clean_edges(img)
+
+
+def clean_edges(img: Image.Image) -> Image.Image:
+    """The Kite export keeps a whitish colour in its half-transparent edge pixels (left
+    over from the cut-out), which shows as a light hairline on a dark plate. Give those
+    pixels the colour of the drawing just inside; the alpha (the shape) is unchanged."""
+    a = np.asarray(img).astype(np.float32)
+    alpha = a[..., 3]
+    solid = (alpha >= 250).astype(np.float32)
+    num = cv2.GaussianBlur(a[..., :3] * solid[..., None], (0, 0), 3)
+    den = cv2.GaussianBlur(solid, (0, 0), 3)[..., None]
+    edge = (alpha < 250)[..., None] & (den > 1e-4)
+    rgb = np.where(edge, num / np.maximum(den, 1e-4), a[..., :3])
+    out = np.dstack([np.clip(rgb, 0, 255), alpha]).astype(np.uint8)
+    return Image.fromarray(out)
 
 
 def c_mask(candy: Image.Image) -> np.ndarray:
@@ -252,6 +267,9 @@ def macos(candy: Image.Image) -> None:
                 "groups": [
                     {
                         "layers": [{"image-name": "candy.png", "name": "candy"}],
+                        # No glass highlight: it draws a dark ring around the candy and
+                        # dulls its colours (checked with ictool on Xcode 27.2).
+                        "specular": False,
                         "shadow": {"kind": "neutral", "opacity": 0.5},
                         "translucency": {"enabled": False, "value": 0.5},
                     }
