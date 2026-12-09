@@ -33,6 +33,7 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `rusty_flac` | `0.5.2` | Encodeur & décodeur FLAC lossless Rust pur, 0 dépendance par défaut, Apache-2.0, vérifié le 8/12/2026 (MSRV 1.85) | 2027-03 |
 | `ttf-parser` | `0.25.1` | Parser TrueType/OpenType Rust pur, zéro dépendance, vérifié le 7/12/2026 (MSRV 1.63) | 2027-03 |
 | `libpgs` | `0.6.0` | Extraction & décodage RLE sous-titres Blu-ray PGS (`.sup`) Rust pur, vérifié le 7/12/2026 | 2027-03 |
+| `futures-core` | `0.3.34` | Trait `Stream` seul, pour remettre les blocs de la lecture directe à la couche HTTP sans copie ; déjà compilé dans le binaire (dépendance d'`axum`, `hyper`, `tokio-util`), vérifié le 9/12/2026 | 2027-03 |
 | `flate2` | `1.1.11` | Décompression zlib (`miniz_oxide` Rust pur) pour pistes MKV compressées, vérifié le 7/12/2026 (MSRV 1.67) | 2027-03 |
 | `oxideav-dts` | `0.0.3` | Décodeur DTS Core Rust pur (sans `oxideav-core`), vérifié le 7/12/2026 contre FFmpeg (MSRV 1.95) | 2027-03 |
 | `truehd` | `0.8.1` | Décodeur Dolby TrueHD Rust pur, vérifié le 7/12/2026 contre FFmpeg (MSRV 1.88) | 2027-03 |

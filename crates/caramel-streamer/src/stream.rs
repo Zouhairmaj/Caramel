@@ -6,13 +6,15 @@ use std::pin::Pin;
 use std::sync::OnceLock;
 use std::task::{Context, Poll};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use caramel_core::CaramelResult;
+use futures_core::Stream;
 use tokio::fs::File;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::mpsc;
+use tokio_util::bytes::{BufMut, BytesMut};
 use tokio_util::io::ReaderStream;
 
 use crate::headers::{
@@ -58,17 +60,19 @@ fn configured_readahead_bytes() -> usize {
     })
 }
 
-/// Bounded sequential read-ahead reader backed by a background Tokio task and an `mpsc` channel.
+/// Bounded sequential read-ahead backed by a background Tokio task and an `mpsc` channel.
 ///
-/// Dropping this reader drops the channel receiver, causing the background reader task to
+/// The task reads the file in chunks of [`READAHEAD_CHUNK_SIZE`] and the response body hands
+/// each chunk to the HTTP layer as it is: the bytes are not copied again on the way (they
+/// used to go through a zeroed buffer, then through a second buffer).
+///
+/// Dropping this stream drops the channel receiver, causing the background reader task to
 /// exit immediately with zero leaked tasks or memory.
-struct RingBufferReader {
-    rx: mpsc::Receiver<std::io::Result<Vec<u8>>>,
-    current: Vec<u8>,
-    offset: usize,
+struct ReadAheadStream {
+    rx: mpsc::Receiver<std::io::Result<Bytes>>,
 }
 
-impl RingBufferReader {
+impl ReadAheadStream {
     fn spawn(mut file: File, mut remaining: u64, readahead_bytes: usize) -> Self {
         let slots = (readahead_bytes / READAHEAD_CHUNK_SIZE).max(1);
         let (tx, rx) = mpsc::channel(slots);
@@ -77,13 +81,16 @@ impl RingBufferReader {
             while remaining > 0 {
                 let target = usize::try_from(remaining.min(READAHEAD_CHUNK_SIZE as u64))
                     .unwrap_or(READAHEAD_CHUNK_SIZE);
-                let mut buf = vec![0u8; target];
-                let mut filled = 0usize;
+                // Not zeroed first: `read_buf` only ever exposes the bytes it has written.
+                let mut buf = BytesMut::with_capacity(target);
 
-                while filled < target {
-                    match file.read(&mut buf[filled..]).await {
+                while buf.len() < target {
+                    // Never past `target`: the body must end exactly where the range ends.
+                    let room = target - buf.len();
+                    let mut window = (&mut buf).limit(room);
+                    match file.read_buf(&mut window).await {
                         Ok(0) => break,
-                        Ok(n) => filled += n,
+                        Ok(_) => {}
                         Err(err) => {
                             let _ = tx.send(Err(err)).await;
                             return;
@@ -91,67 +98,33 @@ impl RingBufferReader {
                     }
                 }
 
-                if filled == 0 {
+                if buf.is_empty() {
                     break;
                 }
-                buf.truncate(filled);
-                remaining = remaining.saturating_sub(filled as u64);
+                remaining = remaining.saturating_sub(buf.len() as u64);
 
-                if tx.send(Ok(buf)).await.is_err() {
+                if tx.send(Ok(buf.freeze())).await.is_err() {
                     // Client disconnected and dropped the response stream: exit immediately.
                     return;
                 }
             }
         });
 
-        Self {
-            rx,
-            current: Vec::new(),
-            offset: 0,
-        }
+        Self { rx }
     }
 }
 
-impl AsyncRead for RingBufferReader {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        dst: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        if self.offset < self.current.len() {
-            let available = &self.current[self.offset..];
-            let to_copy = available.len().min(dst.remaining());
-            dst.put_slice(&available[..to_copy]);
-            self.offset += to_copy;
-            if self.offset >= self.current.len() {
-                self.current.clear();
-                self.offset = 0;
-            }
-            return Poll::Ready(Ok(()));
-        }
+impl Stream for ReadAheadStream {
+    type Item = std::io::Result<Bytes>;
 
-        match self.rx.poll_recv(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(None) => Poll::Ready(Ok(())),
-            Poll::Ready(Some(Err(err))) => Poll::Ready(Err(err)),
-            Poll::Ready(Some(Ok(chunk))) => {
-                let to_copy = chunk.len().min(dst.remaining());
-                dst.put_slice(&chunk[..to_copy]);
-                if to_copy < chunk.len() {
-                    self.current = chunk;
-                    self.offset = to_copy;
-                }
-                Poll::Ready(Ok(()))
-            }
-        }
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
     }
 }
 
 fn build_stream_body(file: File, remaining: u64, readahead_bytes: usize) -> Body {
     if readahead_bytes > 0 && remaining >= READAHEAD_MIN_RANGE_BYTES {
-        let reader = RingBufferReader::spawn(file, remaining, readahead_bytes);
-        let stream = ReaderStream::with_capacity(reader, READAHEAD_CHUNK_SIZE);
-        Body::from_stream(stream)
+        Body::from_stream(ReadAheadStream::spawn(file, remaining, readahead_bytes))
     } else {
         let limited = file.take(remaining);
         let stream = ReaderStream::with_capacity(limited, STREAM_CHUNK_SIZE);
