@@ -51,6 +51,24 @@ sed -e "s/@BUILD_VERSION@/$BUILD_VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION
   "$HERE/Info.plist.in" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp "$HERE/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# macOS 26+ draws the icon from Assets.car (Icon Composer source AppIcon.icon, found
+# through CFBundleIconName); older macOS keep AppIcon.icns. Needs actool from Xcode 26+;
+# without it the app still has the .icns.
+XCODE_MAJOR="$( { xcodebuild -version 2>/dev/null || true; } | awk 'NR==1 {split($2, v, "."); print v[1]}')"
+if ACTOOL="$(xcrun --find actool 2>/dev/null)" && [ "${XCODE_MAJOR:-0}" -ge 26 ] 2>/dev/null; then
+  ICON_WORK="$WORK/icon"
+  mkdir -p "$ICON_WORK/out"
+  cp -R "$HERE/AppIcon.icon" "$ICON_WORK/AppIcon.icon"
+  "$ACTOOL" "$ICON_WORK/AppIcon.icon" --compile "$ICON_WORK/out" \
+    --output-format human-readable-text --notices --warnings --errors \
+    --output-partial-info-plist "$ICON_WORK/out/partial.plist" \
+    --app-icon AppIcon --include-all-app-icons \
+    --enable-on-demand-resources NO --development-region en \
+    --target-device mac --minimum-deployment-target 26.0 --platform macosx
+  cp "$ICON_WORK/out/Assets.car" "$APP/Contents/Resources/Assets.car"
+else
+  echo "actool 26+ not found: Caramel.app ships the .icns only" >&2
+fi
 cp "$BINARY" "$APP/Contents/MacOS/caramel"
 chmod 755 "$APP/Contents/MacOS/caramel"
 
