@@ -221,7 +221,7 @@ pub fn night_mode_display_title(language: Option<&str>) -> String {
 pub fn is_direct_play_audio_codec(codec: &str) -> bool {
     matches!(
         codec.trim().to_ascii_lowercase().as_str(),
-        "aac" | "mp4a" | "mp3" | "opus" | "flac"
+        "aac" | "mp4a" | "mp3" | ".mp3" | "opus" | "flac"
     )
 }
 
@@ -231,12 +231,14 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 ///
 /// A Matroska file goes through the HLS remuxer, so it is judged by what the remuxer
 /// carries. An MP4 plays directly (CAR-35): its audio counts when players decode it
-/// themselves (AAC, MP3, Opus, FLAC) as well as when the HLS remux converts it (AC-3,
-/// E-AC-3, DTS, TrueHD).
+/// themselves (MP3, Opus, FLAC), but less than audio the HLS remux also carries (AAC,
+/// AC-3, E-AC-3, DTS, TrueHD), which keeps its sound in a video conversion, in Jellyfin
+/// remuxes and on players without Opus.
 fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     let mp4 = is_mp4_container(file);
     let mut video = 0u8;
-    let mut audio = false;
+    // 2: the remuxer carries it (and so do players), 1: only players decode it, 0: none.
+    let mut audio = 0u8;
     for track in tracks.iter().filter(|t| t.media_file_id == file.id) {
         match track.kind {
             TrackKind::Video => {
@@ -248,13 +250,17 @@ fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
                 video = video.max(score);
             }
             TrackKind::Audio => {
-                audio |= is_hls_audio_codec(&track.codec)
-                    || (mp4 && is_direct_play_audio_codec(&track.codec));
+                let score = if is_hls_audio_codec(&track.codec) {
+                    2
+                } else {
+                    u8::from(mp4 && is_direct_play_audio_codec(&track.codec))
+                };
+                audio = audio.max(score);
             }
             TrackKind::Subtitle => {}
         }
     }
-    video * 4 + u8::from(audio) * 2 + u8::from(is_hls_container(file))
+    video * 8 + audio * 2 + u8::from(is_hls_container(file))
 }
 
 /// The audio track the HLS remuxer carries for a file, chosen as the remuxer chooses it: the
@@ -280,9 +286,9 @@ pub fn hls_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&Me
 
 /// Picks the file to play for a media item that has several versions: the first file
 /// (in scan order) with the best rank ([`playback_rank`]), so a version with playable
-/// audio wins over one whose sound no player gets, and a version that needs no
-/// Matroska wins between equals. Used by the HLS, Direct Play and DTO paths so they all describe and serve
-/// the same file.
+/// audio wins over one whose sound no player gets, and Matroska wins between equals.
+/// Used by the HLS, Direct Play and DTO paths so they all describe and serve the same
+/// file.
 #[must_use]
 pub fn preferred_playback_file<'a>(
     files: &'a [MediaFile],
@@ -439,6 +445,23 @@ mod tests {
                 "{codec}"
             );
         }
+    }
+
+    #[test]
+    fn mp4_with_audio_the_remuxer_carries_beats_one_with_opus_only() {
+        let opus = file("/m/a.mp4");
+        let aac = file("/m/b.mp4");
+        let tracks = vec![
+            track(&opus, TrackKind::Video, "h264"),
+            track(&opus, TrackKind::Audio, "opus"),
+            track(&aac, TrackKind::Video, "h264"),
+            track(&aac, TrackKind::Audio, "aac"),
+        ];
+        let files = [opus, aac];
+        assert_eq!(
+            preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
+            Some("/m/b.mp4")
+        );
     }
 
     #[test]
