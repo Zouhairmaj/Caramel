@@ -42,6 +42,11 @@ pub struct ScanReport {
     pub skipped_unchanged: usize,
     /// Number of vanished files deleted from the database.
     pub removed: usize,
+    /// Files missing from disk but kept in the database because the scan could not be sure
+    /// they were really deleted: a folder that could not be read, or too many files gone at
+    /// once (a disk or network share going away). See [`scan_library`].
+    #[serde(default)]
+    pub kept_missing: usize,
     /// Video files whose names could not be parsed (samples, trailers, garbage).
     pub unrecognized: Vec<PathBuf>,
     /// Non-fatal per-file probe or persistence errors encountered during the scan.
@@ -170,6 +175,9 @@ pub async fn scan_library_with_progress(
             root.display()
         )));
     }
+    if is_unmounted_volume(&root) {
+        return Err(offline_error(&root, "the disk or share is not mounted"));
+    }
 
     // 1. Load existing files for incremental diffing
     let existing_files_vec = db.list_library_files(library.id).await?;
@@ -180,10 +188,29 @@ pub async fn scan_library_with_progress(
 
     // 2. Walk directory tree in parallel via jwalk (off the Tokio async executor)
     let root_for_walk = root.clone();
-    let (discovered, walk_errors) =
-        tokio::task::spawn_blocking(move || walk_library_files(&root_for_walk))
-            .await
-            .map_err(|err| CaramelError::Internal(format!("scanner walk task panicked: {err}")))?;
+    let Walk {
+        files: discovered,
+        errors: walk_errors,
+        gaps: walk_gaps,
+    } = tokio::task::spawn_blocking(move || walk_library_files(&root_for_walk))
+        .await
+        .map_err(|err| CaramelError::Internal(format!("scanner walk task panicked: {err}")))?;
+
+    // A share that goes away during the walk looks like an empty folder (CAR-199): every
+    // title would be deleted, and with it what each account watched. Nothing is deleted
+    // from a library whose folder is empty (nothing but hidden files) while titles were
+    // indexed from it: an unmounted share leaves exactly that. A folder that still holds
+    // something but no video (a downloads folder emptied of its films) goes through the
+    // mass-vanish check below instead.
+    if discovered.is_empty() && !existing_files.is_empty() && is_empty_dir(&root) {
+        return Err(offline_error(
+            &root,
+            &format!(
+                "no video file found, {} indexed files kept",
+                existing_files.len()
+            ),
+        ));
+    }
 
     if let Some(p) = &progress {
         p.total_files.store(discovered.len(), Ordering::Relaxed);
@@ -358,10 +385,41 @@ pub async fn scan_library_with_progress(
         }
     }
 
-    // 6. Remove vanished files & prune orphaned media items
+    // 6. Remove vanished files & prune orphaned media items. Probing can take minutes: the
+    //    folder is checked again, a disk unplugged meanwhile deletes nothing (CAR-199).
+    if !is_readable_dir(&root) || is_unmounted_volume(&root) {
+        return Err(offline_error(&root, "the folder went away during the scan"));
+    }
+    let mut vanished: Vec<&String> = Vec::new();
     for old_path in existing_files.keys() {
-        if !seen_paths.contains(old_path) && db.delete_media_file_by_path(old_path).await? {
-            report.removed += 1;
+        if seen_paths.contains(old_path) {
+            continue;
+        }
+        if walk_gaps.covers(Path::new(old_path)) {
+            // Its folder (or the file itself) could not be read: not proof it is gone.
+            report.kept_missing += 1;
+        } else {
+            vanished.push(old_path);
+        }
+    }
+    match mass_vanish_check(library.id, existing_files.len(), &vanished) {
+        VanishVerdict::Delete => {
+            for old_path in vanished {
+                if db.delete_media_file_by_path(old_path).await? {
+                    report.removed += 1;
+                }
+            }
+        }
+        VanishVerdict::Hold => {
+            let msg = format!(
+                "{} of {} files are missing at once: kept until a later scan finds the same \
+                 files missing (a disk or share going away looks like this)",
+                vanished.len(),
+                existing_files.len()
+            );
+            warn!(library_id = %library.id, error = %msg);
+            report.kept_missing += vanished.len();
+            report.errors.push(msg);
         }
     }
 
@@ -468,6 +526,131 @@ pub fn library_scan_lock(library_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
     Arc::clone(locks.entry(library_id).or_default())
 }
 
+/// Below this many missing files, a scan deletes them at once whatever the share of the
+/// library they are: deleting a few films by hand must not wait for a second scan.
+const MASS_VANISH_MIN_FILES: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VanishVerdict {
+    Delete,
+    Hold,
+}
+
+/// Whether the files missing from disk can be deleted from the database now.
+///
+/// More than half of a library gone at once (and at least [`MASS_VANISH_MIN_FILES`]) is far
+/// more often a disk, NAS share or network that went away than a real deletion (CAR-199):
+/// the files are held back, and deleted only when a later scan finds exactly the same files
+/// missing. Held sets are kept in memory: after a restart the next scan only holds again.
+fn mass_vanish_check(library_id: Uuid, indexed: usize, vanished: &[&String]) -> VanishVerdict {
+    static HELD: OnceLock<std::sync::Mutex<HashMap<Uuid, u64>>> = OnceLock::new();
+    let mut held = HELD
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let massive = vanished.len() >= MASS_VANISH_MIN_FILES && vanished.len() * 2 > indexed;
+    if !massive {
+        held.remove(&library_id);
+        return VanishVerdict::Delete;
+    }
+    let fingerprint = {
+        use std::hash::{Hash, Hasher};
+        let mut sorted: Vec<&String> = vanished.to_vec();
+        sorted.sort_unstable();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        sorted.hash(&mut hasher);
+        hasher.finish()
+    };
+    if held.get(&library_id) == Some(&fingerprint) {
+        held.remove(&library_id);
+        VanishVerdict::Delete
+    } else {
+        held.insert(library_id, fingerprint);
+        VanishVerdict::Hold
+    }
+}
+
+/// The error of a library whose folder is offline: nothing of it is deleted.
+fn offline_error(root: &Path, why: &str) -> CaramelError {
+    CaramelError::NotFound(format!(
+        "library folder offline, nothing deleted: {} ({why})",
+        root.display()
+    ))
+}
+
+/// The folder lists no entry but hidden ones (`.DS_Store`, `.localized`), or cannot be listed.
+fn is_empty_dir(root: &Path) -> bool {
+    match std::fs::read_dir(root) {
+        Ok(entries) => !entries
+            .flatten()
+            .any(|e| !e.file_name().to_string_lossy().starts_with('.')),
+        Err(_) => true,
+    }
+}
+
+/// The folder exists and its entries can be listed right now.
+fn is_readable_dir(root: &Path) -> bool {
+    std::fs::read_dir(root).is_ok()
+}
+
+/// macOS: a library under `/Volumes/<name>` whose `<name>` folder is left behind but no
+/// longer a mount point (same device as `/Volumes`): the disk or share was unplugged.
+/// A symlink there (the startup disk, `Macintosh HD`) is never taken for one.
+#[cfg(target_os = "macos")]
+fn is_unmounted_volume(root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let volumes = Path::new("/Volumes");
+    let Ok(rest) = root.strip_prefix(volumes) else {
+        return false;
+    };
+    let Some(name) = rest.components().next() else {
+        return false;
+    };
+    let mount = volumes.join(name);
+    let (Ok(mount_meta), Ok(volumes_meta)) = (
+        std::fs::symlink_metadata(&mount),
+        std::fs::metadata(volumes),
+    ) else {
+        return false;
+    };
+    mount_meta.is_dir() && mount_meta.dev() == volumes_meta.dev()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_unmounted_volume(_root: &Path) -> bool {
+    false
+}
+
+/// What a walk of the library folder found.
+struct Walk {
+    files: Vec<DiscoveredFile>,
+    errors: Vec<String>,
+    gaps: WalkGaps,
+}
+
+/// Parts of the library the walk could not read: a file missing from the walk under one of
+/// them may still be on disk, so it is not deleted.
+#[derive(Debug, Default)]
+struct WalkGaps {
+    /// An error without a path: nothing missing can be trusted.
+    everything: bool,
+    paths: Vec<PathBuf>,
+}
+
+impl WalkGaps {
+    fn add(&mut self, path: Option<&Path>) {
+        match path {
+            Some(p) => self.paths.push(p.to_path_buf()),
+            None => self.everything = true,
+        }
+    }
+
+    fn covers(&self, path: &Path) -> bool {
+        self.everything || self.paths.iter().any(|gap| path.starts_with(gap))
+    }
+}
+
 /// The folder walk the scanner uses: hidden folders, NAS system folders and extras skipped.
 fn library_walker(root: &Path) -> WalkDir {
     WalkDir::new(root).skip_hidden(true).process_read_dir(
@@ -505,10 +688,11 @@ pub fn count_video_files(root: &Path, limit: usize, deadline: Option<Instant>) -
     (count, false)
 }
 
-fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
+fn walk_library_files(root: &Path) -> Walk {
     let mut files = Vec::new();
     let mut subtitles = Vec::new();
     let mut errors = Vec::new();
+    let mut gaps = WalkGaps::default();
 
     let walker = library_walker(root);
 
@@ -516,6 +700,7 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
         let entry = match entry_res {
             Ok(e) => e,
             Err(err) => {
+                gaps.add(err.path());
                 errors.push(format!("walk error: {err}"));
                 continue;
             }
@@ -537,6 +722,7 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
         let meta = match entry.metadata() {
             Ok(m) => m,
             Err(err) => {
+                gaps.add(Some(&path));
                 errors.push(format!("metadata error for {}: {err}", path.display()));
                 continue;
             }
@@ -581,7 +767,11 @@ fn walk_library_files(root: &Path) -> (Vec<DiscoveredFile>, Vec<String>) {
         }
     }
 
-    (files, errors)
+    Walk {
+        files,
+        errors,
+        gaps,
+    }
 }
 
 /// The date a file was added to the library, as Jellyfin dates it (`DateCreated`, from the
