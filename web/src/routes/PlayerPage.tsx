@@ -3,6 +3,7 @@ import type Hls from 'hls.js';
 import {
   ArrowLeft,
   Check,
+  CircleAlert,
   Info,
   Maximize,
   Minimize,
@@ -18,6 +19,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
+import { AlertCard } from '@/components/AlertCard';
 import { ScrubPreview } from '@/components/ScrubPreview';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
 import { subtitleRenderKind } from '@/lib/subtitleRender';
@@ -766,14 +768,15 @@ export function PlayerPage() {
               ))}
             </div>
           )}
-          {/* Why the video cannot play (same pill as subtitles, so no new layout). */}
+          {/* Why the video cannot play: the shared alert card, on a dark glass so it reads over the picture. */}
           {playbackMessage && (
-            <div
-              role="alert"
-              className="max-w-[640px] rounded-[10px] bg-[#141110]/72 px-5 py-3 text-center text-[17px] leading-[1.4] font-medium text-white backdrop-blur-[8px]"
+            <AlertCard
+              icon={CircleAlert}
+              title="Can’t play this video"
+              className="w-full max-w-[420px] bg-[#141110]/80 backdrop-blur-[8px]"
             >
               {playbackMessage}
-            </div>
+            </AlertCard>
           )}
           {/* Offline preview only: the mock-up's sample subtitle. */}
           {subtitlesEnabled && !showStats && !streamSource.url && !playbackMessage && (

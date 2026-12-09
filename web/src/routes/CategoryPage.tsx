@@ -1,8 +1,9 @@
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { ChevronDown, Shuffle } from 'lucide-react';
+import { ChevronDown, ServerOff, Shuffle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useMediaList } from '@/api/queries';
 import type { MediaItem } from '@/api/types';
+import { AlertCard } from '@/components/AlertCard';
 import { CategoryCard } from '@/components/CategoryCard';
 import { PosterGrid } from '@/components/PosterGrid';
 import {
@@ -100,9 +101,13 @@ export function CategoryPage() {
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#141110] px-6 text-center">
         {!isPending && (
           <>
-            <p className="text-[18px] font-semibold text-white">
-              {isError ? "Couldn't reach the Caramel server" : 'Category not found'}
-            </p>
+            {isError ? (
+              <AlertCard icon={ServerOff} title="Can’t reach Caramel" className="w-full max-w-[360px]">
+                The server isn’t answering. Check that it’s running, then reload the page.
+              </AlertCard>
+            ) : (
+              <p className="text-[18px] font-semibold text-white">Category not found</p>
+            )}
             <Link
               to="/categories"
               className="h-10 rounded-full border border-white/12 px-5 text-[13px] leading-10 font-medium text-white/80 hover:bg-white/10"
