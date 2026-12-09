@@ -3,6 +3,41 @@
 Toutes les versions publiques de Caramel (bêta et stables), rédigées pour les utilisateurs.
 Les notes bilingues complètes (EN + FR) sont dans `release-notes/`.
 
+## 0.3.0 bêta 6 — 2026-12-09 — Les séries retiennent vos langues, les fichiers déplacés gardent leur historique
+
+Un épisode démarre dans la langue audio et les sous-titres choisis en dernier dans sa série, un film déplacé ou renommé sur le disque garde « Vu » et sa reprise, et la lecture 4K demande beaucoup moins de mémoire.
+
+### Nouveautés
+
+- Langues par série : la langue audio et les sous-titres choisis dans un épisode servent aux épisodes suivants de la série, pour chaque compte, dans les apps Jellyfin (Infuse, Swiftfin, Android TV…). Le lecteur web retient les sous-titres, et le fait de les couper ; il lit encore la piste audio par défaut du fichier. Une piste choisie à la main, ou nommée dans l'adresse, l'emporte toujours. (#178)
+- Les fichiers déplacés ou renommés gardent leur historique : quand un film ou un épisode change de dossier, de bibliothèque ou de nom, les scans suivants lui rendent « Vu », l'endroit où vous vous étiez arrêté et ses collections. Seul un fichier de même taille et de même durée compte. (#173)
+
+### Améliorations
+
+- Des notes honnêtes : l'accueil et la fiche d'un film affichent la note de TMDB en étoiles, avec son nombre de votes (« 8.2 on TMDB · 29.7K votes »). Les pastilles Rotten Tomatoes, IMDb et Metacritic, qui n'étaient pas de vraies notes, disparaissent. Les bibliothèques existantes reçoivent le nombre de votes au scan suivant. (#183)
+- La lecture 4K demande beaucoup moins de mémoire : chaque morceau de vidéo est fabriqué une seule fois, à sa taille exacte, et les fichiers lus directement partent sans copies en trop. Sur un serveur de test, le pic de mémoire d'un film à 70 Mbit/s est passé de 81 Mo à 44 Mo. (#175)
+- Les sous-titres d'un MKV démarrent beaucoup plus vite la première fois : Caramel va droit aux lignes grâce à l'index du fichier au lieu de lire tout le film (sur 5 fichiers de test, 859 Mo lus sont devenus 2,3 Mo). Un fichier dont l'index semble incomplet est encore lu à l'ancienne. (#179)
+- Le menu Audio et sous-titres du lecteur web reste dans l'écran : une longue liste de pistes défile à l'intérieur. (#180)
+- Quand un film existe en MP4 et en MKV avec la même image, le MP4 compte désormais le son que les navigateurs lisent eux-mêmes (MP3, Opus, FLAC) : il n'est plus écarté au profit d'une version dont le son ne se lit pas. (#176)
+- Les vignettes d'aperçu des films retirés de vos bibliothèques sont supprimées, au démarrage et quand on survole la barre d'un autre film. (#177)
+
+### Corrections
+
+- Un scan lancé depuis la page web va au bout même si vous fermez ou rechargez l'onglet : avant, les titres suivants gardaient leur nom de fichier et aucune affiche. Un scan lancé depuis le menu Mac récupère aussi les affiches et les détails. (#181)
+- « Qui regarde » affiche une lecture au bout de 3 secondes au lieu de 15 à 20, et le menu Mac ouvert met sa ligne à jour aussitôt. (#181)
+- Infuse et les autres apps Jellyfin gardent la langue audio retenue pour la série quand elles reçoivent le flux converti. (#182)
+- Un fichier déplacé ne retrouve un historique que si sa taille (jamais 0) et sa durée correspondent : deux fichiers sans rapport de même taille ne se le partagent plus. (#182)
+
+### Sécurité
+
+- Les mises à jour de l'app Mac sont signées : l'app installe une mise à jour seulement si elle porte la signature de Caramel (faite avec une clé qui ne quitte jamais le Mac de publication), vient de GitHub en HTTPS et a un nom de fichier sûr. Un téléchargement interrompu est toujours supprimé. (#182)
+
+### Bon à savoir
+
+- Les chiffres de mémoire ont été mesurés sur un serveur de test, pas encore sur un NAS Synology.
+- Les langues sont retenues à partir de cette version : le premier épisode regardé les fixe.
+- L'historique est rendu par le scan qui suit le déplacement : il apparaît une fois les deux dossiers scannés.
+
 ## 0.3.0 bêta 5 — 2026-12-09 — Plus rapide sur un petit NAS, et l'app Mac se met à jour toute seule
 
 Les pages et les apps TV répondent depuis la mémoire tant que rien ne change, les fichiers sont lus avec beaucoup moins d'appels au disque, et l'app Mac trouve et installe elle-même les nouvelles versions.
