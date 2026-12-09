@@ -55,7 +55,8 @@ fn windows_icon(manifest_dir: &std::path::Path) {
     println!("cargo:rerun-if-changed={}", ico.display());
     let mut res = winresource::WindowsResource::new();
     res.set_icon(&ico.to_string_lossy());
-    res.compile().expect("failed to embed packaging/windows/caramel.ico in caramel.exe");
+    res.compile()
+        .expect("failed to embed packaging/windows/caramel.ico in caramel.exe");
 }
 
 #[cfg(not(windows))]
