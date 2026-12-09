@@ -69,6 +69,14 @@ const ID_CUE_TRACK_POSITIONS: u32 = 0xB7;
 const ID_CUE_TRACK: u32 = 0xF7;
 const ID_CUE_CLUSTER_POSITION: u32 = 0xF1;
 const ID_CUE_RELATIVE_POSITION: u32 = 0xF0;
+const ID_CUE_DURATION: u32 = 0xB2;
+const ID_CUE_BLOCK_NUMBER: u32 = 0x5378;
+const ID_CUE_CODEC_STATE: u32 = 0xEA;
+const ID_CUE_REFERENCE: u32 = 0xDB;
+
+// Elements allowed anywhere
+const ID_VOID: u32 = 0xEC;
+const ID_CRC32: u32 = 0xBF;
 
 // Cluster & Block IDs
 const ID_CLUSTER_TIMESTAMP: u32 = 0xE7;
@@ -267,14 +275,14 @@ pub struct CueEntry {
 
 /// A `Cues` entry that says where one block of a subtitle track is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SubtitleBlockCue {
-    pub track_number: u64,
+struct SubtitleBlockCue {
+    track_number: u64,
     /// Absolute byte offset of the `Cluster` element header in the file.
-    pub cluster_offset: u64,
+    cluster_offset: u64,
     /// Offset of the block inside the data of its cluster (`CueRelativePosition`).
-    pub relative_position: u64,
+    relative_position: u64,
     /// `CueTime`, in `TimestampScale` units: the timestamp of the block.
-    pub timestamp_ticks: u64,
+    timestamp_ticks: u64,
 }
 
 /// Whether the muxer named by `MuxingApp` writes a `Cues` entry for every block of a
@@ -712,8 +720,8 @@ impl MkvIndex {
                         })
                     })
                     .collect();
+                // Two entries for one place stay two: the reader finds them out and walks.
                 subtitle_cues.sort_unstable();
-                subtitle_cues.dedup();
             }
         }
 
@@ -1108,8 +1116,10 @@ impl MkvIndex {
     /// window does not lead to a block of the track that carries the entry's timestamp:
     /// the caller then walks the window instead.
     ///
-    /// Every entry must lie further in the file than the block read before it, so no byte
-    /// is read twice, whatever the file claims.
+    /// Every entry must lie further in the file than what was read before it: the reads
+    /// only go forward, whatever the file claims. And a block of the track that sits right
+    /// behind a block just read must have the next entry for itself: a file that indexes
+    /// only the first of several blocks written together is walked.
     fn read_sparse_blocks_by_cues<R: Read + Seek>(
         &self,
         reader: &mut R,
@@ -1125,11 +1135,11 @@ impl MkvIndex {
 
         // The cluster being read: (offset, start of its data, end of its data, timestamp).
         let mut cluster: Option<(u64, u64, u64, u64)> = None;
-        // The end of the last block read.
+        // Where the entries have led so far: the next one must lead further.
         let mut read_up_to: u64 = 0;
 
         // Sorted by place in the file: the blocks come out in file order, like the walk.
-        for cue in cues {
+        for (i, cue) in cues.iter().enumerate() {
             // The same sum as for the block itself (`push_sparse`), which must carry this
             // very timestamp: the entries of the window are the blocks of the window.
             let cue_ms = cue.timestamp_ticks.saturating_mul(self.timestamp_scale) / 1_000_000;
@@ -1156,7 +1166,7 @@ impl MkvIndex {
                         return Ok(None);
                     };
                     cluster = Some((cue.cluster_offset, header.data_start, end, ts));
-                    read_up_to = header.data_start;
+                    read_up_to = reader.stream_position()?;
                     (header.data_start, end, ts)
                 }
             };
@@ -1178,6 +1188,36 @@ impl MkvIndex {
                 return Ok(None);
             }
             read_up_to = sub_end;
+
+            // The element right behind: when it is a block of the track too, the next entry
+            // must be the one that names it.
+            if sub_end < cluster_end {
+                seek_to(reader, sub_end)?;
+                if let Ok(next) = read_element_header(reader, cluster_end)
+                    && matches!(next.id, ID_SIMPLE_BLOCK | ID_BLOCK_GROUP)
+                    && let Some(next_end) = next.data_end(cluster_end)
+                {
+                    let of_track = self
+                        .read_sparse_element(
+                            reader,
+                            next,
+                            next_end,
+                            track,
+                            cluster_ts,
+                            0,
+                            0,
+                            &mut Vec::new(),
+                        )
+                        .is_ok_and(|ticks| ticks.is_some());
+                    let has_its_entry = cues.get(i + 1).is_some_and(|following| {
+                        following.cluster_offset == cue.cluster_offset
+                            && data_start.checked_add(following.relative_position) == Some(sub_end)
+                    });
+                    if of_track && !has_its_entry {
+                        return Ok(None);
+                    }
+                }
+            }
         }
         Ok(Some(out))
     }
@@ -2559,7 +2599,13 @@ fn parse_cues<R: Read + Seek>(
             break;
         };
         let elem_end = header.data_end(end).unwrap_or(end);
+        if header.id != ID_CUE_POINT && !matches!(header.id, ID_VOID | ID_CRC32) {
+            intact = false;
+        }
         if header.id == ID_CUE_POINT {
+            if header.size.is_none() {
+                intact = false;
+            }
             let mut cue_time_ticks: Option<u64> = None;
             let mut track_positions: Vec<(u64, u64, Option<u64>)> = Vec::new();
 
@@ -2577,6 +2623,7 @@ fn parse_cues<R: Read + Seek>(
                     }
                     ID_CUE_TRACK_POSITIONS => {
                         let mut cue_track: u64 = 0;
+                        let mut names_its_track = false;
                         let mut cluster_rel: Option<u64> = None;
                         let mut in_cluster: Option<u64> = None;
                         while reader.stream_position()? < sub_end {
@@ -2590,6 +2637,7 @@ fn parse_cues<R: Read + Seek>(
                             match tp.id {
                                 ID_CUE_TRACK if tp_len <= 8 => {
                                     cue_track = read_uint(reader, tp_len)?;
+                                    names_its_track = true;
                                 }
                                 ID_CUE_CLUSTER_POSITION if tp_len <= 8 => {
                                     cluster_rel = Some(read_uint(reader, tp_len)?);
@@ -2597,12 +2645,19 @@ fn parse_cues<R: Read + Seek>(
                                 ID_CUE_RELATIVE_POSITION if tp_len <= 8 => {
                                     in_cluster = Some(read_uint(reader, tp_len)?);
                                 }
-                                _ => {}
+                                ID_CUE_DURATION | ID_CUE_BLOCK_NUMBER | ID_CUE_CODEC_STATE
+                                | ID_CUE_REFERENCE | ID_VOID | ID_CRC32 => {}
+                                // Not a child of this element: a damaged size has swallowed
+                                // what follows.
+                                _ => intact = false,
                             }
                             if tp_end <= tp_pos {
                                 break;
                             }
                             seek_to(reader, tp_end)?;
+                        }
+                        if !names_its_track {
+                            intact = false;
                         }
                         if let Some(rel) = cluster_rel
                             && let Some(abs) = segment_data_start.checked_add(rel)
@@ -2612,7 +2667,10 @@ fn parse_cues<R: Read + Seek>(
                             intact = false;
                         }
                     }
-                    _ => {}
+                    ID_VOID | ID_CRC32 => {}
+                    // Not a child of this element (or a time too long to be one): a
+                    // damaged size has swallowed what follows.
+                    _ => intact = false,
                 }
                 if sub_end <= sub_pos {
                     break;
@@ -3087,6 +3145,13 @@ mod tests {
         WrongTime,
         /// One entry per block, but the list is unreadable from its middle on.
         Damaged,
+        /// One entry per block, but one of them holds an element that has no place there
+        /// (what a damaged size leaves behind).
+        StrangeChild,
+        /// Track 2: of two lines written side by side, only the first has an entry.
+        FirstOfRun,
+        /// Track 2: of two lines written side by side, both entries name the first.
+        SamePlaceTwice,
         /// Fifty more entries that all lead to the first line of track 2, each through a
         /// made-up cluster of its own.
         ManyRoadsToOneBlock,
@@ -3123,8 +3188,9 @@ mod tests {
         }
         let tracks = ebml(ID_TRACKS, &tracks);
 
-        // (track, time in ms, cluster, offset in the cluster's data)
-        let mut placed: Vec<(u64, u64, u64, u64)> = Vec::new();
+        // (track, time in ms, cluster, offset in the cluster's data, offset of the line of
+        // the same track written just before it)
+        let mut placed: Vec<(u64, u64, u64, u64, Option<u64>)> = Vec::new();
         let mut clusters: Vec<Vec<u8>> = Vec::new();
         for c in 0..SUB_CLUSTERS {
             let mut data = ebml_uint(ID_CLUSTER_TIMESTAMP, c * 1000);
@@ -3140,24 +3206,26 @@ mod tests {
                 block.extend_from_slice(line.as_bytes());
                 block
             };
-            placed.push((1, c * 1000, c, data.len() as u64));
+            placed.push((1, c * 1000, c, data.len() as u64, None));
             data.extend(video(0));
             if c % 7 == 3 {
-                placed.push((3, c * 1000 - 40, c, data.len() as u64));
+                placed.push((3, c * 1000 - 40, c, data.len() as u64, None));
                 data.extend(ebml(ID_SIMPLE_BLOCK, &text(3, -40, format!("early {c}"))));
             }
             if c % 3 != 2 {
                 let lines = if c % 6 == 0 { 2 } else { 1 };
+                let mut before = None;
                 for n in 0..lines {
                     let mut group = ebml(ID_BLOCK, &text(2, 100, format!("line {c}.{n}")));
                     group.extend(ebml_uint(ID_BLOCK_DURATION, 800 + n));
-                    placed.push((2, c * 1000 + 100, c, data.len() as u64));
+                    placed.push((2, c * 1000 + 100, c, data.len() as u64, before));
+                    before = Some(data.len() as u64);
                     data.extend(ebml(ID_BLOCK_GROUP, &group));
                 }
             }
             data.extend(video(500));
             if c % 5 == 0 {
-                placed.push((3, c * 1000 + 600, c, data.len() as u64));
+                placed.push((3, c * 1000 + 600, c, data.len() as u64, None));
                 data.extend(ebml(ID_SIMPLE_BLOCK, &text(3, 600, format!("other {c}"))));
             }
             clusters.push(data);
@@ -3178,16 +3246,18 @@ mod tests {
             .map(|entry| entry.3)
             .unwrap();
 
-        let cue_point = |track: u64, time: u64, cluster_at: u64, in_cluster: Option<u64>| {
-            let mut positions = ebml_uint(ID_CUE_TRACK, track);
-            positions.extend(ebml_uint(ID_CUE_CLUSTER_POSITION, cluster_at));
-            if let Some(in_cluster) = in_cluster {
-                positions.extend(ebml_uint(ID_CUE_RELATIVE_POSITION, in_cluster));
-            }
-            let mut point = ebml_uint(ID_CUE_TIME, time);
-            point.extend(ebml(ID_CUE_TRACK_POSITIONS, &positions));
-            ebml(ID_CUE_POINT, &point)
-        };
+        let cue_point =
+            |track: u64, time: u64, cluster_at: u64, in_cluster: Option<u64>, extra: &[u8]| {
+                let mut positions = ebml_uint(ID_CUE_TRACK, track);
+                positions.extend(ebml_uint(ID_CUE_CLUSTER_POSITION, cluster_at));
+                if let Some(in_cluster) = in_cluster {
+                    positions.extend(ebml_uint(ID_CUE_RELATIVE_POSITION, in_cluster));
+                }
+                let mut point = ebml_uint(ID_CUE_TIME, time);
+                point.extend(ebml(ID_CUE_TRACK_POSITIONS, &positions));
+                point.extend_from_slice(extra);
+                ebml(ID_CUE_POINT, &point)
+            };
         let build_cues = |first_made_up: u64| {
             let first_cluster = first_made_up + made_up_clusters * made_up_len;
             let mut offsets = Vec::new();
@@ -3201,14 +3271,24 @@ mod tests {
                 let made_up_at = first_made_up + i * made_up_len;
                 let data_start = made_up_at + cluster_header;
                 let block_at = first_cluster + cluster_header + first_line_in_cluster;
-                cues.extend(cue_point(2, 100, made_up_at, Some(block_at - data_start)));
+                cues.extend(cue_point(
+                    2,
+                    100,
+                    made_up_at,
+                    Some(block_at - data_start),
+                    &[],
+                ));
             }
-            for &(track, time, c, in_cluster) in &placed {
+            for &(track, time, c, in_cluster, before) in &placed {
                 let mut time = time;
                 let mut in_cluster = Some(in_cluster);
                 if track != 1 {
                     match style {
                         SubtitleCues::Absent => continue,
+                        SubtitleCues::FirstOfRun if track == 2 && before.is_some() => continue,
+                        SubtitleCues::SamePlaceTwice if track == 2 && before.is_some() => {
+                            in_cluster = before;
+                        }
                         SubtitleCues::NoPosition if track == 2 => in_cluster = None,
                         // The first picture frame of the cluster, right after its timestamp.
                         SubtitleCues::Wrong if track == 2 => {
@@ -3222,7 +3302,20 @@ mod tests {
                     // An element ID can never be 0x00: reading the list stops here.
                     cues.push(0x00);
                 }
-                cues.extend(cue_point(track, time, offsets[c as usize], in_cluster));
+                let strange =
+                    style == SubtitleCues::StrangeChild && c == SUB_CLUSTERS / 2 && track == 1;
+                let extra = if strange {
+                    ebml_uint(ID_MUXING_APP, 0)
+                } else {
+                    Vec::new()
+                };
+                cues.extend(cue_point(
+                    track,
+                    time,
+                    offsets[c as usize],
+                    in_cluster,
+                    &extra,
+                ));
             }
             (ebml(ID_CUES, &cues), first_cluster)
         };
@@ -3298,6 +3391,26 @@ mod tests {
         (blocks, bytes_read.get())
     }
 
+    /// Follows the cue entries of `track` alone, as [`MkvIndex::read_sparse_blocks`] first
+    /// tries to: how many blocks they gave, or `None` when they sent the reader to the walk.
+    fn follow_cue_entries(file: &[u8], track: u64, start_ms: u64, end_ms: u64) -> Option<usize> {
+        let index = subtitle_index(file, track);
+        let sparse = SparseTrack {
+            number: track,
+            header_strip_bytes: Vec::new(),
+            zlib_compressed: false,
+        };
+        index
+            .read_sparse_blocks_by_cues(
+                &mut TrackedReader::with_capacity(8 * 1024, std::io::Cursor::new(file)),
+                &sparse,
+                start_ms,
+                end_ms,
+            )
+            .expect("no read error")
+            .map(|blocks| blocks.len())
+    }
+
     const SUB_WINDOWS: [(u64, u64); 8] = [
         (0, u64::MAX),
         (0, 5_000),
@@ -3327,6 +3440,9 @@ mod tests {
         let film = subtitle_film(SubtitleCues::PerBlock);
         assert_same_as_the_walk(&film, "one entry per block");
 
+        assert_eq!(follow_cue_entries(&film, 2, 0, u64::MAX), Some(25));
+        assert_eq!(follow_cue_entries(&film, 3, 0, u64::MAX), Some(10));
+        assert_eq!(follow_cue_entries(&film, 2, 50_000, 60_000), Some(0));
         let (all, jumped_bytes) = read_subtitles(&film, true, 2, 0, u64::MAX);
         assert_eq!(all.len(), 25);
         assert_eq!(
@@ -3419,20 +3535,46 @@ mod tests {
         assert_eq!(index.subtitle_cue_count(), 0);
         assert_same_as_the_walk(&damaged, "damaged list");
 
-        // Entries that lead to another track's block, or to a block of another time, are
-        // found out when followed.
+        // The same with an element that has no place in the list.
+        let strange = subtitle_film(SubtitleCues::StrangeChild);
+        let index = subtitle_index(&strange, 2);
+        assert!(!index.cues.is_empty());
+        assert_eq!(index.subtitle_cue_count(), 0);
+        assert_same_as_the_walk(&strange, "strange child");
+
+        // Entries kept, then found out when followed: one that leads to another track's
+        // block, one that carries another time than its block, a line written right behind
+        // another without an entry of its own, two entries for one place.
         for (style, what) in [
             (SubtitleCues::Wrong, "wrong place"),
             (SubtitleCues::WrongTime, "wrong time"),
+            (SubtitleCues::FirstOfRun, "first of a run only"),
+            (SubtitleCues::SamePlaceTwice, "same place twice"),
         ] {
             let film = subtitle_film(style);
-            assert!(subtitle_index(&film, 2).jumps_to_subtitle_blocks(2));
+            assert!(
+                subtitle_index(&film, 2).jumps_to_subtitle_blocks(2),
+                "{what}"
+            );
+            assert_eq!(follow_cue_entries(&film, 2, 0, u64::MAX), None, "{what}");
+            // The other track of the same file is in order.
+            assert_eq!(
+                follow_cue_entries(&film, 3, 0, u64::MAX),
+                Some(10),
+                "{what}"
+            );
             let (walked, _) = read_subtitles(&film, false, 2, 0, u64::MAX);
             let (read, _) = read_subtitles(&film, true, 2, 0, u64::MAX);
             assert_eq!(read, walked, "{what}");
-            assert_eq!(read.len(), 25);
+            assert_eq!(read.len(), 25, "{what}");
         }
-        assert_same_as_the_walk(&subtitle_film(SubtitleCues::Wrong), "wrong place");
+        for style in [
+            SubtitleCues::Wrong,
+            SubtitleCues::FirstOfRun,
+            SubtitleCues::SamePlaceTwice,
+        ] {
+            assert_same_as_the_walk(&subtitle_film(style), "entries found out");
+        }
     }
 
     /// A file cannot make the reader read the same block again and again: an entry that
@@ -3444,6 +3586,7 @@ mod tests {
             subtitle_index(&film, 2).subtitle_cue_count() as u64,
             25 + SUB_MADE_UP_CLUSTERS
         );
+        assert_eq!(follow_cue_entries(&film, 2, 0, u64::MAX), None);
         let (walked, walked_bytes) = read_subtitles(&film, false, 2, 0, u64::MAX);
         let (read, read_bytes) = read_subtitles(&film, true, 2, 0, u64::MAX);
         assert_eq!(walked.len(), 25);
