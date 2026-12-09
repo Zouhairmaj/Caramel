@@ -146,6 +146,13 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
         {hero.synopsis}
       </p>
 
+      {hero.score > 0 && (
+        <div className="mt-6">
+          <TmdbRating score={hero.score} votes={hero.scoreVotes} />
+        </div>
+      )}
+
+      {/* Progress sits right above « Resume », the button it belongs to. */}
       {resume && progressLabel && (
         <div className="mt-6 flex items-center gap-3">
           <div className="h-1 w-[180px] overflow-hidden rounded-[2px] bg-white/22">
@@ -155,12 +162,6 @@ function HeroSlide({ hero }: { hero: HeroItem }) {
             />
           </div>
           <span className="text-[13px] text-white/60">{progressLabel}</span>
-        </div>
-      )}
-
-      {hero.score > 0 && (
-        <div className="mt-6">
-          <TmdbRating score={hero.score} votes={hero.scoreVotes} />
         </div>
       )}
 
