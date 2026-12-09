@@ -219,7 +219,8 @@ struct HeaderView: View {
                 // The card says which version and how far: the pill alone here.
                 return ("Updating", "", Palette.accent)
             }
-            if s.offline { return ("Offline", "This Mac is offline", Palette.amberSolid) }
+            // The amber card below says what it means: the pill alone here, never cut.
+            if s.offline { return ("Offline", "", Palette.amberSolid) }
             let n = s.missing_folders.count
             if n > 0 { return (n == 1 ? "1 problem" : "\(n) problems", items, Palette.redSolid) }
             return ("Live", items, Palette.greenSolid)

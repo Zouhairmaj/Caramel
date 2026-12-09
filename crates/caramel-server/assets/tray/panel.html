@@ -348,7 +348,7 @@
         // The card says which version and how far: the pill alone here.
         head = { color: 'orange', pill: 'Updating' };
       } else if (offline) {
-        head = { color: 'amber', pill: 'Offline', sub: (mac ? 'This Mac' : 'This PC') + ' is offline' };
+        head = { color: 'amber', pill: 'Offline' }; // the amber card says what it means
       } else if (missing.length) {
         head = { color: 'red', pill: missing.length === 1 ? '1 problem' : missing.length + ' problems', sub: items };
       } else {
