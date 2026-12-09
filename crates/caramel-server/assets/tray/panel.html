@@ -34,13 +34,14 @@
     background-color: rgba(91,200,131,0.14); border: 0.5px solid rgba(91,200,131,0.4); color: #8FE0AC; }
   .pill.orange { background-color: rgba(226,91,19,0.16); border-color: rgba(226,91,19,0.45); color: #F0854C; }
   .pill.red { background-color: rgba(255,107,94,0.14); border-color: rgba(255,107,94,0.4); color: #FF8A80; }
+  .pill.amber { background-color: rgba(245,181,71,0.16); border-color: rgba(245,181,71,0.45); color: #FFC970; }
   .logo.lbig { width: 120px; height: 40.6px; }
   .logo.dim { opacity: 0.55; }
   .htxt { display: flex; flex-direction: column; gap: 2px; flex-grow: 1; }
   .hello { font-size: 14px; font-weight: 600; white-space: nowrap; }
   .status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(255,255,255,0.6); white-space: nowrap; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background-color: #5BC883; flex-shrink: 0; }
-  .dot.orange { background-color: #E25B13; } .dot.red { background-color: #FF6B5E; }
+  .dot.orange { background-color: #E25B13; } .dot.red { background-color: #FF6B5E; } .dot.amber { background-color: #F5B547; }
   .scanbar { position: relative; height: 4px; border-radius: 2px; background-color: rgba(255,255,255,0.12); overflow: hidden; }
   .scanbar > i { position: absolute; top: 0; bottom: 0; width: 35%; border-radius: 2px; background-color: #E25B13; animation: slide 1.2s ease-in-out infinite; }
   @keyframes slide { from { left: -35%; } to { left: 100%; } }
@@ -90,19 +91,25 @@
   .step .txt { display: flex; flex-direction: column; gap: 1px; }
   .step .t { white-space: nowrap; font-size: 13px; }
   .step .s { white-space: nowrap; font-size: 11px; color: rgba(255,255,255,0.45); }
-  /* Alerts (9.7 offline, 9.8 folder not found) */
-  .alert { display: flex; align-items: flex-start; gap: 10px; margin: 2px 5px; padding: 9px 10px; border-radius: 8px; background-color: rgba(226,91,19,0.12); border: 0.5px solid rgba(226,91,19,0.35); flex-shrink: 0; }
-  .alert.red { background-color: rgba(255,107,94,0.12); border-color: rgba(255,107,94,0.4); }
-  .alert > svg { width: 16px; height: 16px; fill: none; stroke: #E25B13; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; margin-top: 1px; }
-  .alert.red > svg { stroke: #FF6B5E; }
-  .alert .txt { display: flex; flex-direction: column; gap: 2px; flex-grow: 1; min-width: 0; }
+  /* Alerts: one card for every problem (Kite page « Alertes », 9/12). Everything on the left:
+     round icon + short title, the subjects (library over path) in a dark block, one sentence,
+     main button on the left and the other on the right. Red = error, amber = warning. */
+  .alert { --c: 255,107,94; --ic: #FF8A80; display: flex; flex-direction: column; gap: 9px; margin: 2px 5px 4px; padding: 12px; border-radius: 10px; background-color: rgba(var(--c),0.13); border: 1px solid rgba(var(--c),0.6); flex-shrink: 0; }
+  .alert.warn { --c: 245,181,71; --ic: #FFC970; border-color: rgba(var(--c),0.55); background-color: rgba(var(--c),0.11); }
+  .alert .ah { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .alert .ico { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; background-color: rgba(var(--c),0.24); }
+  .alert .ico svg { width: 13px; height: 13px; fill: none; stroke: var(--ic); stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; }
   .alert .t { white-space: nowrap; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-  .alert .p { white-space: nowrap; font-size: 11px; color: rgba(255,255,255,0.6); overflow: hidden; text-overflow: ellipsis; }
-  .alert .d { white-space: pre-wrap; font-size: 11px; line-height: 15px; color: rgba(255,255,255,0.6); }
-  .alert .btns { display: flex; gap: 6px; margin-top: 6px; }
-  .mini { white-space: nowrap; height: 22px; padding: 0 9px; border-radius: 5px; display: flex; align-items: center; font-size: 12px; border: 0; background: none; color: rgba(255,255,255,0.7); font-family: inherit; }
-  .mini.solid { font-weight: 600; background-color: rgba(255,255,255,0.14); color: #FFFFFF; }
-  .mini:hover { background-color: rgba(255,255,255,0.2); }
+  .alert .subj { display: flex; flex-direction: column; padding: 2px 10px; border-radius: 7px; background-color: rgba(0,0,0,0.22); }
+  .alert .subj > div { display: flex; flex-direction: column; gap: 1px; padding: 6px 0; min-width: 0; }
+  .alert .subj > div + div { border-top: 1px solid rgba(255,255,255,0.08); }
+  .alert .n { white-space: nowrap; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .alert .p { white-space: nowrap; font-size: 11px; color: rgba(255,255,255,0.75); overflow: hidden; text-overflow: ellipsis; }
+  .alert .d { font-size: 11px; line-height: 1.45; color: rgba(255,255,255,0.68); }
+  .alert .btns { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .mini { white-space: nowrap; height: 24px; padding: 0 12px; border-radius: 999px; display: flex; align-items: center; font-size: 12px; font-weight: 500; border: 0; background: none; color: rgba(255,255,255,0.8); font-family: inherit; }
+  .mini.solid { background-color: rgba(255,255,255,0.18); color: #FFFFFF; }
+  .mini:hover { background-color: rgba(255,255,255,0.24); }
   /* Update card (Kite 27.3 / 11.3 « X is ready » + Update button) */
   .upd { display: flex; align-items: center; gap: 10px; margin: 2px 5px 4px; padding: 10px 7px 10px 10px; border-radius: 8px; background-color: rgba(226,91,19,0.2); flex-shrink: 0; }
   .upd > svg { width: 16px; height: 16px; fill: none; stroke: #F0854C; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
@@ -122,7 +129,6 @@
   /* Windows 11 (Kite page « WINDOWS — style Windows 11 », frames 11.1 to 11.9). Sizes from
      WinUI (microsoft-ui-xaml): menu 8 px corners and 2 px padding, items 28 px high with
      4 px side margins, 11 px padding, 4 px corners; 14 px body, 12 px captions. */
-  .sev { display: none; }
   .sw { display: none; }
   body.windows { font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: auto; }
   body.windows .mono { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; }
@@ -137,8 +143,10 @@
   body.windows .pill { padding: 2px 8px 2px 9px; font-size: 12px; line-height: 16px; border: 0; background-color: rgba(108,203,95,0.16); color: #6CCB5F; }
   body.windows .pill.orange { background-color: rgba(226,91,19,0.22); color: #F0854C; }
   body.windows .pill.red { background-color: rgba(255,153,164,0.14); color: #FF99A4; }
+  body.windows .pill.amber { background-color: rgba(245,181,71,0.2); color: #FFC970; }
   body.windows .dot { width: 6px; height: 6px; background-color: #6CCB5F; }
   body.windows .dot.orange { background-color: #E25B13; }
+  body.windows .dot.amber { background-color: #F5B547; }
   body.windows .dot.red { background-color: #FF99A4; }
   body.windows .scanbar, body.windows .pbar { height: 3px; border-radius: 0; overflow: visible; background: linear-gradient(rgba(255,255,255,0.54), rgba(255,255,255,0.54)) no-repeat 0 1px / 100% 1px; }
   body.windows .scanbar > i, body.windows .pbar > i { border-radius: 1.5px; height: 3px; }
@@ -192,21 +200,16 @@
   body.windows .step .txt { gap: 2px; }
   body.windows .step .t { font-size: 14px; line-height: 20px; }
   body.windows .step .s { font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
-  /* Alerts = Windows 11 InfoBar: caution (offline) and critical (folder not found). */
-  body.windows .alert { margin: 2px 4px 6px; padding: 11px 11px 12px; gap: 12px; border-radius: 4px; border: 1px solid rgba(0,0,0,0.1); background-color: #433519; }
-  body.windows .alert.red { background-color: #442726; border-color: rgba(0,0,0,0.1); }
-  body.windows .alert > svg { display: none; }
-  body.windows .sev { display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; flex-shrink: 0; background-color: #FCE100; color: #000000; font-size: 11px; line-height: 11px; font-weight: 700; }
-  body.windows .alert.red .sev { background-color: #FF99A4; }
-  body.windows .sev svg { width: 10px; height: 10px; fill: none; stroke: #000000; stroke-width: 3px; stroke-linecap: round; }
-  body.windows .alert .txt { gap: 4px; }
+  /* Alerts: the same card, Windows 11 sizes (coins 6, buttons coins 4). */
+  body.windows .alert { margin: 2px 4px 6px; border-radius: 6px; }
   body.windows .alert .t { font-size: 14px; line-height: 20px; }
-  body.windows .alert .p { font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
-  body.windows .alert .d { white-space: normal; font-size: 14px; line-height: 20px; color: rgba(255,255,255,0.9); }
-  body.windows .alert .btns { gap: 8px; margin-top: 6px; }
-  body.windows .mini { height: 32px; padding: 0 11px; border-radius: 4px; font-size: 14px; color: #FFFFFF; }
-  body.windows .mini.solid { font-weight: 400; background-color: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.07); }
-  body.windows .mini:hover { background-color: rgba(255,255,255,0.08); }
+  body.windows .alert .subj { border-radius: 4px; }
+  body.windows .alert .n { font-size: 13px; }
+  body.windows .alert .p { font-size: 12px; }
+  body.windows .alert .d { font-size: 12px; color: rgba(255,255,255,0.72); }
+  body.windows .mini { height: 28px; padding: 0 12px; border-radius: 4px; font-size: 13px; font-weight: 400; color: rgba(255,255,255,0.85); }
+  body.windows .mini.solid { background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.08); color: #FFFFFF; }
+  body.windows .mini:hover { background-color: rgba(255,255,255,0.18); }
   body.windows .submenu { width: 240px; padding: 2px 0; right: 4px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background-color: #2C2C2C; box-shadow: 0 8px 16px rgba(0,0,0,0.37); }
 </style>
 </head>
@@ -339,7 +342,7 @@
         // Caramel ne connaît pas encore le nombre d'éléments à scanner : bibliothèque + barre indéterminée.
         head = { color: 'orange', pill: 'Scanning', sub: s.phase.library + (s.phase.total > 1 ? ' · ' + s.phase.index + ' of ' + s.phase.total : ''), extra: '<div class="scanbar"><i></i></div>' };
       } else if (offline) {
-        head = { color: 'orange', pill: 'Offline', sub: (mac ? 'This Mac' : 'This PC') + ' is offline' };
+        head = { color: 'amber', pill: 'Offline', sub: (mac ? 'This Mac' : 'This PC') + ' is offline' };
       } else if (missing.length) {
         head = { color: 'red', pill: missing.length === 1 ? '1 problem' : missing.length + ' problems', sub: items };
       } else {
@@ -368,13 +371,17 @@
       }
 
       if (offline) {
-        h.push('<div class="alert">' + svg('wifioff') + '<span class="sev">!</span><div class="txt"><div class="t">Friends can’t reach Caramel</div><div class="d">No internet connection. You can still watch on ' + here + '. Caramel reconnects by itself.</div></div></div>');
+        h.push('<div class="alert warn"><div class="ah"><span class="ico">' + svg('wifioff') + '</span><div class="t">Friends can’t reach Caramel</div></div>' +
+          '<div class="d">No internet connection. You can still watch on ' + here + '. Caramel reconnects by itself.</div></div>');
       }
-      missing.forEach((m) => {
-        h.push('<div class="alert red">' + svg('drive') + '<span class="sev">' + svg('x') + '</span><div class="txt"><div class="t">' + esc(m.library) + ' folder not found</div><div class="p mono">' + esc(m.path) + '</div>' +
-          '<div class="d">Plug the drive back in. Your ' + esc(m.library.toLowerCase()) + ' stay in Caramel meanwhile.</div>' +
-          '<div class="btns"><button class="mini solid" data-act="open_path" data-arg="/settings">Locate Folder…</button><button class="mini" data-act="refresh">Retry</button></div></div></div>');
-      });
+      if (missing.length) {
+        // One card for every missing folder: same problem, same fix.
+        const rows = missing.map((m) => '<div><div class="n">' + esc(m.library) + '</div><div class="p mono">' + esc(m.path) + '</div></div>').join('');
+        h.push('<div class="alert"><div class="ah"><span class="ico">' + svg('drive') + '</span><div class="t">' + (missing.length === 1 ? 'Folder not found' : missing.length + ' folders not found') + '</div></div>' +
+          '<div class="subj">' + rows + '</div>' +
+          '<div class="d">Plug the drive back in. Your titles stay in Caramel meanwhile.</div>' +
+          '<div class="btns"><button class="mini solid" data-act="open_path" data-arg="/settings">Locate Folder…</button><button class="mini" data-act="refresh">Retry</button></div></div>');
+      }
 
       // Addresses
       h.push('<div class="sep"></div>');

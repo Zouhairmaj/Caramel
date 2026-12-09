@@ -35,6 +35,7 @@ import {
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
+import { AlertCard } from '@/components/AlertCard';
 import { CaramelIcon } from '@/components/BrandMarks';
 import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 
@@ -580,7 +581,9 @@ export function SettingsPage() {
                         )}
                       </div>
                       {tmdbError && (
-                        <p className="mt-2 text-[12px] text-[#FF6B5E]">{tmdbError}</p>
+                        <AlertCard icon={KeyRound} title="TMDB key not saved" className="mt-3">
+                          {tmdbError}
+                        </AlertCard>
                       )}
                     </form>
 
@@ -595,9 +598,9 @@ export function SettingsPage() {
                             : 'Posters, descriptions, cast and ratings. Turn off and Caramel never contacts TMDB: only the .nfo files and pictures next to your films are used. Skip-intro lookups have their own switch below.'}
                         </p>
                         {setTmdbEnabled.isError && (
-                          <p role="alert" className="mt-1 text-[12.5px] text-red-400">
-                            Could not change this setting. Try again.
-                          </p>
+                          <AlertCard icon={AlertCircle} title="Setting not changed" className="mt-2">
+                            The server didn’t answer. Try again.
+                          </AlertCard>
                         )}
                       </div>
                       {canToggleTmdb ? (

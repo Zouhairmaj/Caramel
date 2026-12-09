@@ -105,6 +105,14 @@ enum Palette {
     static let greenText = Color(red: 0x3F / 255, green: 0xA8 / 255, blue: 0x66 / 255)
     static let red = Color(red: 0xFF / 255, green: 0x6B / 255, blue: 0x5E / 255)
     static let redText = Color(red: 0xE5 / 255, green: 0x4B / 255, blue: 0x3F / 255)
+    /// Warnings (offline): amber, so the brand orange never reads as a problem.
+    static let amber = Color(red: 0xF5 / 255, green: 0xB5 / 255, blue: 0x47 / 255)
+    /// Light amber on the dark menu, deep amber on the light one.
+    static let amberText = Color(NSColor(name: nil) { a in
+        a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(red: 0xFF / 255, green: 0xC9 / 255, blue: 0x70 / 255, alpha: 1)
+            : NSColor(red: 0xB0 / 255, green: 0x74 / 255, blue: 0x10 / 255, alpha: 1)
+    })
     static let secondary = Color.secondary
     /// Dark Caramel orange of the avatar palette (CAR-206), if the server sends no colour.
     static let avatarFallback = Color(red: 0xC4 / 255, green: 0x4B / 255, blue: 0x0E / 255)
@@ -206,7 +214,7 @@ struct HeaderView: View {
                 let sub = u.stage == "downloading" ? "\(u.version) · \(u.percent)%" : u.version
                 return ("Updating", sub, Palette.accent, Palette.accentText)
             }
-            if s.offline { return ("Offline", "This Mac is offline", Palette.accent, Palette.accentText) }
+            if s.offline { return ("Offline", "This Mac is offline", Palette.amber, Palette.amberText) }
             let n = s.missing_folders.count
             if n > 0 { return (n == 1 ? "1 problem" : "\(n) problems", items, Palette.red, Palette.redText) }
             return ("Live", items, Palette.green, Palette.greenText)
@@ -360,24 +368,103 @@ struct WelcomeView: View {
     }
 }
 
-// MARK: - Alerts: offline (27.7) and missing folder (27.8)
+// MARK: - Alerts: one card for every problem (Kite page « Alertes », 9/12)
 
-struct AlertView: View {
+/// How serious an alert is: its colour, and nothing else.
+enum AlertLevel {
+    case error, warning
+
+    var color: Color { self == .error ? Palette.red : Palette.amber }
+
+    /// Icon colour: light on the dark menu, deep enough to read on the light one.
+    func iconColor(_ scheme: ColorScheme) -> Color {
+        switch (self, scheme) {
+        case (.error, .dark): return Color(red: 0xFF / 255, green: 0x8A / 255, blue: 0x80 / 255)
+        case (.error, _): return Palette.redText
+        case (.warning, _): return Palette.amberText
+        }
+    }
+}
+
+/// A button drawn in an alert card: its words and what it does.
+struct AlertButton {
     let title: String
-    let path: String?
+    let run: () -> Void
+}
+
+/// A framed card, everything on the left: a round icon and a short title, the subjects
+/// (a library name over its path) in a dark block, one sentence, then at most two
+/// buttons, the main one on the left and the other on the right.
+struct AlertCard: View {
+    let level: AlertLevel
+    let icon: String
+    /// Used when this macOS has no `icon` symbol.
+    var fallback = "exclamationmark.triangle"
+    let title: String
+    var subjects: [MissingFolder] = []
     let detail: String
-    let color: Color
+    var primary: AlertButton? = nil
+    var secondary: AlertButton? = nil
+    @Environment(\.colorScheme) var scheme
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(color)
-            if let path = path {
-                Text(path).font(.system(size: 11, design: .monospaced)).foregroundColor(Palette.secondary)
-                    .lineLimit(1).truncationMode(.middle)
+        let dark = scheme == .dark
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Image(nsImage: symbol(icon, or: fallback)).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 12, height: 12)
+                    .foregroundColor(level.iconColor(scheme))
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(level.color.opacity(0.24)))
+                Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            }
+            if !subjects.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(subjects.enumerated()), id: \.offset) { i, m in
+                        if i > 0 { Divider().opacity(0.5) }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(m.library).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                            Text(m.path).font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(Palette.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.black.opacity(dark ? 0.22 : 0.06)))
             }
             Text(detail).font(.system(size: 11)).foregroundColor(Palette.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+            if primary != nil || secondary != nil {
+                HStack(spacing: 8) {
+                    if let p = primary { button(p, main: true) }
+                    Spacer(minLength: 0)
+                    if let s = secondary { button(s, main: false) }
+                }
+            }
         }
-        .menuRow()
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(level.color.opacity(0.13)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(level.color.opacity(0.6), lineWidth: 1))
+        // Same edges on both sides, lined up with the update card.
+        .padding(.leading, leading - 7).padding(.trailing, trailing - 7).padding(.vertical, 3)
+        .frame(minWidth: rowWidth, maxWidth: .infinity, alignment: .leading)
+    }
+
+    func button(_ b: AlertButton, main: Bool) -> some View {
+        Button(action: b.run) {
+            Text(b.title).font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                .foregroundColor(main ? .primary : Palette.secondary)
+                .padding(.horizontal, 12).frame(height: 24)
+                .background(Capsule().fill(main ? Color.primary.opacity(scheme == .dark ? 0.18 : 0.1) : Color.clear))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }
 
@@ -419,8 +506,10 @@ struct AddressView: View {
     }
 }
 
-func symbol(_ name: String) -> NSImage {
-    NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage()
+func symbol(_ name: String, or fallback: String? = nil) -> NSImage {
+    NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        ?? fallback.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+        ?? NSImage()
 }
 
 // MARK: - Now Playing: avatar, « User · Title · S1 E4 », progress bar
@@ -550,6 +639,12 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
         json.withCString { handler?($0) }
     }
 
+    /// A button drawn inside the menu: close the menu like a native line, then act.
+    func run(_ action: [String: String]) {
+        menu.cancelTracking()
+        send(action)
+    }
+
     @objc func menuAction(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? [String: String] else { return }
         send(action)
@@ -666,20 +761,20 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             }
 
             if s.offline {
-                items.append(hosted(AlertView(
-                    title: "Friends can’t reach Caramel", path: nil,
-                    detail: "No internet connection. You can still watch on this Mac. Caramel reconnects by itself.",
-                    color: Palette.accentText)))
-            }
-            for m in s.missing_folders {
-                items.append(hosted(AlertView(
-                    title: "\(m.library) folder not found", path: m.path,
-                    detail: "Plug the drive back in. Your \(m.library.lowercased()) stay in Caramel meanwhile.",
-                    color: Palette.redText)))
+                items.append(hosted(AlertCard(
+                    level: .warning, icon: "wifi.slash", title: "Friends can’t reach Caramel",
+                    detail: "No internet connection. You can still watch on this Mac. Caramel reconnects by itself.")))
             }
             if !s.missing_folders.isEmpty {
-                items.append(action("Locate Folder…", settings))
-                items.append(action("Retry", ["action": "refresh"]))
+                // One card for every missing folder: same problem, same fix.
+                let n = s.missing_folders.count
+                items.append(hosted(AlertCard(
+                    level: .error, icon: "externaldrive.badge.xmark", fallback: "externaldrive",
+                    title: n == 1 ? "Folder not found" : "\(n) folders not found",
+                    subjects: s.missing_folders,
+                    detail: "Plug the drive back in. Your titles stay in Caramel meanwhile.",
+                    primary: AlertButton(title: "Locate Folder…") { [weak self] in self?.run(settings) },
+                    secondary: AlertButton(title: "Retry") { [weak self] in self?.run(["action": "refresh"]) })))
             }
 
             sep()
