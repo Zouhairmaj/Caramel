@@ -429,7 +429,8 @@ impl FrameTransform for Hdr10PlusToDvTransform {
         let nalu = self.rpu_nalu(level1, scene_cut)?;
 
         // The RPU is the last NAL unit of the access unit; everything before is untouched.
-        payload.reserve(self.nal_length_size + nalu.len());
+        // Exactly the room needed: the sample stays in memory until its segment is written.
+        payload.reserve_exact(self.nal_length_size + nalu.len());
         write_nal_length(&mut payload, nalu.len(), self.nal_length_size)?;
         payload.extend_from_slice(&nalu);
         Ok(payload)

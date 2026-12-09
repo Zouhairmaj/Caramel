@@ -570,6 +570,7 @@ dependencies = [
  "fast_image_resize",
  "filmcraft-ac3",
  "flate2",
+ "futures-core",
  "http-body-util",
  "image",
  "libpgs",
