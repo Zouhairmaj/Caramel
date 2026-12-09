@@ -373,6 +373,8 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
     let Some(last) = last_slot(duration_seconds) else {
         return;
     };
+    // Another film than the last one scrubbed: the moment the disk cache grows.
+    let new_film;
     {
         let mut target = state
             .trickplay_warm_target
@@ -387,7 +389,9 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
                 return;
             }
             t.running = true;
+            new_film = false;
         } else {
+            new_film = true;
             *target = Some(WarmTarget {
                 file_id: source.file_id,
                 modified_secs: source.modified_secs,
@@ -401,6 +405,9 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
     let source = source.clone();
     tokio::spawn(async move {
         remove_stale_sets(&state.data_dir, &source).await;
+        if new_film {
+            forget_removed_files(&state.db, &state.data_dir).await;
+        }
         let prune_dir = state.data_dir.clone();
         let keep_id = source.file_id;
         let _ = tokio::task::spawn_blocking(move || {
@@ -550,6 +557,58 @@ fn write_slot_blocking(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// Deletes the thumbnails of files no longer in any library (CAR-97): the size cap alone
+/// would keep them until newer films push them out. Called when another film than the last
+/// one starts warming (the moment the cache grows) and once at startup. Directories whose
+/// name is not a file id are left alone. A directory created for a file indexed during the
+/// call may go too: it is written again on the next request.
+pub async fn forget_removed_files(db: &caramel_db::Database, data_dir: &Path) {
+    let root = data_dir.join("cache").join("trickplay");
+    if !root.is_dir() {
+        return;
+    }
+    let known = match db.list_media_file_ids().await {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::debug!(error = %err, "trickplay cleanup: cannot list media files");
+            return;
+        }
+    };
+    if let Ok(removed @ 1..) =
+        tokio::task::spawn_blocking(move || remove_unknown_file_dirs(&root, &known)).await
+    {
+        tracing::debug!(
+            removed,
+            "trickplay cleanup: thumbnails of removed files deleted"
+        );
+    }
+}
+
+/// Removes the directories of `root` named after a file id that is not in `known`.
+/// Returns how many were removed.
+fn remove_unknown_file_dirs(root: &Path, known: &std::collections::HashSet<Uuid>) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Uuid::parse_str(name).ok())
+        else {
+            continue;
+        };
+        if known.contains(&id) || !entry.path().is_dir() {
+            continue;
+        }
+        if std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Evicts oldest film directories under `<data_dir>/cache/trickplay/` until total disk usage
 /// is at or below `max_bytes`. Never evicts `keep_file_id` (the currently active film).
 fn prune_trickplay_disk_cache(data_dir: &Path, max_bytes: u64, keep_file_id: Option<Uuid>) {
@@ -664,6 +723,27 @@ mod tests {
         assert_eq!(clamp_slot(999_999_999_000, None), MAX_UNKNOWN_DURATION_SLOT);
         assert_eq!(clamp_slot(25_000, None), 2);
         assert_eq!(clamp_slot(999_999_999_000, Some(120.0)), 12);
+    }
+
+    #[test]
+    fn thumbnails_of_removed_files_are_deleted_and_others_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let kept = Uuid::new_v4();
+        let removed = Uuid::new_v4();
+        for id in [kept, removed] {
+            let set = root.join(id.to_string()).join("1700000000_w320");
+            std::fs::create_dir_all(&set).unwrap();
+            std::fs::write(set.join("0.jpg"), b"jpg").unwrap();
+        }
+        std::fs::create_dir_all(root.join("not-a-file-id")).unwrap();
+        let known: std::collections::HashSet<Uuid> = [kept].into_iter().collect();
+
+        assert_eq!(remove_unknown_file_dirs(root, &known), 1);
+        assert!(root.join(kept.to_string()).is_dir());
+        assert!(!root.join(removed.to_string()).exists());
+        assert!(root.join("not-a-file-id").is_dir());
+        assert_eq!(remove_unknown_file_dirs(root, &known), 0);
     }
 
     #[test]
