@@ -18,6 +18,7 @@ import type {
   SessionUser,
   SkipSegment,
   SubtitleCue,
+  UpdateSettings,
   VideoCount,
 } from './types';
 
@@ -824,6 +825,17 @@ export const caramelApi = {
     return await fetchJson<MetadataSettings>('/settings/metadata', {
       method: 'PUT',
       body: JSON.stringify({ onlineSkipTimes: enabled }),
+    });
+  },
+
+  async getUpdateSettings(): Promise<UpdateSettings> {
+    return await fetchJson<UpdateSettings>('/settings/updates');
+  },
+
+  async setReceiveBetaUpdates(enabled: boolean): Promise<UpdateSettings> {
+    return await fetchJson<UpdateSettings>('/settings/updates', {
+      method: 'PUT',
+      body: JSON.stringify({ receiveBetaUpdates: enabled }),
     });
   },
 

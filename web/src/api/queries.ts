@@ -29,6 +29,7 @@ export const queryKeys = {
   homeDiscover: ['media', 'home-discover'] as const,
   libraries: ['libraries'] as const,
   metadataSettings: ['settings', 'metadata'] as const,
+  updateSettings: ['settings', 'updates'] as const,
   users: ['users'] as const,
 };
 
@@ -291,6 +292,28 @@ export function useMediaSegments(id: string | undefined, enabled = true) {
     queryFn: () => caramelApi.getMediaSegments(id ?? ''),
     enabled: enabled && Boolean(id),
     staleTime: 10 * 60_000,
+  });
+}
+
+/** « Receive Beta Updates » of the desktop app; `available` is false on a NAS. */
+export function useUpdateSettings(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.updateSettings,
+    queryFn: () => caramelApi.getUpdateSettings(),
+    staleTime: 30_000,
+    enabled,
+    // An older server has no such route: nothing to show, nothing to retry.
+    retry: false,
+  });
+}
+
+export function useSetReceiveBetaUpdates() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => caramelApi.setReceiveBetaUpdates(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.updateSettings, data);
+    },
   });
 }
 
