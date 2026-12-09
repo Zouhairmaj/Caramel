@@ -106,6 +106,8 @@ enum Palette {
     static let red = Color(red: 0xFF / 255, green: 0x6B / 255, blue: 0x5E / 255)
     static let redText = Color(red: 0xE5 / 255, green: 0x4B / 255, blue: 0x3F / 255)
     static let secondary = Color.secondary
+    /// Dark Caramel orange of the avatar palette (CAR-206), if the server sends no colour.
+    static let avatarFallback = Color(red: 0xC4 / 255, green: 0x4B / 255, blue: 0x0E / 255)
 
     /// `#RRGGBB` → colour; `nil` for anything else.
     static func hex(_ s: String) -> Color? {
@@ -434,7 +436,7 @@ struct PlayingView: View {
                     .font(.system(size: 13, weight: .bold)).foregroundColor(.white)
                     .frame(width: 28, height: 28)
                     // One solid colour per account, white initial (CAR-206, Kite « Avatar »).
-                    .background(Circle().fill(Palette.hex(p.color) ?? Palette.accent))
+                    .background(Circle().fill(Palette.hex(p.color) ?? Palette.avatarFallback))
                 VStack(alignment: .leading, spacing: 5) {
                     Text([p.user, p.title, p.subtitle].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.system(size: 13)).lineLimit(1).truncationMode(.tail)

@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(s.icon(), TrayIconKind::Running);
         s.now_playing.push(NowPlaying {
             user: "Sarah".into(),
-            color: "#E25B13".into(),
+            color: "#C44B0E".into(),
             title: "Dune".into(),
             subtitle: String::new(),
             percent: 40,

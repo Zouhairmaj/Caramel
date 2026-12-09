@@ -6,7 +6,7 @@
  * app, the menu bar and the Windows panel agree. Both test the same examples.
  */
 export const AVATAR_COLORS = [
-  '#E25B13', // Caramel orange
+  '#C44B0E', // dark Caramel orange (#E25B13 gives white text only 3.7:1)
   '#0E7C72', // teal
   '#6E56CF', // violet
   '#2F6FDE', // blue

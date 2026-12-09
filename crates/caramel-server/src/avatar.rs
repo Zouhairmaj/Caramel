@@ -5,10 +5,10 @@
 //! app agree without storing anything. `web/src/lib/avatar.ts` computes the same thing: keep
 //! [`AVATAR_COLORS`] and the hash in step with it (both test the same examples).
 
-/// Solid avatar fills. Each one keeps a white bold initial readable (contrast 3.6:1 for the
-/// Caramel orange, 4.2:1 or more for the others).
+/// Solid avatar fills. Each one keeps a white bold initial readable (contrast 4.2:1 or more).
+/// The orange is a darker Caramel orange (#E25B13 gives only 3.7:1).
 pub const AVATAR_COLORS: [&str; 8] = [
-    "#E25B13", // Caramel orange
+    "#C44B0E", // dark Caramel orange
     "#0E7C72", // teal
     "#6E56CF", // violet
     "#2F6FDE", // blue
@@ -63,6 +63,6 @@ mod tests {
     }
 
     const EXPECTED: [&str; 8] = [
-        "#2E8540", "#E25B13", "#5B6B7F", "#C2367A", "#C2367A", "#2E8540", "#2E8540", "#6E56CF",
+        "#2E8540", "#C44B0E", "#5B6B7F", "#C2367A", "#C2367A", "#2E8540", "#2E8540", "#6E56CF",
     ];
 }

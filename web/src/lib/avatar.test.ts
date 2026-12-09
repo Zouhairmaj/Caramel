@@ -10,7 +10,7 @@ describe('avatarColor', () => {
   it('matches the server', () => {
     expect(['zouhair', 'sara', 'mehdi', 'admin', 'a', '', '\uFEFFsara', 'Zoé'].map(avatarColor)).toEqual([
       '#2E8540',
-      '#E25B13',
+      '#C44B0E',
       '#5B6B7F',
       '#C2367A',
       '#C2367A',

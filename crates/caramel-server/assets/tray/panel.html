@@ -57,7 +57,7 @@
   .copy.done svg { stroke: #5BC883; }
   /* Now playing */
   .play { display: flex; align-items: center; gap: 10px; padding: 5px 10px; }
-  .avatar { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex-shrink: 0; color: #FFFFFF; background-color: #E25B13; }
+  .avatar { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex-shrink: 0; color: #FFFFFF; background-color: #C44B0E; }
   .play .txt { display: flex; flex-direction: column; gap: 3px; flex-grow: 1; min-width: 0; }
   .play .t { white-space: nowrap; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
   .play .s { white-space: nowrap; font-size: 11px; color: rgba(255,255,255,0.5); overflow: hidden; text-overflow: ellipsis; }
@@ -394,7 +394,7 @@
             const title = esc(p.user) + ' · ' + esc(p.title) + (p.subtitle ? ' · ' + esc(p.subtitle) : '');
             const pct = Math.max(0, Math.min(100, p.percent));
             // One solid colour per account (CAR-206), checked before it goes into the style.
-            const fill = /^#[0-9A-Fa-f]{6}$/.test(p.color || '') ? p.color : '#E25B13';
+            const fill = /^#[0-9A-Fa-f]{6}$/.test(p.color || '') ? p.color : '#C44B0E';
             h.push('<div class="play"><div class="avatar" style="background-color:' + fill + '">' + esc(initial) + '</div><div class="txt"><div class="t">' + title + '</div>' +
               '<div class="pbar"><i style="width:' + pct + '%"></i></div></div></div>');
           });
