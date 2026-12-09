@@ -100,7 +100,7 @@ The `.spk` files (ARMv8 and x86_64) are also attached to each [GitHub release](h
 
 ### Mac
 
-1. Download `caramel-<version>-macos-universal.zip` from the latest [GitHub release](https://github.com/Zouhairmaj/caramel/releases) and move **Caramel.app** to Applications.
+1. Download `Caramel-<version>-macos-universal.zip` from the latest [GitHub release](https://github.com/Zouhairmaj/caramel/releases) and move **Caramel.app** to Applications.
 2. The app is not signed by Apple yet: the first time, macOS blocks it. Open **System Settings → Privacy & Security** and click **Open Anyway**.
 
 After that, updates install from the Caramel menu in one click.
