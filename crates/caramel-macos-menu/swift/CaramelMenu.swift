@@ -599,7 +599,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
         item.representedObject = act
         item.isEnabled = enabled && act != nil
         if let right = right, !right.isEmpty {
-            // « Friends & Family…   1 account »: native trailing text, on the right edge.
+            // « Check for Updates…   0.4.0 »: native trailing text, on the right edge.
             if #available(macOS 14.0, *) {
                 item.badge = NSMenuItemBadge(string: right)
             } else {
@@ -639,7 +639,6 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             sep()
             items.append(action("Open Caramel", open, key: "o", enabled: false))
             items.append(action("Scan Libraries", nil))
-            items.append(action("Friends & Family…", nil))
             sep()
             items.append(action("Show Logs", ["action": "show_logs"], right: kind == "stopped" ? "See why" : nil))
             // Settings is a page of the web UI: nothing answers while the server is down.
@@ -712,8 +711,6 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
                 scan.submenu = sub
             }
             items.append(scan)
-            items.append(action("Friends & Family…", ["action": "open_path", "path": "/settings"],
-                                right: s.users == 1 ? "1 account" : "\(s.users.grouped()) accounts"))
             sep()
             items.append(action("Show Logs", ["action": "show_logs"]))
             if let u = s.update, updating {
