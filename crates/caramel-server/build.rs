@@ -22,6 +22,8 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/swift");
     }
 
+    windows_icon(&manifest_dir);
+
     if !index_html.exists() {
         fs::create_dir_all(&dist_dir).expect("failed to create placeholder web/dist directory");
         fs::write(
@@ -42,3 +44,20 @@ fn main() {
         .expect("failed to write placeholder web/dist/index.html");
     }
 }
+
+/// Embed the app icon (Explorer, taskbar, Alt+Tab) in caramel.exe.
+#[cfg(windows)]
+fn windows_icon(manifest_dir: &std::path::Path) {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let ico = manifest_dir.join("../../packaging/windows/caramel.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon(&ico.to_string_lossy());
+    res.compile()
+        .expect("failed to embed packaging/windows/caramel.ico in caramel.exe");
+}
+
+#[cfg(not(windows))]
+fn windows_icon(_manifest_dir: &std::path::Path) {}

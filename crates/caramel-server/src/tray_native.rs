@@ -1032,6 +1032,7 @@ async fn snapshot(db: &Database, listen_addr: std::net::SocketAddr) -> Snapshot 
                 p.episode_number,
             ),
             percent: percent(p.position_seconds, p.duration_seconds),
+            color: crate::avatar::avatar_color(&p.username).to_owned(),
             user: p.user_name,
             title: p.title,
         })
