@@ -428,8 +428,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             // Items enriched before vote counts were stored get theirs on the next scan, so
             // the hero can say « 8.2 on TMDB · 29.7K votes ».
             if needs_rating_votes(&item)
-                && let Some(fresh) = db.get_media_item(item.id).await.ok().flatten()
-                && backfill_rating_votes(db, &resolver, library, fresh, &mut tmdb_reachable).await
+                && backfill_rating_votes(db, &resolver, library, &item, &mut tmdb_reachable).await
             {
                 voted_count += 1;
             }
@@ -981,7 +980,7 @@ async fn backfill_rating_votes(
     db: &Database,
     resolver: &MetadataResolver,
     library: &Library,
-    mut item: MediaItem,
+    item: &MediaItem,
     tmdb_reachable: &mut bool,
 ) -> bool {
     let Some(tmdb_id) = item.tmdb_id else {
@@ -993,7 +992,7 @@ async fn backfill_rating_votes(
             .await
             .ok()
             .and_then(|files| files.first().map(|f| (true, PathBuf::from(&f.path)))),
-        MediaKind::Series => locate_series_dir(db, library, &item)
+        MediaKind::Series => locate_series_dir(db, library, item)
             .await
             .map(|dir| (false, dir)),
         MediaKind::Season | MediaKind::Episode => return false,
@@ -1051,15 +1050,65 @@ async fn backfill_rating_votes(
         record_negative_cache(item.id, NegativeCacheKind::RatingVotes);
         return false;
     };
-    item.rating = Some(rating);
-    item.rating_votes = Some(votes);
-    item.updated_at = Utc::now();
-    match db.upsert_media_item(&item).await {
+    match db.set_tmdb_rating(item.id, rating, votes).await {
         Ok(()) => true,
         Err(err) => {
             warn!(media_id = %item.id, error = %err, "failed to save vote count");
             false
         }
+    }
+}
+
+/// At startup: fetch the TMDB vote count of every title enriched before vote counts were
+/// stored, so an update shows « on TMDB · N votes » without waiting for the next scan.
+/// Stops at the first TMDB failure; the next scan or start picks up the rest.
+pub async fn backfill_rating_votes_for_all_libraries(db: &Database, data_dir: &Path) {
+    if !tmdb_enabled(data_dir) || !is_tmdb_configured(data_dir) {
+        return;
+    }
+    let Ok(libraries) = db.list_libraries().await else {
+        return;
+    };
+    let mut resolver = None;
+    let mut tmdb_reachable = true;
+    let mut added = 0usize;
+    for library in libraries {
+        let items = match db.list_library_top_level_items(library.id).await {
+            Ok(list) => list,
+            Err(err) => {
+                warn!(library = %library.name, error = %err, "failed to list titles for the vote count backfill");
+                continue;
+            }
+        };
+        for item in items.iter().filter(|i| needs_rating_votes(i)) {
+            if resolver.is_none() {
+                match build_metadata_resolver(data_dir) {
+                    Ok(r) => resolver = Some(r),
+                    Err(err) => {
+                        warn!(
+                            error = %redact_secrets(&err.to_string()),
+                            "failed to initialize MetadataResolver; skipping the vote count backfill"
+                        );
+                        return;
+                    }
+                }
+            }
+            let Some(resolver) = resolver.as_ref() else {
+                return;
+            };
+            if backfill_rating_votes(db, resolver, &library, item, &mut tmdb_reachable).await {
+                added += 1;
+            }
+            if !tmdb_reachable {
+                break;
+            }
+        }
+        if !tmdb_reachable {
+            break;
+        }
+    }
+    if added > 0 {
+        info!(rating_votes_added = added, "vote count backfill complete");
     }
 }
 
@@ -1603,6 +1652,56 @@ mod tests {
         };
         assert!(has_existing_metadata(&artwork_only, false));
         assert!(!has_existing_metadata(&artwork_only, true));
+    }
+
+    #[test]
+    fn only_tmdb_matched_titles_with_a_score_and_no_votes_need_a_vote_count() {
+        let now = Utc::now();
+        let base = MediaItem {
+            id: Uuid::new_v4(),
+            library_id: Uuid::new_v4(),
+            parent_id: None,
+            kind: MediaKind::Series,
+            title: "Spider-Noir".to_owned(),
+            sort_title: "Spider-Noir".to_owned(),
+            original_title: None,
+            year: Some(2026),
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: Some(8.267),
+            rating_votes: None,
+            tmdb_id: Some(1),
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: now,
+            updated_at: now,
+        };
+        assert!(needs_rating_votes(&base));
+        assert!(!needs_rating_votes(&MediaItem {
+            rating_votes: Some(120),
+            ..base.clone()
+        }));
+        assert!(!needs_rating_votes(&MediaItem {
+            rating: None,
+            ..base.clone()
+        }));
+        assert!(!needs_rating_votes(&MediaItem {
+            tmdb_id: None,
+            ..base.clone()
+        }));
+        assert!(!needs_rating_votes(&MediaItem {
+            kind: MediaKind::Episode,
+            ..base.clone()
+        }));
+        // A local .nfo score was already checked: not asked again until the cache expires.
+        record_negative_cache(base.id, NegativeCacheKind::RatingVotes);
+        assert!(!needs_rating_votes(&base));
     }
 
     #[test]
