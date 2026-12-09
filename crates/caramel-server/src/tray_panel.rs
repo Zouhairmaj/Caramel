@@ -68,6 +68,8 @@ impl PanelPhase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NowPlaying {
     pub user: String,
+    /// Avatar fill of this account, `#RRGGBB` (CAR-206, [`crate::avatar::avatar_color`]).
+    pub color: String,
     pub title: String,
     /// "Andor · S1 E4" for an episode, empty for a movie.
     pub subtitle: String,
@@ -571,6 +573,7 @@ mod tests {
         assert_eq!(s.icon(), TrayIconKind::Running);
         s.now_playing.push(NowPlaying {
             user: "Sarah".into(),
+            color: "#E25B13".into(),
             title: "Dune".into(),
             subtitle: String::new(),
             percent: 40,

@@ -20,6 +20,8 @@ use crate::Database;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivePlayback {
     pub user_name: String,
+    /// Login name, which picks the account's avatar colour (CAR-206).
+    pub username: String,
     pub title: String,
     /// Series name when the item is an episode.
     pub series_title: Option<String>,
@@ -2359,6 +2361,7 @@ impl Database {
             r#"
             SELECT
                 u.display_name AS user_name,
+                u.username AS username,
                 m.title AS title,
                 CASE
                     WHEN gp.kind = 'series' THEN gp.title
@@ -2388,6 +2391,7 @@ impl Database {
             .map(|row| {
                 Ok(ActivePlayback {
                     user_name: row.try_get("user_name").map_err(map_sqlx_err)?,
+                    username: row.try_get("username").map_err(map_sqlx_err)?,
                     title: row.try_get("title").map_err(map_sqlx_err)?,
                     series_title: row.try_get("series_title").map_err(map_sqlx_err)?,
                     season_number: row.try_get("season_number").map_err(map_sqlx_err)?,

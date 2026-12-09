@@ -23,6 +23,8 @@ struct Phase: Decodable, Equatable {
 
 struct NowPlaying: Decodable, Equatable, Identifiable {
     var user: String
+    /// Avatar fill of this account, `#RRGGBB` (CAR-206).
+    var color: String
     var title: String
     var subtitle: String
     var percent: Int
@@ -104,6 +106,14 @@ enum Palette {
     static let red = Color(red: 0xFF / 255, green: 0x6B / 255, blue: 0x5E / 255)
     static let redText = Color(red: 0xE5 / 255, green: 0x4B / 255, blue: 0x3F / 255)
     static let secondary = Color.secondary
+
+    /// `#RRGGBB` → colour; `nil` for anything else.
+    static func hex(_ s: String) -> Color? {
+        guard s.count == 7, s.first == "#", let v = UInt32(s.dropFirst(), radix: 16) else { return nil }
+        return Color(red: Double((v >> 16) & 0xFF) / 255,
+                     green: Double((v >> 8) & 0xFF) / 255,
+                     blue: Double(v & 0xFF) / 255)
+    }
 }
 
 /// Minimum width of the drawn rows. They stretch to the menu's width, like native lines.
@@ -421,9 +431,10 @@ struct PlayingView: View {
         if let p = model.state.now_playing.first(where: { $0.id == id }) {
             HStack(spacing: 10) {
                 Text(String((p.user.trimmingCharacters(in: .whitespaces).first ?? "?")).uppercased())
-                    .font(.system(size: 12, weight: .semibold)).foregroundColor(Palette.accentText)
+                    .font(.system(size: 13, weight: .bold)).foregroundColor(.white)
                     .frame(width: 28, height: 28)
-                    .background(Circle().fill(Palette.accent.opacity(0.28)))
+                    // One solid colour per account, white initial (CAR-206, Kite « Avatar »).
+                    .background(Circle().fill(Palette.hex(p.color) ?? Palette.accent))
                 VStack(alignment: .leading, spacing: 5) {
                     Text([p.user, p.title, p.subtitle].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
