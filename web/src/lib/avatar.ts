@@ -16,11 +16,17 @@ export const AVATAR_COLORS = [
   '#8E5A2E', // brown
 ] as const;
 
-/** The avatar colour of `username` (case and surrounding spaces ignored), as `#RRGGBB`. */
+/**
+ * The avatar colour of `username` (ASCII case ignored), as `#RRGGBB`.
+ *
+ * 32-bit FNV-1a over the UTF-8 bytes with A–Z lowered, modulo the palette size. No trimming
+ * and no Unicode case folding: those differ between JavaScript and Rust (U+FEFF, `İ`…), and
+ * the onboarding admin name may hold any character, so both sides hash the bytes as stored.
+ */
 export function avatarColor(username: string): string {
-  // 32-bit FNV-1a over the lowercased UTF-8 bytes, modulo the palette size.
   let hash = 0x811c9dc5;
-  for (const byte of new TextEncoder().encode(username.trim().toLowerCase())) {
+  for (let byte of new TextEncoder().encode(username)) {
+    if (byte >= 0x41 && byte <= 0x5a) byte += 0x20;
     hash ^= byte;
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }

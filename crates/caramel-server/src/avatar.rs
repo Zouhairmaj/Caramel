@@ -18,13 +18,15 @@ pub const AVATAR_COLORS: [&str; 8] = [
     "#8E5A2E", // brown
 ];
 
-/// The avatar colour of `username` (case and surrounding spaces ignored), as `#RRGGBB`.
+/// The avatar colour of `username` (ASCII case ignored), as `#RRGGBB`.
 ///
-/// 32-bit FNV-1a over the lowercased UTF-8 bytes, modulo the palette size.
+/// 32-bit FNV-1a over the UTF-8 bytes with A–Z lowered, modulo the palette size. No trimming
+/// and no Unicode case folding: those differ between Rust and JavaScript (U+FEFF, `İ`…), and
+/// the onboarding admin name may hold any character, so both sides hash the bytes as stored.
 #[must_use]
 pub fn avatar_color(username: &str) -> &'static str {
     let mut hash: u32 = 0x811c_9dc5;
-    for byte in username.trim().to_lowercase().bytes() {
+    for byte in username.bytes().map(|b| b.to_ascii_lowercase()) {
         hash ^= u32::from(byte);
         hash = hash.wrapping_mul(0x0100_0193);
     }
@@ -37,21 +39,30 @@ mod tests {
 
     #[test]
     fn same_account_same_colour() {
-        assert_eq!(avatar_color("Zouhair"), avatar_color(" zouhair "));
+        assert_eq!(avatar_color("Zouhair"), avatar_color("zouhair"));
         assert!(avatar_color("").starts_with('#'));
     }
 
     /// The same examples are checked in `web/src/lib/avatar.test.ts`.
     #[test]
     fn matches_the_web_app() {
-        let got: Vec<_> = ["zouhair", "sara", "mehdi", "admin", "a", ""]
-            .iter()
-            .map(|n| avatar_color(n))
-            .collect();
+        let got: Vec<_> = [
+            "zouhair",
+            "sara",
+            "mehdi",
+            "admin",
+            "a",
+            "",
+            "\u{FEFF}sara",
+            "Zoé",
+        ]
+        .iter()
+        .map(|n| avatar_color(n))
+        .collect();
         assert_eq!(got, EXPECTED);
     }
 
-    const EXPECTED: [&str; 6] = [
-        "#2E8540", "#E25B13", "#5B6B7F", "#C2367A", "#C2367A", "#2E8540",
+    const EXPECTED: [&str; 8] = [
+        "#2E8540", "#E25B13", "#5B6B7F", "#C2367A", "#C2367A", "#2E8540", "#2E8540", "#6E56CF",
     ];
 }
