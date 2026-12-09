@@ -197,9 +197,13 @@ pub async fn scan_library_with_progress(
         .await
         .map_err(|err| CaramelError::Internal(format!("scanner walk task panicked: {err}")))?;
 
+    let mut unmounted_inside = Vec::new();
     for mount in missing_mounts(library.id, &mounts) {
-        warn!(library_id = %library.id, path = %mount.display(), "disk inside the library is not mounted, its files are kept");
         walk_gaps.add(Some(&mount));
+        unmounted_inside.push(format!(
+            "disk inside the library is not mounted, its files are kept: {}",
+            mount.display()
+        ));
     }
 
     // A share that goes away during the walk looks like an empty folder (CAR-199): every
@@ -226,6 +230,10 @@ pub async fn scan_library_with_progress(
         errors: walk_errors,
         ..ScanReport::default()
     };
+    for msg in unmounted_inside {
+        warn!(library_id = %library.id, error = %msg);
+        report.errors.push(msg);
+    }
 
     // Subtitle files next to the video can appear or vanish without the video changing.
     let mut external_subtitles = db.list_library_external_subtitle_paths(library.id).await?;
