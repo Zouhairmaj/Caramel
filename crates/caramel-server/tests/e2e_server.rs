@@ -1266,3 +1266,105 @@ async fn series_page_describes_its_episode_files() {
     assert_eq!(episodes[0]["resolution"], json!("4K"));
     assert_eq!(episodes[1]["resolution"], json!("1080p"));
 }
+
+/// CAR-190: a library scan started from the web page must finish (files and metadata) even when
+/// the page goes away before the answer comes back. The scan used to run inside the request, so
+/// a reload dropped it halfway and the remaining titles kept no poster and no real title.
+#[tokio::test]
+async fn library_scan_finishes_when_the_client_goes_away() {
+    let db = Database::connect_in_memory().await.expect("in-memory DB");
+    let data_dir = TempDir::new().expect("temp data_dir");
+    let db_handle = db.clone();
+    let state = AppState::for_tests_with_data_dir(db, data_dir.path().to_path_buf());
+    let app = build_router(state);
+
+    let tmp_lib = TempDir::new().expect("create temp library dir");
+    let stem = "Lady.Snowblood.1973.REMASTERED.1080p.BluRay.x264";
+    fs::write(
+        tmp_lib.path().join(format!("{stem}.mkv")),
+        build_synthetic_mkv(5_820_000.0, 1920, 1080),
+    )
+    .expect("write synthetic MKV");
+    fs::write(
+        tmp_lib.path().join(format!("{stem}.nfo")),
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<movie>
+  <title>Lady Snowblood</title>
+  <plot>A woman trained from birth seeks revenge.</plot>
+  <year>1973</year>
+</movie>
+"#,
+    )
+    .expect("write local .nfo");
+
+    // Onboarding creates the library without scanning it.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/onboarding")
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    40000,
+                ))))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "username": "zouhair",
+                        "password": "super-secret-password",
+                        "libraryName": "Torrent NAS",
+                        "libraryType": "movie",
+                        "libraryPath": tmp_lib.path().to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let onboard_json = read_json(res.into_body()).await;
+    let token = onboard_json["token"].as_str().unwrap().to_owned();
+    let library_id: Uuid = onboard_json["library"]["id"].as_str().unwrap().parse().unwrap();
+
+    // Hold the library's scan lock so the scan is still waiting when the client leaves.
+    let lock = caramel_scanner::library_scan_lock(library_id);
+    let guard = lock.lock().await;
+    let request = app.clone().oneshot(
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/v1/libraries/{library_id}/scan"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    );
+    // The client goes away: the request future is dropped before it answers.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), request)
+            .await
+            .is_err(),
+        "the scan cannot answer while the lock is held"
+    );
+    drop(guard);
+
+    // The scan and the metadata step still run to the end.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let items = db_handle
+            .list_library_top_level_items(library_id)
+            .await
+            .expect("list items");
+        if let Some(item) = items.first()
+            && item.overview.is_some()
+        {
+            assert_eq!(item.title, "Lady Snowblood");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the scan stopped when the client went away"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
