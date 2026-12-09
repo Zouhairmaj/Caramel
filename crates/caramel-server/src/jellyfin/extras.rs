@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::auth::JellyfinUser;
 use super::dto::{TICKS_PER_SECOND, UserItemDataDto, jf_id, jf_kind};
-use super::items::{JfQuery, Params, requested_kinds};
+use super::items::{JfQuery, MAX_LIMIT, Params, requested_kinds};
 use super::{parse_id, server_id};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -749,7 +749,13 @@ pub async fn search_hints(
         .get("startindex")
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(0);
-    let limit = q.get("limit").and_then(|v| v.parse::<u32>().ok());
+    // Same ceiling as `/Items`, so a one-letter search without `Limit` stays bounded.
+    let max = u32::try_from(MAX_LIMIT).unwrap_or(u32::MAX);
+    let limit = Some(
+        q.get("limit")
+            .and_then(|v| v.parse::<u32>().ok())
+            .map_or(max, |l| l.min(max)),
+    );
     let found = state
         .db
         .search_media_fts_filtered(term, &kinds, None, start, limit)

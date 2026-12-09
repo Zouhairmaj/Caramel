@@ -21,7 +21,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 /// Hard cap on items returned by one query, whatever `Limit` asks for.
-const MAX_LIMIT: usize = 2_000;
+pub(crate) const MAX_LIMIT: usize = 2_000;
 
 /// Case-insensitive view over the query string (`ParentId`, `parentId`, …).
 #[derive(Debug, Default)]

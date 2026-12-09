@@ -364,11 +364,6 @@ fn row_to_watch_progress(row: &SqliteRow) -> CaramelResult<WatchProgress> {
     })
 }
 
-/// Sanitize a free-text user query into a safe FTS5 prefix MATCH expression.
-///
-/// Splits on any non-alphanumeric / non-underscore character (matching `unicode61`
-/// token boundaries such as hyphens and apostrophes) so inputs like `"Dune - Part Two"`
-/// or `"L'Homme"` never trigger FTS5 syntax errors or miss matches.
 /// `?first, ?first+1, …` for `count` bound kinds.
 fn fts_kind_placeholders(count: usize, first: usize) -> String {
     (0..count)
@@ -377,6 +372,11 @@ fn fts_kind_placeholders(count: usize, first: usize) -> String {
         .join(", ")
 }
 
+/// Sanitize a free-text user query into a safe FTS5 prefix MATCH expression.
+///
+/// Splits on any non-alphanumeric / non-underscore character (matching `unicode61`
+/// token boundaries such as hyphens and apostrophes) so inputs like `"Dune - Part Two"`
+/// or `"L'Homme"` never trigger FTS5 syntax errors or miss matches.
 fn build_fts5_query(raw: &str) -> Option<String> {
     let tokens: Vec<String> = raw
         .split(|c: char| !c.is_alphanumeric() && c != '_')
