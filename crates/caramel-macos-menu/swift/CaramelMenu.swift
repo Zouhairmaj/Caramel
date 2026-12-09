@@ -643,7 +643,9 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             let healthy = !s.offline && s.missing_folders.isEmpty
             let updating = s.update?.busy ?? false
             items.append(hosted(HeaderView(model: model, logo: logo)))
-            if s.update != nil && !updating && !s.offline {
+            // The card carries the only update bar: kept while it runs, also when the
+            // menu is opened again in the middle of it.
+            if s.update != nil && (updating || !s.offline) {
                 items.append(hosted(UpdateCard(
                     model: model,
                     onInstall: { [weak self] in self?.send(["action": "install_update"]) },

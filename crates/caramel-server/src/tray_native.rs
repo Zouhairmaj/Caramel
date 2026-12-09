@@ -432,7 +432,10 @@ pub fn run(
                     }
                 }
                 PanelAction::CancelUpdate => {
-                    updater.cancel();
+                    // Once the download is checked, the swap is not stopped half-way.
+                    if state.update.as_ref().is_some_and(UpdateView::cancellable) {
+                        updater.cancel();
+                    }
                 }
                 PanelAction::UpdateNotes => {
                     panel = None;
