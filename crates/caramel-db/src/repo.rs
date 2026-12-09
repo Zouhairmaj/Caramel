@@ -627,6 +627,77 @@ impl Database {
         rows.iter().map(row_to_media_item).collect()
     }
 
+    /// Date the titles of `library_id` by when their files arrived, as Jellyfin's
+    /// `DateCreated` does, instead of by the scan that first saw them.
+    ///
+    /// `files` pairs a file path with its arrival date. A movie or episode takes the
+    /// earliest date of its files (a date only ever moves back, so a new version of a film
+    /// does not make it new again). A season, then a series, takes the latest date of its
+    /// children, so a new episode brings its series back to the top of « recently added ».
+    /// Only rows whose date changes are written, so an unchanged library leaves the
+    /// catalog version (and the caches keyed on it) alone. Returns the rows changed.
+    pub async fn sync_added_dates(
+        &self,
+        library_id: Uuid,
+        files: &[(String, DateTime<Utc>)],
+    ) -> CaramelResult<u64> {
+        // Files go in by batches (one statement each, not one per file): a full library
+        // is thousands of files on a small NAS, and the write lock is held meanwhile.
+        const BATCH: usize = 400;
+        let library = library_id.to_string();
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+        let mut changed = 0;
+        for batch in files.chunks(BATCH) {
+            let values = vec!["(?, ?)"; batch.len()].join(", ");
+            let sql = format!(
+                r#"
+                WITH f(path, at) AS (VALUES {values}),
+                d(id, at) AS MATERIALIZED (
+                    SELECT mf.media_item_id, MIN(f.at)
+                    FROM f JOIN media_files mf ON mf.path = f.path
+                    GROUP BY mf.media_item_id
+                )
+                UPDATE media_items SET added_at = (SELECT d.at FROM d WHERE d.id = media_items.id)
+                WHERE id IN (SELECT d.id FROM d WHERE d.at < media_items.added_at)
+                  AND library_id = ?
+                  AND kind IN ('movie', 'episode')
+                "#
+            );
+            // Only placeholders are built here; every value is bound.
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            for (path, added_at) in batch {
+                query = query.bind(path).bind(fmt_ts(*added_at));
+            }
+            changed += query
+                .bind(&library)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_err)?
+                .rows_affected();
+        }
+        // Seasons from their episodes first, then series from their seasons.
+        for kind in ["season", "series"] {
+            changed += sqlx::query(
+                r#"
+                UPDATE media_items
+                SET added_at = (SELECT MAX(c.added_at) FROM media_items c WHERE c.parent_id = media_items.id)
+                WHERE library_id = ?1
+                  AND kind = ?2
+                  AND added_at IS NOT (SELECT MAX(c.added_at) FROM media_items c WHERE c.parent_id = media_items.id)
+                  AND EXISTS (SELECT 1 FROM media_items c WHERE c.parent_id = media_items.id)
+                "#,
+            )
+            .bind(&library)
+            .bind(kind)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?
+            .rows_affected();
+        }
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(changed)
+    }
+
     /// List the most recently added media items.
     pub async fn list_recent_media(&self, limit: u32) -> CaramelResult<Vec<MediaItem>> {
         let rows = sqlx::query(
