@@ -1746,6 +1746,24 @@ impl Database {
         Ok(())
     }
 
+    /// Store TMDB's score and vote count for a title, touching nothing else, so a backfill
+    /// running beside a scan cannot overwrite what the scan just saved.
+    pub async fn set_tmdb_rating(
+        &self,
+        media_item_id: Uuid,
+        rating: f64,
+        votes: i64,
+    ) -> CaramelResult<()> {
+        sqlx::query("UPDATE media_items SET rating = ?2, rating_votes = ?3 WHERE id = ?1")
+            .bind(media_item_id.to_string())
+            .bind(rating)
+            .bind(votes)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
     /// Ask for a title's genres again at the next genre backfill, unless it has some.
     pub async fn clear_genre_sync_if_no_genres(&self, media_item_id: Uuid) -> CaramelResult<()> {
         sqlx::query(

@@ -40,6 +40,7 @@
       {
         "assets": [
           "VERSION",
+          "README.md",
           "Cargo.toml",
           "Cargo.lock",
           "CHANGELOG.md",

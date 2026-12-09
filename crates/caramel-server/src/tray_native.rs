@@ -91,7 +91,7 @@ enum UserEvent {
         result: Result<Option<Update>, String>,
         manual: bool,
     },
-    UpdateProgress(u8),
+    UpdateProgress(updates::InstallStep),
     /// The new Caramel.app is in place; the old one waits in this folder.
     UpdateInstalled(PathBuf),
     UpdateFailed(String),
@@ -432,7 +432,10 @@ pub fn run(
                     }
                 }
                 PanelAction::CancelUpdate => {
-                    updater.cancel();
+                    // Once the download is checked, the swap is not stopped half-way.
+                    if state.update.as_ref().is_some_and(UpdateView::cancellable) {
+                        updater.cancel();
+                    }
                 }
                 PanelAction::UpdateNotes => {
                     panel = None;
@@ -507,12 +510,9 @@ pub fn run(
                     push_state(panel.as_ref(), &state);
                 }
             }
-            Event::UserEvent(UserEvent::UpdateProgress(percent)) => {
+            Event::UserEvent(UserEvent::UpdateProgress(step)) => {
                 if let Some(u) = state.update.as_mut().filter(|u| u.busy()) {
-                    u.percent = percent;
-                    if percent >= 100 {
-                        u.stage = UpdateStage::Installing;
-                    }
+                    u.apply(step);
                     push_state(panel.as_ref(), &state);
                 }
             }
@@ -523,7 +523,7 @@ pub fn run(
             Event::UserEvent(UserEvent::UpdateInstalled(stage_dir)) => {
                 info!("update in place, restarting Caramel");
                 if let Some(u) = state.update.as_mut() {
-                    u.stage = UpdateStage::Installing;
+                    u.stage = UpdateStage::Restarting;
                     u.percent = 100;
                 }
                 push_state(panel.as_ref(), &state);
@@ -895,13 +895,10 @@ impl Updater {
         }
         match result {
             Ok(Some(update)) => {
-                state.update = Some(UpdateView {
-                    stage: UpdateStage::Available,
-                    version: update.version.clone(),
-                    percent: 0,
-                    can_install: update.download.is_some() && self.bundle.is_some(),
-                    message: None,
-                });
+                state.update = Some(UpdateView::available(
+                    update.version.clone(),
+                    update.download.is_some() && self.bundle.is_some(),
+                ));
                 state.update_note = None;
                 self.found = Some(update);
             }
@@ -942,9 +939,7 @@ impl Updater {
         }
         info!(version = %update.version, "installing update");
         if let Some(u) = state.update.as_mut() {
-            u.stage = UpdateStage::Downloading;
-            u.percent = 0;
-            u.message = None;
+            u.start();
         }
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
@@ -952,8 +947,8 @@ impl Updater {
         let cache = std::env::temp_dir().join("caramel-update");
         self.rt.spawn(async move {
             let progress_proxy = proxy.clone();
-            let result = updates::install_mac(&client, &update, &bundle, &cache, &cancel, |pct| {
-                let _ = progress_proxy.send_event(UserEvent::UpdateProgress(pct));
+            let result = updates::install_mac(&client, &update, &bundle, &cache, &cancel, |step| {
+                let _ = progress_proxy.send_event(UserEvent::UpdateProgress(step));
             })
             .await;
             let _ = tokio::fs::remove_dir_all(&cache).await;
@@ -986,6 +981,8 @@ impl Updater {
                 UpdateStage::Failed
             };
             u.percent = 0;
+            u.done_bytes = 0;
+            u.total_bytes = 0;
             u.message = (!cancelled).then_some(message);
         }
     }

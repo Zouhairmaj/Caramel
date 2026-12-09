@@ -8,7 +8,7 @@
 
 Caramel is a lightweight, open-source media server written in Rust. It plays your 4K HDR and Dolby Vision films without transcoding the video, uses very little memory, and needs no cloud account, no ads and no telemetry.
 
-Current stable release: **v0.2.0** — [releases](https://github.com/Zouhairmaj/caramel/releases) · website: **https://caramel.video**
+Current stable release: **v0.3.0** — [releases](https://github.com/Zouhairmaj/caramel/releases) · website: **https://caramel.video**
 
 ---
 
@@ -41,13 +41,18 @@ Everything in this section exists in the code of the current release. The detail
 - **Embedded text subtitles** (SRT, ASS/SSA, WebVTT) read straight from the MKV, no extraction step.
 - **External `.srt` / `.vtt` files** next to the film or in a `Subs/` folder, with language and "forced" read from the file name.
 - **Blu-ray PGS and styled ASS/SSA subtitles in the web player**, using the fonts stored in the MKV, without re-encoding the video.
+- **Fast start of MKV subtitles**: Caramel jumps straight to the subtitle blocks using the file's index, so they appear in about 2 seconds on a small NAS instead of reading the whole film.
+- **Languages remembered per series**: the audio and subtitle languages picked in one episode are used for the next ones, per account, in Jellyfin apps. The web player remembers your subtitle choice.
 
 ### Library & metadata
 
 - **Native MKV/MP4 header parser**: no `ffprobe` process per file, so scans stay fast on a small NAS.
 - **Automatic rescan** when files are added or removed (file watcher).
-- **Metadata from local `.nfo` files and artwork**, and from **TMDB** out of the box (Caramel ships with its own TMDB key, nothing to set up). You can use your own TMDB key in Settings instead.
+- **Metadata from local `.nfo` files and artwork**, and from **TMDB** out of the box (Caramel ships with its own TMDB key, nothing to set up). You can use your own TMDB key in Settings instead, or turn TMDB off completely.
 - Films, series (seasons and episodes), **collections** and **categories (genres)**, search, "continue watching" and watched status.
+- **TMDB rating in stars with its number of votes**, on the home hero and each film page.
+- **Files moved or renamed on the disk keep** their watched status, progress and collections.
+- **First launch in 3 steps**: admin account, then your folders, picked with a "Browse…" button instead of typed paths.
 - **Skip intro / recap / credits / preview** buttons, from the MKV chapter names (no audio analysis), plus the free TheIntroDB service if you turn it on.
 
 ### Accounts & access
@@ -59,6 +64,8 @@ Everything in this section exists in the code of the current release. The detail
 ### Apps
 
 - **Web app** embedded in the server (React), nothing else to install.
+- **Caramel.app for Mac** (macOS 12 or later, Apple Silicon and Intel): a native menu bar menu with the server status, local addresses, what is playing, library scans and Launch at Login. It finds new versions by itself and installs them in one click, and only installs updates signed by Caramel.
+- **Windows notification area panel** in the Windows 11 style, with the same information (not tried on a real Windows 11 PC yet).
 - **Jellyfin-compatible API** (Caramel presents itself as Jellyfin 12.4, older 10.11 routes kept), checked in CI against the real Jellyfin API. It is built for Jellyfin clients such as Infuse, Swiftfin, Findroid, Jellyfin for Android TV and Wholphin. Testing with each app is still in progress.
 
 ### Footprint
@@ -76,8 +83,8 @@ These are planned but **not** in Caramel today:
 
 - **Faster video conversion** with the Mac's video chip, HDR → SDR tone mapping of converted films, and conversion for the Jellyfin apps (today only the web player asks for it).
 - **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
-- **Ready-made builds for macOS, Windows, Linux, Docker and Raspberry Pi** — today only the Synology package is published; other systems build from source.
-- **One-line installer** on caramel.video.
+- **Ready-made builds for Windows, Linux, Docker and Raspberry Pi**: today the Synology package and the Mac app are published; other systems build from source.
+- **Choosing another audio track in the web player**: it plays the film's default track for now (Jellyfin apps can switch).
 - In the Jellyfin API: favorites, live TV, music, the WebSocket, Quick Connect.
 
 ---
@@ -90,6 +97,13 @@ These are planned but **not** in Caramel today:
 2. Install **Caramel** from Package Center. Updates then arrive there too.
 
 The `.spk` files (ARMv8 and x86_64) are also attached to each [GitHub release](https://github.com/Zouhairmaj/caramel/releases).
+
+### Mac
+
+1. Download `Caramel-<version>-macos-universal.zip` from the latest [GitHub release](https://github.com/Zouhairmaj/caramel/releases) and move **Caramel.app** to Applications.
+2. The app is not signed by Apple yet: the first time, macOS blocks it. Open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+After that, updates install from the Caramel menu in one click.
 
 ### From source (macOS, Linux, Windows)
 

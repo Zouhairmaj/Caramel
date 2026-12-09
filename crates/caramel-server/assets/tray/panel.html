@@ -350,15 +350,20 @@
       // Update card (27.3 / 11.3). Windows has no installer yet: « Download » opens the release.
       const u = s.update;
       if (u && !offline) {
-        const busy = u.stage === 'downloading' || u.stage === 'installing';
+        const busy = u.stage !== 'available' && u.stage !== 'failed';
+        const cancellable = u.stage === 'preparing' || u.stage === 'downloading';
         const title = busy ? 'Updating to ' + u.version : u.version + ' is ready';
+        const mb = (b) => (b / 1e6).toFixed(1);
         let detail = u.can_install ? 'Caramel restarts in a few seconds' : 'Get it from the release page';
-        if (u.stage === 'downloading') detail = 'Downloading · ' + u.percent + '%';
-        if (u.stage === 'installing') detail = 'Installing, Caramel restarts by itself';
+        if (u.stage === 'preparing') detail = 'Checking the update…';
+        if (u.stage === 'downloading') detail = u.total_bytes > 0 ? 'Downloading · ' + mb(u.done_bytes) + ' of ' + mb(u.total_bytes) + ' MB' : 'Downloading · ' + u.percent + '%';
+        if (u.stage === 'verifying') detail = 'Checking the download…';
+        if (u.stage === 'installing') detail = 'Installing…';
+        if (u.stage === 'restarting') detail = 'Restarting Caramel…';
         if (u.stage === 'failed') detail = u.message || 'The update failed';
         let btn = '';
-        if (u.stage === 'downloading') btn = '<button class="go" data-act="cancel_update">Cancel</button>';
-        else if (u.stage !== 'installing') btn = '<button class="go" data-act="install_update">' + (!u.can_install ? 'Download' : u.stage === 'failed' ? 'Try again' : 'Update') + '</button>';
+        if (cancellable) btn = '<button class="go" data-act="cancel_update">Cancel</button>';
+        else if (!busy) btn = '<button class="go" data-act="install_update">' + (!u.can_install ? 'Download' : u.stage === 'failed' ? 'Try again' : 'Update') + '</button>';
         h.push('<div class="upd">' + svg('sparkles') + '<div class="txt"><div class="t">' + esc(title) + '</div><div class="d' + (u.stage === 'failed' ? ' err' : '') + '">' + esc(detail) + '</div></div>' + btn + '</div>');
       }
 
