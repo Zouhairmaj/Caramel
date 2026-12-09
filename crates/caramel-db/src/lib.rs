@@ -13,7 +13,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 pub use auth::{hash_password, verify_password};
 pub use caramel_core::DEFAULT_DB_FILENAME;
-pub use repo::{ActivePlayback, SegmentsCacheRow, SeriesEpisodeStat};
+pub use repo::{ActivePlayback, SegmentsCacheRow, SeriesEpisodeStat, SeriesTrackPrefs};
 
 /// Two numbers that only grow, kept by triggers inside the database (migration 0013): one
 /// moves with every write to the catalog (libraries, titles, files, tracks, genres, credits,

@@ -426,6 +426,11 @@ pub async fn playback_info(
                 .and_then(|n| i32::try_from(n).ok())
         });
 
+    // Languages chosen last in this series (CAR-111), unless the client asks for a track.
+    let series_prefs = crate::track_prefs::prefs_for(&state, user.id, &item).await?;
+    let requested_subtitle = query_value(&uri, "SubtitleStreamIndex").is_some()
+        || body_field(&body, "SubtitleStreamIndex").is_some_and(|v| !v.is_null());
+
     let sources: Vec<MediaSourceDto> = order_files(&files, &tracks)
         .into_iter()
         .filter(|f| wanted.is_none_or(|w| w == f.id))
@@ -436,6 +441,25 @@ pub async fn playback_info(
                 &tracks,
                 user.show_night_mode_tracks,
             );
+            if let Some(prefs) = &series_prefs {
+                if requested_audio_index.is_none()
+                    && let Some(audio) = crate::track_prefs::audio_track(f.id, &tracks, prefs)
+                {
+                    dto.default_audio_stream_index = Some(audio.stream_index);
+                }
+                if !requested_subtitle {
+                    match crate::track_prefs::subtitle_choice(f.id, &tracks, prefs) {
+                        crate::track_prefs::SubtitleChoice::Keep => {}
+                        crate::track_prefs::SubtitleChoice::Off(forced) => {
+                            dto.default_subtitle_stream_index =
+                                forced.map_or(-1, |t| t.stream_index);
+                        }
+                        crate::track_prefs::SubtitleChoice::Track(t) => {
+                            dto.default_subtitle_stream_index = t.stream_index;
+                        }
+                    }
+                }
+            }
             // Jellyfin Android TV and Wholphin hand `getVideoStreamUrl(tag = source.eTag)` to
             // ExoPlayer without auth headers; signing `ETag` authorizes that item stream safely.
             dto.e_tag.clone_from(&stream_ticket);
@@ -880,6 +904,65 @@ async fn save_position(
     })
 }
 
+/// Remember the audio and subtitle tracks a playback report names, for the next episodes
+/// of the series (CAR-111). Only the start and the end of a playback are used: progress
+/// reports come every few seconds and would write each time.
+async fn remember_tracks(state: &AppState, user_id: Uuid, body: &Value) -> ApiResult<()> {
+    let int = |name: &str| {
+        body_field(body, name)
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+    };
+    let audio_index = int("AudioStreamIndex");
+    let subtitle_index = int("SubtitleStreamIndex");
+    if audio_index.is_none() && subtitle_index.is_none() {
+        return Ok(());
+    }
+    let Some(item_id) = body_field(body, "ItemId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    else {
+        return Ok(());
+    };
+    let Some(item) = state.db.get_media_item(item_id).await? else {
+        return Ok(());
+    };
+    if item.kind != MediaKind::Episode {
+        return Ok(());
+    }
+    let (files, tracks) = load_media(state, item.id).await?;
+    let source = body_field(body, "MediaSourceId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let Some(file) = source
+        .and_then(|id| files.iter().find(|f| f.id == id))
+        .or_else(|| crate::playback::preferred_playback_file(&files, &tracks))
+    else {
+        return Ok(());
+    };
+    let find = |kind: TrackKind, index: i32| {
+        tracks
+            .iter()
+            .find(|t| t.media_file_id == file.id && t.kind == kind && t.stream_index == index)
+    };
+    // A Night Mode track (index + 1000) stands for its real track.
+    let audio = audio_index
+        .map(|i| {
+            if i >= NIGHT_MODE_STREAM_INDEX_OFFSET {
+                i - NIGHT_MODE_STREAM_INDEX_OFFSET
+            } else {
+                i
+            }
+        })
+        .and_then(|i| find(TrackKind::Audio, i));
+    let subtitle = match subtitle_index {
+        None => None,
+        Some(i) if i < 0 => Some(None),
+        Some(i) => find(TrackKind::Subtitle, i).map(Some),
+    };
+    crate::track_prefs::remember(state, user_id, &item, audio, subtitle).await
+}
+
 /// `POST /Sessions/Playing` — a playback starts.
 pub async fn playing_started(
     State(state): State<AppState>,
@@ -888,6 +971,9 @@ pub async fn playing_started(
 ) -> ApiResult<StatusCode> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     save_position(&state, user.id, &body, Report::Start).await?;
+    if let Err(err) = remember_tracks(&state, user.id, &body).await {
+        tracing::debug!(error = ?err, "could not remember the tracks of a playback");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -911,6 +997,9 @@ pub async fn playing_stopped(
 ) -> ApiResult<StatusCode> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let saved = save_position(&state, user.id, &body, Report::Progress).await?;
+    if let Err(err) = remember_tracks(&state, user.id, &body).await {
+        tracing::debug!(error = ?err, "could not remember the tracks of a playback");
+    }
     // Only a parsed id reaches the log, never the raw string of the request.
     let item = body_field(&body, "ItemId")
         .and_then(Value::as_str)

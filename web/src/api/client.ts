@@ -646,6 +646,38 @@ export const caramelApi = {
     }
   },
 
+  /**
+   * Tracks an episode should start with, from the languages this account last chose in its
+   * series (CAR-111). `null` keeps the file's own default; `'off'` turns subtitles off.
+   */
+  async getTrackPrefs(
+    episodeId: string,
+  ): Promise<{ audioTrackId: string | null; subtitleTrackId: string | null }> {
+    try {
+      return await fetchJson<{ audioTrackId: string | null; subtitleTrackId: string | null }>(
+        `/media/${encodeURIComponent(episodeId)}/track-prefs`,
+      );
+    } catch (err) {
+      if (isUnavailableError(err)) return { audioTrackId: null, subtitleTrackId: null };
+      throw err;
+    }
+  },
+
+  /** Remembers the audio or subtitle track just picked in an episode, for its series. */
+  async saveTrackPrefs(
+    episodeId: string,
+    prefs: { audioTrackId?: string; subtitleTrackId?: string },
+  ): Promise<void> {
+    try {
+      await fetchJson<void>(`/media/${encodeURIComponent(episodeId)}/track-prefs`, {
+        method: 'PUT',
+        body: JSON.stringify(prefs),
+      });
+    } catch (err) {
+      if (!isUnavailableError(err)) throw err;
+    }
+  },
+
   /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
   async getSubtitleCues(trackId: string, startMs: number, endMs: number): Promise<SubtitleCue[]> {
     const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;

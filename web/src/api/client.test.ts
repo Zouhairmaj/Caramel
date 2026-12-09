@@ -368,4 +368,34 @@ describe('caramelApi.setWatched', () => {
 
     await expect(caramelApi.setWatched('m1', false, 6780)).rejects.toBeDefined();
   });
+
+  it('reads and saves the tracks remembered for a series (CAR-111)', async () => {
+    const bodies: unknown[] = [];
+    mockServer({
+      'GET /api/v1/media/e2/track-prefs': () =>
+        json(200, { audioTrackId: 'a2', subtitleTrackId: 'off' }),
+      'PUT /api/v1/media/e1/track-prefs': (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    await expect(caramelApi.getTrackPrefs('e2')).resolves.toEqual({
+      audioTrackId: 'a2',
+      subtitleTrackId: 'off',
+    });
+    await caramelApi.saveTrackPrefs('e1', { audioTrackId: 'a1:night' });
+    expect(bodies).toEqual([{ audioTrackId: 'a1:night' }]);
+  });
+
+  it('keeps the file defaults when the server has no remembered tracks', async () => {
+    mockServer({
+      'GET /api/v1/media/e3/track-prefs': () => json(404, { error: 'not found' }),
+    });
+
+    await expect(caramelApi.getTrackPrefs('e3')).resolves.toEqual({
+      audioTrackId: null,
+      subtitleTrackId: null,
+    });
+  });
 });

@@ -1705,6 +1705,8 @@ async fn active_playback_lists_recent_unfinished_progress_only() {
 /// moved files are only read by the scan, which writes what they restore).
 const TABLES_WITHOUT_CHANGE_COUNTER: &[&str] = &[
     "users",
+    // Read at play time only (CAR-111), never by a cached list.
+    "series_track_prefs",
     "vanished_files",
     "vanished_watch_progress",
     "vanished_collection_items",
