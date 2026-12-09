@@ -98,6 +98,7 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
         tagline: None,
         runtime_seconds: Some(600),
         rating: None,
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,

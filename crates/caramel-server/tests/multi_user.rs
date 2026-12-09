@@ -126,6 +126,7 @@ async fn setup() -> (Router, Uuid) {
         tagline: None,
         runtime_seconds: Some(9_000),
         rating: Some(8.0),
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,

@@ -50,6 +50,7 @@ fn item(library_id: Uuid, parent_id: Option<Uuid>, kind: MediaKind, title: &str)
         tagline: None,
         runtime_seconds: Some(1_000),
         rating: None,
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,

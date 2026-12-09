@@ -243,6 +243,7 @@ fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
         tagline: row.try_get("tagline").map_err(map_sqlx_err)?,
         runtime_seconds: row.try_get("runtime_seconds").map_err(map_sqlx_err)?,
         rating: row.try_get("rating").map_err(map_sqlx_err)?,
+        rating_votes: row.try_get("rating_votes").map_err(map_sqlx_err)?,
         tmdb_id: row.try_get("tmdb_id").map_err(map_sqlx_err)?,
         imdb_id: row.try_get("imdb_id").map_err(map_sqlx_err)?,
         poster_path: row.try_get("poster_path").map_err(map_sqlx_err)?,
@@ -498,12 +499,12 @@ impl Database {
             INSERT INTO media_items (
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             )
             VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
             )
             ON CONFLICT(id) DO UPDATE SET
                 library_id = excluded.library_id,
@@ -519,6 +520,7 @@ impl Database {
                 tagline = excluded.tagline,
                 runtime_seconds = excluded.runtime_seconds,
                 rating = excluded.rating,
+                rating_votes = excluded.rating_votes,
                 tmdb_id = excluded.tmdb_id,
                 imdb_id = excluded.imdb_id,
                 poster_path = excluded.poster_path,
@@ -542,6 +544,7 @@ impl Database {
         .bind(&item.tagline)
         .bind(item.runtime_seconds)
         .bind(item.rating)
+        .bind(item.rating_votes)
         .bind(item.tmdb_id)
         .bind(&item.imdb_id)
         .bind(&item.poster_path)
@@ -564,7 +567,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE id = ?1
             "#,
@@ -591,7 +594,7 @@ impl Database {
                 SELECT
                     id, library_id, parent_id, kind, title, sort_title, original_title,
                     year, season_number, episode_number, overview, tagline, runtime_seconds,
-                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                    rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
                 FROM media_items
                 WHERE id IN ({placeholders})
                 "#
@@ -622,7 +625,7 @@ impl Database {
             SELECT
                 m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path,
+                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path,
                 m.release_date, m.added_at, m.updated_at
             FROM media_items m
             LEFT JOIN (
@@ -724,7 +727,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             ORDER BY added_at DESC
             LIMIT ?1
@@ -745,7 +748,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE kind IN ('movie', 'series')
             ORDER BY added_at DESC
@@ -768,7 +771,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE kind IN ('movie', 'series')
               AND backdrop_path IS NOT NULL AND backdrop_path <> ''
@@ -792,7 +795,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE kind IN ('movie', 'series')
             ORDER BY
@@ -821,7 +824,7 @@ impl Database {
             SELECT
                 m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
+                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
             FROM media_items_fts
             JOIN media_items m ON m.id = media_items_fts.media_item_id
             WHERE media_items_fts MATCH ?1
@@ -864,7 +867,7 @@ impl Database {
             SELECT
                 m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
+                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
             FROM media_items_fts
             JOIN media_items m ON m.id = media_items_fts.media_item_id
             WHERE media_items_fts MATCH ?1
@@ -935,7 +938,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE library_id = ?1
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -1796,7 +1799,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE library_id = ?1 AND kind IN ('movie', 'series') AND genres_synced = 0
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -2396,7 +2399,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE (?1 IS NULL OR library_id = ?1) AND kind IN ({placeholders})
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -2602,7 +2605,7 @@ impl Database {
                 SELECT
                     id, library_id, parent_id, kind, title, sort_title, original_title,
                     year, season_number, episode_number, overview, tagline, runtime_seconds,
-                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                    rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
                 FROM media_items
                 WHERE kind = ?1
                 ORDER BY sort_title COLLATE NOCASE ASC
@@ -2620,7 +2623,7 @@ impl Database {
                 SELECT
                     id, library_id, parent_id, kind, title, sort_title, original_title,
                     year, season_number, episode_number, overview, tagline, runtime_seconds,
-                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                    rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
                 FROM media_items
                 WHERE kind IN ('movie', 'series')
                 ORDER BY sort_title COLLATE NOCASE ASC
@@ -2643,7 +2646,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE parent_id = ?1
             ORDER BY
@@ -2682,7 +2685,7 @@ impl Database {
                     s.parent_id AS series_id, s.season_number AS season_parent_number,
                     e.id, e.library_id, e.parent_id, e.kind, e.title, e.sort_title,
                     e.original_title, e.year, e.season_number, e.episode_number, e.overview,
-                    e.tagline, e.runtime_seconds, e.rating, e.tmdb_id, e.imdb_id,
+                    e.tagline, e.runtime_seconds, e.rating, e.rating_votes, e.tmdb_id, e.imdb_id,
                     e.poster_path, e.backdrop_path, e.logo_path, e.release_date,
                     e.added_at, e.updated_at
                 FROM media_items s
@@ -3124,7 +3127,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE library_id = ?1 AND kind IN ('movie', 'series')
             ORDER BY sort_title COLLATE NOCASE ASC

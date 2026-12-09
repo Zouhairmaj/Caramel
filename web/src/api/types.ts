@@ -119,7 +119,10 @@ export interface MediaItem {
   /** Set by the server: finished or marked as watched (a series: every episode). */
   watched?: boolean;
   rating: string;
+  /** TMDB score out of 10 (or the local `.nfo` score); 0 when unknown. */
   score: number;
+  /** TMDB vote count, only sent when `score` is TMDB's own. */
+  scoreVotes?: number;
   genres: string[];
   synopsis: string;
   addedAt: string;

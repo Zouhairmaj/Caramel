@@ -280,6 +280,7 @@ mod tests {
             tagline: None,
             runtime_seconds: None,
             rating: None,
+            rating_votes: None,
             tmdb_id: None,
             imdb_id: None,
             poster_path: None,
