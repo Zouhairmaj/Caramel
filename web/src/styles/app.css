@@ -319,9 +319,10 @@ input[type='range'].cinema-range:hover::-webkit-slider-thumb {
 @supports (content-visibility: auto) and (width: 1cqi) {
   .poster-block {
     --poster-rows: calc(var(--poster-block) / var(--poster-cols));
-    /* One card: poster (2:3 of the column) + title and line under it (48.2px). */
+    /* One card: poster (2:3 of the column) + title and line under it: two lines of text
+       sized in px (18.2px + 18px) and their margins sized in rem (mt-2.5 + mt-0.5). */
     --poster-card: calc(
-      (100cqi - (var(--poster-cols) - 1) * 1rem) / var(--poster-cols) * 1.5 + 48.2px
+      (100cqi - (var(--poster-cols) - 1) * 1rem) / var(--poster-cols) * 1.5 + 36.2px + 0.75rem
     );
     margin: -12px;
     padding: 12px;
