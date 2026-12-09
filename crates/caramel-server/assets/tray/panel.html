@@ -31,10 +31,12 @@
   .stat { display: flex; align-items: center; gap: 8px; white-space: nowrap; min-width: 0; }
   .stat .sub { font-size: 11px; color: rgba(255,255,255,0.45); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .pill { display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; flex-shrink: 0;
-    background-color: rgba(91,200,131,0.14); border: 0.5px solid rgba(91,200,131,0.4); color: #8FE0AC; }
-  .pill.orange { background-color: rgba(226,91,19,0.16); border-color: rgba(226,91,19,0.45); color: #F0854C; }
-  .pill.red { background-color: rgba(255,107,94,0.14); border-color: rgba(255,107,94,0.4); color: #FF8A80; }
-  .pill.amber { background-color: rgba(245,181,71,0.16); border-color: rgba(245,181,71,0.45); color: #FFC970; }
+    font-weight: 700; background-color: #2F9E5C; border: 0.5px solid #2F9E5C; color: #FFFFFF; }
+  .pill.orange { background-color: #E25B13; border-color: #E25B13; color: #FFFFFF; }
+  .pill.red { background-color: #E0483C; border-color: #E0483C; color: #FFFFFF; }
+  .pill.amber { background-color: #C7860F; border-color: #C7860F; color: #FFFFFF; }
+  /* Solid pills (Kite « Alertes », cadre F): deep colour, white text and dot, readable on any glass. */
+  .pill .dot, body.windows .pill .dot { background-color: #FFFFFF; }
   .logo.lbig { width: 120px; height: 40.6px; }
   .logo.dim { opacity: 0.55; }
   .htxt { display: flex; flex-direction: column; gap: 2px; flex-grow: 1; }
@@ -138,10 +140,10 @@
   body.windows .head { padding: 10px 15px 8px; }
   body.windows .head.row { gap: 8px; }
   body.windows .stat .sub { font-size: 12px; line-height: 16px; color: rgba(255,255,255,0.77); }
-  body.windows .pill { padding: 2px 8px 2px 9px; font-size: 12px; line-height: 16px; border: 0; background-color: rgba(108,203,95,0.16); color: #6CCB5F; }
-  body.windows .pill.orange { background-color: rgba(226,91,19,0.22); color: #F0854C; }
-  body.windows .pill.red { background-color: rgba(255,153,164,0.14); color: #FF99A4; }
-  body.windows .pill.amber { background-color: rgba(245,181,71,0.2); color: #FFC970; }
+  body.windows .pill { padding: 2px 8px 2px 9px; font-size: 12px; line-height: 16px; border: 0; font-weight: 700; background-color: #2F9E5C; color: #FFFFFF; }
+  body.windows .pill.orange { background-color: #E25B13; color: #FFFFFF; }
+  body.windows .pill.red { background-color: #E0483C; color: #FFFFFF; }
+  body.windows .pill.amber { background-color: #C7860F; color: #FFFFFF; }
   body.windows .dot { width: 6px; height: 6px; background-color: #6CCB5F; }
   body.windows .dot.orange { background-color: #E25B13; }
   body.windows .dot.amber { background-color: #F5B547; }
@@ -267,7 +269,7 @@
   // Kite « version C » : logo à gauche ; à droite, texte gris puis pastille d'état (point à droite du mot).
   function header(s, mac, opts) {
     const color = opts.color ? ' ' + opts.color : '';
-    const dot = '<span class="dot' + color + '"></span>';
+    const dot = '<span class="dot"></span>';
     return '<div class="head row"><div class="hrow">' + logo('lsmall' + (opts.dim ? ' dim' : '')) +
       '<div class="stat">' + (opts.sub ? '<span class="sub">' + esc(opts.sub) + '</span>' : '') +
       '<div class="pill' + color + '">' + esc(opts.pill) + dot + '</div></div></div>' + (opts.extra || '') + '</div>';

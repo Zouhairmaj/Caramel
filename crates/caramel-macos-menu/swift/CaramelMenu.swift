@@ -124,6 +124,10 @@ enum Palette {
                      green: Double((v >> 8) & 0xFF) / 255,
                      blue: Double(v & 0xFF) / 255)
     }
+    /// Filled status pills (white text): deep enough for white to read on light glass.
+    static let greenSolid = Color(red: 0x2F / 255, green: 0x9E / 255, blue: 0x5C / 255)
+    static let amberSolid = Color(red: 0xC7 / 255, green: 0x86 / 255, blue: 0x0F / 255)
+    static let redSolid = Color(red: 0xE0 / 255, green: 0x48 / 255, blue: 0x3C / 255)
 }
 
 /// Minimum width of the drawn rows. They stretch to the menu's width, like native lines.
@@ -147,16 +151,17 @@ extension View {
 
 struct Pill: View {
     let text: String
+    /// Deep colour of the state: the pill is filled with it, text and dot are white
+    /// (Kite « Alertes », cadre F), so it reads on light and dark glass alike.
     let color: Color
-    let textColor: Color
     var body: some View {
         HStack(spacing: 5) {
-            Text(text).font(.system(size: 11, weight: .semibold)).foregroundColor(textColor)
+            Text(text).font(.system(size: 11, weight: .bold)).foregroundColor(.white)
                 .lineLimit(1)
-            Circle().fill(color).frame(width: 6, height: 6)
+            Circle().fill(Color.white).frame(width: 6, height: 6)
         }
         .padding(.leading, 9).padding(.trailing, 8).padding(.vertical, 2)
-        .background(Capsule().fill(color.opacity(0.18)))
+        .background(Capsule().fill(color))
         // Always one line, as wide as its words: the text beside it gives way instead.
         .fixedSize()
     }
@@ -180,7 +185,7 @@ struct HeaderView: View {
                     Text(h.sub).font(.system(size: 11)).foregroundColor(Palette.secondary)
                         .lineLimit(1).truncationMode(.tail)
                 }
-                Pill(text: h.pill, color: h.color, textColor: h.text)
+                Pill(text: h.pill, color: h.color)
             }
             if stopped && !h.sub.isEmpty {
                 // Why it stopped, in full, under the header (« Port 8096 in use »).
@@ -198,26 +203,26 @@ struct HeaderView: View {
         .menuRow()
     }
 
-    func header(_ s: MenuState) -> (pill: String, sub: String, color: Color, text: Color) {
+    func header(_ s: MenuState) -> (pill: String, sub: String, color: Color) {
         let items = s.media_count.grouped() + (s.media_count == 1 ? " item" : " items")
         switch s.phase.kind {
         case "stopped":
-            return ("Stopped", s.phase.reason ?? "", Palette.red, Palette.redText)
+            return ("Stopped", s.phase.reason ?? "", Palette.redSolid)
         case "starting":
-            return ("Starting", "Opening the library", Palette.accent, Palette.accentText)
+            return ("Starting", "Opening the library", Palette.accent)
         case "scanning":
             var sub = s.phase.library ?? ""
             if let t = s.phase.total, t > 1, let i = s.phase.index { sub += " · \(i) of \(t)" }
-            return ("Scanning", sub, Palette.accent, Palette.accentText)
+            return ("Scanning", sub, Palette.accent)
         default:
             if let u = s.update, u.busy {
                 // The card says which version and how far: the pill alone here.
-                return ("Updating", "", Palette.accent, Palette.accentText)
+                return ("Updating", "", Palette.accent)
             }
-            if s.offline { return ("Offline", "This Mac is offline", Palette.amber, Palette.amberText) }
+            if s.offline { return ("Offline", "This Mac is offline", Palette.amberSolid) }
             let n = s.missing_folders.count
-            if n > 0 { return (n == 1 ? "1 problem" : "\(n) problems", items, Palette.red, Palette.redText) }
-            return ("Live", items, Palette.green, Palette.greenText)
+            if n > 0 { return (n == 1 ? "1 problem" : "\(n) problems", items, Palette.redSolid) }
+            return ("Live", items, Palette.greenSolid)
         }
     }
 }
