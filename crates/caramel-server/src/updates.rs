@@ -394,7 +394,30 @@ pub fn bundle_of(executable: &Path) -> Option<PathBuf> {
     executable.ancestors().nth(3).map(Path::to_path_buf)
 }
 
-/// Download the zip into `dir`, checking its SHA-256 on the way. `progress` gets 0–100.
+/// One step of an install, as the menu shows it: a single bar that follows the bytes
+/// really received, then named steps until Caramel restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallStep {
+    /// Fetching and checking the signed `.sha256` before the zip.
+    Preparing,
+    /// `done` of `total` bytes of the zip received.
+    Downloading { done: u64, total: u64 },
+    /// Zip received, its SHA-256 compared with the signed one.
+    Verifying,
+    /// Unpacking, checking the new app and putting it in place.
+    Installing,
+}
+
+/// Whole percent of `done` over `total`, 0–100 (an empty `total` counts as 1 byte).
+#[must_use]
+pub fn percent_of(done: u64, total: u64) -> u8 {
+    let total = u128::from(total.max(1));
+    let done = u128::from(done).min(total);
+    u8::try_from(done * 100 / total).unwrap_or(100)
+}
+
+/// Download the zip into `dir`, checking its SHA-256 on the way. `progress` gets each
+/// step, and the received bytes each time the whole percent changes.
 ///
 /// Before anything is written, the `.sha256` file must be signed by `public_key`: the
 /// hash it holds (and the zip name, which carries the version) is then Caramel's own.
@@ -404,11 +427,12 @@ pub async fn download(
     public_key: &[u8; 32],
     dir: &Path,
     cancel: &CancellationToken,
-    mut progress: impl FnMut(u8),
+    mut progress: impl FnMut(InstallStep),
 ) -> Result<PathBuf, UpdateError> {
     if !is_safe_file_name(&dl.zip_name) || !is_allowed_url(&dl.zip_url) {
         return Err(UpdateError::Url);
     }
+    progress(InstallStep::Preparing);
     let sums = fetch_small(client, &dl.sha256_url).await?;
     let signature = fetch_small(client, &dl.signature_url).await?;
     if !signature_is_valid(public_key, &sums, &String::from_utf8_lossy(&signature)) {
@@ -437,7 +461,8 @@ pub async fn download(
     let total = response.content_length().unwrap_or(dl.zip_size).max(1);
     let mut hasher = Sha256::new();
     let mut done: u64 = 0;
-    let mut shown = u8::MAX;
+    progress(InstallStep::Downloading { done: 0, total });
+    let mut shown = 0;
     loop {
         let chunk = tokio::select! {
             () = cancel.cancelled() => {
@@ -469,12 +494,16 @@ pub async fn download(
             let _ = tokio::fs::remove_file(&path).await;
             return Err(err.into());
         }
-        let pct = ((done.min(total) * 100) / total) as u8;
+        let pct = percent_of(done, total);
         if pct != shown {
             shown = pct;
-            progress(pct);
+            progress(InstallStep::Downloading {
+                done: done.min(total),
+                total,
+            });
         }
     }
+    progress(InstallStep::Verifying);
     let flushed = file.flush().await;
     drop(file);
     if let Err(err) = flushed {
@@ -651,7 +680,7 @@ pub async fn install_mac(
     bundle: &Path,
     cache_dir: &Path,
     cancel: &CancellationToken,
-    progress: impl FnMut(u8),
+    mut progress: impl FnMut(InstallStep),
 ) -> Result<PathBuf, UpdateError> {
     let dl = update
         .download
@@ -659,10 +688,11 @@ pub async fn install_mac(
         .ok_or_else(|| UpdateError::Install("No Mac download in this release".to_owned()))?;
     // Never install what cannot be checked (a build made without the key).
     let public_key = update_public_key().ok_or(UpdateError::Signature)?;
-    let zip = download(client, dl, &public_key, cache_dir, cancel, progress).await?;
+    let zip = download(client, dl, &public_key, cache_dir, cancel, &mut progress).await?;
     if cancel.is_cancelled() {
         return Err(UpdateError::Cancelled);
     }
+    progress(InstallStep::Installing);
     let bundle = bundle.to_path_buf();
     let version = update.version.clone();
     let zip_for_stage = zip.clone();
@@ -981,6 +1011,17 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, UpdateError::Url));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn percent_follows_the_bytes() {
+        assert_eq!(percent_of(0, 30_120_626), 0);
+        assert_eq!(percent_of(15_060_313, 30_120_626), 50);
+        assert_eq!(percent_of(30_120_626, 30_120_626), 100);
+        // More than announced, or nothing announced: never past 100.
+        assert_eq!(percent_of(40_000_000, 30_120_626), 100);
+        assert_eq!(percent_of(5, 0), 100);
+        assert_eq!(percent_of(u64::MAX, u64::MAX), 100);
     }
 
     #[test]

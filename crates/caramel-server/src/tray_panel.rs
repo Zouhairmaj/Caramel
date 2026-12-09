@@ -123,10 +123,16 @@ pub struct PanelState {
 pub enum UpdateStage {
     /// Found, waiting for a click on « Update ».
     Available,
-    /// Downloading the zip (`percent`).
+    /// Checking the signed checksum before the download starts.
+    Preparing,
+    /// Downloading the zip (`percent`, `done_bytes` of `total_bytes`).
     Downloading,
-    /// Unpacking, checking and swapping the app; Caramel restarts right after.
+    /// Zip received, comparing its checksum.
+    Verifying,
+    /// Unpacking, checking and swapping the app.
     Installing,
+    /// New app in place, Caramel stops and opens again.
+    Restarting,
     /// The last try failed (`message`); « Update » tries again.
     Failed,
 }
@@ -137,21 +143,76 @@ pub struct UpdateView {
     pub stage: UpdateStage,
     /// `0.3.0-beta.5`.
     pub version: String,
-    /// Download progress, 0–100.
+    /// Download progress, 0–100, from the bytes really received.
     pub percent: u8,
+    /// Bytes of the zip received so far, and its size (0 until the download starts).
+    pub done_bytes: u64,
+    pub total_bytes: u64,
     /// `true`: « Update » installs it here (Mac app). `false`: it opens the release page.
     pub can_install: bool,
     pub message: Option<String>,
 }
 
 impl UpdateView {
-    /// `true` while the download or the swap runs.
+    /// A newer version waiting for a click on « Update ».
+    #[must_use]
+    pub fn available(version: String, can_install: bool) -> Self {
+        Self {
+            stage: UpdateStage::Available,
+            version,
+            percent: 0,
+            done_bytes: 0,
+            total_bytes: 0,
+            can_install,
+            message: None,
+        }
+    }
+
+    /// `true` from the click on « Update » until Caramel restarts.
     #[must_use]
     pub fn busy(&self) -> bool {
+        !matches!(self.stage, UpdateStage::Available | UpdateStage::Failed)
+    }
+
+    /// `true` while « Cancel » can still stop it (nothing touched on disk but the download).
+    #[must_use]
+    pub fn cancellable(&self) -> bool {
         matches!(
             self.stage,
-            UpdateStage::Downloading | UpdateStage::Installing
+            UpdateStage::Preparing | UpdateStage::Downloading
         )
+    }
+
+    /// Back to the start of a new try (« Update » clicked).
+    pub fn start(&mut self) {
+        self.stage = UpdateStage::Preparing;
+        self.percent = 0;
+        self.done_bytes = 0;
+        self.total_bytes = 0;
+        self.message = None;
+    }
+
+    /// Show one step of the install. The bar stays full once the download is done.
+    pub fn apply(&mut self, step: crate::updates::InstallStep) {
+        use crate::updates::{InstallStep, percent_of};
+        match step {
+            InstallStep::Preparing => self.stage = UpdateStage::Preparing,
+            InstallStep::Downloading { done, total } => {
+                self.stage = UpdateStage::Downloading;
+                self.done_bytes = done;
+                self.total_bytes = total;
+                self.percent = percent_of(done, total);
+            }
+            InstallStep::Verifying => {
+                self.stage = UpdateStage::Verifying;
+                self.done_bytes = self.total_bytes;
+                self.percent = 100;
+            }
+            InstallStep::Installing => {
+                self.stage = UpdateStage::Installing;
+                self.percent = 100;
+            }
+        }
     }
 }
 
@@ -537,13 +598,7 @@ mod tests {
     #[test]
     fn update_icons_and_tooltip() {
         let mut s = running();
-        s.update = Some(UpdateView {
-            stage: UpdateStage::Available,
-            version: "0.3.0-beta.5".into(),
-            percent: 0,
-            can_install: true,
-            message: None,
-        });
+        s.update = Some(UpdateView::available("0.3.0-beta.5".into(), true));
         assert_eq!(s.icon(), TrayIconKind::UpdateAvailable);
         assert_eq!(s.tooltip(), "Caramel — 0.3.0-beta.5 is ready");
         let json = s.to_json();
@@ -558,6 +613,39 @@ mod tests {
         assert_eq!(
             PanelAction::parse(r#"{"action":"cancel_update"}"#),
             Some(PanelAction::CancelUpdate)
+        );
+    }
+
+    #[test]
+    fn update_steps_drive_one_bar() {
+        use crate::updates::InstallStep;
+        let mut u = UpdateView::available("0.3.0-beta.7".into(), true);
+        assert!(!u.busy());
+        u.start();
+        assert_eq!(u.stage, UpdateStage::Preparing);
+        assert!(u.busy() && u.cancellable());
+        u.apply(InstallStep::Downloading {
+            done: 7_530_157,
+            total: 30_120_626,
+        });
+        assert_eq!((u.stage, u.percent), (UpdateStage::Downloading, 25));
+        assert_eq!((u.done_bytes, u.total_bytes), (7_530_157, 30_120_626));
+        // A 100 % download is not « installing » yet: the checksum comes first.
+        u.apply(InstallStep::Downloading {
+            done: 30_120_626,
+            total: 30_120_626,
+        });
+        assert_eq!((u.stage, u.percent), (UpdateStage::Downloading, 100));
+        u.apply(InstallStep::Verifying);
+        assert_eq!((u.stage, u.percent), (UpdateStage::Verifying, 100));
+        assert!(u.busy() && !u.cancellable());
+        u.apply(InstallStep::Installing);
+        assert_eq!(u.stage, UpdateStage::Installing);
+        let json = serde_json::to_string(&u).unwrap();
+        assert!(json.contains(r#""stage":"installing""#), "{json}");
+        assert!(
+            json.contains(r#""done_bytes":30120626,"total_bytes":30120626"#),
+            "{json}"
         );
     }
 
