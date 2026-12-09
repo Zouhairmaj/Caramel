@@ -701,14 +701,12 @@ impl MkvIndex {
                 .is_some_and(indexes_every_subtitle_block)
             && let Some(wanted) = wanted_subtitle_track(&tracks)
         {
-            let of_track = sink
-                .entries
-                .iter()
-                .filter(|(track, offset, _, _)| *track == wanted && *offset < segment_end);
-            // One entry without its place in the cluster: the track is read by walking.
+            let of_track = sink.entries.iter().filter(|(track, ..)| *track == wanted);
+            // One entry without its place in the cluster, or that names a cluster outside
+            // the segment: the track is read by walking.
             if of_track
                 .clone()
-                .all(|(_, _, in_cluster, _)| in_cluster.is_some())
+                .all(|(_, offset, in_cluster, _)| in_cluster.is_some() && *offset < segment_end)
             {
                 subtitle_cues = of_track
                     .filter_map(|&(track_number, cluster_offset, in_cluster, ticks)| {
@@ -1119,7 +1117,9 @@ impl MkvIndex {
     /// Every entry must lie further in the file than what was read before it: the reads
     /// only go forward, whatever the file claims. And a block of the track that sits right
     /// behind a block just read must have the next entry for itself: a file that indexes
-    /// only the first of several blocks written together is walked.
+    /// only the first of several blocks written together is walked. The last entry before
+    /// the window is followed too, for that check alone: the block behind it may be a
+    /// line of the window.
     fn read_sparse_blocks_by_cues<R: Read + Seek>(
         &self,
         reader: &mut R,
@@ -1138,14 +1138,30 @@ impl MkvIndex {
         // Where the entries have led so far: the next one must lead further.
         let mut read_up_to: u64 = 0;
 
+        // The same sum as for the block itself (`push_sparse`), which must carry this very
+        // timestamp: the entries of the window are the blocks of the window.
+        let cue_ms = |cue: &SubtitleBlockCue| {
+            cue.timestamp_ticks.saturating_mul(self.timestamp_scale) / 1_000_000
+        };
+        let in_window = |cue: &SubtitleBlockCue| (start_ms..end_ms).contains(&cue_ms(cue));
+        // The last entry before the window, in the file as in time: followed without
+        // keeping its block.
+        let first_in_window = cues.iter().position(in_window).unwrap_or(cues.len());
+        let before_window = cues
+            .get(..first_in_window)
+            .unwrap_or_default()
+            .iter()
+            .rposition(|cue| cue_ms(cue) < start_ms);
+
         // Sorted by place in the file: the blocks come out in file order, like the walk.
         for (i, cue) in cues.iter().enumerate() {
-            // The same sum as for the block itself (`push_sparse`), which must carry this
-            // very timestamp: the entries of the window are the blocks of the window.
-            let cue_ms = cue.timestamp_ticks.saturating_mul(self.timestamp_scale) / 1_000_000;
-            if cue_ms < start_ms || cue_ms >= end_ms {
+            let (start_ms, end_ms) = if Some(i) == before_window {
+                (0, 0)
+            } else if in_window(cue) {
+                (start_ms, end_ms)
+            } else {
                 continue;
-            }
+            };
             let (data_start, cluster_end, cluster_ts) = match cluster {
                 Some((offset, data_start, end, ts)) if offset == cue.cluster_offset => {
                     (data_start, end, ts)
@@ -3155,6 +3171,12 @@ mod tests {
         /// Fifty more entries that all lead to the first line of track 2, each through a
         /// made-up cluster of its own.
         ManyRoadsToOneBlock,
+        /// Track 2: one entry per block, and one more that names a cluster past the end of
+        /// the file.
+        OutsideSegment,
+        /// Track 2: of two lines written side by side, the second starts half a second
+        /// later and has no entry.
+        LateNeighbour,
     }
 
     const SUB_CLUSTERS: u64 = 30;
@@ -3216,9 +3238,14 @@ mod tests {
                 let lines = if c % 6 == 0 { 2 } else { 1 };
                 let mut before = None;
                 for n in 0..lines {
-                    let mut group = ebml(ID_BLOCK, &text(2, 100, format!("line {c}.{n}")));
+                    let rel = if style == SubtitleCues::LateNeighbour && n == 1 {
+                        600
+                    } else {
+                        100
+                    };
+                    let mut group = ebml(ID_BLOCK, &text(2, rel, format!("line {c}.{n}")));
                     group.extend(ebml_uint(ID_BLOCK_DURATION, 800 + n));
-                    placed.push((2, c * 1000 + 100, c, data.len() as u64, before));
+                    placed.push((2, c * 1000 + rel as u64, c, data.len() as u64, before));
                     before = Some(data.len() as u64);
                     data.extend(ebml(ID_BLOCK_GROUP, &group));
                 }
@@ -3279,13 +3306,20 @@ mod tests {
                     &[],
                 ));
             }
+            if style == SubtitleCues::OutsideSegment {
+                cues.extend(cue_point(2, 100, 1 << 40, Some(0), &[]));
+            }
             for &(track, time, c, in_cluster, before) in &placed {
                 let mut time = time;
                 let mut in_cluster = Some(in_cluster);
                 if track != 1 {
                     match style {
                         SubtitleCues::Absent => continue,
-                        SubtitleCues::FirstOfRun if track == 2 && before.is_some() => continue,
+                        SubtitleCues::FirstOfRun | SubtitleCues::LateNeighbour
+                            if track == 2 && before.is_some() =>
+                        {
+                            continue;
+                        }
                         SubtitleCues::SamePlaceTwice if track == 2 && before.is_some() => {
                             in_cluster = before;
                         }
@@ -3528,6 +3562,12 @@ mod tests {
         assert_eq!(subtitle_index(&no_position, 3).subtitle_cue_count(), 10);
         assert_same_as_the_walk(&no_position, "no position");
 
+        // An entry that names a cluster outside the file: the list is not the file's.
+        let outside = subtitle_film(SubtitleCues::OutsideSegment);
+        assert_eq!(subtitle_index(&outside, 2).subtitle_cue_count(), 0);
+        assert_eq!(subtitle_index(&outside, 3).subtitle_cue_count(), 10);
+        assert_same_as_the_walk(&outside, "an entry outside the file");
+
         // Half a list of entries would silently lose the second half of the film.
         let damaged = subtitle_film(SubtitleCues::Damaged);
         let index = subtitle_index(&damaged, 2);
@@ -3575,6 +3615,36 @@ mod tests {
         ] {
             assert_same_as_the_walk(&subtitle_film(style), "entries found out");
         }
+    }
+
+    /// A line without an entry, written right behind a line that has one and starts before
+    /// the window: the entries of the window alone would not show it. The entry just before
+    /// the window is followed as well, and the line behind it sends the reader to the walk.
+    #[test]
+    fn a_subtitle_line_without_entry_behind_a_line_before_the_window_is_not_lost() {
+        let film = subtitle_film(SubtitleCues::LateNeighbour);
+        assert!(subtitle_index(&film, 2).jumps_to_subtitle_blocks(2));
+        // Cluster 0 holds "line 0.0" at 100 ms, with an entry, and right behind it
+        // "line 0.1" at 600 ms, without one.
+        for (start, end) in [(600, 601), (600, 5_000), (200, 1_000), (0, u64::MAX)] {
+            assert_eq!(
+                follow_cue_entries(&film, 2, start, end),
+                None,
+                "{start}..{end}"
+            );
+        }
+        let (walked, _) = read_subtitles(&film, false, 2, 600, 601);
+        let (read, _) = read_subtitles(&film, true, 2, 600, 601);
+        assert_eq!(walked.len(), 1);
+        assert_eq!(walked[0].2, b"line 0.1");
+        assert_eq!(read, walked);
+        assert_same_as_the_walk(&film, "a late line without entry");
+
+        // In a file in order, the entry before the window costs one more small read and
+        // changes nothing to what comes out.
+        let film = subtitle_film(SubtitleCues::PerBlock);
+        assert_eq!(follow_cue_entries(&film, 2, 600, 601), Some(0));
+        assert_eq!(follow_cue_entries(&film, 2, 1_000, 2_000), Some(1));
     }
 
     /// A file cannot make the reader read the same block again and again: an entry that
