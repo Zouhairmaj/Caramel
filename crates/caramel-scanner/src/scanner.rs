@@ -372,6 +372,20 @@ pub async fn scan_library_with_progress(
         debug!(library_id = %library.id, pruned, "pruned orphaned media items");
     }
 
+    // A file moved or renamed (here, or into another library) keeps what each account did
+    // with its title: watched, progress, collections (CAR-129). Cheap when nothing moved.
+    match db.restore_moved_history(library.id).await {
+        Ok(restored) if restored > 0 => {
+            debug!(library_id = %library.id, restored, "kept history of moved files");
+        }
+        Ok(_) => {}
+        Err(err) => {
+            let msg = format!("failed to keep the history of moved files: {err}");
+            warn!(error = %msg);
+            report.errors.push(msg);
+        }
+    }
+
     // 7. Date titles by their files' arrival, not by the scan that found them. Also runs
     // for unchanged files, so a library scanned before this existed is fixed on its next
     // scan. Only rows whose date really changes are written.
@@ -751,6 +765,7 @@ impl CatalogIndex {
             tagline: None,
             runtime_seconds,
             rating: None,
+            rating_votes: None,
             tmdb_id: None,
             imdb_id: None,
             poster_path: None,
@@ -796,6 +811,7 @@ impl CatalogIndex {
                 tagline: None,
                 runtime_seconds: None,
                 rating: None,
+                rating_votes: None,
                 tmdb_id: None,
                 imdb_id: None,
                 poster_path: None,
@@ -837,6 +853,7 @@ impl CatalogIndex {
                 tagline: None,
                 runtime_seconds: None,
                 rating: None,
+                rating_votes: None,
                 tmdb_id: None,
                 imdb_id: None,
                 poster_path: None,
@@ -891,6 +908,7 @@ impl CatalogIndex {
             tagline: None,
             runtime_seconds,
             rating: None,
+            rating_votes: None,
             tmdb_id: None,
             imdb_id: None,
             poster_path: None,

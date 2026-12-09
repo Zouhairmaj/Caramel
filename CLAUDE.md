@@ -21,6 +21,7 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `tao` | `0.38.0` | Boucle d'événements du menu (macOS/Windows) et fenêtre sans bordure du panneau Windows, vérifié le 8/12/2026 | 2027-03 |
 | `wry` | `0.58.2` | Webview système (WebView2) du panneau de la zone de notification, HTML embarqué, Windows seulement (le menu macOS est un `NSMenu` natif en Swift, crate `caramel-macos-menu`), vérifié le 8/12/2026 | 2027-03 |
 | `semver` | `1.0.28` | Comparer la version installée aux releases GitHub (mises à jour de l'app, canal bêta/stable), vérifié le 8/12/2026 | 2027-03 |
+| `aws-lc-rs` | `1.19.0` | Vérification Ed25519 des mises à jour Mac (`CAR-19`) ; déjà compilé dans le binaire (TLS de `reqwest`/`rustls`), aucun code nouveau, vérifié le 9/12/2026 | 2027-03 |
 | `if-addrs` | `0.16.0` | Interfaces réseau : adresse du réseau local dans le menu quand un VPN (Tailscale) tient la route par défaut, vérifié le 8/12/2026 | 2027-03 |
 | `dolby_vision` | `3.4.0` | Dernière stable crates.io (MSRV 1.88) | 2027-03 |
 | `fast_image_resize` | `6.2.0` | Redimensionnement d'images SIMD pur Rust (ARMv8 NEON / x86 AVX), zéro `unsafe` côté appelant, feature `image` | 2027-03 |
@@ -33,6 +34,7 @@ Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours v
 | `rusty_flac` | `0.5.2` | Encodeur & décodeur FLAC lossless Rust pur, 0 dépendance par défaut, Apache-2.0, vérifié le 8/12/2026 (MSRV 1.85) | 2027-03 |
 | `ttf-parser` | `0.25.1` | Parser TrueType/OpenType Rust pur, zéro dépendance, vérifié le 7/12/2026 (MSRV 1.63) | 2027-03 |
 | `libpgs` | `0.6.0` | Extraction & décodage RLE sous-titres Blu-ray PGS (`.sup`) Rust pur, vérifié le 7/12/2026 | 2027-03 |
+| `futures-core` | `0.3.34` | Trait `Stream` seul, pour remettre les blocs de la lecture directe à la couche HTTP sans copie ; déjà compilé dans le binaire (dépendance d'`axum`, `hyper`, `tokio-util`), vérifié le 9/12/2026 | 2027-03 |
 | `flate2` | `1.1.11` | Décompression zlib (`miniz_oxide` Rust pur) pour pistes MKV compressées, vérifié le 7/12/2026 (MSRV 1.67) | 2027-03 |
 | `oxideav-dts` | `0.0.3` | Décodeur DTS Core Rust pur (sans `oxideav-core`), vérifié le 7/12/2026 contre FFmpeg (MSRV 1.95) | 2027-03 |
 | `truehd` | `0.8.1` | Décodeur Dolby TrueHD Rust pur, vérifié le 7/12/2026 contre FFmpeg (MSRV 1.88) | 2027-03 |

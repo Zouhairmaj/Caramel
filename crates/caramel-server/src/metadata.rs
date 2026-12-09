@@ -28,6 +28,7 @@ enum NegativeCacheKind {
     ReleaseDate,
     EpisodeStill,
     Genres,
+    RatingVotes,
 }
 
 type NegativeCacheMap = HashMap<(Uuid, NegativeCacheKind), DateTime<Utc>>;
@@ -409,6 +410,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
     let mut enriched_count = 0usize;
     let mut skipped_count = 0usize;
     let mut dated_count = 0usize;
+    let mut voted_count = 0usize;
     // Turned off by the first TMDB failure of the release-date backfill, so a TMDB outage
     // costs one timeout per scan instead of one per undated title.
     let mut tmdb_reachable = true;
@@ -418,9 +420,18 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             // Items enriched before release dates were stored get theirs on the next scan.
             if item.release_date.is_none()
                 && !is_negatively_cached(item.id, NegativeCacheKind::ReleaseDate)
-                && backfill_release_date(db, &resolver, library, item, &mut tmdb_reachable).await
+                && backfill_release_date(db, &resolver, library, item.clone(), &mut tmdb_reachable)
+                    .await
             {
                 dated_count += 1;
+            }
+            // Items enriched before vote counts were stored get theirs on the next scan, so
+            // the hero can say « 8.2 on TMDB · 29.7K votes ».
+            if needs_rating_votes(&item)
+                && let Some(fresh) = db.get_media_item(item.id).await.ok().flatten()
+                && backfill_rating_votes(db, &resolver, library, fresh, &mut tmdb_reachable).await
+            {
+                voted_count += 1;
             }
             continue;
         }
@@ -494,6 +505,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             enriched = enriched_count,
             skipped = skipped_count,
             release_dates_added = dated_count,
+            rating_votes_added = voted_count,
             episode_images = stills_count,
             genres_added = genres_count,
             logos_upgraded = logos_count,
@@ -952,6 +964,105 @@ async fn backfill_release_date(
     }
 }
 
+/// A TMDB-matched movie or series whose score was stored before vote counts existed.
+fn needs_rating_votes(item: &MediaItem) -> bool {
+    matches!(item.kind, MediaKind::Movie | MediaKind::Series)
+        && item.tmdb_id.is_some()
+        && item.rating.is_some()
+        && item.rating_votes.is_none()
+        && !is_negatively_cached(item.id, NegativeCacheKind::RatingVotes)
+}
+
+/// Fetch the TMDB vote count of an already-enriched title, with TMDB's score so both stay
+/// in step. A local `.nfo` score wins and gets no TMDB vote count (it is not TMDB's score).
+/// Returns `true` when a vote count was saved. Same TMDB failure rule as
+/// [`backfill_release_date`].
+async fn backfill_rating_votes(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+    mut item: MediaItem,
+    tmdb_reachable: &mut bool,
+) -> bool {
+    let Some(tmdb_id) = item.tmdb_id else {
+        return false;
+    };
+    let local_target = match item.kind {
+        MediaKind::Movie => db
+            .list_media_files_for_item(item.id)
+            .await
+            .ok()
+            .and_then(|files| files.first().map(|f| (true, PathBuf::from(&f.path)))),
+        MediaKind::Series => locate_series_dir(db, library, &item)
+            .await
+            .map(|dir| (false, dir)),
+        MediaKind::Season | MediaKind::Episode => return false,
+    };
+    let nfo_rating = if let Some((is_movie, target_path)) = local_target {
+        tokio::task::spawn_blocking(move || {
+            let nfo_path = if is_movie {
+                find_movie_nfo(&target_path)
+            } else {
+                find_series_nfo(&target_path)
+            };
+            nfo_path
+                .and_then(|p| parse_nfo_file(&p).ok())
+                .and_then(|nfo| nfo.rating)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    if nfo_rating.is_some() {
+        record_negative_cache(item.id, NegativeCacheKind::RatingVotes);
+        return false;
+    }
+    let Some(client) = resolver.tmdb() else {
+        return false;
+    };
+    if !*tmdb_reachable {
+        return false;
+    }
+    let lookup = match item.kind {
+        MediaKind::Movie => client
+            .get_movie(tmdb_id)
+            .await
+            .map(|d| d.rating.zip(d.rating_votes)),
+        _ => client
+            .get_tv(tmdb_id)
+            .await
+            .map(|d| d.rating.zip(d.rating_votes)),
+    };
+    let Some((rating, votes)) = (match tmdb_date_answer(lookup.map(Some)) {
+        Ok(found) => found.flatten(),
+        Err(err) => {
+            *tmdb_reachable = false;
+            warn!(
+                media_id = %item.id,
+                tmdb_id,
+                error = %redact_secrets(&err.to_string()),
+                "TMDB vote count lookup failed; skipping the rest of the backfill this scan"
+            );
+            return false;
+        }
+    }) else {
+        record_negative_cache(item.id, NegativeCacheKind::RatingVotes);
+        return false;
+    };
+    item.rating = Some(rating);
+    item.rating_votes = Some(votes);
+    item.updated_at = Utc::now();
+    match db.upsert_media_item(&item).await {
+        Ok(()) => true,
+        Err(err) => {
+            warn!(media_id = %item.id, error = %err, "failed to save vote count");
+            false
+        }
+    }
+}
+
 /// Sort a TMDB release-date lookup into an answer (`Ok`, possibly without a date) or a
 /// failure that means TMDB is unreachable for now (`Err`). A 404 (title removed from TMDB,
 /// wrong id) is an answer without a date: it must not stop the backfill of later titles.
@@ -1251,6 +1362,8 @@ async fn persist_resolved_metadata(
     }
     if resolved.rating.is_some() {
         item.rating = resolved.rating;
+        // Votes follow the rating they belong to: a `.nfo` rating clears a stale TMDB count.
+        item.rating_votes = resolved.rating_votes;
     }
     if resolved.tmdb_id.is_some() {
         item.tmdb_id = resolved.tmdb_id;
@@ -1478,6 +1591,7 @@ mod tests {
             tagline: None,
             runtime_seconds: None,
             rating: None,
+            rating_votes: None,
             tmdb_id: None,
             imdb_id: None,
             poster_path: Some("/api/v1/artwork/abc_poster.webp".to_owned()),
@@ -1571,6 +1685,7 @@ mod tests {
             tagline: None,
             runtime_seconds: None,
             rating: None,
+            rating_votes: None,
             tmdb_id: None,
             imdb_id: None,
             poster_path: None,

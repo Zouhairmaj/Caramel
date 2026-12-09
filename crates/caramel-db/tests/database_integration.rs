@@ -25,6 +25,7 @@ fn sample_movie(library_id: Uuid, title: &str, year: i32, overview: &str) -> Med
         tagline: None,
         runtime_seconds: Some(7200),
         rating: Some(8.4),
+        rating_votes: None,
         tmdb_id: None,
         imdb_id: None,
         poster_path: None,
@@ -1701,9 +1702,15 @@ async fn active_playback_lists_recent_unfinished_progress_only() {
 
 /// Tables whose content no cached answer is computed from: accounts (looked up by the
 /// session cache, which has its own invalidation), per-file indexes read at play time,
-/// the search index (it mirrors `media_items`), and bookkeeping.
+/// the search index (it mirrors `media_items`), and bookkeeping (the history notes of
+/// moved files are only read by the scan, which writes what they restore).
 const TABLES_WITHOUT_CHANGE_COUNTER: &[&str] = &[
     "users",
+    // Read at play time only (CAR-111), never by a cached list.
+    "series_track_prefs",
+    "vanished_files",
+    "vanished_watch_progress",
+    "vanished_collection_items",
     "media_seek_index",
     "media_segments_cache",
     "media_items_fts_map",

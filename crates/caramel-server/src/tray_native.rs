@@ -10,7 +10,7 @@
 //! The panel talks to Rust with `window.ipc.postMessage(json)` ([`PanelAction`]) and is
 //! redrawn with `window.caramel.render(state)` ([`PanelState`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -467,7 +467,8 @@ pub fn run(
                         };
                         push_state(panel.as_ref(), &state);
                         let scan_proxy = proxy.clone();
-                        rt.spawn(async move { scan(&db, only, &scan_proxy).await });
+                        let data_dir = config.data_dir.clone();
+                        rt.spawn(async move { scan(&db, &data_dir, only, &scan_proxy).await });
                     }
                 }
                 PanelAction::Restart => {
@@ -812,7 +813,8 @@ impl Updater {
     }
 
     fn target(&self) -> Target {
-        if self.bundle.is_some() {
+        // Without the update key built in, nothing is installed: the release page opens.
+        if self.bundle.is_some() && updates::update_public_key().is_some() {
             Target::MacApp
         } else {
             Target::Notify
@@ -991,7 +993,13 @@ impl Updater {
     fn notes_url(&self) -> String {
         self.found.as_ref().map_or_else(
             || crate::tray_panel::RELEASES_URL.to_owned(),
-            |u| u.notes_url.clone(),
+            |u| {
+                if updates::is_allowed_url(&u.notes_url) {
+                    u.notes_url.clone()
+                } else {
+                    crate::tray_panel::RELEASES_URL.to_owned()
+                }
+            },
         )
     }
 
@@ -1049,7 +1057,15 @@ async fn snapshot(db: &Database, listen_addr: std::net::SocketAddr) -> Snapshot 
     }
 }
 
-async fn scan(db: &Database, only: Option<String>, proxy: &EventLoopProxy<UserEvent>) {
+/// Scan the libraries from the menu bar, then fetch the metadata of the titles still without
+/// any, like a scan from the web page does (titles left without one by an interrupted scan get
+/// theirs here too).
+async fn scan(
+    db: &Database,
+    data_dir: &Path,
+    only: Option<String>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
     let libraries = match db.list_libraries().await {
         Ok(libs) => libs,
         Err(err) => {
@@ -1070,13 +1086,16 @@ async fn scan(db: &Database, only: Option<String>, proxy: &EventLoopProxy<UserEv
             total,
         });
         match scan_library(db, library).await {
-            Ok(report) => info!(
-                library = %library.name,
-                added = report.added,
-                updated = report.updated,
-                removed = report.removed,
-                "menu bar scan complete"
-            ),
+            Ok(report) => {
+                crate::metadata::enrich_library_metadata(db, library, data_dir).await;
+                info!(
+                    library = %library.name,
+                    added = report.added,
+                    updated = report.updated,
+                    removed = report.removed,
+                    "menu bar scan complete"
+                );
+            }
             Err(err) => error!(library = %library.name, error = %err, "menu bar scan failed"),
         }
     }

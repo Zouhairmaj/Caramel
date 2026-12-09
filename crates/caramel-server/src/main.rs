@@ -144,6 +144,15 @@ async fn bootstrap_server(
         }
     };
 
+    // Thumbnails of files removed while the server was off (CAR-97).
+    {
+        let db = db.clone();
+        let data_dir = config.data_dir.clone();
+        tokio::spawn(async move {
+            caramel_server::routes::trickplay::forget_removed_files(&db, &data_dir).await;
+        });
+    }
+
     // Libraries enriched before genres were stored get them now, in the background.
     {
         let db = db.clone();

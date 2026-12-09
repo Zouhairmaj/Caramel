@@ -150,6 +150,9 @@ pub struct TmdbMovieDetails {
     pub tagline: Option<String>,
     pub runtime_seconds: Option<i64>,
     pub rating: Option<f64>,
+    /// How many TMDB members voted for `rating` (`vote_count`); `None` when unknown.
+    #[serde(default)]
+    pub rating_votes: Option<i64>,
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
@@ -177,6 +180,9 @@ pub struct TmdbTvDetails {
     pub tagline: Option<String>,
     pub runtime_seconds: Option<i64>,
     pub rating: Option<f64>,
+    /// How many TMDB members voted for `rating` (`vote_count`); `None` when unknown.
+    #[serde(default)]
+    pub rating_votes: Option<i64>,
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub logo_path: Option<String>,
@@ -330,6 +336,7 @@ impl TmdbClient {
             tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
             runtime_seconds: raw.runtime.filter(|&m| m > 0).map(|m| m * 60),
             rating: raw.vote_average.filter(|&r| r > 0.0),
+            rating_votes: raw.vote_count.filter(|&n| n > 0),
             poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
             logo_path: logo_candidates.first().cloned(),
@@ -441,6 +448,7 @@ impl TmdbClient {
             tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
             runtime_seconds,
             rating: raw.vote_average.filter(|&r| r > 0.0),
+            rating_votes: raw.vote_count.filter(|&n| n > 0),
             poster_path: raw.poster_path.filter(|s| !s.trim().is_empty()),
             backdrop_path: raw.backdrop_path.filter(|s| !s.trim().is_empty()),
             logo_path: logo_candidates.first().cloned(),
@@ -859,6 +867,7 @@ struct RawTmdbMovie {
     tagline: Option<String>,
     runtime: Option<i64>,
     vote_average: Option<f64>,
+    vote_count: Option<i64>,
     imdb_id: Option<String>,
     poster_path: Option<String>,
     backdrop_path: Option<String>,
@@ -882,6 +891,7 @@ struct RawTmdbTv {
     #[serde(default)]
     episode_run_time: Vec<i64>,
     vote_average: Option<f64>,
+    vote_count: Option<i64>,
     poster_path: Option<String>,
     backdrop_path: Option<String>,
     #[serde(default)]

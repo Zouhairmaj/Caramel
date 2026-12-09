@@ -16,6 +16,7 @@ fast_image_resize.workspace = true
 filmcraft-ac3.workspace = true
 image.workspace = true
 flate2.workspace = true
+futures-core.workspace = true
 libpgs.workspace = true
 opus-pure.workspace = true
 oxideav-dts.workspace = true

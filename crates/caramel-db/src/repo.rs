@@ -45,6 +45,17 @@ pub struct SeriesEpisodeStat {
     pub height: Option<i32>,
 }
 
+/// Audio and subtitle languages an account chose last in a series (CAR-111).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeriesTrackPrefs {
+    /// Language of the audio track, as stored on tracks (`fre`, `en`…), if known.
+    pub audio_language: Option<String>,
+    /// Language of the subtitle track, if subtitles were on and the track had one.
+    pub subtitle_language: Option<String>,
+    /// Subtitles were turned off.
+    pub subtitles_off: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentsCacheRow {
     /// JSON array of `caramel_core::MediaSegment`.
@@ -232,6 +243,7 @@ fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
         tagline: row.try_get("tagline").map_err(map_sqlx_err)?,
         runtime_seconds: row.try_get("runtime_seconds").map_err(map_sqlx_err)?,
         rating: row.try_get("rating").map_err(map_sqlx_err)?,
+        rating_votes: row.try_get("rating_votes").map_err(map_sqlx_err)?,
         tmdb_id: row.try_get("tmdb_id").map_err(map_sqlx_err)?,
         imdb_id: row.try_get("imdb_id").map_err(map_sqlx_err)?,
         poster_path: row.try_get("poster_path").map_err(map_sqlx_err)?,
@@ -487,12 +499,12 @@ impl Database {
             INSERT INTO media_items (
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             )
             VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
             )
             ON CONFLICT(id) DO UPDATE SET
                 library_id = excluded.library_id,
@@ -508,6 +520,7 @@ impl Database {
                 tagline = excluded.tagline,
                 runtime_seconds = excluded.runtime_seconds,
                 rating = excluded.rating,
+                rating_votes = excluded.rating_votes,
                 tmdb_id = excluded.tmdb_id,
                 imdb_id = excluded.imdb_id,
                 poster_path = excluded.poster_path,
@@ -531,6 +544,7 @@ impl Database {
         .bind(&item.tagline)
         .bind(item.runtime_seconds)
         .bind(item.rating)
+        .bind(item.rating_votes)
         .bind(item.tmdb_id)
         .bind(&item.imdb_id)
         .bind(&item.poster_path)
@@ -553,7 +567,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE id = ?1
             "#,
@@ -580,7 +594,7 @@ impl Database {
                 SELECT
                     id, library_id, parent_id, kind, title, sort_title, original_title,
                     year, season_number, episode_number, overview, tagline, runtime_seconds,
-                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                    rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
                 FROM media_items
                 WHERE id IN ({placeholders})
                 "#
@@ -611,7 +625,7 @@ impl Database {
             SELECT
                 m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path,
+                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path,
                 m.release_date, m.added_at, m.updated_at
             FROM media_items m
             LEFT JOIN (
@@ -713,7 +727,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             ORDER BY added_at DESC
             LIMIT ?1
@@ -734,7 +748,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE kind IN ('movie', 'series')
             ORDER BY added_at DESC
@@ -757,7 +771,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE kind IN ('movie', 'series')
               AND backdrop_path IS NOT NULL AND backdrop_path <> ''
@@ -781,7 +795,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE kind IN ('movie', 'series')
             ORDER BY
@@ -810,7 +824,7 @@ impl Database {
             SELECT
                 m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
+                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
             FROM media_items_fts
             JOIN media_items m ON m.id = media_items_fts.media_item_id
             WHERE media_items_fts MATCH ?1
@@ -853,7 +867,7 @@ impl Database {
             SELECT
                 m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
                 m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
+                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
             FROM media_items_fts
             JOIN media_items m ON m.id = media_items_fts.media_item_id
             WHERE media_items_fts MATCH ?1
@@ -924,7 +938,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE library_id = ?1
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -1065,16 +1079,288 @@ impl Database {
         rows.iter().map(row_to_media_file).collect()
     }
 
+    /// Ids of every indexed media file, in every library (cache cleanup).
+    pub async fn list_media_file_ids(&self) -> CaramelResult<std::collections::HashSet<Uuid>> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM media_files")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect())
+    }
+
+    /// The series an episode (or season) belongs to, if any.
+    pub async fn series_of(&self, item_id: Uuid) -> CaramelResult<Option<Uuid>> {
+        let found: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT COALESCE(
+                (SELECT s.id FROM media_items e
+                    JOIN media_items p ON p.id = e.parent_id
+                    JOIN media_items s ON s.id = p.parent_id AND s.kind = 'series'
+                    WHERE e.id = ?1),
+                (SELECT s.id FROM media_items e
+                    JOIN media_items s ON s.id = e.parent_id AND s.kind = 'series'
+                    WHERE e.id = ?1)
+            )
+            "#,
+        )
+        .bind(item_id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        found
+            .map(|id| parse_uuid(&id, "media_items.id"))
+            .transpose()
+    }
+
+    /// Languages `user_id` chose last in `series_id` (CAR-111).
+    pub async fn get_series_track_prefs(
+        &self,
+        user_id: Uuid,
+        series_id: Uuid,
+    ) -> CaramelResult<Option<SeriesTrackPrefs>> {
+        let row = sqlx::query(
+            r#"
+            SELECT audio_language, subtitle_language, subtitles_off
+            FROM series_track_prefs
+            WHERE user_id = ?1 AND series_id = ?2
+            "#,
+        )
+        .bind(user_id.to_string())
+        .bind(series_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        row.map(|row| {
+            let off: i64 = row.try_get("subtitles_off").map_err(map_sqlx_err)?;
+            Ok(SeriesTrackPrefs {
+                audio_language: row.try_get("audio_language").map_err(map_sqlx_err)?,
+                subtitle_language: row.try_get("subtitle_language").map_err(map_sqlx_err)?,
+                subtitles_off: off != 0,
+            })
+        })
+        .transpose()
+    }
+
+    /// Remember the languages `user_id` just chose in `series_id`. A `None` audio or
+    /// subtitle language keeps the one stored before (a track without a language tag says
+    /// nothing about what the user wants), except that turning subtitles off is kept.
+    pub async fn save_series_track_prefs(
+        &self,
+        user_id: Uuid,
+        series_id: Uuid,
+        prefs: &SeriesTrackPrefs,
+    ) -> CaramelResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO series_track_prefs
+                (user_id, series_id, audio_language, subtitle_language, subtitles_off, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT (user_id, series_id) DO UPDATE SET
+                audio_language = COALESCE(excluded.audio_language, series_track_prefs.audio_language),
+                subtitle_language = CASE WHEN excluded.subtitles_off = 1 THEN NULL
+                    ELSE COALESCE(excluded.subtitle_language, series_track_prefs.subtitle_language) END,
+                subtitles_off = excluded.subtitles_off,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(user_id.to_string())
+        .bind(series_id.to_string())
+        .bind(prefs.audio_language.as_deref())
+        .bind(prefs.subtitle_language.as_deref().filter(|_| !prefs.subtitles_off))
+        .bind(i64::from(prefs.subtitles_off))
+        .bind(fmt_ts(Utc::now()))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
     /// Delete a physical media file by its exact path (cascades to its tracks).
     /// Returns `true` if a row was deleted.
     pub async fn delete_media_file_by_path(&self, path: &str) -> CaramelResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+        let now = fmt_ts(Utc::now());
+
+        // A file of a movie or episode: note its fingerprint with what each account did
+        // with the title, so a move or a rename can give it back (CAR-129, see
+        // `restore_moved_history`). Every file of the title is noted, not only the last
+        // one: when two versions vanish in one scan, either may be the one that moved. A
+        // note only acts once its title is gone. Only titles with something to keep.
+        let noted = sqlx::query(
+            r#"
+            INSERT INTO vanished_files
+                (source_item_id, kind, size_bytes, container, duration_seconds, vanished_at)
+            SELECT f.media_item_id, m.kind, f.size_bytes, f.container, f.duration_seconds, ?2
+            FROM media_files f
+            JOIN media_items m ON m.id = f.media_item_id
+            WHERE f.path = ?1
+              AND m.kind IN ('movie', 'episode')
+              AND f.size_bytes > 0
+              AND f.duration_seconds > 0
+              AND (
+                  EXISTS (SELECT 1 FROM watch_progress wp WHERE wp.media_item_id = f.media_item_id)
+                  OR EXISTS (SELECT 1 FROM collection_items ci WHERE ci.media_item_id = f.media_item_id)
+              )
+            "#,
+        )
+        .bind(path)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        if noted.rows_affected() > 0 {
+            let note_id = noted.last_insert_rowid();
+            sqlx::query(
+                r#"
+                INSERT INTO vanished_watch_progress
+                    (vanished_file_id, user_id, position_seconds, duration_seconds, completed, last_watched_at)
+                SELECT v.id, wp.user_id, wp.position_seconds, wp.duration_seconds, wp.completed, wp.last_watched_at
+                FROM vanished_files v
+                JOIN watch_progress wp ON wp.media_item_id = v.source_item_id
+                WHERE v.id = ?1
+                "#,
+            )
+            .bind(note_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+            sqlx::query(
+                r#"
+                INSERT INTO vanished_collection_items (vanished_file_id, collection_id, position, added_at)
+                SELECT v.id, ci.collection_id, ci.position, ci.added_at
+                FROM vanished_files v
+                JOIN collection_items ci ON ci.media_item_id = v.source_item_id
+                WHERE v.id = ?1
+                "#,
+            )
+            .bind(note_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+
         let res = sqlx::query("DELETE FROM media_files WHERE path = ?1")
             .bind(path)
-            .execute(&self.pool)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        tx.commit().await.map_err(map_sqlx_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Give a moved or renamed file back what each account did with its title (CAR-129).
+    ///
+    /// Matches the notes written by [`Self::delete_media_file_by_path`] whose title is gone
+    /// with indexed files of the same exact size (not 0), container, kind and duration
+    /// (within a second, both read), in any library, and
+    /// copies progress (the most recent wins, "watched" is kept) and collections to their
+    /// titles. Applied notes are forgotten; notes older than 30 days too. Returns how many
+    /// notes were applied.
+    ///
+    /// A note can give its history to several titles when identical copies are indexed
+    /// (a hard link in a download library, for example). A file replaced by another one
+    /// (an upgrade, a new size) is a different file and gets nothing.
+    ///
+    /// `library_id` is the library whose scan just pruned its empty titles: notes of its
+    /// titles that are still there (a version deleted, a rename onto the same title) have
+    /// nothing to give back and are forgotten. Scans of one library never overlap, so a
+    /// note is never forgotten while its title waits to be pruned.
+    pub async fn restore_moved_history(&self, library_id: Uuid) -> CaramelResult<u64> {
+        sqlx::query(
+            r#"
+            DELETE FROM vanished_files
+            WHERE source_item_id IN (SELECT id FROM media_items WHERE library_id = ?1)
+            "#,
+        )
+        .bind(library_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        // Nearly always empty: then nothing else is read (every library scan calls this).
+        let any: i64 = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vanished_files)")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        if any == 0 {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+
+        // Notes whose title is gone, and the titles now holding a file with that fingerprint:
+        // same exact size (never 0), container, kind, and duration (within a second; a file
+        // whose duration could not be read matches nothing). Same size alone is not enough:
+        // empty, truncated or preallocated files can share one.
+        const MATCHES: &str = r#"
+            SELECT v.id AS note_id, f.media_item_id AS target_id
+            FROM vanished_files v
+            JOIN media_files f ON f.size_bytes = v.size_bytes AND f.container = v.container
+            JOIN media_items t ON t.id = f.media_item_id AND t.kind = v.kind
+            WHERE NOT EXISTS (SELECT 1 FROM media_items s WHERE s.id = v.source_item_id)
+              AND v.size_bytes > 0
+              AND v.duration_seconds > 0
+              AND f.duration_seconds > 0
+              AND ABS(f.duration_seconds - v.duration_seconds) < 1.0
+        "#;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            WITH matches AS ({MATCHES})
+            INSERT INTO watch_progress
+                (user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at)
+            SELECT vp.user_id, mt.target_id, vp.position_seconds, vp.duration_seconds,
+                   vp.completed, vp.last_watched_at
+            FROM matches mt
+            JOIN vanished_watch_progress vp ON vp.vanished_file_id = mt.note_id
+            WHERE true
+            ORDER BY vp.last_watched_at ASC
+            ON CONFLICT (user_id, media_item_id) DO UPDATE SET
+                position_seconds = CASE WHEN excluded.last_watched_at > watch_progress.last_watched_at
+                    THEN excluded.position_seconds ELSE watch_progress.position_seconds END,
+                duration_seconds = CASE WHEN excluded.last_watched_at > watch_progress.last_watched_at
+                    THEN excluded.duration_seconds ELSE watch_progress.duration_seconds END,
+                completed = MAX(watch_progress.completed, excluded.completed),
+                last_watched_at = MAX(watch_progress.last_watched_at, excluded.last_watched_at)
+            "#
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            WITH matches AS ({MATCHES})
+            INSERT OR IGNORE INTO collection_items (collection_id, media_item_id, position, added_at)
+            SELECT vc.collection_id, mt.target_id, vc.position, vc.added_at
+            FROM matches mt
+            JOIN vanished_collection_items vc ON vc.vanished_file_id = mt.note_id
+            "#
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let applied = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM vanished_files WHERE id IN (SELECT note_id FROM ({MATCHES}))"
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?
+        .rows_affected();
+
+        sqlx::query("DELETE FROM vanished_files WHERE vanished_at < ?1")
+            .bind(fmt_ts(Utc::now() - chrono::Duration::days(30)))
+            .execute(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
 
-        Ok(res.rows_affected() > 0)
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(applied)
     }
 
     /// Insert or update a physical media file record.
@@ -1513,7 +1799,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE library_id = ?1 AND kind IN ('movie', 'series') AND genres_synced = 0
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -2113,7 +2399,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE (?1 IS NULL OR library_id = ?1) AND kind IN ({placeholders})
             ORDER BY sort_title COLLATE NOCASE ASC
@@ -2319,7 +2605,7 @@ impl Database {
                 SELECT
                     id, library_id, parent_id, kind, title, sort_title, original_title,
                     year, season_number, episode_number, overview, tagline, runtime_seconds,
-                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                    rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
                 FROM media_items
                 WHERE kind = ?1
                 ORDER BY sort_title COLLATE NOCASE ASC
@@ -2337,7 +2623,7 @@ impl Database {
                 SELECT
                     id, library_id, parent_id, kind, title, sort_title, original_title,
                     year, season_number, episode_number, overview, tagline, runtime_seconds,
-                    rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                    rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
                 FROM media_items
                 WHERE kind IN ('movie', 'series')
                 ORDER BY sort_title COLLATE NOCASE ASC
@@ -2360,7 +2646,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE parent_id = ?1
             ORDER BY
@@ -2399,7 +2685,7 @@ impl Database {
                     s.parent_id AS series_id, s.season_number AS season_parent_number,
                     e.id, e.library_id, e.parent_id, e.kind, e.title, e.sort_title,
                     e.original_title, e.year, e.season_number, e.episode_number, e.overview,
-                    e.tagline, e.runtime_seconds, e.rating, e.tmdb_id, e.imdb_id,
+                    e.tagline, e.runtime_seconds, e.rating, e.rating_votes, e.tmdb_id, e.imdb_id,
                     e.poster_path, e.backdrop_path, e.logo_path, e.release_date,
                     e.added_at, e.updated_at
                 FROM media_items s
@@ -2841,7 +3127,7 @@ impl Database {
             SELECT
                 id, library_id, parent_id, kind, title, sort_title, original_title,
                 year, season_number, episode_number, overview, tagline, runtime_seconds,
-                rating, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
+                rating, rating_votes, tmdb_id, imdb_id, poster_path, backdrop_path, logo_path, release_date, added_at, updated_at
             FROM media_items
             WHERE library_id = ?1 AND kind IN ('movie', 'series')
             ORDER BY sort_title COLLATE NOCASE ASC

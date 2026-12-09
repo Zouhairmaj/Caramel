@@ -20,6 +20,7 @@ pub mod scan_job;
 pub mod showcase;
 pub mod skip_segments;
 pub mod state;
+pub mod track_prefs;
 pub mod tray;
 #[cfg(all(feature = "tray", any(target_os = "macos", target_os = "windows")))]
 mod tray_native;
@@ -117,6 +118,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::trickplay::media_thumbnail),
         )
         .route("/media/{id}/progress", put(routes::media::update_progress))
+        .route(
+            "/media/{id}/track-prefs",
+            get(routes::track_prefs::get_track_prefs).put(routes::track_prefs::put_track_prefs),
+        )
         .route(
             "/media/{id}/segments",
             get(routes::media::get_media_segments),

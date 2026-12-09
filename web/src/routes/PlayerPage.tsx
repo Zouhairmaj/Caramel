@@ -15,7 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
 import { ScrubPreview } from '@/components/ScrubPreview';
@@ -42,8 +42,13 @@ import {
   type PlaybackSource,
 } from '@/lib/viewModel';
 
+/** Gap kept between the top of the window and the Audio & Subtitles panel. */
+const TRACKS_POPOVER_TOP_GAP = 24;
+
 /** Subtitles are fetched in windows of this length as playback advances. */
 const SUBTITLE_WINDOW_MS = 120_000;
+/** First position save after playback starts, so the play shows up as « Now playing » quickly. */
+const FIRST_SAVE_DELAY_MS = 3_000;
 
 export function PlayerPage() {
   const { id } = useParams({ strict: false }) as { id: string };
@@ -101,6 +106,22 @@ export function PlayerPage() {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [showTracksPopover, setShowTracksPopover] = useState(search.panel === 'tracks');
+  // Callback ref: the panel can mount after the first render (media still loading).
+  const [tracksPopoverEl, setTracksPopoverEl] = useState<HTMLDivElement | null>(null);
+  const [tracksMaxHeight, setTracksMaxHeight] = useState<number | null>(null);
+  // Keep the Audio & Subtitles panel inside the window: it grows upwards from the
+  // controls, so its height is capped by the space above its bottom edge.
+  useLayoutEffect(() => {
+    const anchor = tracksPopoverEl?.parentElement;
+    if (!anchor) return;
+    const fit = () => {
+      const spaceAbove = anchor.getBoundingClientRect().bottom - TRACKS_POPOVER_TOP_GAP;
+      setTracksMaxHeight(Math.max(160, Math.floor(spaceAbove)));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [tracksPopoverEl]);
   const [showStats, setShowStats] = useState(
     search.stats === '1' ||
       String(search.stats) === '1' ||
@@ -121,11 +142,14 @@ export function PlayerPage() {
   // Only initialize position and default tracks once per (media, episode) pair so background
   // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
   const initializedKeyRef = useRef<string | null>(null);
+  // Tracks the viewer picked by hand: a late answer about the series must not undo them.
+  const pickedRef = useRef({ audio: false, sub: false });
   const initKey = media && playable ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
 
   useEffect(() => {
     if (!media || !playable || !initKey || initializedKeyRef.current === initKey) return;
     initializedKeyRef.current = initKey;
+    pickedRef.current = { audio: false, sub: false };
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
     setSelectedAudioId(
       search.audio ??
@@ -139,7 +163,43 @@ export function PlayerPage() {
         playable.subtitleTracks[0]?.id ??
         'off',
     );
+    // An episode starts in the languages this account last chose in the series (CAR-111),
+    // unless the address names the tracks.
+    const episodeId = activeEpisode?.id;
+    if (!episodeId || (search.audio && search.sub)) return;
+    // No cleanup: a refetch of `media` re-runs this effect, which must not drop the answer;
+    // the key check below ignores it once another episode is playing.
+    caramelApi
+      .getTrackPrefs(episodeId)
+      .then((prefs) => {
+        if (initializedKeyRef.current !== initKey) return;
+        const audioId = prefs.audioTrackId;
+        if (
+          !search.audio &&
+          !pickedRef.current.audio &&
+          audioId &&
+          playable.audioTracks.some((a) => a.id === audioId)
+        ) {
+          setSelectedAudioId(audioId);
+        }
+        const subId = prefs.subtitleTrackId;
+        if (
+          !search.sub &&
+          !pickedRef.current.sub &&
+          subId &&
+          (subId === 'off' || playable.subtitleTracks.some((t) => t.id === subId))
+        ) {
+          setSelectedSubId(subId);
+        }
+      })
+      .catch(() => undefined);
   }, [initKey, media, playable, activeEpisode, search.audio, search.sub]);
+
+  // Remember a track the viewer picks, for the next episodes of the series.
+  const rememberTracks = (prefs: { audioTrackId?: string; subtitleTrackId?: string }) => {
+    if (!activeEpisode?.id) return;
+    caramelApi.saveTrackPrefs(activeEpisode.id, prefs).catch(() => undefined);
+  };
 
   // Keyed on the URL itself: saving progress refetches `media` (a new object), and re-attaching
   // the same stream would restart playback from 0 (seek → back to the start, frozen picture).
@@ -278,9 +338,22 @@ export function PlayerPage() {
     const timer = window.setInterval(() => {
       if (!video.paused) save();
     }, 15000);
+    // A first save a few seconds after playback starts (or resumes): the server's « Now playing »
+    // (menu bar, other screens) only knows about a play once it has a saved position, and the
+    // 15 s timer alone left the first 15 to 20 seconds of every play unseen.
+    let firstSave: number | undefined;
+    const onPlaying = () => {
+      window.clearTimeout(firstSave);
+      firstSave = window.setTimeout(() => {
+        if (!video.paused) save();
+      }, FIRST_SAVE_DELAY_MS);
+    };
+    video.addEventListener('playing', onPlaying);
     video.addEventListener('pause', save);
     return () => {
       window.clearInterval(timer);
+      window.clearTimeout(firstSave);
+      video.removeEventListener('playing', onPlaying);
       video.removeEventListener('pause', save);
       save();
     };
@@ -723,72 +796,89 @@ export function PlayerPage() {
 
           {/* Audio & Subtitles Popover — exact Kite 3.4 Player */}
           {showTracksPopover && (
-            <div className="absolute right-0 bottom-0 w-[320px] rounded-[18px] border border-white/10 bg-[#1E1916]/88 p-4 shadow-[0_24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px]">
-              <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
-                Audio
-              </p>
-              <div className="mt-2 space-y-1">
-                {playable.audioTracks.map((track) => {
-                  const selected = track.id === selectedAudioId;
-                  return (
-                    <button
-                      key={track.id}
-                      type="button"
-                      onClick={() => setSelectedAudioId(track.id)}
-                      className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
-                        selected
-                          ? 'bg-white/10 font-semibold text-white'
-                          : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      <span className="truncate">
-                        {track.language} · {track.codec}
-                        {track.codec.includes(track.channels) ? '' : ` ${track.channels}`}
-                      </span>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0854C]" />}
-                    </button>
-                  );
-                })}
+            <div
+              ref={setTracksPopoverEl}
+              style={tracksMaxHeight ? { maxHeight: tracksMaxHeight } : undefined}
+              className="absolute right-0 bottom-0 flex w-[320px] max-w-[calc(100vw-4rem)] flex-col rounded-[18px] border border-white/10 bg-[#1E1916]/88 shadow-[0_24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px]"
+            >
+              {/* Long track lists (30+ subtitles) scroll inside the panel; Sync Offset stays pinned. */}
+              <div
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-0"
+              >
+                <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
+                  Audio
+                </p>
+                <div className="mt-2 space-y-1">
+                  {playable.audioTracks.map((track) => {
+                    const selected = track.id === selectedAudioId;
+                    return (
+                      <button
+                        key={track.id}
+                        type="button"
+                        onClick={() => {
+                          pickedRef.current.audio = true;
+                          setSelectedAudioId(track.id);
+                          rememberTracks({ audioTrackId: track.id });
+                        }}
+                        className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
+                          selected
+                            ? 'bg-white/10 font-semibold text-white'
+                            : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <span className="truncate">
+                          {track.language} · {track.codec}
+                          {track.codec.includes(track.channels) ? '' : ` ${track.channels}`}
+                        </span>
+                        {selected && <Check className="h-4 w-4 shrink-0 text-[#F0854C]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="my-3.5 h-px bg-white/10" />
+
+                <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
+                  Subtitles
+                </p>
+                <div className="mt-2 space-y-1">
+                  {playable.subtitleTracks.map((track) => {
+                    const selected = track.id === selectedSubId;
+                    return (
+                      <button
+                        key={track.id}
+                        type="button"
+                        onClick={() => {
+                          pickedRef.current.sub = true;
+                          setSelectedSubId(track.id);
+                          rememberTracks({ subtitleTrackId: track.id });
+                        }}
+                        className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
+                          selected
+                            ? 'bg-white/10 font-semibold text-white'
+                            : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <span className="truncate">
+                          {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
+                          {failedSubIds.has(track.id) && (
+                            <span className="text-white/40"> · could not be loaded</span>
+                          )}
+                          {track.id !== 'off' && subtitleRenderKind(track.format) === 'none' && (
+                            <span className="text-white/40">
+                              {' '}
+                              · {track.format}, not shown in the browser
+                            </span>
+                          )}
+                        </span>
+                        {selected && <Check className="h-4 w-4 shrink-0 text-[#F0854C]" />}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="my-3.5 h-px bg-white/10" />
-
-              <p className="px-2 text-[11px] font-semibold tracking-[0.1em] text-white/45 uppercase">
-                Subtitles
-              </p>
-              <div className="mt-2 space-y-1">
-                {playable.subtitleTracks.map((track) => {
-                  const selected = track.id === selectedSubId;
-                  return (
-                    <button
-                      key={track.id}
-                      type="button"
-                      onClick={() => setSelectedSubId(track.id)}
-                      className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] transition ${
-                        selected
-                          ? 'bg-white/10 font-semibold text-white'
-                          : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      <span className="truncate">
-                        {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
-                        {failedSubIds.has(track.id) && (
-                          <span className="text-white/40"> · could not be loaded</span>
-                        )}
-                        {track.id !== 'off' && subtitleRenderKind(track.format) === 'none' && (
-                          <span className="text-white/40">
-                            {' '}
-                            · {track.format}, not shown in the browser
-                          </span>
-                        )}
-                      </span>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-[#F0854C]" />}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-3">
+              <div className="mx-4 mt-3 mb-4 flex shrink-0 items-center justify-between border-t border-white/10 pt-3">
                 <span className="text-[12px] text-white/48">Sync Offset</span>
                 <div className="flex items-center gap-1.5 font-mono text-[11px]">
                   <button
@@ -1015,7 +1105,11 @@ export function PlayerPage() {
   );
 }
 
-const CUE_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>' };
+const CUE_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+};
 
 /** Renders cue text from the server: only <i>, <b>, <u> markup and &amp; &lt; &gt; entities. */
 function CueText({ text }: { text: string }) {

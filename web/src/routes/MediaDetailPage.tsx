@@ -27,13 +27,13 @@ import {
   DolbyAtmosLogo,
   DolbyVisionLogo,
   FormatStrip,
-  RatingsStrip,
 } from '@/components/FormatLogos';
 import { CastRail } from '@/components/CastRail';
 import { HeroTitle } from '@/components/HeroTitle';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
+import { TmdbRating } from '@/components/TmdbRating';
 import { WatchedBadge } from '@/components/WatchedBadge';
 import {
   getDirectorOrCreator,
@@ -41,7 +41,6 @@ import {
   getMediaLogoUrl,
   getOrderedCast,
   getProgressRatio,
-  getRatings,
   isEpisodeWatched,
 } from '@/lib/viewModel';
 
@@ -146,7 +145,6 @@ export function MediaDetailPage() {
   }
 
   const director = getDirectorOrCreator(media);
-  const ratings = getRatings(media);
   const ratio = getProgressRatio(media);
   const hasProgress = ratio > 0.02 && ratio < 0.94;
   const activeEpisode: Episode | undefined =
@@ -205,11 +203,7 @@ export function MediaDetailPage() {
 
             <p className="mt-3.5 text-[14px] text-white/65">{metaLine}</p>
 
-            <div className="mt-5">
-              <RatingsStrip {...ratings} />
-            </div>
-
-            <div className="mt-4">
+            <div className="mt-6">
               <FormatStrip
                 resolution={media.specs.resolution}
                 resolutionLabel={media.specs.resolutionRange}
@@ -223,7 +217,7 @@ export function MediaDetailPage() {
               />
             </div>
 
-            <p className="mt-5 max-w-[540px] text-[15px] leading-[1.55] text-white/78">
+            <p className="mt-6 max-w-[540px] text-[15px] leading-[1.55] text-white/78">
               {media.synopsis}
             </p>
 
@@ -231,6 +225,12 @@ export function MediaDetailPage() {
               {media.type === 'show' && director ? `Created by ${director.name} · ` : ''}
               Starring {actors.slice(0, 4).map((a) => a.name).join(', ')}
             </p>
+
+            {media.score > 0 && (
+              <div className="mt-6">
+                <TmdbRating score={media.score} votes={media.scoreVotes} />
+              </div>
+            )}
 
             {/* Primary Actions Row */}
             <div className="relative z-30 mt-6 flex flex-wrap items-center gap-3">

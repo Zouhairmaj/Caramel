@@ -29,9 +29,6 @@ type ExtendedMediaRecord = MediaItem & {
   hlsUrl?: string;
   transcodeUrl?: string;
   credits?: ExtendedCredit[];
-  rtCritics?: number;
-  rtAudience?: number;
-  metacritic?: number;
   logoUrl?: string;
   watched?: boolean;
 };
@@ -286,22 +283,6 @@ export function isEpisodeWatched(ep: Episode): boolean {
 export function getProgressRatio(item: MediaItem): number {
   if (!item.progressSeconds || item.durationSeconds <= 0) return 0;
   return Math.max(0, Math.min(1, item.progressSeconds / item.durationSeconds));
-}
-
-export function getRatings(item: MediaItem): {
-  critics: number;
-  audience: number;
-  imdb: string;
-  metacritic: number;
-} {
-  const ext = item as ExtendedMediaRecord;
-  const base = Math.min(99, Math.max(60, Math.round(item.score * 10.6)));
-  return {
-    critics: ext.rtCritics ?? Math.min(99, base + 2),
-    audience: ext.rtAudience ?? Math.min(98, base + 1),
-    imdb: item.score.toFixed(1),
-    metacritic: ext.metacritic ?? Math.min(95, Math.max(58, Math.round(item.score * 9.3))),
-  };
 }
 
 /**
