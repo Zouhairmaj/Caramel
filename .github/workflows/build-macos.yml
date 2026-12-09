@@ -200,16 +200,21 @@ jobs:
             exit 0
           fi
           KEY_FILE="${CARAMEL_UPDATE_SIGNING_KEY_FILE:-$HOME/.caramel-release/update-signing.key}"
-          if [ -z "$CARAMEL_UPDATE_SIGNING_KEY" ] && [ -f "$KEY_FILE" ]; then
-            CARAMEL_UPDATE_SIGNING_KEY="$(cat "$KEY_FILE")"
-            export CARAMEL_UPDATE_SIGNING_KEY
+          SECRET_KEY="$CARAMEL_UPDATE_SIGNING_KEY"
+          unset CARAMEL_UPDATE_SIGNING_KEY
+          # Built first, without the key in the environment: no build script ever sees it.
+          HOST="$(rustc -vV | sed -n 's/^host: //p')"
+          cargo build --release --locked -p caramel-server --example sign_update --target "$HOST"
+          SIGNER="${CARGO_TARGET_DIR:-target}/$HOST/release/examples/sign_update"
+          if [ -z "$SECRET_KEY" ] && [ -f "$KEY_FILE" ]; then
+            SECRET_KEY="$(cat "$KEY_FILE")"
           fi
-          if [ -z "$CARAMEL_UPDATE_SIGNING_KEY" ]; then
+          if [ -z "$SECRET_KEY" ]; then
             echo "::error::update-signing.pub is set but the signing key is missing on this runner ($KEY_FILE)."
             exit 1
           fi
-          HOST="$(rustc -vV | sed -n 's/^host: //p')"
-          cargo run --release --locked -p caramel-server --example sign_update --target "$HOST" -- sign "$ZIP.sha256"
+          echo "::add-mask::$SECRET_KEY"
+          CARAMEL_UPDATE_SIGNING_KEY="$SECRET_KEY" "$SIGNER" sign "$ZIP.sha256"
 
       - name: Attach to GitHub Release
         if: env.RELEASE_TAG != ''

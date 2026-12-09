@@ -11,16 +11,17 @@ name: Update signing key (one time)
 #
 # The public key printed below goes into packaging/macos/update-signing.pub (by a PR).
 
+# Started by hand only (Actions > "Update signing key (one time)" > Run workflow), on alpha.
 on:
   workflow_dispatch:
-  push:
-    branches: ["ci/update-signing-key"]
 
 permissions:
   contents: read
 
 jobs:
   key:
+    # Only from alpha: no other branch's version of this file runs on the release Mac.
+    if: github.ref == 'refs/heads/alpha'
     runs-on: [self-hosted, macOS, caramel]
     timeout-minutes: 30
     steps:

@@ -259,12 +259,17 @@ pub fn pick(current: &str, releases: &[Release], target: Target) -> Option<Updat
 /// The Mac files of a release: the zip, its `.sha256` and the signature of that file, all
 /// three on GitHub, under safe names. Missing one (still uploading, or a release made
 /// before signing): nothing to install.
+///
+/// The zip must carry the release's own version in its name (`Caramel-<tag>-macos-…`):
+/// that name is in the signed `.sha256`, so an old signed zip re-attached to a newer tag
+/// is refused (no downgrade, no beta offered as a stable).
 fn mac_download(release: &Release) -> Option<Download> {
-    let zip = release.assets.iter().find(|a| {
-        a.name.starts_with("Caramel-")
-            && a.name.ends_with(MAC_ZIP_SUFFIX)
-            && is_safe_file_name(&a.name)
-    })?;
+    let version = release.tag_name.trim().trim_start_matches('v');
+    let zip_name = format!("Caramel-{version}{MAC_ZIP_SUFFIX}");
+    if !is_safe_file_name(&zip_name) {
+        return None;
+    }
+    let zip = release.assets.iter().find(|a| a.name == zip_name)?;
     let sha_name = format!("{}.sha256", zip.name);
     let sha = release.assets.iter().find(|a| a.name == sha_name)?;
     let sig_name = format!("{}{SIGNATURE_SUFFIX}", zip.name);
@@ -288,7 +293,8 @@ fn mac_download(release: &Release) -> Option<Download> {
 }
 
 /// Read a `shasum -a 256` line (`<64 hex>  <file name>`) and return the lowercase hash,
-/// when the line names `file_name` (or names nothing).
+/// only when the line names `file_name`: the name, which carries the version, is part of
+/// what the signature covers.
 #[must_use]
 pub fn parse_sha256_file(text: &str, file_name: &str) -> Option<String> {
     let line = text.lines().find(|l| !l.trim().is_empty())?;
@@ -298,8 +304,8 @@ pub fn parse_sha256_file(text: &str, file_name: &str) -> Option<String> {
         return None;
     }
     match parts.next() {
-        Some(name) if name.trim_start_matches('*') != file_name => None,
-        _ => Some(hash),
+        Some(name) if name.trim_start_matches('*') == file_name => Some(hash),
+        _ => None,
     }
 }
 
@@ -344,11 +350,15 @@ async fn fetch_small(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, Upd
     if !response.status().is_success() {
         return Err(UpdateError::Status(response.status().as_u16()));
     }
-    let bytes = response.bytes().await?;
-    if bytes.len() > 4096 {
-        return Err(UpdateError::Checksum);
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > 4096 {
+            return Err(UpdateError::Checksum);
+        }
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 /// Ask GitHub for the releases and pick the update for this machine.
@@ -791,7 +801,8 @@ mod tests {
             parse_sha256_file(&format!("{h} *Caramel.zip"), "Caramel.zip"),
             Some(h.clone())
         );
-        assert_eq!(parse_sha256_file(&h, "Caramel.zip"), Some(h.clone()));
+        // The name is required: it carries the version the signature vouches for.
+        assert_eq!(parse_sha256_file(&h, "Caramel.zip"), None);
         assert_eq!(
             parse_sha256_file(&format!("{h}  Other.zip"), "Caramel.zip"),
             None
@@ -884,8 +895,13 @@ mod tests {
             assert!(!is_safe_file_name(bad), "{bad}");
         }
         let mut r = release("v0.3.0-beta.6", true, true);
-        r.assets[1].name = "Caramel-..-macos-universal.zip.sha256".into();
-        r.assets[3].name = "Caramel-..-macos-universal.zip".into();
+        r.tag_name = "v0.3.0-beta.6/../..".into();
+        assert_eq!(mac_download(&r), None);
+
+        // An older signed zip attached to a newer tag: refused (no downgrade).
+        let old = release("v0.3.0-beta.2", true, true);
+        let mut r = release("v0.3.0-beta.9", true, false);
+        r.assets.extend(old.assets.iter().skip(1).cloned());
         assert_eq!(pick("0.3.0-beta.5", &[r], Target::MacApp), None);
 
         let mut r = release("v0.3.0-beta.6", true, true);
