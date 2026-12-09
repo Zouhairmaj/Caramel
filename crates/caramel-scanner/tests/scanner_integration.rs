@@ -849,3 +849,244 @@ async fn titles_are_dated_by_their_files_not_by_the_scan() {
     scan_library(&db, &shows).await.expect("idle scan");
     assert_eq!(db.change_counters().await.unwrap(), before);
 }
+
+async fn watch(db: &Database, user: uuid::Uuid, item: uuid::Uuid, position: i64, completed: bool) {
+    db.upsert_watch_progress(&caramel_core::WatchProgress {
+        user_id: user,
+        media_item_id: item,
+        position_seconds: position,
+        duration_seconds: 7200,
+        completed,
+        last_watched_at: chrono::Utc::now(),
+    })
+    .await
+    .unwrap();
+}
+
+fn rename(root: &Path, from: &str, to: &str) {
+    let to = root.join(to);
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::rename(root.join(from), to).unwrap();
+}
+
+/// CAR-129: a file renamed so that it reads as another title keeps its progress and
+/// collections on the new title.
+#[tokio::test]
+async fn renamed_file_keeps_progress_and_collections() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mkv = build_synthetic_mkv(7_200_000.0, 1920, 1080, None);
+    write_fixture(root, "Downloads/Dune.2021.1080p.mkv", &mkv);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("Films", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .unwrap();
+    scan_library(&db, &library).await.unwrap();
+    let old = db.list_library_media_items(library.id).await.unwrap()[0].clone();
+
+    let user = db
+        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .await
+        .unwrap();
+    watch(&db, user.id, old.id, 3600, true).await;
+    let collection = db.upsert_collection("Sci-Fi", None, None).await.unwrap();
+    db.add_item_to_collection(collection.id, old.id, 3)
+        .await
+        .unwrap();
+
+    rename(
+        root,
+        "Downloads/Dune.2021.1080p.mkv",
+        "Movies/Dune Part One (2021)/Dune Part One (2021).mkv",
+    );
+    let report = scan_library(&db, &library).await.unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1, "the old title is pruned");
+    let new = &items[0];
+    assert_ne!(new.id, old.id, "the new name reads as another title");
+    let progress = db
+        .get_watch_progress(user.id, new.id)
+        .await
+        .unwrap()
+        .expect("progress kept");
+    assert!(progress.completed);
+    assert_eq!(progress.position_seconds, 3600);
+    assert_eq!(
+        db.list_collection_items(collection.id).await.unwrap(),
+        vec![new.id]
+    );
+
+    // The note is used up: a later scan has nothing left to give back.
+    assert_eq!(db.restore_moved_history(library.id).await.unwrap(), 0);
+}
+
+/// CAR-129: a file moved from one library to another keeps its progress, whichever
+/// library is scanned first.
+#[tokio::test]
+async fn file_moved_between_libraries_keeps_progress_in_either_scan_order() {
+    for downloads_first in [true, false] {
+        let downloads = TempDir::new().unwrap();
+        let movies = TempDir::new().unwrap();
+        let mkv = build_synthetic_mkv(5_400_000.0, 1920, 1080, None);
+        write_fixture(downloads.path(), "Arrival.2016.mkv", &mkv);
+
+        let db = Database::connect_in_memory().await.unwrap();
+        let lib_downloads = db
+            .create_library(
+                "Torrents",
+                LibraryKind::Movies,
+                downloads.path().to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        let lib_movies = db
+            .create_library(
+                "Films",
+                LibraryKind::Movies,
+                movies.path().to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        scan_library(&db, &lib_downloads).await.unwrap();
+        scan_library(&db, &lib_movies).await.unwrap();
+        let old = db.list_library_media_items(lib_downloads.id).await.unwrap()[0].clone();
+        let user = db
+            .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+            .await
+            .unwrap();
+        watch(&db, user.id, old.id, 1234, false).await;
+
+        fs::copy(
+            downloads.path().join("Arrival.2016.mkv"),
+            movies.path().join("Arrival (2016).mkv"),
+        )
+        .unwrap();
+        fs::remove_file(downloads.path().join("Arrival.2016.mkv")).unwrap();
+
+        let order = if downloads_first {
+            [&lib_downloads, &lib_movies]
+        } else {
+            [&lib_movies, &lib_downloads]
+        };
+        for library in order {
+            let report = scan_library(&db, library).await.unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+        }
+
+        assert!(
+            db.list_library_media_items(lib_downloads.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let new = db.list_library_media_items(lib_movies.id).await.unwrap()[0].clone();
+        let progress = db
+            .get_watch_progress(user.id, new.id)
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("progress kept (downloads first: {downloads_first})"));
+        assert_eq!(progress.position_seconds, 1234);
+    }
+}
+
+/// CAR-129: a deleted file whose title had no history leaves nothing behind, and a
+/// different file (other size) never receives someone else's progress.
+#[tokio::test]
+async fn deleted_file_does_not_give_its_progress_to_another_file() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_fixture(
+        root,
+        "Heat.1995.mkv",
+        &build_synthetic_mkv(6_000_000.0, 1920, 1080, None),
+    );
+    let db = Database::connect_in_memory().await.unwrap();
+    let library = db
+        .create_library("Films", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .unwrap();
+    scan_library(&db, &library).await.unwrap();
+    let old = db.list_library_media_items(library.id).await.unwrap()[0].clone();
+    let user = db
+        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .await
+        .unwrap();
+    watch(&db, user.id, old.id, 999, true).await;
+
+    fs::remove_file(root.join("Heat.1995.mkv")).unwrap();
+    let mut other = build_synthetic_mkv(6_000_000.0, 1920, 1080, None);
+    other.extend_from_slice(&[0u8; 7]);
+    write_fixture(root, "Ronin.1998.mkv", &other);
+    scan_library(&db, &library).await.unwrap();
+
+    let new = db.list_library_media_items(library.id).await.unwrap()[0].clone();
+    assert_eq!(new.title, "Ronin");
+    assert!(
+        db.get_watch_progress(user.id, new.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// CAR-129: two versions of a title vanish in one scan, one of them moved: the history
+/// follows the moved one, whichever was deleted last. Deleting only one version of a
+/// title that keeps the other leaves no note behind.
+#[tokio::test]
+async fn history_follows_whichever_version_moved() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let hd = build_synthetic_mkv(6_000_000.0, 1920, 1080, None);
+    let mut uhd = build_synthetic_mkv(6_000_000.0, 3840, 2160, None);
+    uhd.extend_from_slice(&[0u8; 11]);
+    let mut extra = build_synthetic_mkv(6_000_000.0, 1280, 720, None);
+    extra.extend_from_slice(&[0u8; 23]);
+    write_fixture(root, "Old/Heat (1995)/Heat (1995) - 1080p.mkv", &hd);
+    write_fixture(root, "Old/Heat (1995)/Heat (1995) - 2160p.mkv", &uhd);
+    write_fixture(root, "Old/Heat (1995)/Heat (1995) - 720p.mkv", &extra);
+    let db = Database::connect_in_memory().await.unwrap();
+    let library = db
+        .create_library("Films", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .unwrap();
+    scan_library(&db, &library).await.unwrap();
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1, "three versions of one title");
+    let old = items[0].clone();
+    let user = db
+        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .await
+        .unwrap();
+    watch(&db, user.id, old.id, 777, true).await;
+
+    // One version deleted, the title stays: its note is forgotten at the end of the scan.
+    fs::remove_file(root.join("Old/Heat (1995)/Heat (1995) - 720p.mkv")).unwrap();
+    scan_library(&db, &library).await.unwrap();
+    let notes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vanished_files")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(notes, 0);
+
+    // The 1080p is deleted, the 4K moves to a name read as another title.
+    fs::remove_file(root.join("Old/Heat (1995)/Heat (1995) - 1080p.mkv")).unwrap();
+    rename(
+        root,
+        "Old/Heat (1995)/Heat (1995) - 2160p.mkv",
+        "Films/Chaleur (1995)/Chaleur (1995).mkv",
+    );
+    scan_library(&db, &library).await.unwrap();
+    let items = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_ne!(items[0].id, old.id);
+    let progress = db
+        .get_watch_progress(user.id, items[0].id)
+        .await
+        .unwrap()
+        .expect("history follows the moved 4K");
+    assert!(progress.completed);
+}

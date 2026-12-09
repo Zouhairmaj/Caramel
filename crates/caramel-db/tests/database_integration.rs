@@ -1701,9 +1701,13 @@ async fn active_playback_lists_recent_unfinished_progress_only() {
 
 /// Tables whose content no cached answer is computed from: accounts (looked up by the
 /// session cache, which has its own invalidation), per-file indexes read at play time,
-/// the search index (it mirrors `media_items`), and bookkeeping.
+/// the search index (it mirrors `media_items`), and bookkeeping (the history notes of
+/// moved files are only read by the scan, which writes what they restore).
 const TABLES_WITHOUT_CHANGE_COUNTER: &[&str] = &[
     "users",
+    "vanished_files",
+    "vanished_watch_progress",
+    "vanished_collection_items",
     "media_seek_index",
     "media_segments_cache",
     "media_items_fts_map",

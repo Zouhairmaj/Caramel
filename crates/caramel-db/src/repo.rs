@@ -1068,13 +1068,175 @@ impl Database {
     /// Delete a physical media file by its exact path (cascades to its tracks).
     /// Returns `true` if a row was deleted.
     pub async fn delete_media_file_by_path(&self, path: &str) -> CaramelResult<bool> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+        let now = fmt_ts(Utc::now());
+
+        // A file of a movie or episode: note its fingerprint with what each account did
+        // with the title, so a move or a rename can give it back (CAR-129, see
+        // `restore_moved_history`). Every file of the title is noted, not only the last
+        // one: when two versions vanish in one scan, either may be the one that moved. A
+        // note only acts once its title is gone. Only titles with something to keep.
+        let noted = sqlx::query(
+            r#"
+            INSERT INTO vanished_files (source_item_id, kind, size_bytes, container, vanished_at)
+            SELECT f.media_item_id, m.kind, f.size_bytes, f.container, ?2
+            FROM media_files f
+            JOIN media_items m ON m.id = f.media_item_id
+            WHERE f.path = ?1
+              AND m.kind IN ('movie', 'episode')
+              AND (
+                  EXISTS (SELECT 1 FROM watch_progress wp WHERE wp.media_item_id = f.media_item_id)
+                  OR EXISTS (SELECT 1 FROM collection_items ci WHERE ci.media_item_id = f.media_item_id)
+              )
+            "#,
+        )
+        .bind(path)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        if noted.rows_affected() > 0 {
+            let note_id = noted.last_insert_rowid();
+            sqlx::query(
+                r#"
+                INSERT INTO vanished_watch_progress
+                    (vanished_file_id, user_id, position_seconds, duration_seconds, completed, last_watched_at)
+                SELECT v.id, wp.user_id, wp.position_seconds, wp.duration_seconds, wp.completed, wp.last_watched_at
+                FROM vanished_files v
+                JOIN watch_progress wp ON wp.media_item_id = v.source_item_id
+                WHERE v.id = ?1
+                "#,
+            )
+            .bind(note_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+            sqlx::query(
+                r#"
+                INSERT INTO vanished_collection_items (vanished_file_id, collection_id, position, added_at)
+                SELECT v.id, ci.collection_id, ci.position, ci.added_at
+                FROM vanished_files v
+                JOIN collection_items ci ON ci.media_item_id = v.source_item_id
+                WHERE v.id = ?1
+                "#,
+            )
+            .bind(note_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        }
+
         let res = sqlx::query("DELETE FROM media_files WHERE path = ?1")
             .bind(path)
-            .execute(&self.pool)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_err)?;
+        tx.commit().await.map_err(map_sqlx_err)?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Give a moved or renamed file back what each account did with its title (CAR-129).
+    ///
+    /// Matches the notes written by [`Self::delete_media_file_by_path`] whose title is gone
+    /// with indexed files of the same exact size, container and kind, in any library, and
+    /// copies progress (the most recent wins, "watched" is kept) and collections to their
+    /// titles. Applied notes are forgotten; notes older than 30 days too. Returns how many
+    /// notes were applied.
+    ///
+    /// A note can give its history to several titles when identical copies are indexed
+    /// (a hard link in a download library, for example). A file replaced by another one
+    /// (an upgrade, a new size) is a different file and gets nothing.
+    ///
+    /// `library_id` is the library whose scan just pruned its empty titles: notes of its
+    /// titles that are still there (a version deleted, a rename onto the same title) have
+    /// nothing to give back and are forgotten. Scans of one library never overlap, so a
+    /// note is never forgotten while its title waits to be pruned.
+    pub async fn restore_moved_history(&self, library_id: Uuid) -> CaramelResult<u64> {
+        sqlx::query(
+            r#"
+            DELETE FROM vanished_files
+            WHERE source_item_id IN (SELECT id FROM media_items WHERE library_id = ?1)
+            "#,
+        )
+        .bind(library_id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        // Nearly always empty: then nothing else is read (every library scan calls this).
+        let any: i64 = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vanished_files)")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        if any == 0 {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
+
+        // Notes whose title is gone, and the titles now holding a file with that fingerprint.
+        const MATCHES: &str = r#"
+            SELECT v.id AS note_id, f.media_item_id AS target_id
+            FROM vanished_files v
+            JOIN media_files f ON f.size_bytes = v.size_bytes AND f.container = v.container
+            JOIN media_items t ON t.id = f.media_item_id AND t.kind = v.kind
+            WHERE NOT EXISTS (SELECT 1 FROM media_items s WHERE s.id = v.source_item_id)
+        "#;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            WITH matches AS ({MATCHES})
+            INSERT INTO watch_progress
+                (user_id, media_item_id, position_seconds, duration_seconds, completed, last_watched_at)
+            SELECT vp.user_id, mt.target_id, vp.position_seconds, vp.duration_seconds,
+                   vp.completed, vp.last_watched_at
+            FROM matches mt
+            JOIN vanished_watch_progress vp ON vp.vanished_file_id = mt.note_id
+            WHERE true
+            ORDER BY vp.last_watched_at ASC
+            ON CONFLICT (user_id, media_item_id) DO UPDATE SET
+                position_seconds = CASE WHEN excluded.last_watched_at > watch_progress.last_watched_at
+                    THEN excluded.position_seconds ELSE watch_progress.position_seconds END,
+                duration_seconds = CASE WHEN excluded.last_watched_at > watch_progress.last_watched_at
+                    THEN excluded.duration_seconds ELSE watch_progress.duration_seconds END,
+                completed = MAX(watch_progress.completed, excluded.completed),
+                last_watched_at = MAX(watch_progress.last_watched_at, excluded.last_watched_at)
+            "#
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            WITH matches AS ({MATCHES})
+            INSERT OR IGNORE INTO collection_items (collection_id, media_item_id, position, added_at)
+            SELECT vc.collection_id, mt.target_id, vc.position, vc.added_at
+            FROM matches mt
+            JOIN vanished_collection_items vc ON vc.vanished_file_id = mt.note_id
+            "#
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        let applied = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM vanished_files WHERE id IN (SELECT note_id FROM ({MATCHES}))"
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?
+        .rows_affected();
+
+        sqlx::query("DELETE FROM vanished_files WHERE vanished_at < ?1")
+            .bind(fmt_ts(Utc::now() - chrono::Duration::days(30)))
+            .execute(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
 
-        Ok(res.rows_affected() > 0)
+        tx.commit().await.map_err(map_sqlx_err)?;
+        Ok(applied)
     }
 
     /// Insert or update a physical media file record.
