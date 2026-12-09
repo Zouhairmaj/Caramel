@@ -1326,7 +1326,11 @@ async fn library_scan_finishes_when_the_client_goes_away() {
     assert_eq!(res.status(), StatusCode::CREATED);
     let onboard_json = read_json(res.into_body()).await;
     let token = onboard_json["token"].as_str().unwrap().to_owned();
-    let library_id: Uuid = onboard_json["library"]["id"].as_str().unwrap().parse().unwrap();
+    let library_id: Uuid = onboard_json["library"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
 
     // Hold the library's scan lock so the scan is still waiting when the client leaves.
     let lock = caramel_scanner::library_scan_lock(library_id);
