@@ -54,7 +54,7 @@ cp "$HERE/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # macOS 26+ draws the icon from Assets.car (Icon Composer source AppIcon.icon, found
 # through CFBundleIconName); older macOS keep AppIcon.icns. Needs actool from Xcode 26+;
 # without it the app still has the .icns.
-XCODE_MAJOR="$(xcodebuild -version 2>/dev/null | awk 'NR==1 {split($2, v, "."); print v[1]}')"
+XCODE_MAJOR="$( { xcodebuild -version 2>/dev/null || true; } | awk 'NR==1 {split($2, v, "."); print v[1]}')"
 if ACTOOL="$(xcrun --find actool 2>/dev/null)" && [ "${XCODE_MAJOR:-0}" -ge 26 ] 2>/dev/null; then
   ICON_WORK="$WORK/icon"
   mkdir -p "$ICON_WORK/out"
