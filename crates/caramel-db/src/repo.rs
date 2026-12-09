@@ -1065,6 +1065,18 @@ impl Database {
         rows.iter().map(row_to_media_file).collect()
     }
 
+    /// Ids of every indexed media file, in every library (cache cleanup).
+    pub async fn list_media_file_ids(&self) -> CaramelResult<std::collections::HashSet<Uuid>> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM media_files")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect())
+    }
+
     /// Delete a physical media file by its exact path (cascades to its tracks).
     /// Returns `true` if a row was deleted.
     pub async fn delete_media_file_by_path(&self, path: &str) -> CaramelResult<bool> {
