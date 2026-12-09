@@ -479,8 +479,7 @@ pub fn build_media_segment(
 
     // The moof is built first, on the side: it is small, and once its size is known the
     // segment is allocated once, at its exact size, and every sample is copied into it once.
-    // (Samples used to be gathered into one buffer per track, then copied again: for a 4K
-    // remux that held about three times the segment in memory.)
+    // A 4K remux segment is tens of megabytes: a copy more is that much memory on the NAS.
 
     // moof (track data_offset patch positions relative to moof_buf start)
     let mut moof_buf = Vec::with_capacity(256 + prepared_tracks.len() * 256);
@@ -1118,6 +1117,7 @@ mod tests {
         let segment = build_media_segment(&tracks, frames, 7, &IdentityTransform).unwrap();
 
         // The buffer was sized exactly before the first byte was written: it never grew.
+        // (`Vec::with_capacity` may give more than asked; for bytes it gives exactly that.)
         assert_eq!(segment.capacity(), segment.len());
 
         let boxes = top_boxes(&segment);
@@ -1145,6 +1145,74 @@ mod tests {
         let audio_at = moof_at + data_offsets[1];
         assert_eq!(&segment[video_at..video_at + 9], b"VIDEO-ONE");
         assert_eq!(&segment[audio_at..audio_at + 5], b"aabbb");
+    }
+
+    /// Doubles every video sample and empties every audio one: sizes in the `trun` and the
+    /// place of each track in the `mdat` must follow what the transform returns.
+    struct Resizing;
+
+    impl FrameTransform for Resizing {
+        fn transform_frame(&self, ctx: &FrameContext, payload: Vec<u8>) -> CaramelResult<Vec<u8>> {
+            Ok(match ctx.track_kind {
+                TrackKind::Video => payload.repeat(2),
+                _ => Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_media_segment_follows_a_transform_that_resizes_samples_and_skips_an_empty_track() {
+        let tracks = [
+            test_track(1, TrackKind::Video, MkvCodec::H264),
+            // No frame of this track in the segment: it gets no `traf` and no bytes.
+            test_track(2, TrackKind::Audio, MkvCodec::Aac),
+            test_track(3, TrackKind::Audio, MkvCodec::Aac),
+        ];
+        // Video in decode order with a B-frame (shown at 40 ms, decoded after the one at 80 ms).
+        let frames = vec![
+            test_frame(1, TrackKind::Video, 0, b"I"),
+            test_frame(3, TrackKind::Audio, 0, b"dropped"),
+            test_frame(1, TrackKind::Video, 80, b"Pp"),
+            test_frame(1, TrackKind::Video, 40, b"Bbb"),
+        ];
+
+        let segment = build_media_segment(&tracks, frames, 0, &Resizing).unwrap();
+        assert_eq!(segment.capacity(), segment.len());
+
+        let boxes = top_boxes(&segment);
+        let (_, moof_at, moof_size) = boxes[1];
+        let (_, mdat_at, mdat_size) = boxes[2];
+        assert_eq!(&segment[mdat_at + 8..mdat_at + mdat_size], b"IIPpPpBbbBbb");
+
+        let moof = &segment[moof_at..moof_at + moof_size];
+        let truns: Vec<usize> = moof
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"trun")
+            .map(|(at, _)| at)
+            .collect();
+        // Tracks 1 and 3 only; track 3 holds one sample of no byte.
+        assert_eq!(truns.len(), 2);
+
+        // Video `trun`: version 1 (signed composition offsets), three samples whose sizes are
+        // the transformed ones. Layout after the type: version + flags (4), sample_count (4),
+        // data_offset (4), then duration, size, flags, offset (4 bytes each) per sample.
+        let video = &moof[truns[0] + 4..];
+        assert_eq!(video[0], 1);
+        assert_eq!(u32::from_be_bytes(video[4..8].try_into().unwrap()), 3);
+        let sizes: Vec<u32> = (0..3)
+            .map(|i| {
+                u32::from_be_bytes(video[12 + i * 16 + 4..12 + i * 16 + 8].try_into().unwrap())
+            })
+            .collect();
+        assert_eq!(sizes, [2, 4, 6]);
+        let data_offset = i32::from_be_bytes(video[8..12].try_into().unwrap()) as usize;
+        assert_eq!(moof_at + data_offset, mdat_at + 8);
+
+        // The emptied audio track starts where the video ends: at the end of the `mdat`.
+        let audio = &moof[truns[1] + 4..];
+        let data_offset = i32::from_be_bytes(audio[8..12].try_into().unwrap()) as usize;
+        assert_eq!(moof_at + data_offset, segment.len());
     }
 
     /// `hvcC` head of a 4K Blu-ray: Main 10, High tier, level 5.1 (general_level_idc 153).

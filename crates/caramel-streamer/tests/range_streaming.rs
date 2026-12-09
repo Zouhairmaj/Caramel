@@ -405,7 +405,7 @@ async fn path_traversal_and_symlink_escapes_are_rejected() {
 }
 
 #[tokio::test]
-async fn ring_buffer_streams_large_full_partial_and_early_drop_cleanly() {
+async fn read_ahead_streams_large_full_partial_and_early_drop_cleanly() {
     use http_body_util::BodyExt;
 
     let dir = tempdir().unwrap();
@@ -414,7 +414,7 @@ async fn ring_buffer_streams_large_full_partial_and_early_drop_cleanly() {
     let file_path = dir.path().join("4k_remux.mkv");
     fs::write(&file_path, &payload).unwrap();
 
-    // 1. Full 200 OK stream via bounded read-ahead ring buffer.
+    // 1. Full 200 OK stream via the bounded read-ahead.
     let full = test_router(file_path.clone())
         .oneshot(
             Request::builder()
@@ -428,7 +428,7 @@ async fn ring_buffer_streams_large_full_partial_and_early_drop_cleanly() {
     assert_eq!(full.status(), StatusCode::OK);
     assert_eq!(collect_body(full).await, payload);
 
-    // 2. Partial 206 Range >= 2 MiB via bounded read-ahead ring buffer.
+    // 2. Partial 206 Range >= 2 MiB via the bounded read-ahead.
     let start = 123_456usize;
     let end = payload.len() - 1;
     let partial = test_router(file_path.clone())

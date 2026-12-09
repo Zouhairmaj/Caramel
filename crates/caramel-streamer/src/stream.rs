@@ -26,21 +26,21 @@ use crate::range::parse_byte_range;
 /// Fixed chunk buffer size (64 KiB) for small Range / probe requests.
 pub const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 
-/// Chunk size (256 KiB) read sequentially by the bounded read-ahead ring buffer.
+/// Chunk size (256 KiB) read sequentially by the bounded read-ahead.
 pub const READAHEAD_CHUNK_SIZE: usize = 256 * 1024;
 
-/// Default bounded read-ahead ring buffer size (4 MiB) to smooth 4K 150 Mbps bitrate spikes.
+/// Default bounded read-ahead size (4 MiB) to smooth 4K 150 Mbps bitrate spikes.
 pub const DEFAULT_READAHEAD_BYTES: usize = 4 * 1024 * 1024;
 
-/// Hard upper bound (16 MiB) on the per-stream read-ahead ring buffer so 1 GB RAM NAS
+/// Hard upper bound (16 MiB) on the per-stream read-ahead so 1 GB RAM NAS
 /// devices stay well within budget even with multiple concurrent streams.
 pub const MAX_READAHEAD_BYTES: usize = 16 * 1024 * 1024;
 
-/// Minimum remaining byte range (2 MiB) required to activate the read-ahead ring buffer.
-/// Tiny header/probe Range requests bypass the ring buffer for instant response and ~0 RAM.
+/// Minimum remaining byte range (2 MiB) required to activate the read-ahead.
+/// Tiny header/probe Range requests bypass it for instant response and ~0 RAM.
 pub const READAHEAD_MIN_RANGE_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Environment variable overriding the per-stream read-ahead ring buffer size in bytes.
+/// Environment variable overriding the per-stream read-ahead size in bytes.
 /// Set to `0` to disable read-ahead; values above [`MAX_READAHEAD_BYTES`] are clamped.
 pub const ENV_STREAM_READAHEAD_BYTES: &str = "CARAMEL_STREAM_READAHEAD_BYTES";
 
@@ -63,11 +63,10 @@ fn configured_readahead_bytes() -> usize {
 /// Bounded sequential read-ahead backed by a background Tokio task and an `mpsc` channel.
 ///
 /// The task reads the file in chunks of [`READAHEAD_CHUNK_SIZE`] and the response body hands
-/// each chunk to the HTTP layer as it is: the bytes are not copied again on the way (they
-/// used to go through a zeroed buffer, then through a second buffer).
+/// each chunk to the HTTP layer as it is: the bytes are not copied again on the way.
 ///
-/// Dropping this stream drops the channel receiver, causing the background reader task to
-/// exit immediately with zero leaked tasks or memory.
+/// Dropping this stream drops the channel receiver: the background reader task ends at its
+/// next chunk (at most one more read of [`READAHEAD_CHUNK_SIZE`]) and closes the file.
 struct ReadAheadStream {
     rx: mpsc::Receiver<std::io::Result<Bytes>>,
 }
@@ -312,5 +311,62 @@ mod tests {
             parse_readahead_bytes(Some("1073741824")),
             MAX_READAHEAD_BYTES
         );
+    }
+
+    /// Reads a body to its end: the chunks as they come.
+    async fn chunks_of(body: Body) -> Vec<Bytes> {
+        use http_body_util::BodyExt;
+
+        let mut body = body;
+        let mut chunks = Vec::new();
+        while let Some(frame) = body.frame().await {
+            if let Ok(data) = frame.expect("frame").into_data() {
+                chunks.push(data);
+            }
+        }
+        chunks
+    }
+
+    fn payload(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    #[tokio::test]
+    async fn read_ahead_hands_over_whole_chunks_and_stops_at_the_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("film.mkv");
+        let bytes = payload(3 * 1024 * 1024 + 77);
+        std::fs::write(&path, &bytes).unwrap();
+
+        // 2.5 chunks short of the end of the file: the last chunk is cut at the range.
+        let wanted = 2 * 1024 * 1024 + READAHEAD_CHUNK_SIZE / 2;
+        let file = File::open(&path).await.unwrap();
+        let chunks = chunks_of(build_stream_body(
+            file,
+            wanted as u64,
+            DEFAULT_READAHEAD_BYTES,
+        ))
+        .await;
+
+        let (last, full) = chunks.split_last().unwrap();
+        assert!(full.iter().all(|c| c.len() == READAHEAD_CHUNK_SIZE));
+        assert_eq!(last.len(), READAHEAD_CHUNK_SIZE / 2);
+        assert_eq!(chunks.concat(), &bytes[..wanted]);
+    }
+
+    #[tokio::test]
+    async fn read_ahead_ends_cleanly_when_the_file_is_shorter_than_announced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.mkv");
+        let bytes = payload(2 * 1024 * 1024 + 4_321);
+        std::fs::write(&path, &bytes).unwrap();
+
+        // The file lost its end after its size was read (a download still being written, a
+        // disk error): the body gives the bytes that exist, then ends. It does not wait.
+        let announced = bytes.len() as u64 + 5 * 1024 * 1024;
+        let file = File::open(&path).await.unwrap();
+        let chunks = chunks_of(build_stream_body(file, announced, DEFAULT_READAHEAD_BYTES)).await;
+
+        assert_eq!(chunks.concat(), bytes);
     }
 }

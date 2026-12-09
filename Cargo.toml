@@ -30,9 +30,9 @@ dolby_vision = "3.4.0"
 fast_image_resize = { version = "6.2.0", features = ["image"] }
 filmcraft-ac3 = "0.9.0"
 flate2 = "1.1.11"
+futures-core = "0.3.34"
 getrandom = "0.4.3"
 hmac = "0.13.0"
-futures-core = "0.3.34"
 http-body-util = "0.1.5"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 jwalk = "0.9.0"
