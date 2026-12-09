@@ -62,7 +62,7 @@ export function AlertCard({
         <span
           className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full ${tone.circle}`}
         >
-          <Icon className={`h-[13px] w-[13px] ${tone.icon}`} strokeWidth={2} aria-hidden />
+          <Icon className={`h-3 w-3 shrink-0 ${tone.icon}`} strokeWidth={2} aria-hidden />
         </span>
         <p className="truncate text-[13px] font-semibold">{title}</p>
       </div>

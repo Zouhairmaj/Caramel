@@ -411,8 +411,10 @@ struct AlertCard: View {
         let dark = scheme == .dark
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-                Image(nsImage: symbol(icon, or: fallback)).renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 12, height: 12)
+                // Symbole en police (pas en image redimensionnée) : SwiftUI le centre
+                // optiquement dans le rond, quelle que soit sa largeur.
+                Image(systemName: symbolName(icon, or: fallback))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(level.iconColor(scheme))
                     .frame(width: 22, height: 22)
                     .background(Circle().fill(level.color.opacity(0.24)))
@@ -504,6 +506,12 @@ struct AddressView: View {
         copied = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
     }
+}
+
+/// Nom du symbole SF disponible sur ce macOS : `name`, sinon `fallback`.
+func symbolName(_ name: String, or fallback: String?) -> String {
+    if NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil { return name }
+    return fallback ?? name
 }
 
 func symbol(_ name: String, or fallback: String? = nil) -> NSImage {
