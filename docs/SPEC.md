@@ -256,7 +256,7 @@ Full process active **from the first commit**:
 - **"Latest versions first" rule**: official check before any crate/tool choice + **table of versions** in `CLAUDE.md` / `AGENTS.md`.
 - **Merge guard (`tools/ci/merge-guard.mjs`)**: blocks any direct merge (`gh pr merge` forbidden), checks `baseRefName`, green CI on the last commit, a review (Bugbot or independent review `Relu: <sha>`), the Conventional Commit type (`feat`/`fix`/`perf` reserved for what the user sees) and the `Vérifié:` line.
 - **Agent hygiene**: isolated worktrees per batch, **never `git stash`**, no stacked PRs by default, **circuit breaker** (max 2 review round trips / 3 build failures).
-- **Shared Rust cache (`tools/agent-build.sh`)**: `sccache` / `CARGO_TARGET_DIR` shared between worktrees, a lock (1 full build at a time) and a free disk space threshold.
+- **Shared Rust cache (`tools/agent-build.sh`)**: `mbx` when installed (compiled crates reused across worktrees, self-pruning target directories within a disk budget), else `sccache` / `CARGO_TARGET_DIR` shared between worktrees; a lock (1 full build at a time) and a free disk space threshold.
 - **Differential tests**: automatic validation of the native MKV/MP4 binary parser against `ffprobe`.
 - **Skills pinned in the repository**: `systematic-debugging`, `test-driven-development`, `verification-before-completion`, `receiving-code-review`, `differential-review`, `sharp-edges`, `apple-design`, `break-ui`.
 - **Kite before code**: every new screen goes through a `DRAFT` page in Kite before the code ticket is opened.

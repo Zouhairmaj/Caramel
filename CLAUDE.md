@@ -49,6 +49,7 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 | `oxideav-dts` | `0.0.3` | Pure Rust DTS Core decoder (without `oxideav-core`), checked 2026-12-07 against FFmpeg (MSRV 1.95) | 2027-03 |
 | `truehd` | `0.8.1` | Pure Rust Dolby TrueHD decoder, checked 2026-12-07 against FFmpeg (MSRV 1.88) | 2027-03 |
 | `craft-video` / `craft-media` | git `storytold/craft-libs` @ `0f07a23b` | Pure Rust video codecs (8-bit H.264, HEVC, VP9, AV1, MPEG-2 decoders; H.264 encoder) for the fallback transcoding of `CAR-18`, not on crates.io (the `filmcraft-*` 0.9.0 crates are frozen copies of them), MIT/Apache, checked 2026-12-08 (MSRV 1.95) | 2027-03 |
+| `mbx` (mr-boxington) | `2.0.1` | Shared Rust build cache used by `tools/agent-build.sh` when installed (`CAR-252`); measured on the Mac: a second worktree builds in 5 s instead of 102 s and adds 37 MB, MIT, checked 2026-12-10 | 2027-03 |
 | Node.js / pnpm | `24.22.1` / `10.30.1` | Latest local stables | 2027-03 |
 | FFmpeg / ffprobe | `7.1` | Reference for differential tests & GPU fallback | 2027-03 |
 
@@ -69,7 +70,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 1. **Isolated worktree**: each batch works in its own `git worktree` created from `origin/alpha`. Never directly in the person's main folder.
 2. **Never `git stash`** (nor `push`, `pop`, `apply`, `drop`): the stack is shared by all worktrees. Use a temporary commit on your branch.
 3. **No stacked PRs by default**: 1 branch and 1 PR per task (or 1 PR for a batch touching the same files). Rebase + `git push --force-with-lease` on your own branch only.
-4. **Builds through `./tools/agent-build.sh`**: it uses a shared `CARGO_TARGET_DIR` (and `sccache` if installed), a lock (1 full build at a time) and checks that at least **12 GB of free disk space** remain (`CARAMEL_BUILD_MIN_FREE_GB`).
+4. **Builds through `./tools/agent-build.sh`**: it uses the `mbx` build cache when installed (compiled crates reused across worktrees, each checkout's `target/` kept in the mbx store within a 20 GiB budget, evicted below 15 GiB free; `MBX_GC_MAX_TOTAL_SIZE` / `MBX_GC_MIN_FREE_SIZE`), else a shared `CARGO_TARGET_DIR` (with `sccache` if installed); `CARAMEL_BUILD_CACHE=mbx|sccache|none` forces one. It also takes a lock (1 full build at a time) and checks that at least **12 GB of free disk space** remain (`CARAMEL_BUILD_MIN_FREE_GB`). The release runner does not use it.
 5. **Differential tests**: any change to the native binary parser (`crates/probe`) must be validated by differential tests against `ffprobe`.
 6. **Circuit breaker**: at most **2 review round trips** on the same PR or **3 consecutive build/test failures** on the same problem → stop and hand back to the orchestrator.
 7. **Zero telemetry in the Caramel server**: no user data or crash report is sent outside from the server binary.
