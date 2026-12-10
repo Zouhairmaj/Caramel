@@ -1,14 +1,14 @@
 # Attribution
 
-« Sharp Edges », par Trail of Bits (https://www.trailofbits.com/).
+"Sharp Edges", by Trail of Bits (https://www.trailofbits.com/).
 
-- Source : https://github.com/trailofbits/skills/tree/e4dd0bb5b15535f7c5a0834187dffba6ac37e4ff/plugins/sharp-edges/skills/sharp-edges
-- Commit : `e4dd0bb5b15535f7c5a0834187dffba6ac37e4ff` du 6 novembre 2026 (plugin 1.1.3).
-- Licence : Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0), texte complet dans [LICENSE](LICENSE), https://creativecommons.org/licenses/by-sa/4.0/
+- Source: https://github.com/trailofbits/skills/tree/e4dd0bb5b15535f7c5a0834187dffba6ac37e4ff/plugins/sharp-edges/skills/sharp-edges
+- Commit: `e4dd0bb5b15535f7c5a0834187dffba6ac37e4ff` of November 6, 2026 (plugin 1.1.3).
+- License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0), full text in [LICENSE](LICENSE), https://creativecommons.org/licenses/by-sa/4.0/
 
-## Modifications (10 novembre 2026, Kinomo, #273)
+## Changes (November 10, 2026, imported through the Kinomo project, #273; Caramel, December 10, 2026)
 
-- Encart « Réglages Kinomo » ajouté en tête de `SKILL.md`, après l'en-tête. Le reste de `SKILL.md` et tous les autres fichiers du dossier sont la copie exacte du commit.
-- Non recopiés depuis le plugin d'origine : `agents/sharp-edges-analyzer.md`, `README.md`, `.claude-plugin/plugin.json`.
+- A short "Caramel note" box added at the top of `SKILL.md`, after the header (it first held the "Kinomo settings" box of the project this copy came from). The rest of `SKILL.md` and every other file in the folder are the exact copy of the commit.
+- Not copied from the original plugin: `agents/sharp-edges-analyzer.md`, `README.md`, `.claude-plugin/plugin.json`.
 
-Ce dossier, modifications comprises, reste sous CC BY-SA 4.0. Trail of Bits ne cautionne ni Kinomo ni ces modifications.
+This folder, changes included, stays under CC BY-SA 4.0. Trail of Bits endorses neither Kinomo, Caramel nor these changes.

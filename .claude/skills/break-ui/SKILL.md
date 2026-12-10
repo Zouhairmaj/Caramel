@@ -5,15 +5,10 @@ description: Try to break a piece of UI by feeding it worst-case data — long n
 
 # Breaking UI
 
-> **Règles Kinomo prioritaires**
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - À utiliser pour les **textes et les langues** : chaque écran tient en **français, anglais et espagnol** (`*.xcstrings` de l'app, EN / FR / ES sur le site et la console). Essayer les trois langues, pas seulement des données longues.
-> - Vocabulaire : « animation », jamais « film » ; aucun nom de fournisseur dans les textes destinés aux clients.
-> - Données d'essai inventées seulement (`example.com`) : jamais de données de clients, jamais les projets de `~/Documents/Kinomo`, jamais la production.
-> - App Mac : le « toggle » du skill devient un jeu de données d'essai dans un build isolé (`tools/make_app.sh` avec `KINOMO_PROJECTS_FOLDER` et `KINOMO_BUNDLE_ID` à soi, voir `docs/analytics.md` « Essai réel »), jamais `/Applications/Kinomo.app`. Rien de ce bac d'essai n'est livré.
-> - Site : vérifier en 1440, 1280 et 390, dans les trois langues (`docs/site.md`).
-> - Un constat = une issue ; corriger seulement ce que l'issue en cours couvre. Rapport en français.
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 An adversarial skill. It does ONE thing: take a piece of UI that looks right with demo data, find the realistic worst case for every value it renders, put both datasets behind a toggle, and report what broke. It does not redesign the component (that's `prototype`), critique its taste (that's `emil-design-eng`), or review its motion (that's `review-animations`).
 

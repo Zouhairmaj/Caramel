@@ -4,18 +4,10 @@ description: "Identifies error-prone APIs, dangerous configurations, and footgun
 allowed-tools: Read Grep Glob
 ---
 
-> **Réglages Kinomo** (prioritaires sur le reste de ce fichier)
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Code de l'app en **Swift 6, concurrence stricte** ; tests Swift en **XCTest** ; Swift Testing et les autres nouveautés de Swift 6.4 seulement dans leur issue dédiée (règle « Code » de `CLAUDE.md`).
-> - Compiler et tester **uniquement par `tools/agent-build.sh`** (`build`, `test --filter Motif`, `run -- …`), jamais `swift build`, `swift test` ou `tools/build.sh` lancés directement. Tests Node : `node tools/…` comme dans `.github/workflows/tests-node.yml`.
-> - Constats dans les **issues GitHub** (ou en commentaire de la PR), **jamais de rapport ni de plan écrit dans le dépôt**.
-> - **Aucun sous-agent lancé par ce skill** : faire le travail soi-même, dans la conversation en cours.
-> - Travailler et rendre compte en français ; le rapport final de l'agent cite ce skill parmi les skills utilisés.
-> - L'agent `sharp-edges-analyzer` n'est pas importé : dérouler les quatre phases soi-même.
-> - Références utiles ici : `references/lang-swift.md`, `references/lang-javascript.md`, `references/config-patterns.md`, `references/auth-patterns.md`.
-> - Constat de sécurité : l'issue GitHub (recopiée dans Linear) ne contient **aucun détail exploitable** d'une faille ouverte, ni secret, ni donnée de client ; scénario d'attaque et preuve vont à la personne dans le rapport de l'agent. Jamais d'essai contre la production (`kinomo.app`, API cloud) : serveur local ou canal test seulement.
-> - « Deprecate loudly; force migration » : le Worker reste compatible avec la version en ligne (ajouts seulement) ; un changement de défaut qui casse une app déjà installée demande une issue et l'accord de la personne.
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 # Sharp Edges Analysis
 

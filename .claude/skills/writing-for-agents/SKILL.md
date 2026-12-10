@@ -3,19 +3,10 @@ name: writing-for-agents
 description: Writing documents for agents. Use when creating or editing skills, or modifying AGENTS.md or CLAUDE.md.
 ---
 
-> **Réglages Kinomo** (prioritaires sur le reste de ce fichier)
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Code de l'app en **Swift 6, concurrence stricte** ; tests Swift en **XCTest** ; Swift Testing et les autres nouveautés de Swift 6.4 seulement dans leur issue dédiée (règle « Code » de `CLAUDE.md`).
-> - Compiler et tester **uniquement par `tools/agent-build.sh`** (`build`, `test --filter Motif`, `run -- …`), jamais `swift build`, `swift test` ou `tools/build.sh` lancés directement. Tests Node : `node tools/…` comme dans `.github/workflows/tests-node.yml`.
-> - Constats dans les **issues GitHub** (ou en commentaire de la PR), **jamais de rapport ni de plan écrit dans le dépôt**.
-> - **Aucun sous-agent lancé par ce skill** : faire le travail soi-même, dans la conversation en cours.
-> - Travailler et rendre compte en français ; le rapport final de l'agent cite ce skill parmi les skills utilisés.
-> - Se charge **avant de modifier `CLAUDE.md`, un encart « Réglages Kinomo », un `SKILL.md`** (`.claude/skills/` ou le skill client `skills/`), ou d'écrire un brief ou une issue destinés à un agent. C'est une référence : elle ne fait rien compiler.
-> - `AGENTS.md` = notre `CLAUDE.md`. Il porte des règles, pas seulement des renvois : ne pas le réduire ni le réorganiser hors d'une issue qui le demande.
-> - Skills importés : seul l'encart se modifie ; le reste est la copie figée du commit (voir `README.md` de ce dossier).
-> - `SKILL-MECHANICS.md` : pas de `disable-model-invocation: true` sur un skill de dev (un agent autonome doit pouvoir le charger) ; chaque `name:` est unique, égal au nom du dossier, et ne reprend pas le nom d'une commande de Claude Code. Pas de « router skill » : la table « Skills de dev » de `CLAUDE.md` joue ce rôle.
-> - Le skill client `skills/` est livré aux clients (recopié dans l'app à la compilation) : il suit les règles des textes clients de `CLAUDE.md` (« animation », jamais « film » ; aucun nom de fournisseur).
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 Reference for writing any document an agent consumes: a skill, an `AGENTS.md` / `CLAUDE.md`, a doc reached by a pointer. The packaging differs; the writing does not: the same levers make each one predictable, since the agent takes the same _process_ every run rather than producing the same output.
 
