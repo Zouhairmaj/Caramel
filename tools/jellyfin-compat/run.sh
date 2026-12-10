@@ -39,10 +39,16 @@ MEDIA="$WORK/media"
 mkdir -p "$MEDIA/movies/Caramel Test Movie (2021)" "$MEDIA/movies/Second Film (2019)" \
   "$MEDIA/shows/Caramel Test Show (2020)/Season 01"
 printf '1\n00:00:01,000 --> 00:00:04,000\nHello from Caramel\n\n2\n00:00:05,000 --> 00:00:08,000\nSecond line\n' > "$WORK/sub.srt"
-gen() { # <output> <seconds> [with-subtitle]
+# Three chapters for the long movie: both servers send them in the item's `Chapters`.
+# Neutral titles: "Opening" or "Credits" would also become skippable segments in Caramel.
+printf ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=90000\ntitle=Part One\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=90000\nEND=300000\ntitle=Part Two\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=300000\nEND=400000\ntitle=Part Three\n' > "$WORK/chapters.txt"
+gen() { # <output> <seconds> [with-subtitle-and-chapters]
   local sub=()
   local map=(-map 0:v -map 1:a)
-  if [ "${3:-}" = sub ]; then sub=(-i "$WORK/sub.srt"); map+=(-map 2:s -c:s srt -metadata:s:s:0 language=fre); fi
+  if [ "${3:-}" = sub ]; then
+    sub=(-i "$WORK/sub.srt" -f ffmetadata -i "$WORK/chapters.txt")
+    map+=(-map 2:s -c:s srt -metadata:s:s:0 language=fre -map_chapters 3)
+  fi
   ffmpeg -v error -y -f lavfi -i "testsrc=size=160x90:rate=5" -f lavfi -i "sine=frequency=440:sample_rate=48000" \
     "${sub[@]}" "${map[@]}" -t "$2" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -ac 2 \
     -metadata:s:a:0 language=eng "$1"
@@ -84,13 +90,15 @@ AUTH='Authorization: MediaBrowser Client="caramel-compat", Device="ci", DeviceId
 JF_TOKEN=$(curl -fsS -X POST "$JF/Users/AuthenticateByName" -H "$AUTH" "${json[@]}" \
   -d "{\"Username\":\"$USER_NAME\",\"Pw\":\"$PASSWORD\"}" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).AccessToken))')
 # No internet metadata or images: the comparison must not depend on TMDB & co.
+# <path> [trickplay]: preview thumbnails (tile sheets) are made during the scan of the movies.
 lib_opts() {
-  local types=""
+  local types="" trickplay=false
+  [ "${2:-}" = trickplay ] && trickplay=true
   for t in Movie Series Season Episode; do types+="{\"Type\":\"$t\",\"MetadataFetchers\":[],\"ImageFetchers\":[]},"; done
-  echo "{\"LibraryOptions\":{\"Enabled\":true,\"EnableRealtimeMonitor\":false,\"EnableInternetProviders\":false,\"EnableChapterImageExtraction\":false,\"ExtractChapterImagesDuringLibraryScan\":false,\"EnableTrickplayImageExtraction\":false,\"PathInfos\":[{\"Path\":\"$1\"}],\"TypeOptions\":[${types%,}]}}"
+  echo "{\"LibraryOptions\":{\"Enabled\":true,\"EnableRealtimeMonitor\":false,\"EnableInternetProviders\":false,\"EnableChapterImageExtraction\":false,\"ExtractChapterImagesDuringLibraryScan\":false,\"EnableTrickplayImageExtraction\":$trickplay,\"ExtractTrickplayImagesDuringLibraryScan\":$trickplay,\"PathInfos\":[{\"Path\":\"$1\"}],\"TypeOptions\":[${types%,}]}}"
 }
 curl -fsS -o /dev/null -X POST "$JF/Library/VirtualFolders?name=Movies&collectionType=movies&refreshLibrary=false" \
-  -H "Authorization: MediaBrowser Token=\"$JF_TOKEN\"" "${json[@]}" -d "$(lib_opts /media/movies)"
+  -H "Authorization: MediaBrowser Token=\"$JF_TOKEN\"" "${json[@]}" -d "$(lib_opts /media/movies trickplay)"
 curl -fsS -o /dev/null -X POST "$JF/Library/VirtualFolders?name=Shows&collectionType=tvshows&refreshLibrary=false" \
   -H "Authorization: MediaBrowser Token=\"$JF_TOKEN\"" "${json[@]}" -d "$(lib_opts /media/shows)"
 curl -fsS -o /dev/null -X POST "$JF/Library/Refresh" -H "Authorization: MediaBrowser Token=\"$JF_TOKEN\""
@@ -122,6 +130,23 @@ SHOWS_ID=$(curl -fsS -X POST "$CAR/api/v1/libraries" -H "Authorization: Bearer $
   | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).id))')
 curl -fsS -o /dev/null -X POST "$CAR/api/v1/libraries/$SHOWS_ID/scan" -H "Authorization: Bearer $CAR_TOKEN"
 [ "$(count_items "$CAR" "$CAR_TOKEN")" = 7 ] || { echo "Caramel did not find the 7 test items" >&2; exit 1; }
+
+# ---- 3b. preview thumbnails of both movies, ready on both sides before comparing:
+# Jellyfin makes them during its scan, Caramel once an app opens a film's details.
+movies_with_trickplay() { # <server> <token>: how many movies' details carry thumbnails
+  local auth="Authorization: MediaBrowser Token=\"$2\"" id n=0
+  for id in $(curl -fsS "$1/Items?Recursive=true&IncludeItemTypes=Movie" -H "$auth" \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>JSON.parse(s).Items.forEach(i=>console.log(i.Id)))'); do
+    n=$((n + $(curl -fsS "$1/Items/$id" -H "$auth" \
+      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(Object.keys(JSON.parse(s).Trickplay??{}).length>0?1:0))')))
+  done
+  echo "$n"
+}
+for _ in $(seq 1 120); do
+  if [ "$(movies_with_trickplay "$JF" "$JF_TOKEN")" = 2 ] && [ "$(movies_with_trickplay "$CAR" "$CAR_TOKEN")" = 2 ]; then trickplay=ok; break; fi
+  sleep 1
+done
+[ "${trickplay:-}" = ok ] || { echo "preview thumbnails of the test movies were not ready on both servers" >&2; exit 1; }
 
 # ---- 4. compare
 if [ "$KEEP" = 1 ]; then

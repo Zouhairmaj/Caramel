@@ -152,6 +152,8 @@ pub struct AppState {
     pub catalog_cache: Arc<crate::catalog_cache::CatalogCache>,
     /// `PlaySessionId`s handed out by Jellyfin `PlaybackInfo` (JellyCon streams with no token, `CAR-216`).
     pub play_sessions: Arc<crate::jellyfin::play_sessions::PlaySessions>,
+    /// Chapters handed to the apps of the Jellyfin API, per file version.
+    pub jellyfin_chapters: Arc<crate::jellyfin::trickplay::ChapterCache>,
 }
 
 impl AppState {
@@ -184,6 +186,7 @@ impl AppState {
             showcase: Arc::new(crate::showcase::Showcase::default()),
             catalog_cache: Arc::default(),
             play_sessions: Arc::default(),
+            jellyfin_chapters: Arc::default(),
         }
     }
 

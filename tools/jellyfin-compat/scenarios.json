@@ -938,6 +938,18 @@
  },
  {
   "method": "GET",
+  "path": "/Videos/{movie}/Trickplay/160/0.jpg"
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie}/Trickplay/160/1.jpg"
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie}/Trickplay/160/tiles.m3u8"
+ },
+ {
+  "method": "GET",
   "path": "/Branding/Splashscreen",
   "sameType": false
  },

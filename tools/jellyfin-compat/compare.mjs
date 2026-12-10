@@ -177,7 +177,16 @@ function diff(jf, car, rawSchema, path, out) {
     return;
   }
   if (tj === 'object') {
+    // A dictionary keyed by ids (`Trickplay` by media source id): the two servers have
+    // different ids, so entries are paired by position when the key is not shared.
+    const isMap = !schema.properties && typeof schema.additionalProperties === 'object';
+    Object.entries(jf).forEach(([k, v], i) => {
+      if (isMap && !(k in car) && Object.values(car)[i] !== undefined) {
+        diff(v, Object.values(car)[i], schema.additionalProperties, `${path}.<${i}>`, out);
+      }
+    });
     for (const [k, v] of Object.entries(jf)) {
+      if (isMap && !(k in car) && Object.keys(car).length > 0) continue;
       const kind = (name === 'BaseItemDto' || name === 'MediaStream') && typeof jf.Type === 'string' ? `${name}[${jf.Type}]` : name;
       const label = `${kind ?? path}.${k}`;
       if (!(k in car)) {

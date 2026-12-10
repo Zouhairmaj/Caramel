@@ -22,6 +22,7 @@ pub mod play_sessions;
 mod playback;
 mod system;
 pub use system::SERVER_NAME;
+pub mod trickplay;
 
 use axum::Router;
 use axum::extract::Request;
@@ -329,6 +330,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/items/{id}/playbackinfo",
             get(playback::playback_info).post(playback::playback_info),
+        )
+        .route(
+            "/videos/{id}/trickplay/{width}/{file}",
+            get(trickplay::trickplay_file),
         )
         .route(
             "/videos/{id}/hls/{file}",
