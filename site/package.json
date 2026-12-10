@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite dev --port 3000",
     "data": "node scripts/build-data.mjs",
-    "build": "node scripts/build-data.mjs && vite build",
+    "build": "node scripts/build-data.mjs && vite build && node scripts/build-agent-files.mjs",
     "preview": "vite preview",
     "deploy": "pnpm run build && wrangler deploy",
     "typecheck": "tsc --noEmit"
@@ -23,6 +23,7 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "tailwindcss": "4.3.5",
+    "turndown": "7.2.5",
     "typescript": "7.0.2",
     "vite": "8.4.1",
     "wrangler": "4.171.0"

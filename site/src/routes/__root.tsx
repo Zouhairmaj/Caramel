@@ -1,6 +1,8 @@
 import { HeadContent, Link, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import { useEffect } from "react";
 import appCss from "../styles/app.css?url";
 import { SiteFooter, SiteNav } from "../components/Layout";
+import { registerWebMcpTools } from "../lib/webmcp";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -27,6 +29,8 @@ export const Route = createRootRoute({
 });
 
 function RootDocument() {
+  // Tools for AI agents in the visitor's browser (WebMCP), when it has them.
+  useEffect(() => registerWebMcpTools(), []);
   return (
     <html lang="en">
       <head>

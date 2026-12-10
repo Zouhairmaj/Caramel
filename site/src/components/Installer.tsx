@@ -114,7 +114,9 @@ export function Installer({ variant, showNote = false }: { variant: "dark" | "li
       : "rounded-[14px] border border-line-2 bg-white py-2.5 pr-2.5 pl-4 sm:py-[14px] sm:pr-[14px] sm:pl-5 text-ink";
 
   return (
-    <div className="flex w-full flex-col items-center gap-[14px]">
+    // data-installer: scripts/build-agent-files.mjs lists every system here in
+    // the Markdown copy of the page, instead of the selected tab only.
+    <div data-installer="" className="flex w-full flex-col items-center gap-[14px]">
       <div
         role="tablist"
         aria-label="Your system"
