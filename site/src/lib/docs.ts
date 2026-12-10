@@ -34,6 +34,20 @@ export const DOCS: DocSection[] = [
         description:
           "How to install Caramel on a Mac or a Synology NAS, add your films and series, create accounts and connect Infuse, Jellyfin apps and Kodi.",
       },
+      {
+        path: "/docs/about",
+        nav: "What is Caramel",
+        title: "What is Caramel? A light media server in Rust · Caramel docs",
+        description:
+          "Caramel is a free, open-source media server written in Rust: why it exists, who it is for, what it plays today and what it does not do yet.",
+      },
+      {
+        path: "/docs/architecture",
+        nav: "How Caramel is built",
+        title: "How Caramel is built: architecture · Caramel docs",
+        description:
+          "Inside Caramel: one Rust binary with its web app, Jellyfin API, SQLite database, scanner and streamer. What happens when you press Play.",
+      },
     ],
   },
   {

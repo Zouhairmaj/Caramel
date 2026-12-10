@@ -15,6 +15,31 @@ export const Route = createFileRoute("/docs")({
   component: DocsHome,
 });
 
+// Lucide « sparkles » and « layers » (ISC), as in Kite.
+function SparklesIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="mt-0.5 h-[22px] w-[22px] shrink-0 fill-none stroke-caramel" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594zM20 2v4m2-2h-4" />
+      <circle cx="4" cy="20" r="2" />
+    </svg>
+  );
+}
+
+function LayersIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="mt-0.5 h-[22px] w-[22px] shrink-0 fill-none stroke-caramel" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" />
+      <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" />
+      <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" />
+    </svg>
+  );
+}
+
+const INTRO = [
+  { to: "/docs/about", title: "What is Caramel", text: "Why it exists, who it is for, what it does and doesn't do yet.", Icon: SparklesIcon },
+  { to: "/docs/architecture", title: "How Caramel is built", text: "One Rust binary, its parts, and what happens when you press Play.", Icon: LayersIcon },
+];
+
 const ENTRIES: { id: string; title: string; text: string; links: { label: string; to: string; hash?: string }[] }[] = [
   {
     id: "install",
@@ -65,6 +90,23 @@ function DocsHome() {
     <DocsLayout path={PATH} toc={toc}>
       <H1>Caramel documentation</H1>
       <Lead>How to install Caramel, set it up for your household, and watch from the apps you already use.</Lead>
+
+      <ul className="mt-7 grid gap-3 sm:grid-cols-2">
+        {INTRO.map((c) => (
+          <li key={c.to}>
+            <Link
+              to={c.to}
+              className="flex h-full items-start gap-3.5 rounded-[16px] border border-line-2 bg-white px-5 py-[18px] transition-colors hover:border-dot"
+            >
+              <c.Icon />
+              <span className="flex min-w-0 flex-col gap-1">
+                <span className="text-base font-bold text-ink">{c.title}</span>
+                <span className="text-sm leading-[1.55] text-body">{c.text}</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
 
       <H2 id="start-here">Start here</H2>
       <Steps>
