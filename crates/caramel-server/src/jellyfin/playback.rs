@@ -634,10 +634,15 @@ pub async fn playback_info(
     if sources.is_empty() {
         return Err(ApiError::not_found("no playable file for this item"));
     }
+    // JellyCon (Kodi) streams with only this id in the URL: tie it to the signed ticket.
+    let file_ids: Vec<Uuid> = files.iter().map(|f| f.id).collect();
+    let play_session_id = state
+        .play_sessions
+        .open(user.id, item.id, &file_ids, stream_ticket);
 
     Ok(Json(json!({
         "MediaSources": sources,
-        "PlaySessionId": jf_id(Uuid::new_v4()),
+        "PlaySessionId": jf_id(play_session_id),
     })))
 }
 
@@ -672,9 +677,11 @@ async fn video_impl(
     stream_impl(state, target, headers, is_head).await
 }
 
-/// Authorize a `/Videos/{id}/stream` request via either a regular Jellyfin session token
-/// (headers or `api_key` query param) OR a per-item signed stream ticket passed in `?tag=…`
-/// (issued in `PlaybackInfo` as `MediaSource.ETag` for Android TV / Wholphin ExoPlayer).
+/// Authorize a `/Videos/{id}/stream` request (also its subtitles and HLS files) via a
+/// regular Jellyfin session token (headers or `api_key` query param), a per-item signed stream
+/// ticket passed in `?tag=…` (issued in `PlaybackInfo` as `MediaSource.ETag` for Android TV /
+/// Wholphin ExoPlayer), or a `PlaySessionId` from `PlaybackInfo` that names this item or one of
+/// its files (JellyCon in Kodi, `CAR-216`).
 async fn authorize_video_stream(
     state: &AppState,
     id: &str,
@@ -689,6 +696,18 @@ async fn authorize_video_stream(
     if let Some(tag) = query_value(uri, "tag") {
         let item_id = parse_id(id)?;
         verify_stream_ticket(state, &tag, item_id).await?;
+        return Ok(());
+    }
+
+    // JellyCon (Kodi) sends only the `PlaySessionId` from `PlaybackInfo` (Jellyfin serves
+    // video streams without sign-in). It must name this item or one of its files, and the
+    // ticket behind it is checked like `tag` (expiry, sign-out everywhere).
+    if let Some(session) =
+        query_value(uri, "PlaySessionId").and_then(|raw| Uuid::parse_str(&raw).ok())
+        && let Ok(requested) = parse_id(id)
+        && let Some((item_id, ticket)) = state.play_sessions.ticket_for(session, requested)
+    {
+        verify_stream_ticket(state, &ticket, item_id).await?;
         return Ok(());
     }
 
