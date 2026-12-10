@@ -19,13 +19,13 @@ task PR ──squash──▶ alpha ──▶ beta (pre-releases) ──▶ main
 
 ## Set-up
 
-- Rust: the version in [`rust-toolchain.toml`](rust-toolchain.toml) if present, otherwise the `rust-version` of [`Cargo.toml`](Cargo.toml) or later.
+- Rust 1.99 or later (stable).
 - Node.js 24 and pnpm 10 for the web app (`web/`) and the website (`site/`).
 - FFmpeg (`ffprobe`) for the differential tests of `crates/caramel-probe`.
 
 ```bash
 git clone https://github.com/Zouhairmaj/caramel && cd caramel
-cargo test --workspace --exclude caramel-macos-menu   # caramel-macos-menu only builds on macOS
+cargo test --workspace
 (cd web && pnpm install && pnpm typecheck && pnpm test)
 ```
 

@@ -23,6 +23,6 @@ Caramel is a self-hosted media server, often reachable from the internet. Report
 - authentication, sessions and account permissions (including the Jellyfin-compatible API);
 - path traversal or reading files outside the media libraries;
 - parsing of untrusted media files (MKV, MP4, subtitles, fonts);
-- the update mechanism of the Mac and Windows apps (Ed25519-signed checksums).
+- the update mechanism of the Mac app (Ed25519-signed checksums).
 
 Caramel sends no telemetry. A report showing user data leaving the server is treated as a vulnerability.
