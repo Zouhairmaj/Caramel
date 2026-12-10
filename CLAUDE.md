@@ -19,7 +19,7 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 
 | Tool / Crate | Checked version | Reason / Note | Review |
 | :--- | :--- | :--- | :--- |
-| Rust (`rustc` / `cargo`) | `1.99.1` (edition `2024`) | Latest stable installed locally; MSRV `1.99` (`rust-version` in `Cargo.toml`: 1.98 cannot read the manifests) | 2027-03 |
+| Rust (`rustc` / `cargo`) | `1.100.1` (edition `2024`) | Latest stable (checked December 10, 2026), used by CI and release builds (`stable` toolchain); MSRV `1.99` (`rust-version` in `Cargo.toml`: 1.98 cannot read the manifests) | 2027-03 |
 | `axum` | `0.8.9` | Latest stable on crates.io | 2027-03 |
 | `tokio` | `1.54.1` | Latest stable on crates.io (MSRV 1.85) | 2027-03 |
 | `sqlx` | `0.9.1` | Latest stable on crates.io (MSRV 1.94) | 2027-03 |
