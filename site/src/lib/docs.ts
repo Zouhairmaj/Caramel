@@ -98,7 +98,7 @@ export const DOCS: DocSection[] = [
         nav: "From source",
         title: "Build Caramel from source (Rust, Node.js) · Caramel docs",
         description:
-          "Build the Caramel media server from source on macOS, Linux or Windows: Rust 1.95, Node.js 24 and pnpm, three commands.",
+          "Build the Caramel media server from source on macOS, Linux or Windows: Rust 1.99, Node.js 24 and pnpm, three commands.",
       },
     ],
   },

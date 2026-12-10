@@ -8,7 +8,8 @@ ROOT="$(git rev-parse --show-toplevel)"
 OUT="${1:-$ROOT/THIRD_PARTY_LICENSES.md}"
 cd "$ROOT"
 
-cargo about generate -c about.toml tools/release/third-party-licenses.hbs -o "$OUT"
+# --all-features: the Mac release enables `tray` (tao, tray-icon), the Linux one does not.
+cargo about generate --all-features -c about.toml tools/release/third-party-licenses.hbs -o "$OUT"
 
 # The embedded web app: production dependencies only (what Vite bundles into web/dist).
 (cd web && pnpm install --frozen-lockfile --silent >/dev/null && pnpm licenses list --prod --json) |

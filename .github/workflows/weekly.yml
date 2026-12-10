@@ -30,6 +30,7 @@ jobs:
       - name: Install ffmpeg (differential and HLS tests)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Coverage
+        shell: bash # -eo pipefail: a failing cargo llvm-cov is not hidden by tee
         run: |
           cargo llvm-cov --workspace --summary-only | tee coverage.txt
           {

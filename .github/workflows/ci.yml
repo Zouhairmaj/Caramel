@@ -177,14 +177,14 @@ jobs:
 
   # The same clippy and tests on macOS and Windows (GitHub-hosted runners are free for a
   # public repository). On macOS this also builds the Swift menu (caramel-macos-menu).
-  # Non-blocking for now (CAR-247): on their first run, 3 Opus tests failed on macOS
-  # (Homebrew's ffmpeg 9.1 has no libvorbis and decodes the reference differently) and the
-  # config tests expect "/" in SQLite URLs on Windows. Make it blocking once they pass.
+  # Build and clippy are blocking. The test step is not, for now (CAR-247): on their first
+  # run, 3 Opus tests failed on macOS (Homebrew's ffmpeg 9.1 has no libvorbis and decodes the
+  # reference differently) and the config tests expect "/" in SQLite URLs on Windows. A test
+  # failure shows as a warning on the run. Drop continue-on-error once they pass.
   rust-os:
     name: Clippy & Test (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -206,7 +206,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
+        id: test
+        continue-on-error: true
         run: cargo test --workspace --no-fail-fast
+      - name: Report test failures (non-blocking, CAR-247)
+        if: steps.test.outcome == 'failure'
+        shell: bash
+        run: echo "::warning title=Tests failed on $RUNNER_OS::Some tests failed (non-blocking until CAR-247 is fixed). See the Test step log."
 
   # Minimum supported Rust version: rust-version in Cargo.toml must stay true.
   msrv:

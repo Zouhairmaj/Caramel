@@ -20,7 +20,7 @@ Pick the line for the user's system. Run commands only with the user's agreement
   in Package Center. No Docker needed.
 - **Windows** (`irm https://caramel.video/install | iex`) and **Linux** (the macOS line): not published
   yet, the line says so. Build from source meanwhile.
-- **From source** (macOS, Linux, Windows), with stable Rust 1.95 or later, Node.js 24 and pnpm:
+- **From source** (macOS, Linux, Windows), with stable Rust 1.99 or later, Node.js 24 and pnpm:
 
   ```sh
   git clone https://github.com/Zouhairmaj/caramel && cd caramel
