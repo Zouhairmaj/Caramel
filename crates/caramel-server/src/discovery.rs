@@ -70,6 +70,8 @@ pub async fn serve(socket: UdpSocket, info: DiscoveryInfo) {
             Err(err) => {
                 // Windows reports an ICMP « port unreachable » from an earlier send here.
                 debug!(error = %err, "discovery receive failed");
+                // Never spin on an error that repeats.
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 continue;
             }
         };
