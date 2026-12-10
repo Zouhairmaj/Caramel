@@ -136,6 +136,21 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  deny:
+    name: Dependencies (cargo-deny)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      # Licenses, RustSec advisories, wildcard versions and allowed sources (deny.toml).
+      - name: cargo deny check
+        run: cargo deny --locked check
+
   jellyfin-compat:
     name: Jellyfin compatibility (vs real Jellyfin)
     needs: changes

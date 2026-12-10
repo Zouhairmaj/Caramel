@@ -1,0 +1,47 @@
+# cargo-deny: licenses, security advisories, banned crates and sources.
+# Run locally with `cargo deny check`; the CI runs it on every Rust change.
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+[advisories]
+# Every RustSec advisory fails the check, except the ones listed here with a reason.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no maintained drop-in replacement yet, only used for dates in the database and API" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; only reads the names of fonts attached to MKV files for subtitles, no replacement with the same scope yet" },
+]
+
+[licenses]
+# Permissive licenses, plus MPL-2.0 (file-level copyleft: symphonia is used unmodified).
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "MIT-0",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Several versions of a crate are reported, not blocking: they often come from upstream crates.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = [
+  # Pure Rust video codecs for the fallback conversion, not published on crates.io (CLAUDE.md § 1).
+  "https://github.com/storytold/craft-libs",
+]
