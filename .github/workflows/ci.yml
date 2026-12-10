@@ -10,8 +10,67 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Decides whether the Rust jobs below are needed. They are skipped only when every
+  # changed file is in a folder that cannot change the Rust build (site/, web/, docs,
+  # other workflows…). A skipped job counts as green for merge-guard, so a site-only
+  # PR is mergeable in seconds. Pushes to beta and main always run everything.
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$REF_NAME" = "alpha" ]; then
+            base="$PUSH_BEFORE"
+          else
+            base=""
+          fi
+          # Unknown base (new branch, beta/main push, force push…): run everything.
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "No usable base, running everything."
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! mb=$(git merge-base "$base" HEAD); then
+            echo "No merge base, running everything."
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rust=false
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              # Never reach the Rust build or its tests (web/ is not built in CI:
+              # build.rs writes a placeholder web/dist).
+              .github/workflows/ci.yml) ;;  # this file: always run Rust
+              site/*|web/*|docs/*|release-notes/*|.claude/*|tools/ci/*|tools/release/*|assets/readme/*|.github/*|.coderabbit.yaml|.releaserc.json)
+                echo "  skip  $f"; continue ;;
+              */*) ;;
+              *.md) echo "  skip  $f"; continue ;;
+            esac
+            echo "  RUST  $f"
+            rust=true
+          done < <(git diff --name-only "$mb" HEAD)
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          [ "$rust" = true ] || echo "Nothing Rust-relevant changed: Rust jobs skipped."
+
   rust:
     name: Rust Check, Clippy & Test
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +89,8 @@ jobs:
 
   jellyfin-compat:
     name: Jellyfin compatibility (vs real Jellyfin)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
