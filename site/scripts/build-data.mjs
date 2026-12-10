@@ -9,7 +9,7 @@
 //
 // Run by `pnpm build` (prebuild). Set GITHUB_TOKEN to avoid the anonymous rate limit,
 // or CARAMEL_RELEASES_FILE to read a saved copy of the API answer instead.
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -95,9 +95,28 @@ async function fetchReleases() {
 async function fetchFromGitHub() {
   const headers = { accept: "application/vnd.github+json", "user-agent": "caramel-site-build" };
   if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const res = await fetch(API, { headers, signal: AbortSignal.timeout(15000) });
-  if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-  return res.json();
+  // Follow every page: past 100 releases the first page alone would drop the oldest.
+  const all = [];
+  for (let page = 1; page <= 20; page++) {
+    const res = await fetch(`${API}&page=${page}`, { headers, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+    const batch = await res.json();
+    all.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return all;
+}
+
+// Write next to the file then rename, so a failed write never damages the saved snapshot.
+async function writeAtomic(file, text) {
+  const tmp = `${file}.tmp`;
+  try {
+    await writeFile(tmp, text);
+    await rename(tmp, file);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
 }
 
 function sitemap(lastmod) {
@@ -119,7 +138,7 @@ async function main() {
   try {
     releases = await fetchReleases();
     await mkdir(dirname(DATA_FILE), { recursive: true });
-    await writeFile(DATA_FILE, `${JSON.stringify(releases, null, 2)}\n`);
+    await writeAtomic(DATA_FILE, `${JSON.stringify(releases, null, 2)}\n`);
     console.log(`build-data: ${releases.length} releases from GitHub`);
   } catch (error) {
     releases = JSON.parse(await readFile(DATA_FILE, "utf8"));

@@ -155,7 +155,7 @@ export function Installer({ variant, showNote = false }: { variant: "dark" | "li
         <code className="min-w-0 flex-1 py-1 leading-relaxed [overflow-wrap:anywhere] sm:whitespace-nowrap">
           {target.command}
         </code>
-        <CopyButton text={target.command} variant={variant} />
+        <CopyButton key={target.command} text={target.command} variant={variant} />
       </div>
 
       {(showNote || target.comingSoon) && (

@@ -78,7 +78,7 @@ export const FEATURES: { title: string; text: string }[] = [
   },
   {
     title: "Private",
-    text: "No cloud account and no tracking. The only outside calls go to TMDB, and you can turn them off.",
+    text: "No cloud account and no tracking. The server only calls TMDB for posters, and you can turn that off. The Mac app also checks GitHub for new versions every few hours.",
   },
   {
     title: "Plays almost anything",
