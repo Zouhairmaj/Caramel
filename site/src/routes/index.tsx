@@ -2,7 +2,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { InstallButton } from "../components/InstallButton";
 import LATEST_STABLE from "../data/latest.json";
 import { seo } from "../lib/seo";
-import { FAQ, FEATURES, GITHUB_URL, SITE_URL } from "../lib/site";
+import { FAQ, FEATURES, GITHUB_URL, OG_IMAGE, SITE_URL } from "../lib/site";
 import { FaqSection, FinalCall, Footprint, Players, SectionHead } from "../components/Sections";
 
 const TITLE = "Caramel: free Plex and Jellyfin alternative, built in Rust";
@@ -43,7 +43,7 @@ const jsonLd = {
       isAccessibleForFree: true,
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
       screenshot: `${SITE_URL}/img/home-open-movies-1600.webp`,
-      image: `${SITE_URL}/og/caramel-home.png`,
+      image: OG_IMAGE,
       downloadUrl: `${SITE_URL}/docs/install`,
       installUrl: `${SITE_URL}/docs/install`,
       releaseNotes: `${SITE_URL}/changelog`,
@@ -135,7 +135,14 @@ function Hero() {
             className="block h-auto w-full"
           />
         </picture>
-        <figcaption className="sr-only">The Caramel web app, built into the server.</figcaption>
+        <figcaption className="bg-ink-2 px-3 py-2 text-center font-mono text-[10px] text-[#9C9088] sm:px-[18px] sm:py-3 sm:text-xs">
+          <span className="sr-only">The Caramel web app, built into the server. </span>
+          Open movies by the{" "}
+          <a href="https://studio.blender.org/films/" className="underline underline-offset-2 hover:text-[#C9BDB4]">
+            Blender Studio
+          </a>
+          <span className="whitespace-nowrap"> (CC BY).</span>
+        </figcaption>
       </figure>
     </section>
   );
