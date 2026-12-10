@@ -46,7 +46,7 @@ OS="$(uname -s)"
 case "$OS" in
   Darwin) ;;
   Linux)
-    fail "Linux is not supported by this installer yet. Synology NAS: add the package source https://caramel.video/synology in Package Center."
+    fail "Caramel for Linux is coming soon: this same line will install it as soon as it is published (https://github.com/Zouhairmaj/caramel/releases). Synology NAS: add the package source https://caramel.video/synology in Package Center."
     ;;
   *)
     fail "$OS is not supported by this installer yet."
