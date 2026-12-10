@@ -19,7 +19,7 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 
 | Tool / Crate | Checked version | Reason / Note | Review |
 | :--- | :--- | :--- | :--- |
-| Rust (`rustc` / `cargo`) | `1.99.1` (edition `2024`) | Latest stable installed locally | 2027-03 |
+| Rust (`rustc` / `cargo`) | `1.99.1` (edition `2024`) | Latest stable installed locally; MSRV `1.99` (`rust-version` in `Cargo.toml`: 1.98 cannot read the manifests) | 2027-03 |
 | `axum` | `0.8.9` | Latest stable on crates.io | 2027-03 |
 | `tokio` | `1.54.1` | Latest stable on crates.io (MSRV 1.85) | 2027-03 |
 | `sqlx` | `0.9.1` | Latest stable on crates.io (MSRV 1.94) | 2027-03 |
@@ -91,7 +91,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 
 Taken from [BeautifulRust](https://github.com/morganlinton/BeautifulRust) (`lints/lints.toml`, `lints/clippy.toml`, skills `rust-best-practices` and `rust-review`), without the rules made for published libraries (`CAR-222`, 2026-12-10).
 
-- **Blocking** (CI: `cargo clippy --workspace --all-targets -- -D warnings`, locally `./tools/agent-build.sh clippy`): everything in `[workspace.lints]` of `Cargo.toml`, that is `clippy::all`, `unsafe_code = "forbid"` and 8 BeautifulRust rules: `allow_attributes_without_reason`, `dbg_macro`, `todo`, `redundant_clone`, `clone_on_ref_ptr`, `rc_buffer`, `string_add`, `unchecked_time_subtraction`.
+- **Blocking** (CI: `cargo clippy --workspace --all-targets -- -D warnings`, locally `./tools/agent-build.sh clippy`): everything in `[workspace.lints]` of `Cargo.toml`, that is `clippy::all`, `unsafe_code = "forbid"` (except `crates/caramel-macos-menu`, the Swift FFI bridge, which copies the same rules with `unsafe_code = "deny"`) and 8 BeautifulRust rules: `allow_attributes_without_reason`, `dbg_macro`, `todo`, `redundant_clone`, `clone_on_ref_ptr`, `rc_buffer`, `string_add`, `unchecked_time_subtraction`.
 - **Non-blocking**: the rest (pedantic, `as` conversions, `unwrap_used`, `unreachable_pub`…) is counted by `./tools/ci/clippy-report.sh` ("Clippy report" step of the CI, job summary). Fix them crate by crate; when a rule drops to 0, move it into `Cargo.toml` to make it blocking.
 - **Left out**: `missing_docs`, `missing_errors_doc`, `missing_panics_doc`, `exhaustive_enums`, `print_stdout`, `print_stderr`.
 - **Silencing a warning**: `#[expect(clippy::rule, reason = "why")]`, never an `#[allow]` without `reason`. `#[expect]` itself reports when it is no longer needed. Keep `#[allow(..., reason = "...")]` only for a non-blocking rule (it is not active in the CI, where `#[expect]` would fail).
