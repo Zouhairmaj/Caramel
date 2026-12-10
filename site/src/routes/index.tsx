@@ -2,7 +2,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { InstallButton } from "../components/InstallButton";
 import LATEST_STABLE from "../data/latest.json";
 import { seo } from "../lib/seo";
-import { FAQ, FEATURES, GITHUB_URL, SITE_URL } from "../lib/site";
+import { FAQ, FEATURES, GITHUB_URL, OG_IMAGE, SITE_URL } from "../lib/site";
 import { FaqSection, FinalCall, Footprint, Players, SectionHead } from "../components/Sections";
 
 const TITLE = "Caramel: free Plex and Jellyfin alternative, built in Rust";
@@ -42,8 +42,8 @@ const jsonLd = {
       license: "https://opensource.org/licenses/MIT",
       isAccessibleForFree: true,
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-      screenshot: `${SITE_URL}/img/caramel-home-1600.webp`,
-      image: `${SITE_URL}/og/caramel.png`,
+      screenshot: `${SITE_URL}/img/home-open-movies-1600.webp`,
+      image: OG_IMAGE,
       downloadUrl: `${SITE_URL}/docs/install`,
       installUrl: `${SITE_URL}/docs/install`,
       releaseNotes: `${SITE_URL}/changelog`,
@@ -120,22 +120,29 @@ function Hero() {
         <picture className="block w-full">
           <source
             type="image/avif"
-            srcSet="/img/caramel-home-640.avif 640w, /img/caramel-home-960.avif 960w, /img/caramel-home-1280.avif 1280w, /img/caramel-home-1600.avif 1600w"
+            srcSet="/img/home-open-movies-640.avif 640w, /img/home-open-movies-960.avif 960w, /img/home-open-movies-1280.avif 1280w, /img/home-open-movies-1600.avif 1600w, /img/home-open-movies-2400.avif 2400w"
             sizes="(min-width: 1280px) 1200px, calc(100vw - 40px)"
           />
           <img
-            src="/img/caramel-home-1280.webp"
-            srcSet="/img/caramel-home-640.webp 640w, /img/caramel-home-960.webp 960w, /img/caramel-home-1280.webp 1280w, /img/caramel-home-1600.webp 1600w"
+            src="/img/home-open-movies-1280.webp"
+            srcSet="/img/home-open-movies-640.webp 640w, /img/home-open-movies-960.webp 960w, /img/home-open-movies-1280.webp 1280w, /img/home-open-movies-1600.webp 1600w, /img/home-open-movies-2400.webp 2400w"
             sizes="(min-width: 1280px) 1200px, calc(100vw - 40px)"
             width={1600}
-            height={925}
-            alt="Caramel's home screen in a web browser: Avengers: Endgame in 4K with Dolby Vision and Dolby Atmos, and a row of films and shows below"
+            height={1000}
+            alt="Caramel's home screen in a web browser: the Blender Studio open movie Tears of Steel at the top, and a row of other Blender open movies below"
             fetchPriority="high"
             decoding="async"
             className="block h-auto w-full"
           />
         </picture>
-        <figcaption className="sr-only">The Caramel web app, built into the server.</figcaption>
+        <figcaption className="bg-ink-2 px-3 py-2 text-center font-mono text-[10px] text-[#9C9088] sm:px-[18px] sm:py-3 sm:text-xs">
+          <span className="sr-only">The Caramel web app, built into the server. </span>
+          Open movies by the{" "}
+          <a href="https://studio.blender.org/films/" className="underline underline-offset-2 hover:text-[#C9BDB4]">
+            Blender Studio
+          </a>
+          <span className="whitespace-nowrap"> (CC BY).</span>
+        </figcaption>
       </figure>
     </section>
   );
