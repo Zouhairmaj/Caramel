@@ -77,8 +77,8 @@ export function Players() {
         ))}
       </ul>
       <p className="mt-8 max-w-[640px] text-center text-sm leading-relaxed text-muted">
-        Should work: Caramel answers every call the app makes, but we have not watched a film with it yet. Kodi connects through the
-        JellyCon or Jellyfin for Kodi add-on; with Jellyfin for Kodi, new films show up after you run “Update libraries”. The Jellyfin
+        Should work: Caramel answers every call the app makes, but we have not watched a film with it yet. Kodi should connect through the
+        JellyCon or Jellyfin for Kodi add-on; with Jellyfin for Kodi, new films should show up after you run “Update libraries”. The Jellyfin
         app for LG TVs does not work today.
       </p>
     </section>
