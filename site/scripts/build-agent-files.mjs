@@ -91,7 +91,12 @@ function converter() {
         !/[,;:]$/.test(before.textContent.trim())
       );
     },
-    replacement: (content) => (content.trim() ? ` · ${content.trim()}` : ""),
+    // A span that starts with its own punctuation (", #190") keeps it.
+    replacement: (content) => {
+      const text = content.trim();
+      if (!text) return "";
+      return /^[,;:.)]/.test(text) ? text : ` · ${text}`;
+    },
   });
   // Figures (<dl>): the page shows the value above its label, the HTML has
   // the label first. Markdown: "- **value** label".
