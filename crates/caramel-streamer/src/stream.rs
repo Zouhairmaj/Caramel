@@ -130,7 +130,23 @@ fn build_stream_body(file: File, remaining: u64, readahead_bytes: usize) -> Body
     } else {
         let limited = file.take(remaining);
         let stream = ReaderStream::with_capacity(limited, STREAM_CHUNK_SIZE);
-        Body::from_stream(stream)
+        Body::from_stream(NotePlayback(stream))
+    }
+}
+
+/// Reports each chunk of a direct-play body as playback (`CAR-224`), so a long range read
+/// without read-ahead still counts as a film being watched for as long as it flows.
+struct NotePlayback<S>(S);
+
+impl<S: Stream + Unpin> Stream for NotePlayback<S> {
+    type Item = S::Item;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let polled = Pin::new(&mut self.0).poll_next(cx);
+        if matches!(polled, Poll::Ready(Some(_))) {
+            caramel_core::load_guard::note_playback();
+        }
+        polled
     }
 }
 

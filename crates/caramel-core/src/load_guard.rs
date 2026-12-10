@@ -34,6 +34,10 @@ const DEFAULT_RESERVE_MB: u64 = 64;
 const SWAP_PAGES_PER_SEC_LIMIT: u64 = 256;
 /// Longest a task waits for room before it runs anyway.
 pub const MAX_HOLD: Duration = Duration::from_secs(60);
+/// After a task gave up waiting, every task waits at most [`RECHECK_EVERY`] for this long: a
+/// machine that is always short (a NAS where `MemAvailable` stays low) must not cost 60 s
+/// per thumbnail or per title, only one full wait every few minutes.
+const RELAXED_AFTER_GIVE_UP: Duration = Duration::from_secs(5 * 60);
 /// How often a held task checks again.
 const RECHECK_EVERY: Duration = Duration::from_secs(3);
 /// A film counts as being watched for this long after its last chunk or segment was served.
@@ -144,6 +148,9 @@ fn epoch() -> Instant {
 fn now_ms() -> u64 {
     u64::try_from(epoch().elapsed().as_millis()).unwrap_or(u64::MAX)
 }
+
+/// Until when (milliseconds since [`epoch`]) holds are cut short, see [`RELAXED_AFTER_GIVE_UP`].
+static RELAXED_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Called by the streamer for each direct-play chunk and HLS segment it serves.
 /// One relaxed atomic store: cheap enough for the hot path.
@@ -349,10 +356,14 @@ pub async fn wait_turn(task: BackgroundTask) {
     }
 
     let started = Instant::now();
+    let relaxed = now_ms() < RELAXED_UNTIL_MS.load(Ordering::Relaxed);
+    let max_hold = if relaxed { RECHECK_EVERY } else { MAX_HOLD };
     let mut held: Option<Hold> = None;
     loop {
         let Some(hold) = hold_reason(task) else {
-            if let Some(hold) = held {
+            if let Some(hold) = held
+                && !relaxed
+            {
                 info!(
                     task = task.name,
                     waited_s = started.elapsed().as_secs(),
@@ -362,16 +373,23 @@ pub async fn wait_turn(task: BackgroundTask) {
             }
             break;
         };
-        if started.elapsed() >= MAX_HOLD {
-            warn!(
-                task = task.name,
-                reason = %hold,
-                "background task runs anyway after waiting {} s for memory",
-                MAX_HOLD.as_secs()
-            );
+        if started.elapsed() >= max_hold {
+            if !relaxed {
+                warn!(
+                    task = task.name,
+                    reason = %hold,
+                    "background task runs anyway after waiting {} s for memory; shorter waits for {} min",
+                    MAX_HOLD.as_secs(),
+                    RELAXED_AFTER_GIVE_UP.as_secs() / 60
+                );
+                let until = now_ms().saturating_add(
+                    u64::try_from(RELAXED_AFTER_GIVE_UP.as_millis()).unwrap_or(u64::MAX),
+                );
+                RELAXED_UNTIL_MS.store(until, Ordering::Relaxed);
+            }
             break;
         }
-        if held.is_none() {
+        if held.is_none() && !relaxed {
             info!(task = task.name, reason = %hold, "background task paused");
         }
         held = Some(hold);

@@ -551,6 +551,8 @@ async fn upgrade_legacy_logos(
             continue;
         };
         let old_path = artwork_dir.join(&filename);
+        // Memory guard (CAR-224): the logo may be decoded and re-encoded.
+        caramel_core::load_guard::wait_turn(caramel_core::load_guard::METADATA).await;
         let Some(new_path) = upgrade_legacy_logo(db, resolver, library, &item, &old_path).await
         else {
             continue;
@@ -1248,6 +1250,8 @@ async fn enrich_episode_stills(
             continue;
         }
 
+        // Memory guard (CAR-224): a season of episode images is downloaded and decoded here.
+        caramel_core::load_guard::wait_turn(caramel_core::load_guard::METADATA).await;
         let season_number = season
             .season_number
             .or_else(|| pending.first().and_then(|ep| ep.season_number))
