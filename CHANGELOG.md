@@ -3,6 +3,34 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.4.0 Beta 3 — 2026-12-10 — Jellyfin apps find Caramel by themselves, Quick Connect, and a lighter touch on small NAS
+
+The third 0.4 beta: Jellyfin apps on your network list Caramel without typing an address, TVs sign in with a code, films show their chapters and preview thumbnails in those apps, and background work steps aside while you watch.
+
+### New
+
+- Jellyfin apps on your home network (Swiftfin, Findroid, Jellyfin for Android TV, Streamyfin…) now find Caramel by themselves when they look for servers. Only devices on the local network get an answer. (#212)
+- Quick Connect: sign a TV in without typing a password. The TV shows a 6-digit code, and you approve it from another Jellyfin app where you are already signed in. A code lasts 10 minutes and works once. (#215)
+- Chapters and preview thumbnails in Jellyfin apps: films and episodes show their chapters, and the seek bar shows thumbnails once they are ready for that film. (#215)
+- Titles, summaries and taglines from TMDB in the language you pick in Settings › Metadata. Titles already in your library are updated in the background, and a summary nobody translated stays in English. (#215)
+
+### Improved
+
+- On small NAS like the DS223j, library scans, preview thumbnails and TMDB downloads now wait when memory is short or the system is swapping, and slow down while a film is playing, so playback comes first. A task never waits more than a minute. (#213)
+- Home page loads with fewer database requests when you have shows in progress. (#214)
+- The Mac menu bar icon now spins during every library scan, whether it was started from the menu, the web page or by Caramel itself. (#218)
+
+### Fixed
+
+- Films and episodes now start in Kodi's JellyCon add-on, which asks for the video without a sign-in token. Caramel accepts it only for the exact title it just prepared for that player. Not tried with a real Kodi yet. (#204)
+
+### Good to know
+
+- Quick Connect codes are approved from another Jellyfin app for now; a screen to type the code in Caramel's web page will come later.
+- Episode titles and the posters of titles already in your library are not switched to the new language yet.
+- The memory guard reads memory and swap on Linux (NAS, Docker); on Mac and Windows only the slowdown during playback applies.
+- Release notes are now written in English only.
+
 ## 0.4.0 Beta 2 — 2026-12-09 — Clearer alerts, beta updates on demand, and subtitle files in Infuse
 
 The second 0.4 beta: every alert now looks the same on the Mac, Windows and the web, you choose whether the app receives betas, and the subtitle files next to your films show up in Infuse and Jellyfin apps.
