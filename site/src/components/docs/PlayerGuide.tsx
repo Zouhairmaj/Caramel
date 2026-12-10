@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { B, DocLink, DocsLayout, ExtLink, H1, H2, Lead, P, Questions, Step, Steps, Callout, docJsonLd } from "./Docs";
-import { ISSUES_URL } from "../../lib/site";
+import { ISSUES_URL, SITE_URL } from "../../lib/site";
 
 // One page per player app, all built the same way: status, devices, what you
 // need, the steps with the app's own screen labels, then questions.
@@ -48,7 +48,8 @@ export interface PlayerFaq {
 export function playerJsonLd(path: string, howToName: string, steps: PlayerStep[], faq: PlayerFaq[]) {
   return docJsonLd({
     path,
-    howTo: { name: howToName, steps: steps.map((s) => ({ name: s.title, text: s.text })) },
+    // Steps share one list, so each step points at the "Connect" heading.
+    howTo: { name: howToName, steps: steps.map((s) => ({ name: s.title, text: s.text, url: `${SITE_URL}${path}#connect` })) },
     faq,
   });
 }
