@@ -44,7 +44,7 @@ jobs:
             OPEN="$(gh pr list --base alpha --state open --json headRefName \
               --jq '[.[] | select(.headRefName | startswith("chore/sync-beta-to-alpha-"))] | length')"
             if [ "$OPEN" != "0" ]; then
-              echo "[sync] Conflit : une PR de synchro beta → alpha est déjà ouverte, rien de plus." >&2
+              echo "[sync] Conflict: a beta → alpha sync PR is already open, nothing more to do." >&2
               exit 1
             fi
             # The `chore/sync-` prefix makes merge-guard use a merge commit, not a squash.
@@ -55,8 +55,8 @@ jobs:
               --base alpha \
               --head "$BRANCH" \
               --title "chore(sync): merge beta into alpha (conflict)" \
-              --body "La synchronisation automatique \`beta → alpha\` a rencontré un conflit. Résoudre, puis fusionner via merge-guard (merge commit automatique pour les branches \`chore/sync-*\`)."
-            echo "[sync] Conflit détecté — PR ouverte sur ${BRANCH}."
+              --body "The automatic \`beta → alpha\` sync hit a conflict. Resolve it, then merge through merge-guard (automatic merge commit for \`chore/sync-*\` branches)."
+            echo "[sync] Conflict detected: PR opened on ${BRANCH}."
           }
 
           for attempt in 1 2 3; do
@@ -64,7 +64,7 @@ jobs:
             git checkout -B alpha origin/alpha
 
             if git merge-base --is-ancestor origin/beta origin/alpha; then
-              echo "[sync] alpha contient déjà beta, rien à faire."
+              echo "[sync] alpha already contains beta, nothing to do."
               exit 0
             fi
 
@@ -77,19 +77,19 @@ jobs:
             push_out=""
             if push_out=$(git push origin alpha 2>&1); then
               [ -n "$push_out" ] && echo "$push_out"
-              echo "[sync] beta synchronisée dans alpha."
+              echo "[sync] beta synced into alpha."
               exit 0
             fi
             echo "$push_out" >&2
 
             if echo "$push_out" | grep -Eqi 'non-fast-forward|fetch first|\[rejected\]'; then
-              echo "[sync] Push refusé (fusion concurrente sur alpha), tentative ${attempt}/3..."
+              echo "[sync] Push rejected (concurrent merge on alpha), attempt ${attempt}/3..."
               if [ "$attempt" -lt 3 ]; then
                 sleep 5
                 continue
               fi
             fi
 
-            echo "[sync] Échec du push sur alpha." >&2
+            echo "[sync] Push to alpha failed." >&2
             exit 1
           done

@@ -10,7 +10,6 @@ on:
       - "crates/caramel-server/src/tray*.rs"
       - "crates/caramel-server/assets/tray/**"
       - "crates/caramel-server/Cargo.toml"
-      - ".github/workflows/windows-panel.yml"
   workflow_dispatch:
 
 permissions:

@@ -3,19 +3,10 @@ name: spec-standards-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
 ---
 
-> **Réglages Kinomo** (prioritaires sur le reste de ce fichier)
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Code de l'app en **Swift 6, concurrence stricte** ; tests Swift en **XCTest** ; Swift Testing et les autres nouveautés de Swift 6.4 seulement dans leur issue dédiée (règle « Code » de `CLAUDE.md`).
-> - Compiler et tester **uniquement par `tools/agent-build.sh`** (`build`, `test --filter Motif`, `run -- …`), jamais `swift build`, `swift test` ou `tools/build.sh` lancés directement. Tests Node : `node tools/…` comme dans `.github/workflows/tests-node.yml`.
-> - Constats dans les **issues GitHub** (ou en commentaire de la PR), **jamais de rapport ni de plan écrit dans le dépôt**.
-> - **Aucun sous-agent lancé par ce skill** : faire le travail soi-même, dans la conversation en cours.
-> - Travailler et rendre compte en français ; le rapport final de l'agent cite ce skill parmi les skills utilisés.
-> - Skill **renommé** (`code-review` à l'origine) pour ne pas entrer en collision avec la commande `/code-review` de Claude Code. **Ne lance pas `/code-review` ni de sous-agent : fais la relecture toi-même**, un axe après l'autre (Standards, puis Spec), sans mélanger les constats. Les étapes « Spawn both sub-agents in parallel » et les deux « sub-agent prompt » se lisent comme la liste de ce que tu dois relever toi-même.
-> - Point fixe par défaut : `origin/alpha` (`git diff origin/alpha...HEAD`) ; ne pas le demander.
-> - Spec : l'issue GitHub citée par la branche ou les commits (`gh issue view <n> -R Zouhairmaj/kinomo`). Pas de `/setup-matt-pocock-skills`, pas de dossier `.scratch/`.
-> - Standards : `CLAUDE.md`, `docs/` (dont `docs/performance.md`, `docs/releases.md`) et les encarts des skills de ce dossier ; ils l'emportent sur la « smell baseline ».
-> - Résultat en français, dans la conversation ou en commentaire de la PR ; un vrai défaut hors périmètre = une issue.
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
 

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Notes de version bilingues (EN + FR) de Caramel.
+"""Caramel release notes (English only).
 
-Sous-commandes :
+Subcommands:
   draft  <version> [--since <ref>] [--channel beta|stable] [--refresh] [--force] [--no-ai] [--from-json <file>]
   render <version> --github | --changelog | --json [--file <path>]
 
-Le fichier source unique est release-notes/<version>.md (balises <!-- lang: en --> et <!-- lang: fr -->).
-Il sert à la fois pour :
-  - la release GitHub (--github)
-  - le CHANGELOG.md racine (--changelog)
-  - la page caramel.video/changelog (--json ou lecture directe de release-notes/*.md)
+The single source is release-notes/<version>.md (English only since 0.4.0-beta.3;
+older files may still hold a `<!-- lang: en -->` marker, any other language block is ignored).
+It feeds:
+  - the GitHub release (--github)
+  - the root CHANGELOG.md (--changelog)
+  - the caramel.video/changelog page (--json, or the GitHub release body)
 """
 
 import datetime
@@ -36,16 +37,9 @@ SECTIONS = {
         ("security", "Security"),
         ("notes", "Good to know"),
     ],
-    "fr": [
-        ("new", "Nouveautés"),
-        ("improved", "Améliorations"),
-        ("fixed", "Corrections"),
-        ("security", "Sécurité"),
-        ("notes", "Bon à savoir"),
-    ],
 }
 
-# Mots techniques internes bannis des notes utilisateur
+# Internal technical words banned from user-facing notes
 FORBIDDEN_TERMS = (
     "caramel-core",
     "caramel-db",
@@ -143,11 +137,11 @@ def build_prompt(version, channel, items):
     lines = [
         base,
         "",
-        f"## Version à documenter",
-        f"- Version : `{version}`",
-        f"- Canal : `{channel or ('beta' if '-beta.' in version else 'stable')}`",
+        "## Version to document",
+        f"- Version: `{version}`",
+        f"- Channel: `{channel or ('beta' if '-beta.' in version else 'stable')}`",
         "",
-        "## Commits inclus",
+        "## Included commits",
     ]
     for c in items:
         line = f"- `{c['hash']}` — {c['subject']}"
@@ -182,7 +176,7 @@ def cli_error_hint(res):
     if not hint:
         hint = (res.stderr or "").strip()
     hint = " ".join(hint.split())
-    return hint[:300] or "aucun message"
+    return hint[:300] or "no message"
 
 
 def call_claude_cli(prompt):
@@ -227,13 +221,13 @@ def call_claude_cli(prompt):
             env=env,
         )
         if res.returncode != 0 or not res.stdout.strip():
-            log(f"claude CLI a échoué (code {res.returncode}) : {cli_error_hint(res)}")
+            log(f"claude CLI failed (code {res.returncode}): {cli_error_hint(res)}")
             return None
         envelope = json.loads(res.stdout)
         content = envelope.get("result", "") if isinstance(envelope, dict) else ""
         return extract_json(content)
     except Exception as exc:
-        log(f"claude CLI indisponible : {exc}")
+        log(f"claude CLI unavailable: {exc}")
         return None
 
 
@@ -265,7 +259,7 @@ def call_anthropic_api(prompt):
         parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
         return extract_json("\n".join(parts))
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError) as exc:
-        log(f"API Anthropic indisponible : {exc}")
+        log(f"Anthropic API unavailable: {exc}")
         return None
 
 
@@ -288,34 +282,34 @@ def normalize_entry(item):
 def validate(data, allowed_hashes, require_entries=False):
     errs = []
     if not isinstance(data, dict):
-        return ["racine JSON invalide"]
-    for lang in ("en", "fr"):
+        return ["invalid JSON root"]
+    for lang in ("en",):
         block = data.get(lang)
         if not isinstance(block, dict):
-            errs.append(f"bloc '{lang}' manquant")
+            errs.append(f"missing '{lang}' block")
             continue
         title = block.get("title")
         if not isinstance(title, str) or not title.strip():
-            errs.append(f"{lang}.title vide ou invalide")
+            errs.append(f"{lang}.title empty or invalid")
             title = ""
         intro = block.get("intro")
         if not isinstance(intro, str) or not intro.strip():
-            errs.append(f"{lang}.intro vide ou invalide")
+            errs.append(f"{lang}.intro empty or invalid")
             intro = ""
         all_texts = [title, intro]
         entry_count = 0
         for key in ("new", "improved", "fixed"):
             arr = block.get(key, [])
             if not isinstance(arr, list):
-                errs.append(f"{lang}.{key} doit être une liste")
+                errs.append(f"{lang}.{key} must be a list")
                 continue
             for raw in arr:
                 if not isinstance(raw, dict):
-                    errs.append(f"{lang}.{key} contient une entrée invalide")
+                    errs.append(f"{lang}.{key} holds an invalid entry")
                     continue
                 text = raw.get("text")
                 if not isinstance(text, str) or not text.strip():
-                    errs.append(f"{lang}.{key} contient une entrée vide")
+                    errs.append(f"{lang}.{key} holds an empty entry")
                 else:
                     all_texts.append(text.strip())
                     entry_count += 1
@@ -323,20 +317,20 @@ def validate(data, allowed_hashes, require_entries=False):
                 if not isinstance(raw_commits, list) or not all(
                     isinstance(h, str) and h.strip() for h in raw_commits
                 ):
-                    errs.append(f"{lang}.{key} contient des commits invalides")
+                    errs.append(f"{lang}.{key} holds invalid commits")
                     continue
                 clean_commits = [h.strip() for h in raw_commits]
                 if allowed_hashes and not clean_commits:
-                    errs.append(f"{lang}.{key} contient une entrée sans commit")
+                    errs.append(f"{lang}.{key} holds an entry without a commit")
                 for h in clean_commits:
                     if allowed_hashes and h not in allowed_hashes:
-                        errs.append(f"commit inconnu '{h}' dans {lang}.{key}")
+                        errs.append(f"unknown commit '{h}' in {lang}.{key}")
         if require_entries and entry_count == 0:
-            errs.append(f"{lang} ne contient aucune entrée")
+            errs.append(f"{lang} holds no entry")
         joined = " ".join(all_texts).lower()
         for term in FORBIDDEN_TERMS:
             if term.lower() in joined:
-                errs.append(f"terme interne interdit '{term}' dans {lang}")
+                errs.append(f"forbidden internal term '{term}' in {lang}")
     return errs
 
 
@@ -353,38 +347,23 @@ def sanitize_forbidden_terms(text):
 
 
 def mechanical_draft(version, items):
-    shown_fr = re.sub(r"-beta\.(\d+)$", r" bêta \1", version)
-    shown_en = re.sub(r"-beta\.(\d+)$", r" Beta \1", version)
-    buckets_en = {"new": [], "improved": [], "fixed": []}
-    buckets_fr = {"new": [], "improved": [], "fixed": []}
+    shown = re.sub(r"-beta\.(\d+)$", r" Beta \1", version)
+    buckets = {"new": [], "improved": [], "fixed": []}
     for c in items:
         raw_desc = c["desc"] or c["subject"]
         desc = sanitize_forbidden_terms(raw_desc)
-        entry_en = {"text": desc or "General maintenance update", "commits": [c["hash"]]}
-        entry_fr = {"text": desc or "Mise à jour de maintenance", "commits": [c["hash"]]}
+        entry = {"text": desc or "General maintenance update", "commits": [c["hash"]]}
         if c["type"] == "feat":
-            buckets_en["new"].append(entry_en)
-            buckets_fr["new"].append(entry_fr)
+            buckets["new"].append(entry)
         elif c["type"] == "perf":
-            buckets_en["improved"].append(entry_en)
-            buckets_fr["improved"].append(entry_fr)
+            buckets["improved"].append(entry)
         else:
-            buckets_en["fixed"].append(entry_en)
-            buckets_fr["fixed"].append(entry_fr)
+            buckets["fixed"].append(entry)
     return {
         "en": {
-            "title": f"Caramel {shown_en}",
-            "intro": f"Release {shown_en} of Caramel.",
-            "new": buckets_en["new"],
-            "improved": buckets_en["improved"],
-            "fixed": buckets_en["fixed"],
-        },
-        "fr": {
-            "title": f"Caramel {shown_fr}",
-            "intro": f"Version {shown_fr} de Caramel.",
-            "new": buckets_fr["new"],
-            "improved": buckets_fr["improved"],
-            "fixed": buckets_fr["fixed"],
+            "title": f"Caramel {shown}",
+            "intro": f"Release {shown} of Caramel.",
+            **buckets,
         },
     }
 
@@ -402,12 +381,12 @@ def draft_dict(version, since, channel, no_ai):
             errs = validate(data, allowed, require_entries=bool(items))
             if not errs:
                 return data, f"IA ({label})"
-            log(f"réponse {label} refusée : {'; '.join(errs)}")
-    return mechanical_draft(version, items), "mécanique"
+            log(f"{label} answer rejected: {'; '.join(errs)}")
+    return mechanical_draft(version, items), "mechanical"
 
 
 def format_lang_block(block, lang):
-    lines = [f"<!-- lang: {lang} -->", f"# {block['title'].strip()}", "", block["intro"].strip(), ""]
+    lines = [f"# {block['title'].strip()}", "", block["intro"].strip(), ""]
     for key, label in SECTIONS[lang]:
         entries = [normalize_entry(x) for x in block.get(key, [])]
         entries = [e for e in entries if e["text"]]
@@ -421,12 +400,12 @@ def format_lang_block(block, lang):
 
 
 def to_markdown(version, data, how):
-    body = format_lang_block(data["en"], "en") + "\n" + format_lang_block(data["fr"], "fr")
+    body = format_lang_block(data["en"], "en")
     head = (
-        f"<!-- Notes de version Caramel {version} ({how}).\n"
-        f"     Source unique pour la release GitHub, CHANGELOG.md et caramel.video/changelog.\n"
-        f"     Ce fichier peut être édité à la main avant publication : garder les balises « lang »\n"
-        f"     et les titres de section. -->\n"
+        f"<!-- Caramel {version} release notes ({how}).\n"
+        f"     Single source for the GitHub release, CHANGELOG.md and caramel.video/changelog.\n"
+        f"     English only. This file can be edited by hand before publishing: keep the\n"
+        f"     section headings. -->\n"
     )
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
     return head + f"<!-- auto: {digest} -->\n" + body
@@ -437,7 +416,7 @@ def path_for(version):
 
 
 def untouched(path):
-    """Fichier encore tel que généré (empreinte identique) : peut être régénéré."""
+    """File still as generated (same fingerprint): it can be regenerated."""
     s = open(path, encoding="utf-8").read()
     m = re.search(r"<!-- auto: ([0-9a-f]{16}) -->\n", s)
     if not m:
@@ -451,9 +430,11 @@ def parse(version):
     s = open(src, encoding="utf-8").read()
     s = re.sub(r"<!--(?! lang:)[\s\S]*?-->\n?", "", s)
     blocks = {}
-    for m in re.finditer(r"<!-- lang: (\w+) -->\n([\s\S]*?)(?=<!-- lang: |\Z)", s):
-        lang, text = m.group(1), m.group(2)
-        names = {n.lower(): k for k, n in SECTIONS.get(lang, SECTIONS["en"])}
+    found = list(re.finditer(r"<!-- lang: (\w+) -->\n([\s\S]*?)(?=<!-- lang: |\Z)", s))
+    # Older files carry `<!-- lang: en -->` (and once a French block): keep English only.
+    parts = [(m.group(1), m.group(2)) for m in found if m.group(1) == "en"] if found else [("en", s)]
+    for lang, text in parts:
+        names = {n.lower(): k for k, n in SECTIONS["en"]}
         x = {"title": "", "intro": [], "extra": []}
         x.update({k: [] for k, _ in SECTIONS["en"]})
         cur = None
@@ -473,8 +454,8 @@ def parse(version):
                 x["extra"].append(t.strip())
         x["intro"] = " ".join(x["intro"])
         blocks[lang] = x
-    if "en" not in blocks or "fr" not in blocks:
-        sys.exit(f"release_notes : {src} doit contenir les blocs « lang: en » et « lang: fr »")
+    if "en" not in blocks or not blocks["en"]["title"]:
+        sys.exit(f"release_notes: {src} has no English notes (a `# Title` line is required)")
     return blocks
 
 
@@ -503,25 +484,16 @@ def render_github(version):
             f"![{b['en']['title']}](https://github.com/{REPO_SLUG}/blob/v{version}/release-notes/{img}?raw=true)",
             "",
         ]
-    out += [
-        lang_markdown(b["en"], "en", "##", "###"),
-        "---",
-        "",
-        "<details open>",
-        "<summary><strong>Français</strong></summary>",
-        "",
-        lang_markdown(b["fr"], "fr", "##", "###"),
-        "</details>",
-    ]
+    out.append(lang_markdown(b["en"], "en", "##", "###"))
     return "\n".join(out).rstrip() + "\n"
 
 
 def render_changelog(version):
-    b = parse(version)["fr"]
+    b = parse(version)["en"]
     date = datetime.date.today().isoformat()
-    shown = re.sub(r"-beta\.(\d+)$", r" bêta \1", version)
+    shown = re.sub(r"-beta\.(\d+)$", r" Beta \1", version)
     section = f"## {shown} — {date} — {b['title']}\n\n{b['intro']}\n\n"
-    for key, name in SECTIONS["fr"]:
+    for key, name in SECTIONS["en"]:
         if b[key]:
             section += f"### {name}\n\n" + "".join(f"- {i}\n" for i in b[key]) + "\n"
     p = os.path.join(ROOT, "CHANGELOG.md")
@@ -543,7 +515,6 @@ def render_json(version):
         "date": datetime.date.today().isoformat(),
         "image": image_for(version),
         "en": {k: b["en"][k] for k in ("title", "intro", "new", "improved", "fixed")},
-        "fr": {k: b["fr"][k] for k in ("title", "intro", "new", "improved", "fixed")},
     }
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
@@ -564,22 +535,22 @@ def main():
     if cmd == "draft":
         p = path_for(version)
         if os.path.exists(p) and "--force" not in opts and not ("--refresh" in opts and untouched(p)):
-            log(f"{os.path.relpath(p, ROOT)} existe déjà : conservé")
+            log(f"{os.path.relpath(p, ROOT)} already exists: kept")
             return
         since = opt("--since") or previous_tag(version)
         if opt("--from-json"):
             d = json.load(open(opt("--from-json"), encoding="utf-8"))
-            how = opt("--how", "rédigée")
+            how = opt("--how", "written")
             items = user_commits(commits(since))
             allowed = {c["hash"] for c in items}
             errs = validate(d, allowed, require_entries=bool(items))
             if errs:
-                sys.exit("release_notes : réponse refusée : " + " ; ".join(errs))
+                sys.exit("release_notes: answer rejected: " + "; ".join(errs))
         else:
             d, how = draft_dict(version, since, opt("--channel", ""), "--no-ai" in opts)
         os.makedirs(NOTES_DIR, exist_ok=True)
         open(p, "w", encoding="utf-8").write(to_markdown(version, d, how))
-        log(f"{os.path.relpath(p, ROOT)} écrit ({how}, commits depuis {since or 'le début'})")
+        log(f"{os.path.relpath(p, ROOT)} written ({how}, commits since {since or 'the start'})")
     elif cmd == "render":
         if "--github" in opts:
             sys.stdout.write(render_github(version))

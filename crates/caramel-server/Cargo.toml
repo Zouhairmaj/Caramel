@@ -19,6 +19,8 @@ tray = ["dep:tray-icon", "dep:tao", "dep:wry", "dep:window-vibrancy", "dep:caram
 
 [dependencies]
 axum.workspace = true
+# Tile sheets of preview thumbnails for the Jellyfin API. Already compiled through caramel-streamer.
+image.workspace = true
 # Ed25519 check of the Mac updates (CAR-19). Already compiled for reqwest's TLS (rustls).
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 base64.workspace = true
@@ -71,7 +73,6 @@ winresource = "0.1.34"
 
 [dev-dependencies]
 http-body-util.workspace = true
-image.workspace = true
 tempfile.workspace = true
 tower.workspace = true
 

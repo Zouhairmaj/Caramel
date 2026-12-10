@@ -1,0 +1,13 @@
+{
+  "name": "Caramel",
+  "short_name": "Caramel",
+  "description": "The media server that runs anywhere. Built in Rust.",
+  "start_url": "/",
+  "display": "browser",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "/favicon.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/caramel-icon.png", "sizes": "256x256", "type": "image/png" }
+  ]
+}

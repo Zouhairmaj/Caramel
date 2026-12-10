@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Construit un paquet natif Synology DSM 7 (.spk) à partir d'un binaire statique Linux musl.
-# Usage :
+# Builds a native Synology DSM 7 package (.spk) from a static Linux musl binary.
+# Usage:
 #   packaging/synology/build-spk.sh <armv8|x86_64> <semver> <binary-path> [output-dir]
 set -euo pipefail
 
@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ICONS_DIR="$ROOT/packaging/synology/icons"
 
 if [[ ! -f "$BINARY_PATH" ]]; then
-  echo "ERREUR : binaire introuvable : $BINARY_PATH" >&2
+  echo "ERROR: binary not found: $BINARY_PATH" >&2
   exit 1
 fi
 
@@ -28,12 +28,12 @@ case "$ARCH_KEY" in
     DSM_ARCH="x86_64"
     ;;
   *)
-    echo "ERREUR : architecture non supportée '$ARCH_KEY' (attendu : armv8 ou x86_64)" >&2
+    echo "ERROR: unsupported architecture '$ARCH_KEY' (expected: armv8 or x86_64)" >&2
     exit 2
     ;;
 esac
 
-# DSM 7 impose un format X.Y.Z-BBBB (ex. 0.1.0-beta.2 -> 0.1.0-0002, 0.1.0 -> 0.1.0-1000)
+# DSM 7 requires an X.Y.Z-BBBB format (e.g. 0.1.0-beta.2 -> 0.1.0-0002, 0.1.0 -> 0.1.0-1000)
 BASE_VER="${RAW_VERSION%%-*}"
 if [[ "$RAW_VERSION" =~ -beta\.([0-9]+)$ ]]; then
   BUILD_NUM="$(printf '%04d' "${BASH_REMATCH[1]}")"
@@ -49,7 +49,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK/pkg/bin" "$WORK/pkg/ui" "$WORK/spk/conf" "$WORK/spk/scripts" "$OUTPUT_DIR"
 
-# 1. Binaire statique + config UI DSM
+# 1. Static binary + DSM UI config
 cp "$BINARY_PATH" "$WORK/pkg/bin/caramel"
 chmod 0755 "$WORK/pkg/bin/caramel"
 
@@ -74,10 +74,10 @@ mkdir -p "$WORK/pkg/ui/images"
 cp "$ICONS_DIR/PACKAGE_ICON.PNG" "$WORK/pkg/ui/images/caramel_72.png"
 cp "$ICONS_DIR/PACKAGE_ICON_256.PNG" "$WORK/pkg/ui/images/caramel_256.png"
 
-# Empaquetage de package.tgz (sans métadonnées étendues macOS)
+# Packing package.tgz (without macOS extended attributes)
 COPYFILE_DISABLE=1 tar -czf "$WORK/spk/package.tgz" -C "$WORK/pkg" .
 
-# 2. Métadonnées DSM 7 (INFO, icônes, privilege)
+# 2. DSM 7 metadata (INFO, icons, privilege)
 CHECKSUM="$(md5sum "$WORK/spk/package.tgz" 2>/dev/null | awk '{print $1}' || md5 -q "$WORK/spk/package.tgz")"
 EXTRACT_SIZE="$(du -sk "$WORK/pkg" | awk '{print $1}')"
 
@@ -115,7 +115,7 @@ cat <<'EOF' > "$WORK/spk/conf/privilege"
 }
 EOF
 
-# 3. Scripts de cycle de vie DSM 7
+# 3. DSM 7 lifecycle scripts
 for hook in preinst postinst preuninst postuninst preupgrade postupgrade; do
   cat <<'EOF' > "$WORK/spk/scripts/$hook"
 #!/bin/sh
@@ -132,9 +132,9 @@ PKG_DIR="${SYNOPKG_PKGDEST:-/var/packages/${PACKAGE}/target}"
 VAR_DIR="${SYNOPKG_PKGVAR:-/var/packages/${PACKAGE}/var}"
 BIN="${PKG_DIR}/bin/caramel"
 PID_FILE="${VAR_DIR}/caramel.pid"
-# Journal de Caramel (écrit par Caramel lui-même, rotation à 10 Mo, 2 copies .1/.2 gardées).
+# Caramel log (written by Caramel itself, rotated at 10 MB, 2 copies .1/.2 kept).
 LOG_FILE="${VAR_DIR}/caramel.log"
-# Sortie console : seulement les erreurs fatales avant l'ouverture du journal.
+# Console output: only fatal errors before the log is opened.
 CONSOLE_FILE="${VAR_DIR}/caramel-console.log"
 
 is_running() {
@@ -152,7 +152,7 @@ start_daemon() {
   if is_running; then
     return 0
   fi
-  # Garde la sortie console petite : on repart de zéro au-delà de 1 Mo.
+  # Keep the console output small: start again from zero beyond 1 MB.
   if [ -f "${CONSOLE_FILE}" ] && [ "$(wc -c < "${CONSOLE_FILE}")" -gt 1048576 ]; then
     : > "${CONSOLE_FILE}"
   fi
@@ -230,4 +230,4 @@ COPYFILE_DISABLE=1 tar -cf "$SPK_OUT" -C "$WORK/spk" \
   conf \
   scripts
 
-echo "[build-spk] Paquet généré : $SPK_OUT (DSM version=${DSM_VERSION}, arch=${DSM_ARCH})"
+echo "[build-spk] Package built: $SPK_OUT (DSM version=${DSM_VERSION}, arch=${DSM_ARCH})"

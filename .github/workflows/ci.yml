@@ -5,13 +5,111 @@ on:
     branches: [alpha, beta, main]
   push:
     branches: [alpha, beta, main]
+  # By hand from the Actions tab: runs everything.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Decides which jobs below are needed. The Rust jobs are skipped only when every
+  # changed file is in a folder that cannot change the Rust build (site/, web/, docs,
+  # other workflows…); the site job runs only when site/ changes. A skipped job counts
+  # as green for merge-guard, so a site-only PR only builds the site.
+  # Pushes to beta and main always run everything.
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      site: ${{ steps.filter.outputs.site }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$REF_NAME" = "alpha" ]; then
+            base="$PUSH_BEFORE"
+          else
+            base=""
+          fi
+          # Unknown base (new branch, beta/main push, force push…): run everything.
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "No usable base, running everything."
+            printf 'rust=true\nsite=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! mb=$(git merge-base "$base" HEAD); then
+            echo "No merge base, running everything."
+            printf 'rust=true\nsite=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rust=false
+          site=false
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              site/*) site=true ;;
+            esac
+            case "$f" in
+              # Never reach the Rust build or its tests (web/ is not built in CI:
+              # build.rs writes a placeholder web/dist). Workflow files included:
+              # editing CI alone does not rebuild anything (run a job by hand from
+              # the Actions tab if a workflow change needs checking).
+              site/*|web/*|docs/*|release-notes/*|.claude/*|tools/ci/*|tools/release/*|assets/readme/*|.github/*|.coderabbit.yaml|.releaserc.json)
+                echo "  skip  $f"; continue ;;
+              */*) ;;
+              *.md) echo "  skip  $f"; continue ;;
+            esac
+            echo "  RUST  $f"
+            rust=true
+          done < <(git diff --name-only "$mb" HEAD)
+          printf 'rust=%s\nsite=%s\n' "$rust" "$site" >> "$GITHUB_OUTPUT"
+          echo "Rust jobs: $rust, site job: $site"
+
+  site:
+    name: Site build (caramel.video)
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.30.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - name: Install
+        working-directory: site
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        working-directory: site
+        run: pnpm run typecheck
+      - name: Build
+        working-directory: site
+        run: pnpm run build
+      - name: Install script syntax check
+        run: sh -n site/src/install.sh
+
   rust:
     name: Rust Check, Clippy & Test
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +121,16 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # BeautifulRust rules not adopted yet (CAR-222): counted, never blocking.
+      - name: Clippy report (non-blocking)
+        continue-on-error: true
+        run: |
+          {
+            echo '### Clippy report (BeautifulRust, non bloquant)'
+            echo '```text'
+            ./tools/ci/clippy-report.sh
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install ffmpeg (for caramel-probe differential tests)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Test
@@ -30,6 +138,8 @@ jobs:
 
   jellyfin-compat:
     name: Jellyfin compatibility (vs real Jellyfin)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

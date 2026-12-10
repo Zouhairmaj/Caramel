@@ -1244,7 +1244,10 @@ impl MkvIndex {
     /// Returns the timestamp of the block, in `TimestampScale` units, when it was a block
     /// of that track. Of another track's block only the track number is read. The reader
     /// is left somewhere inside the element.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot block-parsing path: reader state is passed explicitly to avoid a per-block struct"
+    )]
     fn read_sparse_element<R: Read + Seek>(
         &self,
         reader: &mut R,
@@ -1455,7 +1458,10 @@ impl MkvIndex {
         Ok(None)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot block-parsing path: reader state is passed explicitly to avoid a per-block struct"
+    )]
     fn extract_keyframe_from_block(
         &self,
         block: &[u8],
@@ -1551,7 +1557,10 @@ impl MkvIndex {
 
     /// Adds a block of a sparse track to `out` when it starts in `[start_ms, end_ms)`.
     /// Returns its timestamp in `TimestampScale` units (`None`: no readable block header).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot block-parsing path: reader state is passed explicitly to avoid a per-block struct"
+    )]
     fn push_sparse(
         &self,
         block: &[u8],
@@ -1592,7 +1601,6 @@ impl MkvIndex {
         Some(ticks)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn parse_block_group<R: Read + Seek>(
         &self,
         reader: &mut R,
@@ -1649,7 +1657,10 @@ impl MkvIndex {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot block-parsing path: reader state is passed explicitly to avoid a per-block struct"
+    )]
     fn parse_block_into_frames(
         &self,
         buf: &[u8],

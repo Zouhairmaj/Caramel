@@ -5,15 +5,10 @@ description: Apple's approach to interface design and fluid, physical motion, tr
 
 # Apple Design
 
-> **Règles Kinomo prioritaires**
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Ce skill est écrit pour le web. L'interface de Kinomo est **native (SwiftUI / AppKit, `apps/mac/Sources/KinomoApp`)** : garder les principes, transposer les exemples CSS / JS en SwiftUI, et ne pas ajouter de bibliothèque d'animation (Motion, Framer Motion…) ni d'autre dépendance.
-> - Les animations d'interface respectent **« Réduire les animations »** (`accessibilityReduceMotion` dans l'app, `prefers-reduced-motion` sur le site et la console), comme au §14.
-> - **0.6.0 = version qualité** : aucune nouvelle fonctionnalité ; une retouche d'interface ou d'onboarding est un `fix`.
-> - Textes d'interface en **français, anglais et espagnol** ; « animation », jamais « film » ; aucun nom de fournisseur.
-> - Site : la maquette Kite « Kinomo — Site bêta » fait foi (`docs/site.md`) ; signaler un écart plutôt que redessiner.
-> - Ne s'applique pas au **moteur** (`packages/engine`) : le mouvement des scènes est une donnée, calculée depuis le temps (voir `animation-performance`).
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 How Apple builds interfaces that stop feeling like a computer and start feeling like an extension of you. This knowledge comes from Apple's WWDC design talks — chiefly *Designing Fluid Interfaces* (WWDC 2018) — distilled and translated into the web platform (CSS, Pointer Events, `requestAnimationFrame`, spring libraries like Motion/Framer Motion).
 

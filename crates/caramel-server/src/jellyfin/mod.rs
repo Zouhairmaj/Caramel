@@ -18,8 +18,12 @@ mod extras;
 mod items;
 pub(crate) use extras::language_name;
 pub use items::Tv as TvSnapshot;
+pub mod play_sessions;
 mod playback;
+pub mod quick_connect;
 mod system;
+pub use system::SERVER_NAME;
+pub mod trickplay;
 
 use axum::Router;
 use axum::extract::Request;
@@ -183,7 +187,14 @@ pub fn router() -> Router<AppState> {
         .route("/branding/configuration", get(system::branding))
         .route("/branding/css", get(system::branding_css))
         .route("/branding/css.css", get(system::branding_css))
-        .route("/quickconnect/enabled", get(system::quick_connect_enabled))
+        .route("/quickconnect/enabled", get(quick_connect::enabled))
+        .route("/quickconnect/initiate", post(quick_connect::initiate))
+        .route("/quickconnect/connect", get(quick_connect::connect))
+        .route("/quickconnect/authorize", post(quick_connect::authorize))
+        .route(
+            "/users/authenticatewithquickconnect",
+            post(quick_connect::authenticate),
+        )
         .route(
             "/displaypreferences/{id}",
             get(system::display_preferences).post(system::no_content),
@@ -327,6 +338,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/items/{id}/playbackinfo",
             get(playback::playback_info).post(playback::playback_info),
+        )
+        .route(
+            "/videos/{id}/trickplay/{width}/{file}",
+            get(trickplay::trickplay_file),
         )
         .route(
             "/videos/{id}/hls/{file}",

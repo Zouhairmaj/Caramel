@@ -178,10 +178,18 @@ async fn bootstrap_server(
             }
         });
     }
+    let server_id = caramel_server::jellyfin::server_id(&state);
     let app = build_router(state);
 
     let listener = TcpListener::bind(config.listen_addr).await?;
     let local_addr = listener.local_addr()?;
+
+    // Jellyfin apps find Caramel on the local network by themselves (CAR-223).
+    caramel_server::discovery::spawn(caramel_server::discovery::DiscoveryInfo {
+        listen_addr: local_addr,
+        server_id,
+        server_name: caramel_server::jellyfin::SERVER_NAME.to_owned(),
+    });
 
     info!(
         version = env!("CARGO_PKG_VERSION"),

@@ -271,7 +271,7 @@ fn hls_hdr10_fallback_strips_rpu_el_and_omits_dvcc_box() {
         timescale: VIDEO_TIMESCALE,
         default_duration_ticks: 3_750,
         codec_private: hvcc.clone(),
-        dv_config: Some(dvvc_p81.clone()),
+        dv_config: Some(dvvc_p81),
         language: Some("eng".to_string()),
         width: 3840,
         height: 2160,

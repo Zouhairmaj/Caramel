@@ -3,18 +3,10 @@ name: gestures
 description: Build drag, swipe, and sheet interactions that track the finger 1:1 and stay interruptible. Use when building or fixing anything the user drags, swipes, flings, holds, or dismisses with a gesture — drawers, sheets, swipe-to-dismiss toasts and cards, drag-to-reorder, pull-to-refresh, hold-to-confirm — or when a gesture feels laggy, disconnected from the finger, jumps on release, or can't be caught mid-animation. Triggers on — gesture, drag, draggable, swipe, swipe to dismiss, fling, momentum, velocity, drawer, sheet, bottom sheet, snap points, Vaul, dragConstraints, dragElastic, dragMomentum, onDragEnd, whileDrag, useMotionValue, rubber-band, overscroll, pull to refresh, hold to delete, press and hold, touch-action, dismiss threshold, "doesn't follow my finger", "jumps when I let go", "can't grab it mid-animation".
 ---
 
-> **Réglages Kinomo** (prioritaires sur le reste de ce fichier)
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Code de l'app en **Swift 6, concurrence stricte** ; tests Swift en **XCTest** ; Swift Testing et les autres nouveautés de Swift 6.4 seulement dans leur issue dédiée (règle « Code » de `CLAUDE.md`).
-> - Compiler et tester **uniquement par `tools/agent-build.sh`** (`build`, `test --filter Motif`, `run -- …`), jamais `swift build`, `swift test` ou `tools/build.sh` lancés directement. Tests Node : `node tools/…` comme dans `.github/workflows/tests-node.yml`.
-> - Constats dans les **issues GitHub** (ou en commentaire de la PR), **jamais de rapport ni de plan écrit dans le dépôt**.
-> - **Aucun sous-agent lancé par ce skill** : faire le travail soi-même, dans la conversation en cours.
-> - Travailler et rendre compte en français ; le rapport final de l'agent cite ce skill parmi les skills utilisés.
-> - Périmètre : l'**interface** de la console et du site (`apps/console`, `apps/site`, `apps/web`) et, par transposition, celle de l'app (SwiftUI / AppKit : les exemples CSS, React et Motion se lisent comme des principes, pas comme du code à coller). **Jamais le moteur** (`packages/engine`) ni le contenu des scènes : là, pas d'animation CSS ni WAAPI, chaque image est calculée depuis le temps.
-> - **« Réduire les animations »** est obligatoire (app et site).
-> - Les bibliothèques citées (Motion, Vaul, Base UI, Sonner…) et les skills `pick-ui-library` / `animate-expo` ne sont pas dans le dépôt : **pas de nouvelle dépendance** sans accord de la personne.
-> - App Mac : gestes trackpad et souris (AppKit / SwiftUI), pas tactiles ; les règles « track 1:1 puis ressort » et « interruptible » se transposent. « Test on a real phone » et tout geste réel : à lister dans « non vérifié », la personne le fait à la main.
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 # Gesture-Driven UI
 

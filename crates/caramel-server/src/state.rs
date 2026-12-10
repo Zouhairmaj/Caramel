@@ -150,6 +150,12 @@ pub struct AppState {
     pub showcase: Arc<crate::showcase::Showcase>,
     /// Catalog-wide answers reused while the database has not changed.
     pub catalog_cache: Arc<crate::catalog_cache::CatalogCache>,
+    /// `PlaySessionId`s handed out by Jellyfin `PlaybackInfo` (JellyCon streams with no token, `CAR-216`).
+    pub play_sessions: Arc<crate::jellyfin::play_sessions::PlaySessions>,
+    /// Chapters handed to the apps of the Jellyfin API, per file version.
+    pub jellyfin_chapters: Arc<crate::jellyfin::trickplay::ChapterCache>,
+    /// Pending Quick Connect codes of the Jellyfin API.
+    pub quick_connect: Arc<crate::jellyfin::quick_connect::QuickConnect>,
 }
 
 impl AppState {
@@ -181,6 +187,9 @@ impl AppState {
             scan_job: Arc::new(std::sync::Mutex::new(None)),
             showcase: Arc::new(crate::showcase::Showcase::default()),
             catalog_cache: Arc::default(),
+            play_sessions: Arc::default(),
+            jellyfin_chapters: Arc::default(),
+            quick_connect: Arc::default(),
         }
     }
 

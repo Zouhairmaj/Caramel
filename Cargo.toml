@@ -70,8 +70,19 @@ uuid = { version = "1.29.3", features = ["v4", "serde"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Rust rules: see CLAUDE.md § 5. Everything here blocks the CI (`-D warnings`).
+# The other BeautifulRust rules are in tools/ci/clippy-report.sh (non-blocking report).
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# BeautifulRust (github.com/morganlinton/BeautifulRust), rules adopted on 2026-12-10 (CAR-222).
+allow_attributes_without_reason = "warn" # every #[allow]/#[expect] says why
+dbg_macro = "warn"                       # no forgotten dbg!
+todo = "warn"                            # no todo! panicking in production
+redundant_clone = "warn"                 # clone whose original is no longer used
+clone_on_ref_ptr = "warn"                # Arc::clone(&x): the cheap copy is visible
+rc_buffer = "warn"                       # Arc<str> / Arc<[T]> rather than Arc<String> / Arc<Vec<T>>
+string_add = "warn"                      # format! or push_str, not +
+unchecked_time_subtraction = "warn"      # Instant/Duration - … can panic: checked_/saturating_
 
 [profile.release]
 lto = "thin"
