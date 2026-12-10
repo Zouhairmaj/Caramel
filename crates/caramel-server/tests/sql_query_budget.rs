@@ -1,18 +1,18 @@
-//! Garde-fou « zéro N+1 » : compte les requêtes SQL que lance chaque route principale
-//! (web et API Jellyfin) et échoue
+//! "Zero N+1" guard: counts the SQL queries each main route runs (web and Jellyfin API)
+//! and fails
 //!
-//! - si ce nombre grandit avec la taille de la bibliothèque (une requête par titre,
-//!   par fichier ou par épisode : le N+1 classique) ;
-//! - ou s'il dépasse le budget écrit à côté de la route.
+//! - if that number grows with the size of the library (one query per title, per file or
+//!   per episode: the classic N+1);
+//! - or if it goes over the budget written next to the route.
 //!
-//! Comptage : `sqlx` publie chaque requête exécutée comme un événement `tracing` de cible
-//! `sqlx::query` (niveau DEBUG par défaut). Ces événements partent du fil de travail de la
-//! connexion SQLite, pas de la tâche de la requête HTTP : un abonné global les compte,
-//! seulement pendant qu'une requête mesurée est en cours. La base en mémoire n'a qu'une
-//! connexion et le test est seul dans ce binaire, donc rien d'autre ne s'y glisse.
+//! Counting: `sqlx` publishes each executed query as a `tracing` event with the target
+//! `sqlx::query` (DEBUG level by default). These events come from the worker thread of the
+//! SQLite connection, not from the task of the HTTP request: a global subscriber counts
+//! them, only while a measured request is running. The in-memory database has a single
+//! connection and the test is alone in this binary, so nothing else slips in.
 //!
-//! Chaque mesure part d'un serveur neuf : les caches mémoire du catalogue sont vides, on
-//! mesure donc le pire cas (premier affichage après un changement).
+//! Each measurement starts from a fresh server: the catalogue's memory caches are empty,
+//! so the worst case is measured (first display after a change).
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,21 +37,21 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "admin-password-1";
 
-/// Petite et grande bibliothèque : `n` films (chacun dans sa collection) et `n` séries de
-/// `n` saisons à `n` épisodes. Tout ce qui se compte par titre, saison, épisode, fichier ou
-/// collection grandit donc entre les deux ; les pistes, genres et noms du générique par
-/// titre restent fixes.
+/// Small and large library: `n` films (each in its own collection) and `n` series of
+/// `n` seasons of `n` episodes. Everything counted per title, season, episode, file or
+/// collection therefore grows between the two; tracks, genres and credits per title stay
+/// fixed.
 const SMALL: usize = 2;
 const LARGE: usize = 7;
 
 // ---------------------------------------------------------------------------------------
-// Compteur de requêtes SQL
+// SQL query counter
 // ---------------------------------------------------------------------------------------
 
 static ARMED: AtomicBool = AtomicBool::new(false);
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Garde le résumé de chaque requête `sqlx` vue pendant une mesure.
+/// Keeps the summary of each `sqlx` query seen during a measurement.
 struct SqlRecorder;
 
 #[derive(Default)]
@@ -96,15 +96,15 @@ impl<S: tracing::Subscriber> Layer<S> for SqlRecorder {
 fn install_recorder() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
-        // Seule la cible `sqlx::query` est allumée : le reste du code ne paie rien.
+        // Only the `sqlx::query` target is on: the rest of the code pays nothing.
         let only_sql = Targets::new().with_target("sqlx::query", tracing::Level::TRACE);
         let subscriber = tracing_subscriber::registry().with(SqlRecorder.with_filter(only_sql));
-        tracing::subscriber::set_global_default(subscriber).expect("un seul abonné global");
+        tracing::subscriber::set_global_default(subscriber).expect("a single global subscriber");
     });
 }
 
 // ---------------------------------------------------------------------------------------
-// Bibliothèque de test
+// Test library
 // ---------------------------------------------------------------------------------------
 
 fn top_level_kind(kind: MediaKind) -> bool {
@@ -112,14 +112,14 @@ fn top_level_kind(kind: MediaKind) -> bool {
 }
 
 fn item(library: Uuid, parent: Option<Uuid>, kind: MediaKind, title: &str, n: i32) -> MediaItem {
-    // Saisons et épisodes ajoutés la veille : « ajoutés récemment » de /api/v1/home garde
-    // les 24 derniers ajouts de tout genre avant d'écarter les épisodes, et serait vide.
+    // Seasons and episodes added the day before: "recently added" in /api/v1/home keeps
+    // the last 24 additions of any kind before dropping episodes, and would be empty.
     let now = if top_level_kind(kind) {
         Utc::now()
     } else {
         Utc::now() - chrono::Duration::days(1)
     };
-    // Affiche et fond pour les films et séries : le hero et « découvrir » les exigent.
+    // Poster and backdrop for films and series: the hero and "discover" require them.
     let top_level = top_level_kind(kind);
     MediaItem {
         id: Uuid::new_v4(),
@@ -170,7 +170,7 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
     }
 }
 
-/// Un fichier et ses 3 pistes. Le chemin n'existe pas : aucune route mesurée ne lit le disque.
+/// A file and its 3 tracks. The path does not exist: no measured route reads the disk.
 async fn add_file(db: &Database, item: &MediaItem) {
     let file = MediaFile {
         id: Uuid::new_v4(),
@@ -183,7 +183,7 @@ async fn add_file(db: &Database, item: &MediaItem) {
         modified_at: Utc::now(),
         created_at: Utc::now(),
     };
-    db.upsert_media_file(&file).await.expect("fichier");
+    db.upsert_media_file(&file).await.expect("file");
     db.replace_media_tracks(
         file.id,
         &[
@@ -193,7 +193,7 @@ async fn add_file(db: &Database, item: &MediaItem) {
         ],
     )
     .await
-    .expect("pistes");
+    .expect("tracks");
 }
 
 async fn add_details(db: &Database, item: &MediaItem) {
@@ -219,7 +219,7 @@ async fn add_details(db: &Database, item: &MediaItem) {
         ],
     )
     .await
-    .expect("générique");
+    .expect("credits");
 }
 
 async fn progress(db: &Database, user: Uuid, item: Uuid, completed: bool) {
@@ -232,11 +232,11 @@ async fn progress(db: &Database, user: Uuid, item: Uuid, completed: bool) {
         last_watched_at: Utc::now(),
     })
     .await
-    .expect("progression");
+    .expect("progress");
 }
 
-/// La bibliothèque d'une taille donnée, construite une fois : chaque mesure lui met
-/// devant un serveur neuf (caches vides).
+/// The library of a given size, built once: each measurement puts a fresh server
+/// in front of it (empty caches).
 struct Library {
     db: Database,
     admin: User,
@@ -245,7 +245,7 @@ struct Library {
     season: Uuid,
 }
 
-/// Ce qu'une route a besoin de connaître pour former son adresse.
+/// What a route needs to know to build its address.
 struct Fixture {
     jf_user: String,
     movie: Uuid,
@@ -253,13 +253,13 @@ struct Fixture {
     season: Uuid,
 }
 
-/// `n` films (fichier, pistes, genres, générique, une collection chacun, à moitié vus) et
-/// `n` séries de `n` saisons à `n` épisodes (épisodes avec fichiers ; en saison 1, le
-/// premier vu, le second entamé).
+/// `n` films (file, tracks, genres, credits, one collection each, half of them watched) and
+/// `n` series of `n` seasons of `n` episodes (episodes with files; in season 1, the
+/// first one watched, the second one started).
 async fn library(n: usize) -> Library {
     let db = Database::connect_in_memory()
         .await
-        .expect("base en mémoire");
+        .expect("in-memory database");
     let admin = db
         .create_user("zouhair", "Zouhair", PASSWORD, UserRole::Admin)
         .await
@@ -267,12 +267,12 @@ async fn library(n: usize) -> Library {
     let films = db
         .create_library("Films", LibraryKind::Movies, "/nonexistent/films")
         .await
-        .expect("bibliothèque films")
+        .expect("films library")
         .id;
     let shows = db
         .create_library("Séries", LibraryKind::Shows, "/nonexistent/series")
         .await
-        .expect("bibliothèque séries")
+        .expect("series library")
         .id;
     let mut first_movie = None;
     for i in 0..n {
@@ -286,7 +286,7 @@ async fn library(n: usize) -> Library {
             .expect("collection");
         db.add_item_to_collection(collection.id, movie.id, 0)
             .await
-            .expect("dans la collection");
+            .expect("in the collection");
         progress(&db, admin.id, movie.id, i % 2 == 0).await;
         first_movie.get_or_insert(movie.id);
     }
@@ -295,13 +295,13 @@ async fn library(n: usize) -> Library {
     let mut first_season = None;
     for i in 0..n {
         let series = item(shows, None, MediaKind::Series, &format!("Série {i}"), 0);
-        db.upsert_media_item(&series).await.expect("série");
+        db.upsert_media_item(&series).await.expect("series");
         add_details(&db, &series).await;
         first_series.get_or_insert(series.id);
         for s in 1..=i32::try_from(n).unwrap() {
             let mut season = item(shows, Some(series.id), MediaKind::Season, "Saison", 0);
             season.season_number = Some(s);
-            db.upsert_media_item(&season).await.expect("saison");
+            db.upsert_media_item(&season).await.expect("season");
             first_season.get_or_insert(season.id);
             for e in 1..=n {
                 let e = i32::try_from(e).unwrap();
@@ -313,7 +313,7 @@ async fn library(n: usize) -> Library {
                     e,
                 );
                 episode.season_number = Some(s);
-                db.upsert_media_item(&episode).await.expect("épisode");
+                db.upsert_media_item(&episode).await.expect("episode");
                 add_file(&db, &episode).await;
                 if s == 1 && e <= 2 {
                     progress(&db, admin.id, episode.id, e == 1).await;
@@ -325,14 +325,14 @@ async fn library(n: usize) -> Library {
     Library {
         db,
         admin,
-        movie: first_movie.expect("au moins un film"),
-        series: first_series.expect("au moins une série"),
-        season: first_season.expect("au moins une saison"),
+        movie: first_movie.expect("at least one film"),
+        series: first_series.expect("at least one series"),
+        season: first_season.expect("at least one season"),
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Routes mesurées
+// Measured routes
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
@@ -344,8 +344,8 @@ enum Api {
 struct Route {
     name: &'static str,
     api: Api,
-    /// Nombre maximal de requêtes SQL au premier appel (caches vides) : le nombre mesuré
-    /// le 10/12/2026, plus 2 de marge. Une route qui en demande plus doit le justifier ici.
+    /// Maximum number of SQL queries on the first call (empty caches): the number measured
+    /// on 2026-12-10, plus a margin of 2. A route that needs more must justify it here.
     budget: usize,
     uri: fn(&Fixture) -> String,
 }
@@ -357,56 +357,56 @@ fn jf(id: Uuid) -> String {
 #[rustfmt::skip]
 fn routes() -> Vec<Route> {
     vec![
-        Route { name: "web accueil", api: Api::Web, budget: 22,
+        Route { name: "web home", api: Api::Web, budget: 22,
             uri: |_| "/api/v1/home".into() },
-        Route { name: "web accueil, hero", api: Api::Web, budget: 21,
+        Route { name: "web home, hero", api: Api::Web, budget: 21,
             uri: |_| "/api/v1/home/featured".into() },
-        Route { name: "web accueil, découvrir", api: Api::Web, budget: 15,
+        Route { name: "web home, discover", api: Api::Web, budget: 15,
             uri: |_| "/api/v1/home/discover".into() },
-        Route { name: "web liste (cartes)", api: Api::Web, budget: 14,
+        Route { name: "web list (cards)", api: Api::Web, budget: 14,
             uri: |_| "/api/v1/media?limit=2000&fields=card".into() },
-        Route { name: "web liste (complète)", api: Api::Web, budget: 13,
+        Route { name: "web list (full)", api: Api::Web, budget: 13,
             uri: |_| "/api/v1/media?limit=2000".into() },
-        Route { name: "web fiche film", api: Api::Web, budget: 9,
+        Route { name: "web film page", api: Api::Web, budget: 9,
             uri: |f| format!("/api/v1/media/{}", f.movie) },
-        Route { name: "web fiche série", api: Api::Web, budget: 13,
+        Route { name: "web series page", api: Api::Web, budget: 13,
             uri: |f| format!("/api/v1/media/{}", f.series) },
-        Route { name: "web titres liés", api: Api::Web, budget: 14,
+        Route { name: "web related titles", api: Api::Web, budget: 14,
             uri: |f| format!("/api/v1/media/{}/related", f.movie) },
-        Route { name: "web recherche", api: Api::Web, budget: 13,
+        Route { name: "web search", api: Api::Web, budget: 13,
             uri: |_| "/api/v1/search?q=a".into() },
         Route { name: "web collections", api: Api::Web, budget: 3,
             uri: |_| "/api/v1/collections".into() },
-        Route { name: "jellyfin vues", api: Api::Jellyfin, budget: 4,
+        Route { name: "jellyfin views", api: Api::Jellyfin, budget: 4,
             uri: |f| format!("/Users/{}/Views", f.jf_user) },
         Route { name: "jellyfin films", api: Api::Jellyfin, budget: 8,
             uri: |f| format!("/Users/{}/Items?IncludeItemTypes=Movie&Recursive=true&Fields=Overview,Genres,People,MediaSources,MediaStreams", f.jf_user) },
-        Route { name: "jellyfin séries", api: Api::Jellyfin, budget: 7,
+        Route { name: "jellyfin series", api: Api::Jellyfin, budget: 7,
             uri: |f| format!("/Users/{}/Items?IncludeItemTypes=Series&Recursive=true&Fields=Overview,Genres,People", f.jf_user) },
-        Route { name: "jellyfin derniers ajouts", api: Api::Jellyfin, budget: 7,
+        Route { name: "jellyfin latest", api: Api::Jellyfin, budget: 7,
             uri: |f| format!("/Users/{}/Items/Latest?Limit=50", f.jf_user) },
-        Route { name: "jellyfin reprendre", api: Api::Jellyfin, budget: 8,
+        Route { name: "jellyfin resume", api: Api::Jellyfin, budget: 8,
             uri: |f| format!("/Users/{}/Items/Resume", f.jf_user) },
-        Route { name: "jellyfin fiche film", api: Api::Jellyfin, budget: 9,
+        Route { name: "jellyfin film page", api: Api::Jellyfin, budget: 9,
             uri: |f| format!("/Users/{}/Items/{}", f.jf_user, jf(f.movie)) },
-        Route { name: "jellyfin fiche série", api: Api::Jellyfin, budget: 8,
+        Route { name: "jellyfin series page", api: Api::Jellyfin, budget: 8,
             uri: |f| format!("/Users/{}/Items/{}", f.jf_user, jf(f.series)) },
-        Route { name: "jellyfin saisons", api: Api::Jellyfin, budget: 6,
+        Route { name: "jellyfin seasons", api: Api::Jellyfin, budget: 6,
             uri: |f| format!("/Shows/{}/Seasons?UserId={}", jf(f.series), f.jf_user) },
-        Route { name: "jellyfin épisodes", api: Api::Jellyfin, budget: 8,
+        Route { name: "jellyfin episodes", api: Api::Jellyfin, budget: 8,
             uri: |f| format!("/Shows/{}/Episodes?UserId={}&SeasonId={}&Fields=MediaSources", jf(f.series), f.jf_user, jf(f.season)) },
-        Route { name: "jellyfin à suivre", api: Api::Jellyfin, budget: 5,
+        Route { name: "jellyfin next up", api: Api::Jellyfin, budget: 5,
             uri: |f| format!("/Shows/NextUp?UserId={}&Limit=50", f.jf_user) },
     ]
 }
 
-/// Lance la route sur un serveur neuf et rend les requêtes SQL qu'elle a faites.
+/// Runs the route on a fresh server and returns the SQL queries it made.
 async fn measure(route: &Route, lib: &Library) -> Vec<String> {
     let state = AppState::for_tests(lib.db.clone());
-    // Jeton signé directement : une connexion par mot de passe coûte une seconde en debug.
+    // Token signed directly: a password sign-in costs a second in debug builds.
     let token = issue_session_token(&state, &lib.admin)
         .await
-        .expect("jeton de session");
+        .expect("session token");
     let app = build_router(state);
     let fx = Fixture {
         jf_user: jf(lib.admin.id),
@@ -431,7 +431,7 @@ async fn measure(route: &Route, lib: &Library) -> Vec<String> {
     let status = res.status();
     let _ = res.into_body().collect().await.unwrap();
     ARMED.store(false, Ordering::SeqCst);
-    assert_eq!(status, StatusCode::OK, "{} : GET {uri}", route.name);
+    assert_eq!(status, StatusCode::OK, "{}: GET {uri}", route.name);
     std::mem::take(&mut *SEEN.lock().unwrap())
 }
 
@@ -447,7 +447,7 @@ async fn main_routes_keep_a_fixed_number_of_sql_queries() {
         let large = measure(&route, &large_library).await;
         let _ = writeln!(
             report,
-            "{:<28} {:>3} requêtes ({SMALL} titres) {:>3} requêtes ({LARGE} titres), budget {}",
+            "{:<28} {:>3} queries ({SMALL} titles) {:>3} queries ({LARGE} titles), budget {}",
             route.name,
             small.len(),
             large.len(),
@@ -455,7 +455,7 @@ async fn main_routes_keep_a_fixed_number_of_sql_queries() {
         );
         if large.len() > small.len() {
             let mut detail = format!(
-                "{} : N+1, {} requêtes avec {SMALL} titres mais {} avec {LARGE}. Requêtes (grande bibliothèque) :",
+                "{}: N+1, {} queries with {SMALL} titles but {} with {LARGE}. Queries (large library):",
                 route.name,
                 small.len(),
                 large.len()
@@ -466,7 +466,7 @@ async fn main_routes_keep_a_fixed_number_of_sql_queries() {
             failures.push(detail);
         } else if large.len() > route.budget {
             let mut detail = format!(
-                "{} : {} requêtes, budget {}. Requêtes :",
+                "{}: {} queries, budget {}. Queries:",
                 route.name,
                 large.len(),
                 route.budget
@@ -480,7 +480,7 @@ async fn main_routes_keep_a_fixed_number_of_sql_queries() {
     println!("{report}");
     assert!(
         failures.is_empty(),
-        "Requêtes SQL en trop :\n{report}\n{}",
+        "Too many SQL queries:\n{report}\n{}",
         failures.join("\n\n")
     );
 }
