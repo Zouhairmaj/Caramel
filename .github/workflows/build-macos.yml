@@ -23,9 +23,6 @@ on:
 
 permissions:
   contents: write
-  # Build provenance attestation of release files (GitHub artifact attestations, CAR-241).
-  id-token: write
-  attestations: write
 
 jobs:
   build-app:
@@ -34,6 +31,11 @@ jobs:
     # runs the Release job. GitHub's macos-latest machines made beta.3/beta.4 wait 15-30 min.
     # Pull requests keep macos-latest: no PR code runs on the personal Mac, and its disk
     # (~30 GB free) is kept for releases.
+    # Only this job attests the release files (GitHub artifact attestations, CAR-241).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     runs-on: ${{ github.event_name == 'pull_request' && 'macos-latest' || fromJSON('["self-hosted","macOS","caramel"]') }}
     timeout-minutes: 60
     env:

@@ -131,9 +131,9 @@ jobs:
           node-version: 24
       - name: Third-party licenses (crates and web packages)
         run: tools/release/third-party-licenses.sh "$RUNNER_TEMP/THIRD_PARTY_LICENSES.md"
-      - name: SBOM of the server (CycloneDX 1.6)
+      - name: SBOM of the server, every target OS (CycloneDX 1.6)
         run: |
-          cargo cyclonedx --format json --spec-version 1.6 --override-filename caramel-sbom
+          cargo cyclonedx --format json --spec-version 1.6 --target all --all-features --override-filename caramel-sbom
           cp crates/caramel-server/caramel-sbom.json "$RUNNER_TEMP/caramel-${TAG}-sbom.cdx.json"
       - name: SHA256SUMS of the release files
         run: |
