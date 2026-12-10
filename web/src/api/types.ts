@@ -230,6 +230,8 @@ export interface MetadataSettings {
   tmdbDisabledByEnvironment?: boolean;
   /** Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (on by default). */
   onlineSkipTimes?: boolean;
+  /** Language asked from TMDB (`en-US`, `fr-FR`…), for the whole server. Absent on older servers. */
+  metadataLanguage?: string;
 }
 
 /** Update channel of the desktop app (CAR-209). */
