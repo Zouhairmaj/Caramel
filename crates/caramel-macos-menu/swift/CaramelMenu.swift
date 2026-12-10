@@ -530,6 +530,9 @@ struct AlertCard: View {
     let detail: String
     var primary: AlertButton? = nil
     var secondary: AlertButton? = nil
+    /// « Retry » that stays in the open menu and says how it went (takes the place of
+    /// `secondary`).
+    var retry: RetryButton? = nil
     @Environment(\.colorScheme) var scheme
 
     var body: some View {
@@ -556,12 +559,13 @@ struct AlertCard: View {
             }
             Text(detail).font(.system(size: 11)).foregroundColor(Palette.secondary)
                 .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            if primary != nil || secondary != nil {
+            if primary != nil || secondary != nil || retry != nil {
                 HStack(spacing: 8) {
                     if let p = primary { button(p, main: true) }
                     Spacer(minLength: 0)
-                    if let s = secondary { button(s, main: false) }
+                    if let r = retry { r } else if let s = secondary { button(s, main: false) }
                 }
+                .frame(height: 24)
             }
         }
         .alertChrome(level, scheme: scheme)
@@ -576,6 +580,80 @@ struct AlertCard: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PlainButtonStyle())
+    }
+}
+
+/// « Retry » of the missing-folder card. The menu stays open: a small spinner while Caramel
+/// looks for the folders again, then « Still not found » if one is still missing. When they
+/// are all back, the menu redraws itself without the card.
+struct RetryButton: View {
+    @ObservedObject var model: Model
+    let onRetry: () -> Void
+
+    enum Phase { case idle, checking, stillMissing }
+    @State private var phase: Phase
+
+    init(model: Model, phase: Phase = .idle, onRetry: @escaping () -> Void) {
+        self.model = model
+        self.onRetry = onRetry
+        _phase = State(initialValue: phase)
+    }
+    @Environment(\.colorScheme) var scheme
+
+    var body: some View {
+        switch phase {
+        case .idle:
+            Button(action: retry) {
+                Text("Retry").font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                    .foregroundColor(Palette.secondary)
+                    .padding(.horizontal, 12).frame(height: 24)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PlainButtonStyle())
+        case .checking:
+            HStack(spacing: 6) {
+                MenuSpinner()
+                Text("Checking…").font(.system(size: 12)).foregroundColor(Palette.secondary)
+            }
+            .fixedSize().padding(.horizontal, 12).frame(height: 24)
+        case .stillMissing:
+            Text("Still not found").font(.system(size: 12, weight: .medium))
+                .foregroundColor(AlertLevel.error.iconColor(scheme))
+                .fixedSize().padding(.horizontal, 12).frame(height: 24)
+        }
+    }
+
+    func retry() {
+        phase = .checking
+        onRetry()
+        // The check takes a few milliseconds: the spinner stays long enough to be seen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard !model.state.missing_folders.isEmpty else { phase = .idle; return }
+            phase = .stillMissing
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                if phase == .stillMissing { phase = .idle }
+            }
+        }
+    }
+}
+
+/// A small spinning arc. Turned by a timer in the common run loop modes: neither
+/// `ProgressView` nor SwiftUI animations move while a menu is tracking the mouse.
+struct MenuSpinner: View {
+    @State private var angle = 0.0
+    @State private var timer: Timer?
+
+    var body: some View {
+        Circle().trim(from: 0.15, to: 0.85)
+            .stroke(Palette.secondary, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            .frame(width: 11, height: 11)
+            .rotationEffect(.degrees(angle))
+            .onAppear {
+                let t = Timer(timeInterval: 1.0 / 30, repeats: true) { _ in angle += 12 }
+                RunLoop.main.add(t, forMode: .common)
+                timer = t
+            }
+            .onDisappear { timer?.invalidate() }
     }
 }
 
@@ -917,7 +995,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
                     subjects: s.missing_folders,
                     detail: "Plug the drive back in. Your titles stay in Caramel meanwhile.",
                     primary: AlertButton(title: "Locate Folder…") { [weak self] in self?.run(settings) },
-                    secondary: AlertButton(title: "Retry") { [weak self] in self?.run(["action": "refresh"]) })))
+                    retry: RetryButton(model: model) { [weak self] in self?.send(["action": "refresh"]) })))
             }
 
             sep()
@@ -998,8 +1076,11 @@ public func caramel_menu_update(_ json: UnsafePointer<CChar>) {
           let state = try? JSONDecoder().decode(MenuState.self, from: Data(String(cString: json).utf8)),
           state != menu.model.state else { return }
     let watchersChanged = state.now_playing.map(\.id) != menu.model.state.now_playing.map(\.id)
+    // A folder found again (« Retry ») takes its card away, and brings back the lines
+    // that only show when all is well.
+    let foldersChanged = state.missing_folders != menu.model.state.missing_folders
     menu.model.state = state
-    if menu.isOpen && watchersChanged { menu.rebuild() }
+    if menu.isOpen && (watchersChanged || foldersChanged) { menu.rebuild() }
 }
 
 /// Open the menu under the icon (on the next turn of the run loop, after the click's own
