@@ -1,5 +1,7 @@
 [workspace]
 resolver = "3"
+# Fuzz targets build with nightly through cargo-fuzz, outside the workspace.
+exclude = ["crates/caramel-probe/fuzz"]
 members = [
   "crates/caramel-core",
   "crates/caramel-db",
