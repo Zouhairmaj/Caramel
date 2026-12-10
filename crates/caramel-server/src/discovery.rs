@@ -49,7 +49,10 @@ pub fn spawn(info: DiscoveryInfo) {
         let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DISCOVERY_PORT);
         match UdpSocket::bind(bind).await {
             Ok(socket) => {
-                info!(port = DISCOVERY_PORT, "answering Jellyfin network discovery");
+                info!(
+                    port = DISCOVERY_PORT,
+                    "answering Jellyfin network discovery"
+                );
                 serve(socket, info).await;
             }
             Err(err) => warn!(
@@ -167,7 +170,13 @@ mod tests {
 
     #[test]
     fn answers_only_the_local_network() {
-        for ip in ["192.168.31.20", "10.0.0.5", "172.20.1.1", "169.254.3.4", "127.0.0.1"] {
+        for ip in [
+            "192.168.31.20",
+            "10.0.0.5",
+            "172.20.1.1",
+            "169.254.3.4",
+            "127.0.0.1",
+        ] {
             assert!(is_local_peer(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["8.8.8.8", "100.101.102.103", "172.32.0.1"] {
