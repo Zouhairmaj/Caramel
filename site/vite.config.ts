@@ -3,6 +3,7 @@ import { cloudflare } from "@cloudflare/vite-plugin";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { DOC_PAGES } from "./src/lib/docs";
 
 export default defineConfig({
   plugins: [
@@ -23,6 +24,8 @@ export default defineConfig({
         { path: "/alternative/plex" },
         { path: "/alternative/jellyfin" },
         { path: "/alternative/emby" },
+        // Documentation (CAR-218).
+        ...DOC_PAGES.map((p) => ({ path: p.path })),
       ],
     }),
     tailwindcss(),

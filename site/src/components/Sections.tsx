@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Installer } from "./Installer";
+import { InstallButton } from "./InstallButton";
 import { GITHUB_URL, PLAYER_APPS } from "../lib/site";
 
 // Sections shared by the home page and the comparison pages (CAR-215).
@@ -91,8 +91,8 @@ export function FinalCall() {
       <h2 id="try" className="max-w-[900px] text-center text-[34px] leading-[1.08] font-extrabold tracking-[-1.1px] text-balance sm:text-[44px] sm:tracking-[-1.6px]">
         Try it on your own films tonight.
       </h2>
-      <div className="mt-8 w-full">
-        <Installer variant="dark" />
+      <div className="mt-8">
+        <InstallButton />
       </div>
       <a href={GITHUB_URL} className="mt-5 text-[15px] font-semibold text-body underline underline-offset-4 hover:text-ink">
         or view the source on GitHub

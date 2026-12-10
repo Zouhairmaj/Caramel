@@ -43,7 +43,7 @@ export interface Competitor {
   sources: Source[];
   sourcesNote: string;
   switchTitle: string;
-  steps: { title: string; text: string }[];
+  steps: { title: string; text: string; link?: { label: string; to: string } }[];
   faqTitle: string;
   faq: FaqItem[];
   /** Section with the player apps (the Jellyfin page only). */
@@ -52,7 +52,8 @@ export interface Competitor {
 
 const INSTALL_STEP = {
   title: "Install Caramel",
-  text: "Copy the line for your machine, or add the package source on a Synology NAS.",
+  text: "Follow the install guide for your Mac or your Synology NAS.",
+  link: { label: "Open the install guide", to: "/docs/install" },
 };
 
 const NOT_YET_HISTORY = "Not yet. Caramel starts with a fresh history.";

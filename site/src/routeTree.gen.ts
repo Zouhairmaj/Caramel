@@ -12,7 +12,21 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AlternativeRouteImport } from './routes/alternative'
 import { Route as ChangelogRouteImport } from './routes/changelog'
+import { Route as DocsRouteImport } from './routes/docs'
 import { Route as AlternativeSlugRouteImport } from './routes/alternative_.$slug'
+import { Route as DocsAccountsRouteImport } from './routes/docs_.accounts'
+import { Route as DocsFirstLaunchRouteImport } from './routes/docs_.first-launch'
+import { Route as DocsFormatsRouteImport } from './routes/docs_.formats'
+import { Route as DocsInstallRouteImport } from './routes/docs_.install'
+import { Route as DocsLibrariesRouteImport } from './routes/docs_.libraries'
+import { Route as DocsPlayersRouteImport } from './routes/docs_.players'
+import { Route as DocsRemoteAccessRouteImport } from './routes/docs_.remote-access'
+import { Route as DocsInstallLinuxRouteImport } from './routes/docs_.install_.linux'
+import { Route as DocsInstallMacosRouteImport } from './routes/docs_.install_.macos'
+import { Route as DocsInstallSourceRouteImport } from './routes/docs_.install_.source'
+import { Route as DocsInstallSynologyRouteImport } from './routes/docs_.install_.synology'
+import { Route as DocsInstallWindowsRouteImport } from './routes/docs_.install_.windows'
+import { Route as DocsPlayersKodiRouteImport } from './routes/docs_.players_.kodi'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -29,9 +43,79 @@ const ChangelogRoute = ChangelogRouteImport.update({
   path: '/changelog',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AlternativeSlugRoute = AlternativeSlugRouteImport.update({
   id: '/alternative_/$slug',
   path: '/alternative/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsAccountsRoute = DocsAccountsRouteImport.update({
+  id: '/docs_/accounts',
+  path: '/docs/accounts',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsFirstLaunchRoute = DocsFirstLaunchRouteImport.update({
+  id: '/docs_/first-launch',
+  path: '/docs/first-launch',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsFormatsRoute = DocsFormatsRouteImport.update({
+  id: '/docs_/formats',
+  path: '/docs/formats',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsInstallRoute = DocsInstallRouteImport.update({
+  id: '/docs_/install',
+  path: '/docs/install',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsLibrariesRoute = DocsLibrariesRouteImport.update({
+  id: '/docs_/libraries',
+  path: '/docs/libraries',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsPlayersRoute = DocsPlayersRouteImport.update({
+  id: '/docs_/players',
+  path: '/docs/players',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsRemoteAccessRoute = DocsRemoteAccessRouteImport.update({
+  id: '/docs_/remote-access',
+  path: '/docs/remote-access',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsInstallLinuxRoute = DocsInstallLinuxRouteImport.update({
+  id: '/docs_/install_/linux',
+  path: '/docs/install/linux',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsInstallMacosRoute = DocsInstallMacosRouteImport.update({
+  id: '/docs_/install_/macos',
+  path: '/docs/install/macos',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsInstallSourceRoute = DocsInstallSourceRouteImport.update({
+  id: '/docs_/install_/source',
+  path: '/docs/install/source',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsInstallSynologyRoute = DocsInstallSynologyRouteImport.update({
+  id: '/docs_/install_/synology',
+  path: '/docs/install/synology',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsInstallWindowsRoute = DocsInstallWindowsRouteImport.update({
+  id: '/docs_/install_/windows',
+  path: '/docs/install/windows',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsPlayersKodiRoute = DocsPlayersKodiRouteImport.update({
+  id: '/docs_/players_/kodi',
+  path: '/docs/players/kodi',
   getParentRoute: () => rootRouteImport,
 } as any)
 
@@ -39,34 +123,145 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/alternative': typeof AlternativeRoute
   '/changelog': typeof ChangelogRoute
+  '/docs': typeof DocsRoute
   '/alternative/$slug': typeof AlternativeSlugRoute
+  '/docs/accounts': typeof DocsAccountsRoute
+  '/docs/first-launch': typeof DocsFirstLaunchRoute
+  '/docs/formats': typeof DocsFormatsRoute
+  '/docs/install': typeof DocsInstallRoute
+  '/docs/libraries': typeof DocsLibrariesRoute
+  '/docs/players': typeof DocsPlayersRoute
+  '/docs/remote-access': typeof DocsRemoteAccessRoute
+  '/docs/install/linux': typeof DocsInstallLinuxRoute
+  '/docs/install/macos': typeof DocsInstallMacosRoute
+  '/docs/install/source': typeof DocsInstallSourceRoute
+  '/docs/install/synology': typeof DocsInstallSynologyRoute
+  '/docs/install/windows': typeof DocsInstallWindowsRoute
+  '/docs/players/kodi': typeof DocsPlayersKodiRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/alternative': typeof AlternativeRoute
   '/changelog': typeof ChangelogRoute
+  '/docs': typeof DocsRoute
   '/alternative/$slug': typeof AlternativeSlugRoute
+  '/docs/accounts': typeof DocsAccountsRoute
+  '/docs/first-launch': typeof DocsFirstLaunchRoute
+  '/docs/formats': typeof DocsFormatsRoute
+  '/docs/install': typeof DocsInstallRoute
+  '/docs/libraries': typeof DocsLibrariesRoute
+  '/docs/players': typeof DocsPlayersRoute
+  '/docs/remote-access': typeof DocsRemoteAccessRoute
+  '/docs/install/linux': typeof DocsInstallLinuxRoute
+  '/docs/install/macos': typeof DocsInstallMacosRoute
+  '/docs/install/source': typeof DocsInstallSourceRoute
+  '/docs/install/synology': typeof DocsInstallSynologyRoute
+  '/docs/install/windows': typeof DocsInstallWindowsRoute
+  '/docs/players/kodi': typeof DocsPlayersKodiRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/alternative': typeof AlternativeRoute
   '/changelog': typeof ChangelogRoute
+  '/docs': typeof DocsRoute
   '/alternative_/$slug': typeof AlternativeSlugRoute
+  '/docs_/accounts': typeof DocsAccountsRoute
+  '/docs_/first-launch': typeof DocsFirstLaunchRoute
+  '/docs_/formats': typeof DocsFormatsRoute
+  '/docs_/install': typeof DocsInstallRoute
+  '/docs_/libraries': typeof DocsLibrariesRoute
+  '/docs_/players': typeof DocsPlayersRoute
+  '/docs_/remote-access': typeof DocsRemoteAccessRoute
+  '/docs_/install_/linux': typeof DocsInstallLinuxRoute
+  '/docs_/install_/macos': typeof DocsInstallMacosRoute
+  '/docs_/install_/source': typeof DocsInstallSourceRoute
+  '/docs_/install_/synology': typeof DocsInstallSynologyRoute
+  '/docs_/install_/windows': typeof DocsInstallWindowsRoute
+  '/docs_/players_/kodi': typeof DocsPlayersKodiRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/alternative' | '/changelog' | '/alternative/$slug'
+  fullPaths:
+    | '/'
+    | '/alternative'
+    | '/changelog'
+    | '/docs'
+    | '/alternative/$slug'
+    | '/docs/accounts'
+    | '/docs/first-launch'
+    | '/docs/formats'
+    | '/docs/install'
+    | '/docs/libraries'
+    | '/docs/players'
+    | '/docs/remote-access'
+    | '/docs/install/linux'
+    | '/docs/install/macos'
+    | '/docs/install/source'
+    | '/docs/install/synology'
+    | '/docs/install/windows'
+    | '/docs/players/kodi'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/alternative' | '/changelog' | '/alternative/$slug'
-  id: '__root__' | '/' | '/alternative' | '/changelog' | '/alternative_/$slug'
+  to:
+    | '/'
+    | '/alternative'
+    | '/changelog'
+    | '/docs'
+    | '/alternative/$slug'
+    | '/docs/accounts'
+    | '/docs/first-launch'
+    | '/docs/formats'
+    | '/docs/install'
+    | '/docs/libraries'
+    | '/docs/players'
+    | '/docs/remote-access'
+    | '/docs/install/linux'
+    | '/docs/install/macos'
+    | '/docs/install/source'
+    | '/docs/install/synology'
+    | '/docs/install/windows'
+    | '/docs/players/kodi'
+  id:
+    | '__root__'
+    | '/'
+    | '/alternative'
+    | '/changelog'
+    | '/docs'
+    | '/alternative_/$slug'
+    | '/docs_/accounts'
+    | '/docs_/first-launch'
+    | '/docs_/formats'
+    | '/docs_/install'
+    | '/docs_/libraries'
+    | '/docs_/players'
+    | '/docs_/remote-access'
+    | '/docs_/install_/linux'
+    | '/docs_/install_/macos'
+    | '/docs_/install_/source'
+    | '/docs_/install_/synology'
+    | '/docs_/install_/windows'
+    | '/docs_/players_/kodi'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AlternativeRoute: typeof AlternativeRoute
   ChangelogRoute: typeof ChangelogRoute
+  DocsRoute: typeof DocsRoute
   AlternativeSlugRoute: typeof AlternativeSlugRoute
+  DocsAccountsRoute: typeof DocsAccountsRoute
+  DocsFirstLaunchRoute: typeof DocsFirstLaunchRoute
+  DocsFormatsRoute: typeof DocsFormatsRoute
+  DocsInstallRoute: typeof DocsInstallRoute
+  DocsLibrariesRoute: typeof DocsLibrariesRoute
+  DocsPlayersRoute: typeof DocsPlayersRoute
+  DocsRemoteAccessRoute: typeof DocsRemoteAccessRoute
+  DocsInstallLinuxRoute: typeof DocsInstallLinuxRoute
+  DocsInstallMacosRoute: typeof DocsInstallMacosRoute
+  DocsInstallSourceRoute: typeof DocsInstallSourceRoute
+  DocsInstallSynologyRoute: typeof DocsInstallSynologyRoute
+  DocsInstallWindowsRoute: typeof DocsInstallWindowsRoute
+  DocsPlayersKodiRoute: typeof DocsPlayersKodiRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -92,11 +287,109 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChangelogRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/alternative_/$slug': {
       id: '/alternative_/$slug'
       path: '/alternative/$slug'
       fullPath: '/alternative/$slug'
       preLoaderRoute: typeof AlternativeSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/accounts': {
+      id: '/docs_/accounts'
+      path: '/docs/accounts'
+      fullPath: '/docs/accounts'
+      preLoaderRoute: typeof DocsAccountsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/first-launch': {
+      id: '/docs_/first-launch'
+      path: '/docs/first-launch'
+      fullPath: '/docs/first-launch'
+      preLoaderRoute: typeof DocsFirstLaunchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/formats': {
+      id: '/docs_/formats'
+      path: '/docs/formats'
+      fullPath: '/docs/formats'
+      preLoaderRoute: typeof DocsFormatsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/install': {
+      id: '/docs_/install'
+      path: '/docs/install'
+      fullPath: '/docs/install'
+      preLoaderRoute: typeof DocsInstallRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/libraries': {
+      id: '/docs_/libraries'
+      path: '/docs/libraries'
+      fullPath: '/docs/libraries'
+      preLoaderRoute: typeof DocsLibrariesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/players': {
+      id: '/docs_/players'
+      path: '/docs/players'
+      fullPath: '/docs/players'
+      preLoaderRoute: typeof DocsPlayersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/remote-access': {
+      id: '/docs_/remote-access'
+      path: '/docs/remote-access'
+      fullPath: '/docs/remote-access'
+      preLoaderRoute: typeof DocsRemoteAccessRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/install_/linux': {
+      id: '/docs_/install_/linux'
+      path: '/docs/install/linux'
+      fullPath: '/docs/install/linux'
+      preLoaderRoute: typeof DocsInstallLinuxRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/install_/macos': {
+      id: '/docs_/install_/macos'
+      path: '/docs/install/macos'
+      fullPath: '/docs/install/macos'
+      preLoaderRoute: typeof DocsInstallMacosRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/install_/source': {
+      id: '/docs_/install_/source'
+      path: '/docs/install/source'
+      fullPath: '/docs/install/source'
+      preLoaderRoute: typeof DocsInstallSourceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/install_/synology': {
+      id: '/docs_/install_/synology'
+      path: '/docs/install/synology'
+      fullPath: '/docs/install/synology'
+      preLoaderRoute: typeof DocsInstallSynologyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/install_/windows': {
+      id: '/docs_/install_/windows'
+      path: '/docs/install/windows'
+      fullPath: '/docs/install/windows'
+      preLoaderRoute: typeof DocsInstallWindowsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/players_/kodi': {
+      id: '/docs_/players_/kodi'
+      path: '/docs/players/kodi'
+      fullPath: '/docs/players/kodi'
+      preLoaderRoute: typeof DocsPlayersKodiRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -106,7 +399,21 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AlternativeRoute: AlternativeRoute,
   ChangelogRoute: ChangelogRoute,
+  DocsRoute: DocsRoute,
   AlternativeSlugRoute: AlternativeSlugRoute,
+  DocsAccountsRoute: DocsAccountsRoute,
+  DocsFirstLaunchRoute: DocsFirstLaunchRoute,
+  DocsFormatsRoute: DocsFormatsRoute,
+  DocsInstallRoute: DocsInstallRoute,
+  DocsLibrariesRoute: DocsLibrariesRoute,
+  DocsPlayersRoute: DocsPlayersRoute,
+  DocsRemoteAccessRoute: DocsRemoteAccessRoute,
+  DocsInstallLinuxRoute: DocsInstallLinuxRoute,
+  DocsInstallMacosRoute: DocsInstallMacosRoute,
+  DocsInstallSourceRoute: DocsInstallSourceRoute,
+  DocsInstallSynologyRoute: DocsInstallSynologyRoute,
+  DocsInstallWindowsRoute: DocsInstallWindowsRoute,
+  DocsPlayersKodiRoute: DocsPlayersKodiRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

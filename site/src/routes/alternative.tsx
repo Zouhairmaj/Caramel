@@ -1,5 +1,4 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { OsProvider } from "../components/Installer";
 import { AltHero, Sources, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
 import { FaqSection, FinalCall, Footprint, Players, SectionHead } from "../components/Sections";
 import { COMPARED_ON, COMPETITORS, HUB } from "../lib/alternatives";
@@ -41,7 +40,6 @@ export const Route = createFileRoute("/alternative")({
 
 function AlternativesPage() {
   return (
-    <OsProvider>
       <main id="main">
         <AltHero pill="Compared honestly" h1={["An alternative to ", "Plex, Jellyfin and Emby."]}>
           Caramel is a free, open-source media server for films and shows, built in Rust. Here is how it compares, including what the
@@ -57,7 +55,6 @@ function AlternativesPage() {
         <FaqSection id="faq" title="Questions people ask." items={HUB.faq} />
         <FinalCall />
       </main>
-    </OsProvider>
   );
 }
 
