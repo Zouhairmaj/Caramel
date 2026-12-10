@@ -132,6 +132,60 @@ pub fn set_tmdb_enabled(data_dir: &Path, enabled: bool) -> CaramelResult<()> {
     Ok(())
 }
 
+/// File in the data directory holding the language of TMDB texts, when it is not English.
+pub(crate) const METADATA_LANGUAGE_FILENAME: &str = ".tmdb_language";
+/// Language of TMDB texts when nothing is chosen (and of everything fetched before).
+pub const DEFAULT_METADATA_LANGUAGE: &str = "en-US";
+
+/// Language Caramel asks TMDB for (titles, overviews, taglines, posters): `en-US` unless
+/// another was chosen in Settings.
+#[must_use]
+pub fn metadata_language(data_dir: &Path) -> String {
+    fs::read_to_string(data_dir.join(METADATA_LANGUAGE_FILENAME))
+        .ok()
+        .and_then(|raw| normalize_language(&raw))
+        .unwrap_or_else(|| DEFAULT_METADATA_LANGUAGE.to_owned())
+}
+
+/// `fr`, `fr-fr`, `pt_BR`… as TMDB wants them (`fr`, `fr-FR`, `pt-BR`); `None` when it is
+/// not a language tag.
+#[must_use]
+pub fn normalize_language(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let (lang, region) = match raw.split_once(['-', '_']) {
+        Some((l, r)) => (l, Some(r)),
+        None => (raw, None),
+    };
+    let ok_lang = (2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_alphabetic());
+    let ok_region =
+        region.is_none_or(|r| r.len() == 2 && r.bytes().all(|b| b.is_ascii_alphabetic()));
+    if !ok_lang || !ok_region {
+        return None;
+    }
+    let lang = lang.to_ascii_lowercase();
+    Some(match region {
+        Some(r) => format!("{lang}-{}", r.to_ascii_uppercase()),
+        None => lang,
+    })
+}
+
+/// Choose the language of TMDB texts. Returns the stored value; `en-US` removes the file.
+pub fn set_metadata_language(data_dir: &Path, raw: &str) -> CaramelResult<String> {
+    let language = normalize_language(raw)
+        .ok_or_else(|| CaramelError::Validation(format!("not a language code: {raw}")))?;
+    let path = data_dir.join(METADATA_LANGUAGE_FILENAME);
+    if language == DEFAULT_METADATA_LANGUAGE {
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+    } else {
+        fs::create_dir_all(data_dir)?;
+        fs::write(&path, format!("{language}\n"))?;
+    }
+    clear_metadata_negative_cache();
+    Ok(language)
+}
+
 /// The Caramel key built into this binary, if this build has one.
 #[must_use]
 pub fn builtin_tmdb_api_key() -> Option<&'static str> {
@@ -238,7 +292,9 @@ pub fn build_metadata_resolver(data_dir: &Path) -> CaramelResult<MetadataResolve
         // The flag is read before every request: work already running (scan, genre backfill)
         // stops calling TMDB as soon as Settings turns it off.
         Some(api_key) => Some(TmdbClient::new(
-            TmdbConfig::new(api_key).with_off_switch(data_dir.join(TMDB_DISABLED_FILENAME)),
+            TmdbConfig::new(api_key)
+                .with_off_switch(data_dir.join(TMDB_DISABLED_FILENAME))
+                .with_language(metadata_language(data_dir)),
         )?),
         None => None,
     };
@@ -474,7 +530,8 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             && meta.overview.is_none()
             && meta.imdb_id.is_none();
 
-        if let Err(err) = persist_resolved_metadata(db, item, meta).await {
+        let language = resolver.tmdb().map(|c| c.language().to_owned());
+        if let Err(err) = persist_resolved_metadata(db, item, meta, language.as_deref()).await {
             warn!(library = %library.name, error = %err, "failed to persist resolved metadata");
         } else {
             enriched_count += 1;
@@ -493,6 +550,13 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         }
     }
 
+    // Texts in the chosen language: titles fetched in another one get theirs again.
+    let translated_count = if tmdb_configured {
+        translate_titles(db, &resolver, library).await
+    } else {
+        0
+    };
+
     // Genres: titles enriched before genres were stored get theirs here.
     let genres_count = backfill_missing_genres(db, &resolver, library).await.added;
 
@@ -504,6 +568,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         || stills_count > 0
         || genres_count > 0
         || logos_count > 0
+        || translated_count > 0
     {
         info!(
             library = %library.name,
@@ -514,9 +579,114 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             episode_images = stills_count,
             genres_added = genres_count,
             logos_upgraded = logos_count,
+            texts_translated = translated_count,
             "metadata enrichment complete"
         );
     }
+}
+
+/// Fetches again, in the server's language, the title, overview and tagline of every movie
+/// and series of `library` whose texts are in another language. What a `.nfo` next to the
+/// title says is kept; an overview TMDB has not translated stays as it was (in English).
+/// Pictures are not fetched again. Stops at the first TMDB failure (tried again next scan).
+/// Returns how many titles were translated.
+async fn translate_titles(db: &Database, resolver: &MetadataResolver, library: &Library) -> usize {
+    let Some(client) = resolver.tmdb() else {
+        return 0;
+    };
+    let language = client.language().to_owned();
+    let ids = match db
+        .list_titles_in_other_language(library.id, &language)
+        .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            warn!(library = %library.name, error = %err, "failed to list titles to translate");
+            return 0;
+        }
+    };
+    let mut translated = 0usize;
+    for id in ids {
+        let Ok(Some(item)) = db.get_media_item(id).await else {
+            continue;
+        };
+        let Some(tmdb_id) = item.tmdb_id else {
+            continue;
+        };
+        let tv = item.kind == MediaKind::Series;
+        let texts = match client.get_texts(tmdb_id, tv).await {
+            Ok(texts) => texts,
+            Err(err) => {
+                warn!(
+                    media_id = %item.id,
+                    tmdb_id,
+                    error = %redact_secrets(&err.to_string()),
+                    "TMDB texts lookup failed; the other titles are translated next scan"
+                );
+                break;
+            }
+        };
+        let nfo = local_nfo(db, library, &item).await;
+        let keep_title = nfo.as_ref().is_some_and(|n| n.title.is_some());
+        let keep_overview = nfo.as_ref().is_some_and(|n| n.overview.is_some());
+        let keep_tagline = nfo.as_ref().is_some_and(|n| n.tagline.is_some());
+        let title = Some(texts.title.trim())
+            .filter(|t| !t.is_empty() && !keep_title)
+            .map(str::to_owned);
+        // Like a first enrichment: the sort title is the title, unless the `.nfo` gives one.
+        let keep_sort_title = nfo.as_ref().is_some_and(|n| n.sort_title.is_some());
+        let sort_title = title.clone().filter(|_| !keep_sort_title);
+        let overview = texts.overview.filter(|_| !keep_overview);
+        let tagline = texts.tagline.filter(|_| !keep_tagline);
+        match db
+            .set_title_texts(
+                item.id,
+                title.as_deref(),
+                sort_title.as_deref(),
+                overview.as_deref(),
+                tagline.as_deref(),
+                &language,
+            )
+            .await
+        {
+            Ok(()) => translated += 1,
+            Err(err) => warn!(media_id = %item.id, error = %err, "failed to save translated texts"),
+        }
+    }
+    translated
+}
+
+/// The `.nfo` of a movie (next to its first file) or a series (in its folder), if any.
+async fn local_nfo(
+    db: &Database,
+    library: &Library,
+    item: &MediaItem,
+) -> Option<caramel_metadata::NfoMetadata> {
+    let (is_movie, target) = match item.kind {
+        MediaKind::Movie => (
+            true,
+            PathBuf::from(
+                &db.list_media_files_for_item(item.id)
+                    .await
+                    .ok()?
+                    .first()?
+                    .path,
+            ),
+        ),
+        MediaKind::Series => (false, locate_series_dir(db, library, item).await?),
+        MediaKind::Season | MediaKind::Episode => return None,
+    };
+    tokio::task::spawn_blocking(move || {
+        let nfo_path = if is_movie {
+            find_movie_nfo(&target)
+        } else {
+            find_series_nfo(&target)
+        };
+        nfo_path.and_then(|p| parse_nfo_file(&p).ok())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// File name suffix of title logos cached before they were checked for legibility
@@ -674,6 +844,42 @@ pub async fn restart_genre_backfill_after_key_change(db: &Database, data_dir: &P
         warn!(error = %err, "failed to reset the genre lookup markers");
     }
     run_genre_backfill(db, data_dir).await;
+}
+
+/// After the language of the metadata changed in Settings: the texts of every library, in
+/// the new language, one library at a time under its scan lock. A run that comes while
+/// another is going waits for it, then finds only what is left.
+pub async fn translate_all_libraries(db: &Database, data_dir: &Path) {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    let _run = LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    if !is_tmdb_configured(data_dir) {
+        return;
+    }
+    let resolver = match build_metadata_resolver(data_dir) {
+        Ok(r) => r,
+        Err(err) => {
+            warn!(error = %redact_secrets(&err.to_string()), "failed to initialize MetadataResolver; skipping the translation");
+            return;
+        }
+    };
+    let libraries = match db.list_libraries().await {
+        Ok(list) => list,
+        Err(err) => {
+            warn!(error = %err, "failed to list libraries for the translation");
+            return;
+        }
+    };
+    for library in libraries {
+        let lock = caramel_scanner::library_scan_lock(library.id);
+        let _guard = lock.lock().await;
+        let translated = translate_titles(db, &resolver, &library).await;
+        if translated > 0 {
+            info!(library = %library.name, translated, "metadata texts translated");
+        }
+    }
 }
 
 /// Serialises the genre backfills of the whole server (not the library scan lock).
@@ -1398,6 +1604,7 @@ async fn persist_resolved_metadata(
     db: &Database,
     mut item: MediaItem,
     resolved: ResolvedMetadata,
+    language: Option<&str>,
 ) -> CaramelResult<()> {
     item.title = resolved.title.clone();
     item.sort_title = resolved.sort_title.clone();
@@ -1464,6 +1671,9 @@ async fn persist_resolved_metadata(
         resolved.source,
         MetadataSource::TmdbOnly | MetadataSource::Merged
     );
+    if tmdb_answered && let Some(language) = language {
+        db.set_metadata_language(item.id, language).await?;
+    }
     if !resolved.genres.is_empty() || tmdb_answered {
         db.replace_media_genres(item.id, &resolved.genres).await?;
     } else {
@@ -1854,5 +2064,139 @@ mod tests {
             saved.logo_path.as_deref(),
             Some(format!("/api/v1/artwork/{}_logo_v2.webp", black.id).as_str())
         );
+    }
+
+    #[test]
+    fn language_codes_are_normalised_or_refused() {
+        assert_eq!(normalize_language(" fr-fr ").as_deref(), Some("fr-FR"));
+        assert_eq!(normalize_language("pt_br").as_deref(), Some("pt-BR"));
+        assert_eq!(normalize_language("DE").as_deref(), Some("de"));
+        assert_eq!(normalize_language("").as_deref(), None);
+        assert_eq!(normalize_language("fr-FRA").as_deref(), None);
+        assert_eq!(normalize_language("../x").as_deref(), None);
+
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        assert_eq!(metadata_language(tmp.path()), "en-US");
+        assert_eq!(set_metadata_language(tmp.path(), "fr-fr").unwrap(), "fr-FR");
+        assert_eq!(metadata_language(tmp.path()), "fr-FR");
+        assert!(set_metadata_language(tmp.path(), "nope!").is_err());
+        assert_eq!(set_metadata_language(tmp.path(), "en-US").unwrap(), "en-US");
+        assert!(!tmp.path().join(METADATA_LANGUAGE_FILENAME).exists());
+    }
+
+    /// TMDB stand-in answering `/3/movie/{id}` in French or English; counts the calls.
+    async fn mock_tmdb_texts() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::extract::{Path as AxumPath, Query};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&calls);
+        let app = axum::Router::new().route(
+            "/3/movie/{id}",
+            axum::routing::get(
+                move |AxumPath(id): AxumPath<i64>, Query(q): Query<HashMap<String, String>>| {
+                    let counter = std::sync::Arc::clone(&counter);
+                    async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let fr = q.get("language").is_some_and(|l| l == "fr-FR");
+                        let body = match (id, fr) {
+                            (1, true) => serde_json::json!({"title": "Le Voyage", "overview": "Un voyage.", "tagline": ""}),
+                            (1, false) => serde_json::json!({"title": "The Trip", "overview": "A trip."}),
+                            // Not translated: TMDB sends an empty overview in French.
+                            (2, true) => serde_json::json!({"title": "La Nuit", "overview": ""}),
+                            _ => serde_json::json!({"title": "The Night", "overview": "A night.", "tagline": "Dark."}),
+                        };
+                        axum::Json(body)
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+        (format!("http://{addr}/3"), calls)
+    }
+
+    #[tokio::test]
+    async fn titles_are_translated_once_and_keep_english_when_untranslated() {
+        use std::sync::atomic::Ordering;
+        let (base, calls) = mock_tmdb_texts().await;
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let db = Database::connect_in_memory().await.expect("db");
+        let library = db
+            .create_library(
+                "Films",
+                caramel_core::LibraryKind::Movies,
+                tmp.path().to_str().expect("utf-8 path"),
+            )
+            .await
+            .expect("library");
+        let client = TmdbClient::new(
+            TmdbConfig::new("k")
+                .with_base_url(base)
+                .with_language("fr-FR")
+                .with_min_request_interval(std::time::Duration::ZERO),
+        )
+        .expect("client");
+        let resolver = MetadataResolver::new(tmp.path().join("cache"), Some(client));
+
+        let now = Utc::now();
+        let movie = |title: &str, tmdb_id: Option<i64>| MediaItem {
+            id: Uuid::new_v4(),
+            library_id: library.id,
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: title.to_owned(),
+            sort_title: title.to_owned(),
+            original_title: None,
+            year: None,
+            season_number: None,
+            episode_number: None,
+            overview: Some(format!("{title} in English.")),
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            rating_votes: None,
+            tmdb_id,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: now,
+            updated_at: now,
+        };
+        let trip = movie("The Trip", Some(1));
+        let night = movie("The Night", Some(2));
+        let local = movie("Home Video", None);
+        for item in [&trip, &night, &local] {
+            db.upsert_media_item(item).await.expect("save");
+        }
+
+        assert_eq!(translate_titles(&db, &resolver, &library).await, 2);
+        let load = |id| {
+            let db = db.clone();
+            async move { db.get_media_item(id).await.unwrap().unwrap() }
+        };
+        let trip_after = load(trip.id).await;
+        assert_eq!(trip_after.title, "Le Voyage");
+        assert_eq!(trip_after.sort_title, "Le Voyage");
+        assert_eq!(trip_after.overview.as_deref(), Some("Un voyage."));
+        let night_after = load(night.id).await;
+        assert_eq!(night_after.title, "La Nuit");
+        // Untranslated overview: TMDB's English one.
+        assert_eq!(night_after.overview.as_deref(), Some("A night."));
+        assert_eq!(night_after.tagline.as_deref(), Some("Dark."));
+        // Not on TMDB: untouched.
+        assert_eq!(load(local.id).await.title, "Home Video");
+        // 1 call for the first, 2 for the second (French, then English).
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // Already in French: nothing asked again.
+        assert_eq!(translate_titles(&db, &resolver, &library).await, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 }

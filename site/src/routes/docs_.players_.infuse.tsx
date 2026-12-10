@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { B, Code, H2, P } from "../components/docs/Docs";
-import { PlayerGuide, QUICK_CONNECT_FAQ, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
+import { PlayerGuide, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
@@ -55,7 +55,11 @@ const FAQ = [
     answer:
       "In Direct mode, Infuse does not add recently added titles to Up Next or the Apple TV top shelf. Library Mode does, but we have not tested it with Caramel yet.",
   },
-  QUICK_CONNECT_FAQ,
+  {
+    question: "Can I sign in with Quick Connect?",
+    answer:
+      "Sign in with your Caramel username and password. Caramel now offers Quick Connect to Jellyfin apps, but we have not checked whether Infuse uses it.",
+  },
 ];
 
 export const Route = createFileRoute("/docs_/players_/infuse")({

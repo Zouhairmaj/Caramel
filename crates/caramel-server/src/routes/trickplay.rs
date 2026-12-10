@@ -63,26 +63,7 @@ pub async fn media_thumbnail(
         _ => ThumbnailFormat::Jpeg,
     };
 
-    // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
-    let (file, tracks) = match state.db.get_media_file(id).await? {
-        Some(f) => {
-            let tracks = state.db.list_media_tracks(f.id).await?;
-            (f, tracks)
-        }
-        None => {
-            let files = state.db.list_media_files_for_item(id).await?;
-            let mut all_tracks = Vec::new();
-            for f in &files {
-                all_tracks.extend(state.db.list_media_tracks(f.id).await?);
-            }
-            let file = preferred_playback_file(&files, &all_tracks)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("media file not found"))?;
-            all_tracks.retain(|t| t.media_file_id == file.id);
-            (file, all_tracks)
-        }
-    };
-
+    let (file, tracks) = file_and_tracks(&state, id).await?;
     let source = resolve_source(&state, &file, &tracks).await?;
 
     // Thumbnails live on a fixed 10 s grid: every `t` inside one slot shares one image, so
@@ -163,17 +144,39 @@ pub async fn media_thumbnail(
     Ok(thumbnail_response(format.content_type(), bytes))
 }
 
+/// The file `id` names, with its tracks: `id` is either a `media_files.id` or a
+/// `media_items.id` (then the version Caramel would play).
+pub(crate) async fn file_and_tracks(
+    state: &AppState,
+    id: Uuid,
+) -> ApiResult<(MediaFile, Vec<MediaTrack>)> {
+    if let Some(f) = state.db.get_media_file(id).await? {
+        let tracks = state.db.list_media_tracks(f.id).await?;
+        return Ok((f, tracks));
+    }
+    let files = state.db.list_media_files_for_item(id).await?;
+    let mut all_tracks = Vec::new();
+    for f in &files {
+        all_tracks.extend(state.db.list_media_tracks(f.id).await?);
+    }
+    let file = preferred_playback_file(&files, &all_tracks)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("media file not found"))?;
+    all_tracks.retain(|t| t.media_file_id == file.id);
+    Ok((file, all_tracks))
+}
+
 /// Everything needed to decode thumbnails of one media file, resolved once per request.
 #[derive(Clone)]
-struct ThumbnailSource {
-    file_id: Uuid,
+pub(crate) struct ThumbnailSource {
+    pub(crate) file_id: Uuid,
     path: PathBuf,
     modified_secs: i64,
     cached_cues: Option<Arc<[MkvCuePoint]>>,
     hdr_hint: Option<bool>,
 }
 
-async fn resolve_source(
+pub(crate) async fn resolve_source(
     state: &AppState,
     file: &MediaFile,
     tracks: &[MediaTrack],
@@ -249,13 +252,21 @@ async fn resolve_source(
 /// `<data_dir>/cache/trickplay/<file id>/<mtime>_w<width>/<slot>.jpg`. The mtime in the
 /// folder name makes a replaced file start from a clean set of thumbnails.
 fn slot_path(data_dir: &Path, source: &ThumbnailSource, width: u32, slot: u64) -> PathBuf {
+    set_dir(data_dir, source, width).join(format!("{slot}.jpg"))
+}
+
+/// Folder of one set of thumbnails (one file version, one width).
+pub(crate) fn set_dir(data_dir: &Path, source: &ThumbnailSource, width: u32) -> PathBuf {
     data_dir
         .join("cache")
         .join("trickplay")
         .join(source.file_id.to_string())
         .join(format!("{}_w{width}", source.modified_secs))
-        .join(format!("{slot}.jpg"))
 }
+
+/// Written in a set's folder once the warm-up has gone through every slot of the film.
+/// Apps that use tile sheets (the Jellyfin API) are only offered a finished set.
+pub(crate) const SET_COMPLETE_MARKER: &str = "complete";
 
 async fn decode_slot(
     source: &ThumbnailSource,
@@ -359,6 +370,9 @@ fn last_slot(duration_seconds: Option<f64>) -> Option<u64> {
 /// Background warm-up stops when nobody has asked for a thumbnail of the film for this long
 /// (the player was closed, or the viewer is just watching).
 const WARM_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Warm-up asked by an app of the Jellyfin API (item details): those apps only use a
+/// finished set, so the whole film is prepared even while nobody scrubs.
+pub(crate) const APP_WARM_IDLE_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// The film whose thumbnails are being prepared in the background.
 #[derive(Debug, Clone, Copy)]
@@ -366,6 +380,8 @@ pub struct WarmTarget {
     file_id: Uuid,
     modified_secs: i64,
     last_request: Instant,
+    /// How long without requests before the warm-up gives up.
+    idle_timeout: Duration,
     running: bool,
 }
 
@@ -373,6 +389,17 @@ pub struct WarmTarget {
 /// background, from a single parse of the file's index. Only the most recently scrubbed
 /// film is warmed, and the warm-up stops after [`WARM_IDLE_TIMEOUT`] without requests.
 fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Option<f64>) {
+    start_warmer_for(state, source, duration_seconds, WARM_IDLE_TIMEOUT);
+}
+
+/// [`start_warmer`] with the idle timeout chosen by the caller (the longest asked wins
+/// while the same film is warming).
+pub(crate) fn start_warmer_for(
+    state: &AppState,
+    source: &ThumbnailSource,
+    duration_seconds: Option<f64>,
+    idle_timeout: Duration,
+) {
     let Some(last) = last_slot(duration_seconds) else {
         return;
     };
@@ -388,6 +415,7 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
             && t.modified_secs == source.modified_secs
         {
             t.last_request = Instant::now();
+            t.idle_timeout = t.idle_timeout.max(idle_timeout);
             if t.running {
                 return;
             }
@@ -399,6 +427,7 @@ fn start_warmer(state: &AppState, source: &ThumbnailSource, duration_seconds: Op
                 file_id: source.file_id,
                 modified_secs: source.modified_secs,
                 last_request: Instant::now(),
+                idle_timeout,
                 running: true,
             });
         }
@@ -447,7 +476,7 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
             .is_some_and(|t| {
                 t.file_id == source.file_id
                     && t.modified_secs == source.modified_secs
-                    && t.last_request.elapsed() < WARM_IDLE_TIMEOUT
+                    && t.last_request.elapsed() < t.idle_timeout
             })
     };
     let options = ThumbnailOptions {
@@ -553,6 +582,12 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
             }
         }
     }
+    let marker =
+        set_dir(&state.data_dir, source, DEFAULT_THUMBNAIL_WIDTH).join(SET_COMPLETE_MARKER);
+    if let Some(dir) = marker.parent() {
+        let _ = tokio::fs::create_dir_all(dir).await;
+    }
+    let _ = tokio::fs::write(&marker, b"").await;
     tracing::debug!(file_id = %source.file_id, "trickplay warm-up finished");
 }
 

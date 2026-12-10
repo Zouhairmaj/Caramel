@@ -12,6 +12,9 @@ import { seo } from "../lib/seo";
 // rayon, size and date); prewake.rs; playback.rs and routes/hls.rs (H.264
 // fallback, 720p or 480p on ARM and NAS). PlaybackMode::HardwareTranscode exists
 // in caramel-streamer but nothing uses it: not described here.
+// Background work: caramel-core load_guard.rs (CAR-224): MemAvailable and swap
+// rate on Linux only, 64 MB reserve, waits at most 60 s, pauses while a film
+// played in the last 30 s, CARAMEL_LOAD_GUARD=off.
 
 const PATH = "/docs/architecture";
 const page = docPage(PATH);
@@ -26,6 +29,7 @@ const toc = [
   { id: "parts", label: "The parts" },
   { id: "press-play", label: "When you press Play" },
   { id: "add-a-film", label: "When you add a film" },
+  { id: "background-work", label: "Background work" },
   { id: "data", label: "Where your data lives" },
 ];
 
@@ -45,7 +49,7 @@ const CRATES: { name: string; text: string }[] = [
   { name: "caramel-probe", text: "Reads MKV and MP4 headers in Rust: codecs, HDR, Dolby Vision, Atmos, tracks. No ffprobe." },
   { name: "caramel-metadata", text: ".nfo files first, then local posters, then TMDB. Resizes images and keeps them as WebP." },
   { name: "caramel-db", text: "SQLite in WAL mode with full-text search. Migrations run by themselves at start. Passwords hashed with Argon2id." },
-  { name: "caramel-core", text: "Shared types and settings: port, data folder, database path." },
+  { name: "caramel-core", text: "Shared types and settings: port, data folder, database path, and the guard that holds background work back." },
   { name: "caramel-macos-menu", text: "The native Mac menu, written in Swift. Empty on other systems." },
 ];
 
@@ -185,6 +189,27 @@ function ArchitecturePage() {
       <P>
         On a NAS, browsing the library never opens your film files, so their drives can stay asleep. Opening a film's page wakes them, so they
         are spinning by the time you press Play.
+      </P>
+
+      <H2 id="background-work">Background work never gets in the way of a film</H2>
+      <P>
+        Scanning, fetching details from TMDB and making preview thumbnails run in the background. Before each piece of that work, Caramel
+        checks the machine first.
+      </P>
+      <Steps>
+        <Step n={1} title="Enough memory?">
+          On Linux (a NAS, Docker, a Linux install), Caramel reads how much memory the system can still give without swapping, and whether it
+          is swapping right now. If not, the task waits and checks again, for at most a minute, so a small machine still finishes its scan,
+          only more slowly.
+        </Step>
+        <Step n={2} title="Is someone watching?">
+          While a film plays, on any system, background tasks pause between two pieces of work, so the disk and the processor go to the film
+          first.
+        </Step>
+      </Steps>
+      <P>
+        On a 1 GB NAS like the Synology DS223j, this is what keeps a scan from making a film stutter. The guard can be turned off with{" "}
+        <Code>CARAMEL_LOAD_GUARD=off</Code>.
       </P>
 
       <H2 id="data">Where your data lives</H2>

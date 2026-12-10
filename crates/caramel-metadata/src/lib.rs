@@ -36,7 +36,7 @@ pub use nfo::{
 pub use tmdb::{
     DEFAULT_TMDB_BASE_URL, DEFAULT_TMDB_IMAGE_BASE_URL, TMDB_BACKDROP_SIZE, TMDB_LOGO_SIZE,
     TMDB_POSTER_SIZE, TMDB_STILL_SIZE, TmdbClient, TmdbCollectionInfo, TmdbConfig, TmdbEpisode,
-    TmdbMovieDetails, TmdbSearchMovie, TmdbSearchTv, TmdbTvDetails,
+    TmdbMovieDetails, TmdbSearchMovie, TmdbSearchTv, TmdbTexts, TmdbTvDetails,
 };
 
 /// Provenance of the fields in a [`ResolvedMetadata`] record.
