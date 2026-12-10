@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { B, Code, DocLink, DocsLayout, Questions, ExtLink, H1, H2, Lead, P, Step, Steps, docJsonLd } from "../components/docs/Docs";
+import { StatusPill, type PlayerStatus } from "../components/docs/PlayerGuide";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 import { ISSUES_URL } from "../lib/site";
@@ -12,27 +13,18 @@ import { ISSUES_URL } from "../lib/site";
 const PATH = "/docs/players";
 const page = docPage(PATH);
 
-type Status = "Tested" | "Built in" | "Should work" | "Doesn't work";
-
-const APPS: { name: string; platforms: string; status: Status; to?: string }[] = [
-  { name: "Infuse", platforms: "Apple TV, iPhone, iPad", status: "Tested" },
-  { name: "Jellyfin for Android TV", platforms: "Android TV, Google TV", status: "Tested" },
-  { name: "Wholphin", platforms: "Android TV", status: "Tested" },
+const APPS: { name: string; platforms: string; status: PlayerStatus; to?: string }[] = [
+  { name: "Infuse", platforms: "Apple TV, iPhone, iPad, Mac", status: "Tested", to: "/docs/players/infuse" },
+  { name: "Jellyfin for Android TV", platforms: "Android TV, Google TV", status: "Tested", to: "/docs/players/android-tv" },
+  { name: "Wholphin", platforms: "Android TV", status: "Tested", to: "/docs/players/wholphin" },
   { name: "Web app", platforms: "Any browser", status: "Built in" },
-  { name: "Swiftfin", platforms: "iPhone, iPad, Apple TV", status: "Should work" },
-  { name: "Findroid", platforms: "Android", status: "Should work" },
-  { name: "Streamyfin", platforms: "iPhone, Android", status: "Should work" },
+  { name: "Swiftfin", platforms: "iPhone, iPad, Apple TV", status: "Should work", to: "/docs/players/swiftfin" },
+  { name: "Findroid", platforms: "Android", status: "Should work", to: "/docs/players/findroid" },
+  { name: "Streamyfin", platforms: "iPhone, Android", status: "Should work", to: "/docs/players/streamyfin" },
   { name: "Kodi", platforms: "Fire TV, Android TV, PC", status: "Should work", to: "/docs/players/kodi" },
-  { name: "Jellyfin for LG TVs", platforms: "LG webOS", status: "Doesn't work" },
+  { name: "Jellyfin for LG TVs", platforms: "LG webOS", status: "Doesn't work", to: "/docs/players/lg" },
   { name: "Emby apps", platforms: "All", status: "Doesn't work" },
 ];
-
-const PILL: Record<Status, string> = {
-  Tested: "bg-[#e7f3eb] text-ok",
-  "Built in": "bg-[#e7f3eb] text-ok",
-  "Should work": "bg-pill text-tab",
-  "Doesn't work": "bg-[#fce6e3] text-[#b3261e]",
-};
 
 const faq = [
   {
@@ -107,7 +99,7 @@ function PlayersPage() {
               </th>
               <td className="order-3 col-span-2 text-[15px] leading-[1.6] text-body sm:order-none sm:col-span-1">{a.platforms}</td>
               <td className="flex justify-end">
-                <span className={`rounded-full px-2.5 py-1 text-xs font-bold whitespace-nowrap ${PILL[a.status]}`}>{a.status}</span>
+                <StatusPill status={a.status} small />
               </td>
             </tr>
           ))}
@@ -126,7 +118,8 @@ function PlayersPage() {
           menu shows its local address. Away from home, see <DocLink to="/docs/remote-access">Remote access</DocLink>.
         </Step>
         <Step n={2} title="Add it as a Jellyfin server">
-          In Infuse, add a share and pick Jellyfin. In Jellyfin for Android TV and Wholphin, add a server and type the address.
+          In the app, add a Jellyfin server and type Caramel's address. Apps don't find Caramel on the network by themselves yet. Each app
+          has its own page above, with its exact screens.
         </Step>
         <Step n={3} title="Sign in">
           With your Caramel username and password. Each person uses their own <DocLink to="/docs/accounts">profile</DocLink>.
@@ -135,14 +128,17 @@ function PlayersPage() {
 
       <H2 id="infuse">Infuse</H2>
       <P>
-        In Direct mode, Infuse doesn't fill Up Next and the Apple TV Top Shelf with recently added titles. Switch the Caramel share to{" "}
-        <B>Library Mode</B> in its advanced options.
+        In Direct mode, Infuse doesn't fill Up Next and the Apple TV Top Shelf with recently added titles. Details in{" "}
+        <DocLink to="/docs/players/infuse" hash="library-mode">
+          Connect Infuse to Caramel
+        </DocLink>
+        .
       </P>
 
       <H2 id="lg-tvs">LG TVs</H2>
       <P>
         The Jellyfin app from the LG Content Store loads the Jellyfin web interface from the server, which Caramel doesn't serve, so it can't
-        connect. Use the web app or a streaming box for now.
+        connect. Use the web app or a streaming box for now: see <DocLink to="/docs/players/lg">Caramel on LG TVs</DocLink>.
       </P>
 
       <H2 id="kodi">Kodi</H2>

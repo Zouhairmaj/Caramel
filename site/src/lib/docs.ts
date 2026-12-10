@@ -132,11 +132,68 @@ export const DOCS: DocSection[] = [
           "Caramel speaks the Jellyfin API: connect Infuse on Apple TV, Jellyfin for Android TV, Wholphin, Swiftfin, Findroid or Streamyfin. What is tested.",
       },
       {
+        path: "/docs/players/infuse",
+        parent: "/docs/players",
+        nav: "Infuse",
+        title: "Connect Infuse to Caramel (Jellyfin server) · Caramel docs",
+        description:
+          "How to connect Infuse on Apple TV, iPhone, iPad or Mac to Caramel: add it as a Jellyfin media server, type its address and sign in. Tested.",
+      },
+      {
+        path: "/docs/players/android-tv",
+        parent: "/docs/players",
+        nav: "Jellyfin for Android TV",
+        title: "Connect Jellyfin for Android TV to Caramel · Caramel docs",
+        description:
+          "Use the official Jellyfin app on Android TV and Google TV with Caramel: enter the server address, then sign in with your Caramel account. Tested.",
+      },
+      {
+        path: "/docs/players/wholphin",
+        parent: "/docs/players",
+        nav: "Wholphin",
+        title: "Connect Wholphin to Caramel on Android TV · Caramel docs",
+        description:
+          "Wholphin, the open-source Jellyfin app for Android TV, works with Caramel. Add the server by its address and log in with your username and password.",
+      },
+      {
+        path: "/docs/players/swiftfin",
+        parent: "/docs/players",
+        nav: "Swiftfin",
+        title: "Connect Swiftfin to Caramel (Jellyfin app) · Caramel docs",
+        description:
+          "Use Swiftfin, the official Jellyfin app for Apple devices, with Caramel: connect to the server by URL and sign in. Steps from Swiftfin's own screens.",
+      },
+      {
+        path: "/docs/players/findroid",
+        parent: "/docs/players",
+        nav: "Findroid",
+        title: "Connect Findroid to Caramel on Android · Caramel docs",
+        description:
+          "Use Findroid, a Jellyfin app for Android phones and tablets, with Caramel: add the server address and log in. Steps from Findroid's own screens.",
+      },
+      {
+        path: "/docs/players/streamyfin",
+        parent: "/docs/players",
+        nav: "Streamyfin",
+        title: "Connect Streamyfin to Caramel (Jellyfin app) · Caramel docs",
+        description:
+          "Use Streamyfin, a Jellyfin app for iPhone, iPad and Android, with Caramel: enter the server URL and log in. Steps from Streamyfin's own screens.",
+      },
+      {
         path: "/docs/players/kodi",
+        parent: "/docs/players",
         nav: "Kodi",
         title: "Kodi with Caramel: JellyCon and Jellyfin for Kodi",
         description:
           "Play your Caramel library in Kodi with the Jellyfin for Kodi or JellyCon add-on. Setup steps and what does not work yet.",
+      },
+      {
+        path: "/docs/players/lg",
+        parent: "/docs/players",
+        nav: "LG TVs",
+        title: "Caramel on LG TVs (webOS): what works · Caramel docs",
+        description:
+          "The Jellyfin app for LG webOS TVs does not work with Caramel yet. Why, and which tested apps to use instead on your TV.",
       },
     ],
   },
