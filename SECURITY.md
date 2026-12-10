@@ -16,6 +16,14 @@ Report it privately through GitHub: open the [Security tab](https://github.com/Z
 
 You can expect a first answer within 7 days. Once a fix is released, the advisory is published with credit to you, unless you prefer to stay anonymous.
 
+## Verifying a download
+
+From 0.4.0-beta.4 on, each release carries:
+
+- `SHA256SUMS`: the SHA-256 of every file of the release (`sha256sum -c SHA256SUMS --ignore-missing`);
+- a GitHub build provenance attestation for the Synology `.spk` files and the Mac zip, which proves the file was built by this repository's workflows from the tagged commit: `gh attestation verify <file> --repo Zouhairmaj/caramel`;
+- `caramel-<version>-sbom.cdx.json`: the CycloneDX list of every crate inside the server.
+
 ## Scope
 
 Caramel is a self-hosted media server, often reachable from the internet. Reports about these areas are especially welcome:
