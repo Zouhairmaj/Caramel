@@ -5,6 +5,8 @@ on:
     branches: [alpha, beta, main]
   push:
     branches: [alpha, beta, main]
+  # By hand from the Actions tab: runs everything.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
