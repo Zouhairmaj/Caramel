@@ -30,6 +30,42 @@
   "anonymous": true
  },
  {
+  "method": "POST",
+  "path": "/QuickConnect/Initiate",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Connect?secret={qcSecret}",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Connect?secret=0000",
+  "anonymous": true
+ },
+ {
+  "method": "POST",
+  "path": "/QuickConnect/Authorize?code=0000000"
+ },
+ {
+  "method": "POST",
+  "path": "/QuickConnect/Authorize?code={qcCode}"
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Connect?secret={qcSecret}",
+  "anonymous": true
+ },
+ {
+  "method": "POST",
+  "path": "/Users/AuthenticateWithQuickConnect",
+  "anonymous": true,
+  "body": {
+   "Secret": "{qcSecret}"
+  }
+ },
+ {
   "method": "GET",
   "path": "/Users/Public",
   "anonymous": true

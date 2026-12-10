@@ -154,6 +154,8 @@ pub struct AppState {
     pub play_sessions: Arc<crate::jellyfin::play_sessions::PlaySessions>,
     /// Chapters handed to the apps of the Jellyfin API, per file version.
     pub jellyfin_chapters: Arc<crate::jellyfin::trickplay::ChapterCache>,
+    /// Pending Quick Connect codes of the Jellyfin API.
+    pub quick_connect: Arc<crate::jellyfin::quick_connect::QuickConnect>,
 }
 
 impl AppState {
@@ -187,6 +189,7 @@ impl AppState {
             catalog_cache: Arc::default(),
             play_sessions: Arc::default(),
             jellyfin_chapters: Arc::default(),
+            quick_connect: Arc::default(),
         }
     }
 

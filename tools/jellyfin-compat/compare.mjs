@@ -237,6 +237,12 @@ async function context(server) {
   const source2 = info.json?.MediaSources?.[0];
   const externalSub = source2?.MediaStreams?.find((s) => s.Type === 'Subtitle' && s.IsExternal);
   if (!externalSub) throw new Error(`${server}: no external subtitle on the second movie`);
+  // A Quick Connect request, approved and redeemed by the scenarios.
+  // Another device id: Jellyfin signs out the other sessions of the device that redeems it.
+  const qc = await call(server, 'POST', '/QuickConnect/Initiate', {
+    headers: { Authorization: 'MediaBrowser Client="caramel-compat", Device="tv", DeviceId="caramel-compat-tv", Version="1.0.0"' },
+  });
+  if (qc.status !== 200 || !qc.json?.Secret) throw new Error(`${server}: POST /QuickConnect/Initiate -> ${qc.status}`);
   const season = (await get(`/Shows/${series}/Seasons`)).Items[0].Id;
   const episodes = (await get(`/Shows/${series}/Episodes?SeasonId=${season}`)).Items;
   return {
@@ -256,6 +262,8 @@ async function context(server) {
       episode2: episodes[1].Id,
       root: (await get('/Items/Root')).Id,
       unknownId: '11111111222233334444555555555555',
+      qcSecret: qc.json.Secret,
+      qcCode: qc.json.Code,
     },
   };
 }
