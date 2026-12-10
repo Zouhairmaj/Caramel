@@ -34,6 +34,7 @@ ttf-parser.workspace = true
 truehd.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 http-body-util.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -42,3 +43,7 @@ tower.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "streaming"
+harness = false

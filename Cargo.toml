@@ -28,6 +28,7 @@ base64 = "0.23.1"
 craft-video = { git = "https://github.com/storytold/craft-libs", rev = "0f07a23b502d7eccfef002ae6da21ab7eff9b2a7", default-features = false, features = ["h264", "hevc-decode", "mpeg2-decode", "vp9-decode", "av1-decode", "threads"] }
 craft-media = { git = "https://github.com/storytold/craft-libs", rev = "0f07a23b502d7eccfef002ae6da21ab7eff9b2a7", default-features = false }
 chrono = { version = "0.4.45", features = ["serde"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 dolby_vision = "3.4.0"
 fast_image_resize = { version = "6.2.0", features = ["image"] }
 filmcraft-ac3 = "0.9.0"
