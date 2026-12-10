@@ -18,6 +18,7 @@ mod extras;
 mod items;
 pub(crate) use extras::language_name;
 pub use items::Tv as TvSnapshot;
+pub mod play_sessions;
 mod playback;
 mod system;
 
