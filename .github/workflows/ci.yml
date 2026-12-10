@@ -15,7 +15,8 @@ jobs:
   # Decides which jobs below are needed. The Rust jobs are skipped only when every
   # changed file is in a folder that cannot change the Rust build (site/, web/, docs,
   # other workflows…); the site job runs only when site/ changes. A skipped job counts
-  # as green for merge-guard, so a site-only PR only builds the site.
+  # as green for merge-guard, so a site-only PR only builds the site and a
+  # web-only PR only checks the web app.
   # Pushes to beta and main always run everything.
   changes:
     name: Changed files
@@ -23,6 +24,7 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       site: ${{ steps.filter.outputs.site }}
+      web: ${{ steps.filter.outputs.web }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,20 +47,22 @@ jobs:
           # Unknown base (new branch, beta/main push, force push…): run everything.
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "No usable base, running everything."
-            printf 'rust=true\nsite=true\n' >> "$GITHUB_OUTPUT"
+            printf 'rust=true\nsite=true\nweb=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! mb=$(git merge-base "$base" HEAD); then
             echo "No merge base, running everything."
-            printf 'rust=true\nsite=true\n' >> "$GITHUB_OUTPUT"
+            printf 'rust=true\nsite=true\nweb=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           rust=false
           site=false
+          web=false
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             case "$f" in
               site/*) site=true ;;
+              web/*) web=true ;;
             esac
             case "$f" in
               # Never reach the Rust build or its tests (web/ is not built in CI:
@@ -73,8 +77,8 @@ jobs:
             echo "  RUST  $f"
             rust=true
           done < <(git diff --name-only "$mb" HEAD)
-          printf 'rust=%s\nsite=%s\n' "$rust" "$site" >> "$GITHUB_OUTPUT"
-          echo "Rust jobs: $rust, site job: $site"
+          printf 'rust=%s\nsite=%s\nweb=%s\n' "$rust" "$site" "$web" >> "$GITHUB_OUTPUT"
+          echo "Rust jobs: $rust, site job: $site, web job: $web"
 
   site:
     name: Site build (caramel.video)
@@ -105,6 +109,37 @@ jobs:
         run: pnpm run build
       - name: Install script syntax check
         run: sh -n site/src/install.sh
+
+  web:
+    name: Web app (typecheck, tests, build)
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.30.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        working-directory: web
+        run: pnpm run typecheck
+      - name: Tests (vitest)
+        working-directory: web
+        run: pnpm run test
+      - name: Build
+        working-directory: web
+        run: pnpm run build
 
   rust:
     name: Rust Check, Clippy & Test
