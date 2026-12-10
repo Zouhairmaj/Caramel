@@ -160,6 +160,7 @@ pub async fn scan_library_with_progress(
     // other one has created but not yet attached its file to.
     let lock = library_scan_lock(library.id);
     let _guard = lock.lock().await;
+    let _running = RunningScan::start();
     let started = Instant::now();
     let root = PathBuf::from(&library.root_path);
 
@@ -530,6 +531,34 @@ fn probe_pool() -> Option<Arc<rayon::ThreadPool>> {
         .map_err(|err| warn!(error = %err, "scanner probe threads did not start"))
         .ok()?;
     Some(Arc::clone(POOL.get_or_init(|| Arc::new(built))))
+}
+
+/// Number of library scans running now, whatever started them (menu bar, web page, API,
+/// folder watcher, start-up). Watch it to show that Caramel is scanning.
+#[must_use]
+pub fn running_scans() -> tokio::sync::watch::Receiver<usize> {
+    running_scans_sender().subscribe()
+}
+
+fn running_scans_sender() -> &'static tokio::sync::watch::Sender<usize> {
+    static RUNNING: OnceLock<tokio::sync::watch::Sender<usize>> = OnceLock::new();
+    RUNNING.get_or_init(|| tokio::sync::watch::Sender::new(0))
+}
+
+/// Counts one scan in [`running_scans`] while it lives, also if the scan fails or panics.
+struct RunningScan;
+
+impl RunningScan {
+    fn start() -> Self {
+        running_scans_sender().send_modify(|n| *n += 1);
+        Self
+    }
+}
+
+impl Drop for RunningScan {
+    fn drop(&mut self) {
+        running_scans_sender().send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 /// Return the per-library async mutex shared by [`scan_library`] and metadata enrichment.
