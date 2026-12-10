@@ -47,7 +47,7 @@ pub struct DirectoriesResponse {
     /// Folder one level up (`None` at a root or for the roots list).
     pub parent: Option<String>,
     pub directories: Vec<DirectoryEntry>,
-    /// `true` when the listing was cut at [`MAX_ENTRIES`].
+    /// `true` when the listing was cut at `MAX_ENTRIES`.
     pub truncated: bool,
 }
 

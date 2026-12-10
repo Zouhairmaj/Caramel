@@ -1,0 +1,22 @@
+# cargo-about: builds THIRD_PARTY_LICENSES.md (the license of every crate inside the
+# Caramel binaries) with tools/release/third-party-licenses.sh. Same list as deny.toml.
+accepted = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "MIT-0",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+# Only what ships: no dev-dependencies or build tools of the tests.
+ignore-dev-dependencies = true
+ignore-build-dependencies = false
+

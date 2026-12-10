@@ -1,5 +1,7 @@
 [workspace]
 resolver = "3"
+# Fuzz targets build with nightly through cargo-fuzz, outside the workspace.
+exclude = ["crates/caramel-probe/fuzz"]
 members = [
   "crates/caramel-core",
   "crates/caramel-db",
@@ -17,7 +19,7 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/Zouhairmaj/caramel"
 homepage = "https://caramel.video"
-rust-version = "1.95"
+rust-version = "1.99"
 
 [workspace.dependencies]
 argon2 = "0.6.0"

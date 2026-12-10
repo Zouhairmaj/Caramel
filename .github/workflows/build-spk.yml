@@ -57,6 +57,11 @@ jobs:
   build-spk:
     name: Build SPK (${{ matrix.arch }})
     needs: build-web
+    # Only this job attests the release files (GitHub artifact attestations, CAR-241).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -134,6 +139,14 @@ jobs:
             ${{ steps.spk.outputs.spk_file }}
             ${{ steps.spk.outputs.md5_file }}
           retention-days: 14
+
+      # Signed statement, stored by GitHub, that this .spk was built by this workflow from
+      # this commit: `gh attestation verify <file> --repo Zouhairmaj/caramel` checks it.
+      - name: Attest build provenance
+        if: env.RELEASE_TAG != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.spk.outputs.spk_file }}
 
       - name: Attach SPK to GitHub Release
         if: env.RELEASE_TAG != ''

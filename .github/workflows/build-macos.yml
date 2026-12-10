@@ -31,6 +31,11 @@ jobs:
     # runs the Release job. GitHub's macos-latest machines made beta.3/beta.4 wait 15-30 min.
     # Pull requests keep macos-latest: no PR code runs on the personal Mac, and its disk
     # (~30 GB free) is kept for releases.
+    # Only this job attests the release files (GitHub artifact attestations, CAR-241).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     runs-on: ${{ github.event_name == 'pull_request' && 'macos-latest' || fromJSON('["self-hosted","macOS","caramel"]') }}
     timeout-minutes: 60
     env:
@@ -213,6 +218,14 @@ jobs:
           fi
           echo "::add-mask::$SECRET_KEY"
           CARAMEL_UPDATE_SIGNING_KEY="$SECRET_KEY" "$SIGNER" sign "$ZIP.sha256"
+
+      # Signed statement, stored by GitHub, that this zip was built by this workflow from
+      # this commit: `gh attestation verify <file> --repo Zouhairmaj/caramel` checks it.
+      - name: Attest build provenance
+        if: env.RELEASE_TAG != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.app.outputs.zip }}
 
       - name: Attach to GitHub Release
         if: env.RELEASE_TAG != ''

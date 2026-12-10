@@ -40,7 +40,7 @@ pub struct MediaListQuery {
     pub kind: Option<String>,
     pub q: Option<String>,
     pub limit: Option<u32>,
-    /// `card`: only what a poster card shows (see [`Hydration::Card`]).
+    /// `card`: only what a poster card shows (see `Hydration::Card`).
     pub fields: Option<String>,
 }
 

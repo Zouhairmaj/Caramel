@@ -9,6 +9,10 @@
 //! JSON. This crate is the only place where Caramel needs `unsafe`: the FFI calls
 //! below. It is empty on every other OS.
 #![cfg(target_os = "macos")]
+#![allow(
+    unsafe_code,
+    reason = "FFI calls into the Swift menu; every unsafe block has a SAFETY comment"
+)]
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::{Mutex, OnceLock};

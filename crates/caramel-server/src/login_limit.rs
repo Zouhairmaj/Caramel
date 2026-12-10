@@ -16,7 +16,7 @@
 //!   that name for strangers, but never for the owner at home. Those peers keep their own
 //!   per-IP limit.
 //!
-//! The table is bounded ([`MAX_TRACKED_KEYS`]): when full, the stalest entry is evicted. An
+//! The table is bounded (`MAX_TRACKED_KEYS`): when full, the stalest entry is evicted. An
 //! attacker would need thousands of attempts to push one name out, each costing a full
 //! Argon2 check. State lives in memory only: a restart forgets it.
 
