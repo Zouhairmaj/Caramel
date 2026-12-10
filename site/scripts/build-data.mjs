@@ -17,6 +17,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_FILE = join(ROOT, "src/data/releases.json");
 const LATEST_FILE = join(ROOT, "src/data/latest.json");
 const SITEMAP_FILE = join(ROOT, "public/sitemap.xml");
+// Keep in step with COMPARED_ON in src/lib/alternatives.ts.
+const ALTERNATIVES_CHECKED = "2026-12-10";
 const API = "https://api.github.com/repos/Zouhairmaj/caramel/releases?per_page=100";
 const SITE = "https://caramel.video";
 
@@ -123,11 +125,16 @@ function sitemap(lastmod) {
   const urls = [
     { loc: `${SITE}/`, priority: "1.0" },
     { loc: `${SITE}/changelog`, priority: "0.7" },
+    // Comparison pages (CAR-215). Their own date: when the facts were last checked.
+    { loc: `${SITE}/alternative`, priority: "0.8", lastmod: ALTERNATIVES_CHECKED },
+    { loc: `${SITE}/alternative/plex`, priority: "0.8", lastmod: ALTERNATIVES_CHECKED },
+    { loc: `${SITE}/alternative/jellyfin`, priority: "0.8", lastmod: ALTERNATIVES_CHECKED },
+    { loc: `${SITE}/alternative/emby`, priority: "0.8", lastmod: ALTERNATIVES_CHECKED },
   ];
   const body = urls
     .map(
       (u) =>
-        `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <priority>${u.priority}</priority>\n  </url>`,
+        `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${u.lastmod ?? lastmod}</lastmod>\n    <priority>${u.priority}</priority>\n  </url>`,
     )
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`;
