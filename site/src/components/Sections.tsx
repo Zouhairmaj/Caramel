@@ -49,7 +49,7 @@ export function Players() {
       <SectionHead id="players" eyebrow="Players" title="Keep the apps you already use.">
         Caramel speaks the Jellyfin API. Add it in Infuse or a Jellyfin app and sign in with your Caramel account.
       </SectionHead>
-      <ul className="mt-12 grid grid-cols-2 gap-x-4 gap-y-8 sm:mt-14 sm:grid-cols-3 lg:flex lg:gap-6">
+      <ul className="mt-12 grid grid-cols-2 gap-x-4 gap-y-8 sm:mt-14 sm:grid-cols-3 lg:flex lg:flex-wrap lg:justify-center lg:gap-6">
         {PLAYER_APPS.map((app) => (
           <li key={app.name} className="flex w-[150px] flex-col items-center gap-2.5 text-center">
             <picture>
@@ -77,8 +77,9 @@ export function Players() {
         ))}
       </ul>
       <p className="mt-8 max-w-[640px] text-center text-sm leading-relaxed text-muted">
-        Should work: Caramel answers every call the app makes, but we have not watched a film with it yet. The Jellyfin app for LG TVs
-        does not work today.
+        Should work: Caramel answers every call the app makes, but we have not watched a film with it yet. Kodi should connect through the
+        JellyCon or Jellyfin for Kodi add-on; with Jellyfin for Kodi, new films should show up after you run “Update libraries”. The Jellyfin
+        app for LG TVs does not work today.
       </p>
     </section>
   );

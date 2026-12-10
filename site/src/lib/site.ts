@@ -144,6 +144,7 @@ export const PLAYER_APPS: PlayerApp[] = [
   { name: "Wholphin", icon: "wholphin", platforms: "Android TV", status: "Tested" },
   { name: "Findroid", icon: "findroid", platforms: "Android", status: "Should work" },
   { name: "Streamyfin", icon: "streamyfin", platforms: "iPhone, Android", status: "Should work" },
+  { name: "Kodi", icon: "kodi", platforms: "Fire TV, Android TV, PC", status: "Should work" },
 ];
 
 export const FAQ: { question: string; answer: string }[] = [
