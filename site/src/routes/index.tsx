@@ -42,8 +42,8 @@ const jsonLd = {
       license: "https://opensource.org/licenses/MIT",
       isAccessibleForFree: true,
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-      screenshot: `${SITE_URL}/img/caramel-home-1600.webp`,
-      image: `${SITE_URL}/og/caramel.png`,
+      screenshot: `${SITE_URL}/img/home-open-movies-1600.webp`,
+      image: `${SITE_URL}/og/caramel-home.png`,
       downloadUrl: `${SITE_URL}/docs/install`,
       installUrl: `${SITE_URL}/docs/install`,
       releaseNotes: `${SITE_URL}/changelog`,
@@ -120,16 +120,16 @@ function Hero() {
         <picture className="block w-full">
           <source
             type="image/avif"
-            srcSet="/img/caramel-home-640.avif 640w, /img/caramel-home-960.avif 960w, /img/caramel-home-1280.avif 1280w, /img/caramel-home-1600.avif 1600w"
+            srcSet="/img/home-open-movies-640.avif 640w, /img/home-open-movies-960.avif 960w, /img/home-open-movies-1280.avif 1280w, /img/home-open-movies-1600.avif 1600w, /img/home-open-movies-2400.avif 2400w"
             sizes="(min-width: 1280px) 1200px, calc(100vw - 40px)"
           />
           <img
-            src="/img/caramel-home-1280.webp"
-            srcSet="/img/caramel-home-640.webp 640w, /img/caramel-home-960.webp 960w, /img/caramel-home-1280.webp 1280w, /img/caramel-home-1600.webp 1600w"
+            src="/img/home-open-movies-1280.webp"
+            srcSet="/img/home-open-movies-640.webp 640w, /img/home-open-movies-960.webp 960w, /img/home-open-movies-1280.webp 1280w, /img/home-open-movies-1600.webp 1600w, /img/home-open-movies-2400.webp 2400w"
             sizes="(min-width: 1280px) 1200px, calc(100vw - 40px)"
             width={1600}
-            height={925}
-            alt="Caramel's home screen in a web browser: Avengers: Endgame in 4K with Dolby Vision and Dolby Atmos, and a row of films and shows below"
+            height={1000}
+            alt="Caramel's home screen in a web browser: the Blender Studio open movie Tears of Steel at the top, and a row of other Blender open movies below"
             fetchPriority="high"
             decoding="async"
             className="block h-auto w-full"

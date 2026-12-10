@@ -13,7 +13,7 @@ Landing page, changelog and one-line installers of Caramel, built with **TanStac
   (skill in `src/agent-skills/`) and read-only WebMCP tools (`src/lib/webmcp.ts`).
   Every other `/.well-known/` address is a 404: no API, MCP server or OAuth to describe.
 - SEO: per-page title, description, canonical, Open Graph and Twitter tags (`src/lib/seo.ts`), JSON-LD,
-  `public/robots.txt`, `public/sitemap.xml` (written by `build-data.mjs`), share image `public/og/caramel.png`.
+  `public/robots.txt`, `public/sitemap.xml` (written by `build-data.mjs`), share image `public/og/caramel-home.png`.
 - Texts and figures live in `src/lib/site.ts`. No made-up numbers: check a figure before adding it.
 
 ```sh
