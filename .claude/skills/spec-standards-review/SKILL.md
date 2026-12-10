@@ -8,6 +8,7 @@ description: "Review a Caramel pull request along two separate axes: Rules (does
 > - **`CLAUDE.md` wins** over everything below, then `REVIEW.md`, `README.md` and `docs/`. If they disagree, follow the repository and say so.
 > - Adapted from mattpocock/skills `code-review` (MIT, see `../LICENSE-mattpocock` and `../README.md`). The tracker is **Linear** (tickets `CAR-n`, team "Caramel Dev"), not GitHub issues; there is no `/setup-matt-pocock-skills` step.
 > - This skill only reviews and reports. It never merges: merges into `alpha` go through `node tools/ci/merge-guard.mjs` only.
+> - Libraries a finding suggests are not in the repository by default: no new dependency without the person's agreement.
 
 Two-axis review of a pull request (or of `HEAD` against a fixed point):
 
@@ -31,7 +32,7 @@ Look for the `CAR-n` identifier, in this order: PR title, PR body, branch name, 
 
 Read each ticket with the Linear connector: `get_issue` (title, description, status, milestone) **and** `list_comments` (decisions and scope changes are often in the comments). Pass the fetched text to the sub-agent: it may not have the connector.
 
-- No identifier found: ask the person which ticket it is. If there is none, the Ticket axis is skipped and the report says "no ticket": that is itself a finding, since `CLAUDE.md` asks for a ticket for every piece of work.
+- No identifier found: ask the person which ticket it is. If there is none, the Ticket axis is skipped and the report says "no ticket" in its summary line.
 - Linear unreachable: say so, and fall back to the PR body as the spec, labelled as a fallback.
 
 ### 3. Gather the rules
@@ -88,12 +89,12 @@ Present the two reports under `## Rules` and `## Ticket`, verbatim or lightly cl
 
 ### 6. Post it on the PR
 
-Post the report as one PR comment, in English, with `gh api repos/Zouhairmaj/caramel/issues/<n>/comments -F body=@<file>` (`-F` reads the file). Both lines below gate the merge: `tools/ci/merge-guard.mjs` accepts a comment containing `Relu: <head sha>` (full or 7-character) as the independent review of the head.
+Post the report as one PR comment, in English, with `gh api repos/Zouhairmaj/caramel/issues/<n>/comments -F body=@<file>` (`-F` reads the file). `tools/ci/merge-guard.mjs` accepts **either** a green CodeRabbit check **or** a comment containing `Relu: <head sha>` (full or 7-character) as the review of the head, and asks for neither on a docs-only PR.
 
 - **No hard finding on either axis** → the first line is `Relu: <full head sha>`, then the two reports. Judgement findings stay listed for the author; they do not block.
-- **At least one hard finding** → the first line is `Review of <full head sha>: changes requested`, and the comment must **not** contain the text `Relu:` anywhere, so merge-guard keeps blocking. Once fixed, the new head gets a new review.
+- **At least one hard finding** → the first line is `Review of <full head sha>: changes requested`, and the comment must **not** contain the text `Relu:` anywhere (not even quoted), so it never counts as a review. This only withholds the `Relu:`: merge-guard does **not** read it as a veto, so a green CodeRabbit check or a docs-only diff still lets the PR through. Say so plainly to whoever merges.
 
-A `Relu:` covers one commit only: any new push needs a new review. Finish with the comment link and the one-line summary for whoever asked. If the ticket's status needs to move (for example back to "In Progress" after changes are requested, `CLAUDE.md` §3.9), say so; do not move it from here unless asked.
+A `Relu:` covers one commit only and cannot be taken back (merge-guard does not look at later comments): post it only when you are sure. Any new push needs a new review. Finish with the comment link and the one-line summary for whoever asked. If the ticket's status needs to move (for example back to "In Progress" after changes are requested, `CLAUDE.md` §3.9), say so; do not move it from here unless asked.
 
 ## Why two axes
 
