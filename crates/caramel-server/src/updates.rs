@@ -209,7 +209,7 @@ pub struct Download {
     pub signature_url: String,
 }
 
-/// `true` for an `https` address on one of [`ALLOWED_HOSTS`], without a user, password or
+/// `true` for an `https` address on one of `ALLOWED_HOSTS`, without a user, password or
 /// other port: the only places updates come from and release notes are opened at.
 #[must_use]
 pub fn is_allowed_url(raw: &str) -> bool {

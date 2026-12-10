@@ -69,7 +69,7 @@ impl SkipSegmentsCoordinator {
         self.backoff_until_epoch.load(Ordering::Relaxed) > now_epoch_secs
     }
 
-    /// Arms the server-wide cooldown for [`GLOBAL_BACKOFF_SECS`] seconds.
+    /// Arms the server-wide cooldown for `GLOBAL_BACKOFF_SECS` seconds.
     pub fn record_failure(&self, now_epoch_secs: u64) {
         self.backoff_until_epoch.store(
             now_epoch_secs.saturating_add(GLOBAL_BACKOFF_SECS),

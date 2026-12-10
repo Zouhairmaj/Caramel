@@ -9,7 +9,7 @@
 //!   app starts that preparation in the background.
 //!
 //! Neither may slow the details down: a sleeping disk can take seconds to answer, so both are
-//! given [`DETAILS_BUDGET`] and finish in the background otherwise (offered on the next visit).
+//! given `DETAILS_BUDGET` and finish in the background otherwise (offered on the next visit).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;

@@ -3166,7 +3166,7 @@ impl Database {
 
     /// List the collections shown to users, with their ordered member media item IDs.
     ///
-    /// Collections holding fewer than [`MIN_VISIBLE_COLLECTION_ITEMS`] items are
+    /// Collections holding fewer than `MIN_VISIBLE_COLLECTION_ITEMS` items are
     /// left out (a "saga" of one film is noise). They stay in the database, so a
     /// collection shows up as soon as a second film joins it.
     pub async fn list_collections(&self) -> CaramelResult<Vec<(Collection, Vec<Uuid>)>> {
@@ -3368,7 +3368,7 @@ impl Database {
     /// List the visible collection IDs that contain the given media item.
     ///
     /// Like [`Self::list_collections`], collections with fewer than
-    /// [`MIN_VISIBLE_COLLECTION_ITEMS`] items are left out.
+    /// `MIN_VISIBLE_COLLECTION_ITEMS` items are left out.
     pub async fn list_collection_ids_for_item(
         &self,
         media_item_id: Uuid,

@@ -285,7 +285,7 @@ pub fn hls_audio_track(file_id: uuid::Uuid, tracks: &[MediaTrack]) -> Option<&Me
 }
 
 /// Picks the file to play for a media item that has several versions: the first file
-/// (in scan order) with the best rank ([`playback_rank`]), so a version with playable
+/// (in scan order) with the best rank (`playback_rank`), so a version with playable
 /// audio wins over one whose sound no player gets, and Matroska wins between equals.
 /// Used by the HLS, Direct Play and DTO paths so they all describe and serve the same
 /// file.
