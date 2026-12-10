@@ -14,7 +14,9 @@ import { Route as AlternativeRouteImport } from './routes/alternative'
 import { Route as ChangelogRouteImport } from './routes/changelog'
 import { Route as DocsRouteImport } from './routes/docs'
 import { Route as AlternativeSlugRouteImport } from './routes/alternative_.$slug'
+import { Route as DocsAboutRouteImport } from './routes/docs_.about'
 import { Route as DocsAccountsRouteImport } from './routes/docs_.accounts'
+import { Route as DocsArchitectureRouteImport } from './routes/docs_.architecture'
 import { Route as DocsFirstLaunchRouteImport } from './routes/docs_.first-launch'
 import { Route as DocsFormatsRouteImport } from './routes/docs_.formats'
 import { Route as DocsInstallRouteImport } from './routes/docs_.install'
@@ -60,9 +62,19 @@ const AlternativeSlugRoute = AlternativeSlugRouteImport.update({
   path: '/alternative/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsAboutRoute = DocsAboutRouteImport.update({
+  id: '/docs_/about',
+  path: '/docs/about',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DocsAccountsRoute = DocsAccountsRouteImport.update({
   id: '/docs_/accounts',
   path: '/docs/accounts',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsArchitectureRoute = DocsArchitectureRouteImport.update({
+  id: '/docs_/architecture',
+  path: '/docs/architecture',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DocsFirstLaunchRoute = DocsFirstLaunchRouteImport.update({
@@ -167,7 +179,9 @@ export interface FileRoutesByFullPath {
   '/changelog': typeof ChangelogRoute
   '/docs': typeof DocsRoute
   '/alternative/$slug': typeof AlternativeSlugRoute
+  '/docs/about': typeof DocsAboutRoute
   '/docs/accounts': typeof DocsAccountsRoute
+  '/docs/architecture': typeof DocsArchitectureRoute
   '/docs/first-launch': typeof DocsFirstLaunchRoute
   '/docs/formats': typeof DocsFormatsRoute
   '/docs/install': typeof DocsInstallRoute
@@ -194,7 +208,9 @@ export interface FileRoutesByTo {
   '/changelog': typeof ChangelogRoute
   '/docs': typeof DocsRoute
   '/alternative/$slug': typeof AlternativeSlugRoute
+  '/docs/about': typeof DocsAboutRoute
   '/docs/accounts': typeof DocsAccountsRoute
+  '/docs/architecture': typeof DocsArchitectureRoute
   '/docs/first-launch': typeof DocsFirstLaunchRoute
   '/docs/formats': typeof DocsFormatsRoute
   '/docs/install': typeof DocsInstallRoute
@@ -222,7 +238,9 @@ export interface FileRoutesById {
   '/changelog': typeof ChangelogRoute
   '/docs': typeof DocsRoute
   '/alternative_/$slug': typeof AlternativeSlugRoute
+  '/docs_/about': typeof DocsAboutRoute
   '/docs_/accounts': typeof DocsAccountsRoute
+  '/docs_/architecture': typeof DocsArchitectureRoute
   '/docs_/first-launch': typeof DocsFirstLaunchRoute
   '/docs_/formats': typeof DocsFormatsRoute
   '/docs_/install': typeof DocsInstallRoute
@@ -251,7 +269,9 @@ export interface FileRouteTypes {
     | '/changelog'
     | '/docs'
     | '/alternative/$slug'
+    | '/docs/about'
     | '/docs/accounts'
+    | '/docs/architecture'
     | '/docs/first-launch'
     | '/docs/formats'
     | '/docs/install'
@@ -278,7 +298,9 @@ export interface FileRouteTypes {
     | '/changelog'
     | '/docs'
     | '/alternative/$slug'
+    | '/docs/about'
     | '/docs/accounts'
+    | '/docs/architecture'
     | '/docs/first-launch'
     | '/docs/formats'
     | '/docs/install'
@@ -305,7 +327,9 @@ export interface FileRouteTypes {
     | '/changelog'
     | '/docs'
     | '/alternative_/$slug'
+    | '/docs_/about'
     | '/docs_/accounts'
+    | '/docs_/architecture'
     | '/docs_/first-launch'
     | '/docs_/formats'
     | '/docs_/install'
@@ -333,7 +357,9 @@ export interface RootRouteChildren {
   ChangelogRoute: typeof ChangelogRoute
   DocsRoute: typeof DocsRoute
   AlternativeSlugRoute: typeof AlternativeSlugRoute
+  DocsAboutRoute: typeof DocsAboutRoute
   DocsAccountsRoute: typeof DocsAccountsRoute
+  DocsArchitectureRoute: typeof DocsArchitectureRoute
   DocsFirstLaunchRoute: typeof DocsFirstLaunchRoute
   DocsFormatsRoute: typeof DocsFormatsRoute
   DocsInstallRoute: typeof DocsInstallRoute
@@ -392,11 +418,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AlternativeSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs_/about': {
+      id: '/docs_/about'
+      path: '/docs/about'
+      fullPath: '/docs/about'
+      preLoaderRoute: typeof DocsAboutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/docs_/accounts': {
       id: '/docs_/accounts'
       path: '/docs/accounts'
       fullPath: '/docs/accounts'
       preLoaderRoute: typeof DocsAccountsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/architecture': {
+      id: '/docs_/architecture'
+      path: '/docs/architecture'
+      fullPath: '/docs/architecture'
+      preLoaderRoute: typeof DocsArchitectureRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/docs_/first-launch': {
@@ -541,7 +581,9 @@ const rootRouteChildren: RootRouteChildren = {
   ChangelogRoute: ChangelogRoute,
   DocsRoute: DocsRoute,
   AlternativeSlugRoute: AlternativeSlugRoute,
+  DocsAboutRoute: DocsAboutRoute,
   DocsAccountsRoute: DocsAccountsRoute,
+  DocsArchitectureRoute: DocsArchitectureRoute,
   DocsFirstLaunchRoute: DocsFirstLaunchRoute,
   DocsFormatsRoute: DocsFormatsRoute,
   DocsInstallRoute: DocsInstallRoute,

@@ -21,11 +21,10 @@ const PILL: Record<PlayerStatus, string> = {
   "Doesn't work": "bg-[#fce6e3] text-[#b3261e]",
 };
 
-export function StatusPill({ status, small = false }: { status: PlayerStatus; small?: boolean }) {
+export function StatusPill({ status, small = false, tiny = false }: { status: PlayerStatus; small?: boolean; tiny?: boolean }) {
+  const size = tiny ? "px-2 py-0.5 text-[11px] font-semibold" : small ? "px-2.5 py-1 text-xs font-bold" : "px-[11px] py-[5px] text-[13px] font-bold";
   return (
-    <span
-      className={`rounded-full font-bold whitespace-nowrap ${small ? "px-2.5 py-1 text-xs" : "px-[11px] py-[5px] text-[13px]"} ${PILL[status]}`}
-    >
+    <span className={`rounded-full whitespace-nowrap ${size} ${PILL[status]}`}>
       {status}
     </span>
   );
