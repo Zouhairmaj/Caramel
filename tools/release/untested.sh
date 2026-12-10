@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Vérifie si des commits sur la branche courante n'ont jamais été livrés dans une bêta.
-# Usage :
-#   tools/release/untested.sh list   — liste les commits non passés par une bêta
-#   tools/release/untested.sh warn   — affiche un avertissement (non bloquant) si non vide
-#   tools/release/untested.sh check  — échoue (code 1) s'il y a des commits non testés
+# Checks whether commits on the current branch were never shipped in a beta.
+# Usage:
+#   tools/release/untested.sh list   — lists the commits that did not go through a beta
+#   tools/release/untested.sh warn   — prints a (non-blocking) warning if there are any
+#   tools/release/untested.sh check  — fails (exit 1) if there are untested commits
 set -euo pipefail
 
 MODE="${1:-list}"
@@ -11,14 +11,14 @@ MODE="${1:-list}"
 LATEST_BETA="$(git tag --list 'v*-beta.*' --sort=-creatordate | head -n 1 || true)"
 
 if [[ -z "$LATEST_BETA" ]]; then
-  echo "[untested] Aucun tag bêta existant — contrôle ignoré."
+  echo "[untested] No beta tag yet: check skipped."
   exit 0
 fi
 
 UNSEEN="$(git log --no-merges --oneline "${LATEST_BETA}..HEAD" --grep='\[skip release\]' --invert-grep || true)"
 
 if [[ -z "$UNSEEN" ]]; then
-  echo "[untested] Tous les commits sont déjà couverts par ${LATEST_BETA}."
+  echo "[untested] Every commit is already covered by ${LATEST_BETA}."
   exit 0
 fi
 
@@ -27,11 +27,11 @@ case "$MODE" in
     echo "$UNSEEN"
     ;;
   warn)
-    echo "::warning::Des commits sur HEAD ne sont pas présents dans la dernière bêta (${LATEST_BETA}) :"
+    echo "::warning::Some commits on HEAD are not in the latest beta (${LATEST_BETA}):"
     echo "$UNSEEN"
     ;;
   check)
-    echo "ERREUR : des commits ne sont pas présents dans la dernière bêta (${LATEST_BETA}) :" >&2
+    echo "ERROR: some commits are not in the latest beta (${LATEST_BETA}):" >&2
     echo "$UNSEEN" >&2
     exit 1
     ;;

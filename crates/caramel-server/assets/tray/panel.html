@@ -265,7 +265,7 @@
     return '<button class="' + cls.join(' ') + '"' + (o.act ? ' data-act="' + esc(o.act) + '"' : '') + (o.arg ? ' data-arg="' + esc(o.arg) + '"' : '') + (o.off ? ' disabled' : '') + '>' + icon + '<span class="grow">' + esc(o.text) + '</span>' + right + chev + sw + '</button>';
   }
 
-  // Kite « version C » : logo à gauche ; à droite, texte gris puis pastille d'état (point à droite du mot).
+  // Kite « version C »: logo on the left; on the right, grey text then the status pill (dot right of the word).
   function header(s, mac, opts) {
     const color = opts.color ? ' ' + opts.color : '';
     const dot = '<span class="dot"></span>';
@@ -338,7 +338,7 @@
       const items = fmt(s.media_count) + (s.media_count === 1 ? ' item' : ' items');
       let head;
       if (scanning) {
-        // Caramel ne connaît pas encore le nombre d'éléments à scanner : bibliothèque + barre indéterminée.
+        // Caramel does not know the number of items to scan yet: library + indeterminate bar.
         head = { color: 'orange', pill: 'Scanning', sub: s.phase.library + (s.phase.total > 1 ? ' · ' + s.phase.index + ' of ' + s.phase.total : ''), extra: '<div class="scanbar"><i></i></div>' };
       } else if (s.update && s.update.stage !== 'available' && s.update.stage !== 'failed') {
         // The card says which version and how far: the pill alone here.

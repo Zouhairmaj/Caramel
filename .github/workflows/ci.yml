@@ -121,7 +121,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      # Règles BeautifulRust pas encore adoptées (CAR-222) : comptées, jamais bloquantes.
+      # BeautifulRust rules not adopted yet (CAR-222): counted, never blocking.
       - name: Clippy report (non-blocking)
         continue-on-error: true
         run: |

@@ -5,14 +5,10 @@ description: Keep web animations inside the frame budget — animate composite-o
 
 # Animation Performance
 
-> **Règles Kinomo prioritaires**
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - **Moteur et aperçu (`packages/engine`, source unique pour l'app, la visionneuse et l'export) : chaque image est calculée depuis le temps.** Ne jamais remplacer ce calcul par des animations CSS, des transitions ou WAAPI, même si ce skill les recommande « off the main thread » : l'aperçu, le défilement de la timeline et l'export doivent donner la même image au même instant.
-> - Dans le moteur, ce skill sert à réduire le **coût de chaque image** (propriétés composées, moins de layout et de paint, pas de recalcul de style hérité, flou limité), pas à changer qui pilote l'animation. Ne pas dupliquer le moteur.
-> - Les conseils CSS / WAAPI valent seulement pour l'**interface** du site et de la console (`apps/site`, `apps/console`, `apps/web`). La console est en React sans bibliothèque d'animation : ne pas en ajouter (Motion, GSAP…).
-> - Budgets : `docs/performance.md` ; mesurer avec le banc (`kinomo bench`) **avant et après**, et dire ce qui n'a pas été mesuré.
-> - Les animations d'interface respectent « Réduire les animations ».
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 A diagnostic skill. It does ONE thing: make motion land every frame. It does not pick easing or duration (that's `animate`), judge whether the motion should exist (that's `review-animations`), or handle React Native's threads (that's `animate-expo`). The question here is never "does it look right?" but "does each frame finish in time?".
 

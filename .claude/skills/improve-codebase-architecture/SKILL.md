@@ -3,19 +3,10 @@ name: improve-codebase-architecture
 description: Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.
 ---
 
-> **Réglages Kinomo** (prioritaires sur le reste de ce fichier)
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Code de l'app en **Swift 6, concurrence stricte** ; tests Swift en **XCTest** ; Swift Testing et les autres nouveautés de Swift 6.4 seulement dans leur issue dédiée (règle « Code » de `CLAUDE.md`).
-> - Compiler et tester **uniquement par `tools/agent-build.sh`** (`build`, `test --filter Motif`, `run -- …`), jamais `swift build`, `swift test` ou `tools/build.sh` lancés directement. Tests Node : `node tools/…` comme dans `.github/workflows/tests-node.yml`.
-> - Constats dans les **issues GitHub** (ou en commentaire de la PR), **jamais de rapport ni de plan écrit dans le dépôt**.
-> - **Aucun sous-agent lancé par ce skill** : faire le travail soi-même, dans la conversation en cours.
-> - Travailler et rendre compte en français ; le rapport final de l'agent cite ce skill parmi les skills utilisés.
-> - L'en-tête d'origine `disable-model-invocation: true` a été retiré : un agent autonome doit pouvoir charger ce skill. Il ne se charge que si l'issue demande une revue d'architecture.
-> - « Spawn a sub-agent » (étape 1) : interdit, explorer soi-même. Le « design-it-twice parallel sub-agent pattern » n'est pas importé (`DESIGN-IT-TWICE.md` lance des sous-agents) : pour comparer des interfaces, les esquisser soi-même l'une après l'autre dans l'issue.
-> - Le vocabulaire (module, interface, depth, seam, adapter, leverage, locality) et ses principes sont définis dans le skill **`codebase-design`** de ce dossier (même commit) : le charger d'abord (« Call the Skill tool with "codebase-design" »). Les skills `grilling` et `domain-modeling` ne sont pas dans le dépôt, et il n'y a ni `GLOSSARY.md` ni `docs/adr/` : ne pas les créer ; les décisions déjà prises sont dans `docs/decisions.md`, `docs/architecture.md` et `CLAUDE.md`, on ne les rediscute pas.
-> - Pas de rapport HTML ouvert chez la personne (`open …`) et rien dans le dépôt : les candidats vont dans **une issue par candidat** (constat, fichiers, proposition), rattachée à `0.7.0` sauf décision contraire. La « grilling loop » avec la personne ne se fait pas en autonomie.
-> - **0.6.0 = version qualité** : aucun remaniement hors d'une issue. Moteur unique : `packages/engine` ne se duplique pas.
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 # Improve Codebase Architecture
 

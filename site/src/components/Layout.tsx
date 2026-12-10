@@ -4,7 +4,7 @@ import { CaramelLogo } from "./BrandMarks";
 import { GITHUB_URL, ISSUES_URL } from "../lib/site";
 
 // Header and footer of every page (CAR-218), the Kite components « En-tête
-// site » and « Pied de page site »: What it does · Install · Docs · Changelog,
+// site » (site header) and « Pied de page site » (site footer): What it does · Install · Docs · Changelog,
 // and a white GitHub button with a grey outline. On a phone, the GitHub icon
 // and a menu button.
 

@@ -3,22 +3,10 @@ name: retro
 description: "Conduct a retrospective on a coding session."
 ---
 
-> **Réglages Kinomo** (prioritaires sur le reste de ce fichier)
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Code de l'app en **Swift 6, concurrence stricte** ; tests Swift en **XCTest** ; Swift Testing et les autres nouveautés de Swift 6.4 seulement dans leur issue dédiée (règle « Code » de `CLAUDE.md`).
-> - Compiler et tester **uniquement par `tools/agent-build.sh`** (`build`, `test --filter Motif`, `run -- …`), jamais `swift build`, `swift test` ou `tools/build.sh` lancés directement. Tests Node : `node tools/…` comme dans `.github/workflows/tests-node.yml`.
-> - Constats dans les **issues GitHub** (ou en commentaire de la PR), **jamais de rapport ni de plan écrit dans le dépôt**.
-> - **Aucun sous-agent lancé par ce skill** : faire le travail soi-même, dans la conversation en cours.
-> - Travailler et rendre compte en français ; le rapport final de l'agent cite ce skill parmi les skills utilisés.
-> - Sert à l'**orchestrateur, à la fin de chaque vague** (ou à un agent quand une issue le demande) : ce que la vague apprend sur l'environnement des agents.
-> - `disable-model-invocation: true` retiré : un agent doit pouvoir charger ce skill seul.
-> - Étape 1 : lire `.claude/skills/writing-for-agents/SKILL.md` (et son encart).
-> - Étape 2, sources : la conversation en cours, les rapports des agents, les PR de la vague et leurs commentaires Bugbot, les issues. Ne pas fouiller les journaux de session d'autres projets de la machine.
-> - Étape 4 : propositions présentées dans la conversation, les plus graves d'abord. **Chaque proposition retenue par la personne devient une issue `chore(agents)`** ; ne modifier de sa propre initiative ni `CLAUDE.md`, ni `.claude/settings.json`, ni la CI.
-> - `AGENTS.md` = notre `CLAUDE.md`. Il porte des règles, pas seulement des renvois : écart voulu, ne pas le réduire sans issue. `CODING_STANDARDS.md` n'existe pas et ne se crée pas : une règle de jugement va dans `CLAUDE.md` ou `docs/`.
-> - « reviewer agent » = Cursor Bugbot et `spec-standards-review`.
-> - Contrôles automatiques déjà en place, à lire avant d'en proposer un : `tools/agent-build.sh`, `.github/workflows/` (Tests Node, build), garde-fou git `.claude/hooks/git-guard.mjs`. Une erreur mécanique devient un contrôle de ce genre, pas une consigne de plus ; pas de nouvelle dépendance sans accord.
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 The user has asked for a **retrospective**. You are suggesting improvements to the coding agent's **environment** to improve future runs.
 
