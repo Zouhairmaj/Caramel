@@ -14,10 +14,10 @@ const page = docPage(PATH);
 const STEPS: PlayerStep[] = [
   {
     title: "Add the server",
-    text: "Open Wholphin and choose Add Server. Type Caramel's address in Enter Server IP or URL, for example http://192.168.1.20:8098.",
+    text: "Open Wholphin and choose Add Server. At home, pick Caramel under Discovered Servers. Otherwise type its address in Enter Server IP or URL, for example http://192.168.1.20:8098.",
     body: (
       <>
-        Open Wholphin and choose <B>Add Server</B>. Caramel is not listed under <B>Discovered Servers</B>, so type its address in{" "}
+        Open Wholphin and choose <B>Add Server</B>. At home, pick Caramel under <B>Discovered Servers</B>. Otherwise type its address in{" "}
         <B>Enter Server IP or URL</B>, for example <Code>http://192.168.1.20:8098</Code>.
       </>
     ),

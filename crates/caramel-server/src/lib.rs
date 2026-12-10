@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod avatar;
 pub mod catalog_cache;
 pub mod cli;
+pub mod discovery;
 pub mod dto;
 pub mod error;
 pub mod jellyfin;

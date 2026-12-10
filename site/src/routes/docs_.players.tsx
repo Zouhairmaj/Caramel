@@ -54,7 +54,7 @@ export const Route = createFileRoute("/docs_/players")({
           name: "Connect Infuse or a Jellyfin app to Caramel",
           steps: [
             { name: "Find Caramel's address", text: "http://<NAS address>:8098 on Synology, http://<Mac address>:8096 on a Mac." },
-            { name: "Add it as a Jellyfin server", text: "In Infuse, add a share and pick Jellyfin. In Jellyfin apps, add a server and type the address." },
+            { name: "Add it as a Jellyfin server", text: "In Infuse, add a share and pick Jellyfin. In Jellyfin apps, add a server: at home Caramel shows up in the app's list of servers found on the network, otherwise type the address." },
             { name: "Sign in", text: "With your Caramel username and password." },
           ],
         },
@@ -121,8 +121,8 @@ function PlayersPage() {
           menu shows its local address. Away from home, see <DocLink to="/docs/remote-access">Remote access</DocLink>.
         </Step>
         <Step n={2} title="Add it as a Jellyfin server">
-          In the app, add a Jellyfin server and type Caramel's address. Apps don't find Caramel on the network by themselves yet. Each app
-          has its own page above, with its exact screens.
+          In the app, add a Jellyfin server. At home, most Jellyfin apps list Caramel among the servers they find on the network: pick
+          it. Otherwise type Caramel's address. Infuse adds a share by address. Each app has its own page above, with its exact screens.
         </Step>
         <Step n={3} title="Sign in">
           With your Caramel username and password. Each person uses their own <DocLink to="/docs/accounts">profile</DocLink>.

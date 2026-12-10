@@ -15,11 +15,11 @@ const page = docPage(PATH);
 const STEPS: PlayerStep[] = [
   {
     title: "Connect to the server",
-    text: "Tap Connect to server, type Caramel's address in URL, for example http://192.168.1.20:8098, then tap Connect.",
+    text: "Tap Connect to server. At home, pick Caramel under Local servers. Otherwise type its address in URL, for example http://192.168.1.20:8098, then tap Connect.",
     body: (
       <>
-        Tap <B>Connect to server</B>. Caramel is not listed under <B>Local servers</B>, so type its address in <B>URL</B>, for example{" "}
-        <Code>http://192.168.1.20:8098</Code>, then tap <B>Connect</B>.
+        Tap <B>Connect to server</B>. At home, pick Caramel under <B>Local servers</B>. Otherwise type its address in <B>URL</B>, for
+        example <Code>http://192.168.1.20:8098</Code>, then tap <B>Connect</B>.
       </>
     ),
   },

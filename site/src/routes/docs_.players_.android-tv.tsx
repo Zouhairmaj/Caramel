@@ -23,12 +23,12 @@ const STEPS: PlayerStep[] = [
     ),
   },
   {
-    title: "Enter the server address",
-    text: "Caramel is not listed under Discovered servers. Choose Enter server address, type http://192.168.1.20:8098, then Connect.",
+    title: "Pick Caramel or enter its address",
+    text: "At home, Caramel is listed under Discovered servers: pick it. Otherwise choose Enter server address, type http://192.168.1.20:8098, then Connect.",
     body: (
       <>
-        Caramel is not listed under <B>Discovered servers</B>: it does not announce itself on your network yet. Choose{" "}
-        <B>Enter server address</B>, type <Code>http://192.168.1.20:8098</Code>, then <B>Connect</B>.
+        At home, Caramel is listed under <B>Discovered servers</B>: pick it. Otherwise choose <B>Enter server address</B>, type{" "}
+        <Code>http://192.168.1.20:8098</Code>, then <B>Connect</B>.
       </>
     ),
   },
