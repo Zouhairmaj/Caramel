@@ -839,6 +839,13 @@ export const caramelApi = {
     });
   },
 
+  async setMetadataLanguage(language: string): Promise<MetadataSettings> {
+    return await fetchJson<MetadataSettings>('/settings/metadata', {
+      method: 'PUT',
+      body: JSON.stringify({ metadataLanguage: language }),
+    });
+  },
+
   async setTmdbEnabled(enabled: boolean): Promise<MetadataSettings> {
     return await fetchJson<MetadataSettings>('/settings/metadata', {
       method: 'PUT',

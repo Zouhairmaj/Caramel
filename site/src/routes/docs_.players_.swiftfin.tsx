@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { B, Code } from "../components/docs/Docs";
-import { PlayerGuide, discoveryFaq, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
+import { CHAPTERS_FAQ, PlayerGuide, QUICK_CONNECT_FAQ, discoveryFaq, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
@@ -28,8 +28,8 @@ const STEPS: PlayerStep[] = [
     text: "Enter your Caramel username and password, then tap Sign in.",
     body: (
       <>
-        On the sign-in screen, enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Sign in</B>. Quick Connect does not
-        work with Caramel.
+        On the sign-in screen, enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Sign in</B>. Or tap{" "}
+        <B>Quick Connect</B> and approve the code from another Jellyfin app.
       </>
     ),
   },
@@ -41,6 +41,8 @@ const FAQ = [
     answer: "It should. Caramel answers the Jellyfin calls we read in Swiftfin's code, but we have not tested it on a device yet.",
   },
   discoveryFaq("Local servers"),
+  QUICK_CONNECT_FAQ,
+  CHAPTERS_FAQ,
 ];
 
 export const Route = createFileRoute("/docs_/players_/swiftfin")({

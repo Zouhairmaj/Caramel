@@ -28,6 +28,7 @@ import {
   useScanLibrary,
   useServerStatus,
   useSession,
+  useSetMetadataLanguage,
   useSetOnlineSkipTimes,
   useSetReceiveBetaUpdates,
   useSetTmdbEnabled,
@@ -80,6 +81,20 @@ function ToggleSwitch({
   );
 }
 
+/** Languages offered for titles and descriptions (TMDB language codes). */
+const METADATA_LANGUAGES: { code: string; label: string }[] = [
+  { code: 'en-US', label: 'English' },
+  { code: 'fr-FR', label: 'French' },
+  { code: 'es-ES', label: 'Spanish' },
+  { code: 'de-DE', label: 'German' },
+  { code: 'it-IT', label: 'Italian' },
+  { code: 'pt-BR', label: 'Portuguese (Brazil)' },
+  { code: 'pt-PT', label: 'Portuguese (Portugal)' },
+  { code: 'nl-NL', label: 'Dutch' },
+  { code: 'ja-JP', label: 'Japanese' },
+  { code: 'ar-SA', label: 'Arabic' },
+];
+
 export function SettingsPage() {
   const { data: libraries = [] } = useLibraries();
   const { data: media = [] } = useMediaList();
@@ -97,6 +112,7 @@ export function SettingsPage() {
   const updateMetadataSettings = useUpdateMetadataSettings();
   const setOnlineSkipTimes = useSetOnlineSkipTimes();
   const setTmdbEnabled = useSetTmdbEnabled();
+  const setMetadataLanguage = useSetMetadataLanguage();
   // « Receive Beta Updates » (CAR-209): only the Mac/Windows app updates itself.
   const { data: updateSettings } = useUpdateSettings(isAdmin);
   const setReceiveBetaUpdates = useSetReceiveBetaUpdates();
@@ -130,7 +146,6 @@ export function SettingsPage() {
   const [showTmdbKey, setShowTmdbKey] = useState(false);
   const [tmdbSaved, setTmdbSaved] = useState(false);
   const [tmdbError, setTmdbError] = useState<string | null>(null);
-  const [metaLang, setMetaLang] = useState('English');
   const [ageRating, setAgeRating] = useState('United States');
   const [showOriginalTitles, setShowOriginalTitles] = useState(false);
   const [useLocalArtwork, setUseLocalArtwork] = useState(true);
@@ -166,6 +181,12 @@ export function SettingsPage() {
   const tmdbEnabled = metadataSettings?.tmdbEnabled ?? true;
   const tmdbLockedOff = metadataSettings?.tmdbDisabledByEnvironment ?? false;
   const canToggleTmdb = metadataSettings?.tmdbEnabled !== undefined && !tmdbLockedOff;
+  // Older servers always fetch English: the menu is then shown but cannot change.
+  const metaLang = metadataSettings?.metadataLanguage ?? 'en-US';
+  const canChooseLanguage = metadataSettings?.metadataLanguage !== undefined && tmdbEnabled;
+  const languageChoices = METADATA_LANGUAGES.some((l) => l.code === metaLang)
+    ? METADATA_LANGUAGES
+    : [...METADATA_LANGUAGES, { code: metaLang, label: metaLang }];
 
   const handleClearTmdb = async () => {
     setTmdbError(null);
@@ -626,22 +647,26 @@ export function SettingsPage() {
                         <p className="text-[14px] font-medium text-white">Language</p>
                         <p className="mt-0.5 text-[12.5px] text-white/45">
                           Titles and descriptions are shown in this language when available.
+                          Changing it updates your library in the background.
                         </p>
+                        {setMetadataLanguage.isError && (
+                          <AlertCard icon={AlertCircle} title="Language not changed" className="mt-2">
+                            The server didn’t answer. Try again.
+                          </AlertCard>
+                        )}
                       </div>
                       <select
                         value={metaLang}
-                        onChange={(e) => setMetaLang(e.target.value)}
-                        className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white"
+                        onChange={(e) => setMetadataLanguage.mutate(e.target.value)}
+                        disabled={!canChooseLanguage || setMetadataLanguage.isPending}
+                        aria-label="Language of titles and descriptions"
+                        className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white disabled:opacity-60"
                       >
-                        <option value="English" className="bg-[#1E1916]">
-                          English
-                        </option>
-                        <option value="French" className="bg-[#1E1916]">
-                          French
-                        </option>
-                        <option value="Japanese" className="bg-[#1E1916]">
-                          Japanese
-                        </option>
+                        {languageChoices.map((l) => (
+                          <option key={l.code} value={l.code} className="bg-[#1E1916]">
+                            {l.label}
+                          </option>
+                        ))}
                       </select>
                     </div>
 

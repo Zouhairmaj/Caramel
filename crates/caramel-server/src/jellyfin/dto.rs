@@ -633,6 +633,51 @@ impl NameIdPair {
     }
 }
 
+/// Jellyfin `ChapterInfo`: a chapter mark of the file. Caramel makes no chapter images, so
+/// `ImagePath` and `ImageTag` are left out and the image date is .NET's `DateTime.MinValue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ChapterDto {
+    pub start_position_ticks: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub image_date_modified: &'static str,
+}
+
+impl ChapterDto {
+    /// Chapter starting `start_ms` milliseconds into the file.
+    #[must_use]
+    pub fn new(start_ms: u64, name: Option<String>) -> Self {
+        Self {
+            start_position_ticks: i64::try_from(start_ms)
+                .unwrap_or(i64::MAX / 10_000)
+                .saturating_mul(10_000),
+            name,
+            image_date_modified: "0001-01-01T00:00:00.0000000Z",
+        }
+    }
+}
+
+/// Jellyfin `TrickplayInfoDto`: one set of preview thumbnails laid out in tile sheets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct TrickplayInfoDto {
+    /// Width of one thumbnail, in pixels.
+    pub width: i32,
+    /// Height of one thumbnail, in pixels.
+    pub height: i32,
+    /// Thumbnails per row of a tile sheet.
+    pub tile_width: i32,
+    /// Rows of a tile sheet.
+    pub tile_height: i32,
+    /// Thumbnails in the whole set.
+    pub thumbnail_count: i32,
+    /// Milliseconds between two thumbnails.
+    pub interval: i32,
+    /// Peak bits per second of the tile sheets, as an HLS `BANDWIDTH`.
+    pub bandwidth: i32,
+}
+
 /// Jellyfin `BaseItemDto`, restricted to the fields Caramel can fill.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "PascalCase")]
@@ -680,10 +725,13 @@ pub struct BaseItemDto {
     pub width: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<i32>,
-    /// Always sent, empty: Jellyfin 12 sends it on every item, folders included.
-    pub chapters: Vec<String>,
+    /// Always sent: Jellyfin 12 sends it on every item, folders included. Filled with the
+    /// file's chapters on the details of a movie or an episode only (`GET /Items/{id}`).
+    pub chapters: Vec<ChapterDto>,
+    /// Preview thumbnails per media source id, then per thumbnail width. Empty until every
+    /// thumbnail of the default version has been prepared (see `jellyfin::trickplay`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub trickplay: Option<BTreeMap<String, String>>,
+    pub trickplay: Option<BTreeMap<String, BTreeMap<String, TrickplayInfoDto>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_type: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -19,6 +19,11 @@ const faq = [
     answer: "No. Films you move or rename keep their watched status and progress.",
   },
   {
+    question: "Can I get titles and descriptions in my language?",
+    answer:
+      "Yes. Choose a language in Settings › Metadata › Language. Caramel asks TMDB again in that language in the background, and keeps English when TMDB has no translation. Your .nfo files are never changed.",
+  },
+  {
     question: "Does Caramel use my .nfo files?",
     answer: "Yes. Local .nfo files (the Kodi, Jellyfin and Plex format) always win over TMDB.",
   },
@@ -33,6 +38,7 @@ const toc = [
   { id: "add-a-folder", label: "Add a folder later" },
   { id: "name-your-files", label: "Name your files" },
   { id: "subtitle-files", label: "Subtitle files" },
+  { id: "language", label: "Language of titles" },
   { id: "your-own-details", label: "Your own details" },
   { id: "questions", label: "Questions" },
 ];
@@ -88,6 +94,14 @@ function LibrariesPage() {
       <P>
         They show in the web player and, since 0.4.0-beta.2, in Infuse and Jellyfin apps. Subtitles inside the MKV need nothing. Every
         subtitle format is listed in <DocLink to="/docs/formats" hash="subtitles">Formats and codecs</DocLink>.
+      </P>
+
+      <H2 id="language">Titles and descriptions in your language</H2>
+      <P>
+        Caramel gets titles, descriptions and taglines from TMDB in English by default. To change it, open Settings › Metadata and pick a
+        language under <B>Language</B>: English, French, Spanish, German, Italian, Portuguese (Brazil or Portugal), Dutch, Japanese or Arabic.
+        The whole library is updated in the background, a title at a time. When TMDB has no translation for a title, Caramel keeps the English
+        text. Titles from your .nfo files stay as you wrote them. The setting needs TMDB turned on.
       </P>
 
       <H2 id="your-own-details">Your own details and artwork</H2>

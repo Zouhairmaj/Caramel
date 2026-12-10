@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { B, Code } from "../components/docs/Docs";
-import { PlayerGuide, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
+import { CHAPTERS_FAQ, PlayerGuide, QUICK_CONNECT_FAQ, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
@@ -36,7 +36,7 @@ const STEPS: PlayerStep[] = [
     text: "Enter your Caramel username and password, then tap Login.",
     body: (
       <>
-        Enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Login</B>. Quick Connect does not work with Caramel.
+        Enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Login</B>. Or tap <B>Quick Connect</B> and approve the code from another Jellyfin app.
       </>
     ),
   },
@@ -47,6 +47,8 @@ const FAQ = [
     question: "Does Findroid work with Caramel?",
     answer: "It should. Caramel answers the Jellyfin calls we read in Findroid's code, but we have not tested it on a device yet.",
   },
+  QUICK_CONNECT_FAQ,
+  CHAPTERS_FAQ,
 ];
 
 export const Route = createFileRoute("/docs_/players_/findroid")({

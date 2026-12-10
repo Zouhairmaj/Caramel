@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { B, Code } from "../components/docs/Docs";
-import { PlayerGuide, discoveryFaq, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
+import { CHAPTERS_FAQ, PlayerGuide, QUICK_CONNECT_FAQ, discoveryFaq, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
@@ -27,8 +27,8 @@ const STEPS: PlayerStep[] = [
     text: "Choose Use username/password, enter your Caramel username and password, then Login.",
     body: (
       <>
-        Choose <B>Use username/password</B>, enter your Caramel <B>Username</B> and <B>Password</B>, then <B>Login</B>. Quick Connect does
-        not work with Caramel.
+        Choose <B>Use username/password</B>, enter your Caramel <B>Username</B> and <B>Password</B>, then <B>Login</B>. Quick Connect also
+        works: approve its code from another Jellyfin app.
       </>
     ),
   },
@@ -37,6 +37,8 @@ const STEPS: PlayerStep[] = [
 const FAQ = [
   { question: "Does Wholphin work with Caramel?", answer: "Yes. We test it on an Android TV." },
   discoveryFaq("Discovered Servers"),
+  QUICK_CONNECT_FAQ,
+  CHAPTERS_FAQ,
 ];
 
 export const Route = createFileRoute("/docs_/players_/wholphin")({

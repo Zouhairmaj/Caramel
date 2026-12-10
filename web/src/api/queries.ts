@@ -327,6 +327,16 @@ export function useSetTmdbEnabled() {
   });
 }
 
+export function useSetMetadataLanguage() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (language: string) => caramelApi.setMetadataLanguage(language),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
+    },
+  });
+}
+
 export function useSetOnlineSkipTimes() {
   const queryClient = useQueryClient();
   return useMutation({

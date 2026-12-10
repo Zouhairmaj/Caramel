@@ -424,22 +424,6 @@ impl<'s> Catalog<'s> {
     }
 
     /// Build the Jellyfin DTO for `item`, with series/season context and user data.
-    async fn dto(
-        &mut self,
-        item: &MediaItem,
-        detail: bool,
-        sources: bool,
-    ) -> ApiResult<BaseItemDto> {
-        let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
-        let loaded = if playable && (detail || sources) {
-            Some(load_media(self.state, item.id).await?)
-        } else {
-            None
-        };
-        let media = loaded.as_ref().map(|(f, t)| (&f[..], &t[..]));
-        self.dto_with_media(item, detail, media).await
-    }
-
     async fn dto_with_media(
         &mut self,
         item: &MediaItem,
@@ -926,11 +910,19 @@ async fn item_impl(state: &AppState, user_id: Uuid, raw_id: &str) -> ApiResult<B
     let id = parse_id(raw_id)?;
     if let Some(item) = state.db.get_media_item(id).await? {
         let mut catalog = Catalog::load(state, user_id).await?;
-        let dto = catalog.dto(&item, true, true).await?;
-        if matches!(item.kind, MediaKind::Movie | MediaKind::Episode)
-            && let Some(path) = dto.path.as_deref()
-        {
+        let playable = matches!(item.kind, MediaKind::Movie | MediaKind::Episode);
+        let loaded = if playable {
+            Some(load_media(state, item.id).await?)
+        } else {
+            None
+        };
+        let media = loaded.as_ref().map(|(f, t)| (&f[..], &t[..]));
+        let mut dto = catalog.dto_with_media(&item, true, media).await?;
+        if let Some(path) = dto.path.as_deref().filter(|_| playable) {
             state.prewake.trigger(path);
+        }
+        if let Some((files, tracks)) = media {
+            super::trickplay::fill_details(state, files, tracks, &mut dto).await;
         }
         return Ok(dto);
     }

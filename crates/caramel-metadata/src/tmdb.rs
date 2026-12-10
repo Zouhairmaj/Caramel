@@ -204,6 +204,23 @@ pub struct TmdbEpisode {
     pub still_path: Option<String>,
 }
 
+/// The texts of a movie or a show in one language: what changes when the language of the
+/// metadata changes (`TmdbClient::get_texts`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TmdbTexts {
+    pub title: String,
+    pub overview: Option<String>,
+    pub tagline: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTexts {
+    title: Option<String>,
+    name: Option<String>,
+    overview: Option<String>,
+    tagline: Option<String>,
+}
+
 /// Async TMDB API v3 client using `reqwest` with `rustls` (zero OpenSSL).
 #[derive(Debug, Clone)]
 pub struct TmdbClient {
@@ -251,6 +268,67 @@ impl TmdbClient {
         match key {
             Some(api_key) => Ok(Some(Self::new(TmdbConfig::new(api_key))?)),
             None => Ok(None),
+        }
+    }
+
+    /// Language of the answers (`en-US`, `fr-FR`…).
+    #[must_use]
+    pub fn language(&self) -> &str {
+        &self.config.language
+    }
+
+    /// `true` when answers are asked in English: no English fallback is needed.
+    fn speaks_english(&self) -> bool {
+        language_prefix(&self.config.language).eq_ignore_ascii_case("en")
+    }
+
+    /// Title, overview and tagline of a movie (`tv = false`) or a show (`tv = true`) in
+    /// `language`: one light request, without credits or images.
+    async fn texts_in(&self, tmdb_id: i64, tv: bool, language: &str) -> CaramelResult<TmdbTexts> {
+        let kind = if tv { "tv" } else { "movie" };
+        let url = format!("{}/{kind}/{tmdb_id}", self.config.base_url);
+        let params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", language.to_owned()),
+        ];
+        let raw: RawTexts = self.get_json(&url, &params).await?;
+        Ok(TmdbTexts {
+            title: raw.title.or(raw.name).unwrap_or_default(),
+            overview: raw.overview.filter(|s| !s.trim().is_empty()),
+            tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
+        })
+    }
+
+    /// Title, overview and tagline in the configured language. TMDB leaves the overview
+    /// empty when nobody translated it: it is then taken in English (one more request), so
+    /// a title never loses its summary by changing language.
+    pub async fn get_texts(&self, tmdb_id: i64, tv: bool) -> CaramelResult<TmdbTexts> {
+        let mut texts = self.texts_in(tmdb_id, tv, &self.config.language).await?;
+        if texts.overview.is_none() && !self.speaks_english() {
+            let english = self.texts_in(tmdb_id, tv, ENGLISH_FALLBACK).await?;
+            texts.overview = english.overview;
+            texts.tagline = texts.tagline.or(english.tagline);
+        }
+        Ok(texts)
+    }
+
+    /// English overview and tagline when `overview` is missing in another language.
+    async fn english_fallback(
+        &self,
+        tmdb_id: i64,
+        tv: bool,
+        overview: &mut Option<String>,
+        tagline: &mut Option<String>,
+    ) {
+        if overview.is_some() || self.speaks_english() {
+            return;
+        }
+        // Best effort: details already fetched are worth more than the missing summary.
+        if let Ok(english) = self.texts_in(tmdb_id, tv, ENGLISH_FALLBACK).await {
+            *overview = english.overview;
+            if tagline.is_none() {
+                *tagline = english.tagline;
+            }
         }
     }
 
@@ -325,6 +403,10 @@ impl TmdbClient {
         });
 
         let logo_candidates = rank_logos(raw.images.as_ref(), &self.config.language);
+        let mut overview = raw.overview.filter(|s| !s.trim().is_empty());
+        let mut tagline = raw.tagline.filter(|s| !s.trim().is_empty());
+        self.english_fallback(raw.id, false, &mut overview, &mut tagline)
+            .await;
         Ok(TmdbMovieDetails {
             tmdb_id: raw.id,
             imdb_id,
@@ -332,8 +414,8 @@ impl TmdbClient {
             original_title: raw.original_title.filter(|s| !s.trim().is_empty()),
             year: raw.release_date.as_deref().and_then(parse_iso_year),
             release_date: raw.release_date.as_deref().and_then(crate::parse_iso_date),
-            overview: raw.overview.filter(|s| !s.trim().is_empty()),
-            tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
+            overview,
+            tagline,
             runtime_seconds: raw.runtime.filter(|&m| m > 0).map(|m| m * 60),
             rating: raw.vote_average.filter(|&r| r > 0.0),
             rating_votes: raw.vote_count.filter(|&n| n > 0),
@@ -434,6 +516,10 @@ impl TmdbClient {
             .filter(|s| !s.trim().is_empty());
 
         let logo_candidates = rank_logos(raw.images.as_ref(), &self.config.language);
+        let mut overview = raw.overview.filter(|s| !s.trim().is_empty());
+        let mut tagline = raw.tagline.filter(|s| !s.trim().is_empty());
+        self.english_fallback(raw.id, true, &mut overview, &mut tagline)
+            .await;
         Ok(TmdbTvDetails {
             tmdb_id: raw.id,
             imdb_id,
@@ -444,8 +530,8 @@ impl TmdbClient {
                 .first_air_date
                 .as_deref()
                 .and_then(crate::parse_iso_date),
-            overview: raw.overview.filter(|s| !s.trim().is_empty()),
-            tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
+            overview,
+            tagline,
             runtime_seconds,
             rating: raw.vote_average.filter(|&r| r > 0.0),
             rating_votes: raw.vote_count.filter(|&n| n > 0),
@@ -661,6 +747,9 @@ fn parse_iso_year(date: &str) -> Option<i32> {
         None
     }
 }
+
+/// Language of the fallback when a text is not translated.
+const ENGLISH_FALLBACK: &str = "en-US";
 
 fn language_prefix(language: &str) -> &str {
     language

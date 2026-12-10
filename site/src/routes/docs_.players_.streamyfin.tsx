@@ -1,12 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { B, Code } from "../components/docs/Docs";
-import { PlayerGuide, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
+import { CHAPTERS_FAQ, PlayerGuide, QUICK_CONNECT_FAQ, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
 // Screen labels from streamyfin/streamyfin, translations/en.json (Enter the URL
 // to your Jellyfin server, Connect, Search for local servers, Log in, Username,
-// Password, Quick Connect, Log in with SSO). Not tested on a device: status from
+// Password, Quick Connect, Log in with SSO, Authorize Quick Connect). Not tested on a device: status from
 // the calls read in Streamyfin's code (tools/jellyfin-compat/client-calls.json).
 
 const PATH = "/docs/players/streamyfin";
@@ -28,7 +28,7 @@ const STEPS: PlayerStep[] = [
     text: "Enter your Caramel username and password, then tap Log in.",
     body: (
       <>
-        Enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Log in</B>. Quick Connect and SSO do not work with Caramel.
+        Enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Log in</B>. Or use <B>Quick Connect</B> and approve the code from another Jellyfin app. SSO does not work with Caramel.
       </>
     ),
   },
@@ -39,6 +39,8 @@ const FAQ = [
     question: "Does Streamyfin work with Caramel?",
     answer: "It should. Caramel answers the Jellyfin calls we read in Streamyfin's code, but we have not tested it on a device yet.",
   },
+  QUICK_CONNECT_FAQ,
+  CHAPTERS_FAQ,
 ];
 
 export const Route = createFileRoute("/docs_/players_/streamyfin")({
