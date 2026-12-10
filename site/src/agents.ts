@@ -75,7 +75,7 @@ function quality(accept: string, type: string): number {
   for (const part of accept.split(",")) {
     const [name, ...params] = part.trim().split(";");
     if (name.trim().toLowerCase() !== type) continue;
-    const q = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
+    const q = params.map((p) => p.trim().toLowerCase()).find((p) => p.startsWith("q="));
     const value = q ? Number.parseFloat(q.slice(2)) : 1;
     return Number.isFinite(value) ? value : 0;
   }
@@ -86,7 +86,12 @@ function quality(accept: string, type: string): number {
 export function prefersMarkdown(accept: string | null): boolean {
   if (!accept) return false;
   const markdown = quality(accept, "text/markdown");
-  return markdown > 0 && markdown >= quality(accept, "text/html");
+  if (markdown === 0) return false;
+  // HTML is also accepted through "text/*" or "*/*" when not named.
+  const html = accept.toLowerCase().includes("text/html")
+    ? quality(accept, "text/html")
+    : Math.max(quality(accept, "text/*"), quality(accept, "*/*"));
+  return markdown >= html;
 }
 
 /** "/" -> "/index.md", "/changelog" -> "/changelog.md"; null for files. */
@@ -118,7 +123,8 @@ export async function serveAsset(request: Request, url: URL, assets: Assets): Pr
   const mdPath = markdownPath(url.pathname);
 
   if (mdPath && prefersMarkdown(request.headers.get("accept"))) {
-    const markdown = await assets.fetch(new Request(new URL(mdPath, url), { method: request.method }));
+    // Always GET: the token count needs the body, even for a HEAD request.
+    const markdown = await assets.fetch(new Request(new URL(mdPath, url)));
     if (markdown.ok) {
       const text = await markdown.text();
       const headers = new Headers(markdown.headers);
