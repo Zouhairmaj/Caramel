@@ -100,8 +100,9 @@ jobs:
     with:
       tag: ${{ needs.release.outputs.tag }}
 
-  # SHA256SUMS for every file of the release, and a CycloneDX SBOM (the list of every
-  # crate inside the server binary), attached to the release (CAR-241).
+  # SHA256SUMS for every file of the release, a CycloneDX SBOM (the list of every crate
+  # inside the server binary, CAR-241) and THIRD_PARTY_LICENSES.md (CAR-243), attached
+  # to the release.
   checksums:
     needs: [release, spk, macos]
     # Runs even if the Mac build failed: the .spk files still get their checksums.
@@ -121,7 +122,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-cyclonedx@0.5.10
+          tool: cargo-cyclonedx@0.5.10,cargo-about@0.9.3
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.30.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+      - name: Third-party licenses (crates and web packages)
+        run: tools/release/third-party-licenses.sh "$RUNNER_TEMP/THIRD_PARTY_LICENSES.md"
       - name: SBOM of the server (CycloneDX 1.6)
         run: |
           cargo cyclonedx --format json --spec-version 1.6 --override-filename caramel-sbom
@@ -131,9 +140,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/assets"
           cd "$RUNNER_TEMP/assets"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --clobber
-          cp "$RUNNER_TEMP/caramel-${TAG}-sbom.cdx.json" .
+          cp "$RUNNER_TEMP/caramel-${TAG}-sbom.cdx.json" "$RUNNER_TEMP/THIRD_PARTY_LICENSES.md" .
           # Every file except the checksum and signature files themselves.
           find . -maxdepth 1 -type f ! -name 'SHA256SUMS' ! -name '*.md5' ! -name '*.sha256' ! -name '*.sig' \
             -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS "caramel-${TAG}-sbom.cdx.json" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" SHA256SUMS "caramel-${TAG}-sbom.cdx.json" THIRD_PARTY_LICENSES.md --repo "$GITHUB_REPOSITORY" --clobber
