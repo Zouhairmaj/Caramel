@@ -366,7 +366,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Extras",
         rows: [
-          { label: "Skip intro and credits", caramel: "Yes, free, from the file's chapters or TheIntroDB.", other: "Yes, with Premiere. Found by comparing two or more episodes of a season." },
+          { label: "Skip intro and credits", caramel: "Yes, free, from the file's chapters or TheIntroDB.", other: "Intros only, with Premiere. Found by comparing two or more episodes of a season." },
           { label: "Offline downloads", caramel: "Not yet.", other: "Yes, with Premiere." },
           { label: "Trailers before the film", caramel: "No.", other: "Yes, Cinema Intros, with Premiere." },
         ],
@@ -385,7 +385,7 @@ export const COMPETITORS: Competitor[] = [
           { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
           { label: "Mac, Windows, Linux", caramel: "Mac app today. Windows and Linux coming soon.", other: "All three, plus Docker." },
-          { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. Emby apps don't connect.", other: "Emby apps: free on TVs, phone apps need App Unlock or Premiere. And Infuse." },
+          { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. Emby apps don't connect.", other: "Emby apps: free on TVs (Android TV and Fire TV: up to 5 devices), phone apps need App Unlock or Premiere. And Infuse." },
         ],
       },
     ],
