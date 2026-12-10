@@ -119,7 +119,7 @@ export function Installer({ variant, showNote = false }: { variant: "dark" | "li
         role="tablist"
         aria-label="Your system"
         onKeyDown={onKeyDown}
-        className="flex max-w-full gap-0.5 rounded-full bg-pill p-1"
+        className="flex max-w-full flex-nowrap gap-0.5 overflow-x-auto rounded-full bg-pill p-1 [scrollbar-width:none]"
       >
         {INSTALL_TARGETS.map((t) => {
           const selected = t.id === os;
@@ -133,7 +133,7 @@ export function Installer({ variant, showNote = false }: { variant: "dark" | "li
               aria-controls={`${id}-panel`}
               tabIndex={selected ? 0 : -1}
               onClick={() => setOs(t.id)}
-              className={`cursor-pointer whitespace-nowrap rounded-full px-3 py-2 text-[13px] sm:px-4 sm:text-[15px] transition-colors ${
+              className={`cursor-pointer whitespace-nowrap shrink-0 rounded-full px-2.5 py-2 text-[13px] min-[380px]:px-3 sm:px-4 sm:text-[15px] transition-colors ${
                 selected ? "bg-ink font-bold text-white" : "font-semibold text-tab hover:text-ink"
               }`}
             >
@@ -147,12 +147,12 @@ export function Installer({ variant, showNote = false }: { variant: "dark" | "li
         id={`${id}-panel`}
         role="tabpanel"
         aria-labelledby={`${id}-tab-${target.id}`}
-        className={`flex w-full max-w-[600px] items-center gap-3 sm:gap-[14px] font-mono text-xs sm:text-[15px] ${box}`}
+        className={`flex w-full max-w-[600px] items-center gap-2 font-mono text-[11px] min-[380px]:gap-3 min-[380px]:text-xs sm:gap-[14px] sm:text-[15px] ${box}`}
       >
         <span aria-hidden="true" className={`shrink-0 select-none ${variant === "dark" ? "text-[#9C9088]" : "text-muted"}`}>
           {target.prompt}
         </span>
-        <code className="min-w-0 flex-1 py-1 leading-relaxed [overflow-wrap:anywhere] sm:whitespace-nowrap">
+        <code className="min-w-0 flex-1 overflow-x-auto py-1 leading-relaxed [overflow-wrap:normal] [scrollbar-width:none] sm:whitespace-nowrap">
           {target.command}
         </code>
         <CopyButton key={target.command} text={target.command} variant={variant} />

@@ -40,10 +40,12 @@ export function AltHero({ crumb, pill, h1, children }: { crumb?: string; pill: s
         </nav>
       )}
       <p
-        className={`${crumb ? "mt-[22px]" : "mt-9"} flex items-center gap-2 rounded-full border border-line-2 bg-soft px-[14px] py-1.5 text-[12px] font-medium text-nav sm:text-[13px]`}
+        className={`${crumb ? "mt-[22px]" : "mt-9"} flex items-center gap-2 rounded-full border border-line-2 text-center bg-soft px-[14px] py-1.5 text-[12px] font-medium text-nav sm:text-[13px]`}
       >
         <span aria-hidden="true" className="h-[7px] w-[7px] rounded-full bg-caramel" />
-        {pill} · Updated <time dateTime={COMPARED_ON}>{COMPARED_LABEL}</time>
+        <span>
+          {pill} · Updated <time dateTime={COMPARED_ON}>{COMPARED_LABEL}</time>
+        </span>
       </p>
       <h1
         id="hero-title"
