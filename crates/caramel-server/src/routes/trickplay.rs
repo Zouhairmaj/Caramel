@@ -458,6 +458,7 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
     let mut reader: Option<KeyframeReader> = None;
     let mut failures_in_a_row = 0u32;
     let mut slot = 0u64;
+    let mut guard_passed = false;
 
     while slot <= last {
         if !still_wanted() {
@@ -467,6 +468,17 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
         if tokio::fs::try_exists(&path).await.unwrap_or(false) {
             slot += 1;
             continue;
+        }
+
+        // Memory guard (CAR-224): no 4K keyframe decode ahead of time while memory is short
+        // or the system swaps, and a pause between two thumbnails while a film plays.
+        // Once per thumbnail: a busy permit below loops back here without a second wait.
+        if !guard_passed {
+            caramel_core::load_guard::wait_turn(caramel_core::load_guard::TRICKPLAY).await;
+            guard_passed = true;
+            if !still_wanted() {
+                return;
+            }
         }
 
         // Yield to any active on-demand thumbnail decode: both paths share the single
@@ -480,6 +492,7 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
         let blocking_source = source.clone();
         let blocking_path = path;
         let current_reader = reader.take();
+        guard_passed = false;
         let step = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let mut r = match current_reader {

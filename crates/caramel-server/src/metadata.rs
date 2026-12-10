@@ -440,6 +440,12 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             continue;
         }
 
+        if matches!(item.kind, MediaKind::Season | MediaKind::Episode) {
+            continue;
+        }
+        // Memory guard (CAR-224): posters, backdrops and logos are decoded here.
+        caramel_core::load_guard::wait_turn(caramel_core::load_guard::METADATA).await;
+
         let item_id = item.id;
         let resolved = match item.kind {
             MediaKind::Movie => resolve_movie_item(db, &resolver, &item).await,
@@ -545,6 +551,8 @@ async fn upgrade_legacy_logos(
             continue;
         };
         let old_path = artwork_dir.join(&filename);
+        // Memory guard (CAR-224): the logo may be decoded and re-encoded.
+        caramel_core::load_guard::wait_turn(caramel_core::load_guard::METADATA).await;
         let Some(new_path) = upgrade_legacy_logo(db, resolver, library, &item, &old_path).await
         else {
             continue;
@@ -1242,6 +1250,8 @@ async fn enrich_episode_stills(
             continue;
         }
 
+        // Memory guard (CAR-224): a season of episode images is downloaded and decoded here.
+        caramel_core::load_guard::wait_turn(caramel_core::load_guard::METADATA).await;
         let season_number = season
             .season_number
             .or_else(|| pending.first().and_then(|ep| ep.season_number))
