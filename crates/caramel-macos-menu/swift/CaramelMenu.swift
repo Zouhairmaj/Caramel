@@ -732,6 +732,31 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
     let logo: NSImage
     let handler: Handler?
     var statusItem: NSStatusItem?
+    var spinFrames: [NSImage] = []
+    var spinTimer: Timer?
+    var spinIndex = 0
+    var spinInterval: TimeInterval = 0.125
+
+    /// Loading ring: swap cached images on a timer of the main run loop. Nothing is decoded
+    /// per frame; the cost left is AppKit's snapshot of the status item for the menu bar.
+    func spin(_ on: Bool) {
+        guard on else {
+            spinTimer?.invalidate()
+            spinTimer = nil
+            return
+        }
+        guard spinTimer == nil, !spinFrames.isEmpty, let button = statusItem?.button else { return }
+        spinIndex = 0
+        button.image = spinFrames[0]
+        let timer = Timer(timeInterval: spinInterval, repeats: true) { [weak self] _ in
+            guard let self, let button = self.statusItem?.button else { return }
+            self.spinIndex = (self.spinIndex + 1) % self.spinFrames.count
+            button.image = self.spinFrames[self.spinIndex]
+        }
+        timer.tolerance = spinInterval / 5
+        RunLoop.main.add(timer, forMode: .common)
+        spinTimer = timer
+    }
 
     init(logo: NSImage, handler: Handler?) {
         self.logo = logo
@@ -972,4 +997,34 @@ public func caramel_menu_update(_ json: UnsafePointer<CChar>) {
 @_cdecl("caramel_menu_show")
 public func caramel_menu_show() {
     DispatchQueue.main.async { shared?.show() }
+}
+
+/// Frames of the menu bar's loading ring: `count` RGBA images of `frameLen` bytes,
+/// `width` × `height` pixels, made into template images once, shown one every `interval` s.
+@_cdecl("caramel_menu_set_spinner")
+public func caramel_menu_set_spinner(_ rgba: UnsafePointer<UInt8>, _ frameLen: Int, _ count: Int,
+                                     _ width: UInt32, _ height: UInt32, _ interval: Double) {
+    guard let menu = shared else { return }
+    menu.spinInterval = interval
+    let w = Int(width), h = Int(height)
+    // Same size as tray-icon gives its icons: at most 22 points high, aspect kept.
+    let scale = max(1, CGFloat(h) / 22)
+    menu.spinFrames = (0..<count).compactMap { i in
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bitmapFormat: .alphaNonpremultiplied, bytesPerRow: w * 4, bitsPerPixel: 32),
+            let data = rep.bitmapData else { return nil }
+        data.update(from: rgba + i * frameLen, count: frameLen)
+        let image = NSImage(size: NSSize(width: CGFloat(w) / scale, height: CGFloat(h) / scale))
+        image.addRepresentation(rep)
+        image.isTemplate = true
+        return image
+    }
+}
+
+/// Start or stop the loading ring. Stopping leaves the image as it is: Rust sets the next one.
+@_cdecl("caramel_menu_spin")
+public func caramel_menu_spin(_ on: Bool) {
+    shared?.spin(on)
 }

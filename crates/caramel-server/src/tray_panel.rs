@@ -361,6 +361,12 @@ const WIN_LOADING: [IconImage; LOADING_FRAMES] = [
 ];
 
 impl TrayIconKind {
+    /// Every frame of the spinning ring, in order.
+    #[must_use]
+    pub fn loading_frames(windows: bool) -> [IconImage; LOADING_FRAMES] {
+        if windows { WIN_LOADING } else { MAC_LOADING }
+    }
+
     /// Image for this icon; `frame` animates the loading ring.
     #[must_use]
     pub fn image(self, windows: bool, frame: usize) -> IconImage {

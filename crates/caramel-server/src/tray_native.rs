@@ -18,9 +18,9 @@ use caramel_db::Database;
 use caramel_scanner::scan_library;
 #[cfg(target_os = "windows")]
 use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::event::Event;
 #[cfg(target_os = "windows")]
-use tao::event::WindowEvent;
-use tao::event::{Event, StartCause};
+use tao::event::{StartCause, WindowEvent};
 #[cfg(target_os = "windows")]
 use tao::event_loop::EventLoopWindowTarget;
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -53,8 +53,10 @@ const PLAYING_WINDOW_SECS: i64 = 45;
 /// Longest wait for the HTTP server to stop after Quit or Restart before leaving anyway.
 /// The server itself gives open connections a few seconds (`SHUTDOWN_GRACE` in `main.rs`).
 const STOP_TIMEOUT: Duration = Duration::from_secs(6);
-/// Spinning ring frame duration.
-const SPIN_FRAME: Duration = Duration::from_millis(110);
+/// Spinning ring frame duration: 8 frames, one turn a second. Each frame costs: on macOS
+/// the status item is snapshotted for the menu bar at every image change (~1% CPU a frame
+/// per second), so the ring only turns while it means something (scan, start-up).
+const SPIN_FRAME: Duration = Duration::from_millis(125);
 /// Gap between the icon and the panel, in logical pixels.
 #[cfg(target_os = "windows")]
 const PANEL_GAP: f64 = 6.0;
@@ -198,6 +200,16 @@ pub fn run(
             ));
         }
         caramel_macos_menu::update(&state.to_json());
+        // The loading ring turns in Swift, from images made once: going through tray-icon
+        // (a PNG encode and decode per frame) costs half as much again.
+        let frames = TrayIconKind::loading_frames(false);
+        caramel_macos_menu::set_spinner_frames(
+            &frames.map(|frame| frame.rgba),
+            frames[0].width,
+            frames[0].height,
+            SPIN_FRAME,
+        );
+        caramel_macos_menu::spin(state.icon() == TrayIconKind::Loading);
     }
 
     let proxy = event_loop.create_proxy();
@@ -262,6 +274,10 @@ pub fn run(
     #[cfg(target_os = "windows")]
     let mut closed_at: Option<Instant> = None;
     let mut spin_frame = 0usize;
+    // Windows: when the loading ring shows its next frame. A fixed deadline: every wake-up
+    // of the loop (and `set_icon` itself wakes it) must not push the next frame further away.
+    let mut next_spin: Option<Instant> = None;
+    let mut shown_tooltip = state.tooltip();
     let mut shown_icon = state.icon();
     let mut tray_slot = Some(tray);
     let mut after_stop: Option<AfterStop> = None;
@@ -288,9 +304,6 @@ pub fn run(
                     "opening the panel at launch"
                 );
                 panel = open_panel(_target, &proxy, rect, windows, &state);
-            }
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                spin_frame = spin_frame.wrapping_add(1);
             }
             Event::UserEvent(UserEvent::Refreshed(snap)) => {
                 state.media_count = snap.media_count;
@@ -555,10 +568,26 @@ pub fn run(
             _ => {}
         }
 
-        // Menu bar icon follows the state; the loading ring spins.
+        // Menu bar icon follows the state. The loading ring spins: one frame per SPIN_FRAME
+        // from this loop on Windows, from a timer of the Swift menu on macOS.
         let icon = state.icon();
+        let now = Instant::now();
+        let mut next_frame = false;
+        if icon == TrayIconKind::Loading && cfg!(not(target_os = "macos")) {
+            match next_spin {
+                Some(at) if now < at => {}
+                Some(_) => {
+                    spin_frame = spin_frame.wrapping_add(1);
+                    next_spin = Some(now + SPIN_FRAME);
+                    next_frame = true;
+                }
+                None => next_spin = Some(now + SPIN_FRAME),
+            }
+        } else {
+            next_spin = None;
+        }
         if let Some(tray) = tray_slot.as_ref()
-            && (icon != shown_icon || icon == TrayIconKind::Loading)
+            && (icon != shown_icon || next_frame)
         {
             if let Ok(image) = icon_for(icon, windows, spin_frame) {
                 #[cfg(not(target_os = "macos"))]
@@ -566,11 +595,20 @@ pub fn run(
                 #[cfg(target_os = "macos")]
                 let _ = tray.set_icon_templated(Some(image));
             }
-            let _ = tray.set_tooltip(Some(state.tooltip()));
+            // After the new image, so that the ring's first frame is not drawn over.
+            #[cfg(target_os = "macos")]
+            caramel_macos_menu::spin(icon == TrayIconKind::Loading);
             shown_icon = icon;
         }
-        if icon == TrayIconKind::Loading {
-            *control_flow = ControlFlow::WaitUntil(Instant::now() + SPIN_FRAME);
+        let tooltip = state.tooltip();
+        if let Some(tray) = tray_slot.as_ref()
+            && tooltip != shown_tooltip
+        {
+            let _ = tray.set_tooltip(Some(&tooltip));
+            shown_tooltip = tooltip;
+        }
+        if let Some(at) = next_spin {
+            *control_flow = ControlFlow::WaitUntil(at);
         }
     });
 }

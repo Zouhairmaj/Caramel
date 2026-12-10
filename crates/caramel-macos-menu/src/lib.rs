@@ -12,6 +12,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 /// CARAMEL logo drawn in the header (the Kite logo rendered at 3×).
 static LOGO_PNG: &[u8] = include_bytes!("../swift/menu-logo.png");
@@ -25,6 +26,15 @@ unsafe extern "C" {
     );
     fn caramel_menu_update(json: *const c_char);
     fn caramel_menu_show();
+    fn caramel_menu_set_spinner(
+        rgba: *const u8,
+        frame_len: usize,
+        count: usize,
+        width: u32,
+        height: u32,
+        interval: f64,
+    );
+    fn caramel_menu_spin(on: bool);
 }
 
 type Handler = Box<dyn Fn(String) + Send>;
@@ -82,4 +92,36 @@ pub fn update(state_json: &str) {
 pub fn show() {
     // SAFETY: no arguments; Swift defers the work to the main run loop.
     unsafe { caramel_menu_show() };
+}
+
+/// Give the frames of the menu bar's loading ring: raw RGBA, `width` × `height` pixels each,
+/// drawn as template images (tinted by macOS for the menu bar). Swift turns them into images
+/// once; [`spin`] then only swaps them, one every `interval`. Frames of another size are
+/// ignored. Main thread only.
+pub fn set_spinner_frames(frames: &[&[u8]], width: u32, height: u32, interval: Duration) {
+    let frame_len = width as usize * height as usize * 4;
+    if frames.is_empty() || frames.iter().any(|f| f.len() != frame_len) {
+        return;
+    }
+    let all: Vec<u8> = frames.concat();
+    // SAFETY: `all` holds `frames.len()` frames of `frame_len` bytes, alive for the call;
+    // Swift copies them.
+    unsafe {
+        caramel_menu_set_spinner(
+            all.as_ptr(),
+            frame_len,
+            frames.len(),
+            width,
+            height,
+            interval.as_secs_f64(),
+        );
+    }
+}
+
+/// Start (`true`) or stop the loading ring in the menu bar, with a timer of the main run
+/// loop (macOS does not redraw the menu bar copy of the icon while its menu is open). Stopping
+/// leaves the current image: set the next icon through tray-icon. Main thread only.
+pub fn spin(on: bool) {
+    // SAFETY: plain value; Swift does the work on the main thread it is called on.
+    unsafe { caramel_menu_spin(on) };
 }
