@@ -40,6 +40,7 @@
     "MediaStream[Video].AspectRatio": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Video].AverageFrameRate": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Video].BitDepth": "not read by Caramel's probe (caramel-probe) yet",
+    "MediaStream[Video].BitRate": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Video].CodecTag": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Video].IsAnamorphic": "not read by Caramel's probe (caramel-probe) yet",
     "MediaStream[Video].Language": "not read by Caramel's probe (caramel-probe) yet",
