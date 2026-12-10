@@ -1,0 +1,5 @@
+# Formatting rules (cargo fmt). The defaults of the 2024 style, written down so that every
+# editor and agent formats the same way. The CI checks them with `cargo fmt --all -- --check`.
+edition = "2024"
+style_edition = "2024"
+newline_style = "Unix"
