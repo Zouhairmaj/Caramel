@@ -77,3 +77,14 @@ PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──�
 - **Design & Maquettes (Kite) :** https://kite.new/p/8jxb3pd62kxkr7qc
 - **Skills d'agents :** copiés et figés dans `.claude/skills/` (avec leurs licences) ; `CLAUDE.md` l'emporte toujours.
 - **Relecture :** suivre `REVIEW.md` ; relecture automatique **CodeRabbit** (`.coderabbit.yaml`, gratuit en open-source) + relecture locale indépendante (`Relu: <sha>`).
+
+## 5. Règles Rust (lints)
+
+Reprises de [BeautifulRust](https://github.com/morganlinton/BeautifulRust) (`lints/lints.toml`, `lints/clippy.toml`, skills `rust-best-practices` et `rust-review`), sans les règles faites pour les bibliothèques publiées (`CAR-222`, 10/12/2026).
+
+- **Bloquantes** (CI : `cargo clippy --workspace --all-targets -- -D warnings`, en local `./tools/agent-build.sh clippy`) : tout ce qui est dans `[workspace.lints]` de `Cargo.toml`, soit `clippy::all`, `unsafe_code = "forbid"` et 8 règles BeautifulRust : `allow_attributes_without_reason`, `dbg_macro`, `todo`, `redundant_clone`, `clone_on_ref_ptr`, `rc_buffer`, `string_add`, `unchecked_time_subtraction`.
+- **Non bloquantes** : le reste (pedantic, conversions `as`, `unwrap_used`, `unreachable_pub`…) est compté par `./tools/ci/clippy-report.sh` (étape « Clippy report » de la CI, résumé du job). À corriger crate par crate ; quand une règle tombe à 0, la déplacer dans `Cargo.toml` pour la rendre bloquante.
+- **Écartées** : `missing_docs`, `missing_errors_doc`, `missing_panics_doc`, `exhaustive_enums`, `print_stdout`, `print_stderr`.
+- **Faire taire un avertissement** : `#[expect(clippy::regle, reason = "pourquoi")]`, jamais un `#[allow]` sans `reason`. `#[expect]` signale lui-même quand il ne sert plus. Garder `#[allow(..., reason = "...")]` seulement pour une règle non bloquante (elle n'est pas active dans la CI, `#[expect]` y échouerait).
+- **Panique** : pas de `unwrap()` dans le code de prod ; `expect("pourquoi ça ne peut pas échouer")` ou `?`. Dans les tests, `unwrap`/`expect` sont permis (`clippy.toml`).
+- **Clones** : `Arc::clone(&x)` plutôt que `x.clone()` sur un `Arc`/`Rc`, pour que la copie bon marché se voie.

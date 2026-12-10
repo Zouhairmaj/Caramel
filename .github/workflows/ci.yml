@@ -121,6 +121,16 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Règles BeautifulRust pas encore adoptées (CAR-222) : comptées, jamais bloquantes.
+      - name: Clippy report (non-blocking)
+        continue-on-error: true
+        run: |
+          {
+            echo '### Clippy report (BeautifulRust, non bloquant)'
+            echo '```text'
+            ./tools/ci/clippy-report.sh
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install ffmpeg (for caramel-probe differential tests)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Test

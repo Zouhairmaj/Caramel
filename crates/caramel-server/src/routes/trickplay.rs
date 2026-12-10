@@ -169,7 +169,7 @@ struct ThumbnailSource {
     file_id: Uuid,
     path: PathBuf,
     modified_secs: i64,
-    cached_cues: Option<Arc<Vec<MkvCuePoint>>>,
+    cached_cues: Option<Arc<[MkvCuePoint]>>,
     hdr_hint: Option<bool>,
 }
 
@@ -215,7 +215,7 @@ async fn resolve_source(
         .await
         .ok()
         .flatten()
-        .map(Arc::new);
+        .map(Arc::from);
 
     let hdr_hint = tracks
         .iter()
@@ -266,8 +266,7 @@ async fn decode_slot(
     let cues = source.cached_cues.clone();
     let ts_ms = slot * TRICKPLAY_INTERVAL_SECS * 1000;
     tokio::task::spawn_blocking(move || {
-        extract_keyframe_thumbnail(&path, cues.as_deref().map(Vec::as_slice), ts_ms, options)
-            .map(|thumb| thumb.bytes)
+        extract_keyframe_thumbnail(&path, cues.as_deref(), ts_ms, options).map(|thumb| thumb.bytes)
     })
     .await
     .map_err(|err| CaramelError::Internal(format!("trickplay decode task panicked: {err}")))?
@@ -348,7 +347,11 @@ async fn remove_stale_sets(data_dir: &Path, source: &ThumbnailSource) {
 /// Index of the last 10 s slot of a film, when its duration is known.
 fn last_slot(duration_seconds: Option<f64>) -> Option<u64> {
     let duration = duration_seconds.filter(|d| d.is_finite() && *d > 0.0)?;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "duration is finite and positive; whole seconds of a film fit in u64"
+    )]
     let secs = duration as u64;
     Some(secs / TRICKPLAY_INTERVAL_SECS)
 }
@@ -483,7 +486,7 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
                 Some(existing) => existing,
                 None => match KeyframeReader::open(
                     &blocking_source.path,
-                    blocking_source.cached_cues.as_deref().map(Vec::as_slice),
+                    blocking_source.cached_cues.as_deref(),
                 ) {
                     Ok(opened) => opened,
                     Err(err) => {

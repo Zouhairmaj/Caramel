@@ -422,7 +422,10 @@ impl HlsSession {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "built once from the parsed index; a params struct would only wrap this call"
+    )]
     fn from_index(
         path: &Path,
         index: SourceIndex,

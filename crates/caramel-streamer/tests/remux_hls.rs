@@ -312,7 +312,7 @@ fn invokes_frame_transform_hook_for_car12_extensibility() {
         &mkv_path,
         HlsConfig {
             target_segment_duration_secs: 4.0,
-            transform: transform.clone(),
+            transform: Arc::clone(&transform) as Arc<dyn FrameTransform>,
         },
     )
     .unwrap();

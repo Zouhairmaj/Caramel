@@ -432,7 +432,7 @@ mod tests {
 
         // Online on: the chapter intro wins, TheIntroDB adds the end credits.
         let hits = Arc::new(AtomicUsize::new(0));
-        let url = fake_introdb(hits.clone()).await;
+        let url = fake_introdb(Arc::clone(&hits)).await;
         let coord = SkipSegmentsCoordinator::new(&url);
         let all = segments_for_item_with(&db, &item, true, &coord)
             .await
@@ -582,7 +582,7 @@ mod tests {
         .unwrap();
 
         let hits = Arc::new(AtomicUsize::new(0));
-        let url = fake_introdb(hits.clone()).await;
+        let url = fake_introdb(Arc::clone(&hits)).await;
         let coord = SkipSegmentsCoordinator::new(&url);
         let segs = segments_for_item_with(&db, &item, true, &coord)
             .await
@@ -648,7 +648,7 @@ mod tests {
         .unwrap();
 
         let hits = Arc::new(AtomicUsize::new(0));
-        let url = fake_introdb(hits.clone()).await;
+        let url = fake_introdb(Arc::clone(&hits)).await;
         let coord = SkipSegmentsCoordinator::new(&url);
         coord.record_failure(u64::try_from(Utc::now().timestamp()).unwrap_or(0));
 

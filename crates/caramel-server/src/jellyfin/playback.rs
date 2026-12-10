@@ -795,9 +795,11 @@ pub async fn video_hls(
                             line.to_owned()
                         }
                     })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    + "\n"
+                    .fold(String::with_capacity(raw.len()), |mut out, line| {
+                        out.push_str(&line);
+                        out.push('\n');
+                        out
+                    })
             } else {
                 raw
             };

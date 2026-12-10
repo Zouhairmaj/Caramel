@@ -1187,7 +1187,10 @@ impl CatalogIndex {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one probed file and its context, persisted in a single transaction"
+)]
 async fn persist_probed_file(
     db: &Database,
     catalog: &mut CatalogIndex,

@@ -74,7 +74,10 @@ fn brightness(r: u8, g: u8, b: u8) -> f32 {
 
 /// Measure a logo's visible (mostly opaque) pixels.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "pixel counts stay far below 2^52, f64 is exact here"
+)]
 pub fn measure(img: &RgbaImage) -> LogoTone {
     let total = u64::from(img.width()) * u64::from(img.height());
     let mut visible = 0u64;
