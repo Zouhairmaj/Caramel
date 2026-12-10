@@ -87,6 +87,8 @@ enum UserEvent {
         total: usize,
     },
     ScanDone,
+    /// Whether any library scan is running, whatever started it (web page, API, watcher…).
+    ScansRunning(bool),
     ServerStopped,
     /// Result of a look at the GitHub releases; `manual` when the person clicked.
     UpdateChecked {
@@ -265,6 +267,22 @@ pub fn run(
         });
     }
 
+    // Scans started anywhere else than this menu: the web page, the API, the folder watcher.
+    let scans_proxy = event_loop.create_proxy();
+    rt.spawn(async move {
+        let mut running = caramel_scanner::running_scans();
+        loop {
+            let busy = *running.borrow_and_update() > 0;
+            if scans_proxy
+                .send_event(UserEvent::ScansRunning(busy))
+                .is_err()
+                || running.changed().await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
     let mut updater = Updater::new(&config, rt.clone(), event_loop.create_proxy());
     updater.spawn_automatic_checks();
 
@@ -278,6 +296,10 @@ pub fn run(
     // of the loop (and `set_icon` itself wakes it) must not push the next frame further away.
     let mut next_spin: Option<Instant> = None;
     let mut shown_tooltip = state.tooltip();
+    // A scan started from this menu is running (from Scan until `ScanDone`).
+    let mut menu_scan = false;
+    // Some library scan is running, whatever started it.
+    let mut scans_running = false;
     let mut shown_icon = state.icon();
     let mut tray_slot = Some(tray);
     let mut after_stop: Option<AfterStop> = None;
@@ -329,8 +351,28 @@ pub fn run(
                 push_state(panel.as_ref(), &state);
             }
             Event::UserEvent(UserEvent::ScanDone) => {
-                if matches!(state.phase, PanelPhase::Scanning { .. }) {
+                menu_scan = false;
+                if matches!(state.phase, PanelPhase::Scanning { .. }) && !scans_running {
                     state.phase = PanelPhase::Running;
+                }
+                push_state(panel.as_ref(), &state);
+            }
+            Event::UserEvent(UserEvent::ScansRunning(busy)) => {
+                scans_running = busy;
+                match state.phase {
+                    PanelPhase::Running if busy => {
+                        state.phase = PanelPhase::Scanning {
+                            library: "libraries".to_owned(),
+                            index: 0,
+                            total: 0,
+                        };
+                    }
+                    // A menu scan stays on until its last library's metadata is in
+                    // (`ScanDone`), not between two libraries.
+                    PanelPhase::Scanning { .. } if !busy && !menu_scan => {
+                        state.phase = PanelPhase::Running;
+                    }
+                    _ => {}
                 }
                 push_state(panel.as_ref(), &state);
             }
@@ -482,6 +524,7 @@ pub fn run(
                             total: 0,
                         };
                         push_state(panel.as_ref(), &state);
+                        menu_scan = true;
                         let scan_proxy = proxy.clone();
                         let data_dir = config.data_dir.clone();
                         rt.spawn(async move { scan(&db, &data_dir, only, &scan_proxy).await });
