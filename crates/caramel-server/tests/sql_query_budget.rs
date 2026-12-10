@@ -31,12 +31,16 @@ use chrono::Utc;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 use tracing::field::{Field, Visit};
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use uuid::Uuid;
 
 const PASSWORD: &str = "admin-password-1";
 
-/// Petite et grande bibliothèque : `n` films, `n` séries de 2 saisons à `n` épisodes.
+/// Petite et grande bibliothèque : `n` films (chacun dans sa collection) et `n` séries de
+/// `n` saisons à `n` épisodes. Tout ce qui se compte par titre, saison, épisode, fichier ou
+/// collection grandit donc entre les deux ; les pistes, genres et noms du générique par
+/// titre restent fixes.
 const SMALL: usize = 2;
 const LARGE: usize = 7;
 
@@ -92,7 +96,9 @@ impl<S: tracing::Subscriber> Layer<S> for SqlRecorder {
 fn install_recorder() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
-        let subscriber = tracing_subscriber::registry().with(SqlRecorder);
+        // Seule la cible `sqlx::query` est allumée : le reste du code ne paie rien.
+        let only_sql = Targets::new().with_target("sqlx::query", tracing::Level::TRACE);
+        let subscriber = tracing_subscriber::registry().with(SqlRecorder.with_filter(only_sql));
         tracing::subscriber::set_global_default(subscriber).expect("un seul abonné global");
     });
 }
@@ -101,10 +107,20 @@ fn install_recorder() {
 // Bibliothèque de test
 // ---------------------------------------------------------------------------------------
 
+fn top_level_kind(kind: MediaKind) -> bool {
+    matches!(kind, MediaKind::Movie | MediaKind::Series)
+}
+
 fn item(library: Uuid, parent: Option<Uuid>, kind: MediaKind, title: &str, n: i32) -> MediaItem {
-    let now = Utc::now();
+    // Saisons et épisodes ajoutés la veille : « ajoutés récemment » de /api/v1/home garde
+    // les 24 derniers ajouts de tout genre avant d'écarter les épisodes, et serait vide.
+    let now = if top_level_kind(kind) {
+        Utc::now()
+    } else {
+        Utc::now() - chrono::Duration::days(1)
+    };
     // Affiche et fond pour les films et séries : le hero et « découvrir » les exigent.
-    let top_level = matches!(kind, MediaKind::Movie | MediaKind::Series);
+    let top_level = top_level_kind(kind);
     MediaItem {
         id: Uuid::new_v4(),
         library_id: library,
@@ -237,8 +253,9 @@ struct Fixture {
     season: Uuid,
 }
 
-/// `n` films (fichier, pistes, genres, générique, collection, à moitié vus) et `n` séries
-/// de 2 saisons à `n` épisodes (épisodes avec fichiers, le premier vu, le second entamé).
+/// `n` films (fichier, pistes, genres, générique, une collection chacun, à moitié vus) et
+/// `n` séries de `n` saisons à `n` épisodes (épisodes avec fichiers ; en saison 1, le
+/// premier vu, le second entamé).
 async fn library(n: usize) -> Library {
     let db = Database::connect_in_memory()
         .await
@@ -257,18 +274,17 @@ async fn library(n: usize) -> Library {
         .await
         .expect("bibliothèque séries")
         .id;
-    let collection = db
-        .upsert_collection("Saga", None, None)
-        .await
-        .expect("collection");
-
     let mut first_movie = None;
     for i in 0..n {
         let movie = item(films, None, MediaKind::Movie, &format!("Film {i}"), 0);
         db.upsert_media_item(&movie).await.expect("film");
         add_file(&db, &movie).await;
         add_details(&db, &movie).await;
-        db.add_item_to_collection(collection.id, movie.id, i32::try_from(i).unwrap())
+        let collection = db
+            .upsert_collection(&format!("Saga {i}"), None, None)
+            .await
+            .expect("collection");
+        db.add_item_to_collection(collection.id, movie.id, 0)
             .await
             .expect("dans la collection");
         progress(&db, admin.id, movie.id, i % 2 == 0).await;
@@ -282,7 +298,7 @@ async fn library(n: usize) -> Library {
         db.upsert_media_item(&series).await.expect("série");
         add_details(&db, &series).await;
         first_series.get_or_insert(series.id);
-        for s in 1..=2 {
+        for s in 1..=i32::try_from(n).unwrap() {
             let mut season = item(shows, Some(series.id), MediaKind::Season, "Saison", 0);
             season.season_number = Some(s);
             db.upsert_media_item(&season).await.expect("saison");
