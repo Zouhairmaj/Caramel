@@ -1,0 +1,36 @@
+# Dependency updates, grouped into one PR per ecosystem and month, against alpha.
+# Security updates are opened as soon as an advisory is published.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: alpha
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build(deps)
+    groups:
+      rust:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directories: [/web, /site, /tools/release]
+    target-branch: alpha
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build(deps)
+    groups:
+      javascript:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: alpha
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      actions:
+        patterns: ["*"]

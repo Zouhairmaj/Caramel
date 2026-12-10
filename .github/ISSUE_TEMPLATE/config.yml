@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/Zouhairmaj/caramel/security
+    about: Report it privately with "Report a vulnerability", never in a public issue.
+  - name: Documentation
+    url: https://caramel.video/docs
+    about: Installation, first start, libraries, accounts, remote access and player apps.
