@@ -469,6 +469,13 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
             continue;
         }
 
+        // Memory guard (CAR-224): no 4K keyframe decode ahead of time while memory is short
+        // or the system swaps, and a pause between two thumbnails while a film plays.
+        caramel_core::load_guard::wait_turn(caramel_core::load_guard::TRICKPLAY).await;
+        if !still_wanted() {
+            return;
+        }
+
         // Yield to any active on-demand thumbnail decode: both paths share the single
         // `trickplay_permits` semaphore (1 permit), so Caramel never runs 2 concurrent
         // 4K 10-bit HEVC decodes on a 1 GB RAM NAS.

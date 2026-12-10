@@ -309,9 +309,16 @@ pub async fn scan_library_with_progress(
             if batch.is_empty() {
                 break;
             }
+            // Memory guard (CAR-224): wait for room before reading the next batch, and read
+            // it one file at a time while a film is being watched or memory is short.
+            caramel_core::load_guard::wait_turn(caramel_core::load_guard::SCAN).await;
             let root_for_parse = root.clone();
             let progress_for_probe = progress.clone();
-            let pool = pool.clone();
+            let pool = if caramel_core::load_guard::go_slow() {
+                None
+            } else {
+                pool.clone()
+            };
             let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
                 let probe_one = |item: PendingProbe| {
                     let Some(p) = progress_for_probe.as_deref() else {

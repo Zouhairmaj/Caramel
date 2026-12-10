@@ -440,6 +440,12 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             continue;
         }
 
+        if matches!(item.kind, MediaKind::Season | MediaKind::Episode) {
+            continue;
+        }
+        // Memory guard (CAR-224): posters, backdrops and logos are decoded here.
+        caramel_core::load_guard::wait_turn(caramel_core::load_guard::METADATA).await;
+
         let item_id = item.id;
         let resolved = match item.kind {
             MediaKind::Movie => resolve_movie_item(db, &resolver, &item).await,

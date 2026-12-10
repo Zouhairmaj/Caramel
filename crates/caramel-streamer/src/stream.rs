@@ -101,6 +101,8 @@ impl ReadAheadStream {
                     break;
                 }
                 remaining = remaining.saturating_sub(buf.len() as u64);
+                // A film is being watched: background work slows down (CAR-224).
+                caramel_core::load_guard::note_playback();
 
                 if tx.send(Ok(buf.freeze())).await.is_err() {
                     // Client disconnected and dropped the response stream: exit immediately.
@@ -122,6 +124,7 @@ impl Stream for ReadAheadStream {
 }
 
 fn build_stream_body(file: File, remaining: u64, readahead_bytes: usize) -> Body {
+    caramel_core::load_guard::note_playback();
     if readahead_bytes > 0 && remaining >= READAHEAD_MIN_RANGE_BYTES {
         Body::from_stream(ReadAheadStream::spawn(file, remaining, readahead_bytes))
     } else {
