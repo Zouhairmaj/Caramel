@@ -49,6 +49,12 @@ Caramel, December 10, 2026 (CAR-229):
 - Kinomo's git guard hook (`.claude/hooks/git-guard.mjs`) was never brought into Caramel: the rules on `alpha`, `beta`
   and `main` are in `CLAUDE.md` and `tools/ci/merge-guard.mjs`.
 
+Caramel, December 10, 2026 (CAR-246):
+- `spec-standards-review` adapted to Caramel's review flow: the axes are **Rules** (`CLAUDE.md`, `REVIEW.md`,
+  `CONTRIBUTING.md`, the Rust rules, Fowler smell baseline) and **Ticket** (the Linear `CAR-n` ticket and its comments,
+  instead of GitHub issues); no `/setup-matt-pocock-skills` step; the report is posted on the PR as the `Relu: <sha>`
+  comment that `tools/ci/merge-guard.mjs` reads, only when no hard finding is left.
+
 The rest is the exact copy of the commit, reference files included.
 
 ## Updating

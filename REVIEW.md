@@ -1,6 +1,6 @@
 # REVIEW.md — Caramel review checklist
 
-Used by **CodeRabbit** (`.coderabbit.yaml`) and by the independent review agent before any merge into `alpha`.
+Used by **CodeRabbit** (`.coderabbit.yaml`) and by the independent review agent before any merge into `alpha`. The local review runs the `spec-standards-review` skill (`.claude/skills/`): one pass on the written rules, one on the Linear ticket, posted on the PR as `Relu: <sha>`.
 
 ## 1. Performance & resource budget
 - No RAM regression at rest (target **< 30 MB**) and no needless allocations in the hot streaming (`crates/streamer`) or parsing (`crates/probe`) loops.
