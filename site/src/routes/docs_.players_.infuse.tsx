@@ -38,8 +38,7 @@ const STEPS: PlayerStep[] = [
     text: "Enter the address and the port of the machine that runs Caramel, for example 192.168.1.20 and 8098.",
     body: (
       <>
-        Enter the address and the port, for example <Code>192.168.1.20</Code> and <Code>8098</Code>. Caramel does not announce itself on
-        your network yet, so Infuse will not find it alone.
+        Enter the address and the port, for example <Code>192.168.1.20</Code> and <Code>8098</Code>.
       </>
     ),
   },

@@ -6,8 +6,10 @@ import { ISSUES_URL, SITE_URL } from "../../lib/site";
 // need, the steps with the app's own screen labels, then questions.
 //
 // Facts shared by every page, checked in Caramel's code:
-// - Caramel has no UDP discovery on port 7359, so apps never list it under
-//   "Discovered servers" / "Local servers": the address must be typed.
+// - Caramel answers Jellyfin's network search ("who is JellyfinServer?" on UDP
+//   7359, crates/caramel-server/src/discovery.rs, CAR-223), the one used by the
+//   Jellyfin SDKs (Kotlin, Swift) and Streamyfin. Only on the same home network:
+//   not through a VPN, another subnet or a Docker bridge.
 // - /QuickConnect/Enabled answers false (jellyfin/system.rs): sign in with a
 //   username and password.
 // - Ports: 8096 on a Mac, 8098 on a Synology NAS (packaging/synology/build-spk.sh).
@@ -61,7 +63,8 @@ export const QUICK_CONNECT_FAQ: PlayerFaq = {
 export function discoveryFaq(listName: string): PlayerFaq {
   return {
     question: `Why isn't Caramel under ${listName}?`,
-    answer: "Caramel does not announce itself on the network yet, so apps cannot find it alone. Type its address instead.",
+    answer:
+      "Caramel answers the app's search only on the same home network. Through a VPN, from another network, or when the app and Caramel are on different subnets, the search cannot reach it: type its address instead.",
   };
 }
 

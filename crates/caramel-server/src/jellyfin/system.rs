@@ -18,7 +18,8 @@ use crate::auth::{ClientIp, password_sign_in, sign_session_token};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
-const SERVER_NAME: &str = "Caramel";
+/// Name shown by Jellyfin apps (`/System/Info/Public`, network discovery).
+pub const SERVER_NAME: &str = "Caramel";
 
 /// `http://host:port` (or `https://…` behind an HTTPS reverse proxy / Tailscale Funnel)
 /// as seen by the client, for `LocalAddress`.

@@ -21,6 +21,7 @@ pub use items::Tv as TvSnapshot;
 pub mod play_sessions;
 mod playback;
 mod system;
+pub use system::SERVER_NAME;
 
 use axum::Router;
 use axum::extract::Request;

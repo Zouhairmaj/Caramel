@@ -19,7 +19,7 @@ const STEPS: PlayerStep[] = [
     body: (
       <>
         On <B>Enter the URL to your Jellyfin server</B>, type Caramel's address, for example <Code>http://192.168.1.20:8098</Code>, then
-        tap <B>Connect</B>. <B>Search for local servers</B> will not find Caramel.
+        tap <B>Connect</B>. At home, <B>Search for local servers</B> also finds Caramel.
       </>
     ),
   },
