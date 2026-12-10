@@ -139,6 +139,15 @@ let trailing: CGFloat = 15
 /// Font of native menu lines.
 let menuFont = Font(NSFont.menuFont(ofSize: 0) as CTFont)
 
+/// Height of a drawn row laid out at `rowWidth`. `fittingSize` measures at the view's ideal
+/// width instead (a sentence on one line), so a card whose sentence wraps in the menu was
+/// taller than its row and lost its top border.
+func rowHeight<V: View>(_ view: V) -> CGFloat {
+    let fit = NSHostingController(rootView: view)
+        .sizeThatFits(in: NSSize(width: rowWidth, height: CGFloat.greatestFiniteMagnitude))
+    return ceil(fit.height)
+}
+
 extension View {
     /// Native menu edges, full menu width.
     func menuRow(vertical: CGFloat = 4) -> some View {
@@ -814,7 +823,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
     func hosted<V: View>(_ view: V) -> NSMenuItem {
         let item = NSMenuItem()
         let host = NSHostingView(rootView: view)
-        host.frame = NSRect(x: 0, y: 0, width: rowWidth, height: host.fittingSize.height)
+        host.frame = NSRect(x: 0, y: 0, width: rowWidth, height: rowHeight(view))
         host.autoresizingMask = [.width]
         item.view = host
         return item
@@ -946,7 +955,8 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             if let u = s.update, updating {
                 // 27.9
                 items.append(action("What’s New in \(u.shortName)", ["action": "update_notes"]))
-            } else if healthy {
+            } else if !s.offline {
+                // Checking needs the internet, nothing else: a missing folder keeps it.
                 let note = s.update_note
                 items.append(action("Check for Updates…", ["action": "check_updates"], right: note ?? s.version,
                                     enabled: note != "Checking…"))
