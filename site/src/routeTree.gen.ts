@@ -10,11 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AlternativeRouteImport } from './routes/alternative'
 import { Route as ChangelogRouteImport } from './routes/changelog'
+import { Route as AlternativeSlugRouteImport } from './routes/alternative_.$slug'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AlternativeRoute = AlternativeRouteImport.update({
+  id: '/alternative',
+  path: '/alternative',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChangelogRoute = ChangelogRouteImport.update({
@@ -22,31 +29,44 @@ const ChangelogRoute = ChangelogRouteImport.update({
   path: '/changelog',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AlternativeSlugRoute = AlternativeSlugRouteImport.update({
+  id: '/alternative_/$slug',
+  path: '/alternative/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/alternative': typeof AlternativeRoute
   '/changelog': typeof ChangelogRoute
+  '/alternative/$slug': typeof AlternativeSlugRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/alternative': typeof AlternativeRoute
   '/changelog': typeof ChangelogRoute
+  '/alternative/$slug': typeof AlternativeSlugRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/alternative': typeof AlternativeRoute
   '/changelog': typeof ChangelogRoute
+  '/alternative_/$slug': typeof AlternativeSlugRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/changelog'
+  fullPaths: '/' | '/alternative' | '/changelog' | '/alternative/$slug'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/changelog'
-  id: '__root__' | '/' | '/changelog'
+  to: '/' | '/alternative' | '/changelog' | '/alternative/$slug'
+  id: '__root__' | '/' | '/alternative' | '/changelog' | '/alternative_/$slug'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AlternativeRoute: typeof AlternativeRoute
   ChangelogRoute: typeof ChangelogRoute
+  AlternativeSlugRoute: typeof AlternativeSlugRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -58,6 +78,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/alternative': {
+      id: '/alternative'
+      path: '/alternative'
+      fullPath: '/alternative'
+      preLoaderRoute: typeof AlternativeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/changelog': {
       id: '/changelog'
       path: '/changelog'
@@ -65,12 +92,21 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChangelogRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/alternative_/$slug': {
+      id: '/alternative_/$slug'
+      path: '/alternative/$slug'
+      fullPath: '/alternative/$slug'
+      preLoaderRoute: typeof AlternativeSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AlternativeRoute: AlternativeRoute,
   ChangelogRoute: ChangelogRoute,
+  AlternativeSlugRoute: AlternativeSlugRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

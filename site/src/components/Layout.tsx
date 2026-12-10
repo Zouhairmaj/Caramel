@@ -68,6 +68,11 @@ export function SiteFooter() {
             </Link>
           </li>
           <li>
+            <Link to="/alternative" className="hover:text-ink">
+              Alternatives
+            </Link>
+          </li>
+          <li>
             <a href={ISSUES_URL} className="hover:text-ink">
               Report a bug
             </a>
