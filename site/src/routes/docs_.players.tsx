@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import { B, Code, DocLink, DocsLayout, Questions, ExtLink, H1, H2, Lead, P, Step, Steps, docJsonLd } from "../components/docs/Docs";
 import { StatusPill, type PlayerStatus } from "../components/docs/PlayerGuide";
 import { docPage } from "../lib/docs";
@@ -13,17 +13,16 @@ import { ISSUES_URL } from "../lib/site";
 const PATH = "/docs/players";
 const page = docPage(PATH);
 
-const APPS: { name: string; platforms: string; status: PlayerStatus; to?: string }[] = [
-  { name: "Infuse", platforms: "Apple TV, iPhone, iPad, Mac", status: "Tested", to: "/docs/players/infuse" },
-  { name: "Jellyfin for Android TV", platforms: "Android TV, Google TV", status: "Tested", to: "/docs/players/android-tv" },
-  { name: "Wholphin", platforms: "Android TV", status: "Tested", to: "/docs/players/wholphin" },
-  { name: "Web app", platforms: "Any browser", status: "Built in" },
-  { name: "Swiftfin", platforms: "iPhone, iPad, Apple TV", status: "Should work", to: "/docs/players/swiftfin" },
-  { name: "Findroid", platforms: "Android", status: "Should work", to: "/docs/players/findroid" },
-  { name: "Streamyfin", platforms: "iPhone, Android", status: "Should work", to: "/docs/players/streamyfin" },
-  { name: "Kodi", platforms: "Fire TV, Android TV, PC", status: "Should work", to: "/docs/players/kodi" },
-  { name: "Jellyfin for LG TVs", platforms: "LG webOS", status: "Doesn't work", to: "/docs/players/lg" },
-  { name: "Emby apps", platforms: "All", status: "Doesn't work" },
+const APPS: { name: string; icon: string; text: string; status: PlayerStatus; to: string; muted?: boolean }[] = [
+  { name: "Infuse", icon: "infuse", status: "Tested", to: "/docs/players/infuse", text: "Apple TV, iPhone, iPad and Mac. Add Caramel as a Jellyfin media server." },
+  { name: "Jellyfin for Android TV", icon: "jellyfin", status: "Tested", to: "/docs/players/android-tv", text: "The official Jellyfin app on Android TV and Google TV." },
+  { name: "Wholphin", icon: "wholphin", status: "Tested", to: "/docs/players/wholphin", text: "An open-source Jellyfin app for Android TV." },
+  { name: "Web app", icon: "web-app", status: "Built in", to: "/docs/first-launch", text: "Caramel itself, in any browser. Nothing to install." },
+  { name: "Swiftfin", icon: "swiftfin", status: "Should work", to: "/docs/players/swiftfin", text: "The official Jellyfin app for iPhone, iPad and Apple TV." },
+  { name: "Findroid", icon: "findroid", status: "Should work", to: "/docs/players/findroid", text: "A Jellyfin app for Android phones and tablets." },
+  { name: "Streamyfin", icon: "streamyfin", status: "Should work", to: "/docs/players/streamyfin", text: "A Jellyfin app for iPhone, iPad and Android." },
+  { name: "Kodi", icon: "kodi", status: "Should work", to: "/docs/players/kodi", text: "Fire TV, Android TV and PC, with the JellyCon or Jellyfin for Kodi add-on." },
+  { name: "LG TVs", icon: "jellyfin", status: "Doesn't work", to: "/docs/players/lg", muted: true, text: "The Jellyfin app for LG webOS can't open Caramel yet. What to use instead." },
 ];
 
 const faq = [
@@ -79,36 +78,40 @@ function PlayersPage() {
       <Lead>Use the app you already like. Caramel shows up in it as a Jellyfin server.</Lead>
 
       <H2 id="which-apps-work">Which apps work</H2>
-      <table className="mt-3 block w-full">
-        <caption className="sr-only">Apps and their status with Caramel</caption>
-        <thead className="sr-only">
-          <tr>
-            <th scope="col">App</th>
-            <th scope="col">Devices</th>
-            <th scope="col">Status</th>
-          </tr>
-        </thead>
-        <tbody className="block">
-          {APPS.map((a) => (
-            <tr
-              key={a.name}
-              className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-0.5 border-b border-line py-3.5 sm:grid-cols-[220px_1fr_110px] sm:gap-x-5"
+      <ul className="mt-5 grid gap-3 sm:grid-cols-2">
+        {APPS.map((a) => (
+          <li key={a.name}>
+            <Link
+              to={a.to}
+              className="flex h-full items-start gap-4 rounded-[16px] border border-line-2 bg-white p-4 transition-colors hover:border-dot sm:p-5"
             >
-              <th scope="row" className="text-left text-[15px] font-bold text-ink">
-                {a.to ? <DocLink to={a.to}>{a.name}</DocLink> : a.name}
-              </th>
-              <td className="order-3 col-span-2 text-[15px] leading-[1.6] text-body sm:order-none sm:col-span-1">{a.platforms}</td>
-              <td className="flex justify-end">
-                <StatusPill status={a.status} small />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+              <picture className="shrink-0">
+                <source type="image/avif" srcSet={`/img/apps/${a.icon}.avif`} />
+                <img
+                  src={`/img/apps/${a.icon}.webp`}
+                  width={48}
+                  height={48}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className={`h-12 w-12 rounded-[12px] shadow-[0_4px_10px_rgba(20,17,16,0.10)] ${a.muted ? "opacity-70 grayscale" : ""}`}
+                />
+              </picture>
+              <span className="flex min-w-0 flex-col gap-1">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="text-base font-bold text-ink">{a.name}</span>
+                  <StatusPill status={a.status} tiny />
+                </span>
+                <span className="text-sm leading-[1.55] text-body">{a.text}</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
       <P>
         <B>Should work</B>: Caramel answers every call the app makes, read in the app's own code, but nobody has watched a film with it yet.{" "}
         <ExtLink href={ISSUES_URL}>Tell us on GitHub</ExtLink> if it works for you. Which formats each app gets is in{" "}
-        <DocLink to="/docs/formats">Formats and codecs</DocLink>.
+        <DocLink to="/docs/formats">Formats and codecs</DocLink>. Emby apps don't work: Caramel speaks the Jellyfin API only.
       </P>
 
       <H2 id="connect-an-app">Connect an app</H2>
