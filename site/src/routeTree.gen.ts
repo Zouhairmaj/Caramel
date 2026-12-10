@@ -26,7 +26,14 @@ import { Route as DocsInstallMacosRouteImport } from './routes/docs_.install_.ma
 import { Route as DocsInstallSourceRouteImport } from './routes/docs_.install_.source'
 import { Route as DocsInstallSynologyRouteImport } from './routes/docs_.install_.synology'
 import { Route as DocsInstallWindowsRouteImport } from './routes/docs_.install_.windows'
+import { Route as DocsPlayersAndroidTvRouteImport } from './routes/docs_.players_.android-tv'
+import { Route as DocsPlayersFindroidRouteImport } from './routes/docs_.players_.findroid'
+import { Route as DocsPlayersInfuseRouteImport } from './routes/docs_.players_.infuse'
 import { Route as DocsPlayersKodiRouteImport } from './routes/docs_.players_.kodi'
+import { Route as DocsPlayersLgRouteImport } from './routes/docs_.players_.lg'
+import { Route as DocsPlayersStreamyfinRouteImport } from './routes/docs_.players_.streamyfin'
+import { Route as DocsPlayersSwiftfinRouteImport } from './routes/docs_.players_.swiftfin'
+import { Route as DocsPlayersWholphinRouteImport } from './routes/docs_.players_.wholphin'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -113,9 +120,44 @@ const DocsInstallWindowsRoute = DocsInstallWindowsRouteImport.update({
   path: '/docs/install/windows',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsPlayersAndroidTvRoute = DocsPlayersAndroidTvRouteImport.update({
+  id: '/docs_/players_/android-tv',
+  path: '/docs/players/android-tv',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsPlayersFindroidRoute = DocsPlayersFindroidRouteImport.update({
+  id: '/docs_/players_/findroid',
+  path: '/docs/players/findroid',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsPlayersInfuseRoute = DocsPlayersInfuseRouteImport.update({
+  id: '/docs_/players_/infuse',
+  path: '/docs/players/infuse',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DocsPlayersKodiRoute = DocsPlayersKodiRouteImport.update({
   id: '/docs_/players_/kodi',
   path: '/docs/players/kodi',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsPlayersLgRoute = DocsPlayersLgRouteImport.update({
+  id: '/docs_/players_/lg',
+  path: '/docs/players/lg',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsPlayersStreamyfinRoute = DocsPlayersStreamyfinRouteImport.update({
+  id: '/docs_/players_/streamyfin',
+  path: '/docs/players/streamyfin',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsPlayersSwiftfinRoute = DocsPlayersSwiftfinRouteImport.update({
+  id: '/docs_/players_/swiftfin',
+  path: '/docs/players/swiftfin',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsPlayersWholphinRoute = DocsPlayersWholphinRouteImport.update({
+  id: '/docs_/players_/wholphin',
+  path: '/docs/players/wholphin',
   getParentRoute: () => rootRouteImport,
 } as any)
 
@@ -137,7 +179,14 @@ export interface FileRoutesByFullPath {
   '/docs/install/source': typeof DocsInstallSourceRoute
   '/docs/install/synology': typeof DocsInstallSynologyRoute
   '/docs/install/windows': typeof DocsInstallWindowsRoute
+  '/docs/players/android-tv': typeof DocsPlayersAndroidTvRoute
+  '/docs/players/findroid': typeof DocsPlayersFindroidRoute
+  '/docs/players/infuse': typeof DocsPlayersInfuseRoute
   '/docs/players/kodi': typeof DocsPlayersKodiRoute
+  '/docs/players/lg': typeof DocsPlayersLgRoute
+  '/docs/players/streamyfin': typeof DocsPlayersStreamyfinRoute
+  '/docs/players/swiftfin': typeof DocsPlayersSwiftfinRoute
+  '/docs/players/wholphin': typeof DocsPlayersWholphinRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -157,7 +206,14 @@ export interface FileRoutesByTo {
   '/docs/install/source': typeof DocsInstallSourceRoute
   '/docs/install/synology': typeof DocsInstallSynologyRoute
   '/docs/install/windows': typeof DocsInstallWindowsRoute
+  '/docs/players/android-tv': typeof DocsPlayersAndroidTvRoute
+  '/docs/players/findroid': typeof DocsPlayersFindroidRoute
+  '/docs/players/infuse': typeof DocsPlayersInfuseRoute
   '/docs/players/kodi': typeof DocsPlayersKodiRoute
+  '/docs/players/lg': typeof DocsPlayersLgRoute
+  '/docs/players/streamyfin': typeof DocsPlayersStreamyfinRoute
+  '/docs/players/swiftfin': typeof DocsPlayersSwiftfinRoute
+  '/docs/players/wholphin': typeof DocsPlayersWholphinRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -178,7 +234,14 @@ export interface FileRoutesById {
   '/docs_/install_/source': typeof DocsInstallSourceRoute
   '/docs_/install_/synology': typeof DocsInstallSynologyRoute
   '/docs_/install_/windows': typeof DocsInstallWindowsRoute
+  '/docs_/players_/android-tv': typeof DocsPlayersAndroidTvRoute
+  '/docs_/players_/findroid': typeof DocsPlayersFindroidRoute
+  '/docs_/players_/infuse': typeof DocsPlayersInfuseRoute
   '/docs_/players_/kodi': typeof DocsPlayersKodiRoute
+  '/docs_/players_/lg': typeof DocsPlayersLgRoute
+  '/docs_/players_/streamyfin': typeof DocsPlayersStreamyfinRoute
+  '/docs_/players_/swiftfin': typeof DocsPlayersSwiftfinRoute
+  '/docs_/players_/wholphin': typeof DocsPlayersWholphinRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -200,7 +263,14 @@ export interface FileRouteTypes {
     | '/docs/install/source'
     | '/docs/install/synology'
     | '/docs/install/windows'
+    | '/docs/players/android-tv'
+    | '/docs/players/findroid'
+    | '/docs/players/infuse'
     | '/docs/players/kodi'
+    | '/docs/players/lg'
+    | '/docs/players/streamyfin'
+    | '/docs/players/swiftfin'
+    | '/docs/players/wholphin'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -220,7 +290,14 @@ export interface FileRouteTypes {
     | '/docs/install/source'
     | '/docs/install/synology'
     | '/docs/install/windows'
+    | '/docs/players/android-tv'
+    | '/docs/players/findroid'
+    | '/docs/players/infuse'
     | '/docs/players/kodi'
+    | '/docs/players/lg'
+    | '/docs/players/streamyfin'
+    | '/docs/players/swiftfin'
+    | '/docs/players/wholphin'
   id:
     | '__root__'
     | '/'
@@ -240,7 +317,14 @@ export interface FileRouteTypes {
     | '/docs_/install_/source'
     | '/docs_/install_/synology'
     | '/docs_/install_/windows'
+    | '/docs_/players_/android-tv'
+    | '/docs_/players_/findroid'
+    | '/docs_/players_/infuse'
     | '/docs_/players_/kodi'
+    | '/docs_/players_/lg'
+    | '/docs_/players_/streamyfin'
+    | '/docs_/players_/swiftfin'
+    | '/docs_/players_/wholphin'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -261,7 +345,14 @@ export interface RootRouteChildren {
   DocsInstallSourceRoute: typeof DocsInstallSourceRoute
   DocsInstallSynologyRoute: typeof DocsInstallSynologyRoute
   DocsInstallWindowsRoute: typeof DocsInstallWindowsRoute
+  DocsPlayersAndroidTvRoute: typeof DocsPlayersAndroidTvRoute
+  DocsPlayersFindroidRoute: typeof DocsPlayersFindroidRoute
+  DocsPlayersInfuseRoute: typeof DocsPlayersInfuseRoute
   DocsPlayersKodiRoute: typeof DocsPlayersKodiRoute
+  DocsPlayersLgRoute: typeof DocsPlayersLgRoute
+  DocsPlayersStreamyfinRoute: typeof DocsPlayersStreamyfinRoute
+  DocsPlayersSwiftfinRoute: typeof DocsPlayersSwiftfinRoute
+  DocsPlayersWholphinRoute: typeof DocsPlayersWholphinRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -385,11 +476,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DocsInstallWindowsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs_/players_/android-tv': {
+      id: '/docs_/players_/android-tv'
+      path: '/docs/players/android-tv'
+      fullPath: '/docs/players/android-tv'
+      preLoaderRoute: typeof DocsPlayersAndroidTvRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/players_/findroid': {
+      id: '/docs_/players_/findroid'
+      path: '/docs/players/findroid'
+      fullPath: '/docs/players/findroid'
+      preLoaderRoute: typeof DocsPlayersFindroidRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/players_/infuse': {
+      id: '/docs_/players_/infuse'
+      path: '/docs/players/infuse'
+      fullPath: '/docs/players/infuse'
+      preLoaderRoute: typeof DocsPlayersInfuseRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/docs_/players_/kodi': {
       id: '/docs_/players_/kodi'
       path: '/docs/players/kodi'
       fullPath: '/docs/players/kodi'
       preLoaderRoute: typeof DocsPlayersKodiRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/players_/lg': {
+      id: '/docs_/players_/lg'
+      path: '/docs/players/lg'
+      fullPath: '/docs/players/lg'
+      preLoaderRoute: typeof DocsPlayersLgRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/players_/streamyfin': {
+      id: '/docs_/players_/streamyfin'
+      path: '/docs/players/streamyfin'
+      fullPath: '/docs/players/streamyfin'
+      preLoaderRoute: typeof DocsPlayersStreamyfinRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/players_/swiftfin': {
+      id: '/docs_/players_/swiftfin'
+      path: '/docs/players/swiftfin'
+      fullPath: '/docs/players/swiftfin'
+      preLoaderRoute: typeof DocsPlayersSwiftfinRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/players_/wholphin': {
+      id: '/docs_/players_/wholphin'
+      path: '/docs/players/wholphin'
+      fullPath: '/docs/players/wholphin'
+      preLoaderRoute: typeof DocsPlayersWholphinRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -413,7 +553,14 @@ const rootRouteChildren: RootRouteChildren = {
   DocsInstallSourceRoute: DocsInstallSourceRoute,
   DocsInstallSynologyRoute: DocsInstallSynologyRoute,
   DocsInstallWindowsRoute: DocsInstallWindowsRoute,
+  DocsPlayersAndroidTvRoute: DocsPlayersAndroidTvRoute,
+  DocsPlayersFindroidRoute: DocsPlayersFindroidRoute,
+  DocsPlayersInfuseRoute: DocsPlayersInfuseRoute,
   DocsPlayersKodiRoute: DocsPlayersKodiRoute,
+  DocsPlayersLgRoute: DocsPlayersLgRoute,
+  DocsPlayersStreamyfinRoute: DocsPlayersStreamyfinRoute,
+  DocsPlayersSwiftfinRoute: DocsPlayersSwiftfinRoute,
+  DocsPlayersWholphinRoute: DocsPlayersWholphinRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -1,0 +1,144 @@
+import type { ReactNode } from "react";
+import { B, DocLink, DocsLayout, ExtLink, H1, H2, Lead, P, Questions, Step, Steps, Callout, docJsonLd } from "./Docs";
+import { ISSUES_URL } from "../../lib/site";
+
+// One page per player app, all built the same way: status, devices, what you
+// need, the steps with the app's own screen labels, then questions.
+//
+// Facts shared by every page, checked in Caramel's code:
+// - Caramel has no UDP discovery on port 7359, so apps never list it under
+//   "Discovered servers" / "Local servers": the address must be typed.
+// - /QuickConnect/Enabled answers false (jellyfin/system.rs): sign in with a
+//   username and password.
+// - Ports: 8096 on a Mac, 8098 on a Synology NAS (packaging/synology/build-spk.sh).
+
+export type PlayerStatus = "Tested" | "Built in" | "Should work" | "Doesn't work";
+
+const PILL: Record<PlayerStatus, string> = {
+  Tested: "bg-[#e7f3eb] text-ok",
+  "Built in": "bg-[#e7f3eb] text-ok",
+  "Should work": "bg-pill text-tab",
+  "Doesn't work": "bg-[#fce6e3] text-[#b3261e]",
+};
+
+export function StatusPill({ status, small = false }: { status: PlayerStatus; small?: boolean }) {
+  return (
+    <span
+      className={`rounded-full font-bold whitespace-nowrap ${small ? "px-2.5 py-1 text-xs" : "px-[11px] py-[5px] text-[13px]"} ${PILL[status]}`}
+    >
+      {status}
+    </span>
+  );
+}
+
+export interface PlayerStep {
+  title: string;
+  /** Plain text, for the HowTo data in <head>. */
+  text: string;
+  /** What the page shows; the plain text when left out. */
+  body?: ReactNode;
+}
+
+export interface PlayerFaq {
+  question: string;
+  answer: string;
+}
+
+/** JSON-LD for a player page: breadcrumb, HowTo and FAQ. */
+export function playerJsonLd(path: string, howToName: string, steps: PlayerStep[], faq: PlayerFaq[]) {
+  return docJsonLd({
+    path,
+    howTo: { name: howToName, steps: steps.map((s) => ({ name: s.title, text: s.text })) },
+    faq,
+  });
+}
+
+export const QUICK_CONNECT_FAQ: PlayerFaq = {
+  question: "Can I use Quick Connect?",
+  answer: "No. Caramel does not offer Quick Connect. Sign in with your Caramel username and password.",
+};
+
+export function discoveryFaq(listName: string): PlayerFaq {
+  return {
+    question: `Why isn't Caramel under ${listName}?`,
+    answer: "Caramel does not announce itself on the network yet, so apps cannot find it alone. Type its address instead.",
+  };
+}
+
+export function PlayerGuide({
+  path,
+  heading,
+  status,
+  devices,
+  lead,
+  steps,
+  untested = false,
+  children,
+  extraToc = [],
+  faq,
+}: {
+  path: string;
+  heading: string;
+  status: PlayerStatus;
+  devices: string[];
+  lead: ReactNode;
+  steps: PlayerStep[];
+  /** "Should work" apps: ask people to tell us how it goes. */
+  untested?: boolean;
+  /** Extra sections after the steps. */
+  children?: ReactNode;
+  /** Table of contents entries for the extra sections. */
+  extraToc?: { id: string; label: string }[];
+  faq: PlayerFaq[];
+}) {
+  const extra = extraToc;
+  const toc = [
+    { id: "before-you-start", label: "Before you start" },
+    { id: "connect", label: "Connect" },
+    ...extra,
+    { id: "questions", label: "Questions" },
+  ];
+  return (
+    <DocsLayout path={path} toc={toc}>
+      <H1>{heading}</H1>
+      <ul className="mt-4 flex flex-wrap gap-2" aria-label="Status and devices">
+        <li>
+          <StatusPill status={status} />
+        </li>
+        {devices.map((d) => (
+          <li key={d} className="rounded-full bg-pill px-[11px] py-[5px] text-[13px] whitespace-nowrap text-body">
+            {d}
+          </li>
+        ))}
+      </ul>
+      <Lead>{lead}</Lead>
+
+      <H2 id="before-you-start">Before you start</H2>
+      <P>
+        You need the address of the machine that runs Caramel, with its port (<B>8096</B> on a Mac, <B>8098</B> on a Synology NAS), and a
+        Caramel username and password. To give each person their own, see{" "}
+        <DocLink to="/docs/accounts">Accounts for family and friends</DocLink>. Away from home, see{" "}
+        <DocLink to="/docs/remote-access">Remote access</DocLink>.
+      </P>
+
+      <H2 id="connect">Connect</H2>
+      <Steps>
+        {steps.map((s, i) => (
+          <Step key={s.title} n={i + 1} title={s.title}>
+            {s.body ?? s.text}
+          </Step>
+        ))}
+      </Steps>
+      {untested && (
+        <Callout title="Tell us how it goes">
+          If it works, or does not, <ExtLink href={ISSUES_URL}>open an issue on GitHub</ExtLink>. It moves the app to Tested, or tells us
+          what to fix.
+        </Callout>
+      )}
+
+      {children}
+
+      <Questions items={faq} />
+    </DocsLayout>
+  );
+}
