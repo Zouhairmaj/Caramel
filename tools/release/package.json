@@ -1,7 +1,7 @@
 {
   "name": "caramel-release",
   "private": true,
-  "description": "semantic-release pour Caramel : versions bêta (branche beta) et stables (main), voir .releaserc.json.",
+  "description": "semantic-release for Caramel: beta releases (beta branch) and stable releases (main), see .releaserc.json.",
   "engines": {
     "node": "^22.22.2 || >=24.15.0"
   },

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Rapport NON bloquant des règles BeautifulRust pas encore adoptées (CAR-222).
+# NON-blocking report of the BeautifulRust rules not adopted yet (CAR-222).
 #
-# Les règles bloquantes sont dans Cargo.toml ([workspace.lints]) et la CI les vérifie
-# avec `cargo clippy -- -D warnings`. Celles-ci restent visibles ici, comptées par règle
-# et par crate, pour les corriger crate par crate. Quand une règle arrive à 0 dans une
-# crate (ou partout), la passer dans Cargo.toml pour qu'elle devienne bloquante.
+# Blocking rules are in Cargo.toml ([workspace.lints]) and the CI checks them
+# with `cargo clippy -- -D warnings`. These ones stay visible here, counted per rule
+# and per crate, so they can be fixed crate by crate. When a rule reaches 0 in a
+# crate (or everywhere), move it into Cargo.toml so that it becomes blocking.
 #
-# Écartées volontairement (faites pour les bibliothèques publiées, Caramel est une appli) :
+# Left out on purpose (made for published libraries, Caramel is an application):
 # missing_docs, missing_errors_doc, missing_panics_doc, exhaustive_enums,
 # print_stdout, print_stderr.
 #
-# Usage : ./tools/ci/clippy-report.sh [args cargo en plus]   (sort toujours en 0)
+# Usage: ./tools/ci/clippy-report.sh [extra cargo args]   (always exits with 0)
 set -uo pipefail
 
 REPORT_LINTS=(
@@ -18,7 +18,7 @@ REPORT_LINTS=(
   -W missing_debug_implementations
   -W unreachable_pub
   -W rust_2018_idioms
-  # clippy : groupe pedantic, moins le bruit
+  # clippy: pedantic group, minus the noise
   -W clippy::pedantic
   -A clippy::module_name_repetitions
   -A clippy::must_use_candidate
@@ -26,7 +26,7 @@ REPORT_LINTS=(
   -A clippy::enum_glob_use
   -A clippy::missing_errors_doc
   -A clippy::missing_panics_doc
-  # clippy : règles BeautifulRust hors pedantic
+  # clippy: BeautifulRust rules outside pedantic
   -W clippy::unwrap_used
   -W clippy::panic_in_result_fn
   -W clippy::missing_assert_message
@@ -71,11 +71,11 @@ for line in open(sys.argv[1], encoding="utf-8"):
     by_crate[parts[1] if parts[0] == "crates" and len(parts) > 1 else parts[0]] += 1
 
 total = sum(by_lint.values())
-print(f"Règles BeautifulRust non bloquantes : {total} avertissements")
-print("\nPar crate :")
+print(f"Non-blocking BeautifulRust rules: {total} warnings")
+print("\nPer crate:")
 for name, n in by_crate.most_common():
     print(f"  {n:6}  {name}")
-print("\nPar règle :")
+print("\nPer rule:")
 for name, n in by_lint.most_common():
     print(f"  {n:6}  {name}")
 PY

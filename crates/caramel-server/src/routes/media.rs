@@ -779,7 +779,7 @@ fn is_resumable(position_seconds: i64, duration_seconds: i64) -> bool {
 }
 
 /// Batch check of which items the user has finished: movies by `watch_progress.completed`,
-/// series when every episode is completed (same rule as the « déjà vu » badge).
+/// series when every episode is completed (same rule as the "already watched" badge).
 async fn watched_item_ids(
     state: &AppState,
     user_id: Uuid,

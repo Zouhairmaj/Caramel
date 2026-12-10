@@ -55,12 +55,12 @@
   }
 }
 
-/* Autoremplissage du navigateur (Chrome, Safari, Edge…) : le navigateur
-   force un fond bleu clair et un texte noir en !important. On ne peut pas
-   écraser ce fond, alors on retarde indéfiniment sa transition : le champ
-   garde son propre fond (souvent translucide), quel que soit l'état
-   (survol, focus). Le texte et le curseur restent clairs. Hors @layer pour
-   passer devant les utilitaires Tailwind (ex. `transition`). */
+/* Browser autofill (Chrome, Safari, Edge…): the browser forces a light blue
+   background and black text with !important. That background cannot be
+   overridden, so its transition is delayed forever: the field keeps its own
+   background (often translucent), whatever the state (hover, focus). The text
+   and caret stay light. Outside @layer so it wins over the Tailwind
+   utilities (e.g. `transition`). */
 input:-webkit-autofill,
 input:-webkit-autofill:hover,
 input:-webkit-autofill:focus,

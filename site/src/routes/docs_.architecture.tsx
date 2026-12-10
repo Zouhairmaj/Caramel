@@ -82,7 +82,7 @@ function Wire({ label }: { label: string }) {
   );
 }
 
-/** The diagram of Kite's « Schéma »: players, the binary and its parts, what it reads. */
+/** The diagram of Kite's « Schéma » (diagram): players, the binary and its parts, what it reads. */
 function Diagram() {
   return (
     <figure className="mt-[22px]">
