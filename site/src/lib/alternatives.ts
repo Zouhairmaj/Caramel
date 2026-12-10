@@ -302,7 +302,7 @@ export const COMPETITORS: Competitor[] = [
       {
         question: "Which Jellyfin apps work with Caramel?",
         answer:
-          "Infuse, Jellyfin for Android TV and Wholphin are tested. Swiftfin, Findroid and Streamyfin should work. The Jellyfin app for LG TVs doesn't work yet.",
+          "Infuse, Jellyfin for Android TV and Wholphin are tested. Swiftfin, Findroid, Streamyfin and Kodi (JellyCon or Jellyfin for Kodi) should work. The Jellyfin app for LG TVs doesn't work yet.",
       },
       {
         question: "Can I run Caramel and Jellyfin side by side?",
