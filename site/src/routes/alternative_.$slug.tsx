@@ -1,5 +1,4 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
-import { OsProvider } from "../components/Installer";
 import { AltHero, AlsoCompared, CompareTable, Fit, Steps, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
 import { FaqSection, FinalCall, Players } from "../components/Sections";
 import { COMPARED_ON, COMPETITORS, type Competitor } from "../lib/alternatives";
@@ -53,7 +52,6 @@ function ComparisonPage() {
   const slug = Route.useLoaderData();
   const c = COMPETITORS.find((x) => x.slug === slug)!;
   return (
-    <OsProvider>
       <main id="main">
         <AltHero crumb={c.name} pill={`Caramel vs ${c.name}`} h1={c.h1}>
           {c.intro} <strong className="font-bold text-ink">Under 30 MB of RAM at rest.</strong>
@@ -71,6 +69,5 @@ function ComparisonPage() {
         <AlsoCompared current={c.slug} />
         <FinalCall />
       </main>
-    </OsProvider>
   );
 }

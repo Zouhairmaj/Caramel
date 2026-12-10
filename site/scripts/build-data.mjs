@@ -12,6 +12,7 @@
 import { readFile, writeFile, mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DOC_PAGES, DOCS_CHECKED_ON } from "../src/lib/docs.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_FILE = join(ROOT, "src/data/releases.json");
@@ -19,6 +20,7 @@ const LATEST_FILE = join(ROOT, "src/data/latest.json");
 const SITEMAP_FILE = join(ROOT, "public/sitemap.xml");
 // Keep in step with COMPARED_ON in src/lib/alternatives.ts.
 const ALTERNATIVES_CHECKED = "2026-12-10";
+
 const API = "https://api.github.com/repos/Zouhairmaj/caramel/releases?per_page=100";
 const SITE = "https://caramel.video";
 
@@ -130,6 +132,8 @@ function sitemap(lastmod) {
     { loc: `${SITE}/alternative/plex`, priority: "0.8", lastmod: ALTERNATIVES_CHECKED },
     { loc: `${SITE}/alternative/jellyfin`, priority: "0.8", lastmod: ALTERNATIVES_CHECKED },
     { loc: `${SITE}/alternative/emby`, priority: "0.8", lastmod: ALTERNATIVES_CHECKED },
+    // Documentation (CAR-218): when the pages were last checked against the code.
+    ...DOC_PAGES.map((p) => ({ loc: `${SITE}${p.path}`, priority: p.path.startsWith("/docs/install") ? "0.9" : "0.7", lastmod: DOCS_CHECKED_ON })),
   ];
   const body = urls
     .map(

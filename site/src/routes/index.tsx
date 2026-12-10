@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { Installer, OsProvider } from "../components/Installer";
+import { InstallButton } from "../components/InstallButton";
 import LATEST_STABLE from "../data/latest.json";
 import { seo } from "../lib/seo";
 import { FAQ, FEATURES, GITHUB_URL, SITE_URL } from "../lib/site";
@@ -44,7 +44,8 @@ const jsonLd = {
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
       screenshot: `${SITE_URL}/img/caramel-home-1600.webp`,
       image: `${SITE_URL}/og/caramel.png`,
-      downloadUrl: `${SITE_URL}/#install`,
+      downloadUrl: `${SITE_URL}/docs/install`,
+      installUrl: `${SITE_URL}/docs/install`,
       releaseNotes: `${SITE_URL}/changelog`,
       codeRepository: GITHUB_URL,
       programmingLanguage: "Rust",
@@ -69,8 +70,7 @@ export const Route = createFileRoute("/")({
 
 function HomePage() {
   return (
-    <OsProvider>
-      <main id="main">
+    <main id="main">
         <Hero />
         <Footprint />
         <Players />
@@ -78,8 +78,7 @@ function HomePage() {
         <Install />
         <FaqSection id="faq" title="Questions people ask." items={FAQ} />
         <FinalCall />
-      </main>
-    </OsProvider>
+    </main>
   );
 }
 
@@ -103,8 +102,9 @@ function Hero() {
         Caramel plays your films and shows at full quality. Dolby Vision, HDR10+ and Atmos arrive intact, nothing is re-encoded unless
         it must be. <strong className="font-bold text-ink">Under 30 MB of RAM at rest.</strong> No cloud account.
       </p>
-      <div className="mt-10 w-full">
-        <Installer variant="dark" />
+      <div className="mt-10 flex flex-col items-center gap-3.5">
+        <InstallButton />
+        <p className="text-center text-sm text-muted">Step-by-step guide for macOS and Synology. Windows and Linux coming soon.</p>
       </div>
 
       <figure className="mt-14 mb-20 w-full max-w-[1200px] overflow-hidden rounded-xl bg-ink shadow-[0_40px_80px_rgba(20,17,16,0.18),0_0_0_1px_rgba(20,17,16,0.08)] sm:mt-[72px] sm:mb-[120px] sm:rounded-2xl">
@@ -162,11 +162,13 @@ function Features() {
 function Install() {
   return (
     <section id="install" aria-labelledby="install-title" className="flex flex-col items-center border-t border-line bg-soft px-5 py-20 sm:px-10 sm:py-28 xl:px-[120px]">
-      <SectionHead id="install-title" eyebrow="Install" title="One line, then open your browser.">
-        Copy the line for your machine. On first launch you pick your folders and Caramel fetches the posters.
+      <SectionHead id="install-title" eyebrow="Install" title="On your Mac or your NAS.">
+        One line in Terminal on a Mac, a package source on a Synology NAS. On first launch you pick your folders and Caramel fetches the
+        posters.
       </SectionHead>
-      <div className="mt-11 w-full max-w-[640px]">
-        <Installer variant="light" showNote />
+      <div className="mt-10 flex flex-col items-center gap-3.5">
+        <InstallButton label="Open the install guide" dark />
+        <p className="text-center text-sm text-muted">macOS 12 or later · Synology DSM 7 · Windows and Linux coming soon</p>
       </div>
     </section>
   );
