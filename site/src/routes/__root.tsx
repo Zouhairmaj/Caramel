@@ -1,6 +1,8 @@
 import { HeadContent, Link, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import { useEffect } from "react";
 import appCss from "../styles/app.css?url";
 import { SiteFooter, SiteNav } from "../components/Layout";
+import { registerWebMcpTools } from "../lib/webmcp";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -21,12 +23,17 @@ export const Route = createRootRoute({
       { rel: "manifest", href: "/site.webmanifest" },
       { rel: "alternate", type: "application/atom+xml", title: "Caramel releases", href: "https://github.com/Zouhairmaj/caramel/releases.atom" },
     ],
+    // Ahrefs Web Analytics (asked by Zouhair, 10/12/2026): visits of this
+    // site only. The Caramel server itself still sends nothing anywhere.
+    scripts: [{ src: "https://analytics.ahrefs.com/analytics.js", "data-key": "LFxAU68PWiboM0MVnYEFnw", async: true }],
   }),
   component: RootDocument,
   notFoundComponent: NotFound,
 });
 
 function RootDocument() {
+  // Tools for AI agents in the visitor's browser (WebMCP), when it has them.
+  useEffect(() => registerWebMcpTools(), []);
   return (
     <html lang="en">
       <head>
