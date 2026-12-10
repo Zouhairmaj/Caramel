@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { B, Callout, Code, H2 } from "../components/docs/Docs";
-import { PlayerGuide, discoveryFaq, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
+import { CHAPTERS_FAQ, PlayerGuide, QUICK_CONNECT_FAQ, discoveryFaq, playerJsonLd, type PlayerStep } from "../components/docs/PlayerGuide";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
@@ -37,8 +37,8 @@ const STEPS: PlayerStep[] = [
     text: "On Please sign in, enter your Caramel username and password, then Sign in.",
     body: (
       <>
-        On <B>Please sign in</B>, enter your Caramel <B>Username</B> and <B>Password</B>, then <B>Sign in</B>. <B>Use Quick Connect</B>{" "}
-        does not work with Caramel.
+        On <B>Please sign in</B>, enter your Caramel <B>Username</B> and <B>Password</B>, then <B>Sign in</B>. Or choose{" "}
+        <B>Use Quick Connect</B> and approve the code from the Jellyfin app on your phone.
       </>
     ),
   },
@@ -50,6 +50,8 @@ const FAQ = [
     answer: "Yes. Caramel speaks the Jellyfin API. We test this app on an Android TV.",
   },
   discoveryFaq("Discovered servers"),
+  QUICK_CONNECT_FAQ,
+  CHAPTERS_FAQ,
 ];
 
 export const Route = createFileRoute("/docs_/players_/android-tv")({

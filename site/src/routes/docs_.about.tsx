@@ -6,7 +6,8 @@ import { seo } from "../lib/seo";
 // Kite frame « Docs — What is Caramel ». Checked against README.md (« What
 // Caramel does today », « Not there yet »), docs/FEATURES.md and the code of
 // alpha: LibraryKind is Movies / Shows only (caramel-core models.rs), the
-// Jellyfin API refuses favorites, Quick Connect and the WebSocket
+// Jellyfin API refuses favorites and the WebSocket (Quick Connect works since
+// CAR-128)
 // (jellyfin/mod.rs). Plex 4 GB and Jellyfin 8 GB: their own requirement pages,
 // as on the /alternative pages.
 
@@ -58,7 +59,7 @@ const NOT_YET = [
   "Ready-made builds for macOS and Synology only. Linux, Windows and Docker are coming; today they build from source.",
   "Remote access is not built in: use a reverse proxy or Tailscale.",
   "No subtitle download, no Trakt, no import from Plex or Jellyfin.",
-  "In the Jellyfin API: no favorites, no Quick Connect, no live updates (WebSocket).",
+  "In the Jellyfin API: no favorites, no live updates (WebSocket).",
 ];
 
 function AboutPage() {

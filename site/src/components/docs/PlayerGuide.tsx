@@ -10,8 +10,14 @@ import { ISSUES_URL, SITE_URL } from "../../lib/site";
 //   7359, crates/caramel-server/src/discovery.rs, CAR-223), the one used by the
 //   Jellyfin SDKs (Kotlin, Swift) and Streamyfin. Only on the same home network:
 //   not through a VPN, another subnet or a Docker bridge.
-// - /QuickConnect/Enabled answers false (jellyfin/system.rs): sign in with a
-//   username and password.
+// - Quick Connect works (jellyfin/quick_connect.rs, CAR-128): 6-digit code,
+//   valid 10 minutes, approved from another Jellyfin app already signed in
+//   (Swiftfin LocalUserSettingsView › Quick Connect, Streamyfin settings
+//   « Authorize Quick Connect »). Caramel's web app has no screen for it yet
+//   (CAR-228).
+// - Chapters and trickplay thumbnails are sent in the Jellyfin item
+//   (jellyfin/trickplay.rs, CAR-226), checked against Jellyfin 12.4 in CI.
+//   Not tried in each app on a device.
 // - Ports: 8096 on a Mac, 8098 on a Synology NAS (packaging/synology/build-spk.sh).
 
 export type PlayerStatus = "Tested" | "Built in" | "Should work" | "Doesn't work";
@@ -56,8 +62,15 @@ export function playerJsonLd(path: string, howToName: string, steps: PlayerStep[
 }
 
 export const QUICK_CONNECT_FAQ: PlayerFaq = {
-  question: "Can I use Quick Connect?",
-  answer: "No. Caramel does not offer Quick Connect. Sign in with your Caramel username and password.",
+  question: "Can I sign in with Quick Connect?",
+  answer:
+    "Yes. The app shows a 6-digit code. Within 10 minutes, enter it in a Jellyfin app already signed in to Caramel: in Swiftfin, Settings, your user, Quick Connect; in Streamyfin, Settings, Authorize Quick Connect. Caramel's web app cannot approve a code yet.",
+};
+
+export const CHAPTERS_FAQ: PlayerFaq = {
+  question: "Do I get chapters and preview thumbnails?",
+  answer:
+    "Yes, in apps that show them. Caramel sends a film's chapters and the small pictures shown above the seek bar. The pictures are made the first time the film is opened, so on a small NAS they can take a while to appear.",
 };
 
 export function discoveryFaq(listName: string): PlayerFaq {
