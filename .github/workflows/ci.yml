@@ -56,12 +56,13 @@ jobs:
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             case "$f" in
-              site/*|.github/workflows/ci.yml) site=true ;;
+              site/*) site=true ;;
             esac
             case "$f" in
               # Never reach the Rust build or its tests (web/ is not built in CI:
-              # build.rs writes a placeholder web/dist).
-              .github/workflows/ci.yml) ;;  # this file: always run Rust
+              # build.rs writes a placeholder web/dist). Workflow files included:
+              # editing CI alone does not rebuild anything (run a job by hand from
+              # the Actions tab if a workflow change needs checking).
               site/*|web/*|docs/*|release-notes/*|.claude/*|tools/ci/*|tools/release/*|assets/readme/*|.github/*|.coderabbit.yaml|.releaserc.json)
                 echo "  skip  $f"; continue ;;
               */*) ;;
