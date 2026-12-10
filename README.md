@@ -11,6 +11,12 @@
   <a href="https://caramel.video"><img src="https://img.shields.io/badge/website-caramel.video-E25B13" alt="Website: caramel.video"></a>
 </p>
 
+<p align="center">
+  <img src="assets/readme/home.webp" alt="Caramel home screen with a library of open movies from the Blender Studio" width="100%">
+</p>
+
+<p align="center">Demo library: open movies by the Blender Studio (CC BY).</p>
+
 # Caramel
 
 **Your private cinema. Engineered in Rust.**
