@@ -1,14 +1,89 @@
 @import "tailwindcss";
 
+/* Fonts are self-hosted (latin subset) and preloaded in __root.tsx: no request to Google. */
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("/fonts/plus-jakarta-sans-latin.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin.woff2") format("woff2");
+}
+
+/* Fallback metrics close to Plus Jakarta Sans, so the swap does not shift the layout. */
+@font-face {
+  font-family: "Jakarta Fallback";
+  src: local("Arial");
+  size-adjust: 104%;
+  ascent-override: 98%;
+  descent-override: 21%;
+  line-gap-override: 0%;
+}
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Jakarta Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Colours of the Kite page « Site simple ». Small orange text and grey text are a
+     shade darker than the mock-up so they pass WCAG AA contrast on white. */
+  --color-ink: #141110;
+  --color-ink-2: #1e1a18;
+  --color-body: #5e534c;
+  --color-text: #3a302a;
+  --color-nav: #4a3f39;
+  --color-muted: #75685f;
+  --color-tab: #6b5d55;
+  --color-line: #f0ece6;
+  --color-line-2: #ede7df;
+  --color-soft: #fbf9f6;
+  --color-pill: #f0eae2;
+  --color-chip: #f3eee8;
+  --color-dot: #c9beb5;
+  --color-caramel: #e25b13;
+  --color-caramel-strong: #c24e0e;
+  --color-caramel-text: #b84a0c;
+  --color-cream: #faf5ec;
+  --color-ok: #1f7a44;
+  --color-ok-bg: #e6f4ec;
+}
+
 @layer base {
-  html,
-  body {
-    background-color: #141110;
-    color: #faf5ec;
-    font-family:
-      "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI",
-      Roboto, Helvetica, Arial, sans-serif;
+  html {
+    background-color: #ffffff;
+    color: var(--color-ink);
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scroll-behavior: smooth;
+    scroll-padding-top: 24px;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+
+  ::selection {
+    background: rgb(226 91 19 / 0.22);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-caramel-strong);
+    outline-offset: 2px;
+  }
+}
+
+@utility eyebrow {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-caramel-text);
 }

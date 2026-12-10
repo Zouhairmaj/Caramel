@@ -7,7 +7,17 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   plugins: [
     cloudflare({ viteEnvironment: { name: "ssr" } }),
-    tanstackStart(),
+    tanstackStart({
+      // Every page is rendered to static HTML at build time (SEO, speed). The
+      // Worker still answers /install, /synology and anything not prerendered.
+      prerender: {
+        enabled: true,
+        crawlLinks: true,
+        autoSubfolderIndex: false,
+        failOnError: true,
+      },
+      pages: [{ path: "/" }, { path: "/changelog" }],
+    }),
     tailwindcss(),
     viteReact(),
   ],
