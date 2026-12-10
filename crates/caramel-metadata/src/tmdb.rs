@@ -639,9 +639,12 @@ impl TmdbClient {
         }
         let mut guard = self.last_request.lock().await;
         if let Some(prev) = *guard {
-            let elapsed = prev.elapsed();
-            if elapsed < self.config.min_request_interval {
-                sleep(self.config.min_request_interval - elapsed).await;
+            let wait = self
+                .config
+                .min_request_interval
+                .saturating_sub(prev.elapsed());
+            if !wait.is_zero() {
+                sleep(wait).await;
             }
         }
         *guard = Some(Instant::now());

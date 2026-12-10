@@ -786,7 +786,10 @@ mod tests {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test helper: one argument per expected field reads best at the call site"
+    )]
     fn assert_episode(
         input: &str,
         show_title: &str,

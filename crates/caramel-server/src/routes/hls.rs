@@ -379,7 +379,10 @@ pub(crate) fn parse_segment_index(segment: &str) -> ApiResult<u32> {
         .map_err(|_| ApiError::bad_request(format!("invalid HLS segment index '{segment}'")))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared by the HLS and Jellyfin routes, each passing its own request options"
+)]
 pub(crate) async fn resolve_or_open_session(
     state: &AppState,
     id: Uuid,

@@ -223,7 +223,7 @@ mod tests {
         let mut forced = track(file, 3, TrackKind::Subtitle, Some("fre"));
         forced.is_forced = true;
         let full = track(file, 4, TrackKind::Subtitle, Some("fre"));
-        let tracks = vec![en, fr.clone(), forced.clone(), full.clone()];
+        let tracks = vec![en, fr.clone(), forced, full];
 
         let prefs = SeriesTrackPrefs {
             audio_language: Some("fre".to_owned()),

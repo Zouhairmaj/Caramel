@@ -503,7 +503,7 @@ mod tests {
             watching: vec![(l.get("Watching"), resume()), (w2.clone(), resume())],
             recent: vec![],
             top_rated: l.items.clone(),
-            genres: l.genres.clone(),
+            genres: l.genres,
             taste: vec!["drama".into()],
             seed: 5,
         });

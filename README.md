@@ -150,11 +150,15 @@ caramel/
 ./tools/agent-build.sh check
 ./tools/agent-build.sh test
 
+# Lint: blocking rules (same as CI), then the non-blocking BeautifulRust report
+./tools/agent-build.sh clippy
+./tools/ci/clippy-report.sh
+
 # Run the server locally
 cargo run -p caramel-server
 ```
 
-See [`CLAUDE.md`](CLAUDE.md) for the branch rules (`alpha` → `beta` → `main`) and [`REVIEW.md`](REVIEW.md) for reviews.
+See [`CLAUDE.md`](CLAUDE.md) for the branch rules (`alpha` → `beta` → `main`) and the Rust lint rules, and [`REVIEW.md`](REVIEW.md) for reviews.
 
 ## License
 

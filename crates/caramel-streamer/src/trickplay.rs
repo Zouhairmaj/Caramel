@@ -671,7 +671,10 @@ fn read_sample(planes: &YuvPlanes, plane_idx: usize, idx: usize) -> f32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plane buffers, strides and sizes of one frame, passed as is to the pixel loop"
+)]
 fn convert_sdr(
     frame: &DecodedYuvFrame,
     w: usize,
@@ -772,7 +775,10 @@ fn linear_to_srgb_u8(linear: f32) -> u8 {
     (srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plane buffers, strides and sizes of one frame, passed as is to the pixel loop"
+)]
 fn convert_hdr10_pq_to_srgb(
     frame: &DecodedYuvFrame,
     w: usize,
