@@ -594,6 +594,11 @@ pub async fn home_featured(
             .collect();
         let ids: Vec<Uuid> = resumable.iter().map(|p| p.media_item_id).collect();
         let mut items_by_id = state.db.get_media_items(&ids).await?;
+        let episodes: Vec<&MediaItem> = items_by_id
+            .values()
+            .filter(|item| item.kind == MediaKind::Episode)
+            .collect();
+        let series_of = top_level_parents(&state, &episodes).await?;
         for progress in resumable {
             // Only the last one gets a slide; a small margin covers titles without art.
             if watching.len() >= 3 {
@@ -613,8 +618,8 @@ pub async fn home_featured(
             match item.kind {
                 MediaKind::Movie | MediaKind::Series => watching.push((item, resume(None))),
                 MediaKind::Episode => {
-                    if let Some(series) = top_level_parent(&state, &item).await? {
-                        watching.push((series, resume(Some(&item))));
+                    if let Some(series) = series_of.get(&item.id) {
+                        watching.push((series.clone(), resume(Some(&item))));
                     }
                 }
                 MediaKind::Season => {}
@@ -726,22 +731,42 @@ pub async fn home_discover(
     Ok(Json(out))
 }
 
-/// Walk an episode (or season) up to its series.
-async fn top_level_parent(state: &AppState, item: &MediaItem) -> ApiResult<Option<MediaItem>> {
-    let mut current = item.clone();
-    for _ in 0..3 {
-        if matches!(current.kind, MediaKind::Movie | MediaKind::Series) {
-            return Ok(Some(current));
+/// Walk episodes (or seasons) up to their series, keyed by the id of the item walked.
+async fn top_level_parents(
+    state: &AppState,
+    items: &[&MediaItem],
+) -> ApiResult<HashMap<Uuid, MediaItem>> {
+    // One lookup per level (season, then series) for all the items at once, never one per
+    // item: an episode climbs at most two levels to its series.
+    let mut known: HashMap<Uuid, MediaItem> = HashMap::new();
+    let mut wanted: Vec<Uuid> = items.iter().filter_map(|item| item.parent_id).collect();
+    for _ in 0..2 {
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted.retain(|id| !known.contains_key(id));
+        if wanted.is_empty() {
+            break;
         }
-        let Some(parent_id) = current.parent_id else {
-            return Ok(None);
-        };
-        let Some(parent) = state.db.get_media_item(parent_id).await? else {
-            return Ok(None);
-        };
-        current = parent;
+        let found = state.db.get_media_items(&wanted).await?;
+        wanted = found.values().filter_map(|item| item.parent_id).collect();
+        known.extend(found);
     }
-    Ok(None)
+
+    let mut out = HashMap::with_capacity(items.len());
+    for item in items {
+        let mut current: &MediaItem = item;
+        for _ in 0..3 {
+            if matches!(current.kind, MediaKind::Movie | MediaKind::Series) {
+                out.insert(item.id, current.clone());
+                break;
+            }
+            match current.parent_id.and_then(|id| known.get(&id)) {
+                Some(parent) => current = parent,
+                None => break,
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A title counts as being watched between 2 % and 94 % of a known duration.
