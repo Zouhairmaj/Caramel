@@ -19,6 +19,9 @@ print("\n## JavaScript packages of the embedded web app\n")
 print("Production dependencies of `web/`, bundled into the binary. Their license texts are in each package (linked).\n")
 for license in sorted(data):
     for pkg in sorted(data[license], key=lambda p: p["name"]):
+        # Replaced by an empty module in web/vite.config.ts: not shipped (GPL-3.0).
+        if pkg["name"] == "rvfc-polyfill":
+            continue
         versions = ", ".join(pkg.get("versions") or [])
         home = pkg.get("homepage") or ("https://www.npmjs.com/package/" + pkg["name"])
         name = pkg["name"]
