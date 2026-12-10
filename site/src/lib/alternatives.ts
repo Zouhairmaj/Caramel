@@ -104,7 +104,7 @@ export const COMPETITORS: Competitor[] = [
         rows: [
           { label: "Video sent untouched", caramel: "Yes. Rewrapped for your device in Rust, without FFmpeg.", other: "Yes. Direct Play and Direct Stream." },
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No. Asked for on the Plex forum since 2024." },
-          { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes. Turned into Dolby Vision 8.1 for LG, Sony and Apple TV.", other: "No. Falls back to HDR10." },
+          { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
           { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, with Plex Pass." },
           { label: "HDR to SDR", caramel: "Not yet.", other: "Yes, with Plex Pass." },
         ],
@@ -232,7 +232,7 @@ export const COMPETITORS: Competitor[] = [
         rows: [
           { label: "Video sent untouched", caramel: "Yes. Rewrapped for your device in Rust.", other: "Yes. FFmpeg rewraps it when needed." },
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No profile conversion." },
-          { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes. Turned into Dolby Vision 8.1 for LG, Sony and Apple TV.", other: "No. Falls back to HDR10." },
+          { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
           { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, free: Intel, NVIDIA, AMD, Apple and Rockchip." },
           { label: "HDR to SDR", caramel: "Not yet.", other: "Yes, free." },
         ],
