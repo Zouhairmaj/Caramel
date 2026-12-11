@@ -11,7 +11,8 @@
 //! 1. `Sec-Fetch-Site` (sent by browsers to HTTPS and localhost servers) says where the
 //!    request comes from: only `same-origin` and `none` (typed address, bookmark) pass.
 //! 2. Without it, a request with no `Origin` is not a browser write (apps, scripts): passes.
-//! 3. An `Origin` that names this server (`Host`, or `X-Forwarded-Host` behind a proxy) passes.
+//! 3. An `Origin` that names this server (`Host`, or `X-Forwarded-Host` behind a proxy) with
+//!    the scheme it is served on (`http`, or `X-Forwarded-Proto` behind a proxy) passes.
 //! 4. Otherwise the write must be `Content-Type: application/json`, which Caramel's web app
 //!    always sends and an HTML form cannot. A script on another origin can, but the browser
 //!    then withholds the cookie (CORS without credentials).
@@ -75,10 +76,16 @@ fn is_forged_browser_write(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(ORIGIN) else {
         return false;
     };
+    // Caramel itself listens on plain HTTP; only a proxy in front of it can make the page
+    // HTTPS, and says so. A page on `https://host` is another origin than `http://host`.
+    let served_scheme = header(headers, "x-forwarded-proto")
+        .and_then(|v| v.split(',').next())
+        .map_or("http", str::trim);
     let origin_authority = origin
         .to_str()
         .ok()
         .and_then(|o| o.split_once("://"))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(served_scheme))
         .map(|(_, rest)| rest.trim_end_matches('/'));
     let names_this_server = |name: Option<&str>| matches!((name, origin_authority), (Some(n), Some(o)) if n.eq_ignore_ascii_case(o));
     if names_this_server(header(headers, HOST.as_str()))
@@ -129,6 +136,12 @@ mod tests {
             ("origin", "https://caramel.example.com"),
             ("sec-fetch-site", "same-origin"),
         ])));
+        // HTTPS proxy and a browser without Sec-Fetch-Site: the proxy names the scheme.
+        assert!(!is_forged_browser_write(&headers(&[
+            ("host", "caramel.example.com"),
+            ("origin", "https://caramel.example.com"),
+            ("x-forwarded-proto", "https"),
+        ])));
         // Plain-HTTP proxy that rewrites Host: forwarded name, or the app's JSON content type.
         assert!(!is_forged_browser_write(&headers(&[
             ("host", "127.0.0.1:8096"),
@@ -154,6 +167,11 @@ mod tests {
         assert!(is_forged_browser_write(&headers(&[
             ("host", "nas.lan:8096"),
             ("origin", "https://evil.example"),
+        ])));
+        // Same host and port over HTTPS while Caramel is served over plain HTTP: another origin.
+        assert!(is_forged_browser_write(&headers(&[
+            ("host", "nas.lan"),
+            ("origin", "https://nas.lan"),
         ])));
         // The browser says so itself, whatever the rest claims.
         for site in ["cross-site", "same-site"] {
