@@ -83,6 +83,16 @@ jobs:
       # Release tag to attach the files to (set by the Release workflow).
       RELEASE_TAG: ${{ inputs.tag || '' }}
     steps:
+      # The provenance attestation names the commit the run started on: a release build
+      # must start on its tag (release.yml does), not on a branch with the tag as input.
+      - name: Started on the release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+            echo "::error::Start this workflow on the tag: Run workflow > Use workflow from > Tags > $RELEASE_TAG (now: $GITHUB_REF)."
+            exit 1
+          fi
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.tag || github.ref }}
@@ -198,6 +208,8 @@ jobs:
     name: One-line Linux install (test)
     needs: build-spk
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -258,6 +270,9 @@ jobs:
           done
           curl -fsS http://127.0.0.1:18096/ >/dev/null
           echo "image answers on port 8096"
+          # /tmp must be writable by any user (`--user` runs): sticky, mode 1777.
+          docker export caramel-test | tar -tvf - | grep -E ' tmp/?$' | tee /dev/stderr | grep -q '^drwxrwxrwt'
+          echo "/tmp is drwxrwxrwt"
       - name: Tags
         id: tags
         run: |
@@ -272,18 +287,25 @@ jobs:
           echo "Image tags: $TAGS (published: $PUBLISH)"
       - name: Log in to ghcr.io
         if: env.PUBLISH == 'true'
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
       - name: Build both architectures (and push on a published release)
         id: build
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          REVISION: ${{ github.sha }}
+          SOURCE: https://github.com/${{ github.repository }}
         run: |
           ARGS=()
-          IFS=',' read -ra TAG_LIST <<< "${{ steps.tags.outputs.tags }}"
+          IFS=',' read -ra TAG_LIST <<< "$TAGS"
           for t in "${TAG_LIST[@]}"; do ARGS+=(-t "$t"); done
           if [ "$PUBLISH" = "true" ]; then OUT=(--push); else OUT=(--output type=cacheonly); fi
           docker buildx build --platform linux/amd64,linux/arm64 \
-            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.source=$SOURCE" \
             --label "org.opencontainers.image.version=${RELEASE_TAG:-dev}" \
-            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.revision=$REVISION" \
             --label "org.opencontainers.image.licenses=MIT" \
             --metadata-file "$RUNNER_TEMP/metadata.json" \
             "${ARGS[@]}" "${OUT[@]}" "$RUNNER_TEMP/docker"

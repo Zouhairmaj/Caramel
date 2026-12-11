@@ -93,9 +93,14 @@ jobs:
     steps:
       - name: Start the package builds on the tag
         run: |
+          FAILED=0
           for wf in build-spk.yml build-macos.yml; do
-            gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"
-            echo "Started $wf on $TAG"
+            if gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"; then
+              echo "Started $wf on $TAG"
+            else
+              echo "::error::Could not start $wf on $TAG"
+              FAILED=1
+            fi
           done
           {
             echo "### Package builds started on \`$TAG\`"
@@ -103,3 +108,4 @@ jobs:
             echo "- [Build Synology SPK, Linux and Docker](https://github.com/$GITHUB_REPOSITORY/actions/workflows/build-spk.yml)"
             echo "- [Build macOS app](https://github.com/$GITHUB_REPOSITORY/actions/workflows/build-macos.yml)"
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$FAILED"

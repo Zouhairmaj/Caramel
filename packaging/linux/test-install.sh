@@ -30,12 +30,12 @@ cat >"$WORK/www/releases/latest" <<JSON
   "prerelease": false,
   "assets": [
     {
-      "name": "$FILE",
-      "browser_download_url": "http://127.0.0.1:$PORT/dl/$FILE"
-    },
-    {
       "name": "$FILE.sha256",
       "browser_download_url": "http://127.0.0.1:$PORT/dl/$FILE.sha256"
+    },
+    {
+      "name": "$FILE",
+      "browser_download_url": "http://127.0.0.1:$PORT/dl/$FILE"
     }
   ]
 }
@@ -87,5 +87,10 @@ curl -fsS "http://127.0.0.1:$APP_PORT/" >/dev/null || { cat "$WORK/server.log"; 
 echo "ok: the installed Caramel answers on port $APP_PORT"
 
 # 4. Running it again updates in place (same version here).
+kill "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
+APP_PID=""
 run_installer >/dev/null
+"$BIN" --version >/dev/null || { echo "FAIL: binary broken after the second run" >&2; exit 1; }
+[ ! -e "$WORK/home/.local/bin/.caramel.new" ] || { echo "FAIL: temporary copy left behind" >&2; exit 1; }
 echo "ok: second run replaces the binary"

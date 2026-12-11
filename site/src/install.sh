@@ -96,10 +96,12 @@ print_logo() {
 # --- Linux (CAR-176) ---------------------------------------------------------------
 
 # First download URL in a GitHub releases JSON (one release or a list, newest first)
-# whose name ends with $1. No JSON tool is needed: GitHub writes one URL per field.
+# whose name ends with $1 (so never its `.sha256`). No JSON tool is needed: GitHub writes
+# one URL per field.
 first_asset_url() {
   grep -o '"browser_download_url": *"[^"]*"' "$2" | sed 's/.*"\(https*:[^"]*\)"$/\1/' |
-    grep -F -- "$1" | head -n 1
+    awk -v s="$1" 'length($0) >= length(s) && substr($0, length($0) - length(s) + 1) == s' |
+    head -n 1
 }
 
 sha256_of() {
@@ -127,8 +129,8 @@ write_unit() {
       echo "ProtectSystem=full"
       echo "PrivateTmp=true"
     fi
-    echo "Environment=CARAMEL_DATA_DIR=$3"
-    echo "ExecStart=$2"
+    echo "Environment=\"CARAMEL_DATA_DIR=$3\""
+    echo "ExecStart=\"$2\""
     echo "Restart=on-failure"
     echo "RestartSec=5"
     echo ""
@@ -152,7 +154,8 @@ install_linux() {
   SUFFIX="-linux-$ARCH.tar.gz"
 
   TMP="$(mktemp -d "${TMPDIR:-/tmp}/caramel-install.XXXXXX")"
-  trap 'rm -rf "$TMP"' EXIT INT TERM
+  trap 'rm -rf "$TMP"' EXIT
+  trap 'exit 130' INT TERM
 
   # stable: newest stable release with a Linux download, else the newest beta that has one.
   # beta:   newest release with a Linux download, stable or beta.
@@ -207,7 +210,7 @@ install_linux() {
       fi
     fi
     mkdir -p "$DATA_DIR"
-    chown "$RUN_AS" "$DATA_DIR" 2>/dev/null || true
+    chown -R "$RUN_AS" "$DATA_DIR" 2>/dev/null || true
   else
     BIN_DIR="${CARAMEL_INSTALL_DIR:-$HOME/.local/bin}"
     DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/caramel"

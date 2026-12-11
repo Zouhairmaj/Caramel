@@ -38,6 +38,16 @@ jobs:
       # Free space required on the Mac before building (GB). Two release targets take ~5-10 GB.
       MIN_FREE_GB: ${{ vars.CARAMEL_MACOS_BUILD_MIN_FREE_GB || '10' }}
     steps:
+      # The provenance attestation names the commit the run started on: a release build
+      # must start on its tag (release.yml does), not on a branch with the tag as input.
+      - name: Started on the release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+            echo "::error::Start this workflow on the tag: Run workflow > Use workflow from > Tags > $RELEASE_TAG (now: $GITHUB_REF)."
+            exit 1
+          fi
+
       # --- Self-hosted only: refuse to start on a full disk, keep every file under one folder.
       - name: Check free disk space (self-hosted)
         if: runner.environment == 'self-hosted'
