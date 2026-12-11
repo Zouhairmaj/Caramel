@@ -15,7 +15,8 @@ ARG TARGETARCH
 
 # HTTPS needs the system's certificate authorities (rustls reads this file on Linux).
 COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --chmod=1777 tmp/ /tmp/
+# /tmp, mode 1777 (sticky, writable by any `--user`): ADD unpacks a local tar with its modes.
+ADD rootfs.tar /
 COPY --chmod=0755 ${TARGETARCH}/caramel /usr/local/bin/caramel
 
 # Database, artwork cache and settings live in /config: keep it in a volume.
