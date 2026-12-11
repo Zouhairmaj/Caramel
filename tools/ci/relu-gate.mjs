@@ -116,7 +116,7 @@ async function main() {
     all(`/pulls/${number}/files`),
   ]);
   const notes = [
-    ...comments.map((c) => ({ body: c.body, association: c.author_association, login: c.user?.login, at: c.updated_at })),
+    ...comments.map((c) => ({ body: c.body, association: c.author_association, login: c.user?.login, at: c.created_at })),
     ...reviews
       .filter((r) => r.state !== "DISMISSED")
       .map((r) => ({ body: r.body, association: r.author_association, login: r.user?.login, at: r.submitted_at })),

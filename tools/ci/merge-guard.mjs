@@ -71,7 +71,10 @@ if (prJson.mergeable === "CONFLICTING") {
 const headShort = prJson.headRefOid.slice(0, 7);
 // The review skill posts the `Relu:` as a PR review (relu.yml reacts to reviews), so
 // review bodies count as much as plain comments.
-const comments = [...(prJson.comments || []), ...(prJson.reviews || [])];
+const comments = [
+  ...(prJson.comments || []),
+  ...(prJson.reviews || []).filter((r) => r.state !== "DISMISSED"),
+];
 const hasLocalReview = comments.some(
   (c) =>
     typeof c.body === "string" &&
