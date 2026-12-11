@@ -48,7 +48,7 @@ impl Format {
         }
     }
 
-    #[expect(
+    #[allow(
         clippy::cast_possible_truncation,
         reason = "samples are in [-1, 1], scaled to the integer range of their format"
     )]

@@ -286,7 +286,7 @@ async fn add_file(db: &Database, item: &MediaItem, path: &Path) {
     .expect("file");
 }
 
-struct Library2 {
+struct TmdbFixture {
     db: Database,
     library: Library,
     data_dir: PathBuf,
@@ -298,7 +298,7 @@ struct Library2 {
 
 /// A library with Interstellar (2014) and Andor (season 1, two episodes), and a server
 /// with its own TMDB key.
-async fn library_with_titles() -> Library2 {
+async fn library_with_titles() -> TmdbFixture {
     let root = TempDir::new().expect("library dir");
     let data = TempDir::new().expect("data dir");
     let data_dir = data.path().to_path_buf();
@@ -345,7 +345,7 @@ async fn library_with_titles() -> Library2 {
         .await;
         episodes.push(episode);
     }
-    Library2 {
+    TmdbFixture {
         db,
         library,
         data_dir,
@@ -357,7 +357,7 @@ async fn library_with_titles() -> Library2 {
 }
 
 /// The router of a server on this library's data folder, and a signed-in owner's token.
-async fn server(lib: &Library2) -> (Router, String) {
+async fn server(lib: &TmdbFixture) -> (Router, String) {
     // Made at run time: a password written in the source is reported by CodeQL, which
     // scans the unit tests under `src/`.
     let password = {
