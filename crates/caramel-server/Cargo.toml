@@ -77,6 +77,9 @@ winresource = "0.1.34"
 http-body-util.workspace = true
 tempfile.workspace = true
 tower.workspace = true
+# Fake GitHub over HTTPS for the update tests (CAR-277). Already compiled into the binary
+# (TLS of reqwest), only the test server side is new.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 
 [lints]
 workspace = true
