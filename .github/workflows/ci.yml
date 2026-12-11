@@ -286,3 +286,21 @@ jobs:
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/jellyfin-compat.md" ]; then cat "$RUNNER_TEMP/jellyfin-compat.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+  # Single required check for the alpha ruleset (GitHub auto-merge). Green when every job
+  # above passed or was skipped by the `changes` filter; red if one failed or was cancelled.
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [changes, site, web, rust, rust-os, msrv, docs, deny, jellyfin-compat]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the results of the other jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) echo "::error::A CI job ended with: $r"; exit 1 ;; esac
+          done
