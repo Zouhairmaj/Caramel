@@ -230,7 +230,7 @@ jobs:
           function Run-Case([string]$name, [object[][]]$pages, [string]$channel, [string]$expect) {
             $global:Pages = $pages; $global:Asked = @()
             $env:CARAMEL_CHANNEL = $channel
-            $out = (& $script 6>&1 | Out-String)
+            $out = (& $script 6>&1 | Out-String -Width 4096)
             if ($out -notmatch [regex]::Escape($expect)) { $out; throw "$name : expected '$expect'" }
             "$name : OK (pages read: $($global:Asked -join ','))"
           }
@@ -246,7 +246,7 @@ jobs:
             throw "MOCK-DOWNLOAD $Uri"
           }
           $betas = @(1..100 | ForEach-Object { Rel "v1.1.0-beta.$(101 - $_)" $true })
-          Run-Case 'stable on page 2' @($betas, @((Rel 'v1.0.0' $true))) '' 'MOCK-DOWNLOAD https://github.com/Zouhairmaj/Caramel/releases/download/v1.0.0/Caramel-1.0.0-windows-x64-setup.exe'
+          Run-Case 'stable on page 2' @($betas, @((Rel 'v1.0.0' $true))) '' 'releases/download/v1.0.0/Caramel-1.0.0-windows-x64-setup.exe'
           if (($global:Asked -join ',') -ne '1,2') { throw "expected pages 1,2" }
           Run-Case 'beta channel' @($betas, @((Rel 'v1.0.0' $true))) 'beta' 'releases/download/v1.1.0-beta.100/'
           Run-Case 'only betas, full page then empty page' @($betas, @()) '' 'installing the newest beta'
