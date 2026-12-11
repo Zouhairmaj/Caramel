@@ -249,6 +249,18 @@ fn check_failures(inner: &Inner, user: Uuid) -> Result<(), AuthorizeError> {
     Ok(())
 }
 
+impl QuickConnect {
+    /// How long `user` still waits before entering codes again (`None`: not paused).
+    pub fn retry_after(&self, user: Uuid) -> Option<Duration> {
+        let inner = self.lock();
+        inner
+            .failures
+            .get(&user)
+            .filter(|(count, _)| *count >= MAX_FAILURES)
+            .map(|(_, first)| FAILURE_WINDOW.saturating_sub(first.elapsed()))
+    }
+}
+
 /// One more unknown code entered by `user`.
 fn note_failure(inner: &mut Inner, user: Uuid) {
     let entry = inner.failures.entry(user).or_insert((0, Instant::now()));
@@ -504,6 +516,20 @@ mod tests {
             qc.redeem(&other.secret),
             Some(member),
             "signs in as the target"
+        );
+    }
+
+    #[test]
+    fn retry_after_counts_down_from_the_first_wrong_code() {
+        let qc = QuickConnect::default();
+        let user = Uuid::new_v4();
+        assert_eq!(qc.retry_after(user), None);
+        for _ in 0..MAX_FAILURES {
+            let _ = qc.find(user, "000000");
+        }
+        let left = qc.retry_after(user).expect("paused after 5 wrong codes");
+        assert!(
+            left <= FAILURE_WINDOW && left > FAILURE_WINDOW.saturating_sub(Duration::from_secs(60))
         );
     }
 

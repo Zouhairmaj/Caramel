@@ -76,7 +76,7 @@ mod tests {
             "/Applications/Caramel.app/Contents/MacOS/caramel"
         )));
         assert!(is_inside_app_bundle(Path::new(
-            "/Users/z/Downloads/Caramel.APP/Contents/MacOS/caramel"
+            "/Users/me/Downloads/Caramel.APP/Contents/MacOS/caramel"
         )));
         assert!(!is_inside_app_bundle(Path::new("/usr/local/bin/caramel")));
         assert!(!is_inside_app_bundle(Path::new(
@@ -90,14 +90,14 @@ mod tests {
 
     #[test]
     fn builds_standard_macos_folders() {
-        let d = defaults_for_home(Path::new("/Users/zou"));
+        let d = defaults_for_home(Path::new("/Users/me"));
         assert_eq!(
             d.data_dir,
-            PathBuf::from("/Users/zou/Library/Application Support/Caramel")
+            PathBuf::from("/Users/me/Library/Application Support/Caramel")
         );
         assert_eq!(
             d.log_file,
-            PathBuf::from("/Users/zou/Library/Logs/Caramel/caramel.log")
+            PathBuf::from("/Users/me/Library/Logs/Caramel/caramel.log")
         );
     }
 }

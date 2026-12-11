@@ -8,7 +8,7 @@
 #
 #   docker run -d --name caramel -p 8096:8096 \
 #     -v caramel-config:/config -v /path/to/movies:/media/movies:ro \
-#     ghcr.io/zouhairmaj/caramel:latest
+#     ghcr.io/zouhairmaj/caramel:beta
 FROM scratch
 
 ARG TARGETARCH

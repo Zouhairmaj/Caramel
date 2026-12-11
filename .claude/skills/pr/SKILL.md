@@ -13,6 +13,7 @@ metadata:
 >
 > - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
 > - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
+> - Add a `Skills:` line at the end of **Evidence** that names the mandatory skills used for this change (`CLAUDE.md` §3, rule 11). `GLOSSARY.md` does not exist here: use the words of `README.md` and `docs/`.
 
 Use this template for writing the PR body:
 

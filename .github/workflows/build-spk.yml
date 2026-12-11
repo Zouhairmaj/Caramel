@@ -28,6 +28,7 @@ on:
       - "site/src/install.sh"
       - ".github/workflows/build-spk.yml"
       - ".github/workflows/release-checksums.yml"
+      - "tools/release/newest-release.py"
 
 permissions:
   contents: write
@@ -273,16 +274,30 @@ jobs:
           # /tmp must be writable by any user (`--user` runs): sticky, mode 1777.
           docker export caramel-test | tar -tvf - | grep -E ' tmp/?$' | tee /dev/stderr | grep -q '^drwxrwxrwt'
           echo "/tmp is drwxrwxrwt"
+      # The tag-picking script from this workflow's own commit: an older release tag
+      # rebuilt by hand may predate it.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-src
+          sparse-checkout: tools/release
+          persist-credentials: false
       - name: Tags
         id: tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION="${RELEASE_TAG#v}"
           TAGS="$IMAGE:${VERSION:-dev}"
-          case "$VERSION" in
-            "") ;;
-            *-*) TAGS="$TAGS,$IMAGE:beta" ;;
-            *) TAGS="$TAGS,$IMAGE:latest,$IMAGE:beta" ;;
-          esac
+          if [ -n "$VERSION" ]; then
+            # `beta` follows the newest release (stable or beta), `latest` the newest stable.
+            # An older release rebuilt by hand (v0.4.0 after v0.4.1) keeps only its own tag.
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name' \
+              >"$RUNNER_TEMP/release-tags.txt"
+            MOVE="$(python3 workflow-src/tools/release/newest-release.py "$RELEASE_TAG" <"$RUNNER_TEMP/release-tags.txt")"
+            case "$MOVE" in *beta*) TAGS="$TAGS,$IMAGE:beta" ;; esac
+            case "$MOVE" in *latest*) TAGS="$TAGS,$IMAGE:latest" ;; esac
+          fi
           echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
           echo "Image tags: $TAGS (published: $PUBLISH)"
       - name: Log in to ghcr.io
@@ -320,9 +335,10 @@ jobs:
           push-to-registry: true
 
   # SHA256SUMS lists the .spk and Linux files, also after a re-run on the same tag (CAR-250).
+  # Also when one architecture failed: the files that did upload still get their sums.
   checksums:
     needs: build-spk
-    if: inputs.tag != ''
+    if: ${{ !cancelled() && inputs.tag != '' }}
     permissions:
       contents: write
     uses: ./.github/workflows/release-checksums.yml

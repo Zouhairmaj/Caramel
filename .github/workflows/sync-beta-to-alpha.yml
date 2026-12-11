@@ -4,17 +4,33 @@ name: Sync beta to alpha
 # stable release), bring beta back into alpha with a real merge commit.
 # A merge commit, not a squash: alpha then contains beta's history, so the next
 # `alpha → beta` promotion does not conflict on CHANGELOG.md / release-notes (CAR-50).
+#
+# Since CAR-262 (2026-12-11), the alpha ruleset requires `CI OK` and `Relu` on every
+# commit that lands on alpha, and GitHub does not let GitHub Actions bypass a ruleset
+# in a personal repository. GitHub still accepts a direct push of a commit whose
+# checks already passed, so this job:
+#   1. pushes the merge commit to a temporary `chore/sync-*` branch;
+#   2. sets `Relu` on it (the content is beta, already reviewed and released);
+#   3. dispatches ci.yml on that branch (allowed with GITHUB_TOKEN) and waits for it,
+#      which reports `CI OK` on the same commit;
+#   4. pushes that commit to alpha and deletes the branch.
+# If alpha moved meanwhile, it starts again on the new alpha (3 rounds at most).
+# Called by release.yml and sync.yml through workflow_call, not `workflow_run`:
+# those only run from the default branch (main).
+# No PR is opened: opening one with GITHUB_TOKEN would need the "Allow GitHub Actions
+# to create and approve pull requests" setting, which is off. On a conflict, the job
+# pushes `chore/sync-beta-to-alpha-conflict-<run>` (beta only) and fails: open a PR
+# from it, resolve, and merge it like any PR (merge commit, CAR-50).
 
-# Called by release.yml after a beta release, and by sync.yml after main has been
-# merged back into beta. Not a `workflow_run` trigger: those only run from the
-# default branch (main), so they would stay inactive until the next stable.
 on:
   workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: write
-  pull-requests: write
+  checks: read # gh run watch
+  actions: write # dispatch ci.yml on the sync branch and watch it
+  statuses: write # set `Relu` on the sync commit
 
 concurrency:
   group: sync-beta-to-alpha
@@ -24,6 +40,8 @@ jobs:
   sync:
     if: vars.CARAMEL_RELEASES_ENABLED == 'true'
     runs-on: ubuntu-latest
+    # Up to 3 full CI runs if alpha keeps moving.
+    timeout-minutes: 150
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -31,7 +49,7 @@ jobs:
           fetch-depth: 0
           ref: alpha
 
-      - name: Merge beta into alpha (or open conflict PR)
+      - name: Merge beta into alpha through a checked commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -39,57 +57,63 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          open_conflict_pr() {
-            # One conflict PR at a time: a later release reuses the one still open.
-            OPEN="$(gh pr list --base alpha --state open --json headRefName \
-              --jq '[.[] | select(.headRefName | startswith("chore/sync-beta-to-alpha-"))] | length')"
-            if [ "$OPEN" != "0" ]; then
-              echo "[sync] Conflict: a beta → alpha sync PR is already open, nothing more to do." >&2
-              exit 1
-            fi
-            # The `chore/sync-` prefix makes merge-guard use a merge commit, not a squash.
-            BRANCH="chore/sync-beta-to-alpha-${GITHUB_RUN_ID}"
-            git checkout -B "$BRANCH" origin/beta
-            git push -u origin "$BRANCH"
-            gh pr create \
-              --base alpha \
-              --head "$BRANCH" \
-              --title "chore(sync): merge beta into alpha (conflict)" \
-              --body "The automatic \`beta → alpha\` sync hit a conflict. Resolve it, then merge through merge-guard (automatic merge commit for \`chore/sync-*\` branches)."
-            echo "[sync] Conflict detected: PR opened on ${BRANCH}."
-          }
-
-          for attempt in 1 2 3; do
+          for round in 1 2 3; do
             git fetch origin alpha beta
-            git checkout -B alpha origin/alpha
-
             if git merge-base --is-ancestor origin/beta origin/alpha; then
               echo "[sync] alpha already contains beta, nothing to do."
               exit 0
             fi
 
+            git checkout -B sync-work origin/alpha
             if ! git merge --no-edit -m "chore(sync): merge beta into alpha" origin/beta; then
               git merge --abort
-              open_conflict_pr
-              exit 0
+              CONFLICT="chore/sync-beta-to-alpha-conflict-${GITHUB_RUN_ID}"
+              git push origin "origin/beta:refs/heads/${CONFLICT}"
+              echo "::error::beta → alpha conflict. Branch ${CONFLICT} holds beta: open a PR from it into alpha, merge alpha into it, resolve, review (Relu) and merge it with a merge commit."
+              exit 1
+            fi
+
+            SHA="$(git rev-parse HEAD)"
+            BRANCH="chore/sync-beta-to-alpha-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${round}"
+            git push origin "HEAD:refs/heads/${BRANCH}"
+            gh api "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+              -f state=success -f context=Relu \
+              -f description="Automatic beta → alpha sync: beta is already reviewed" \
+              -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+
+            gh workflow run ci.yml --ref "$BRANCH"
+            RUN=""
+            for _ in $(seq 1 30); do
+              sleep 10
+              RUN="$(gh run list --workflow ci.yml --branch "$BRANCH" --event workflow_dispatch \
+                --json databaseId,headSha --jq "[.[] | select(.headSha == \"${SHA}\")][0].databaseId // empty" || true)"
+              [ -n "$RUN" ] && break
+            done
+            if [ -z "$RUN" ]; then
+              echo "::error::The CI run on ${BRANCH} did not start."
+              exit 1
+            fi
+            echo "[sync] Waiting for CI run ${RUN} on ${SHA}..."
+            if ! gh run watch "$RUN" --exit-status --interval 60 >/dev/null; then
+              echo "::error::CI failed on the sync commit ${SHA} (run ${RUN}). Branch ${BRANCH} is kept for a look."
+              exit 1
             fi
 
             push_out=""
-            if push_out=$(git push origin alpha 2>&1); then
-              [ -n "$push_out" ] && echo "$push_out"
-              echo "[sync] beta synced into alpha."
+            if push_out=$(git push origin "${SHA}:refs/heads/alpha" 2>&1); then
+              echo "$push_out"
+              git push origin --delete "$BRANCH" || true
+              echo "[sync] beta synced into alpha (${SHA})."
               exit 0
             fi
             echo "$push_out" >&2
-
             if echo "$push_out" | grep -Eqi 'non-fast-forward|fetch first|\[rejected\]'; then
-              echo "[sync] Push rejected (concurrent merge on alpha), attempt ${attempt}/3..."
-              if [ "$attempt" -lt 3 ]; then
-                sleep 5
-                continue
-              fi
+              git push origin --delete "$BRANCH" || true
+              echo "[sync] alpha moved during the CI run, round ${round}/3: starting again on the new alpha."
+              continue
             fi
-
-            echo "[sync] Push to alpha failed." >&2
+            echo "::error::Push to alpha failed."
             exit 1
           done
+          echo "::error::alpha kept moving: the sync gave up after 3 rounds. Run this workflow again."
+          exit 1

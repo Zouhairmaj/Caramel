@@ -120,7 +120,7 @@ async fn fixture() -> Fixture {
     let data_dir = TempDir::new().expect("data dir");
     let library_dir = TempDir::new().expect("library dir");
 
-    db.create_user("zouhair", "Zouhair", PASSWORD, UserRole::Admin)
+    db.create_user("owner", "Owner", PASSWORD, UserRole::Admin)
         .await
         .expect("create user");
     let root = library_dir.path().to_string_lossy().into_owned();
@@ -240,7 +240,7 @@ async fn sign_in(app: &Router) -> (String, String) {
                 r#"MediaBrowser Client="Infuse", Device="Apple TV", DeviceId="abc", Version="8.0""#,
             )
             .body(Body::from(
-                json!({"Username": "zouhair", "Pw": PASSWORD}).to_string(),
+                json!({"Username": "owner", "Pw": PASSWORD}).to_string(),
             ))
             .unwrap(),
     )
@@ -264,7 +264,7 @@ async fn discovery_and_sign_in() {
         &fx.app,
         Request::builder()
             .uri("/system/info/PUBLIC")
-            .header(header::HOST, "192.168.31.70:8098")
+            .header(header::HOST, "192.168.1.70:8098")
             .body(Body::empty())
             .unwrap(),
     )
@@ -272,7 +272,7 @@ async fn discovery_and_sign_in() {
     assert_eq!(status, StatusCode::OK);
     let info: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(info["ProductName"], "Jellyfin Server");
-    assert_eq!(info["LocalAddress"], "http://192.168.31.70:8098");
+    assert_eq!(info["LocalAddress"], "http://192.168.1.70:8098");
     assert_eq!(info["Id"].as_str().unwrap().len(), 32);
 
     // Wrong password is refused.
@@ -283,7 +283,7 @@ async fn discovery_and_sign_in() {
             .uri("/Users/AuthenticateByName")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                json!({"Username": "zouhair", "Pw": "nope"}).to_string(),
+                json!({"Username": "owner", "Pw": "nope"}).to_string(),
             ))
             .unwrap(),
     )
@@ -300,7 +300,7 @@ async fn discovery_and_sign_in() {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
                 json!({
-                    "Username": "Zouhair",
+                    "Username": "Owner",
                     "Password": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
                     "Pw": PASSWORD,
                 })
@@ -339,7 +339,7 @@ async fn discovery_and_sign_in() {
         assert_eq!(status, StatusCode::OK);
         let me: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(me["Id"], user_id.as_str());
-        assert_eq!(me["Name"], "Zouhair");
+        assert_eq!(me["Name"], "Owner");
     }
 
     let user = get_json(&fx.app, &format!("/Users/{user_id}"), &token).await;

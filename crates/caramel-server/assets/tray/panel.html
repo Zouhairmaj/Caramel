@@ -352,8 +352,8 @@
       }
       h.push(header(s, mac, head));
 
-      // Update card (Kite « Alertes », cadre E). Windows has no installer yet: « Download »
-      // opens the release page.
+      // Update card (Kite « Alertes », cadre E). Windows does not install updates itself yet
+      // (CAR-258): « Download » opens the release page.
       const u = s.update;
       if (u && !offline) {
         const failed = u.stage === 'failed';

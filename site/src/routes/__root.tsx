@@ -23,7 +23,7 @@ export const Route = createRootRoute({
       { rel: "manifest", href: "/site.webmanifest" },
       { rel: "alternate", type: "application/atom+xml", title: "Caramel releases", href: "https://github.com/Zouhairmaj/caramel/releases.atom" },
     ],
-    // Ahrefs Web Analytics (asked by Zouhair, 10/12/2026): visits of this
+    // Ahrefs Web Analytics: visits of this
     // site only. The Caramel server itself still sends nothing anywhere.
     scripts: [{ src: "https://analytics.ahrefs.com/analytics.js", "data-key": "LFxAU68PWiboM0MVnYEFnw", async: true }],
   }),

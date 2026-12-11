@@ -195,7 +195,7 @@ async fn full_server_e2e_flow() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "super-secret-password",
                         "libraryName": "Cinema 4K",
                         "libraryType": "movie",
@@ -228,7 +228,7 @@ async fn full_server_e2e_flow() {
         .expect("library id")
         .to_owned();
     assert_eq!(onboard_json["onboarding_required"], json!(false));
-    assert_eq!(onboard_json["user"]["username"], json!("zouhair"));
+    assert_eq!(onboard_json["user"]["username"], json!("owner"));
 
     // Second onboarding attempt must be rejected with 409 Conflict.
     let res = app
@@ -550,7 +550,7 @@ async fn full_server_e2e_flow() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let me_json = read_json(res.into_body()).await;
-    assert_eq!(me_json["user"]["username"], json!("zouhair"));
+    assert_eq!(me_json["user"]["username"], json!("owner"));
 
     let res = app
         .clone()
@@ -582,7 +582,7 @@ async fn full_server_e2e_flow() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "new-secure-password"
                     })
                     .to_string(),
@@ -693,7 +693,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "super-secret-password",
                         "libraryName": "Cinema 4K",
                         "libraryType": "movie",
@@ -1231,7 +1231,7 @@ async fn series_page_describes_its_episode_files() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "super-secret-password",
                         "libraryName": "TV Shows",
                         "libraryType": "shows",
@@ -1340,7 +1340,7 @@ async fn library_scan_finishes_when_the_client_goes_away() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "super-secret-password",
                         "libraryName": "Torrent NAS",
                         "libraryType": "movie",

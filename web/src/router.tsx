@@ -352,4 +352,9 @@ declare module '@tanstack/react-router' {
   interface Register {
     router: typeof router;
   }
+  interface HistoryState {
+    /** Set by the account menu's « Quick Connect »: each click is a new navigation, so
+     *  Settings opens the Account pane again even when the URL is unchanged. */
+    quickConnectAt?: number;
+  }
 }

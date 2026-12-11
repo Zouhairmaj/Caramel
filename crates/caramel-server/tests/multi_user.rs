@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 const ADMIN_PASSWORD: &str = "admin-password-1";
-const MEMBER_PASSWORD: &str = "maman-password-1";
+const MEMBER_PASSWORD: &str = "nora-password-1";
 
 async fn send(
     app: &Router,
@@ -99,8 +99,8 @@ async fn jellyfin_get(app: &Router, uri: &str, token: &str) -> (StatusCode, Valu
 async fn setup() -> (Router, Uuid) {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     db.create_user(
-        "zouhair",
-        "Zouhair",
+        "owner",
+        "Owner",
         ADMIN_PASSWORD,
         caramel_core::UserRole::Admin,
     )
@@ -143,7 +143,7 @@ async fn setup() -> (Router, Uuid) {
 #[tokio::test]
 async fn admin_manages_accounts_and_members_cannot() {
     let (app, _) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
 
     // Create a member (default role), display name kept.
     let (status, body) = send(
@@ -151,12 +151,12 @@ async fn admin_manages_accounts_and_members_cannot() {
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "maman", "displayName": "Maman", "password": MEMBER_PASSWORD })),
+        Some(json!({ "username": "nora", "displayName": "Nora", "password": MEMBER_PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["role"], "member");
-    assert_eq!(body["display_name"], "Maman");
+    assert_eq!(body["display_name"], "Nora");
     assert!(body.get("password_hash").is_none());
     let member_id = body["id"].as_str().unwrap().to_owned();
 
@@ -166,7 +166,7 @@ async fn admin_manages_accounts_and_members_cannot() {
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "MAMAN", "password": MEMBER_PASSWORD })),
+        Some(json!({ "username": "NORA", "password": MEMBER_PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -175,7 +175,7 @@ async fn admin_manages_accounts_and_members_cannot() {
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "papa", "password": "short" })),
+        Some(json!({ "username": "leo", "password": "short" })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -197,10 +197,10 @@ async fn admin_manages_accounts_and_members_cannot() {
         .iter()
         .map(|u| u["username"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["zouhair", "maman"]);
+    assert_eq!(names, ["owner", "nora"]);
 
     // A member can browse but not administer.
-    let member = token_for(&app, "maman", MEMBER_PASSWORD).await;
+    let member = token_for(&app, "nora", MEMBER_PASSWORD).await;
     let (status, _) = send(&app, Method::GET, "/api/v1/media", Some(&member), None).await;
     assert_eq!(status, StatusCode::OK);
     for (method, uri, body) in [
@@ -223,7 +223,7 @@ async fn admin_manages_accounts_and_members_cannot() {
 
     // The status endpoint describes the signed-in user, and nobody to strangers.
     let (_, status_json) = send(&app, Method::GET, "/api/v1/status", Some(&member), None).await;
-    assert_eq!(status_json["account"]["username"], "maman");
+    assert_eq!(status_json["account"]["username"], "nora");
     assert_eq!(status_json["account"]["role"], "Member");
     let (_, status_json) = send(&app, Method::GET, "/api/v1/status", None, None).await;
     assert_eq!(status_json["account"]["username"], "");
@@ -299,17 +299,17 @@ async fn library_is_private_without_a_session() {
 #[tokio::test]
 async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
     let (app, movie) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
     let (status, _) = send(
         &app,
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "maman", "password": MEMBER_PASSWORD })),
+        Some(json!({ "username": "nora", "password": MEMBER_PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let member = token_for(&app, "maman", MEMBER_PASSWORD).await;
+    let member = token_for(&app, "nora", MEMBER_PASSWORD).await;
 
     // The member watches half the film in the web player.
     let (status, _) = send(
@@ -329,11 +329,11 @@ async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
 
     // Infuse: the member signs in as a non-admin and sees the same resume point;
     // the admin's Infuse session does not.
-    let (status, signed) = jellyfin_sign_in(&app, "maman", MEMBER_PASSWORD).await;
+    let (status, signed) = jellyfin_sign_in(&app, "nora", MEMBER_PASSWORD).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(signed["User"]["Policy"]["IsAdministrator"], false);
     let member_jf = signed["AccessToken"].as_str().unwrap().to_owned();
-    let (_, admin_signed) = jellyfin_sign_in(&app, "zouhair", ADMIN_PASSWORD).await;
+    let (_, admin_signed) = jellyfin_sign_in(&app, "owner", ADMIN_PASSWORD).await;
     let admin_jf = admin_signed["AccessToken"].as_str().unwrap().to_owned();
 
     let item = movie.simple();
@@ -349,24 +349,24 @@ async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
     // /Users lists only the caller, never the other accounts.
     let (_, users) = jellyfin_get(&app, "/Users", &member_jf).await;
     assert_eq!(users.as_array().map(Vec::len), Some(1));
-    assert_eq!(users[0]["Name"], "maman");
+    assert_eq!(users[0]["Name"], "nora");
 }
 
 #[tokio::test]
 async fn password_changes_end_old_sessions() {
     let (app, _) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
     let (_, created) = send(
         &app,
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "maman", "password": MEMBER_PASSWORD })),
+        Some(json!({ "username": "nora", "password": MEMBER_PASSWORD })),
     )
     .await;
     let member_id = created["id"].as_str().unwrap().to_owned();
-    let web = token_for(&app, "maman", MEMBER_PASSWORD).await;
-    let (_, signed) = jellyfin_sign_in(&app, "maman", MEMBER_PASSWORD).await;
+    let web = token_for(&app, "nora", MEMBER_PASSWORD).await;
+    let (_, signed) = jellyfin_sign_in(&app, "nora", MEMBER_PASSWORD).await;
     let tv = signed["AccessToken"].as_str().unwrap().to_owned();
 
     // Admin resets the forgotten password: the web and TV sessions both end.
@@ -375,7 +375,7 @@ async fn password_changes_end_old_sessions() {
         Method::PUT,
         &format!("/api/v1/users/{member_id}/password"),
         Some(&admin),
-        Some(json!({ "password": "new-maman-password" })),
+        Some(json!({ "password": "new-nora-password" })),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -383,9 +383,9 @@ async fn password_changes_end_old_sessions() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = jellyfin_get(&app, "/Users/Me", &tv).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = login(&app, "maman", MEMBER_PASSWORD).await;
+    let (status, _) = login(&app, "nora", MEMBER_PASSWORD).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let web = token_for(&app, "maman", "new-maman-password").await;
+    let web = token_for(&app, "nora", "new-nora-password").await;
 
     // Changing one's own password keeps this browser signed in (new cookie), ends the rest.
     let request = Request::builder()
@@ -394,7 +394,7 @@ async fn password_changes_end_old_sessions() {
         .header(header::AUTHORIZATION, format!("Bearer {web}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            json!({ "currentPassword": "new-maman-password", "nextPassword": "third-password" })
+            json!({ "currentPassword": "new-nora-password", "nextPassword": "third-password" })
                 .to_string(),
         ))
         .unwrap();
@@ -427,13 +427,13 @@ async fn password_changes_end_old_sessions() {
 async fn repeated_wrong_passwords_are_slowed_down() {
     let (app, _) = setup().await;
     for _ in 0..caramel_server::login_limit::MAX_FAILURES {
-        let (status, _) = login(&app, "zouhair", "wrong-password").await;
+        let (status, _) = login(&app, "owner", "wrong-password").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
     // Even the right password is refused for a while, on the web and on Jellyfin.
-    let (status, body) = login(&app, "zouhair", ADMIN_PASSWORD).await;
+    let (status, body) = login(&app, "owner", ADMIN_PASSWORD).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    let (status, _) = jellyfin_sign_in(&app, "Zouhair", ADMIN_PASSWORD).await;
+    let (status, _) = jellyfin_sign_in(&app, "Owner", ADMIN_PASSWORD).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     // Other accounts are unaffected (requests in tests have no client IP).
     let (status, _) = login(&app, "someone", "whatever-password").await;
@@ -444,8 +444,8 @@ async fn repeated_wrong_passwords_are_slowed_down() {
 async fn sign_ins_get_a_quick_503_when_password_checks_are_saturated() {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     db.create_user(
-        "zouhair",
-        "Zouhair",
+        "owner",
+        "Owner",
         ADMIN_PASSWORD,
         caramel_core::UserRole::Admin,
     )
@@ -459,15 +459,15 @@ async fn sign_ins_get_a_quick_503_when_password_checks_are_saturated() {
     busy.password_checks.close();
     let busy_app = build_router(busy);
     for _ in 0..caramel_server::login_limit::MAX_FAILURES * 2 {
-        let (status, body) = login(&busy_app, "zouhair", "wrong-password").await;
+        let (status, body) = login(&busy_app, "owner", "wrong-password").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-        let (status, _) = jellyfin_sign_in(&busy_app, "zouhair", "wrong-password").await;
+        let (status, _) = jellyfin_sign_in(&busy_app, "owner", "wrong-password").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     // Refused attempts were never checked, so they do not count toward the lock
     // (the limiter is shared between both states).
-    let (status, body) = login(&build_router(state), "zouhair", ADMIN_PASSWORD).await;
+    let (status, body) = login(&build_router(state), "owner", ADMIN_PASSWORD).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 

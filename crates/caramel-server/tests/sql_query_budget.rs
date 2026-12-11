@@ -261,7 +261,7 @@ async fn library(n: usize) -> Library {
         .await
         .expect("in-memory database");
     let admin = db
-        .create_user("zouhair", "Zouhair", PASSWORD, UserRole::Admin)
+        .create_user("owner", "Owner", PASSWORD, UserRole::Admin)
         .await
         .expect("admin");
     let films = db

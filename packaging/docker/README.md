@@ -10,9 +10,9 @@ repository variable `CARAMEL_DOCKER_PUBLISH` is `true`.
 
 | Tag | Points to |
 | :-- | :-- |
-| `latest` | newest stable release |
+| `latest` | newest stable release (none has the image yet: use `beta`) |
 | `beta` | newest release, beta or stable |
-| `0.4.0`, `0.4.0-beta.4`… | that version |
+| `0.4.0-beta.5`, `0.4.0`… | that version (first image: `0.4.0-beta.5`) |
 
 ## Run
 
@@ -22,7 +22,7 @@ docker run -d --name caramel --restart unless-stopped \
   -v caramel-config:/config \
   -v /path/to/movies:/media/movies:ro \
   -v /path/to/shows:/media/shows:ro \
-  ghcr.io/zouhairmaj/caramel:latest
+  ghcr.io/zouhairmaj/caramel:beta
 ```
 
 Then open `http://<machine>:8096` and add `/media/movies` and `/media/shows` as libraries.
@@ -31,7 +31,7 @@ Then open `http://<machine>:8096` and add `/media/movies` and `/media/shows` as 
 # compose.yaml
 services:
   caramel:
-    image: ghcr.io/zouhairmaj/caramel:latest
+    image: ghcr.io/zouhairmaj/caramel:beta
     restart: unless-stopped
     ports:
       - "8096:8096"

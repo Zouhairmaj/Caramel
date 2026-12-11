@@ -50,6 +50,7 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 | `truehd` | `0.8.1` | Pure Rust Dolby TrueHD decoder, checked 2026-12-07 against FFmpeg (MSRV 1.88) | 2027-03 |
 | `craft-video` / `craft-media` | git `storytold/craft-libs` @ `0f07a23b` | Pure Rust video codecs (8-bit H.264, HEVC, VP9, AV1, MPEG-2 decoders; H.264 encoder) for the fallback transcoding of `CAR-18`, not on crates.io (the `filmcraft-*` 0.9.0 crates are frozen copies of them), MIT/Apache, checked 2026-12-08 (MSRV 1.95) | 2027-03 |
 | `mbx` (mr-boxington) | `2.0.1` | Shared Rust build cache used by `tools/agent-build.sh` when installed (`CAR-252`); measured on the Mac: a second worktree builds in 5 s instead of 102 s and adds 37 MB, MIT, checked 2026-12-10 | 2027-03 |
+| Inno Setup | `7.1.1` | Builds the Windows installer (`packaging/windows/caramel.iss`, `CAR-175`); the script also compiles with 6.3+, the CI uses the runner's copy or installs it from Chocolatey; latest stable on jrsoftware.org, checked 2026-12-11 | 2027-03 |
 | Node.js / pnpm | `24.22.1` / `10.30.1` | Latest local stables | 2027-03 |
 | FFmpeg / ffprobe | `7.1` | Reference for differential tests & GPU fallback | 2027-03 |
 
@@ -59,10 +60,10 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶ beta ──("Ship to prod")──▶ main
 ```
 
-- **`alpha`**: daily integration. Merged **only by the orchestrator** through `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>`. Only exception (agreed by Zouhair, 2026-12-07): the `Sync beta to alpha` workflow merges `beta` into `alpha` after each release. Publishes nothing.
-- **`beta`**: pre-releases. **The person's explicit agreement is required**, 1 PR per wave as a *merge commit*. After each release, the `Sync beta to alpha` workflow brings `beta` back into `alpha` on its own (merge commit); on a conflict it opens a `chore/sync-*` PR, which merge-guard merges as a merge commit.
+- **`alpha`**: daily integration. **GitHub merges task PRs on its own** (auto-merge, squash) once the two checks the `alpha` ruleset requires are green: `CI OK` (`ci.yml`) and `Relu` (`relu.yml`, set by `tools/ci/relu-gate.mjs`: a `Relu: <head sha>` from the owner or a collaborator, or a docs-only diff; red for a `feat`/`fix`/`perf` title on a tooling-only PR). Agreed by Zouhair on 2026-12-11, so alpha merges no longer need the Mac or a fresh sentence from him. Whoever opens a PR into `alpha` turns auto-merge on right away (`gh api -X PUT repos/Zouhairmaj/caramel/pulls/<n>/ccr/auto_merge -f merge_method=squash` from a cloud session, or `gh pr merge <n> --auto --squash`, the only allowed use of `gh pr merge`); the reviewer posts the `Relu:` as a PR review so `relu.yml` sees it. "Owner or collaborator" includes the agents, which post with the owner's token: as with merge-guard, the gate trusts the review process, it does not prove a second person looked. A `chore/sync-beta-to-alpha-conflict-*` PR (opened by hand from the branch the sync pushes on a conflict) keeps a merge commit: turn auto-merge on with `merge_method=merge`, or use merge-guard. `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>` stays available for a manual merge. After each release, the `Sync beta to alpha` workflow (agreed by Zouhair, 2026-12-07) pushes the merge commit to a temporary `chore/sync-*` branch, sets `Relu` on it (beta is already reviewed), runs the CI on it and waits, then pushes that same, now checked, commit to `alpha`: GitHub does not let GitHub Actions bypass a ruleset in a personal repository, but accepts a commit whose required checks passed. Publishes nothing.
+- **`beta`**: pre-releases. **The person's explicit agreement is required**, 1 PR per wave as a *merge commit*. After each release, the `Sync beta to alpha` workflow brings `beta` back into `alpha` on its own (merge commit); on a conflict it pushes a `chore/sync-beta-to-alpha-conflict-*` branch (beta only) and fails: open a PR from it, resolve, and merge it as a merge commit (auto-merge with `merge_method=merge`, or merge-guard).
 - **`main`**: stable production. **The person's explicit agreement is required**.
-- **Strictly forbidden**: a direct `gh pr merge`, or merging through the GitHub UI.
+- **Strictly forbidden**: a direct `gh pr merge` (only `--auto` into `alpha` is allowed), or merging through the GitHub UI.
 - `feat:`, `fix:` and `perf:` commits are **strictly reserved for what the end user sees**. Tooling, CI, build and scripts use `ci:`, `build:`, `chore:`, `test:` or `docs:`.
 
 ## 3. Strict rules for agents
@@ -77,6 +78,20 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 8. **Kite before code**: every new UI screen is validated in Kite (`DRAFT` page) before it is implemented.
 9. **In Review ≠ rework**: if an agent picks a PR up again after review, the task goes back to `In Progress` in Linear until the new push.
 10. **Product matrix (`docs/FEATURES.md`)**: with every new Audio, Video, Subtitles or Performance feature shipped, update `docs/FEATURES.md` in the same PR (move it from the Roadmap section to the Shipped section with the technical proof).
+11. **Mandatory skills (`.claude/skills/`)**: each skill below is required at the moment shown, and only then. Load it (read its `SKILL.md`) before doing that step, and list the skills you used in the PR body (`Skills:` line). This table is the full list: a new skill joins `.claude/skills/` together with its row here.
+
+    | Moment | Skill |
+    | :--- | :--- |
+    | Looking for the cause of a bug or a failing test, before proposing a fix | `systematic-debugging` |
+    | Fixing a bug: write a test that fails first, then the fix | `test-driven-development` |
+    | Any visible change (web app `web/`, site `site/`, Mac menu, Windows panel) | `break-ui` |
+    | A PR that adds or changes an animation or transition | `review-animations` |
+    | Anything touching accounts, sign-in, passwords, sessions or tokens, file paths, or access from the Internet | `security-audit` (focused review of the change, not a full audit) |
+    | Editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill | `writing-for-agents` |
+    | Before opening a PR or saying the work is done | `verification-before-completion` |
+    | Writing a PR body | `pr` |
+    | Handling CodeRabbit or review comments | `receiving-code-review` |
+    | Before every merge into `alpha` (the local `Relu: <sha>` review) | `spec-standards-review` |
 
 ## 4. Non-negotiable architecture & principles
 
@@ -85,7 +100,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 - **Embedded UI (`web/`):** React + Vite + TanStack Router/Query + Tailwind, compiled to static files and embedded through `rust-embed` (zero Node.js at runtime).
 - **Companion site (`site/`):** `caramel.video` in TanStack Start on Cloudflare Workers.
 - **Design & mockups (Kite):** https://kite.new/p/8jxb3pd62kxkr7qc
-- **Agent skills:** copied and pinned in `.claude/skills/` (with their licenses); `CLAUDE.md` always wins.
+- **Agent skills:** copied and pinned in `.claude/skills/` (with their licenses), each required at a set moment (§3, rule 11); `CLAUDE.md` always wins.
 - **Review:** follow `REVIEW.md`; automatic **CodeRabbit** review (`.coderabbit.yaml`, free for open source) + independent local review (`Relu: <sha>`).
 
 ## 5. Rust rules (lints)

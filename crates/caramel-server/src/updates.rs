@@ -21,7 +21,9 @@
 //!   browsers, set one). A binary built without the public key never installs by itself:
 //!   it shows the update and opens the release page, like Windows.
 //! - Every URL is checked before use: `https` on GitHub's own hosts only, redirects too.
-//! - Windows: no installer is published yet, the « Update » button opens the release page.
+//! - Windows: every release carries an installer (`Caramel-<version>-windows-x64-setup.exe`,
+//!   build-windows.yml, CAR-175). A release is offered once its installer is attached, and
+//!   « Update » opens the release page: the app does not install it by itself yet.
 //! - Synology: nothing here, DSM's Package Center handles updates.
 //!
 //! Choosing a release and reading the checksum file are pure functions, unit-tested on
@@ -61,6 +63,8 @@ pub const DISABLED_FILENAME: &str = ".update_check_disabled";
 pub const MAC_ZIP_SUFFIX: &str = "-macos-universal.zip";
 /// Bundle identifier of Caramel.app (packaging/macos/Info.plist.in).
 pub const BUNDLE_ID: &str = "video.caramel.app";
+/// End of the name of the Windows installer attached to each release (build-windows.yml).
+pub const WINDOWS_SETUP_SUFFIX: &str = "-windows-x64-setup.exe";
 /// The Mac zip is about 30 MB: anything far bigger is not ours.
 const MAX_ZIP_BYTES: u64 = 512 * 1024 * 1024;
 /// Ed25519 public key that signs the Mac updates (base64 of the 32 raw bytes), from
@@ -212,7 +216,10 @@ pub struct Asset {
 pub enum Target {
     /// Caramel.app on macOS: only releases that carry the Mac zip and its checksum.
     MacApp,
-    /// Anything else (Windows, a bare binary): any newer release, shown with a link.
+    /// The installed Windows app: only releases that carry the Windows installer, shown with
+    /// a link.
+    WindowsApp,
+    /// Anything else (a bare binary): any newer release, shown with a link.
     Notify,
 }
 
@@ -321,6 +328,9 @@ pub fn pick(current: &str, releases: &[Release], target: Target, betas: bool) ->
             if target == Target::MacApp && download.is_none() {
                 return None;
             }
+            if target == Target::WindowsApp && !has_windows_setup(r, &version) {
+                return None;
+            }
             Some((version, r, download))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
@@ -337,6 +347,12 @@ pub fn pick(current: &str, releases: &[Release], target: Target, betas: bool) ->
                 None
             },
         })
+}
+
+/// `true` when the release carries its own Windows installer (`Caramel-<version>-…`).
+fn has_windows_setup(release: &Release, version: &Version) -> bool {
+    let name = format!("Caramel-{version}{WINDOWS_SETUP_SUFFIX}");
+    release.assets.iter().any(|a| a.name == name)
 }
 
 /// The Mac files of a release: the zip, its `.sha256` and the signature of that file, all
@@ -943,7 +959,7 @@ mod tests {
     }
 
     #[test]
-    fn mac_waits_for_the_zip_windows_does_not() {
+    fn mac_waits_for_the_zip_a_bare_binary_does_not() {
         // beta.5 published, its Mac zip still building: the Mac keeps what it can install.
         let list = [
             release("v0.3.0-beta.5", true, false),
@@ -960,6 +976,43 @@ mod tests {
         assert_eq!(win.version, "0.3.0-beta.5");
         assert_eq!(win.download, None);
         assert!(win.notes_url.ends_with("/v0.3.0-beta.5"));
+    }
+
+    #[test]
+    fn windows_waits_for_its_installer() {
+        let with_setup = |tag: &str| {
+            let mut r = release(tag, true, false);
+            let name = format!(
+                "Caramel-{}{WINDOWS_SETUP_SUFFIX}",
+                tag.trim_start_matches('v')
+            );
+            r.assets.push(Asset {
+                browser_download_url: format!("https://github.com/x/{name}"),
+                name,
+                size: 20_000_000,
+            });
+            r
+        };
+        // beta.6 published, its installer still building: beta.5 (installer attached) is
+        // offered to beta.4, nothing to beta.5.
+        let list = [
+            release("v0.4.0-beta.6", true, false),
+            with_setup("v0.4.0-beta.5"),
+        ];
+        let up = pick_default("0.4.0-beta.4", &list, Target::WindowsApp).unwrap();
+        assert_eq!(up.version, "0.4.0-beta.5");
+        assert_eq!(up.download, None);
+        assert_eq!(
+            pick_default("0.4.0-beta.5", &list, Target::WindowsApp),
+            None
+        );
+        // An installer named for another version (re-attached old file) does not count.
+        let mut stale = release("v0.4.0-beta.7", true, false);
+        stale.assets = with_setup("v0.4.0-beta.5").assets;
+        assert_eq!(
+            pick_default("0.4.0-beta.5", &[stale], Target::WindowsApp),
+            None
+        );
     }
 
     #[test]

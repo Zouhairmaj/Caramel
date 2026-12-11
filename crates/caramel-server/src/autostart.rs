@@ -1,7 +1,13 @@
-//! macOS LaunchAgent (`~/Library/LaunchAgents/video.caramel.server.plist`) helper.
+//! Launch at Login / « Start with Windows ».
 //!
-//! Plist XML rendering and filesystem helpers with an explicit `home` directory are
-//! platform-independent so they can be unit-tested on Linux, macOS, and Windows.
+//! - macOS: a LaunchAgent (`~/Library/LaunchAgents/video.caramel.server.plist`).
+//! - Windows: the `Caramel` value of the per-user `Run` key
+//!   (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), the same value the installer
+//!   writes when « Start Caramel when I sign in » is ticked (packaging/windows/caramel.iss),
+//!   so the switch in the panel and the installer agree. Read and written with `reg.exe`.
+//!
+//! Plist XML rendering, the Windows command line and filesystem helpers with an explicit
+//! `home` directory are platform-independent so they can be unit-tested on every OS.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +29,36 @@ pub enum AutostartError {
     /// Filesystem I/O failed while writing or removing the LaunchAgent plist.
     #[error("LaunchAgent I/O error: {0}")]
     Io(#[from] std::io::Error),
+
+    /// `reg.exe` refused to write or delete the `Run` value (Windows).
+    #[error("could not change the Windows Run key: {0}")]
+    Registry(String),
+}
+
+/// Per-user key whose values Windows starts at sign-in.
+pub const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Name of Caramel's value under [`WINDOWS_RUN_KEY`] (also written by the installer).
+pub const WINDOWS_RUN_VALUE: &str = "Caramel";
+
+/// The command line Windows runs at sign-in: `"<exe>" --tray [--config "<file>"] [--port N]`.
+/// Paths are always quoted (Windows paths cannot contain `"`).
+#[must_use]
+pub fn render_windows_run_command(
+    executable: &Path,
+    config_path: Option<&Path>,
+    port: Option<u16>,
+) -> String {
+    use std::fmt::Write as _;
+    let mut line = format!("\"{}\" --tray", executable.display());
+    // Writing into a String cannot fail.
+    if let Some(cfg) = config_path {
+        let _ = write!(line, " --config \"{}\"", cfg.display());
+    }
+    if let Some(port) = port {
+        let _ = write!(line, " --port {port}");
+    }
+    line
 }
 
 /// Resolve the LaunchAgent plist path for a given home directory.
@@ -99,9 +135,13 @@ pub fn is_enabled_in(home: &Path) -> bool {
     launch_agent_path_for_home(home).exists()
 }
 
-/// Check whether the LaunchAgent plist currently exists in `$HOME/Library/LaunchAgents`.
+/// Whether Caramel starts at login: the LaunchAgent plist on macOS, the `Run` value on
+/// Windows.
 #[must_use]
 pub fn is_enabled() -> bool {
+    if cfg!(target_os = "windows") {
+        return windows_run::is_enabled();
+    }
     launch_agent_path().is_some_and(|path| path.exists())
 }
 
@@ -159,12 +199,80 @@ pub fn set_enabled(
     config_path: Option<&Path>,
     port: Option<u16>,
 ) -> Result<bool, AutostartError> {
+    // Started at login from another folder (System32, `/`): a relative --config would not
+    // be found there.
+    let absolute_config =
+        config_path.map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let config_path = absolute_config.as_deref();
+    if cfg!(target_os = "windows") {
+        if enabled {
+            windows_run::enable(&render_windows_run_command(executable, config_path, port))?;
+        } else {
+            windows_run::disable()?;
+        }
+        return Ok(windows_run::is_enabled());
+    }
     if enabled {
         enable(executable, config_path, port)?;
         Ok(true)
     } else {
         disable()?;
         Ok(false)
+    }
+}
+
+/// The `Run` value, through `reg.exe` (no console window flashes: [`crate::tray::no_console`]).
+mod windows_run {
+    use std::process::{Command, Stdio};
+
+    use super::{AutostartError, WINDOWS_RUN_KEY, WINDOWS_RUN_VALUE};
+
+    fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
+        let mut cmd = Command::new("reg");
+        crate::tray::no_console(&mut cmd);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+    }
+
+    /// Run `reg.exe` and turn a refusal into an error carrying its message.
+    fn reg_change(args: &[&str]) -> Result<(), AutostartError> {
+        let out = reg(args)?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(AutostartError::Registry(
+                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            ))
+        }
+    }
+
+    pub(super) fn is_enabled() -> bool {
+        reg(&["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE])
+            .is_ok_and(|out| out.status.success())
+    }
+
+    pub(super) fn enable(command_line: &str) -> Result<(), AutostartError> {
+        reg_change(&[
+            "add",
+            WINDOWS_RUN_KEY,
+            "/v",
+            WINDOWS_RUN_VALUE,
+            "/t",
+            "REG_SZ",
+            "/d",
+            command_line,
+            "/f",
+        ])
+    }
+
+    pub(super) fn disable() -> Result<(), AutostartError> {
+        if !is_enabled() {
+            return Ok(());
+        }
+        reg_change(&["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/f"])
     }
 }
 
@@ -216,6 +324,26 @@ mod tests {
         assert!(xml.contains("<string>/Users/me/caramel&apos;s &lt;cfg&gt;.toml</string>"));
         assert!(xml.contains("<string>--port</string>"));
         assert!(xml.contains("<string>9096</string>"));
+    }
+
+    #[test]
+    fn windows_run_command_quotes_every_path() {
+        assert_eq!(
+            render_windows_run_command(
+                Path::new(r"C:\Users\Jane Doe\AppData\Local\Programs\Caramel\caramel.exe"),
+                None,
+                None
+            ),
+            r#""C:\Users\Jane Doe\AppData\Local\Programs\Caramel\caramel.exe" --tray"#
+        );
+        assert_eq!(
+            render_windows_run_command(
+                Path::new(r"C:\Caramel\caramel.exe"),
+                Some(Path::new(r"D:\My Config\caramel.toml")),
+                Some(9096)
+            ),
+            r#""C:\Caramel\caramel.exe" --tray --config "D:\My Config\caramel.toml" --port 9096"#
+        );
     }
 
     #[test]

@@ -39,7 +39,7 @@ mod tests {
 
     #[test]
     fn same_account_same_colour() {
-        assert_eq!(avatar_color("Zouhair"), avatar_color("zouhair"));
+        assert_eq!(avatar_color("Alex"), avatar_color("alex"));
         assert!(avatar_color("").starts_with('#'));
     }
 
@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn matches_the_web_app() {
         let got: Vec<_> = [
-            "zouhair",
+            "alex",
             "sara",
             "mehdi",
             "admin",

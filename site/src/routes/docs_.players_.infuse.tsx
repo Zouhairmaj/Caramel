@@ -7,7 +7,7 @@ import { seo } from "../lib/seo";
 // Screen labels from Firecore's guide « Adding Jellyfin, Emby and Plex servers »
 // (support.firecore.com, article 360006462093): Settings › Shares › Add Media
 // Server on Apple TV, the gear › Add Files on iPhone and iPad, Library Mode in the
-// Advanced tab. Tested by Zouhair on an Apple TV in Direct mode (user agent
+// Advanced tab. Tested on an Apple TV in Direct mode (user agent
 // Infuse-Direct). Direct mode and Up Next: Firecore staff, forum topic 60165.
 // Library Mode was never tried with Caramel.
 

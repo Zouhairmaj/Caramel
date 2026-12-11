@@ -70,7 +70,9 @@ jobs:
     if: github.ref_name == 'beta'
     permissions:
       contents: write
-      pull-requests: write
+      checks: read
+      actions: write
+      statuses: write
     uses: ./.github/workflows/sync-beta-to-alpha.yml
 
   # The packages are built by their own workflows, started on the release tag (CAR-250):
@@ -79,6 +81,7 @@ jobs:
   # with GITHUB_TOKEN is the one event GitHub lets start another workflow.
   #   build-spk.yml   Synology .spk, Linux downloads, Docker image (CAR-174, CAR-176)
   #   build-macos.yml Caramel.app (CAR-145)
+  #   build-windows.yml Windows installer (CAR-175)
   # Each one ends with release-checksums.yml: SHA256SUMS, SBOM and licenses.
   packages:
     needs: release
@@ -94,9 +97,13 @@ jobs:
       - name: Start the package builds on the tag
         run: |
           FAILED=0
-          for wf in build-spk.yml build-macos.yml; do
+          for wf in build-spk.yml build-macos.yml build-windows.yml; do
             if gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"; then
               echo "Started $wf on $TAG"
+            elif [ "$wf" = build-windows.yml ]; then
+              # New in 0.4.0 (CAR-175): GitHub may refuse to start a workflow that is not on
+              # the default branch yet. The other packages still count; start it by hand.
+              echo "::warning::Could not start $wf on $TAG: run Build Windows app on the tag by hand."
             else
               echo "::error::Could not start $wf on $TAG"
               FAILED=1
@@ -107,5 +114,6 @@ jobs:
             echo ""
             echo "- [Build Synology SPK, Linux and Docker](https://github.com/$GITHUB_REPOSITORY/actions/workflows/build-spk.yml)"
             echo "- [Build macOS app](https://github.com/$GITHUB_REPOSITORY/actions/workflows/build-macos.yml)"
+            echo "- [Build Windows app](https://github.com/$GITHUB_REPOSITORY/actions/workflows/build-windows.yml)"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$FAILED"

@@ -22,10 +22,10 @@ permissions:
 jobs:
   build-app:
     name: Build Caramel.app (universal)
-    # Releases (and manual runs) build on Zouhair's Mac: the self-hosted runner that already
+    # Releases (and manual runs) build on the maintainer's Mac: the self-hosted runner that already
     # runs the Release job. GitHub's macos-latest machines made beta.3/beta.4 wait 15-30 min.
-    # Pull requests keep macos-latest: no PR code runs on the personal Mac, and its disk
-    # (~30 GB free) is kept for releases.
+    # Pull requests keep macos-latest: no PR code runs on that Mac, and its disk
+    # space is kept for releases.
     # Only this job attests the release files (GitHub artifact attestations, CAR-241).
     permissions:
       contents: write
@@ -256,9 +256,10 @@ jobs:
 
   # SHA256SUMS lists the zip, also when this build runs again by hand on a release that
   # already has its other files (CAR-250).
+  # Also when one build failed: the files that did upload still get their sums.
   checksums:
     needs: build-app
-    if: inputs.tag != ''
+    if: ${{ !cancelled() && inputs.tag != '' }}
     permissions:
       contents: write
     uses: ./.github/workflows/release-checksums.yml

@@ -242,7 +242,7 @@ A single Rust core built automatically through GitHub Actions (`cargo-dist`):
 
 ---
 
-## 10. Development process & workflow *(day 1, inherited from Kinomo)*
+## 10. Development process & workflow *(day 1)*
 
 Full process active **from the first commit**:
 
@@ -258,7 +258,7 @@ Full process active **from the first commit**:
 - **Agent hygiene**: isolated worktrees per batch, **never `git stash`**, no stacked PRs by default, **circuit breaker** (max 2 review round trips / 3 build failures).
 - **Shared Rust cache (`tools/agent-build.sh`)**: `mbx` when installed (compiled crates reused across worktrees, self-pruning target directories within a disk budget), else `sccache` / `CARGO_TARGET_DIR` shared between worktrees; a lock (1 full build at a time) and a free disk space threshold.
 - **Differential tests**: automatic validation of the native MKV/MP4 binary parser against `ffprobe`.
-- **Skills pinned in the repository**: `systematic-debugging`, `test-driven-development`, `verification-before-completion`, `receiving-code-review`, `differential-review`, `sharp-edges`, `apple-design`, `break-ui`.
+- **Skills pinned in the repository**: each one required at a set moment, listed in `CLAUDE.md` §3, rule 11.
 - **Kite before code**: every new screen goes through a `DRAFT` page in Kite before the code ticket is opened.
 - **Linear**: statuses `Backlog → Todo → In Progress → Blocked / In Review → Done`, 1 project per version, 1 milestone per beta wave, a wave status file kept by the orchestrator.
 - **Zero telemetry in Caramel** (no Sentry/PostHog in the media server; possibly Sentry only on the `caramel.video` website).
