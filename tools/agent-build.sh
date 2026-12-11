@@ -16,15 +16,20 @@ set -euo pipefail
 #   MBX_GC_MAX_TOTAL_SIZE (default 20GiB) — cache store + managed targets + incremental state.
 #   MBX_GC_MIN_FREE_SIZE  (default 15GiB) — mbx evicts below this much free disk, so the
 #                                           release runner keeps the 10 GB it needs.
+# These limits only apply to mbx runs started by this script. In mbx mode the old shared
+# target directory (<main checkout>/target) is no longer used; free it once with
+# `CARAMEL_BUILD_CACHE=none ./tools/agent-build.sh clean`.
 
 MIN_FREE_GB="${CARAMEL_BUILD_MIN_FREE_GB:-12}"
 HARD_STOP_GB=3
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-# Share target directory across all git worktrees of this repo to prevent disk saturation.
-GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
+GIT_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
+# sccache/none modes: one target directory shared by every worktree of this repo.
 SHARED_TARGET_DIR="$(cd "$GIT_COMMON_DIR/.." && pwd)/target"
-LOCK_DIR="${SHARED_TARGET_DIR}/.agent-build.lock"
+# The lock lives in the git directory, never in a target directory that a build
+# cache could move, prune or replace with a link.
+LOCK_DIR="${GIT_COMMON_DIR}/agent-build.lock"
 
 CMD="${1:-check}"
 shift || true
@@ -44,7 +49,6 @@ check_disk_space() {
 }
 
 acquire_lock() {
-  mkdir -p "$SHARED_TARGET_DIR"
   local waited=0
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
     if [ "$waited" -eq 0 ]; then
@@ -77,8 +81,9 @@ case "$BUILD_CACHE" in
       echo "ERROR: CARAMEL_BUILD_CACHE=mbx but mbx is not on PATH." >&2
       exit 1
     fi
-    # mbx only manages (and prunes) target directories when no target dir is forced.
-    unset CARGO_TARGET_DIR
+    # mbx only manages (and prunes) target directories when no target dir is forced,
+    # and it defers to (and stops caching under) any RUSTC_WRAPPER already set.
+    unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR RUSTC_WRAPPER
     export MBX_GC_MAX_TOTAL_SIZE="${MBX_GC_MAX_TOTAL_SIZE:-20GiB}"
     export MBX_GC_MIN_FREE_SIZE="${MBX_GC_MIN_FREE_SIZE:-15GiB}"
     CARGO=(mbx)
