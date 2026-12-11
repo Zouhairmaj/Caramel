@@ -3,7 +3,7 @@ import { Code, CodeBlock, DocLink, DocsLayout, H1, H2, Lead, P, docJsonLd } from
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
-// Checked against Cargo.toml (rust-version 1.95), web/package.json and the README (CAR-218).
+// Checked against Cargo.toml (rust-version 1.99), web/package.json and the README (CAR-218).
 
 const PATH = "/docs/install/source";
 const page = docPage(PATH);
@@ -46,7 +46,7 @@ function SourcePage() {
       <Lead>On macOS, Linux or Windows. This is also how to run Caramel on Linux and Windows until their builds are published.</Lead>
 
       <H2 id="requirements">What you need</H2>
-      <P>Rust 1.95 or later, and Node.js 24 with pnpm for the web app.</P>
+      <P>Rust 1.99 or later, and Node.js 24 with pnpm for the web app.</P>
 
       <H2 id="build">Build and run</H2>
       <CodeBlock label="Build commands" lines={BUILD} />

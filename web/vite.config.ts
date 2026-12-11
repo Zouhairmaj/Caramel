@@ -7,6 +7,10 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': decodeURIComponent(new URL('./src', import.meta.url).pathname),
+      // GPL-3.0 polyfill pulled in by JASSUB: replaced by an empty module (see the file).
+      'rvfc-polyfill': decodeURIComponent(
+        new URL('./src/lib/empty-module.ts', import.meta.url).pathname,
+      ),
     },
   },
   // JASSUB finds its worker, WebAssembly and default font with `new URL(…, import.meta.url)`:

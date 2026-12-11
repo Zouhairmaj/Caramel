@@ -31,7 +31,7 @@ const MAX_STRAY_SHARE: f32 = 0.05;
 pub struct LogoTone {
     /// Mean brightness of the visible pixels, 0 (black) to 1 (white or a pure colour).
     pub mean_brightness: f32,
-    /// Share of visible pixels brighter than [`BRIGHT`].
+    /// Share of visible pixels brighter than `BRIGHT`.
     pub bright_share: f32,
     /// Share of visible pixels whose colour differs clearly from the mean colour.
     pub stray_share: f32,

@@ -2,6 +2,21 @@
   <img src="assets/readme/banner.png" alt="Caramel — Your private cinema. Engineered in Rust." width="100%">
 </p>
 
+<p align="center">
+  <a href="https://github.com/Zouhairmaj/caramel/actions/workflows/ci.yml?query=branch%3Aalpha"><img src="https://github.com/Zouhairmaj/caramel/actions/workflows/ci.yml/badge.svg?branch=alpha" alt="CI"></a>
+  <a href="https://github.com/Zouhairmaj/caramel/releases/latest"><img src="https://img.shields.io/github/v/release/Zouhairmaj/caramel?label=stable&color=E25B13" alt="Latest stable release"></a>
+  <a href="https://github.com/Zouhairmaj/caramel/releases"><img src="https://img.shields.io/github/v/release/Zouhairmaj/caramel?include_prereleases&label=beta&color=F0A04B" alt="Latest beta"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.99%2B-orange?logo=rust" alt="Rust 1.99 or later"></a>
+  <a href="https://caramel.video"><img src="https://img.shields.io/badge/website-caramel.video-E25B13" alt="Website: caramel.video"></a>
+</p>
+
+<p align="center">
+  <img src="assets/readme/home.webp" alt="Caramel home screen with a library of open movies from the Blender Studio" width="100%">
+</p>
+
+<p align="center">Demo library: open movies by the Blender Studio (CC BY).</p>
+
 # Caramel
 
 **Your private cinema. Engineered in Rust.**
@@ -107,7 +122,7 @@ After that, updates install from the Caramel menu in one click.
 
 ### From source (macOS, Linux, Windows)
 
-Requires a recent stable Rust (1.95 or later) and Node.js 24 with pnpm (for the web UI).
+Requires a recent stable Rust (1.99 or later) and Node.js 24 with pnpm (for the web UI).
 
 ```bash
 git clone https://github.com/Zouhairmaj/caramel && cd caramel

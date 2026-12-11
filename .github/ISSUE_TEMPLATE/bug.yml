@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug. Please check that it is not already reported.
+  - type: input
+    id: version
+    attributes:
+      label: Caramel version
+      description: Shown in Settings › About, or in the Mac / Windows menu.
+      placeholder: 0.4.0-beta.3
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Where Caramel runs
+      options:
+        - Synology (package)
+        - Mac app
+        - Windows
+        - Linux
+        - Docker
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: player
+    attributes:
+      label: Player
+      description: Web browser (which one), Infuse, Swiftfin, Findroid, Jellyfin for Android TV, Kodi…
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Media file
+      description: If a file is involved, its container, video, audio and subtitle formats (for example MKV, HEVC 10-bit Dolby Vision P7, TrueHD Atmos, PGS).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines of the server log. Remove anything private.
+      render: text

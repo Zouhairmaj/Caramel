@@ -6,7 +6,7 @@ export const SITE_URL = "https://caramel.video";
 export const SITE_NAME = "Caramel";
 export const GITHUB_URL = "https://github.com/Zouhairmaj/caramel";
 export const ISSUES_URL = `${GITHUB_URL}/issues`;
-export const OG_IMAGE = `${SITE_URL}/og/caramel.png`;
+export const OG_IMAGE = `${SITE_URL}/og/caramel-home.png`;
 
 export type OsId = "macos" | "windows" | "linux" | "synology";
 

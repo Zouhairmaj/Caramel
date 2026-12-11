@@ -1,49 +1,54 @@
 ---
 name: spec-standards-review
-description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+description: "Review a Caramel pull request along two separate axes: Rules (does the diff follow CLAUDE.md, REVIEW.md, CONTRIBUTING.md and the Rust rules, plus Fowler code smells?) and Ticket (does it do exactly what the Linear CAR-xxx ticket asked, nothing missing, nothing extra?). Runs both in parallel sub-agents, reports them side by side and posts the result on the PR as the independent `Relu: <sha>` review. Use for the local review before a merge into alpha, or when asked to review a branch, a PR or the changes since a commit."
 ---
 
 > **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
-> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
+> - **`CLAUDE.md` wins** over everything below, then `REVIEW.md`, `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Adapted from mattpocock/skills `code-review` (MIT, see `../LICENSE-mattpocock` and `../README.md`). The tracker is **Linear** (tickets `CAR-n`, team "Caramel Dev"), not GitHub issues; there is no `/setup-matt-pocock-skills` step.
+> - This skill only reviews and reports. It never merges: merges into `alpha` go through `node tools/ci/merge-guard.mjs` only.
+> - Libraries a finding suggests are not in the repository by default: no new dependency without the person's agreement.
 
-Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
+Two-axis review of a pull request (or of `HEAD` against a fixed point):
 
-- **Standards**: does the code conform to this repo's documented coding standards?
-- **Spec**: does the code faithfully implement the originating issue / spec?
+- **Rules**: does the code follow Caramel's written rules and avoid the classic code smells?
+- **Ticket**: does the code do what the Linear ticket asked: nothing missing, nothing extra, nothing done wrong?
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
-
-The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill puts the two reports side by side. Start every sub-agent with a fresh context window.
 
 ## Process
 
-### 1. Pin the fixed point
+### 1. Pin the diff
 
-Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
+- **A PR number** (the usual case): read it with `gh api repos/Zouhairmaj/caramel/pulls/<n>` and keep `head.sha` (the **full** SHA: the review is about this exact commit), `head.ref`, `base.ref` (normally `alpha`), the title and the body. Fetch both branches by name and diff `git diff origin/<base>...<head.sha>` (three dots: against the merge-base).
+- **A branch, commit, tag or `HEAD~n`**: that is the fixed point; diff `git diff <fixed-point>...HEAD`. With nothing given and a PR open for the current branch, use that PR; otherwise ask.
 
-Capture the diff command once: `git diff <fixed-point>...HEAD` (three-dot, so the comparison is against the merge-base). Also note the list of commits via `git log <fixed-point>..HEAD --oneline`.
+Also note the commit list (`git log <base>..<head> --oneline`) and the changed files (`git diff --stat`). Confirm the refs resolve and the diff is non-empty **here**, not inside two sub-agents.
 
-Before going further, confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents.
+### 2. Find the ticket
 
-### 2. Identify the spec source
+Look for the `CAR-n` identifier, in this order: PR title, PR body, branch name, commit messages. Several identifiers: review against all of them, and say so.
 
-Look for the originating spec, in this order:
+Read each ticket with the Linear connector: `get_issue` (title, description, status, milestone) **and** `list_comments` (decisions and scope changes are often in the comments). Pass the fetched text to the sub-agent: it may not have the connector.
 
-1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched via the workflow in the tracker doc.
-2. A path the user passed as an argument.
-3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
-4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
+- No identifier found: ask the person which ticket it is. If there is none, the Ticket axis is skipped and the report says "no ticket" in its summary line.
+- Linear unreachable: say so, and fall back to the PR body as the spec, labelled as a fallback.
 
-### 3. Identify the standards sources
+### 3. Gather the rules
 
-Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
+Always on the list, read from the PR's base branch:
 
-On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
+- `CLAUDE.md`: branches and commit types (§2), strict agent rules (§3: `docs/FEATURES.md` update, differential tests for `crates/probe`, zero telemetry, Kite before any new UI screen…), architecture budget (§4), **Rust rules (§5, BeautifulRust lints)**;
+- `REVIEW.md`: the review checklist (resource budget, security and privacy, scope, tests, English everywhere);
+- `CONTRIBUTING.md` when it exists, and any other file that says how code is written here (`clippy.toml`, `[workspace.lints]` in `Cargo.toml`, `web/` or `site/` lint configs).
 
-- **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
-- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any standard here, skip anything tooling already enforces.
+**Skip what tooling already enforces**: anything `cargo clippy -D warnings`, `cargo fmt` or the web linters block in CI is not worth a finding. The non-blocking BeautifulRust rules of `CLAUDE.md` §5 (no `unwrap()` in production code, `as` conversions, `unreachable_pub`…) **are** worth a finding when the diff adds a new case.
+
+On top of the written rules, the Rules axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3). Two rules bind it:
+
+- **The repo overrides.** A written Caramel rule always wins; where it endorses something the baseline would flag, suppress the smell.
+- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation.
 
 Each smell reads *what it is* → *how to fix*; match it against the diff:
 
@@ -52,43 +57,50 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 - **Feature Envy**: a method that reaches into another object's data more than its own. → move the method onto the data it envies.
 - **Data Clumps**: the same few fields or params keep travelling together (a type wanting to be born). → bundle them into one type, pass that.
 - **Primitive Obsession**: a primitive or string standing in for a domain concept that deserves its own type. → give the concept its own small type.
-- **Repeated Switches**: the same `switch`/`if`-cascade on the same type recurs across the change. → replace with polymorphism, or one map both sites share.
+- **Repeated Switches**: the same `match`/`if`-cascade on the same type recurs across the change. → one shared function, trait method or map.
 - **Shotgun Surgery**: one logical change forces scattered edits across many files in the diff. → gather what changes together into one module.
 - **Divergent Change**: one file or module is edited for several unrelated reasons. → split so each module changes for one reason.
-- **Speculative Generality**: abstraction, parameters, or hooks added for needs the spec doesn't have. → delete it; inline back until a real need shows.
+- **Speculative Generality**: abstraction, parameters, or hooks added for needs the ticket doesn't have. → delete it; inline back until a real need shows.
 - **Message Chains**: long `a.b().c().d()` navigation the caller shouldn't depend on. → hide the walk behind one method on the first object.
-- **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
-- **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
+- **Middle Man**: a type or function that mostly just delegates onward. → cut it, call the real target direct.
+- **Refused Bequest**: an implementer that ignores or stubs most of the trait or interface it takes on. → drop the trait, use composition.
 
 ### 4. Spawn both sub-agents in parallel
 
-Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+Issue both sub-agent calls together, in the foreground, and collect the reports they return.
 
-**Standards sub-agent prompt** should include:
+**Rules sub-agent prompt** includes:
 
-- The full diff command and commit list.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
-- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
+- The diff command, the commit list, the changed files and the PR title (for the commit-type rule).
+- The list of rules files from step 3, **plus the smell baseline pasted in full** (the sub-agent has no other access to it).
+- The brief: "Report, per file/hunk where relevant, (a) every place the diff breaks a written Caramel rule: cite the file and the rule; and (b) any baseline smell you spot: name it and quote the hunk. Mark each finding **hard** (a written rule is broken) or **judgement** (smells are always judgement; a written rule overrides the baseline). Skip anything CI tooling already blocks. Under 400 words, in English."
 
-**Spec sub-agent prompt** should include:
+**Ticket sub-agent prompt** includes:
 
-- The diff command and commit list.
-- The path or fetched contents of the spec.
-- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
+- The diff command, the commit list and the changed files.
+- The full ticket text (description and comments) fetched in step 2.
+- The brief: "Report: (a) what the ticket asked for that is missing or partial; (b) behaviour in the diff the ticket did not ask for (scope creep, which `REVIEW.md` forbids); (c) what looks implemented but wrong. Quote the ticket line for each finding and mark it **hard** or **judgement**. Under 400 words, in English."
 
-If the spec is missing, skip the Spec sub-agent and note this in the final report.
+No ticket: skip the Ticket sub-agent and say so in the report.
 
-### 5. Aggregate
+### 5. Report side by side
 
-Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
+Present the two reports under `## Rules` and `## Ticket`, verbatim or lightly cleaned. Do **not** merge or rerank findings across axes (see _Why two axes_). End with one line: findings per axis, and the worst issue _within each axis_.
 
-End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
+### 6. Post it on the PR
+
+Post the report as one PR comment, in English, with `gh api repos/Zouhairmaj/caramel/issues/<n>/comments -F body=@<file>` (`-F` reads the file). `tools/ci/merge-guard.mjs` accepts **either** a green CodeRabbit check **or** a comment containing `Relu: <head sha>` (full or 7-character) as the review of the head, and asks for neither on a docs-only PR.
+
+- **No hard finding on either axis** → the first line is `Relu: <full head sha>`, then the two reports. Judgement findings stay listed for the author; they do not block.
+- **At least one hard finding** → the first line is `Review of <full head sha>: changes requested`, and the comment must **not** contain the text `Relu:` anywhere (not even quoted), so it never counts as a review. This only withholds the `Relu:`: merge-guard does **not** read it as a veto, so a green CodeRabbit check or a docs-only diff still lets the PR through. Say so plainly to whoever merges.
+
+A `Relu:` covers one commit only and cannot be taken back (merge-guard does not look at later comments): post it only when you are sure. Any new push needs a new review. Finish with the comment link and the one-line summary for whoever asked. If the ticket's status needs to move (for example back to "In Progress" after changes are requested, `CLAUDE.md` §3.9), say so; do not move it from here unless asked.
 
 ## Why two axes
 
 A change can pass one axis and fail the other:
 
-- Code that follows every standard but implements the wrong thing → **Standards pass, Spec fail.**
-- Code that does exactly what the issue asked but breaks the project's conventions → **Spec pass, Standards fail.**
+- Code that follows every rule but implements the wrong thing → **Rules pass, Ticket fail.**
+- Code that does exactly what the ticket asked but breaks the project's rules → **Ticket pass, Rules fail.**
 
-Reporting them separately stops one axis from masking the other.
+Reporting them separately stops one axis from masking the other. It also covers what "it builds and the tests pass" never checks: that the PR is the change the ticket asked for.

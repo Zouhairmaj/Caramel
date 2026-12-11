@@ -8,6 +8,10 @@ on:
   # By hand from the Actions tab: runs everything.
   workflow_dispatch:
 
+# Read-only token for every job: CI only reads the code.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -15,7 +19,8 @@ jobs:
   # Decides which jobs below are needed. The Rust jobs are skipped only when every
   # changed file is in a folder that cannot change the Rust build (site/, web/, docs,
   # other workflows…); the site job runs only when site/ changes. A skipped job counts
-  # as green for merge-guard, so a site-only PR only builds the site.
+  # as green for merge-guard, so a site-only PR only builds the site and a
+  # web-only PR only checks the web app.
   # Pushes to beta and main always run everything.
   changes:
     name: Changed files
@@ -23,8 +28,9 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       site: ${{ steps.filter.outputs.site }}
+      web: ${{ steps.filter.outputs.web }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
       - id: filter
@@ -45,20 +51,22 @@ jobs:
           # Unknown base (new branch, beta/main push, force push…): run everything.
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "No usable base, running everything."
-            printf 'rust=true\nsite=true\n' >> "$GITHUB_OUTPUT"
+            printf 'rust=true\nsite=true\nweb=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! mb=$(git merge-base "$base" HEAD); then
             echo "No merge base, running everything."
-            printf 'rust=true\nsite=true\n' >> "$GITHUB_OUTPUT"
+            printf 'rust=true\nsite=true\nweb=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           rust=false
           site=false
+          web=false
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             case "$f" in
               site/*) site=true ;;
+              web/*) web=true ;;
             esac
             case "$f" in
               # Never reach the Rust build or its tests (web/ is not built in CI:
@@ -73,8 +81,8 @@ jobs:
             echo "  RUST  $f"
             rust=true
           done < <(git diff --name-only "$mb" HEAD)
-          printf 'rust=%s\nsite=%s\n' "$rust" "$site" >> "$GITHUB_OUTPUT"
-          echo "Rust jobs: $rust, site job: $site"
+          printf 'rust=%s\nsite=%s\nweb=%s\n' "$rust" "$site" "$web" >> "$GITHUB_OUTPUT"
+          echo "Rust jobs: $rust, site job: $site, web job: $web"
 
   site:
     name: Site build (caramel.video)
@@ -83,13 +91,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.30.1
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
           cache: pnpm
@@ -106,17 +114,48 @@ jobs:
       - name: Install script syntax check
         run: sh -n site/src/install.sh
 
+  web:
+    name: Web app (typecheck, tests, build)
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.30.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        working-directory: web
+        run: pnpm run typecheck
+      - name: Tests (vitest)
+        working-directory: web
+        run: pnpm run test
+      - name: Build
+        working-directory: web
+        run: pnpm run build
+
   rust:
     name: Rust Check, Clippy & Test
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -136,6 +175,97 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  # The same clippy and tests on macOS and Windows (GitHub-hosted runners are free for a
+  # public repository). On macOS this also builds the Swift menu (caramel-macos-menu).
+  # Build and clippy are blocking. The test step is not, for now (CAR-247): on their first
+  # run, 3 Opus tests failed on macOS (Homebrew's ffmpeg 9.1 has no libvorbis and decodes the
+  # reference differently) and the config tests expect "/" in SQLite URLs on Windows. A test
+  # failure shows as a warning on the run. Drop continue-on-error once they pass.
+  rust-os:
+    name: Clippy & Test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install ffmpeg (differential and HLS tests)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then brew install ffmpeg; else choco install ffmpeg -y --no-progress; fi
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        id: test
+        continue-on-error: true
+        run: cargo test --workspace --no-fail-fast
+      - name: Report test failures (non-blocking, CAR-247)
+        if: steps.test.outcome == 'failure'
+        shell: bash
+        run: echo "::warning title=Tests failed on $RUNNER_OS::Some tests failed (non-blocking until CAR-247 is fixed). See the Test step log."
+
+  # Minimum supported Rust version: rust-version in Cargo.toml must stay true.
+  msrv:
+    name: MSRV (Rust 1.99)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.99"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo check with the MSRV
+        run: cargo check --workspace --all-targets --locked
+
+  docs:
+    name: API docs (cargo doc)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo doc (broken links fail)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked
+
+  deny:
+    name: Dependencies (cargo-deny)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      # cargo-deny runs `cargo metadata`: the manifests need cargo 1.99 or later.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-deny@0.22.3
+      # Licenses, RustSec advisories, wildcard versions and allowed sources (deny.toml).
+      - name: cargo deny check
+        run: cargo deny --locked check
+
   jellyfin-compat:
     name: Jellyfin compatibility (vs real Jellyfin)
     needs: changes
@@ -143,9 +273,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install ffmpeg (generates the test library)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Build Caramel

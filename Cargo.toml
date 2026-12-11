@@ -1,5 +1,7 @@
 [workspace]
 resolver = "3"
+# Fuzz targets build with nightly through cargo-fuzz, outside the workspace.
+exclude = ["crates/caramel-probe/fuzz"]
 members = [
   "crates/caramel-core",
   "crates/caramel-db",
@@ -17,7 +19,7 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/Zouhairmaj/caramel"
 homepage = "https://caramel.video"
-rust-version = "1.95"
+rust-version = "1.99"
 
 [workspace.dependencies]
 argon2 = "0.6.0"
@@ -26,6 +28,7 @@ base64 = "0.23.1"
 craft-video = { git = "https://github.com/storytold/craft-libs", rev = "0f07a23b502d7eccfef002ae6da21ab7eff9b2a7", default-features = false, features = ["h264", "hevc-decode", "mpeg2-decode", "vp9-decode", "av1-decode", "threads"] }
 craft-media = { git = "https://github.com/storytold/craft-libs", rev = "0f07a23b502d7eccfef002ae6da21ab7eff9b2a7", default-features = false }
 chrono = { version = "0.4.45", features = ["serde"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 dolby_vision = "3.4.0"
 fast_image_resize = { version = "6.2.0", features = ["image"] }
 filmcraft-ac3 = "0.9.0"
@@ -40,6 +43,7 @@ libpgs = "0.6.0"
 notify = "9.0.0"
 opus-pure = "0.2.6"
 oxideav-dts = { version = "0.0.3", default-features = false }
+proptest = "1.12.0"
 quick-xml = "0.42.0"
 rayon = "1.12.0"
 regex = "1.13.2"
@@ -49,8 +53,8 @@ rust_h265 = "0.4.1"
 rusty_aac = "2.3.0"
 rusty_flac = "0.5.2"
 rust-embed = "8.14.0"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros", "chrono", "uuid"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "flac", "mp3", "pcm", "vorbis"] }
