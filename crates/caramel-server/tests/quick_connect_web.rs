@@ -302,3 +302,85 @@ async fn approving_for_a_deleted_account_says_so() {
     assert_eq!(status, StatusCode::GONE, "{body}");
     assert_eq!(body["error"], "That account no longer exists.");
 }
+
+/// One `POST /QuickConnect/Authorize` carrying `headers`, as a browser or an app would send it.
+async fn approve_with(app: &Router, code: &str, headers: &[(&str, String)]) -> StatusCode {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/QuickConnect/Authorize?code={code}"))
+        .header(header::HOST, "nas.lan:8096");
+    for (name, value) in headers {
+        builder = builder.header(*name, value);
+    }
+    let request = builder.body(Body::empty()).unwrap();
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+/// CAR-273: a page served by another service of the same machine posts a form to the
+/// Jellyfin API. The browser attaches the web session cookie; it must not approve a code.
+#[tokio::test]
+async fn a_form_from_another_origin_cannot_approve_a_code_with_the_session_cookie() {
+    let (app, _, _) = setup().await;
+    let admin = token_for(&app, "owner", &ADMIN_PASSWORD).await;
+    let cookie = format!("{}={admin}", caramel_server::auth::SESSION_COOKIE_NAME);
+    let (code, secret) = tv_code(&app).await;
+
+    let forged = [
+        vec![
+            ("cookie", cookie.clone()),
+            ("origin", "http://nas.lan:5000".to_owned()),
+            (
+                "content-type",
+                "application/x-www-form-urlencoded".to_owned(),
+            ),
+        ],
+        vec![
+            ("cookie", cookie.clone()),
+            ("origin", "https://evil.example".to_owned()),
+            ("sec-fetch-site", "cross-site".to_owned()),
+        ],
+    ];
+    for headers in &forged {
+        assert_eq!(
+            approve_with(&app, &code, headers).await,
+            StatusCode::UNAUTHORIZED,
+            "{headers:?}"
+        );
+    }
+    let (status, _) = tv(
+        &app,
+        Method::POST,
+        "/Users/AuthenticateWithQuickConnect",
+        Some(json!({ "Secret": secret })),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "the code was never approved");
+
+    // A Jellyfin web client hosted elsewhere sends its token in a header: still accepted.
+    let hosted_client = [
+        ("x-emby-token", admin.clone()),
+        ("origin", "https://jellyfin-web.example".to_owned()),
+        ("sec-fetch-site", "cross-site".to_owned()),
+    ];
+    assert_eq!(
+        approve_with(&app, &code, &hosted_client).await,
+        StatusCode::OK
+    );
+}
+
+/// The same cookie sent from Caramel's own origin keeps working on the Jellyfin API.
+#[tokio::test]
+async fn the_session_cookie_still_approves_a_code_from_the_same_origin() {
+    let (app, _, _) = setup().await;
+    let admin = token_for(&app, "owner", &ADMIN_PASSWORD).await;
+    let cookie = format!("{}={admin}", caramel_server::auth::SESSION_COOKIE_NAME);
+    let (code, _) = tv_code(&app).await;
+    let same_origin = [
+        ("cookie", cookie),
+        ("origin", "http://nas.lan:8096".to_owned()),
+    ];
+    assert_eq!(
+        approve_with(&app, &code, &same_origin).await,
+        StatusCode::OK
+    );
+}

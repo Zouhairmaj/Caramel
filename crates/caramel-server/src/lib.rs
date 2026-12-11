@@ -200,7 +200,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .merge(legacy_stream.route_layer(require_session))
         // Jellyfin-compatible API at the server root (Infuse, Swiftfin, Findroid…)
-        .merge(jellyfin::router())
+        // Its writes never use the web session cookie on behalf of another website.
+        .merge(jellyfin::router().layer(from_fn(csrf::drop_cookies_on_forged_browser_writes)))
         .fallback(routes::spa::serve_spa)
         .with_state(state);
 
