@@ -20,10 +20,12 @@ Pick the line for the user's system. Run commands only with the user's agreement
   in Package Center. No Docker needed.
 - **Linux** (x86_64, arm64, beta): `curl -fsSL https://caramel.video/install | sudo sh`. It installs
   `/usr/local/bin/caramel` with a systemd service (data in `/var/lib/caramel`). Without `sudo` (`| sh`):
-  `~/.local/bin` and a user service. Until a stable release has Linux, it installs the newest beta.
+  `~/.local/bin` and a user service. Without systemd, no service is made: the script prints the line
+  that starts Caramel. Until a stable release has Linux, it installs the newest beta.
 - **Docker** (amd64, arm64, beta): image `ghcr.io/zouhairmaj/caramel:beta` (`latest` once a stable has it).
   `docker run -d --name caramel --restart unless-stopped -p 8096:8096 -v caramel-config:/config -v /path/to/movies:/media/movies:ro ghcr.io/zouhairmaj/caramel:beta`,
-  then add `/media/movies` as a library. `--network host` lets Jellyfin apps find it (UDP 7359).
+  then add `/media/movies` as a library. `--network host` lets Jellyfin apps find it (UDP 7359); Docker Desktop
+  needs host networking turned on in its settings first. Otherwise type the server address in the app.
 - **Windows** (`irm https://caramel.video/install | iex`): not published yet, the line says so.
   Build from source meanwhile.
 - **From source** (macOS, Linux, Windows), with stable Rust 1.99 or later, Node.js 24 and pnpm:

@@ -258,7 +258,7 @@ export function Steps({ children }: { children: ReactNode }) {
 
 export function Step({ n, title, children }: { n: number; title: string; children?: ReactNode }) {
   return (
-    <li className="mt-[22px] flex items-start gap-4">
+    <li id={`step-${n}`} className="mt-[22px] flex scroll-mt-24 items-start gap-4">
       <span
         aria-hidden="true"
         className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-ink font-mono text-[13px] font-bold text-white"

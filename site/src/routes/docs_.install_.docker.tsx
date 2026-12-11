@@ -3,6 +3,7 @@ import { Callout, Code, CodeBlock, Definitions, DocLink, DocsLayout, H1, H2, Lea
 import { docPage } from "../lib/docs";
 import { DOCKER_IMAGE } from "../lib/install-commands";
 import { seo } from "../lib/seo";
+import { SITE_URL } from "../lib/site";
 
 // Checked against packaging/docker/Dockerfile (FROM scratch, /config volume, ports 8096/tcp
 // and 7359/udp, CARAMEL_DATA_DIR=/config) and packaging/docker/README.md (CAR-174), and the
@@ -24,9 +25,9 @@ export const Route = createFileRoute("/docs_/install_/docker")({
         howTo: {
           name: "Run Caramel with Docker",
           steps: [
-            { name: "Start the container", text: `Run ${DOCKER_IMAGE} with port 8096, a /config volume and your media folders mounted read-only.` },
-            { name: "Open the web app", text: "Open http://<machine>:8096 in a browser." },
-            { name: "Add your folders", text: "Create the admin account and add the folders as they are inside the container, such as /media/movies." },
+            { name: "Start the container", url: `${SITE_URL}${PATH}#run`, text: `Run ${DOCKER_IMAGE} with port 8096, a /config volume and your media folders mounted read-only.` },
+            { name: "Open the web app", url: `${SITE_URL}${PATH}#run`, text: "Open http://<machine>:8096 in a browser." },
+            { name: "Add your folders", url: `${SITE_URL}${PATH}#folders`, text: "Create the admin account and add the folders as they are inside the container, such as /media/movies." },
           ],
         },
       }),
@@ -110,7 +111,8 @@ function DockerPage() {
       <H2 id="apps">Jellyfin apps</H2>
       <P>
         Jellyfin apps look for servers with a broadcast on UDP port 7359. Docker's default bridge network does not carry it: add{" "}
-        <Code>--network host</Code> (and drop <Code>-p</Code>) if you want the apps to find Caramel by themselves. Otherwise, type the
+        <Code>--network host</Code> (and drop <Code>-p</Code>) if you want the apps to find Caramel by themselves; with Docker Desktop
+        (Mac, Windows), host networking must first be turned on in its settings. Otherwise, type the
         address <Code>http://&lt;machine&gt;:8096</Code> in the app. See <DocLink to="/docs/players">Players</DocLink>.
       </P>
 

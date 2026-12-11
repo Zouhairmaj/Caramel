@@ -132,8 +132,9 @@ function LinuxPage() {
 
       <H2 id="updates">Updates</H2>
       <P>
-        Run the same install line again. It replaces the program and restarts the service; your library, accounts and settings stay in the
-        data folder.
+        Run the same install line again, the one you installed with: with <Code>sudo</Code> for a system install, without it for a
+        user install (otherwise you get a second copy beside the first). It replaces the program and restarts the service; your
+        library, accounts and settings stay in the data folder.
       </P>
 
       <H2 id="uninstall">Uninstall</H2>
@@ -154,12 +155,12 @@ function LinuxPage() {
         label="Uninstall commands, user install"
         lines={[
           "systemctl --user disable --now caramel",
-          "rm ~/.config/systemd/user/caramel.service ~/.local/bin/caramel",
+          'rm "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/caramel.service" ~/.local/bin/caramel',
           "systemctl --user daemon-reload",
         ]}
       />
       <P>
-        Your data is in <Code>~/.local/share/caramel</Code>.
+        Your data is in <Code>~/.local/share/caramel</Code> (or under <Code>$XDG_DATA_HOME</Code> if you set it).
       </P>
       <Callout title="Other ways">
         The <Code>.tar.gz</Code> files are on each <ExtLink href={`${GITHUB_URL}/releases`}>GitHub release</ExtLink>. Prefer containers? Use
