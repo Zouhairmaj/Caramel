@@ -43,7 +43,7 @@ function SourcePage() {
   return (
     <DocsLayout path={PATH} toc={toc}>
       <H1>Build Caramel from source</H1>
-      <Lead>On macOS, Linux or Windows. This is also how to run Caramel on Windows until its build is published.</Lead>
+      <Lead>On macOS, Linux or Windows, for developers and for machines no ready-made build covers.</Lead>
 
       <H2 id="requirements">What you need</H2>
       <P>Rust 1.99 or later, and Node.js 24 with pnpm for the web app.</P>

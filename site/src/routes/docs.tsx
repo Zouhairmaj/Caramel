@@ -44,7 +44,7 @@ const ENTRIES: { id: string; title: string; text: string; links: { label: string
   {
     id: "install",
     title: "Install",
-    text: "macOS and Synology. Linux and Docker in beta. Windows is coming.",
+    text: "macOS and Synology. Linux, Docker and Windows in beta.",
     links: [
       { label: "macOS", to: "/docs/install/macos" },
       { label: "Synology NAS", to: "/docs/install/synology" },

@@ -28,6 +28,7 @@ pub mod tray;
 mod tray_native;
 pub mod tray_panel;
 pub mod updates;
+pub mod windows_app;
 
 use axum::Router;
 use axum::body::HttpBody;

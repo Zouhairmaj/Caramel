@@ -58,7 +58,7 @@ export const DOCS: DocSection[] = [
         nav: "Overview",
         title: "Install Caramel: pick your machine · Caramel docs",
         description:
-          "Where Caramel runs and how to install it: macOS in one line, Synology NAS from Package Center, Linux and Docker in beta, from source. Windows coming soon.",
+          "Where Caramel runs and how to install it: macOS in one line, Synology NAS from Package Center, Windows, Linux and Docker in beta, or from source.",
       },
       {
         path: "/docs/install/macos",
@@ -98,7 +98,7 @@ export const DOCS: DocSection[] = [
         nav: "Windows",
         title: "Install Caramel on Windows · Caramel docs",
         description:
-          "The Windows version of the Caramel media server is coming soon. The PowerShell install line, and how to build it from source today.",
+          "Install the Caramel media server on Windows 10 or 11 with one PowerShell line or the installer: per user, no administrator rights, in the notification area.",
       },
       {
         path: "/docs/install/source",

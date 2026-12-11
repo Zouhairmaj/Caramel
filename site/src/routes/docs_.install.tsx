@@ -56,8 +56,8 @@ const SYSTEMS: { to: string; name: string; logo: OsLogoName; tile: string; statu
     name: "Windows",
     logo: "windows",
     tile: "bg-[#e6f2fb] text-[#0078d4]",
-    status: "Coming soon",
-    text: "One line in PowerShell, once the Windows version is published.",
+    status: "Beta",
+    text: "One line in PowerShell, or the installer. Windows 10 and 11, no admin rights.",
   },
   {
     to: "/docs/install/source",

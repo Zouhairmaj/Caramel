@@ -1,5 +1,9 @@
 //! Caramel Media Server CLI & HTTP server entrypoint.
 
+// The installed Windows app (CARAMEL_WINDOWS_APP=1, see windows_app.rs) opens no console
+// window. Its output then goes nowhere: it runs in the notification area and logs to a file.
+#![cfg_attr(caramel_windows_app, windows_subsystem = "windows")]
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +19,7 @@ use caramel_server::metadata::enrich_library_metadata;
 use caramel_server::tray::{
     TrayRuntimeConfig, TrayServer, is_tray_supported, run_tray_loop, stopped_reason,
 };
+use caramel_server::windows_app::current_windows_app_defaults;
 use caramel_server::{AppState, auth::load_or_create_secret, build_router};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
@@ -40,8 +45,9 @@ fn main() {
         return;
     }
 
-    // Opened as Caramel.app (Finder, login item, Homebrew cask): menu bar mode by default.
-    let app_bundle = current_app_bundle_defaults();
+    // Opened as Caramel.app (Finder, login item) or as the installed Windows app (Start
+    // menu, sign-in): menu bar / notification area mode, per-user folders.
+    let app_bundle = current_app_bundle_defaults().or_else(current_windows_app_defaults);
     if app_bundle.is_some() && is_tray_supported() {
         cli.tray = true;
     }
@@ -53,9 +59,30 @@ fn main() {
         std::process::exit(1);
     }
 
+    // The app (Finder, Start menu, sign-in) has no console to show a fatal error in.
+    let fatal_log = app_bundle.as_ref().map(|d| d.log_file.clone());
     if let Err(err) = run(cli, app_bundle) {
         eprintln!("caramel-server fatal error: {err}");
+        if let Some(path) = fatal_log {
+            append_fatal_error(&path, &err.to_string());
+        }
         std::process::exit(1);
+    }
+}
+
+/// Add a fatal error to the app's log file, also when it happened before logging started
+/// (a missing or broken config file): the only place the app's errors can be read.
+fn append_fatal_error(path: &Path, error: &str) {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "caramel-server fatal error: {error}");
     }
 }
 
@@ -64,7 +91,8 @@ fn run(
     app_bundle: Option<AppBundleDefaults>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let boot_start = Instant::now();
-    // Finder starts apps in `/`: Caramel.app keeps data and logs in the user's Library.
+    // Finder starts apps in `/`: Caramel.app keeps data and logs in the user's Library
+    // (the Windows app in %LOCALAPPDATA%\Caramel).
     let mut config = match &app_bundle {
         Some(defaults) => CaramelConfig::load_with_default_data_dir(
             cli.config.as_deref(),
