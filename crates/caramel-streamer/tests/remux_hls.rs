@@ -569,6 +569,13 @@ fn long_gop_without_cues_keeps_every_frame_and_bounded_reads() {
     )
     .unwrap();
     assert!(!session.mkv_index().unwrap().has_native_cues);
+    // The duration comes from the last cluster (~23 s), not from the last keyframe kept in
+    // the index (20 s), when the file has no Duration (CAR-254).
+    assert!(
+        session.mkv_index().unwrap().duration_ms >= 23_000,
+        "duration {} ms is shorter than the file",
+        session.mkv_index().unwrap().duration_ms
+    );
     // 24 s with a keyframe every 10 s: three GOPs, so three segments.
     assert_eq!(
         session.segments().len(),
