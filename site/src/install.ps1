@@ -130,7 +130,7 @@
         # The installer starts Caramel; give it a few seconds to answer.
         $up = $false
         foreach ($i in 1..20) {
-            try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri 'http://127.0.0.1:8096/health' | Out-Null; $up = $true; break } catch { Start-Sleep -Seconds 1 }
+            try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri 'http://127.0.0.1:8096/api/v1/health' | Out-Null; $up = $true; break } catch { Start-Sleep -Seconds 1 }
         }
         Write-Host ''
         Write-Host "Caramel $($pick.Tag.TrimStart('v')) is installed." -ForegroundColor Green

@@ -172,13 +172,13 @@ jobs:
           # Started by the installer: it answers on the default port.
           $ok = $false
           foreach ($i in 1..40) {
-            try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:8096/health | Out-Null; $ok = $true; break } catch { Start-Sleep -Seconds 1 }
+            try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:8096/api/v1/health | Out-Null; $ok = $true; break } catch { Start-Sleep -Seconds 1 }
           }
           if (-not $ok) {
             if (Test-Path "$data\Logs\caramel.log") { Get-Content "$data\Logs\caramel.log" -Tail 60 }
             throw "Caramel did not answer on http://127.0.0.1:8096 after the install"
           }
-          $health = Invoke-RestMethod http://127.0.0.1:8096/health
+          $health = Invoke-RestMethod http://127.0.0.1:8096/api/v1/health
           "Health: $($health | ConvertTo-Json -Compress)"
           $proc = Get-Process caramel -ErrorAction Stop | Select-Object -First 1
           "Running: $($proc.Path) (RAM $([Math]::Round($proc.WorkingSet64 / 1MB)) MB)"
