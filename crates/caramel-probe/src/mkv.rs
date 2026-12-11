@@ -1416,9 +1416,9 @@ fn normalize_probed_cues(
 mod tests {
     use super::*;
     use crate::probe_bytes;
+    use crate::test_io::CountingReader;
     use caramel_core::HdrFormat;
     use std::io::Write;
-    use std::time::Instant;
 
     fn encode_id(id: u32) -> Vec<u8> {
         if id <= 0xFF {
@@ -1698,24 +1698,32 @@ mod tests {
     }
 
     #[test]
-    fn skips_large_cluster_in_under_5ms() {
+    fn skips_large_cluster_without_reading_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("huge_sparse.mkv");
         let base = build_synthetic_mkv("matroska", Some(16), None);
+        let size: u64 = 2 * 1024 * 1024 * 1024;
         {
             let mut f = std::fs::File::create(&path).unwrap();
             f.write_all(&base).unwrap();
             // Sparse-extend file to 2 GiB after the headers/Cluster
-            f.set_len(2 * 1024 * 1024 * 1024).unwrap();
+            f.set_len(size).unwrap();
         }
-        let start = Instant::now();
         let res = crate::probe_file(&path).expect("probe sparse 2 GiB MKV");
-        let elapsed = start.elapsed();
-        assert_eq!(res.size_bytes, 2 * 1024 * 1024 * 1024);
+        assert_eq!(res.size_bytes, size);
         assert_eq!(res.tracks.len(), 3);
+
+        // The same probe through a counting reader (CAR-259): only the headers are read,
+        // never the 2 GiB after them. A wall-clock bound (< 5 ms) failed at random on busy
+        // CI machines; the byte count does not depend on the machine.
+        let mut reader = CountingReader::new(std::fs::File::open(&path).unwrap());
+        let counted = crate::probe_reader(&mut reader).expect("probe through counting reader");
+        assert_eq!(counted.tracks.len(), 3);
+        let budget = base.len() as u64 + 64 * 1024;
         assert!(
-            elapsed.as_millis() < 5,
-            "expected < 5ms latency on 2 GiB MKV, got {elapsed:?}"
+            reader.bytes_read <= budget,
+            "read {} bytes of a 2 GiB MKV, expected at most {budget}: the tail was not skipped",
+            reader.bytes_read
         );
     }
 
