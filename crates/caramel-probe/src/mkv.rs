@@ -1416,9 +1416,9 @@ fn normalize_probed_cues(
 mod tests {
     use super::*;
     use crate::probe_bytes;
+    use crate::test_io::CountingReader;
     use caramel_core::HdrFormat;
     use std::io::Write;
-    use std::time::Instant;
 
     fn encode_id(id: u32) -> Vec<u8> {
         if id <= 0xFF {
@@ -1466,6 +1466,19 @@ mod tests {
         transfer: Option<u64>,
         dv_profile: Option<u8>,
     ) -> Vec<u8> {
+        let (mut out, mut seg_payload) = synthetic_mkv_head(doc_type, transfer, dv_profile);
+        // Add a dummy Cluster that should never be scanned
+        seg_payload.extend_from_slice(&elem(ID_CLUSTER, &[0u8; 64]));
+        out.extend_from_slice(&elem(ID_SEGMENT, &seg_payload));
+        out
+    }
+
+    /// The EBML header, then the Segment payload up to its first Cluster (Info + Tracks).
+    fn synthetic_mkv_head(
+        doc_type: &str,
+        transfer: Option<u64>,
+        dv_profile: Option<u8>,
+    ) -> (Vec<u8>, Vec<u8>) {
         let ebml = elem(ID_EBML, &elem(ID_DOC_TYPE, doc_type.as_bytes()));
 
         let mut info_payload = Vec::new();
@@ -1521,12 +1534,7 @@ mod tests {
         let mut seg_payload = Vec::new();
         seg_payload.extend_from_slice(&info);
         seg_payload.extend_from_slice(&tracks);
-        // Add a dummy Cluster that should never be scanned
-        seg_payload.extend_from_slice(&elem(ID_CLUSTER, &[0u8; 64]));
-
-        let mut out = ebml;
-        out.extend_from_slice(&elem(ID_SEGMENT, &seg_payload));
-        out
+        (ebml, seg_payload)
     }
 
     #[test]
@@ -1697,25 +1705,54 @@ mod tests {
         }
     }
 
+    /// EBML size field on 8 bytes (marker `0x01` + 56-bit value), for sizes above 256 MiB.
+    fn vint_size_8(size: u64) -> [u8; 8] {
+        let mut bytes = size.to_be_bytes();
+        bytes[0] = 0x01;
+        bytes
+    }
+
     #[test]
-    fn skips_large_cluster_in_under_5ms() {
+    fn skips_large_cluster_without_reading_it() {
+        // A Segment whose Info and Tracks are followed by one Cluster of nearly 2 GiB that runs
+        // to the end of the file. The payload is sparse (zeros, never written to disk).
+        let size: u64 = 2 * 1024 * 1024 * 1024;
+        let (ebml, head) = synthetic_mkv_head("matroska", Some(16), None);
+        let cluster_header_len = 4 + 8;
+        let segment_header_len = 4 + 8;
+        let segment_size = size - (ebml.len() + segment_header_len) as u64;
+        let cluster_size = segment_size - (head.len() + cluster_header_len) as u64;
+
+        let mut prefix = ebml;
+        prefix.extend_from_slice(&ID_SEGMENT.to_be_bytes());
+        prefix.extend_from_slice(&vint_size_8(segment_size));
+        prefix.extend_from_slice(&head);
+        prefix.extend_from_slice(&ID_CLUSTER.to_be_bytes());
+        prefix.extend_from_slice(&vint_size_8(cluster_size));
+
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("huge_sparse.mkv");
-        let base = build_synthetic_mkv("matroska", Some(16), None);
+        let path = dir.path().join("huge_cluster.mkv");
         {
             let mut f = std::fs::File::create(&path).unwrap();
-            f.write_all(&base).unwrap();
-            // Sparse-extend file to 2 GiB after the headers/Cluster
-            f.set_len(2 * 1024 * 1024 * 1024).unwrap();
+            f.write_all(&prefix).unwrap();
+            f.set_len(size).unwrap();
         }
-        let start = Instant::now();
-        let res = crate::probe_file(&path).expect("probe sparse 2 GiB MKV");
-        let elapsed = start.elapsed();
-        assert_eq!(res.size_bytes, 2 * 1024 * 1024 * 1024);
+        let res = crate::probe_file(&path).expect("probe MKV with a 2 GiB Cluster");
+        assert_eq!(res.size_bytes, size);
         assert_eq!(res.tracks.len(), 3);
+
+        // The same probe through a counting reader (CAR-259): the parser stops at the Cluster
+        // header and never reads its payload. A wall-clock bound (< 5 ms) failed at random on
+        // busy CI machines; the byte count does not depend on the machine.
+        let mut reader = CountingReader::new(std::fs::File::open(&path).unwrap());
+        let counted = crate::probe_reader(&mut reader).expect("probe through counting reader");
+        assert_eq!(counted.tracks.len(), 3);
+        let budget = prefix.len() as u64 + 4 * 1024;
         assert!(
-            elapsed.as_millis() < 5,
-            "expected < 5ms latency on 2 GiB MKV, got {elapsed:?}"
+            reader.bytes_read <= budget,
+            "read {} bytes of an MKV with a 2 GiB Cluster, expected at most {budget}: \
+             the Cluster payload was read",
+            reader.bytes_read
         );
     }
 

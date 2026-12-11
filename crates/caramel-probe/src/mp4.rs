@@ -1028,6 +1028,7 @@ fn read_u64_be<R: Read>(reader: &mut R) -> CaramelResult<u64> {
 mod tests {
     use super::*;
     use crate::probe_bytes;
+    use crate::test_io::CountingReader;
     use caramel_core::HdrFormat;
     use std::io::Write;
 
@@ -1217,28 +1218,6 @@ mod tests {
         }
     }
 
-    /// Counts what the parser really reads (CAR-212): a deterministic check that the 2 GiB
-    /// `mdat` is skipped with a seek, where a wall-clock bound failed at random on busy CI
-    /// machines.
-    struct CountingReader<R> {
-        inner: R,
-        bytes_read: u64,
-    }
-
-    impl<R: Read> Read for CountingReader<R> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.inner.read(buf)?;
-            self.bytes_read += n as u64;
-            Ok(n)
-        }
-    }
-
-    impl<R: Seek> Seek for CountingReader<R> {
-        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-            self.inner.seek(pos)
-        }
-    }
-
     #[test]
     fn skips_2gib_mdat_to_reach_trailing_moov_without_reading_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1266,10 +1245,7 @@ mod tests {
 
         // The same probe through a counting reader: only the box headers and the `moov` are
         // read, never the payload of the `mdat` (a few KiB against 2 GiB).
-        let mut reader = CountingReader {
-            inner: std::fs::File::open(&path).unwrap(),
-            bytes_read: 0,
-        };
+        let mut reader = CountingReader::new(std::fs::File::open(&path).unwrap());
         let counted = crate::probe_reader(&mut reader).expect("probe through counting reader");
         assert_eq!(counted.tracks.len(), 2);
         let budget = (ftyp.len() + moov.len()) as u64 + 64 * 1024;
