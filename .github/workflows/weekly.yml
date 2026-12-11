@@ -68,6 +68,18 @@ jobs:
             -c:v libx264 -c:a aac -shortest "$dir/h264-aac.mp4"
           ffmpeg -loglevel error -i "$dir/h264-aac.mp4" -c copy "$dir/h264-aac.mkv"
           ffmpeg -loglevel error -i "$dir/h264-aac.mp4" -c:v libx265 -c:a ac3 "$dir/hevc-ac3.mkv"
+      # The bitstream target reads raw packets, not files: give it real ones (CAR-250).
+      # First byte picks the NAL length size (2 -> 4 bytes, as in MP4/MKV hvcC).
+      - name: Seed corpus (raw E-AC-3, TrueHD and length-prefixed HEVC packets)
+        if: matrix.target == 'bitstream'
+        run: |
+          dir=crates/caramel-probe/fuzz/corpus/bitstream
+          src=crates/caramel-probe/fuzz/corpus/bitstream/h264-aac.mp4
+          ffmpeg -loglevel error -i "$src" -vn -c:a eac3 -f eac3 "$dir/audio.eac3"
+          ffmpeg -loglevel error -i "$src" -vn -c:a truehd -strict -2 -f truehd "$dir/audio.thd"
+          ffmpeg -loglevel error -i "$src" -an -c:v libx265 -x265-params log-level=error -f hevc "$RUNNER_TEMP/video.hevc"
+          python3 tools/ci/annexb-to-length-prefixed.py "$RUNNER_TEMP/video.hevc" "$dir/hevc-nal4.bin"
+          ls -l "$dir"
       - name: Fuzz for 10 minutes
         working-directory: crates/caramel-probe/fuzz
         run: cargo fuzz run ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=600 -rss_limit_mb=2048

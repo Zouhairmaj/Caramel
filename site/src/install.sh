@@ -3,20 +3,26 @@
 #
 # macOS: installs Caramel.app (Apple Silicon + Intel) into /Applications (or
 # ~/Applications without write access) and starts it in the menu bar.
+# Linux (x86_64, arm64): installs the static `caramel` binary and a systemd service:
+#   as root (sudo): /usr/local/bin/caramel, data in /var/lib/caramel, system service run
+#                   by the user who called sudo (else a `caramel` system user)
+#   as a user:      ~/.local/bin/caramel, data in ~/.local/share/caramel, user service
 # Other systems: not available yet, points to the right package.
 #
 # Options (after `sh -s --`):
 #   --beta        install the newest build, betas included (default: newest stable release)
-#   --no-launch   do not open Caramel after installing
+#   --no-launch   do not open (macOS) or start (Linux) Caramel after installing
 #
 # Environment:
-#   CARAMEL_INSTALL_DIR   folder that receives Caramel.app (default /Applications)
+#   CARAMEL_INSTALL_DIR   macOS: folder that receives Caramel.app (default /Applications)
+#                         Linux: folder that receives the caramel binary
 #
 # Source: https://github.com/Zouhairmaj/caramel/blob/alpha/site/src/install.sh
 set -eu
 
 REPO="Zouhairmaj/caramel"
-API="https://api.github.com/repos/$REPO/releases"
+# CARAMEL_RELEASES_API only serves the installer's own tests (a local copy of the API).
+API="${CARAMEL_RELEASES_API:-https://api.github.com/repos/$REPO/releases}"
 ASSET_SUFFIX="-macos-universal.zip"
 
 CHANNEL="stable"
@@ -27,6 +33,7 @@ for arg in "$@"; do
     --no-launch) LAUNCH=0 ;;
     -h | --help)
       echo "usage: curl -fsSL https://caramel.video/install | sh -s -- [--beta] [--no-launch]"
+      echo "Linux, for every user of the machine: curl -fsSL https://caramel.video/install | sudo sh"
       exit 0
       ;;
     *)
@@ -85,13 +92,186 @@ print_logo() {
   printf "\n"
 }
 
+
+# --- Linux (CAR-176) ---------------------------------------------------------------
+
+# First download URL in a GitHub releases JSON (one release or a list, newest first)
+# whose name ends with $1. No JSON tool is needed: GitHub writes one URL per field.
+first_asset_url() {
+  grep -o '"browser_download_url": *"[^"]*"' "$2" | sed 's/.*"\(https*:[^"]*\)"$/\1/' |
+    grep -F -- "$1" | head -n 1
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# Writes the systemd unit of Caramel to $1. $2: binary, $3: data folder, $4: user or "".
+write_unit() {
+  {
+    echo "[Unit]"
+    echo "Description=Caramel media server"
+    echo "Documentation=https://caramel.video/docs"
+    echo "After=network-online.target"
+    echo "Wants=network-online.target"
+    echo ""
+    echo "[Service]"
+    echo "Type=simple"
+    if [ -n "$4" ]; then
+      echo "User=$4"
+      echo "NoNewPrivileges=true"
+      echo "ProtectSystem=full"
+      echo "PrivateTmp=true"
+    fi
+    echo "Environment=CARAMEL_DATA_DIR=$3"
+    echo "ExecStart=$2"
+    echo "Restart=on-failure"
+    echo "RestartSec=5"
+    echo ""
+    echo "[Install]"
+    if [ -n "$4" ]; then
+      echo "WantedBy=multi-user.target"
+    else
+      echo "WantedBy=default.target"
+    fi
+  } >"$1"
+}
+
+install_linux() {
+  command -v curl >/dev/null 2>&1 || fail "curl is required."
+  command -v tar >/dev/null 2>&1 || fail "tar is required."
+  case "$(uname -m)" in
+    x86_64 | amd64) ARCH="x86_64" ;;
+    aarch64 | arm64) ARCH="arm64" ;;
+    *) fail "Caramel for Linux runs on x86_64 and 64-bit ARM (arm64), not on $(uname -m)." ;;
+  esac
+  SUFFIX="-linux-$ARCH.tar.gz"
+
+  TMP="$(mktemp -d "${TMPDIR:-/tmp}/caramel-install.XXXXXX")"
+  trap 'rm -rf "$TMP"' EXIT INT TERM
+
+  # stable: newest stable release with a Linux download, else the newest beta that has one.
+  # beta:   newest release with a Linux download, stable or beta.
+  URL=""
+  if [ "$CHANNEL" = "stable" ] && curl -fsSL -o "$TMP/latest.json" "$API/latest" 2>/dev/null; then
+    URL="$(first_asset_url "$SUFFIX" "$TMP/latest.json" || true)"
+  fi
+  if [ -z "$URL" ]; then
+    curl -fsSL -o "$TMP/releases.json" "$API?per_page=100" ||
+      fail "cannot reach GitHub to find the latest Caramel (check your internet connection)."
+    URL="$(first_asset_url "$SUFFIX" "$TMP/releases.json" || true)"
+  fi
+  [ -n "$URL" ] || fail "no Caramel for Linux ($ARCH) download found in the GitHub releases of $REPO yet."
+
+  FILE="${URL##*/}"
+  VERSION="${FILE#caramel-}"
+  VERSION="${VERSION%"$SUFFIX"}"
+  case "$VERSION" in
+    *-*) [ "$CHANNEL" = "stable" ] && say "No stable release of Caramel for Linux yet, installing the newest beta." ;;
+  esac
+
+  say "Downloading Caramel $VERSION for Linux ($ARCH)..."
+  curl -fL --progress-bar -o "$TMP/$FILE" "$URL"
+  curl -fsSL -o "$TMP/$FILE.sha256" "$URL.sha256" ||
+    fail "cannot download the checksum of $FILE, nothing was installed."
+  EXPECTED="$(cut -d' ' -f1 "$TMP/$FILE.sha256")"
+  [ "$EXPECTED" = "$(sha256_of "$TMP/$FILE")" ] ||
+    fail "checksum mismatch for $FILE, nothing was installed."
+  mkdir "$TMP/unpacked"
+  tar -xzf "$TMP/$FILE" -C "$TMP/unpacked"
+  NEW_BIN="$(find "$TMP/unpacked" -type f -name caramel | head -n 1)"
+  [ -n "$NEW_BIN" ] || fail "the download does not contain the caramel program."
+
+  if [ "$(id -u)" -eq 0 ]; then
+    BIN_DIR="${CARAMEL_INSTALL_DIR:-/usr/local/bin}"
+    DATA_DIR="/var/lib/caramel"
+    # `curl … | sudo sh`: the service runs as the person who called sudo, who can read
+    # their own media folders. Plain root: a `caramel` system user.
+    RUN_AS="${SUDO_USER:-}"
+    if [ -z "$RUN_AS" ] || [ "$RUN_AS" = "root" ]; then
+      RUN_AS="caramel"
+      if ! id caramel >/dev/null 2>&1; then
+        if command -v useradd >/dev/null 2>&1; then
+          useradd --system --home-dir "$DATA_DIR" --no-create-home --shell /usr/sbin/nologin caramel ||
+            fail "cannot create the caramel system user."
+        elif command -v adduser >/dev/null 2>&1; then
+          adduser -S -H -h "$DATA_DIR" -s /sbin/nologin caramel ||
+            fail "cannot create the caramel system user."
+        else
+          fail "cannot create the caramel system user (no useradd or adduser)."
+        fi
+      fi
+    fi
+    mkdir -p "$DATA_DIR"
+    chown "$RUN_AS" "$DATA_DIR" 2>/dev/null || true
+  else
+    BIN_DIR="${CARAMEL_INSTALL_DIR:-$HOME/.local/bin}"
+    DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/caramel"
+    RUN_AS=""
+    mkdir -p "$DATA_DIR"
+  fi
+  mkdir -p "$BIN_DIR" || fail "cannot create $BIN_DIR."
+  BIN="$BIN_DIR/caramel"
+  # Copied next to the old one, then renamed over it: a running server keeps its file
+  # until it restarts, and a failed copy leaves the installed version untouched.
+  cp "$NEW_BIN" "$BIN_DIR/.caramel.new" || fail "cannot write to $BIN_DIR (no write access?)."
+  chmod 0755 "$BIN_DIR/.caramel.new"
+  mv -f "$BIN_DIR/.caramel.new" "$BIN" || fail "cannot replace $BIN."
+  "$BIN" --version >/dev/null 2>&1 || fail "the installed $BIN does not run on this machine."
+  say "Caramel $VERSION installed in $BIN"
+
+  STARTED=0
+  if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    if [ -n "$RUN_AS" ]; then
+      write_unit /etc/systemd/system/caramel.service "$BIN" "$DATA_DIR" "$RUN_AS"
+      systemctl daemon-reload
+      systemctl enable caramel.service >/dev/null 2>&1 || true
+      if [ "$LAUNCH" -eq 1 ] && systemctl restart caramel.service; then STARTED=1; fi
+      say "Service: systemctl status caramel (runs as $RUN_AS, starts with the machine)."
+    else
+      UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+      mkdir -p "$UNIT_DIR"
+      write_unit "$UNIT_DIR/caramel.service" "$BIN" "$DATA_DIR" ""
+      if systemctl --user daemon-reload 2>/dev/null; then
+        systemctl --user enable caramel.service >/dev/null 2>&1 || true
+        if [ "$LAUNCH" -eq 1 ] && systemctl --user restart caramel.service; then STARTED=1; fi
+        say "Service: systemctl --user status caramel (starts when you log in)."
+        say "To start it with the machine, before anyone logs in: sudo loginctl enable-linger $(id -un)"
+      fi
+    fi
+  fi
+  if [ "$STARTED" -eq 0 ]; then
+    say "Start Caramel with:"
+    if [ -n "$RUN_AS" ]; then
+      say "  sudo -u $RUN_AS CARAMEL_DATA_DIR=\"$DATA_DIR\" \"$BIN\""
+    else
+      say "  CARAMEL_DATA_DIR=\"$DATA_DIR\" \"$BIN\""
+    fi
+  fi
+
+  HOST_IP="$(hostname -I 2>/dev/null | cut -d' ' -f1 || true)"
+  say "Web interface: http://${HOST_IP:-localhost}:8096"
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) say "Note: $BIN_DIR is not in your PATH." ;;
+  esac
+}
+
 print_logo
 
 OS="$(uname -s)"
 case "$OS" in
   Darwin) ;;
   Linux)
-    fail "Caramel for Linux is coming soon: this same line will install it as soon as it is published (https://github.com/Zouhairmaj/caramel/releases). Synology NAS: add the package source https://caramel.video/synology in Package Center."
+    if [ -f /etc/synoinfo.conf ]; then
+      fail "On a Synology NAS, add the package source https://caramel.video/synology in Package Center instead."
+    fi
+    install_linux
+    exit 0
     ;;
   *)
     fail "$OS is not supported by this installer yet."

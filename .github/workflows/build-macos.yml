@@ -1,19 +1,14 @@
 name: Build macOS app
 
 on:
+  # The Release workflow starts this one on the release tag for every new release (see
+  # release.yml): the build and its provenance attestation then belong to the tag's commit.
   workflow_dispatch:
     inputs:
       tag:
         description: "Release tag to attach Caramel.app to (empty = build only)"
         required: false
         default: ""
-  # Called by the Release workflow for every new release (see release.yml).
-  workflow_call:
-    inputs:
-      tag:
-        description: "Release tag to build and attach the macOS zip to (e.g. v0.3.0-beta.3)"
-        required: true
-        type: string
   pull_request:
     branches: [alpha, beta, main]
     paths:
@@ -248,3 +243,14 @@ jobs:
           fi
           FREE_GB=$(( $(df -k "$RUNNER_TEMP" | awk 'NR==2 {print $4}') / 1024 / 1024 ))
           echo "Free disk space after cleanup: ${FREE_GB} GB"
+
+  # SHA256SUMS lists the zip, also when this build runs again by hand on a release that
+  # already has its other files (CAR-250).
+  checksums:
+    needs: build-app
+    if: inputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-checksums.yml
+    with:
+      tag: ${{ inputs.tag }}

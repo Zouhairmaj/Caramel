@@ -1,27 +1,33 @@
-name: Build Synology SPK (DSM 7)
+name: Build Linux packages (Synology, Linux, Docker)
+
+# One static musl binary per architecture, shipped three ways:
+#   - Synology DSM 7 .spk (armv8, x86_64)
+#   - Linux download caramel-<version>-linux-<arm64|x86_64>.tar.gz, used by the one-line
+#     installer caramel.video/install (CAR-176)
+#   - Docker image for linux/amd64 + linux/arm64 (CAR-174), pushed to ghcr.io only when the
+#     repository variable CARAMEL_DOCKER_PUBLISH is "true"
 
 on:
+  # The Release workflow starts this one on the release tag for every new release (see
+  # release.yml): builds and provenance attestations then belong to the tag's commit.
   workflow_dispatch:
     inputs:
-      version:
-        description: "Version override (defaults to VERSION file)"
+      tag:
+        description: "Release tag to attach the files to (empty = build only)"
         required: false
         default: ""
-  # Called by the Release workflow: a release created with GITHUB_TOKEN does not fire
-  # the `release` event below, so semantic-release builds would otherwise ship no .spk.
-  workflow_call:
-    inputs:
-      tag:
-        description: "Release tag to build and attach the .spk to (e.g. v0.1.0-beta.5)"
-        required: true
-        type: string
-  release:
-    types: [published]
+      version:
+        description: "Version override (defaults to the tag, then the VERSION file)"
+        required: false
+        default: ""
   pull_request:
     branches: [alpha, beta, main]
     paths:
       - "packaging/synology/**"
+      - "packaging/docker/**"
+      - "site/src/install.sh"
       - ".github/workflows/build-spk.yml"
+      - ".github/workflows/release-checksums.yml"
 
 permissions:
   contents: write
@@ -68,12 +74,14 @@ jobs:
       matrix:
         include:
           - arch: armv8
+            linux: arm64
             target: aarch64-unknown-linux-musl
           - arch: x86_64
+            linux: x86_64
             target: x86_64-unknown-linux-musl
     env:
-      # Release tag to attach the .spk to: from the Release workflow or a published release.
-      RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'release' && github.event.release.tag_name) || '' }}
+      # Release tag to attach the files to (set by the Release workflow).
+      RELEASE_TAG: ${{ inputs.tag || '' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -128,8 +136,31 @@ jobs:
           SPK_FILE="dist/spk/caramel-${VERSION}-${{ matrix.arch }}.spk"
           md5sum "$SPK_FILE" | awk '{print $1}' > "${SPK_FILE}.md5"
           ls -lh "$SPK_FILE" "${SPK_FILE}.md5"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "spk_file=$SPK_FILE" >> "$GITHUB_OUTPUT"
           echo "md5_file=${SPK_FILE}.md5" >> "$GITHUB_OUTPUT"
+
+      # Linux download (CAR-176): the bare binary and the license, plus its checksum.
+      - name: Package Linux download
+        id: linux
+        run: |
+          VERSION="${{ steps.spk.outputs.version }}"
+          NAME="caramel-${VERSION}-linux-${{ matrix.linux }}"
+          mkdir -p "dist/linux/$NAME"
+          cp "target/${{ matrix.target }}/release/caramel" LICENSE "dist/linux/$NAME/"
+          tar -C dist/linux -czf "dist/linux/$NAME.tar.gz" "$NAME"
+          (cd dist/linux && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+          cat "dist/linux/$NAME.tar.gz.sha256"
+          echo "tar=dist/linux/$NAME.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Linux binary for the Docker image and the installer test
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: caramel-linux-${{ matrix.linux }}
+          path: |
+            ${{ steps.linux.outputs.tar }}
+            ${{ steps.linux.outputs.tar }}.sha256
+          retention-days: 7
 
       - name: Upload SPK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -146,10 +177,132 @@ jobs:
         if: env.RELEASE_TAG != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ steps.spk.outputs.spk_file }}
+          subject-path: |
+            ${{ steps.spk.outputs.spk_file }}
+            ${{ steps.linux.outputs.tar }}
 
       - name: Attach SPK to GitHub Release
         if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$RELEASE_TAG" "${{ steps.spk.outputs.spk_file }}" "${{ steps.spk.outputs.md5_file }}" --clobber
+        run: |
+          gh release upload "$RELEASE_TAG" --clobber \
+            "${{ steps.spk.outputs.spk_file }}" "${{ steps.spk.outputs.md5_file }}" \
+            "${{ steps.linux.outputs.tar }}" "${{ steps.linux.outputs.tar }}.sha256"
+
+  # The one-line installer on a real Linux machine (CAR-176): install.sh downloads the
+  # x86_64 build from a local copy of the GitHub releases API, checks its SHA-256,
+  # installs it for a normal user (no systemd on the runner's user bus: it prints how to
+  # start), then the installed binary must start and answer.
+  linux-install:
+    name: One-line Linux install (test)
+    needs: build-spk
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: caramel-linux-x86_64
+          path: ${{ runner.temp }}/releases
+      - name: Install with site/src/install.sh, start, answer
+        run: bash packaging/linux/test-install.sh "$RUNNER_TEMP/releases" site/src/install.sh
+
+  # Docker image (CAR-174): built for linux/amd64 and linux/arm64 from the binaries above,
+  # tested by starting it, pushed only when CARAMEL_DOCKER_PUBLISH is "true" on a release.
+  docker:
+    name: Docker image (amd64 + arm64)
+    needs: build-spk
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || '' }}
+      IMAGE: ghcr.io/zouhairmaj/caramel
+      PUBLISH: ${{ vars.CARAMEL_DOCKER_PUBLISH == 'true' && inputs.tag != '' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: caramel-linux-*
+          path: ${{ runner.temp }}/linux
+      - name: Build context
+        run: |
+          for arch in x86_64 arm64; do
+            tar -xzf "$RUNNER_TEMP"/linux/caramel-linux-$arch/*.tar.gz -C "$RUNNER_TEMP/linux"
+          done
+          bash packaging/docker/prepare-context.sh "$RUNNER_TEMP/docker" \
+            "$(ls "$RUNNER_TEMP"/linux/caramel-*-linux-x86_64/caramel)" \
+            "$(ls "$RUNNER_TEMP"/linux/caramel-*-linux-arm64/caramel)"
+      - name: Buildx builder (multi-platform)
+        run: docker buildx create --use --name caramel --driver docker-container
+      - name: Test the amd64 image (starts, answers, runs as a static binary)
+        run: |
+          docker buildx build --load --platform linux/amd64 -t caramel:test "$RUNNER_TEMP/docker"
+          docker image ls caramel:test
+          docker run -d --name caramel-test -p 18096:8096 caramel:test
+          trap 'docker logs caramel-test || true; docker rm -f caramel-test || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18096/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18096/ >/dev/null
+          echo "image answers on port 8096"
+      - name: Tags
+        id: tags
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          TAGS="$IMAGE:${VERSION:-dev}"
+          case "$VERSION" in
+            "") ;;
+            *-*) TAGS="$TAGS,$IMAGE:beta" ;;
+            *) TAGS="$TAGS,$IMAGE:latest,$IMAGE:beta" ;;
+          esac
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
+          echo "Image tags: $TAGS (published: $PUBLISH)"
+      - name: Log in to ghcr.io
+        if: env.PUBLISH == 'true'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build both architectures (and push on a published release)
+        id: build
+        run: |
+          ARGS=()
+          IFS=',' read -ra TAG_LIST <<< "${{ steps.tags.outputs.tags }}"
+          for t in "${TAG_LIST[@]}"; do ARGS+=(-t "$t"); done
+          if [ "$PUBLISH" = "true" ]; then OUT=(--push); else OUT=(--output type=cacheonly); fi
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.version=${RELEASE_TAG:-dev}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            "${ARGS[@]}" "${OUT[@]}" "$RUNNER_TEMP/docker"
+          DIGEST="$(jq -r '."containerimage.digest" // empty' "$RUNNER_TEMP/metadata.json")"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+      - name: Attest build provenance of the image
+        if: env.PUBLISH == 'true' && steps.build.outputs.digest != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  # SHA256SUMS lists the .spk and Linux files, also after a re-run on the same tag (CAR-250).
+  checksums:
+    needs: build-spk
+    if: inputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-checksums.yml
+    with:
+      tag: ${{ inputs.tag }}
