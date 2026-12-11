@@ -17,7 +17,7 @@
 //!    then withholds the cookie (CORS without credentials).
 
 use axum::extract::Request;
-use axum::http::header::{CONTENT_TYPE, HOST, ORIGIN};
+use axum::http::header::{CONTENT_TYPE, COOKIE, HOST, ORIGIN};
 use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -39,6 +39,26 @@ pub async fn reject_forged_browser_writes(
         ));
     }
     Ok(next.run(request).await)
+}
+
+/// Axum middleware for the Jellyfin-compatible API: a forged browser write (see module docs)
+/// loses its cookies, so it cannot act as the person signed in to the web app.
+///
+/// Unlike the native API, the request itself is let through. Jellyfin apps and web clients
+/// hosted on another origin sign in with a token in a header or in the query, never with the
+/// cookie, and some of their writes need no sign-in at all (asking for a Quick Connect code).
+pub async fn drop_cookies_on_forged_browser_writes(mut request: Request, next: Next) -> Response {
+    let is_write = !matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    );
+    if is_write
+        && request.headers().contains_key(COOKIE)
+        && is_forged_browser_write(request.headers())
+    {
+        request.headers_mut().remove(COOKIE);
+    }
+    next.run(request).await
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
