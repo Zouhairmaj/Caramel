@@ -68,7 +68,8 @@
         $releases = @()
         $page = 1
         while ($true) {
-            $batch = @(Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$repo/releases?per_page=100&page=$page")
+            # Parentheses enumerate the JSON array: Windows PowerShell 5.1 returns it as one object.
+            $batch = @((Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$repo/releases?per_page=100&page=$page"))
             $releases += $batch
             if ($batch.Count -lt 100) { break }
             $page++
