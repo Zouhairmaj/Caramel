@@ -594,9 +594,10 @@ export function PlayerPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // A focused button, link or field handles Space itself (Close, a track, the volume slider).
+      // Inside Audio & Subtitles (Close, a track) Space presses the focused control, not play/pause.
+      // Everywhere else it stays play/pause, even after clicking a control or dragging a slider.
       const target = e.target as HTMLElement | null;
-      if (e.key === ' ' && target?.closest('button, a, input, select, textarea')) return;
+      if (e.key === ' ' && target?.closest('[role="dialog"], select, textarea, input:not([type="range"])')) return;
       if (e.key === ' ') {
         e.preventDefault();
         setIsPlaying((p) => !p);
