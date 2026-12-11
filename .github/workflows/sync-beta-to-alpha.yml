@@ -18,7 +18,8 @@ name: Sync beta to alpha
 # person's or agent's token starts the normal CI, and GitHub merges it once `CI OK`
 # is green. The job prints the exact commands in its summary.
 # On a conflict, it pushes `chore/sync-beta-to-alpha-conflict-<run>` (beta only)
-# instead: open a PR from it, merge alpha into it, resolve, review (Relu), merge.
+# instead (the job stays green so the Release run and Deploy site go on): open a PR
+# from it, merge alpha into it, resolve, review (Relu), merge.
 # Called by release.yml and sync.yml through workflow_call, not `workflow_run`:
 # those only run from the default branch (main).
 
@@ -68,7 +69,11 @@ jobs:
             CONFLICT="chore/sync-beta-to-alpha-conflict-${GITHUB_RUN_ID}"
             git push origin "origin/beta:refs/heads/${CONFLICT}"
             echo "::error::beta → alpha conflict. Branch ${CONFLICT} holds beta: open a PR from it into alpha, merge alpha into it, resolve, review (Relu) and merge it with a merge commit."
-            exit 1
+            echo "## beta → alpha sync: conflict, branch ${CONFLICT} to resolve by hand" >> "$GITHUB_STEP_SUMMARY"
+            # Green on purpose: a red job would fail the Release run, and Deploy site
+            # (workflow_run on a successful Release) would be skipped. The annotation above
+            # still shows on the run.
+            exit 0
           fi
 
           SHA="$(git rev-parse HEAD)"
