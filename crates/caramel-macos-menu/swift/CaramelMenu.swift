@@ -94,6 +94,32 @@ struct MenuState: Decodable, Equatable {
 /// Shared by the hosted views, so an open menu follows the 5-second refresh live.
 final class Model: ObservableObject {
     @Published var state = MenuState.empty
+    /// Identifier of the card line the keyboard highlights (arrow keys), if any: the card
+    /// draws a focus ring then, as AppKit draws nothing over a line that has its own view.
+    @Published var highlighted: String? = nil
+}
+
+/// Menu line identifiers of the cards that answer the keyboard (CAR-253).
+enum CardID {
+    static let update = "caramel.card.update"
+    static let folders = "caramel.card.folders"
+}
+
+/// The focus ring of a card the keyboard reached: Return then does what the ring's
+/// caption says (Cancel, Update, Retry…).
+struct KeyboardRing<Content: View>: View {
+    @ObservedObject var model: Model
+    let id: String
+    let content: Content
+
+    var body: some View {
+        content.overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: 2)
+                .padding(.leading, leading - 9).padding(.trailing, trailing - 9).padding(.vertical, 1)
+                .opacity(model.highlighted == id ? 1 : 0)
+                .allowsHitTesting(false))
+    }
 }
 
 // MARK: - Colours and fonts (Kite variables, SF Pro / SF Mono)
@@ -890,8 +916,48 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) { isOpen = true }
 
+    /// Arrow keys (or the pointer) moved over a line: a card the keyboard can use shows
+    /// its focus ring.
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        let id = item?.identifier?.rawValue
+        model.highlighted = (id == CardID.update || id == CardID.folders) ? id : nil
+    }
+
+    /// Return on a highlighted card (CAR-253). A card is drawn by SwiftUI, and AppKit does
+    /// not hand the keyboard to the views of menu lines: its buttons cannot be reached with
+    /// Tab. So the line itself carries the action of the card's main button for the
+    /// keyboard: Cancel while an update downloads, Update / Download / Try Again before it,
+    /// Retry on the missing-folder card (Locate Folder… is the native Settings… line).
+    /// A click on the card goes to its view, never here.
+    @objc func cardAction(_ sender: NSMenuItem) {
+        let s = model.state
+        switch sender.identifier?.rawValue {
+        case CardID.update:
+            guard let u = s.update else { return }
+            if u.cancellable {
+                send(["action": "cancel_update"])
+            } else if !u.busy {
+                send(["action": "install_update"])
+            }
+        case CardID.folders:
+            send(["action": "refresh"])
+        default:
+            break
+        }
+    }
+
+    /// The line of a card that answers Return when highlighted.
+    func keyboardCard<V: View>(_ id: String, _ view: V) -> NSMenuItem {
+        let item = hosted(KeyboardRing(model: model, id: id, content: view))
+        item.identifier = NSUserInterfaceItemIdentifier(id)
+        item.target = self
+        item.action = #selector(cardAction(_:))
+        return item
+    }
+
     func menuDidClose(_ menu: NSMenu) {
         isOpen = false
+        model.highlighted = nil
         if let app = previousApp, app != NSRunningApplication.current { app.activate(options: []) }
         previousApp = nil
     }
@@ -973,7 +1039,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             // The card carries the only update bar: kept while it runs, also when the
             // menu is opened again in the middle of it.
             if s.update != nil && (updating || !s.offline) {
-                items.append(hosted(UpdateCard(
+                items.append(keyboardCard(CardID.update, UpdateCard(
                     model: model,
                     onInstall: { [weak self] in self?.send(["action": "install_update"]) },
                     onCancel: { [weak self] in self?.send(["action": "cancel_update"]) },
@@ -989,7 +1055,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             if !s.missing_folders.isEmpty {
                 // One card for every missing folder: same problem, same fix.
                 let n = s.missing_folders.count
-                items.append(hosted(AlertCard(
+                items.append(keyboardCard(CardID.folders, AlertCard(
                     level: .error, icon: "externaldrive.badge.xmark", fallback: "externaldrive",
                     title: n == 1 ? "Folder not found" : "\(n) folders not found",
                     subjects: s.missing_folders,
