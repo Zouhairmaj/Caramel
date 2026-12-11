@@ -296,23 +296,24 @@ describe('getPlaybackSource', () => {
 });
 
 describe('decodeFailureMessage', () => {
-  const video = (videoCodec: string, height: number) =>
-    ({ specs: { videoCodec, height } }) as unknown as MediaItem;
+  const video = (videoCodec: string, resolution: string, transcodeRefusal?: string) =>
+    ({ specs: { videoCodec, resolution }, transcodeRefusal }) as unknown as MediaItem;
 
-  it('says a NAS converts only up to 1080p', () => {
-    const message = decodeFailureMessage(video('HEVC', 1920), false);
-    expect(message).toContain('cannot decode HEVC 4K video');
-    expect(message).toContain('up to 1080p');
+  it("quotes the server's reason for not converting the video", () => {
+    const refusal = 'this video is too big to convert on this machine (1080p at most)';
+    expect(decodeFailureMessage(video('HEVC', '4K', refusal), false)).toBe(
+      `This device cannot decode HEVC 4K video, and the server cannot convert it: ${refusal}. Try another device.`,
+    );
   });
 
-  it('names the codec when the server cannot convert a smaller video', () => {
-    const message = decodeFailureMessage(video('HEVC', 800), false);
-    expect(message).toContain('cannot decode HEVC video');
-    expect(message).toContain('cannot convert it');
+  it('names the format when the server gives no reason', () => {
+    expect(decodeFailureMessage(video('HEVC', '1080p'), false)).toBe(
+      'This device cannot decode HEVC 1080p video, and the server cannot convert it. Try another device.',
+    );
   });
 
   it('says the converted stream failed too', () => {
-    expect(decodeFailureMessage(video('HEVC', 800), true)).toContain('even after conversion');
+    expect(decodeFailureMessage(video('HEVC', '1080p'), true)).toContain('even after conversion');
   });
 
   it('copes with a record without specs', () => {
