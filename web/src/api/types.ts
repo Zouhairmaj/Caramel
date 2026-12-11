@@ -196,6 +196,16 @@ export interface SessionUser {
   updated_at: string;
 }
 
+/** The device waiting behind a Quick Connect code (`GET /quick-connect/{code}`). */
+export interface QuickConnectDevice {
+  code: string;
+  deviceName: string;
+  appName: string;
+  appVersion: string;
+  requestedAt: string;
+  approved: boolean;
+}
+
 export interface CreateUserPayload {
   username: string;
   displayName: string;
@@ -230,6 +240,8 @@ export interface MetadataSettings {
   tmdbDisabledByEnvironment?: boolean;
   /** Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (on by default). */
   onlineSkipTimes?: boolean;
+  /** Language asked from TMDB (`en-US`, `fr-FR`…), for the whole server. Absent on older servers. */
+  metadataLanguage?: string;
 }
 
 /** Update channel of the desktop app (CAR-209). */

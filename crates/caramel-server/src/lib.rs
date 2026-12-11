@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod avatar;
 pub mod catalog_cache;
 pub mod cli;
+pub mod discovery;
 pub mod dto;
 pub mod error;
 pub mod jellyfin;
@@ -27,6 +28,7 @@ pub mod tray;
 mod tray_native;
 pub mod tray_panel;
 pub mod updates;
+pub mod windows_app;
 
 use axum::Router;
 use axum::body::HttpBody;
@@ -93,6 +95,14 @@ pub fn build_router(state: AppState) -> Router {
                 .put(routes::settings::update_update_settings),
         )
         .route("/account/password", post(routes::auth::update_password))
+        .route(
+            "/quick-connect/{code}",
+            get(routes::quick_connect::find_device),
+        )
+        .route(
+            "/quick-connect/{code}/approve",
+            post(routes::quick_connect::approve),
+        )
         // Users (self preferences + admin management)
         .route("/users/me", patch(routes::users::update_me))
         .route(

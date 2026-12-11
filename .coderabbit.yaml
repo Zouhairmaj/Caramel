@@ -20,7 +20,7 @@ reviews:
     - path: "crates/**"
       instructions: |
         Follow REVIEW.md and CLAUDE.md strictly:
-        - Enforce zero unsafe code, low idle RAM (< 30 MB), and zero ffprobe calls in scan paths.
+        - Enforce zero unsafe code (only exception: the Swift FFI bridge in crates/caramel-macos-menu, where every unsafe block needs a SAFETY comment), low idle RAM (< 30 MB), and zero ffprobe calls in scan paths.
         - Check for path traversal, unchecked panics/unwraps in production paths, and async blocking inside Tokio tasks.
     - path: "web/**"
       instructions: |

@@ -3,18 +3,10 @@ name: receiving-code-review
 description: Use when receiving code review feedback, before implementing suggestions, especially if feedback seems unclear or technically questionable - requires technical rigor and verification, not performative agreement or blind implementation
 ---
 
-> **Réglages Kinomo** (prioritaires sur le reste de ce fichier)
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Code de l'app en **Swift 6, concurrence stricte** ; tests Swift en **XCTest** ; Swift Testing et les autres nouveautés de Swift 6.4 seulement dans leur issue dédiée (règle « Code » de `CLAUDE.md`).
-> - Compiler et tester **uniquement par `tools/agent-build.sh`** (`build`, `test --filter Motif`, `run -- …`), jamais `swift build`, `swift test` ou `tools/build.sh` lancés directement. Tests Node : `node tools/…` comme dans `.github/workflows/tests-node.yml`.
-> - Constats dans les **issues GitHub** (ou en commentaire de la PR), **jamais de rapport ni de plan écrit dans le dépôt**.
-> - **Aucun sous-agent lancé par ce skill** : faire le travail soi-même, dans la conversation en cours.
-> - Travailler et rendre compte en français ; le rapport final de l'agent cite ce skill parmi les skills utilisés.
-> - Sert d'abord à **Cursor Bugbot** : lire chaque commentaire, le vérifier dans le code, corriger les vrais (dans la PR tant qu'elle n'est pas fusionnée, sinon dans une PR de suite), et répondre **sous chaque commentaire** en français (corrigé + commit, ou faux positif + raison).
-> - Disjoncteur : au plus 2 allers-retours avec Bugbot sur une même PR ; au-delà, s'arrêter et rendre la main.
-> - « your human partner » = la personne. Un agent autonome ne s'arrête pas pour lui poser une question : il suit le brief et le disjoncteur du lot ; s'il est vraiment bloqué, issue Linear en « Blocked » avec la question et la réponse recommandée, et mention dans le rapport.
-> - « Remove it (YAGNI)? » : ne rien supprimer hors du périmètre de l'issue ; le proposer dans une issue.
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 # Code Review Reception
 

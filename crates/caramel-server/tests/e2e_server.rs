@@ -195,7 +195,7 @@ async fn full_server_e2e_flow() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "super-secret-password",
                         "libraryName": "Cinema 4K",
                         "libraryType": "movie",
@@ -228,7 +228,7 @@ async fn full_server_e2e_flow() {
         .expect("library id")
         .to_owned();
     assert_eq!(onboard_json["onboarding_required"], json!(false));
-    assert_eq!(onboard_json["user"]["username"], json!("zouhair"));
+    assert_eq!(onboard_json["user"]["username"], json!("owner"));
 
     // Second onboarding attempt must be rejected with 409 Conflict.
     let res = app
@@ -550,7 +550,7 @@ async fn full_server_e2e_flow() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let me_json = read_json(res.into_body()).await;
-    assert_eq!(me_json["user"]["username"], json!("zouhair"));
+    assert_eq!(me_json["user"]["username"], json!("owner"));
 
     let res = app
         .clone()
@@ -582,7 +582,7 @@ async fn full_server_e2e_flow() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "new-secure-password"
                     })
                     .to_string(),
@@ -693,7 +693,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "super-secret-password",
                         "libraryName": "Cinema 4K",
                         "libraryType": "movie",
@@ -1041,7 +1041,35 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     let master_m3u8 =
         String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(master_m3u8.starts_with("#EXTM3U"));
-    assert!(master_m3u8.contains("media.m3u8"));
+    // Opened with the item id, the variant names the file chosen now (CAR-31): the rest of
+    // the playback stays on that file even if a rescan changes the preferred version.
+    let variant = master_m3u8
+        .lines()
+        .find(|l| l.contains("media.m3u8") && !l.starts_with('#'))
+        .expect("variant line")
+        .to_owned();
+    let file_part = variant
+        .strip_prefix("../")
+        .and_then(|rest| rest.strip_suffix("/media.m3u8"))
+        .expect("variant points to ../<file id>/media.m3u8");
+    let file_id = Uuid::parse_str(file_part).expect("file id");
+    assert_ne!(
+        file_id.to_string(),
+        media_id,
+        "the variant names the file, not the item"
+    );
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/hls/{file_id}/media.m3u8"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 
     let res = app
         .clone()
@@ -1203,7 +1231,7 @@ async fn series_page_describes_its_episode_files() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "super-secret-password",
                         "libraryName": "TV Shows",
                         "libraryType": "shows",
@@ -1312,7 +1340,7 @@ async fn library_scan_finishes_when_the_client_goes_away() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "username": "zouhair",
+                        "username": "owner",
                         "password": "super-secret-password",
                         "libraryName": "Torrent NAS",
                         "libraryType": "movie",

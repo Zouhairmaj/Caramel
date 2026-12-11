@@ -1,79 +1,115 @@
-# CLAUDE.md — Règles du dépôt Caramel
+# CLAUDE.md — Caramel repository rules
 
-> Document vivant qui fait foi pour tous les agents IA (Claude Code, Antigravity/Gemini, Codex…) travaillant sur **Caramel**.
+> Living document that is authoritative for every AI agent (Claude Code, Antigravity/Gemini, Codex…) working on **Caramel**.
 
-## 1. Règle principale : dernières versions d'abord
+## 0. Language: English for everything outside people can see
 
-Avant d'ajouter une dépendance, un outil ou d'entamer un chantier, **toujours vérifier la dernière version stable à la source officielle** (crates.io, npm, docs officielles), jamais de mémoire.
+The repository is public. **Everything an outside person can see is written in English**: code, comments, log and error messages, UI text, docs and every `.md` file (`README.md`, `docs/`, this file…), scripts and workflows, release notes, `CHANGELOG.md`, GitHub releases, commit messages, PR titles and bodies, and GitHub comments.
 
-### Tableau des versions vérifiées (4 décembre 2026)
+- **Release notes and changelogs are English only** (`release-notes/<version>.md`, `CHANGELOG.md`, GitHub release, caramel.video/changelog). No French block any more: `tools/release/release_notes.py` and `tools/release/notes-prompt.md` only write English.
+- Internal tracking stays in French: Linear tickets and conversations with Zouhair. The git history is not rewritten.
+- Test data may hold other languages on purpose (French file names, language names such as "Français", `Générique de fin` chapter titles): that is data, not text to translate.
+- Command-line flags that already exist (`merge-guard.mjs --verifie suite|ciblés|aucun`) stay as they are, so that existing scripts keep working.
 
-| Outil / Crate | Version vérifiée | Raison / Note | Réexamen |
+## 1. Main rule: latest versions first
+
+Before adding a dependency or a tool, or starting a piece of work, **always check the latest stable version at the official source** (crates.io, npm, official docs), never from memory.
+
+### Table of checked versions (December 4, 2026)
+
+| Tool / Crate | Checked version | Reason / Note | Review |
 | :--- | :--- | :--- | :--- |
-| Rust (`rustc` / `cargo`) | `1.99.1` (edition `2024`) | Dernière stable installée localement | 2027-03 |
-| `axum` | `0.8.9` | Dernière stable crates.io | 2027-03 |
-| `tokio` | `1.54.1` | Dernière stable crates.io (MSRV 1.85) | 2027-03 |
-| `sqlx` | `0.9.1` | Dernière stable crates.io (MSRV 1.94) | 2027-03 |
-| `tower-http` | `0.7.1` | Dernière stable crates.io | 2027-03 |
-| `rust-embed` | `8.14.0` | Dernière stable crates.io | 2027-03 |
-| `tray-icon` | `0.28.0` | Dernière stable crates.io (vérifié le 8/12/2026) | 2027-03 |
-| `window-vibrancy` | `0.8.1` | Fond Acrylic Windows 11 du panneau de la zone de notification (DWM system backdrop), Windows seulement, vérifié le 8/12/2026 (MSRV 1.77) | 2027-03 |
-| `tao` | `0.38.0` | Boucle d'événements du menu (macOS/Windows) et fenêtre sans bordure du panneau Windows, vérifié le 8/12/2026 | 2027-03 |
-| `wry` | `0.58.2` | Webview système (WebView2) du panneau de la zone de notification, HTML embarqué, Windows seulement (le menu macOS est un `NSMenu` natif en Swift, crate `caramel-macos-menu`), vérifié le 8/12/2026 | 2027-03 |
-| `winresource` | `0.1.34` | Icône de l'app (packaging/windows/caramel.ico) intégrée à caramel.exe, dépendance de build Windows seulement (`CAR-207`), vérifié le 9/12/2026 | 2027-03 |
-| `semver` | `1.0.28` | Comparer la version installée aux releases GitHub (mises à jour de l'app, canal bêta/stable), vérifié le 8/12/2026 | 2027-03 |
-| `aws-lc-rs` | `1.19.0` | Vérification Ed25519 des mises à jour Mac (`CAR-19`) ; déjà compilé dans le binaire (TLS de `reqwest`/`rustls`), aucun code nouveau, vérifié le 9/12/2026 | 2027-03 |
-| `if-addrs` | `0.16.0` | Interfaces réseau : adresse du réseau local dans le menu quand un VPN (Tailscale) tient la route par défaut, vérifié le 8/12/2026 | 2027-03 |
-| `dolby_vision` | `3.4.0` | Dernière stable crates.io (MSRV 1.88) | 2027-03 |
-| `fast_image_resize` | `6.2.0` | Redimensionnement d'images SIMD pur Rust (ARMv8 NEON / x86 AVX), zéro `unsafe` côté appelant, feature `image` | 2027-03 |
-| `filmcraft-ac3` | `0.9.0` | Décodeur AC-3/E-AC-3 Rust pur, zéro `unsafe`, vérifié le 6/12/2026 (MSRV 1.95) | 2027-03 |
-| `opus-pure` | `0.2.6` | Encodeur & décodeur Opus Rust pur (multistream 5.1), zéro dépendance, vérifié le 6/12/2026 (MSRV 1.88) | 2027-03 |
-| `symphonia` | `0.6.1` | Décodeurs audio Rust pur (AAC, FLAC, MP3, Vorbis, PCM), zéro `unsafe`, vérifié le 7/12/2026 (MSRV 1.85) | 2027-03 |
-| `rust_h264` | `0.6.1` | Décodeur H.264/AVC Rust pur (8/10-bit), 0 dépendance par défaut, vérifié le 7/12/2026 (MSRV 1.89) | 2027-03 |
-| `rust_h265` | `0.4.1` | Décodeur H.265/HEVC Rust pur (Main & Main 10 10-bit), 0 dépendance, vérifié le 7/12/2026 (MSRV 1.88) | 2027-03 |
-| `rusty_aac` | `2.3.0` | Décodeur AAC 1..8ch (LC/Main/HE-AAC v1/v2/PCE) & encodeur AAC-LC Rust pur, 0 dépendance, Apache-2.0, vérifié le 8/12/2026 (MSRV 1.85) | 2027-03 |
-| `rusty_flac` | `0.5.2` | Encodeur & décodeur FLAC lossless Rust pur, 0 dépendance par défaut, Apache-2.0, vérifié le 8/12/2026 (MSRV 1.85) | 2027-03 |
-| `ttf-parser` | `0.25.1` | Parser TrueType/OpenType Rust pur, zéro dépendance, vérifié le 7/12/2026 (MSRV 1.63) | 2027-03 |
-| `libpgs` | `0.6.0` | Extraction & décodage RLE sous-titres Blu-ray PGS (`.sup`) Rust pur, vérifié le 7/12/2026 | 2027-03 |
-| `futures-core` | `0.3.34` | Trait `Stream` seul, pour remettre les blocs de la lecture directe à la couche HTTP sans copie ; déjà compilé dans le binaire (dépendance d'`axum`, `hyper`, `tokio-util`), vérifié le 9/12/2026 | 2027-03 |
-| `flate2` | `1.1.11` | Décompression zlib (`miniz_oxide` Rust pur) pour pistes MKV compressées, vérifié le 7/12/2026 (MSRV 1.67) | 2027-03 |
-| `oxideav-dts` | `0.0.3` | Décodeur DTS Core Rust pur (sans `oxideav-core`), vérifié le 7/12/2026 contre FFmpeg (MSRV 1.95) | 2027-03 |
-| `truehd` | `0.8.1` | Décodeur Dolby TrueHD Rust pur, vérifié le 7/12/2026 contre FFmpeg (MSRV 1.88) | 2027-03 |
-| `craft-video` / `craft-media` | git `storytold/craft-libs` @ `0f07a23b` | Codecs vidéo Rust pur (décodeurs H.264 8 bits, HEVC, VP9, AV1, MPEG-2 ; encodeur H.264) pour le transcodage de secours `CAR-18`, pas sur crates.io (les `filmcraft-*` 0.9.0 en sont des copies figées), MIT/Apache, vérifié le 8/12/2026 (MSRV 1.95) | 2027-03 |
-| Node.js / pnpm | `24.22.1` / `10.30.1` | Dernières stables locales | 2027-03 |
-| FFmpeg / ffprobe | `7.1` | Référence pour tests différentiels & fallback GPU | 2027-03 |
+| Rust (`rustc` / `cargo`) | `1.100.1` (edition `2024`) | Latest stable (checked December 10, 2026), used by CI and release builds (`stable` toolchain); MSRV `1.99` (`rust-version` in `Cargo.toml`: 1.98 cannot read the manifests) | 2027-03 |
+| `axum` | `0.8.9` | Latest stable on crates.io | 2027-03 |
+| `tokio` | `1.54.1` | Latest stable on crates.io (MSRV 1.85) | 2027-03 |
+| `sqlx` | `0.9.1` | Latest stable on crates.io (MSRV 1.94) | 2027-03 |
+| `tower-http` | `0.7.1` | Latest stable on crates.io | 2027-03 |
+| `rust-embed` | `8.14.0` | Latest stable on crates.io | 2027-03 |
+| `tray-icon` | `0.28.0` | Latest stable on crates.io (checked 2026-12-08) | 2027-03 |
+| `window-vibrancy` | `0.8.1` | Windows 11 Acrylic background of the notification area panel (DWM system backdrop), Windows only, checked 2026-12-08 (MSRV 1.77) | 2027-03 |
+| `tao` | `0.38.0` | Event loop of the menu (macOS/Windows) and borderless window of the Windows panel, checked 2026-12-08 | 2027-03 |
+| `wry` | `0.58.2` | System webview (WebView2) of the notification area panel, embedded HTML, Windows only (the macOS menu is a native `NSMenu` in Swift, crate `caramel-macos-menu`), checked 2026-12-08 | 2027-03 |
+| `winresource` | `0.1.34` | App icon (packaging/windows/caramel.ico) built into caramel.exe, Windows-only build dependency (`CAR-207`), checked 2026-12-09 | 2027-03 |
+| `semver` | `1.0.28` | Compare the installed version with GitHub releases (app updates, beta/stable channel), checked 2026-12-08 | 2027-03 |
+| `aws-lc-rs` | `1.19.0` | Ed25519 check of Mac updates (`CAR-19`); already compiled into the binary (TLS of `reqwest`/`rustls`), no new code, checked 2026-12-09 | 2027-03 |
+| `if-addrs` | `0.16.0` | Network interfaces: local network address in the menu when a VPN (Tailscale) holds the default route, checked 2026-12-08 | 2027-03 |
+| `dolby_vision` | `3.4.0` | Latest stable on crates.io (MSRV 1.88) | 2027-03 |
+| `fast_image_resize` | `6.2.0` | Pure Rust SIMD image resizing (ARMv8 NEON / x86 AVX), zero `unsafe` on the caller's side, `image` feature | 2027-03 |
+| `filmcraft-ac3` | `0.9.0` | Pure Rust AC-3/E-AC-3 decoder, zero `unsafe`, checked 2026-12-06 (MSRV 1.95) | 2027-03 |
+| `opus-pure` | `0.2.6` | Pure Rust Opus encoder & decoder (5.1 multistream), zero dependencies, checked 2026-12-06 (MSRV 1.88) | 2027-03 |
+| `symphonia` | `0.6.1` | Pure Rust audio decoders (AAC, FLAC, MP3, Vorbis, PCM), zero `unsafe`, checked 2026-12-07 (MSRV 1.85) | 2027-03 |
+| `rust_h264` | `0.6.1` | Pure Rust H.264/AVC decoder (8/10-bit), 0 dependencies by default, checked 2026-12-07 (MSRV 1.89) | 2027-03 |
+| `rust_h265` | `0.4.1` | Pure Rust H.265/HEVC decoder (Main & Main 10 10-bit), 0 dependencies, checked 2026-12-07 (MSRV 1.88) | 2027-03 |
+| `rusty_aac` | `2.3.0` | Pure Rust AAC 1..8ch decoder (LC/Main/HE-AAC v1/v2/PCE) & AAC-LC encoder, 0 dependencies, Apache-2.0, checked 2026-12-08 (MSRV 1.85) | 2027-03 |
+| `rusty_flac` | `0.5.2` | Pure Rust lossless FLAC encoder & decoder, 0 dependencies by default, Apache-2.0, checked 2026-12-08 (MSRV 1.85) | 2027-03 |
+| `ttf-parser` | `0.25.1` | Pure Rust TrueType/OpenType parser, zero dependencies, checked 2026-12-07 (MSRV 1.63) | 2027-03 |
+| `libpgs` | `0.6.0` | Pure Rust extraction & RLE decoding of Blu-ray PGS subtitles (`.sup`), checked 2026-12-07 | 2027-03 |
+| `futures-core` | `0.3.34` | `Stream` trait only, to hand direct play blocks to the HTTP layer without a copy; already compiled into the binary (dependency of `axum`, `hyper`, `tokio-util`), checked 2026-12-09 | 2027-03 |
+| `flate2` | `1.1.11` | zlib decompression (pure Rust `miniz_oxide`) for compressed MKV tracks, checked 2026-12-07 (MSRV 1.67) | 2027-03 |
+| `oxideav-dts` | `0.0.3` | Pure Rust DTS Core decoder (without `oxideav-core`), checked 2026-12-07 against FFmpeg (MSRV 1.95) | 2027-03 |
+| `truehd` | `0.8.1` | Pure Rust Dolby TrueHD decoder, checked 2026-12-07 against FFmpeg (MSRV 1.88) | 2027-03 |
+| `craft-video` / `craft-media` | git `storytold/craft-libs` @ `0f07a23b` | Pure Rust video codecs (8-bit H.264, HEVC, VP9, AV1, MPEG-2 decoders; H.264 encoder) for the fallback transcoding of `CAR-18`, not on crates.io (the `filmcraft-*` 0.9.0 crates are frozen copies of them), MIT/Apache, checked 2026-12-08 (MSRV 1.95) | 2027-03 |
+| `mbx` (mr-boxington) | `2.0.1` | Shared Rust build cache used by `tools/agent-build.sh` when installed (`CAR-252`); measured on the Mac: a second worktree builds in 5 s instead of 102 s and adds 37 MB, MIT, checked 2026-12-10 | 2027-03 |
+| Inno Setup | `7.1.1` | Builds the Windows installer (`packaging/windows/caramel.iss`, `CAR-175`); the script also compiles with 6.3+, the CI uses the runner's copy or installs it from Chocolatey; latest stable on jrsoftware.org, checked 2026-12-11 | 2027-03 |
+| Node.js / pnpm | `24.22.1` / `10.30.1` | Latest local stables | 2027-03 |
+| FFmpeg / ffprobe | `7.1` | Reference for differential tests & GPU fallback | 2027-03 |
 
-## 2. Branches : `alpha`, `beta`, `main`
+## 2. Branches: `alpha`, `beta`, `main`
 
 ```text
-PR de tâche ──squash──▶ alpha ──(1 PR/vague, merge commit)──▶ beta ──(« Passer en prod »)──▶ main
+task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶ beta ──("Ship to prod")──▶ main
 ```
 
-- **`alpha`** : intégration quotidienne. Fusionnée **uniquement par l'orchestrateur** via `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>`. Seule exception (accord de Zouhair, 7/12/2026) : le workflow `Sync beta to alpha` fusionne `beta` dans `alpha` après chaque publication. Ne publie rien.
-- **`beta`** : pré-releases. **Accord explicite de la personne obligatoire**, 1 PR par vague en *merge commit*. Après chaque publication, le workflow `Sync beta to alpha` ramène `beta` dans `alpha` tout seul (merge commit) ; en cas de conflit il ouvre une PR `chore/sync-*`, que merge-guard fusionne en merge commit.
-- **`main`** : production stable. **Accord explicite de la personne obligatoire**.
-- **Interdiction absolue** de `gh pr merge` direct ou de fusionner via l'UI GitHub.
-- Les commits `feat:`, `fix:`, `perf:` sont **strictement réservés à ce que l'utilisateur final voit**. L'outillage, CI, build et scripts prennent `ci:`, `build:`, `chore:`, `test:` ou `docs:`.
+- **`alpha`**: daily integration. **GitHub merges task PRs on its own** (auto-merge, squash) once the two checks the `alpha` ruleset requires are green: `CI OK` (`ci.yml`) and `Relu` (`relu.yml`, set by `tools/ci/relu-gate.mjs`: a `Relu: <head sha>` from the owner or a collaborator, or a docs-only diff; red for a `feat`/`fix`/`perf` title on a tooling-only PR). Agreed by Zouhair on 2026-12-11, so alpha merges no longer need the Mac or a fresh sentence from him. Whoever opens a PR into `alpha` turns auto-merge on right away (`gh api -X PUT repos/Zouhairmaj/caramel/pulls/<n>/ccr/auto_merge -f merge_method=squash` from a cloud session, or `gh pr merge <n> --auto --squash`, the only allowed use of `gh pr merge`); the reviewer posts the `Relu:` as a PR review so `relu.yml` sees it. "Owner or collaborator" includes the agents, which post with the owner's token: as with merge-guard, the gate trusts the review process, it does not prove a second person looked. A `chore/sync-beta-to-alpha-conflict-*` PR (opened by hand from the branch the sync pushes on a conflict) keeps a merge commit: turn auto-merge on with `merge_method=merge`, or use merge-guard. `node tools/ci/merge-guard.mjs merge <PR> --verifie <suite|ciblés|aucun>` stays available for a manual merge. After each release, the `Sync beta to alpha` workflow (agreed by Zouhair, 2026-12-07) pushes the merge commit to a `chore/sync-beta-to-alpha-*` branch and sets `Relu` on it (beta is already reviewed); **whoever ran the release then opens a PR from that branch into `alpha` and turns auto-merge on with `merge_method=merge`** (commands in the job summary). The job cannot finish alone: a push or PR made with `GITHUB_TOKEN` starts no CI, and a `workflow_dispatch` CI run does not count for a required check. Publishes nothing.
+- **`beta`**: pre-releases. **The person's explicit agreement is required**, 1 PR per wave as a *merge commit*. After each release, the `Sync beta to alpha` workflow prepares a `chore/sync-beta-to-alpha-*` branch that brings `beta` back into `alpha` (merge commit), and whoever ran the release opens its PR; see the `alpha` bullet for the PR it needs; on a conflict it pushes a `chore/sync-beta-to-alpha-conflict-*` branch (beta only) and reports it as an error annotation, while staying green so Deploy site still runs: open a PR from it, resolve, and merge it as a merge commit (auto-merge with `merge_method=merge`, or merge-guard).
+- **`main`**: stable production. **The person's explicit agreement is required**.
+- **Strictly forbidden**: a direct `gh pr merge` (only `--auto` into `alpha` is allowed), or merging through the GitHub UI.
+- `feat:`, `fix:` and `perf:` commits are **strictly reserved for what the end user sees**. Tooling, CI, build and scripts use `ci:`, `build:`, `chore:`, `test:` or `docs:`.
 
-## 3. Règles strictes pour les agents
+## 3. Strict rules for agents
 
-1. **Worktree isolé** : chaque lot travaille dans son propre `git worktree` créé depuis `origin/alpha`. Jamais directement dans le dossier principal de la personne.
-2. **Jamais `git stash`** (ni `push`, `pop`, `apply`, `drop`) : la pile est partagée entre tous les worktrees. Utiliser un commit temporaire sur sa branche.
-3. **Pas de PR empilées par défaut** : 1 branche et 1 PR par tâche (ou 1 PR pour un lot qui touche les mêmes fichiers). Rebase + `git push --force-with-lease` sur sa propre branche uniquement.
-4. **Builds via `./tools/agent-build.sh`** : utilise un `CARGO_TARGET_DIR` partagé (et `sccache` si installé), un verrou (1 build complet à la fois) et vérifie qu'il reste au moins **12 Go d'espace disque libre** (`CARAMEL_BUILD_MIN_FREE_GB`).
-5. **Tests différentiels** : toute évolution du parser binaire natif (`crates/probe`) doit être validée par tests différentiels contre `ffprobe`.
-6. **Disjoncteur** : au plus **2 allers-retours de relecture** sur une même PR ou **3 échecs consécutifs** de build/test sur le même problème → arrêter et rendre la main à l'orchestrateur.
-7. **Zéro télémétrie dans le serveur Caramel** : aucune donnée utilisateur ni crash report envoyé vers l'extérieur depuis le binaire serveur.
-8. **Kite avant le code** : tout nouvel écran UI est validé dans Kite (page `DRAFT`) avant l'implémentation.
-9. **In Review ≠ rework** : si un agent reprend une PR après relecture, la tâche repasse en `In Progress` dans Linear jusqu'au nouveau push.
-10. **Matrice produit (`docs/FEATURES.md`)** : à chaque nouvelle fonctionnalité Audio, Vidéo, Sous-titres ou Performance livrée, mettre à jour `docs/FEATURES.md` dans la même PR (basculer de la section Roadmap vers la section Livrées avec la preuve technique).
+1. **Isolated worktree**: each batch works in its own `git worktree` created from `origin/alpha`. Never directly in the person's main folder.
+2. **Never `git stash`** (nor `push`, `pop`, `apply`, `drop`): the stack is shared by all worktrees. Use a temporary commit on your branch.
+3. **No stacked PRs by default**: 1 branch and 1 PR per task (or 1 PR for a batch touching the same files). Rebase + `git push --force-with-lease` on your own branch only.
+4. **Builds through `./tools/agent-build.sh`**: it uses the `mbx` build cache when installed (compiled crates reused across worktrees, each checkout's `target/` kept in the mbx store within a 20 GiB budget, evicted below 15 GiB free; `MBX_GC_MAX_TOTAL_SIZE` / `MBX_GC_MIN_FREE_SIZE`, applied to the script's own mbx runs only), else a shared `CARGO_TARGET_DIR` (with `sccache` if installed); `CARAMEL_BUILD_CACHE=mbx|sccache|none` forces one. It also takes a lock (1 full build at a time) and checks that at least **12 GB of free disk space** remain (`CARAMEL_BUILD_MIN_FREE_GB`). The release runner does not use it.
+5. **Differential tests**: any change to the native binary parser (`crates/probe`) must be validated by differential tests against `ffprobe`.
+6. **Circuit breaker**: at most **2 review round trips** on the same PR or **3 consecutive build/test failures** on the same problem → stop and hand back to the orchestrator.
+7. **Zero telemetry in the Caramel server**: no user data or crash report is sent outside from the server binary.
+8. **Kite before code**: every new UI screen is validated in Kite (`DRAFT` page) before it is implemented.
+9. **In Review ≠ rework**: if an agent picks a PR up again after review, the task goes back to `In Progress` in Linear until the new push.
+10. **Product matrix (`docs/FEATURES.md`)**: with every new Audio, Video, Subtitles or Performance feature shipped, update `docs/FEATURES.md` in the same PR (move it from the Roadmap section to the Shipped section with the technical proof).
+11. **Mandatory skills (`.claude/skills/`)**: each skill below is required at the moment shown, and only then. Load it (read its `SKILL.md`) before doing that step, and list the skills you used in the PR body (`Skills:` line). This table is the full list: a new skill joins `.claude/skills/` together with its row here.
 
-## 4. Architecture & Principes Non-Négociables
+    | Moment | Skill |
+    | :--- | :--- |
+    | Looking for the cause of a bug or a failing test, before proposing a fix | `systematic-debugging` |
+    | Fixing a bug: write a test that fails first, then the fix | `test-driven-development` |
+    | Any visible change (web app `web/`, site `site/`, Mac menu, Windows panel) | `break-ui` |
+    | A PR that adds or changes an animation or transition | `review-animations` |
+    | Anything touching accounts, sign-in, passwords, sessions or tokens, file paths, or access from the Internet | `security-audit` (focused review of the change, not a full audit) |
+    | Editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill | `writing-for-agents` |
+    | Before opening a PR or saying the work is done | `verification-before-completion` |
+    | Writing a PR body | `pr` |
+    | Handling CodeRabbit or review comments | `receiving-code-review` |
+    | Before every merge into `alpha` (the local `Relu: <sha>` review) | `spec-standards-review` |
 
-- **Budget ressources :** < 30 Mo RAM au repos, démarrage < 1s, 1 seul binaire autonome.
-- **Zéro `ffprobe` dans les scans :** `crates/probe` lit les en-têtes MKV/MP4 directement en Rust.
-- **UI embarquée (`web/`) :** React + Vite + TanStack Router/Query + Tailwind compilé en statique et embarqué via `rust-embed` (zéro Node.js au runtime).
-- **Site compagnon (`site/`) :** `caramel.video` en TanStack Start sur Cloudflare Workers.
-- **Design & Maquettes (Kite) :** https://kite.new/p/8jxb3pd62kxkr7qc
-- **Skills d'agents :** copiés et figés dans `.claude/skills/` (avec leurs licences) ; `CLAUDE.md` l'emporte toujours.
-- **Relecture :** suivre `REVIEW.md` ; relecture automatique **CodeRabbit** (`.coderabbit.yaml`, gratuit en open-source) + relecture locale indépendante (`Relu: <sha>`).
+## 4. Non-negotiable architecture & principles
+
+- **Resource budget:** < 30 MB of RAM at rest, start-up < 1 s, a single self-contained binary.
+- **Zero `ffprobe` in scans:** `crates/probe` reads MKV/MP4 headers directly in Rust.
+- **Embedded UI (`web/`):** React + Vite + TanStack Router/Query + Tailwind, compiled to static files and embedded through `rust-embed` (zero Node.js at runtime).
+- **Companion site (`site/`):** `caramel.video` in TanStack Start on Cloudflare Workers.
+- **Design & mockups (Kite):** https://kite.new/p/8jxb3pd62kxkr7qc
+- **Agent skills:** copied and pinned in `.claude/skills/` (with their licenses), each required at a set moment (§3, rule 11); `CLAUDE.md` always wins.
+- **Review:** follow `REVIEW.md`; automatic **CodeRabbit** review (`.coderabbit.yaml`, free for open source) + independent local review (`Relu: <sha>`).
+
+## 5. Rust rules (lints)
+
+Taken from [BeautifulRust](https://github.com/morganlinton/BeautifulRust) (`lints/lints.toml`, `lints/clippy.toml`, skills `rust-best-practices` and `rust-review`), without the rules made for published libraries (`CAR-222`, 2026-12-10).
+
+- **Blocking** (CI: `cargo clippy --workspace --all-targets -- -D warnings`, locally `./tools/agent-build.sh clippy`): everything in `[workspace.lints]` of `Cargo.toml`, that is `clippy::all`, `unsafe_code = "forbid"` (except `crates/caramel-macos-menu`, the Swift FFI bridge, which copies the same rules with `unsafe_code = "deny"`) and 8 BeautifulRust rules: `allow_attributes_without_reason`, `dbg_macro`, `todo`, `redundant_clone`, `clone_on_ref_ptr`, `rc_buffer`, `string_add`, `unchecked_time_subtraction`.
+- **Non-blocking**: the rest (pedantic, `as` conversions, `unwrap_used`, `unreachable_pub`…) is counted by `./tools/ci/clippy-report.sh` ("Clippy report" step of the CI, job summary). Fix them crate by crate; when a rule drops to 0, move it into `Cargo.toml` to make it blocking.
+- **Left out**: `missing_docs`, `missing_errors_doc`, `missing_panics_doc`, `exhaustive_enums`, `print_stdout`, `print_stderr`.
+- **Silencing a warning**: `#[expect(clippy::rule, reason = "why")]`, never an `#[allow]` without `reason`. `#[expect]` itself reports when it is no longer needed. Keep `#[allow(..., reason = "...")]` only for a non-blocking rule (it is not active in the CI, where `#[expect]` would fail).
+- **Panics**: no `unwrap()` in production code; `expect("why this cannot fail")` or `?`. In tests, `unwrap`/`expect` are allowed (`clippy.toml`).
+- **Clones**: `Arc::clone(&x)` rather than `x.clone()` on an `Arc`/`Rc`, so the cheap copy is visible.

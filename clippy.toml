@@ -1,0 +1,11 @@
+# Clippy settings taken from BeautifulRust (github.com/morganlinton/BeautifulRust, MIT), CAR-222.
+# Rule levels are in Cargo.toml ([workspace.lints]) and tools/ci/clippy-report.sh.
+
+# Flag every function that takes a bool (rule of the non-blocking report):
+# report(true) is unreadable at the call site; prefer a two-variant enum or two functions.
+max-fn-params-bools = 0
+
+# In tests, unwrap/expect/println are normal: a panic serves as an assertion there.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true

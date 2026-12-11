@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build every Caramel app icon from the validated candy (Kite, Branding page, frame
-"08 · Icône par OS", validated by Zouhair on 9/12/2026).
+"08 · Icône par OS" (icon per OS), approved on 2026-12-09).
 
 Source: assets/brand/caramel-candy-2048.png, the candy exactly as exported from Kite
-(2048 px, transparent). It is Zouhair's drawing: it is only scaled and placed, never
+(2048 px, transparent). It is the reference drawing: it is only scaled and placed, never
 retouched. Rules from the planche:
 - the candy box is 82 % of the plate (macOS, iOS, NAS); night plate #141110 by default;
 - Windows / Linux: the candy alone, no plate; at 16 px it is zoomed x1.18 so the C reads;
@@ -403,15 +403,15 @@ def later_platforms(candy: Image.Image, mono: Image.Image) -> None:
     save_png(full.resize((512, 512), Image.LANCZOS).convert("RGB"), a / "play-store-512.png")
 
     (base / "README.md").write_text(
-        "# Icônes prêtes pour les futurs paquets\n\n"
-        "Générées par `packaging/icons/make_icons.py` depuis `assets/brand/caramel-candy-2048.png`\n"
-        "(planche Kite « 08 · Icône par OS »). Aucun paquet n'existe encore pour ces plateformes.\n\n"
-        "- `linux/` : hicolor 16 à 512 px (bonbon seul, ombre douce) et symboliques 16/24/32 (C évidé).\n"
-        "- `qnap/` : `caramel.gif` 64, `caramel_80.gif`, `caramel_gray.gif` (Caramel arrêté), plus les PNG.\n"
-        "- `truenas/` : PNG 512 pour `icon_url`.\n"
-        "- `unraid/` : PNG 256 pour le champ Icon du modèle Docker.\n"
-        "- `ios/` : 1024 sans coins (défaut nuit, sombre, teinté). Le vrai rendu se règle dans Icon Composer.\n"
-        "- `android/` : icône adaptative 108 dp en xxxhdpi (avant-plan, fond nuit, monochrome C évidé) + Play Store 512.\n"
+        "# Icons ready for future packages\n\n"
+        "Built by `packaging/icons/make_icons.py` from `assets/brand/caramel-candy-2048.png`\n"
+        "(Kite board \"08 · Icon per OS\"). No package exists yet for these platforms.\n\n"
+        "- `linux/`: hicolor 16 to 512 px (candy alone, soft shadow) and symbolic 16/24/32 (hollow C).\n"
+        "- `qnap/`: `caramel.gif` 64, `caramel_80.gif`, `caramel_gray.gif` (Caramel stopped), plus the PNGs.\n"
+        "- `truenas/`: PNG 512 for `icon_url`.\n"
+        "- `unraid/`: PNG 256 for the Icon field of the Docker template.\n"
+        "- `ios/`: 1024 without corners (default night, dark, tinted). The real rendering is set in Icon Composer.\n"
+        "- `android/`: 108 dp adaptive icon in xxxhdpi (foreground, night background, hollow C monochrome) + Play Store 512.\n"
     )
 
 

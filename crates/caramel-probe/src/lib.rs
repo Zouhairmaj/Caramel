@@ -239,6 +239,43 @@ pub(crate) fn normalize_title(raw: &str) -> Option<String> {
     }
 }
 
+/// Test helpers shared by the MKV and MP4 parser tests.
+#[cfg(test)]
+pub(crate) mod test_io {
+    use std::io::{Read, Seek, SeekFrom};
+
+    /// Counts what a parser really reads (CAR-212, CAR-259): a deterministic check that a
+    /// large payload is skipped with a seek, where a wall-clock bound failed at random on
+    /// busy CI machines.
+    pub(crate) struct CountingReader<R> {
+        inner: R,
+        pub(crate) bytes_read: u64,
+    }
+
+    impl<R> CountingReader<R> {
+        pub(crate) fn new(inner: R) -> Self {
+            Self {
+                inner,
+                bytes_read: 0,
+            }
+        }
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.bytes_read += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for CountingReader<R> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

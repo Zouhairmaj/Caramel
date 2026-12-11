@@ -43,7 +43,7 @@ export interface Competitor {
   sources: Source[];
   sourcesNote: string;
   switchTitle: string;
-  steps: { title: string; text: string }[];
+  steps: { title: string; text: string; link?: { label: string; to: string } }[];
   faqTitle: string;
   faq: FaqItem[];
   /** Section with the player apps (the Jellyfin page only). */
@@ -52,7 +52,8 @@ export interface Competitor {
 
 const INSTALL_STEP = {
   title: "Install Caramel",
-  text: "Copy the line for your machine, or add the package source on a Synology NAS.",
+  text: "Follow the install guide for your Mac or your Synology NAS.",
+  link: { label: "Open the install guide", to: "/docs/install" },
 };
 
 const NOT_YET_HISTORY = "Not yet. Caramel starts with a fresh history.";
@@ -89,7 +90,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Price and account",
         rows: [
-          { label: "Price", caramel: "Free. No paid tier.", other: "Free at home. Plex Pass: $6.99 a month, $69.99 a year or $249.99 once." },
+          { label: "Price", caramel: "Free. No paid tier.", other: "Free at home. Plex Pass: $6.99 a month, $69.99 a year or $749.99 once." },
           { label: "Account", caramel: "Accounts live on your server.", other: "A Plex account is required." },
           { label: "Source code", caramel: "Open source, MIT licence.", other: "Closed source." },
           {
@@ -114,14 +115,14 @@ export const COMPETITORS: Competitor[] = [
         rows: [
           { label: "Dolby, DTS and TrueHD in a browser", caramel: "Yes. Converted to Opus 5.1, picture untouched.", other: "Yes. The server transcodes the audio." },
           { label: "Lossless audio to your amplifier", caramel: "Yes. TrueHD Atmos and DTS-HD MA sent as they are.", other: "Yes, in players that support it." },
-          { label: "Night mode, clearer voices", caramel: "Yes, free, in every app.", other: "Boost Dialog, with Plex Pass." },
+          { label: "Night mode, clearer voices", caramel: "Yes, free. Pick the Night mode audio track and Caramel converts the sound.", other: "Boost Dialog, with Plex Pass. The audio is transcoded." },
         ],
       },
       {
         title: "Subtitles and extras",
         rows: [
           { label: "Blu-ray (PGS) and styled (ASS) subtitles", caramel: "Yes. Drawn by the web player, video untouched.", other: "Yes. Often burned in, which transcodes the video." },
-          { label: "Skip intro and credits", caramel: "Yes, free, from the file's chapters.", other: "Yes, with Plex Pass." },
+          { label: "Skip intro and credits", caramel: "Yes, free, from the file's chapters or TheIntroDB.", other: "Yes, with Plex Pass." },
           { label: "Offline downloads", caramel: "Not yet.", other: "Yes, with Plex Pass." },
         ],
       },
@@ -136,9 +137,9 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
+          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
-          { label: "Mac, Windows, Linux", caramel: "Mac app today. Windows and Linux coming soon.", other: "All three." },
+          { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. No Caramel app yet.", other: "Plex apps on almost every device." },
         ],
       },
@@ -147,6 +148,8 @@ export const COMPETITORS: Competitor[] = [
       { label: "Plex Pass feature overview", url: "https://support.plex.tv/articles/201751006-plex-pass-feature-overview/" },
       { label: "Plex Media Server requirements", url: "https://support.plex.tv/articles/200375666-plex-media-server-requirements/" },
       { label: "HDR to SDR tone mapping", url: "https://support.plex.tv/articles/hdr-to-sdr-tone-mapping/" },
+      { label: "New lifetime Plex Pass pricing", url: "https://forums.plex.tv/t/new-lifetime-plex-pass-pricing/938910" },
+      { label: "Boost Dialog & Normalize Loudness", url: "https://forums.plex.tv/t/audio-enhancements-boost-dialog-normalize-loudness/942925" },
       { label: "Important 2025 Plex updates", url: "https://plex.tv/blog/important-2025-plex-updates/" },
       { label: "Remote Watch Pass price (Android Authority)", url: "https://www.androidauthority.com/plex-remote-watch-pass-price-increase-3663060/" },
       { label: "Plex forum: profile 7 to 8 request", url: "https://forums.plex.tv/t/please-add-a-dv-p7-p8-conversion-feature-in-android-tv-app/878575" },
@@ -208,7 +211,7 @@ export const COMPETITORS: Competitor[] = [
       "Your server is a small NAS where Jellyfin feels slow.",
       "You want a Synology package, not a Docker container.",
       "Your TV shows Dolby Vision but stumbles on Blu-ray profile 7 or HDR10+ files.",
-      "You want to skip intros without a plugin analysing every episode first.",
+      "You want intro skipping built in, without installing a plugin.",
     ],
     stay: [
       "You also keep music, books, photos or live TV in it.",
@@ -241,13 +244,13 @@ export const COMPETITORS: Competitor[] = [
         title: "Sound",
         rows: [
           { label: "Dolby, DTS and TrueHD in a browser", caramel: "Yes. Converted to Opus 5.1 in Rust, picture untouched.", other: "Yes. FFmpeg transcodes the audio." },
-          { label: "Night mode, clearer voices", caramel: "Yes, for every codec, in every app.", other: "A downmix option, used when it transcodes." },
+          { label: "Night mode, clearer voices", caramel: "Yes, for every codec. Pick the Night mode audio track and Caramel converts the sound.", other: "A downmix option, used when it transcodes." },
         ],
       },
       {
         title: "Extras",
         rows: [
-          { label: "Skip intro and credits", caramel: "Yes. Read from the file's chapters, no analysis.", other: "With the Intro Skipper plugin, which analyses each episode's audio." },
+          { label: "Skip intro and credits", caramel: "Yes, built in. From the file's chapters or TheIntroDB, no analysis.", other: "With a plugin: the official Chapter Segments Provider reads chapters, Intro Skipper analyses the audio." },
           { label: "Previews when seeking", caramel: "Yes. Made on demand, HDR kept readable.", other: "Yes. Made ahead by a scheduled task." },
           { label: "Watch together", caramel: "No.", other: "Yes, SyncPlay." },
           { label: "Plugins", caramel: "No.", other: "Yes." },
@@ -264,10 +267,10 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
+          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
           { label: "Scanning a library", caramel: "Reads file headers itself, in Rust.", other: "Runs ffprobe on each file." },
           { label: "Synology NAS", caramel: "Yes. Own package source, no Docker.", other: "Through Docker, per Jellyfin's guide." },
-          { label: "Mac, Windows, Linux", caramel: "Mac app today. Windows and Linux coming soon.", other: "All three, plus Docker." },
+          { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three, plus Docker." },
           { label: "TV and phone apps", caramel: "The same Jellyfin apps, and Infuse.", other: "Jellyfin apps on most devices, and Infuse." },
         ],
       },
@@ -277,6 +280,7 @@ export const COMPETITORS: Competitor[] = [
       { label: "Hardware acceleration", url: "https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/" },
       { label: "Synology install guide", url: "https://jellyfin.org/docs/general/installation/advanced/synology/" },
       { label: "Audio downmix", url: "https://jellyfin.org/docs/general/post-install/transcoding/downmix" },
+      { label: "Media segments (Chapter Segments Provider)", url: "https://jellyfin.org/docs/general/server/metadata/media-segments" },
       { label: "Intro Skipper plugin", url: "https://github.com/intro-skipper/intro-skipper" },
       { label: "Dolby Vision profiles in Jellyfin (JellyWatch)", url: "https://www.jellywatch.app/blog/jellyfin-dolby-vision-profiles-explained-5-7-8-direct-play-2026" },
     ],
@@ -356,13 +360,13 @@ export const COMPETITORS: Competitor[] = [
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "Not described in Emby's documentation." },
           { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, with Premiere." },
           { label: "Dolby, DTS and TrueHD in a browser", caramel: "Yes. Converted to Opus 5.1 in Rust, picture untouched.", other: "Yes. The server transcodes the audio." },
-          { label: "Night mode, clearer voices", caramel: "Yes, free, in every app.", other: "Not compared." },
+          { label: "Night mode, clearer voices", caramel: "Yes, free. Pick the Night mode audio track and Caramel converts the sound.", other: "Not compared." },
         ],
       },
       {
         title: "Extras",
         rows: [
-          { label: "Skip intro and credits", caramel: "Yes, free, from the file's chapters.", other: "Not compared." },
+          { label: "Skip intro and credits", caramel: "Yes, free, from the file's chapters or TheIntroDB.", other: "Intros only, with Premiere. Found by comparing two or more episodes of a season." },
           { label: "Offline downloads", caramel: "Not yet.", other: "Yes, with Premiere." },
           { label: "Trailers before the film", caramel: "No.", other: "Yes, Cinema Intros, with Premiere." },
         ],
@@ -378,16 +382,18 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
+          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
-          { label: "Mac, Windows, Linux", caramel: "Mac app today. Windows and Linux coming soon.", other: "All three, plus Docker." },
-          { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. Emby apps don't connect.", other: "Emby apps, fully unlocked with Premiere, and Infuse." },
+          { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three, plus Docker." },
+          { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. Emby apps don't connect.", other: "Emby apps: free on TVs (Android TV and Fire TV: up to 5 devices), phone apps need App Unlock or Premiere. And Infuse." },
         ],
       },
     ],
     sources: [
       { label: "Emby Premiere", url: "https://emby.media/premiere.html" },
       { label: "Premiere membership options", url: "https://emby.media/support/articles/Premiere-Membership-Options.html" },
+      { label: "Premiere feature matrix", url: "https://emby.media/support/articles/Premiere-Feature-Matrix.html" },
+      { label: "Intro Skip", url: "https://emby.media/support/articles/Intro-Skip.html" },
       { label: "Emby system requirements", url: "https://emby.media/support/articles/System-Requirements.html" },
       { label: "Emby on Wikipedia (3.5.3 licence change)", url: "https://en.wikipedia.org/wiki/Emby" },
     ],
@@ -430,7 +436,7 @@ export const HUB = {
   reasons: [
     {
       name: "Plex",
-      text: "Since 29 April 2025, watching your own files away from home needs Plex Pass or a Remote Watch Pass. Plex Pass went from $4.99 to $6.99 a month, and the lifetime pass from $119.99 to $249.99. A Plex account is always required.",
+      text: "Since 29 April 2025, watching your own files away from home needs Plex Pass or a Remote Watch Pass. Plex Pass went from $4.99 to $6.99 a month, and the lifetime pass from $119.99 to $249.99, then to $749.99 on 1 July 2026. A Plex account is always required.",
       source: { label: "plex.tv/blog, Important 2025 Plex updates", url: "https://plex.tv/blog/important-2025-plex-updates/" },
     },
     {
@@ -440,7 +446,7 @@ export const HUB = {
     },
     {
       name: "Emby",
-      text: "Its code has been closed since version 3.5.3 in 2018. Hardware transcoding, offline downloads, recording and full use of its own apps need Emby Premiere: $4.99 a month, $54 a year or $119 once.",
+      text: "Its code has been closed since version 3.5.3 in 2018. Hardware transcoding, offline downloads, recording and full use of its phone apps need Emby Premiere: $4.99 a month, $54 a year or $119 once.",
       source: { label: "emby.media/premiere", url: "https://emby.media/premiere.html" },
     },
   ],
@@ -479,7 +485,7 @@ export const HUB = {
     ["Watching away from home", "Not built in. It works through a reverse proxy or Tailscale Funnel."],
     ["Offline downloads", "Not in the web app yet."],
     ["Watch history import", "History from Plex, Jellyfin or Emby isn't copied over."],
-    ["Windows and Linux", "Coming soon. Today: Mac app and Synology package."],
+    ["Windows", "In beta, like Linux and Docker: not in a stable release yet."],
   ] as [string, string][],
   faq: [
     {

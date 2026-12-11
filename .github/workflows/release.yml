@@ -25,7 +25,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -70,28 +70,48 @@ jobs:
     if: github.ref_name == 'beta'
     permissions:
       contents: write
-      pull-requests: write
+      statuses: write
     uses: ./.github/workflows/sync-beta-to-alpha.yml
 
-  # Build the Synology .spk for every new release and attach it to the GitHub release.
-  spk:
+  # The packages are built by their own workflows, started on the release tag (CAR-250):
+  # their provenance attestations then name the commit of the tag (the version bump made
+  # by semantic-release), not the commit that started this run. A workflow_dispatch sent
+  # with GITHUB_TOKEN is the one event GitHub lets start another workflow.
+  #   build-spk.yml   Synology .spk, Linux downloads, Docker image (CAR-174, CAR-176)
+  #   build-macos.yml Caramel.app (CAR-145)
+  #   build-windows.yml Windows installer (CAR-175)
+  # Each one ends with release-checksums.yml: SHA256SUMS, SBOM and licenses.
+  packages:
     needs: release
     if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: write
-    uses: ./.github/workflows/build-spk.yml
-    with:
-      tag: ${{ needs.release.outputs.tag }}
-    # Passes CARAMEL_TMDB_DEFAULT_KEY (the built-in TMDB key) to the build.
-    secrets: inherit
-
-  # Build Caramel.app (universal) for every new release and attach the zip (CAR-145).
-  macos:
-    needs: release
-    if: needs.release.outputs.tag != ''
-    permissions:
-      contents: write
-    uses: ./.github/workflows/build-macos.yml
-    secrets: inherit
-    with:
-      tag: ${{ needs.release.outputs.tag }}
+      actions: write
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Start the package builds on the tag
+        run: |
+          FAILED=0
+          for wf in build-spk.yml build-macos.yml build-windows.yml; do
+            if gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"; then
+              echo "Started $wf on $TAG"
+            elif [ "$wf" = build-windows.yml ]; then
+              # New in 0.4.0 (CAR-175): GitHub may refuse to start a workflow that is not on
+              # the default branch yet. The other packages still count; start it by hand.
+              echo "::warning::Could not start $wf on $TAG: run Build Windows app on the tag by hand."
+            else
+              echo "::error::Could not start $wf on $TAG"
+              FAILED=1
+            fi
+          done
+          {
+            echo "### Package builds started on \`$TAG\`"
+            echo ""
+            echo "- [Build Synology SPK, Linux and Docker](https://github.com/$GITHUB_REPOSITORY/actions/workflows/build-spk.yml)"
+            echo "- [Build macOS app](https://github.com/$GITHUB_REPOSITORY/actions/workflows/build-macos.yml)"
+            echo "- [Build Windows app](https://github.com/$GITHUB_REPOSITORY/actions/workflows/build-windows.yml)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$FAILED"

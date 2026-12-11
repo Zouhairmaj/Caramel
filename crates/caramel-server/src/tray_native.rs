@@ -18,9 +18,9 @@ use caramel_db::Database;
 use caramel_scanner::scan_library;
 #[cfg(target_os = "windows")]
 use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::event::Event;
 #[cfg(target_os = "windows")]
-use tao::event::WindowEvent;
-use tao::event::{Event, StartCause};
+use tao::event::{StartCause, WindowEvent};
 #[cfg(target_os = "windows")]
 use tao::event_loop::EventLoopWindowTarget;
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -53,8 +53,10 @@ const PLAYING_WINDOW_SECS: i64 = 45;
 /// Longest wait for the HTTP server to stop after Quit or Restart before leaving anyway.
 /// The server itself gives open connections a few seconds (`SHUTDOWN_GRACE` in `main.rs`).
 const STOP_TIMEOUT: Duration = Duration::from_secs(6);
-/// Spinning ring frame duration.
-const SPIN_FRAME: Duration = Duration::from_millis(110);
+/// Spinning ring frame duration: 8 frames, one turn a second. Each frame costs: on macOS
+/// the status item is snapshotted for the menu bar at every image change (~1% CPU a frame
+/// per second), so the ring only turns while it means something (scan, start-up).
+const SPIN_FRAME: Duration = Duration::from_millis(125);
 /// Gap between the icon and the panel, in logical pixels.
 #[cfg(target_os = "windows")]
 const PANEL_GAP: f64 = 6.0;
@@ -85,11 +87,15 @@ enum UserEvent {
         total: usize,
     },
     ScanDone,
+    /// Whether any library scan is running, whatever started it (web page, API, watcher…).
+    ScansRunning(bool),
     ServerStopped,
     /// Result of a look at the GitHub releases; `manual` when the person clicked.
+    /// `betas`: the « Receive Beta Updates » choice the check was made with.
     UpdateChecked {
         result: Result<Option<Update>, String>,
         manual: bool,
+        betas: bool,
     },
     UpdateProgress(updates::InstallStep),
     /// The new Caramel.app is in place; the old one waits in this folder.
@@ -198,6 +204,16 @@ pub fn run(
             ));
         }
         caramel_macos_menu::update(&state.to_json());
+        // The loading ring turns in Swift, from images made once: going through tray-icon
+        // (a PNG encode and decode per frame) costs half as much again.
+        let frames = TrayIconKind::loading_frames(false);
+        caramel_macos_menu::set_spinner_frames(
+            &frames.map(|frame| frame.rgba),
+            frames[0].width,
+            frames[0].height,
+            SPIN_FRAME,
+        );
+        caramel_macos_menu::spin(state.icon() == TrayIconKind::Loading);
     }
 
     let proxy = event_loop.create_proxy();
@@ -253,6 +269,22 @@ pub fn run(
         });
     }
 
+    // Scans started anywhere else than this menu: the web page, the API, the folder watcher.
+    let scans_proxy = event_loop.create_proxy();
+    rt.spawn(async move {
+        let mut running = caramel_scanner::running_scans();
+        loop {
+            let busy = *running.borrow_and_update() > 0;
+            if scans_proxy
+                .send_event(UserEvent::ScansRunning(busy))
+                .is_err()
+                || running.changed().await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
     let mut updater = Updater::new(&config, rt.clone(), event_loop.create_proxy());
     updater.spawn_automatic_checks();
 
@@ -262,6 +294,14 @@ pub fn run(
     #[cfg(target_os = "windows")]
     let mut closed_at: Option<Instant> = None;
     let mut spin_frame = 0usize;
+    // Windows: when the loading ring shows its next frame. A fixed deadline: every wake-up
+    // of the loop (and `set_icon` itself wakes it) must not push the next frame further away.
+    let mut next_spin: Option<Instant> = None;
+    let mut shown_tooltip = state.tooltip();
+    // A scan started from this menu is running (from Scan until `ScanDone`).
+    let mut menu_scan = false;
+    // Some library scan is running, whatever started it.
+    let mut scans_running = false;
     let mut shown_icon = state.icon();
     let mut tray_slot = Some(tray);
     let mut after_stop: Option<AfterStop> = None;
@@ -289,9 +329,6 @@ pub fn run(
                 );
                 panel = open_panel(_target, &proxy, rect, windows, &state);
             }
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                spin_frame = spin_frame.wrapping_add(1);
-            }
             Event::UserEvent(UserEvent::Refreshed(snap)) => {
                 state.media_count = snap.media_count;
                 state.users = snap.users;
@@ -316,8 +353,28 @@ pub fn run(
                 push_state(panel.as_ref(), &state);
             }
             Event::UserEvent(UserEvent::ScanDone) => {
-                if matches!(state.phase, PanelPhase::Scanning { .. }) {
+                menu_scan = false;
+                if matches!(state.phase, PanelPhase::Scanning { .. }) && !scans_running {
                     state.phase = PanelPhase::Running;
+                }
+                push_state(panel.as_ref(), &state);
+            }
+            Event::UserEvent(UserEvent::ScansRunning(busy)) => {
+                scans_running = busy;
+                match state.phase {
+                    PanelPhase::Running if busy => {
+                        state.phase = PanelPhase::Scanning {
+                            library: "libraries".to_owned(),
+                            index: 0,
+                            total: 0,
+                        };
+                    }
+                    // A menu scan stays on until its last library's metadata is in
+                    // (`ScanDone`), not between two libraries.
+                    PanelPhase::Scanning { .. } if !busy && !menu_scan => {
+                        state.phase = PanelPhase::Running;
+                    }
+                    _ => {}
                 }
                 push_state(panel.as_ref(), &state);
             }
@@ -469,6 +526,7 @@ pub fn run(
                             total: 0,
                         };
                         push_state(panel.as_ref(), &state);
+                        menu_scan = true;
                         let scan_proxy = proxy.clone();
                         let data_dir = config.data_dir.clone();
                         rt.spawn(async move { scan(&db, &data_dir, only, &scan_proxy).await });
@@ -500,8 +558,12 @@ pub fn run(
                     }
                 }
             },
-            Event::UserEvent(UserEvent::UpdateChecked { result, manual }) => {
-                updater.checked(&mut state, result, manual);
+            Event::UserEvent(UserEvent::UpdateChecked {
+                result,
+                manual,
+                betas,
+            }) => {
+                updater.checked(&mut state, result, manual, betas);
                 push_state(panel.as_ref(), &state);
             }
             Event::UserEvent(UserEvent::ClearUpdateNote) => {
@@ -555,10 +617,26 @@ pub fn run(
             _ => {}
         }
 
-        // Menu bar icon follows the state; the loading ring spins.
+        // Menu bar icon follows the state. The loading ring spins: one frame per SPIN_FRAME
+        // from this loop on Windows, from a timer of the Swift menu on macOS.
         let icon = state.icon();
+        let now = Instant::now();
+        let mut next_frame = false;
+        if icon == TrayIconKind::Loading && cfg!(not(target_os = "macos")) {
+            match next_spin {
+                Some(at) if now < at => {}
+                Some(_) => {
+                    spin_frame = spin_frame.wrapping_add(1);
+                    next_spin = Some(now + SPIN_FRAME);
+                    next_frame = true;
+                }
+                None => next_spin = Some(now + SPIN_FRAME),
+            }
+        } else {
+            next_spin = None;
+        }
         if let Some(tray) = tray_slot.as_ref()
-            && (icon != shown_icon || icon == TrayIconKind::Loading)
+            && (icon != shown_icon || next_frame)
         {
             if let Ok(image) = icon_for(icon, windows, spin_frame) {
                 #[cfg(not(target_os = "macos"))]
@@ -566,11 +644,20 @@ pub fn run(
                 #[cfg(target_os = "macos")]
                 let _ = tray.set_icon_templated(Some(image));
             }
-            let _ = tray.set_tooltip(Some(state.tooltip()));
+            // After the new image, so that the ring's first frame is not drawn over.
+            #[cfg(target_os = "macos")]
+            caramel_macos_menu::spin(icon == TrayIconKind::Loading);
             shown_icon = icon;
         }
-        if icon == TrayIconKind::Loading {
-            *control_flow = ControlFlow::WaitUntil(Instant::now() + SPIN_FRAME);
+        let tooltip = state.tooltip();
+        if let Some(tray) = tray_slot.as_ref()
+            && tooltip != shown_tooltip
+        {
+            let _ = tray.set_tooltip(Some(&tooltip));
+            shown_tooltip = tooltip;
+        }
+        if let Some(at) = next_spin {
+            *control_flow = ControlFlow::WaitUntil(at);
         }
     });
 }
@@ -820,6 +907,8 @@ impl Updater {
         // Without the update key built in, nothing is installed: the release page opens.
         if self.bundle.is_some() && updates::update_public_key().is_some() {
             Target::MacApp
+        } else if crate::windows_app::IS_WINDOWS_APP {
+            Target::WindowsApp
         } else {
             Target::Notify
         }
@@ -848,7 +937,8 @@ impl Updater {
                 let due =
                     last.is_none_or(|t| t.elapsed().unwrap_or_default() >= updates::CHECK_EVERY);
                 let allowed = asked || updates::automatic_checks_enabled(&data_dir);
-                if (due || asked) && allowed && lan_ip().is_some() {
+                let run = (due || asked) && allowed && lan_ip().is_some();
+                if run {
                     let betas = updates::beta_updates_enabled(&data_dir);
                     let result = updates::check(&client, target, betas).await;
                     if result.is_ok() {
@@ -862,16 +952,19 @@ impl Updater {
                         .send_event(UserEvent::UpdateChecked {
                             result,
                             manual: false,
+                            betas,
                         })
                         .is_err()
                     {
                         break;
                     }
                 }
-                asked = tokio::select! {
+                let requested = tokio::select! {
                     () = tokio::time::sleep(UPDATE_WAKE_EVERY) => false,
                     () = updates::recheck_requested() => true,
                 };
+                // A request made while offline waits for the network instead of being lost.
+                asked = requested || (asked && !run);
             }
         });
     }
@@ -883,6 +976,7 @@ impl Updater {
             let _ = proxy.send_event(UserEvent::UpdateChecked {
                 result: Err("No network client".to_owned()),
                 manual: true,
+                betas: updates::beta_updates_enabled(&self.data_dir),
             });
             return;
         };
@@ -895,6 +989,7 @@ impl Updater {
             let _ = proxy.send_event(UserEvent::UpdateChecked {
                 result,
                 manual: true,
+                betas,
             });
         });
     }
@@ -904,8 +999,19 @@ impl Updater {
         state: &mut PanelState,
         result: Result<Option<Update>, String>,
         manual: bool,
+        betas: bool,
     ) {
         if self.busy(state) {
+            return;
+        }
+        // A reply for a channel no longer chosen (« Receive Beta Updates » switched while the
+        // request was out) must not bring back its offer: the check the switch started wins.
+        if betas != updates::beta_updates_enabled(&self.data_dir) {
+            info!(betas, "update check for the previous channel ignored");
+            // The click's check is over: give « Check for Updates » back.
+            if manual && state.update_note.as_deref() == Some("Checking…") {
+                state.update_note = None;
+            }
             return;
         }
         match result {

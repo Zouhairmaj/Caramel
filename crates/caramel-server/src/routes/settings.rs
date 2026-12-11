@@ -6,10 +6,10 @@ use axum::extract::State;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AdminUser;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::metadata::{
-    TmdbKeySource, is_tmdb_configured, save_tmdb_api_key, set_tmdb_enabled,
-    tmdb_disabled_by_environment, tmdb_enabled, tmdb_key_source,
+    TmdbKeySource, is_tmdb_configured, metadata_language, save_tmdb_api_key, set_metadata_language,
+    set_tmdb_enabled, tmdb_disabled_by_environment, tmdb_enabled, tmdb_key_source,
 };
 use crate::skip_segments::{online_lookup_enabled, set_online_lookup_enabled};
 use crate::state::AppState;
@@ -29,6 +29,9 @@ pub struct MetadataSettingsResponse {
     /// Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (sends the TMDB id of what is
     /// played). Strictly opt-in (off by default).
     pub online_skip_times: bool,
+    /// Language of titles, overviews, taglines and posters asked from TMDB (`en-US`,
+    /// `fr-FR`…), for the whole server.
+    pub metadata_language: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,6 +46,10 @@ pub struct UpdateMetadataSettingsRequest {
     /// Turn TheIntroDB lookups on or off. Absent: unchanged.
     #[serde(default, alias = "online_skip_times")]
     pub online_skip_times: Option<bool>,
+    /// New language of the metadata. Absent: unchanged. Changing it fetches the texts of
+    /// the titles already there again, in the background.
+    #[serde(default, alias = "metadata_language")]
+    pub metadata_language: Option<String>,
 }
 
 /// `GET /api/v1/settings/metadata` — Return metadata configuration status without leaking raw keys.
@@ -56,6 +63,7 @@ pub async fn get_metadata_settings(
         tmdb_enabled: tmdb_enabled(&state.data_dir),
         tmdb_disabled_by_environment: tmdb_disabled_by_environment(),
         online_skip_times: online_lookup_enabled(&state.data_dir),
+        metadata_language: metadata_language(&state.data_dir),
     }))
 }
 
@@ -69,6 +77,17 @@ pub async fn update_metadata_settings(
 ) -> ApiResult<Json<MetadataSettingsResponse>> {
     if let Some(enabled) = payload.online_skip_times {
         set_online_lookup_enabled(&state.data_dir, enabled)?;
+    }
+    if let Some(raw) = payload.metadata_language.as_deref() {
+        let before = metadata_language(&state.data_dir);
+        let after = set_metadata_language(&state.data_dir, raw)?;
+        if after != before {
+            let db = state.db.clone();
+            let data_dir = state.data_dir.clone();
+            tokio::spawn(async move {
+                crate::metadata::translate_all_libraries(&db, &data_dir).await;
+            });
+        }
     }
     let turned_on = match payload.tmdb_enabled {
         Some(enabled) => {
@@ -112,6 +131,7 @@ pub async fn update_metadata_settings(
         tmdb_enabled: tmdb_enabled(&state.data_dir),
         tmdb_disabled_by_environment: tmdb_disabled_by_environment(),
         online_skip_times: online_lookup_enabled(&state.data_dir),
+        metadata_language: metadata_language(&state.data_dir),
     }))
 }
 
@@ -158,7 +178,12 @@ pub async fn update_update_settings(
     AdminUser(_admin): AdminUser,
     Json(payload): Json<UpdateUpdateSettingsRequest>,
 ) -> ApiResult<Json<UpdateSettingsResponse>> {
-    crate::updates::set_beta_updates(&state.data_dir, payload.receive_beta_updates)
+    // The save flushes the file to disk: keep it off the async workers.
+    let data_dir = state.data_dir.clone();
+    let enabled = payload.receive_beta_updates;
+    tokio::task::spawn_blocking(move || crate::updates::set_beta_updates(&data_dir, enabled))
+        .await
+        .map_err(|err| ApiError::internal(format!("saving the update channel failed: {err}")))?
         .map_err(caramel_core::CaramelError::from)?;
     Ok(Json(update_settings(&state)))
 }

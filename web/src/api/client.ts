@@ -13,6 +13,7 @@ import type {
   MetadataSettings,
   OnboardingPayload,
   PosterWall,
+  QuickConnectDevice,
   ScanJobStatus,
   ServerStatus,
   SessionUser,
@@ -806,6 +807,17 @@ export const caramelApi = {
     });
   },
 
+  async findQuickConnectDevice(code: string): Promise<QuickConnectDevice> {
+    return fetchJson<QuickConnectDevice>(`/quick-connect/${encodeURIComponent(code)}`);
+  },
+
+  async approveQuickConnect(code: string, userId?: string): Promise<void> {
+    await fetchJson<void>(`/quick-connect/${encodeURIComponent(code)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(userId ? { userId } : {}),
+    });
+  },
+
   async getMetadataSettings(): Promise<MetadataSettings> {
     try {
       return await fetchJson<MetadataSettings>('/settings/metadata');
@@ -836,6 +848,13 @@ export const caramelApi = {
     return await fetchJson<UpdateSettings>('/settings/updates', {
       method: 'PUT',
       body: JSON.stringify({ receiveBetaUpdates: enabled }),
+    });
+  },
+
+  async setMetadataLanguage(language: string): Promise<MetadataSettings> {
+    return await fetchJson<MetadataSettings>('/settings/metadata', {
+      method: 'PUT',
+      body: JSON.stringify({ metadataLanguage: language }),
     });
   },
 

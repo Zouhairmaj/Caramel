@@ -312,7 +312,7 @@ fn invokes_frame_transform_hook_for_car12_extensibility() {
         &mkv_path,
         HlsConfig {
             target_segment_duration_secs: 4.0,
-            transform: transform.clone(),
+            transform: Arc::clone(&transform) as Arc<dyn FrameTransform>,
         },
     )
     .unwrap();
@@ -518,9 +518,10 @@ fn hevc_open_gop_segments_decode_continuously_and_skip_dts_default_audio() {
     verify_decodable_with_ffmpeg(&joined_path);
 }
 
-/// Long-GOP MKV without Cues: the Cluster-scan fallback yields segment boundaries that are
-/// not keyframes. Every segment must stay bounded (no read to EOF) and every frame must
-/// still appear exactly once across the playlist.
+/// Long-GOP MKV without Cues, clusters shorter than the GOP: the Cluster-scan fallback only
+/// cuts segments at clusters that start with a keyframe (CAR-31). Every segment must be
+/// generated (none without video), stay bounded (no read to EOF), and every frame must
+/// appear exactly once across the playlist.
 #[test]
 fn long_gop_without_cues_keeps_every_frame_and_bounded_reads() {
     let dir = tempdir().unwrap();
@@ -568,20 +569,28 @@ fn long_gop_without_cues_keeps_every_frame_and_bounded_reads() {
     )
     .unwrap();
     assert!(!session.mkv_index().unwrap().has_native_cues);
+    // The duration comes from the last cluster (~23 s), not from the last keyframe kept in
+    // the index (20 s), when the file has no Duration (CAR-254).
     assert!(
-        session.segments().len() >= 6,
-        "expected cluster-level segments, got {}",
+        session.mkv_index().unwrap().duration_ms >= 23_000,
+        "duration {} ms is shorter than the file",
+        session.mkv_index().unwrap().duration_ms
+    );
+    // 24 s with a keyframe every 10 s: three GOPs, so three segments.
+    assert_eq!(
+        session.segments().len(),
+        3,
+        "expected one segment per GOP, got {}",
         session.segments().len()
     );
 
     let start = Instant::now();
     let mut joined = session.generate_init_segment().unwrap();
     for i in 0..session.segments().len() {
-        // A segment holding no keyframe has no video of its own: its frames belong to the
-        // previous segment's GOP, so an empty segment is acceptable here.
-        if let Ok(bytes) = session.generate_media_segment(i as u32) {
-            joined.extend_from_slice(&bytes);
-        }
+        let bytes = session
+            .generate_media_segment(i as u32)
+            .unwrap_or_else(|err| panic!("segment {i} must have video: {err}"));
+        joined.extend_from_slice(&bytes);
     }
     assert!(
         start.elapsed().as_secs() < 10,

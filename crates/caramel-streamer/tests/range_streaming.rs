@@ -1,7 +1,7 @@
 //! Integration tests for the zero-copy HTTP Range Direct Play engine.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
@@ -18,7 +18,7 @@ use tower::ServiceExt;
 
 #[derive(Clone)]
 struct TestState {
-    file_path: Arc<PathBuf>,
+    file_path: Arc<Path>,
 }
 
 async fn media_handler(
@@ -32,7 +32,7 @@ async fn media_handler(
 
 fn test_router(file_path: PathBuf) -> Router {
     let state = TestState {
-        file_path: Arc::new(file_path),
+        file_path: Arc::from(file_path),
     };
     Router::new()
         .route("/stream", get(media_handler).head(media_handler))

@@ -1,0 +1,91 @@
+name: Weekly checks
+
+# Slow checks that do not need to run on every PR: test coverage (report only) and
+# fuzzing of the MKV / MP4 parsers (CAR-242).
+on:
+  schedule:
+    - cron: "43 3 * * 1" # Mondays 03:43 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    name: Test coverage (report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: alpha
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-llvm-cov
+      - name: Install ffmpeg (differential and HLS tests)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Coverage
+        shell: bash # -eo pipefail: a failing cargo llvm-cov is not hidden by tee
+        run: |
+          cargo llvm-cov --workspace --summary-only | tee coverage.txt
+          {
+            echo '### Test coverage (alpha)'
+            echo '```text'
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [probe_bytes, mkv, mp4, bitstream]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: alpha
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: nightly
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-fuzz
+      - name: Seed corpus (tiny MKV and MP4 files made by ffmpeg)
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          dir=crates/caramel-probe/fuzz/corpus/${{ matrix.target }}
+          mkdir -p "$dir"
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=64x48:rate=5:duration=1 -f lavfi -i sine=duration=1 \
+            -c:v libx264 -c:a aac -shortest "$dir/h264-aac.mp4"
+          ffmpeg -loglevel error -i "$dir/h264-aac.mp4" -c copy "$dir/h264-aac.mkv"
+          ffmpeg -loglevel error -i "$dir/h264-aac.mp4" -c:v libx265 -c:a ac3 "$dir/hevc-ac3.mkv"
+      # The bitstream target reads raw packets, not files: give it real ones (CAR-250).
+      # First byte picks the NAL length size (2 -> 4 bytes, as in MP4/MKV hvcC).
+      - name: Seed corpus (raw E-AC-3, TrueHD and length-prefixed HEVC packets)
+        if: matrix.target == 'bitstream'
+        run: |
+          dir=crates/caramel-probe/fuzz/corpus/bitstream
+          src=crates/caramel-probe/fuzz/corpus/bitstream/h264-aac.mp4
+          ffmpeg -loglevel error -i "$src" -vn -c:a eac3 -f eac3 "$dir/audio.eac3"
+          ffmpeg -loglevel error -i "$src" -vn -c:a truehd -strict -2 -f truehd "$dir/audio.thd"
+          ffmpeg -loglevel error -i "$src" -an -c:v libx265 -x265-params log-level=error -f hevc "$RUNNER_TEMP/video.hevc"
+          python3 tools/ci/annexb-to-length-prefixed.py "$RUNNER_TEMP/video.hevc" "$dir/hevc-nal4.bin"
+          ls -l "$dir"
+      - name: Fuzz for 10 minutes
+        working-directory: crates/caramel-probe/fuzz
+        run: cargo fuzz run ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=600 -rss_limit_mb=2048
+      - name: Keep the crashing input
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: crates/caramel-probe/fuzz/artifacts/

@@ -36,7 +36,7 @@ pub use nfo::{
 pub use tmdb::{
     DEFAULT_TMDB_BASE_URL, DEFAULT_TMDB_IMAGE_BASE_URL, TMDB_BACKDROP_SIZE, TMDB_LOGO_SIZE,
     TMDB_POSTER_SIZE, TMDB_STILL_SIZE, TmdbClient, TmdbCollectionInfo, TmdbConfig, TmdbEpisode,
-    TmdbMovieDetails, TmdbSearchMovie, TmdbSearchTv, TmdbTvDetails,
+    TmdbMovieDetails, TmdbSearchMovie, TmdbSearchTv, TmdbTexts, TmdbTvDetails,
 };
 
 /// Provenance of the fields in a [`ResolvedMetadata`] record.
@@ -341,7 +341,7 @@ impl MetadataResolver {
     /// Resolve metadata for a TV series directory:
     /// 1. Reads local `tvshow.nfo` if present.
     /// 2. Discovers local sidecar poster / fanart / backdrop files inside `series_dir`.
-    /// 3. If TMDB is configured, fetches TV details (`created_by` → [`CreditRole::Creator`] first)
+    /// 3. If TMDB is configured, fetches TV details (`created_by` → [`CreditRole::Creator`](caramel_core::CreditRole::Creator) first)
     ///    to enrich missing fields while keeping local `.nfo` values authoritative.
     /// 4. Caches poster and backdrop as resized WebP files under `<cache_dir>/artwork/`.
     pub async fn resolve_series(

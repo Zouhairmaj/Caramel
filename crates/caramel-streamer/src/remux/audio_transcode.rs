@@ -1414,7 +1414,10 @@ pub fn transcode_segment(
 /// # Errors
 /// Returns [`CaramelError::Internal`] or [`CaramelError::Validation`] if the decoder or output
 /// encoder cannot be created or fails.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "segment bounds, track and codec settings are independent inputs of one call"
+)]
 pub fn transcode_segment_with_codec(
     frames: &[MkvFrame],
     track_number: u64,
@@ -1689,7 +1692,10 @@ fn encode_aac_segment(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "segment bounds, track and codec settings are independent inputs of one call"
+)]
 fn encode_flac_segment(
     pcm: &[f32],
     pcm_start: u64,

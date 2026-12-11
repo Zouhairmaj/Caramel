@@ -202,7 +202,7 @@ fn mkv_dts_hd_ma_remuxes_to_hls_fmp4_dtsc_with_exss_stripped() {
 
     let (expected_core, dts_hd_pkt) = synthetic_dts_hd_ma_packet(2012, 1024);
     assert!(has_exss_extension(&dts_hd_pkt));
-    let mkv_bytes = build_synthetic_dts_hd_mkv(&[dts_hd_pkt.clone(), dts_hd_pkt.clone()], true);
+    let mkv_bytes = build_synthetic_dts_hd_mkv(&[dts_hd_pkt.clone(), dts_hd_pkt], true);
     fs::write(&mkv_path, &mkv_bytes).unwrap();
 
     // 1. Default options (browsers): dts_core_passthrough is false, so AC-3 fallback is selected.

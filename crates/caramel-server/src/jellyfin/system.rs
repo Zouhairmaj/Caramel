@@ -18,7 +18,8 @@ use crate::auth::{ClientIp, password_sign_in, sign_session_token};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
-const SERVER_NAME: &str = "Caramel";
+/// Name shown by Jellyfin apps (`/System/Info/Public`, network discovery).
+pub const SERVER_NAME: &str = "Caramel";
 
 /// `http://host:port` (or `https://…` behind an HTTPS reverse proxy / Tailscale Funnel)
 /// as seen by the client, for `LocalAddress`.
@@ -102,11 +103,6 @@ pub async fn branding() -> Json<Value> {
 /// `GET /Branding/Css`
 pub async fn branding_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css")], "")
-}
-
-/// `GET /QuickConnect/Enabled` — Quick Connect is not offered.
-pub async fn quick_connect_enabled() -> Json<bool> {
-    Json(false)
 }
 
 /// `GET /DisplayPreferences/{id}` — default, non-persisted preferences.
@@ -201,7 +197,7 @@ pub async fn authenticate_by_name(
 
 /// The caller's session, described from its `MediaBrowser` authorization header.
 /// Caramel keeps no session list: the id is derived from the user and the device.
-fn session_info(server_id: &str, user: &User, headers: &HeaderMap) -> Value {
+pub(super) fn session_info(server_id: &str, user: &User, headers: &HeaderMap) -> Value {
     let client = client_field(headers, "Client").unwrap_or_else(|| "Unknown".to_owned());
     let device = client_field(headers, "Device").unwrap_or_else(|| "Unknown".to_owned());
     let device_id = client_field(headers, "DeviceId").unwrap_or_default();
@@ -266,7 +262,7 @@ pub async fn users(
 }
 
 /// Read a field (`Client`, `Device`…) from the `MediaBrowser` authorization header.
-fn client_field(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(super) fn client_field(headers: &HeaderMap, name: &str) -> Option<String> {
     ["authorization", "x-emby-authorization"]
         .iter()
         .filter_map(|h| headers.get(*h).and_then(|v| v.to_str().ok()))

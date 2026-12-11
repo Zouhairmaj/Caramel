@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { Installer } from "./Installer";
+import { InstallButton } from "./InstallButton";
 import { SectionHead } from "./Sections";
 import { COMPARED_LABEL, COMPARED_ON, COMPETITORS, type Competitor, type Source } from "../lib/alternatives";
 import { SITE_URL } from "../lib/site";
@@ -55,8 +55,8 @@ export function AltHero({ crumb, pill, h1, children }: { crumb?: string; pill: s
         <span className="text-caramel">{h1[1]}</span>
       </h1>
       <p className="mt-7 max-w-[700px] text-center text-[17px] leading-relaxed text-body text-pretty sm:text-xl">{children}</p>
-      <div className="mt-10 w-full">
-        <Installer variant="dark" />
+      <div className="mt-10">
+        <InstallButton />
       </div>
     </section>
   );
@@ -161,7 +161,7 @@ export function CompareTable({ c }: { c: Competitor }) {
   );
 }
 
-export function Steps({ title, eyebrow, lead, steps }: { title: string; eyebrow: string; lead: string; steps: { title: string; text: string }[] }) {
+export function Steps({ title, eyebrow, lead, steps }: { title: string; eyebrow: string; lead: string; steps: { title: string; text: string; link?: { label: string; to: string } }[] }) {
   return (
     <section aria-labelledby="switch" className="flex flex-col items-center border-t border-line bg-soft px-5 py-20 sm:px-10 sm:py-24 xl:px-[120px]">
       <SectionHead id="switch" eyebrow={eyebrow} title={title}>
@@ -175,7 +175,17 @@ export function Steps({ title, eyebrow, lead, steps }: { title: string; eyebrow:
             </span>
             <div className="flex flex-col gap-1.5">
               <h3 className="text-[19px] font-bold tracking-[-0.3px]">{s.title}</h3>
-              <p className="text-base leading-[1.65] text-body">{s.text}</p>
+              <p className="text-base leading-[1.65] text-body">
+                {s.text}
+                {s.link && (
+                  <>
+                    {" "}
+                    <Link to={s.link.to} className="font-semibold text-caramel-text underline underline-offset-2">
+                      {s.link.label}
+                    </Link>
+                  </>
+                )}
+              </p>
             </div>
           </li>
         ))}

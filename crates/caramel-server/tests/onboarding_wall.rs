@@ -264,8 +264,8 @@ async fn video_count_and_background_scan() {
     let (status, _) = get_local(
         &app,
         &count_uri,
-        Some("192.168.31.20:5000"),
-        "192.168.31.70:8096",
+        Some("192.168.1.20:5000"),
+        "192.168.1.70:8096",
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);

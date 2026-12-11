@@ -177,7 +177,16 @@ function diff(jf, car, rawSchema, path, out) {
     return;
   }
   if (tj === 'object') {
+    // A dictionary keyed by ids (`Trickplay` by media source id): the two servers have
+    // different ids, so entries are paired by position when the key is not shared.
+    const isMap = !schema.properties && typeof schema.additionalProperties === 'object';
+    Object.entries(jf).forEach(([k, v], i) => {
+      if (isMap && !(k in car) && Object.values(car)[i] !== undefined) {
+        diff(v, Object.values(car)[i], schema.additionalProperties, `${path}.<${i}>`, out);
+      }
+    });
     for (const [k, v] of Object.entries(jf)) {
+      if (isMap && !(k in car) && Object.keys(car).length > 0) continue;
       const kind = (name === 'BaseItemDto' || name === 'MediaStream') && typeof jf.Type === 'string' ? `${name}[${jf.Type}]` : name;
       const label = `${kind ?? path}.${k}`;
       if (!(k in car)) {
@@ -228,6 +237,12 @@ async function context(server) {
   const source2 = info.json?.MediaSources?.[0];
   const externalSub = source2?.MediaStreams?.find((s) => s.Type === 'Subtitle' && s.IsExternal);
   if (!externalSub) throw new Error(`${server}: no external subtitle on the second movie`);
+  // A Quick Connect request, approved and redeemed by the scenarios.
+  // Another device id: Jellyfin signs out the other sessions of the device that redeems it.
+  const qc = await call(server, 'POST', '/QuickConnect/Initiate', {
+    headers: { Authorization: 'MediaBrowser Client="caramel-compat", Device="tv", DeviceId="caramel-compat-tv", Version="1.0.0"' },
+  });
+  if (qc.status !== 200 || !qc.json?.Secret) throw new Error(`${server}: POST /QuickConnect/Initiate -> ${qc.status}`);
   const season = (await get(`/Shows/${series}/Seasons`)).Items[0].Id;
   const episodes = (await get(`/Shows/${series}/Episodes?SeasonId=${season}`)).Items;
   return {
@@ -247,6 +262,8 @@ async function context(server) {
       episode2: episodes[1].Id,
       root: (await get('/Items/Root')).Id,
       unknownId: '11111111222233334444555555555555',
+      qcSecret: qc.json.Secret,
+      qcCode: qc.json.Code,
     },
   };
 }
@@ -301,6 +318,12 @@ for (const sc of all) {
   const { jellyfin: jf, caramel: car } = res;
   const label = `${sc.method} ${sc.path}`;
   let note = '';
+  // `expectOk`: both servers must answer 2xx (e.g. subtitle files): two matching 404s would
+  // otherwise pass as "same answer" without anything being delivered.
+  if (sc.expectOk) {
+    if (jf.status < 200 || jf.status >= 300) problem(label, `Jellyfin answers ${jf.status}, a 2xx is expected (check the test media)`);
+    if (car.status < 200 || car.status >= 300) problem(label, `status ${car.status}, a 2xx is expected`);
+  }
   if (sc.sameItems === false && sc.why) notOffered.push(`\`${sc.method} ${sc.path}\`: different items. ${sc.why}`);
   if (sc.caramelStatus) {
     // A documented difference: a feature Caramel does not offer.

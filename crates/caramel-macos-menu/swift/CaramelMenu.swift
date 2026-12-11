@@ -94,6 +94,32 @@ struct MenuState: Decodable, Equatable {
 /// Shared by the hosted views, so an open menu follows the 5-second refresh live.
 final class Model: ObservableObject {
     @Published var state = MenuState.empty
+    /// Identifier of the card line the keyboard highlights (arrow keys), if any: the card
+    /// draws a focus ring then, as AppKit draws nothing over a line that has its own view.
+    @Published var highlighted: String? = nil
+}
+
+/// Menu line identifiers of the cards that answer the keyboard (CAR-253).
+enum CardID {
+    static let update = "caramel.card.update"
+    static let folders = "caramel.card.folders"
+}
+
+/// The focus ring of a card the keyboard reached: Return then does what the ring's
+/// caption says (Cancel, Update, Retry…).
+struct KeyboardRing<Content: View>: View {
+    @ObservedObject var model: Model
+    let id: String
+    let content: Content
+
+    var body: some View {
+        content.overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: 2)
+                .padding(.leading, leading - 9).padding(.trailing, trailing - 9).padding(.vertical, 1)
+                .opacity(model.highlighted == id ? 1 : 0)
+                .allowsHitTesting(false))
+    }
 }
 
 // MARK: - Colours and fonts (Kite variables, SF Pro / SF Mono)
@@ -138,6 +164,15 @@ let leading: CGFloat = 16
 let trailing: CGFloat = 15
 /// Font of native menu lines.
 let menuFont = Font(NSFont.menuFont(ofSize: 0) as CTFont)
+
+/// Height of a drawn row laid out at `rowWidth`. `fittingSize` measures at the view's ideal
+/// width instead (a sentence on one line), so a card whose sentence wraps in the menu was
+/// taller than its row and lost its top border.
+func rowHeight<V: View>(_ view: V) -> CGFloat {
+    let fit = NSHostingController(rootView: view)
+        .sizeThatFits(in: NSSize(width: rowWidth, height: CGFloat.greatestFiniteMagnitude))
+    return ceil(fit.height)
+}
 
 extension View {
     /// Native menu edges, full menu width.
@@ -521,6 +556,9 @@ struct AlertCard: View {
     let detail: String
     var primary: AlertButton? = nil
     var secondary: AlertButton? = nil
+    /// « Retry » that stays in the open menu and says how it went (takes the place of
+    /// `secondary`).
+    var retry: RetryButton? = nil
     @Environment(\.colorScheme) var scheme
 
     var body: some View {
@@ -547,12 +585,13 @@ struct AlertCard: View {
             }
             Text(detail).font(.system(size: 11)).foregroundColor(Palette.secondary)
                 .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-            if primary != nil || secondary != nil {
+            if primary != nil || secondary != nil || retry != nil {
                 HStack(spacing: 8) {
                     if let p = primary { button(p, main: true) }
                     Spacer(minLength: 0)
-                    if let s = secondary { button(s, main: false) }
+                    if let r = retry { r } else if let s = secondary { button(s, main: false) }
                 }
+                .frame(height: 24)
             }
         }
         .alertChrome(level, scheme: scheme)
@@ -567,6 +606,80 @@ struct AlertCard: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PlainButtonStyle())
+    }
+}
+
+/// « Retry » of the missing-folder card. The menu stays open: a small spinner while Caramel
+/// looks for the folders again, then « Still not found » if one is still missing. When they
+/// are all back, the menu redraws itself without the card.
+struct RetryButton: View {
+    @ObservedObject var model: Model
+    let onRetry: () -> Void
+
+    enum Phase { case idle, checking, stillMissing }
+    @State private var phase: Phase
+
+    init(model: Model, phase: Phase = .idle, onRetry: @escaping () -> Void) {
+        self.model = model
+        self.onRetry = onRetry
+        _phase = State(initialValue: phase)
+    }
+    @Environment(\.colorScheme) var scheme
+
+    var body: some View {
+        switch phase {
+        case .idle:
+            Button(action: retry) {
+                Text("Retry").font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                    .foregroundColor(Palette.secondary)
+                    .padding(.horizontal, 12).frame(height: 24)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PlainButtonStyle())
+        case .checking:
+            HStack(spacing: 6) {
+                MenuSpinner()
+                Text("Checking…").font(.system(size: 12)).foregroundColor(Palette.secondary)
+            }
+            .fixedSize().padding(.horizontal, 12).frame(height: 24)
+        case .stillMissing:
+            Text("Still not found").font(.system(size: 12, weight: .medium))
+                .foregroundColor(AlertLevel.error.iconColor(scheme))
+                .fixedSize().padding(.horizontal, 12).frame(height: 24)
+        }
+    }
+
+    func retry() {
+        phase = .checking
+        onRetry()
+        // The check takes a few milliseconds: the spinner stays long enough to be seen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard !model.state.missing_folders.isEmpty else { phase = .idle; return }
+            phase = .stillMissing
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                if phase == .stillMissing { phase = .idle }
+            }
+        }
+    }
+}
+
+/// A small spinning arc. Turned by a timer in the common run loop modes: neither
+/// `ProgressView` nor SwiftUI animations move while a menu is tracking the mouse.
+struct MenuSpinner: View {
+    @State private var angle = 0.0
+    @State private var timer: Timer?
+
+    var body: some View {
+        Circle().trim(from: 0.15, to: 0.85)
+            .stroke(Palette.secondary, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            .frame(width: 11, height: 11)
+            .rotationEffect(.degrees(angle))
+            .onAppear {
+                let t = Timer(timeInterval: 1.0 / 30, repeats: true) { _ in angle += 12 }
+                RunLoop.main.add(t, forMode: .common)
+                timer = t
+            }
+            .onDisappear { timer?.invalidate() }
     }
 }
 
@@ -732,6 +845,31 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
     let logo: NSImage
     let handler: Handler?
     var statusItem: NSStatusItem?
+    var spinFrames: [NSImage] = []
+    var spinTimer: Timer?
+    var spinIndex = 0
+    var spinInterval: TimeInterval = 0.125
+
+    /// Loading ring: swap cached images on a timer of the main run loop. Nothing is decoded
+    /// per frame; the cost left is AppKit's snapshot of the status item for the menu bar.
+    func spin(_ on: Bool) {
+        guard on else {
+            spinTimer?.invalidate()
+            spinTimer = nil
+            return
+        }
+        guard spinTimer == nil, !spinFrames.isEmpty, let button = statusItem?.button else { return }
+        spinIndex = 0
+        button.image = spinFrames[0]
+        let timer = Timer(timeInterval: spinInterval, repeats: true) { [weak self] _ in
+            guard let self, let button = self.statusItem?.button else { return }
+            self.spinIndex = (self.spinIndex + 1) % self.spinFrames.count
+            button.image = self.spinFrames[self.spinIndex]
+        }
+        timer.tolerance = spinInterval / 5
+        RunLoop.main.add(timer, forMode: .common)
+        spinTimer = timer
+    }
 
     init(logo: NSImage, handler: Handler?) {
         self.logo = logo
@@ -778,8 +916,48 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) { isOpen = true }
 
+    /// Arrow keys (or the pointer) moved over a line: a card the keyboard can use shows
+    /// its focus ring.
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        let id = item?.identifier?.rawValue
+        model.highlighted = (id == CardID.update || id == CardID.folders) ? id : nil
+    }
+
+    /// Return on a highlighted card (CAR-253). A card is drawn by SwiftUI, and AppKit does
+    /// not hand the keyboard to the views of menu lines: its buttons cannot be reached with
+    /// Tab. So the line itself carries the action of the card's main button for the
+    /// keyboard: Cancel while an update downloads, Update / Download / Try Again before it,
+    /// Retry on the missing-folder card (Locate Folder… is the native Settings… line).
+    /// A click on the card goes to its view, never here.
+    @objc func cardAction(_ sender: NSMenuItem) {
+        let s = model.state
+        switch sender.identifier?.rawValue {
+        case CardID.update:
+            guard let u = s.update else { return }
+            if u.cancellable {
+                send(["action": "cancel_update"])
+            } else if !u.busy {
+                send(["action": "install_update"])
+            }
+        case CardID.folders:
+            send(["action": "refresh"])
+        default:
+            break
+        }
+    }
+
+    /// The line of a card that answers Return when highlighted.
+    func keyboardCard<V: View>(_ id: String, _ view: V) -> NSMenuItem {
+        let item = hosted(KeyboardRing(model: model, id: id, content: view))
+        item.identifier = NSUserInterfaceItemIdentifier(id)
+        item.target = self
+        item.action = #selector(cardAction(_:))
+        return item
+    }
+
     func menuDidClose(_ menu: NSMenu) {
         isOpen = false
+        model.highlighted = nil
         if let app = previousApp, app != NSRunningApplication.current { app.activate(options: []) }
         previousApp = nil
     }
@@ -789,7 +967,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
     func hosted<V: View>(_ view: V) -> NSMenuItem {
         let item = NSMenuItem()
         let host = NSHostingView(rootView: view)
-        host.frame = NSRect(x: 0, y: 0, width: rowWidth, height: host.fittingSize.height)
+        host.frame = NSRect(x: 0, y: 0, width: rowWidth, height: rowHeight(view))
         host.autoresizingMask = [.width]
         item.view = host
         return item
@@ -861,7 +1039,7 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             // The card carries the only update bar: kept while it runs, also when the
             // menu is opened again in the middle of it.
             if s.update != nil && (updating || !s.offline) {
-                items.append(hosted(UpdateCard(
+                items.append(keyboardCard(CardID.update, UpdateCard(
                     model: model,
                     onInstall: { [weak self] in self?.send(["action": "install_update"]) },
                     onCancel: { [weak self] in self?.send(["action": "cancel_update"]) },
@@ -877,13 +1055,13 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             if !s.missing_folders.isEmpty {
                 // One card for every missing folder: same problem, same fix.
                 let n = s.missing_folders.count
-                items.append(hosted(AlertCard(
+                items.append(keyboardCard(CardID.folders, AlertCard(
                     level: .error, icon: "externaldrive.badge.xmark", fallback: "externaldrive",
                     title: n == 1 ? "Folder not found" : "\(n) folders not found",
                     subjects: s.missing_folders,
                     detail: "Plug the drive back in. Your titles stay in Caramel meanwhile.",
                     primary: AlertButton(title: "Locate Folder…") { [weak self] in self?.run(settings) },
-                    secondary: AlertButton(title: "Retry") { [weak self] in self?.run(["action": "refresh"]) })))
+                    retry: RetryButton(model: model) { [weak self] in self?.send(["action": "refresh"]) })))
             }
 
             sep()
@@ -921,7 +1099,8 @@ final class CaramelMenu: NSObject, NSMenuDelegate {
             if let u = s.update, updating {
                 // 27.9
                 items.append(action("What’s New in \(u.shortName)", ["action": "update_notes"]))
-            } else if healthy {
+            } else if !s.offline {
+                // Checking needs the internet, nothing else: a missing folder keeps it.
                 let note = s.update_note
                 items.append(action("Check for Updates…", ["action": "check_updates"], right: note ?? s.version,
                                     enabled: note != "Checking…"))
@@ -963,8 +1142,11 @@ public func caramel_menu_update(_ json: UnsafePointer<CChar>) {
           let state = try? JSONDecoder().decode(MenuState.self, from: Data(String(cString: json).utf8)),
           state != menu.model.state else { return }
     let watchersChanged = state.now_playing.map(\.id) != menu.model.state.now_playing.map(\.id)
+    // A folder found again (« Retry ») takes its card away, and brings back the lines
+    // that only show when all is well.
+    let foldersChanged = state.missing_folders != menu.model.state.missing_folders
     menu.model.state = state
-    if menu.isOpen && watchersChanged { menu.rebuild() }
+    if menu.isOpen && (watchersChanged || foldersChanged) { menu.rebuild() }
 }
 
 /// Open the menu under the icon (on the next turn of the run loop, after the click's own
@@ -972,4 +1154,34 @@ public func caramel_menu_update(_ json: UnsafePointer<CChar>) {
 @_cdecl("caramel_menu_show")
 public func caramel_menu_show() {
     DispatchQueue.main.async { shared?.show() }
+}
+
+/// Frames of the menu bar's loading ring: `count` RGBA images of `frameLen` bytes,
+/// `width` × `height` pixels, made into template images once, shown one every `interval` s.
+@_cdecl("caramel_menu_set_spinner")
+public func caramel_menu_set_spinner(_ rgba: UnsafePointer<UInt8>, _ frameLen: Int, _ count: Int,
+                                     _ width: UInt32, _ height: UInt32, _ interval: Double) {
+    guard let menu = shared else { return }
+    menu.spinInterval = interval
+    let w = Int(width), h = Int(height)
+    // Same size as tray-icon gives its icons: at most 22 points high, aspect kept.
+    let scale = max(1, CGFloat(h) / 22)
+    menu.spinFrames = (0..<count).compactMap { i in
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bitmapFormat: .alphaNonpremultiplied, bytesPerRow: w * 4, bitsPerPixel: 32),
+            let data = rep.bitmapData else { return nil }
+        data.update(from: rgba + i * frameLen, count: frameLen)
+        let image = NSImage(size: NSSize(width: CGFloat(w) / scale, height: CGFloat(h) / scale))
+        image.addRepresentation(rep)
+        image.isTemplate = true
+        return image
+    }
+}
+
+/// Start or stop the loading ring. Stopping leaves the image as it is: Rust sets the next one.
+@_cdecl("caramel_menu_spin")
+public func caramel_menu_spin(_ on: Bool) {
+    shared?.spin(on)
 }

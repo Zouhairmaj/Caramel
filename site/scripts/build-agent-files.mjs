@@ -9,8 +9,8 @@
 //    the Markdown copy of each page.
 //
 // The text comes from the built HTML, so the Markdown always says the same
-// thing as the page. The one exception is the install box: the page shows one
-// system at a time (tabs), the Markdown lists the four.
+// thing as the page. Tabs (the Install page of the docs) are all in the HTML,
+// so every system is in the Markdown.
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,11 +69,6 @@ function converter() {
   td.addRule("hidden", {
     filter: (node) => node.getAttribute?.("aria-hidden") === "true" || node.classList?.contains("sr-only"),
     replacement: () => "",
-  });
-  // Install box: tabs + one command on the page, every system in Markdown.
-  td.addRule("installer", {
-    filter: (node) => node.hasAttribute?.("data-installer"),
-    replacement: () => `\n\n${installList()}\n\n`,
   });
   // Badges and dates set side by side with CSS ("0.3.1", "Stable", "Dec 9")
   // need a separator once the CSS is gone.
@@ -148,6 +143,12 @@ function converter() {
       lines.splice(1, 0, `|${" --- |".repeat(width)}`);
       return `\n\n${lines.join("\n")}\n\n`;
     },
+  });
+  // "#" links next to the docs titles: only for people. Added last because
+  // Turndown tries the newest rule first (it must beat "links").
+  td.addRule("anchor-links", {
+    filter: (node) => node.hasAttribute?.("data-anchor"),
+    replacement: () => "",
   });
   return td;
 }

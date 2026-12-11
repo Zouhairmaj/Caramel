@@ -1028,9 +1028,9 @@ fn read_u64_be<R: Read>(reader: &mut R) -> CaramelResult<u64> {
 mod tests {
     use super::*;
     use crate::probe_bytes;
+    use crate::test_io::CountingReader;
     use caramel_core::HdrFormat;
     use std::io::Write;
-    use std::time::Instant;
 
     fn mp4_box(fourcc: &[u8; 4], payload: &[u8]) -> Vec<u8> {
         let size = (8 + payload.len()) as u32;
@@ -1219,7 +1219,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_2gib_mdat_to_reach_trailing_moov_in_under_5ms() {
+    fn skips_2gib_mdat_to_reach_trailing_moov_without_reading_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trailing_moov_2gib.mp4");
         let (ftyp, moov) = build_synthetic_mp4(b"isom", Some(16), None);
@@ -1238,16 +1238,21 @@ mod tests {
             f.write_all(&moov).unwrap();
         }
 
-        let start = Instant::now();
         let res = crate::probe_file(&path).expect("probe 2 GiB MP4 with trailing moov");
-        let elapsed = start.elapsed();
-
         assert_eq!(res.container, "mp4");
         assert_eq!(res.tracks.len(), 2);
         assert_eq!(res.tracks[0].hdr_format, Some(HdrFormat::Hdr10));
+
+        // The same probe through a counting reader: only the box headers and the `moov` are
+        // read, never the payload of the `mdat` (a few KiB against 2 GiB).
+        let mut reader = CountingReader::new(std::fs::File::open(&path).unwrap());
+        let counted = crate::probe_reader(&mut reader).expect("probe through counting reader");
+        assert_eq!(counted.tracks.len(), 2);
+        let budget = (ftyp.len() + moov.len()) as u64 + 64 * 1024;
         assert!(
-            elapsed.as_millis() < 5,
-            "expected < 5ms latency on 2 GiB MP4 with trailing moov, got {elapsed:?}"
+            reader.bytes_read <= budget,
+            "read {} bytes of a 2 GiB MP4, expected at most {budget}: the mdat was not skipped",
+            reader.bytes_read
         );
     }
 }

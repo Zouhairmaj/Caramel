@@ -18,6 +18,7 @@ import { isUserScopedQuery, queryClient } from '@/api/queryClient';
 import type { ServerStatus, SessionUser } from '@/api/types';
 import { Navbar } from '@/components/Navbar';
 import { type CategoryTab, parseCategoryTab } from '@/lib/categories';
+import { codeFromSearch } from '@/lib/quickConnect';
 import { SearchModal } from '@/components/SearchModal';
 import { useRecordBackTrail } from '@/lib/backNavigation';
 
@@ -286,6 +287,15 @@ const onboardingRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings',
+  // `?tab=account` opens the Account pane; `?code=482913` also fills in a Quick Connect
+  // code (CAR-228), for a link a TV app could show as a QR code one day.
+  validateSearch: (search: Record<string, unknown>): { tab?: 'account'; code?: string } => {
+    const code = codeFromSearch(search.code);
+    return {
+      ...(search.tab === 'account' || code ? { tab: 'account' as const } : {}),
+      ...(code ? { code } : {}),
+    };
+  },
   component: SettingsPage,
 });
 
@@ -341,5 +351,10 @@ setUnauthorizedHandler(() => {
 declare module '@tanstack/react-router' {
   interface Register {
     router: typeof router;
+  }
+  interface HistoryState {
+    /** Set by the account menu's « Quick Connect »: each click is a new navigation, so
+     *  Settings opens the Account pane again even when the URL is unchanged. */
+    quickConnectAt?: number;
   }
 }

@@ -1,0 +1,297 @@
+name: Build Windows app
+
+# Caramel for Windows (CAR-175): caramel.exe built as the Windows app (CARAMEL_WINDOWS_APP=1:
+# no console window, notification area, files in %LOCALAPPDATA%\Caramel), packed into a
+# per-user installer with Inno Setup (packaging/windows/caramel.iss), then installed,
+# started, checked over HTTP and uninstalled on the GitHub Windows machine before it is
+# attached to the release as Caramel-<version>-windows-x64-setup.exe (+ .sha256).
+
+on:
+  # The Release workflow starts this one on the release tag for every new release (see
+  # release.yml): the build and its provenance attestation then belong to the tag's commit.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the installer to (empty = build only)"
+        required: false
+        default: ""
+  pull_request:
+    branches: [alpha, beta, main]
+    paths:
+      - "packaging/windows/**"
+      - "site/src/install.ps1"
+      - "crates/caramel-server/build.rs"
+      - "crates/caramel-server/src/windows_app.rs"
+      - "crates/caramel-server/src/main.rs"
+      - "crates/caramel-server/src/autostart.rs"
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-installer:
+    name: Build and test the Windows installer
+    # Only this job attests the release files (GitHub artifact attestations, CAR-241).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: ${{ inputs.tag || '' }}
+    steps:
+      # The provenance attestation names the commit the run started on: a release build
+      # must start on its tag (release.yml does), not on a branch with the tag as input.
+      - name: Started on the release tag
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+            echo "::error::Start this workflow on the tag: Run workflow > Use workflow from > Tags > $RELEASE_TAG (now: $GITHUB_REF)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      # --- Web UI (web/dist is embedded in the binary).
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      # --- caramel.exe, the Windows app build.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows-app
+      - name: Build caramel.exe
+        env:
+          CARAMEL_WINDOWS_APP: "1"
+          # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
+          CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+        run: cargo build --release --locked -p caramel-server --features tray
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          VERSION="${RELEASE_TAG:-$(cat VERSION)}"
+          VERSION="${VERSION#v}"
+          # Windows file versions are four numbers: 0.4.0-beta.6 -> 0.4.0.6, a stable
+          # 0.4.0 -> 0.4.0.1000 (after its betas, like the Synology package).
+          CORE="${VERSION%%-*}"
+          case "$VERSION" in
+            *-*) BUILD="${VERSION##*.}" ;;
+            *) BUILD=1000 ;;
+          esac
+          case "$BUILD" in '' | *[!0-9]*) BUILD=0 ;; esac
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "numeric=$CORE.$BUILD" >> "$GITHUB_OUTPUT"
+          echo "setup=dist/windows/Caramel-$VERSION-windows-x64-setup.exe" >> "$GITHUB_OUTPUT"
+          echo "Caramel $VERSION (file version $CORE.$BUILD)"
+
+      # --- Installer. Inno Setup is used from the machine when it has it, else installed
+      # from Chocolatey (which checks the download against the package's checksum).
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          function Find-Iscc {
+            foreach ($major in 7, 6) {
+              foreach ($root in ${env:ProgramFiles(x86)}, $env:ProgramFiles) {
+                $p = Join-Path $root "Inno Setup $major\ISCC.exe"
+                if (Test-Path $p) { return $p }
+              }
+            }
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Could not install Inno Setup" }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          "Using $iscc"
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build the installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NUMERIC: ${{ steps.version.outputs.numeric }}
+          SETUP: ${{ steps.version.outputs.setup }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
+          $exe = (Resolve-Path target\release\caramel.exe).Path
+          $out = (Resolve-Path dist\windows).Path
+          & $env:ISCC "/DAppVersion=$env:VERSION" "/DNumericVersion=$env:NUMERIC" "/DSourceExe=$exe" "/DOutputDir=$out" packaging\windows\caramel.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          if (-not (Test-Path $env:SETUP)) { throw "$env:SETUP was not produced" }
+          $hash = (Get-FileHash $env:SETUP -Algorithm SHA256).Hash.ToLowerInvariant()
+          $name = Split-Path $env:SETUP -Leaf
+          # Same format as shasum / sha256sum: "<hash>  <file name>".
+          [System.IO.File]::WriteAllText("$env:SETUP.sha256", "$hash  $name`n")
+          Get-Content "$env:SETUP.sha256"
+          "{0:N1} MB" -f ((Get-Item $env:SETUP).Length / 1MB)
+
+      # The real thing, as a person would get it: silent install (what the one-line
+      # PowerShell install runs), Caramel starts by itself and answers, then uninstall.
+      - name: Install, start, check and uninstall
+        shell: pwsh
+        env:
+          SETUP: ${{ steps.version.outputs.setup }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Caramel\caramel.exe'
+          $data = Join-Path $env:LOCALAPPDATA 'Caramel'
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+
+          # Not -Wait: it waits for every process setup starts, Caramel included (never ends).
+          $p = Start-Process -FilePath $env:SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log' -PassThru
+          if (-not $p.WaitForExit(300000)) { throw "Setup did not finish in 5 minutes" }
+          if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 40; throw "Setup exited with $($p.ExitCode)" }
+          if (-not (Test-Path $app)) { throw "caramel.exe not installed at $app" }
+          $value = (Get-ItemProperty -Path $run -Name Caramel -ErrorAction SilentlyContinue).Caramel
+          "Run value: $value"
+          if ($value -ne "`"$app`" --tray") { throw "Start with Windows value missing or wrong" }
+          if (-not (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Caramel.lnk'))) { throw "No Start menu shortcut" }
+
+          # Started by the installer: it answers on the default port.
+          $ok = $false
+          foreach ($i in 1..40) {
+            try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:8096/api/v1/health | Out-Null; $ok = $true; break } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $ok) {
+            if (Test-Path "$data\Logs\caramel.log") { Get-Content "$data\Logs\caramel.log" -Tail 60 }
+            throw "Caramel did not answer on http://127.0.0.1:8096 after the install"
+          }
+          $health = Invoke-RestMethod http://127.0.0.1:8096/api/v1/health
+          "Health: $($health | ConvertTo-Json -Compress)"
+          $proc = Get-Process caramel -ErrorAction Stop | Select-Object -First 1
+          "Running: $($proc.Path) (RAM $([Math]::Round($proc.WorkingSet64 / 1MB)) MB)"
+          if ($proc.Path -ne $app) { throw "The running caramel.exe is not the installed one" }
+          # No console: a GUI-subsystem caramel.exe has no conhost.exe child.
+          $conhost = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id) AND Name = 'conhost.exe'"
+          if ($conhost) { throw "caramel.exe opened a console window" }
+          if (-not (Test-Path "$data\Logs\caramel.log")) { throw "No log file in $data\Logs" }
+          if (-not (Get-ChildItem $data -Filter *.db -ErrorAction SilentlyContinue)) { throw "No database in $data" }
+          # The panel shows a screen grab later in the log; here the checks are enough.
+
+          # Uninstall: Caramel stops, the program and the Run value go, the library stays.
+          # The uninstaller copies itself to %TEMP% and runs from there: wait for its file to go.
+          $p = Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\Caramel\unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+          if (-not $p.WaitForExit(120000)) { throw "Uninstall did not start in 2 minutes" }
+          foreach ($i in 1..60) { if (-not (Test-Path $app)) { break }; Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 3
+          if (Get-Process caramel -ErrorAction SilentlyContinue) { throw "Caramel still running after uninstall" }
+          if (Test-Path $app) { throw "caramel.exe still there after uninstall" }
+          if ((Get-ItemProperty -Path $run -ErrorAction SilentlyContinue).Caramel) { throw "Run value still there after uninstall" }
+          if (-not (Get-ChildItem $data -Filter *.db -ErrorAction SilentlyContinue)) { throw "The library was removed by the uninstall" }
+          "Install, start and uninstall: OK"
+
+      - name: Install script syntax check
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path site\src\install.ps1).Path, [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { $_.ToString() }; throw "install.ps1 has syntax errors" }
+          "install.ps1: OK"
+
+      # Windows PowerShell 5.1, as `irm | iex` runs on a stock Windows: it returns a JSON
+      # array as one object, unlike pwsh 7. GitHub is mocked; the download stops the run.
+      - name: Install script release choice (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # irm decodes the page as UTF-8 (the site sends charset=utf-8); Get-Content in 5.1 would not.
+          $script = [scriptblock]::Create((Get-Content -Raw -Encoding UTF8 site\src\install.ps1))
+          function Rel([string]$tag, [bool]$setup) {
+            $v = $tag.TrimStart('v'); $n = "Caramel-$v-windows-x64-setup.exe"
+            $assets = @()
+            if ($setup) {
+              $base = "https://github.com/Zouhairmaj/Caramel/releases/download/$tag/$n"
+              $assets = @(@{ name = $n; browser_download_url = $base }, @{ name = "$n.sha256"; browser_download_url = "$base.sha256" })
+            }
+            @{ tag_name = $tag; draft = $false; prerelease = $tag.Contains('-'); assets = $assets }
+          }
+          function Run-Case([string]$name, [object[][]]$pages, [string]$channel, [string]$expect) {
+            $global:Pages = $pages; $global:Asked = @()
+            $env:CARAMEL_CHANNEL = $channel
+            $out = (& $script 6>&1 | Out-String -Width 4096)
+            if ($out -notmatch [regex]::Escape($expect)) { $out; throw "$name : expected '$expect'" }
+            "$name : OK (pages read: $($global:Asked -join ','))"
+          }
+          function Invoke-RestMethod {
+            param($Headers, $Uri)
+            $page = [int]([regex]::Match($Uri, 'page=(\d+)$').Groups[1].Value)
+            $global:Asked += $page
+            $items = if ($page -le $global:Pages.Count) { $global:Pages[$page - 1] } else { @() }
+            ConvertFrom-Json (ConvertTo-Json -Depth 6 -InputObject @($items))
+          }
+          function Invoke-WebRequest {
+            param([switch]$UseBasicParsing, $Headers, $Uri, $OutFile, $TimeoutSec)
+            throw "MOCK-DOWNLOAD $Uri"
+          }
+          $betas = @(1..100 | ForEach-Object { Rel "v1.1.0-beta.$(101 - $_)" $true })
+          Run-Case 'stable on page 2' @($betas, @((Rel 'v1.0.0' $true))) '' 'releases/download/v1.0.0/Caramel-1.0.0-windows-x64-setup.exe'
+          if (($global:Asked -join ',') -ne '1,2') { throw "expected pages 1,2" }
+          Run-Case 'beta channel' @($betas, @((Rel 'v1.0.0' $true))) 'beta' 'releases/download/v1.1.0-beta.100/'
+          Run-Case 'only betas, full page then empty page' @($betas, @()) '' 'installing the newest beta'
+          if (($global:Asked -join ',') -ne '1,2') { throw "expected pages 1,2" }
+          Run-Case 'short page, no installer' @(,@((Rel 'v0.4.0-beta.5' $false), (Rel 'v0.3.1' $false))) '' 'No Caramel for Windows download found'
+          Run-Case 'newest stable wins' @(,@((Rel 'v1.1.0-beta.1' $true), (Rel 'v1.0.1' $true), (Rel 'v1.0.0' $true))) '' 'releases/download/v1.0.1/'
+          $env:CARAMEL_CHANNEL = ''
+
+      - name: Setup log
+        if: always()
+        shell: pwsh
+        run: if (Test-Path setup.log) { Get-Content setup.log -Tail 60 }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: caramel-windows-x64-setup
+          path: |
+            ${{ steps.version.outputs.setup }}
+            ${{ steps.version.outputs.setup }}.sha256
+          retention-days: 14
+
+      # Signed statement, stored by GitHub, that this installer was built by this workflow
+      # from this commit: `gh attestation verify <file> --repo Zouhairmaj/caramel` checks it.
+      - name: Attest build provenance
+        if: env.RELEASE_TAG != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.version.outputs.setup }}
+
+      - name: Attach to GitHub Release
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SETUP: ${{ steps.version.outputs.setup }}
+        run: gh release upload "$RELEASE_TAG" "$SETUP" "$SETUP.sha256" --clobber
+
+  # SHA256SUMS lists the installer, also when this build runs again by hand on a release
+  # that already has its other files (CAR-250).
+  checksums:
+    needs: build-installer
+    if: inputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-checksums.yml
+    with:
+      tag: ${{ inputs.tag }}

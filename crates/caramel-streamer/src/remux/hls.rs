@@ -422,7 +422,10 @@ impl HlsSession {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "built once from the parsed index; a params struct would only wrap this call"
+    )]
     fn from_index(
         path: &Path,
         index: SourceIndex,
@@ -1368,6 +1371,8 @@ pub async fn serve_hls_segment_session(
     session: Arc<HlsSession>,
     segment_index: u32,
 ) -> CaramelResult<Response> {
+    // A film is being watched: background work slows down (CAR-224).
+    caramel_core::load_guard::note_playback();
     let bytes = if session.transcodes_video() {
         // One conversion at a time. Waiting here, not on a blocking thread, means a request
         // dropped meanwhile (seek, player closed) leaves the queue without opening the file.

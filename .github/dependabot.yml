@@ -1,0 +1,37 @@
+# Version updates, grouped into one PR per ecosystem and month, against alpha.
+# Dependabot security updates (if turned on in the settings) ignore target-branch and
+# open against the default branch (main): retarget them to alpha before merging.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: alpha
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build(deps)
+    groups:
+      rust:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directories: [/web, /site, /tools/release]
+    target-branch: alpha
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build(deps)
+    groups:
+      javascript:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: alpha
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      actions:
+        patterns: ["*"]

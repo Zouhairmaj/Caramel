@@ -327,6 +327,16 @@ export function useSetTmdbEnabled() {
   });
 }
 
+export function useSetMetadataLanguage() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (language: string) => caramelApi.setMetadataLanguage(language),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
+    },
+  });
+}
+
 export function useSetOnlineSkipTimes() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -375,6 +385,21 @@ export function useResetUserPassword() {
     networkMode: 'always',
     mutationFn: ({ id, password }: { id: string; password: string }) =>
       caramelApi.resetUserPassword(id, password),
+  });
+}
+
+export function useFindQuickConnectDevice() {
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (code: string) => caramelApi.findQuickConnectDevice(code),
+  });
+}
+
+export function useApproveQuickConnect() {
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: ({ code, userId }: { code: string; userId?: string }) =>
+      caramelApi.approveQuickConnect(code, userId),
   });
 }
 

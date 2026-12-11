@@ -2,6 +2,21 @@
   <img src="assets/readme/banner.png" alt="Caramel — Your private cinema. Engineered in Rust." width="100%">
 </p>
 
+<p align="center">
+  <a href="https://github.com/Zouhairmaj/caramel/actions/workflows/ci.yml?query=branch%3Aalpha"><img src="https://github.com/Zouhairmaj/caramel/actions/workflows/ci.yml/badge.svg?branch=alpha" alt="CI"></a>
+  <a href="https://github.com/Zouhairmaj/caramel/releases/latest"><img src="https://img.shields.io/github/v/release/Zouhairmaj/caramel?label=stable&color=E25B13" alt="Latest stable release"></a>
+  <a href="https://github.com/Zouhairmaj/caramel/releases"><img src="https://img.shields.io/github/v/release/Zouhairmaj/caramel?include_prereleases&label=beta&color=F0A04B" alt="Latest beta"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.99%2B-orange?logo=rust" alt="Rust 1.99 or later"></a>
+  <a href="https://caramel.video"><img src="https://img.shields.io/badge/website-caramel.video-E25B13" alt="Website: caramel.video"></a>
+</p>
+
+<p align="center">
+  <img src="assets/readme/home.webp" alt="Caramel home screen with a library of open movies from the Blender Studio" width="100%">
+</p>
+
+<p align="center">Demo library: open movies by the Blender Studio (CC BY).</p>
+
 # Caramel
 
 **Your private cinema. Engineered in Rust.**
@@ -12,11 +27,11 @@ Current stable release: **v0.3.1** — [releases](https://github.com/Zouhairmaj/
 
 ---
 
-## What Caramel does today
+## ✨ What Caramel does today
 
 Everything in this section exists in the code of the current release. The detailed list, with the source file behind each line, is in [`docs/FEATURES.md`](docs/FEATURES.md).
 
-### Picture & HDR
+### 🎬 Picture & HDR
 
 - **Direct Play** of the original file over HTTP range requests, with signed stream links.
 - **MKV/MP4 → HLS remux in pure Rust** (HEVC, H.264, AV1) for browsers and TVs that can't open the file as is. The video is never re-encoded and no FFmpeg process is started.
@@ -27,7 +42,7 @@ Everything in this section exists in the code of the current release. The detail
 - **HDR10, HDR10+, Dolby Vision (P5/P7/P8) and HLG detected at scan time**, shown as badges on each title.
 - **Preview thumbnails** when hovering the seek bar, decoded in pure Rust, with HDR10 tone-mapped to SDR.
 
-### Sound
+### 🔊 Sound
 
 - **Dolby Digital / Dolby Digital Plus (AC-3, E-AC-3), DTS and TrueHD play in the browser**: converted to Opus 5.1 on the fly, video untouched.
 - **AAC-LC and lossless FLAC audio for HLS** when the player asks for them (Safari, Apple TV, smart TVs, Hi-Fi clients).
@@ -36,7 +51,7 @@ Everything in this section exists in the code of the current release. The detail
 - **Lossless tracks (TrueHD Atmos, DTS-HD MA, DTS:X) passed through untouched** in Direct Play.
 - **Night mode / clear voices**: a 2.0 track with boosted dialogue and compressed dynamics, offered as an extra audio track, set per account.
 
-### Subtitles
+### 💬 Subtitles
 
 - **Embedded text subtitles** (SRT, ASS/SSA, WebVTT) read straight from the MKV, no extraction step.
 - **External `.srt` / `.vtt` files** next to the film or in a `Subs/` folder, with language and "forced" read from the file name.
@@ -44,7 +59,7 @@ Everything in this section exists in the code of the current release. The detail
 - **Fast start of MKV subtitles**: Caramel jumps straight to the subtitle blocks using the file's index, so they appear in about 2 seconds on a small NAS instead of reading the whole film.
 - **Languages remembered per series**: the audio and subtitle languages picked in one episode are used for the next ones, per account, in Jellyfin apps. The web player remembers your subtitle choice.
 
-### Library & metadata
+### 📚 Library & metadata
 
 - **Native MKV/MP4 header parser**: no `ffprobe` process per file, so scans stay fast on a small NAS.
 - **Automatic rescan** when files are added or removed (file watcher).
@@ -55,20 +70,20 @@ Everything in this section exists in the code of the current release. The detail
 - **First launch in 3 steps**: admin account, then your folders, picked with a "Browse…" button instead of typed paths.
 - **Skip intro / recap / credits / preview** buttons, from the MKV chapter names (no audio analysis), plus the free TheIntroDB service if you turn it on.
 
-### Accounts & access
+### 👥 Accounts & access
 
 - **Several accounts** (admin and members) with their own progress and preferences; the admin creates members and resets their passwords.
 - Passwords hashed with Argon2, login rate limiting.
 - **Every library page, API call and stream requires a signed-in user**, so the server can safely be exposed through a reverse proxy or Tailscale Funnel.
 
-### Apps
+### 📱 Apps
 
 - **Web app** embedded in the server (React), nothing else to install.
 - **Caramel.app for Mac** (macOS 12 or later, Apple Silicon and Intel): a native menu bar menu with the server status, local addresses, what is playing, library scans and Launch at Login. It finds new versions by itself and installs them in one click, and only installs updates signed by Caramel.
-- **Windows notification area panel** in the Windows 11 style, with the same information (not tried on a real Windows 11 PC yet).
+- **Caramel for Windows** (Windows 10 1809 or later, 64-bit, in beta): a per-user installer, no administrator rights, and a notification area panel in the Windows 11 style with the same information. Checked by installing it on a Windows Server machine on GitHub, not yet on a Windows 11 PC.
 - **Jellyfin-compatible API** (Caramel presents itself as Jellyfin 12.4, older 10.11 routes kept), checked in CI against the real Jellyfin API. It is built for Jellyfin clients such as Infuse, Swiftfin, Findroid, Jellyfin for Android TV and Wholphin. Testing with each app is still in progress.
 
-### Footprint
+### 🪶 Footprint
 
 - One self-contained binary with a **small memory footprint**, web UI embedded, no FFmpeg, Node.js or .NET at runtime. It runs comfortably on a 1 GB Synology DS223j.
 - SQLite with full-text search, batched queries, gzip responses.
@@ -77,37 +92,76 @@ Everything in this section exists in the code of the current release. The detail
 
 ---
 
-## Not there yet
+## 🚧 Not there yet
 
 These are planned but **not** in Caramel today:
 
 - **Faster video conversion** with the Mac's video chip, HDR → SDR tone mapping of converted films, and conversion for the Jellyfin apps (today only the web player asks for it).
 - **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
-- **Ready-made builds for Windows, Linux, Docker and Raspberry Pi**: today the Synology package and the Mac app are published; other systems build from source.
+- **Stable Linux, Docker and Windows builds**: they are in the betas, not in a stable release yet. Linux has not been tried on a Raspberry Pi. The Windows installer is not signed with a Microsoft certificate, and the Windows app does not install its updates by itself yet (it opens the release page).
 - **Choosing another audio track in the web player**: it plays the film's default track for now (Jellyfin apps can switch).
 - In the Jellyfin API: favorites, live TV, music, the WebSocket, Quick Connect.
 
 ---
 
-## Install
+## 📦 Install
 
-### Synology NAS (DSM 7)
+### 🗄️ Synology NAS (DSM 7)
 
 1. In **Package Center → Settings → Package Sources**, add `https://caramel.video/synology`.
 2. Install **Caramel** from Package Center. Updates then arrive there too.
 
 The `.spk` files (ARMv8 and x86_64) are also attached to each [GitHub release](https://github.com/Zouhairmaj/caramel/releases).
 
-### Mac
+### 🍎 Mac
 
 1. Download `Caramel-<version>-macos-universal.zip` from the latest [GitHub release](https://github.com/Zouhairmaj/caramel/releases) and move **Caramel.app** to Applications.
 2. The app is not signed by Apple yet: the first time, macOS blocks it. Open **System Settings → Privacy & Security** and click **Open Anyway**.
 
 After that, updates install from the Caramel menu in one click.
 
-### From source (macOS, Linux, Windows)
+### 🐧 Linux (beta)
 
-Requires a recent stable Rust (1.95 or later) and Node.js 24 with pnpm (for the web UI).
+For 64-bit Intel/AMD (`x86_64`) and ARM (`arm64`) machines. Linux builds are in the betas since `v0.4.0-beta.5`, not in a stable release yet, so the installer takes the newest beta.
+
+```bash
+curl -fsSL https://caramel.video/install | sudo sh
+```
+
+With `sudo`, Caramel goes to `/usr/local/bin/caramel`, keeps its data in `/var/lib/caramel` and gets a systemd service that starts with the machine and runs as your user. Without `sudo` (`… | sh`), it goes to `~/.local/bin`, data in `~/.local/share/caramel`, with a systemd user service. The installer checks the SHA-256 of the download. Run the same line again to update.
+
+The `caramel-<version>-linux-<arch>.tar.gz` files are also attached to each [GitHub release](https://github.com/Zouhairmaj/caramel/releases).
+
+### 🪟 Windows (beta)
+
+For 64-bit Windows 11, or Windows 10 version 1809 or later. The Windows installer is in the betas, not in a stable release yet, so the install line takes the newest beta. In PowerShell:
+
+```powershell
+irm https://caramel.video/install | iex
+```
+
+It downloads `Caramel-<version>-windows-x64-setup.exe` from the GitHub release, checks its SHA-256 and installs it for your account, without administrator rights: the program goes to `%LOCALAPPDATA%\Programs\Caramel`, the library to `%LOCALAPPDATA%\Caramel`, and Caramel starts in the notification area and again when you sign in. Run the same line again to update; uninstall from **Settings → Apps**.
+
+The installer is also attached to each [GitHub release](https://github.com/Zouhairmaj/caramel/releases). It is not signed with a Microsoft certificate yet: opened from a browser download, SmartScreen asks first (**More info → Run anyway**).
+
+### 🐳 Docker (beta)
+
+`ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. The image holds only the static `caramel` binary, a CA bundle and an empty `/tmp` (no base distribution). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
+
+```bash
+docker run -d --name caramel --restart unless-stopped \
+  -p 8096:8096 \
+  -v caramel-config:/config \
+  -v /path/to/movies:/media/movies:ro \
+  -v /path/to/shows:/media/shows:ro \
+  ghcr.io/zouhairmaj/caramel:beta
+```
+
+Then add `/media/movies` and `/media/shows` as libraries. `/config` holds the database, artwork and settings. Jellyfin apps find the server by itself only with `--network host` (UDP port 7359); otherwise type its address. More in [`packaging/docker/README.md`](packaging/docker/README.md).
+
+### 🛠️ From source (macOS, Linux, Windows)
+
+Requires a recent stable Rust (1.99 or later) and Node.js 24 with pnpm (for the web UI).
 
 ```bash
 git clone https://github.com/Zouhairmaj/caramel && cd caramel
@@ -115,9 +169,9 @@ git clone https://github.com/Zouhairmaj/caramel && cd caramel
 cargo run --release -p caramel-server
 ```
 
-Then open http://localhost:8096 and follow the first-run setup. On macOS and Windows, a build with the `tray` feature can run with `--tray` to get a menu bar / system tray icon.
+Then open http://localhost:8096 and follow the first-run setup. On macOS and Windows, a build with the `tray` feature can run with `--tray` to get a menu bar / system tray icon. On Windows, `CARAMEL_WINDOWS_APP=1` at build time gives the installed app's build: no console window, notification area by default, data in `%LOCALAPPDATA%\Caramel`.
 
-### Options
+### ⚙️ Options
 
 | Option | Meaning |
 | :--- | :--- |
@@ -130,7 +184,7 @@ Then open http://localhost:8096 and follow the first-run setup. On macOS and Win
 
 ---
 
-## Monorepo layout
+## 🗂️ Monorepo layout
 
 ```text
 caramel/
@@ -143,19 +197,23 @@ caramel/
 └── docs/        # FEATURES.md (what ships) and SPEC.md (product spec)
 ```
 
-## Development
+## 🧑‍💻 Development
 
 ```bash
 # Check & test the Rust workspace (shared target cache + disk guard)
 ./tools/agent-build.sh check
 ./tools/agent-build.sh test
 
+# Lint: blocking rules (same as CI), then the non-blocking BeautifulRust report
+./tools/agent-build.sh clippy
+./tools/ci/clippy-report.sh
+
 # Run the server locally
 cargo run -p caramel-server
 ```
 
-See [`CLAUDE.md`](CLAUDE.md) for the branch rules (`alpha` → `beta` → `main`) and [`REVIEW.md`](REVIEW.md) for reviews.
+See [`CLAUDE.md`](CLAUDE.md) for the branch rules (`alpha` → `beta` → `main`) and the Rust lint rules, and [`REVIEW.md`](REVIEW.md) for reviews.
 
-## License
+## 📄 License
 
 MIT — see [LICENSE](./LICENSE).

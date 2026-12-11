@@ -18,8 +18,8 @@ const UNAUTHORIZED = { code: 'unauthorized', error: 'authentication required' };
 const ME = {
   user: {
     id: '6f1c',
-    username: 'zouhair',
-    display_name: 'zouhair',
+    username: 'owner',
+    display_name: 'owner',
     role: 'admin',
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
@@ -86,7 +86,7 @@ describe('caramelApi auth', () => {
     });
 
     const err = await caramelApi
-      .createUser({ username: 'maman', displayName: 'Maman', password: 'password-1', role: 'member' })
+      .createUser({ username: 'nora', displayName: 'Nora', password: 'password-1', role: 'member' })
       .catch((e: unknown) => e);
     expect(client.apiErrorMessage(err, 'fallback')).toBe('this username is already taken');
     expect(client.apiErrorMessage(new Error('x'), 'fallback')).toBe('fallback');
@@ -112,7 +112,7 @@ describe('caramelApi auth', () => {
       'GET /api/v1/auth/me': () => json(401, UNAUTHORIZED),
     });
 
-    await expect(caramelApi.login('zouhair', 'nope')).rejects.toMatchObject({ status: 401 });
+    await expect(caramelApi.login('owner', 'nope')).rejects.toMatchObject({ status: 401 });
     expect(await caramelApi.getSessionUser()).toBeNull();
     expect(onUnauthorized).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -121,14 +121,14 @@ describe('caramelApi auth', () => {
   it('returns the signed-in user from login and /auth/me', async () => {
     mockServer({
       'POST /api/v1/auth/login': (init) => {
-        expect(JSON.parse(String(init?.body))).toEqual({ username: 'zouhair', password: 'pw' });
+        expect(JSON.parse(String(init?.body))).toEqual({ username: 'owner', password: 'pw' });
         return json(200, { token: 't', ...ME });
       },
       'GET /api/v1/auth/me': () => json(200, ME),
     });
 
-    expect((await caramelApi.login('zouhair', 'pw')).username).toBe('zouhair');
-    expect((await caramelApi.getSessionUser())?.username).toBe('zouhair');
+    expect((await caramelApi.login('owner', 'pw')).username).toBe('owner');
+    expect((await caramelApi.getSessionUser())?.username).toBe('owner');
   });
 
   it('shares one /auth/me check across concurrent 401 writes', async () => {
@@ -154,7 +154,7 @@ describe('caramelApi auth', () => {
       'GET /api/v1/system/status': () => json(200, { version: '0.1.0', onboardingCompleted: true }),
     });
 
-    await expect(caramelApi.login('zouhair', 'anything')).rejects.toThrow();
+    await expect(caramelApi.login('owner', 'anything')).rejects.toThrow();
     await expect(caramelApi.getSessionUser()).rejects.toThrow();
   });
 
@@ -164,7 +164,7 @@ describe('caramelApi auth', () => {
       'GET /api/v1/system/status': () => new Response('<html></html>', { status: 404 }),
     });
 
-    expect((await caramelApi.login('zouhair', 'pw')).id).toBe('preview');
+    expect((await caramelApi.login('owner', 'pw')).id).toBe('preview');
   });
 
   it('reports a failed sign-out instead of pretending the cookie was cleared', async () => {
@@ -199,7 +199,7 @@ describe('caramelApi auth', () => {
 
   it('counts a successful sign-in as a real server, even if status was never loaded', async () => {
     mockServer({ 'POST /api/v1/auth/login': () => json(200, { token: 't', ...ME }) });
-    await caramelApi.login('zouhair', 'pw');
+    await caramelApi.login('owner', 'pw');
 
     const down = () => {
       throw new TypeError('Failed to fetch');

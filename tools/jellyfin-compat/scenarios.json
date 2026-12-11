@@ -30,6 +30,42 @@
   "anonymous": true
  },
  {
+  "method": "POST",
+  "path": "/QuickConnect/Initiate",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Connect?secret={qcSecret}",
+  "anonymous": true
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Connect?secret=0000",
+  "anonymous": true
+ },
+ {
+  "method": "POST",
+  "path": "/QuickConnect/Authorize?code=0000000"
+ },
+ {
+  "method": "POST",
+  "path": "/QuickConnect/Authorize?code={qcCode}"
+ },
+ {
+  "method": "GET",
+  "path": "/QuickConnect/Connect?secret={qcSecret}",
+  "anonymous": true
+ },
+ {
+  "method": "POST",
+  "path": "/Users/AuthenticateWithQuickConnect",
+  "anonymous": true,
+  "body": {
+   "Secret": "{qcSecret}"
+  }
+ },
+ {
   "method": "GET",
   "path": "/Users/Public",
   "anonymous": true
@@ -938,6 +974,18 @@
  },
  {
   "method": "GET",
+  "path": "/Videos/{movie}/Trickplay/160/0.jpg"
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie}/Trickplay/160/1.jpg"
+ },
+ {
+  "method": "GET",
+  "path": "/Videos/{movie}/Trickplay/160/tiles.m3u8"
+ },
+ {
+  "method": "GET",
   "path": "/Branding/Splashscreen",
   "sameType": false
  },
@@ -1011,21 +1059,25 @@
  {
   "method": "GET",
   "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/0/Stream.srt",
+  "expectOk": true,
   "sameText": true
  },
  {
   "method": "GET",
   "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/Stream.srt",
+  "expectOk": true,
   "sameText": true
  },
  {
   "method": "GET",
   "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/Stream.vtt",
+  "expectOk": true,
   "sameText": true
  },
  {
   "method": "GET",
   "path": "/Videos/{movie2}/{movie2}/Subtitles/{externalSub}/Stream.subrip",
+  "expectOk": true,
   "sameText": true,
   "sameType": false
  },

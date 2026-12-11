@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Met à jour la version dans VERSION, Cargo.toml (workspace.package),
-# Cargo.lock (crates caramel-*), web/package.json (si présent) et, pour une
-# version stable seulement (sans « - »), la ligne « Current stable release » du README.
+# Updates the version in VERSION, Cargo.toml (workspace.package),
+# Cargo.lock (caramel-* crates), web/package.json (if present) and, for a
+# stable version only (without "-"), the "Current stable release" line of the README.
 set -euo pipefail
 
 VERSION="${1:?usage: bump-version.sh <version>}"
@@ -30,7 +30,7 @@ if os.path.exists(cargo_toml):
         flags=re.M,
     )
     if count != 1:
-        sys.exit("bump-version: impossible de trouver [workspace.package] version dans Cargo.toml")
+        sys.exit("bump-version: cannot find [workspace.package] version in Cargo.toml")
     open(cargo_toml, "w", encoding="utf-8").write(updated)
 
 # 2. Cargo.lock (workspace crates caramel-*)
@@ -44,7 +44,7 @@ if os.path.exists(cargo_lock):
     )
     open(cargo_lock, "w", encoding="utf-8").write(updated)
 
-# 3. web/package.json (si présent)
+# 3. web/package.json (if present)
 web_pkg = os.path.join(root, "web", "package.json")
 if os.path.exists(web_pkg):
     data = json.load(open(web_pkg, encoding="utf-8"))
@@ -52,7 +52,7 @@ if os.path.exists(web_pkg):
         data["version"] = version
         open(web_pkg, "w", encoding="utf-8").write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
-# 4. README.md : ligne « Current stable release » (stables seulement, une bêta ne la touche pas)
+# 4. README.md: "Current stable release" line (stable releases only, a beta leaves it alone)
 readme = os.path.join(root, "README.md")
 if "-" not in version and os.path.exists(readme):
     content = open(readme, encoding="utf-8").read()
@@ -63,8 +63,8 @@ if "-" not in version and os.path.exists(readme):
         count=1,
     )
     if count != 1:
-        sys.exit("bump-version: ligne « Current stable release: **v…** » introuvable dans README.md")
+        sys.exit("bump-version: line \"Current stable release: **v…**\" not found in README.md")
     open(readme, "w", encoding="utf-8").write(updated)
 PY
 
-echo "[bump-version] version mise à jour vers $VERSION"
+echo "[bump-version] version updated to $VERSION"
