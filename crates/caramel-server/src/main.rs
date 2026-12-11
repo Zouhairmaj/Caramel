@@ -16,10 +16,10 @@ use caramel_server::cli::{CliArgs, USAGE, format_version};
 use caramel_server::logfile::{DEFAULT_KEEP, LogFileGuard, spawn_log_file};
 use caramel_server::macos_app::{AppBundleDefaults, current_app_bundle_defaults};
 use caramel_server::metadata::enrich_library_metadata;
-use caramel_server::windows_app::current_windows_app_defaults;
 use caramel_server::tray::{
     TrayRuntimeConfig, TrayServer, is_tray_supported, run_tray_loop, stopped_reason,
 };
+use caramel_server::windows_app::current_windows_app_defaults;
 use caramel_server::{AppState, auth::load_or_create_secret, build_router};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};

@@ -994,15 +994,24 @@ mod tests {
         };
         // beta.6 published, its installer still building: beta.5 (installer attached) is
         // offered to beta.4, nothing to beta.5.
-        let list = [release("v0.4.0-beta.6", true, false), with_setup("v0.4.0-beta.5")];
+        let list = [
+            release("v0.4.0-beta.6", true, false),
+            with_setup("v0.4.0-beta.5"),
+        ];
         let up = pick_default("0.4.0-beta.4", &list, Target::WindowsApp).unwrap();
         assert_eq!(up.version, "0.4.0-beta.5");
         assert_eq!(up.download, None);
-        assert_eq!(pick_default("0.4.0-beta.5", &list, Target::WindowsApp), None);
+        assert_eq!(
+            pick_default("0.4.0-beta.5", &list, Target::WindowsApp),
+            None
+        );
         // An installer named for another version (re-attached old file) does not count.
         let mut stale = release("v0.4.0-beta.7", true, false);
         stale.assets = with_setup("v0.4.0-beta.5").assets;
-        assert_eq!(pick_default("0.4.0-beta.5", &[stale], Target::WindowsApp), None);
+        assert_eq!(
+            pick_default("0.4.0-beta.5", &[stale], Target::WindowsApp),
+            None
+        );
     }
 
     #[test]
