@@ -86,7 +86,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
     | Fixing a bug: write a test that fails first, then the fix | `test-driven-development` |
     | Any visible change (web app `web/`, site `site/`, Mac menu, Windows panel) | `break-ui` |
     | A PR that adds or changes an animation or transition | `review-animations` |
-    | Anything touching accounts, sign-in, passwords, sessions or tokens, file paths built from a request, or access from the Internet | `security-audit` (focused review of the change, not a full audit) |
+    | Anything touching accounts, sign-in, passwords, sessions or tokens, file paths, or access from the Internet | `security-audit` (focused review of the change, not a full audit) |
     | Editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill | `writing-for-agents` |
     | Before opening a PR or saying the work is done | `verification-before-completion` |
     | Writing a PR body | `pr` |
@@ -100,7 +100,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 - **Embedded UI (`web/`):** React + Vite + TanStack Router/Query + Tailwind, compiled to static files and embedded through `rust-embed` (zero Node.js at runtime).
 - **Companion site (`site/`):** `caramel.video` in TanStack Start on Cloudflare Workers.
 - **Design & mockups (Kite):** https://kite.new/p/8jxb3pd62kxkr7qc
-- **Agent skills:** 10 skills copied and pinned in `.claude/skills/` (with their licenses), each required at a set moment (§3, rule 11); `CLAUDE.md` always wins.
+- **Agent skills:** copied and pinned in `.claude/skills/` (with their licenses), each required at a set moment (§3, rule 11); `CLAUDE.md` always wins.
 - **Review:** follow `REVIEW.md`; automatic **CodeRabbit** review (`.coderabbit.yaml`, free for open source) + independent local review (`Relu: <sha>`).
 
 ## 5. Rust rules (lints)

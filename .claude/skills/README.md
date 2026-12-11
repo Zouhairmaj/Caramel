@@ -3,7 +3,7 @@
 Skills loaded by the agents that **develop Caramel** (Claude Code, subagents, worktrees). They are versioned here so that
 every agent reads the same copy. `CLAUDE.md` always wins over them.
 
-Only the 10 skills below are kept, and each one is **required at a set moment**: see `CLAUDE.md` §3, rule 11. A new
+Each skill kept here is **required at a set moment**: see `CLAUDE.md` §3, rule 11. A new
 skill comes with its row in that table.
 
 ## Origin
@@ -48,7 +48,7 @@ Caramel, December 11, 2026 (CAR-261):
   `remove-animations` (covered by `review-animations`), `apple-design`, `emil-design-eng`, `prototype` (design work
   happens in Kite), `differential-review`, `sharp-edges` (covered by `security-audit` and `spec-standards-review`),
   `codebase-design`, `improve-codebase-architecture`, `retro`;
-- `break-ui` note: the skills it points to for design critique are not kept;
+- `break-ui`: its description and note send design critique to Kite instead of the removed skills;
 - `pr` note: a `Skills:` line in **Evidence**, and no `GLOSSARY.md` in this repository.
 
 The rest is the exact copy of the commit, reference files included.
