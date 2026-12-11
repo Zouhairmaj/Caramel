@@ -9,14 +9,8 @@
 //!   writes `<file>.sig`, then checks it with the public key built into Caramel, so a
 //!   secret that does not match the built-in key fails the release instead of shipping
 //!   updates nobody can install.
-//! - `sign_update sign-stdin <private-key-file>`: signs what it reads on standard input and
-//!   prints the base64 signature. Used by the release Mac's signing account (CAR-198):
-//!   installed as `/usr/local/libexec/caramel-sign-update`, it is the only program that
-//!   reads the key, so the build (pnpm, cargo) never can.
-//! - `sign_update verify <file> <signature-file>`: checks a signature with the public key
-//!   built into Caramel.
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use aws_lc_rs::rand::SystemRandom;
@@ -38,51 +32,14 @@ fn keygen(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_key_file(path: &str) -> Result<Ed25519KeyPair, String> {
+fn public(path: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let pkcs8 = STANDARD
         .decode(text.trim())
         .map_err(|_| format!("{path} is not base64"))?;
-    Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| format!("{path} is not an Ed25519 key"))
-}
-
-fn public(path: &str) -> Result<(), String> {
-    let pair = read_key_file(path)?;
+    let pair =
+        Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| format!("{path} is not an Ed25519 key"))?;
     println!("{}", STANDARD.encode(pair.public_key().as_ref()));
-    Ok(())
-}
-
-/// Largest message `sign-stdin` signs: a `.sha256` file is one short line.
-const MAX_STDIN_BYTES: u64 = 64 * 1024;
-
-fn sign_stdin(key_path: &str) -> Result<(), String> {
-    let pair = read_key_file(key_path)?;
-    let mut message = Vec::new();
-    std::io::stdin()
-        .take(MAX_STDIN_BYTES + 1)
-        .read_to_end(&mut message)
-        .map_err(|e| format!("standard input: {e}"))?;
-    if message.is_empty() || message.len() as u64 > MAX_STDIN_BYTES {
-        return Err(format!(
-            "standard input must hold 1 to {MAX_STDIN_BYTES} bytes"
-        ));
-    }
-    println!("{}", STANDARD.encode(pair.sign(&message).as_ref()));
-    Ok(())
-}
-
-fn verify(path: &str, signature_path: &str) -> Result<(), String> {
-    let message = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let signature =
-        std::fs::read_to_string(signature_path).map_err(|e| format!("{signature_path}: {e}"))?;
-    let public = update_public_key()
-        .ok_or_else(|| "packaging/macos/update-signing.pub is empty".to_owned())?;
-    if !signature_is_valid(&public, &message, signature.trim()) {
-        return Err(format!(
-            "{signature_path} is not a signature of {path} by the key in update-signing.pub"
-        ));
-    }
-    println!("verified {signature_path}");
     Ok(())
 }
 
@@ -109,20 +66,12 @@ fn sign(path: &str) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    let result = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["keygen", path] => keygen(path),
         ["public", path] => public(path),
         ["sign", path] => sign(path),
-        ["sign-stdin", key] => sign_stdin(key),
-        ["verify", path, signature] => verify(path, signature),
         _ => Err(
-            "usage: sign_update keygen <private-key-file> | public <private-key-file> \
-             | sign <file> | sign-stdin <private-key-file> | verify <file> <signature-file>"
+            "usage: sign_update keygen <private-key-file> | public <private-key-file> | sign <file>"
                 .to_owned(),
         ),
     };
