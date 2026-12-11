@@ -15,5 +15,6 @@ Used by **CodeRabbit** (`.coderabbit.yaml`) and by the independent review agent 
 ## 3. Quality & process
 - The diff answers exactly the task (no out-of-scope changes).
 - Relevant tests added/run (and differential tests against `ffprobe` if `crates/probe` is touched).
+- The PR body's `Skills:` line names every skill that `CLAUDE.md` §3, rule 11 requires for this change; a missing one is a finding.
 - Consistent Conventional Commit PR title (`feat`/`fix`/`perf` reserved for what the user sees).
 - Everything an outside person can see (code, comments, messages, docs, commit and PR text) is in English (`CLAUDE.md` §0).

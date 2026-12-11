@@ -78,6 +78,20 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 8. **Kite before code**: every new UI screen is validated in Kite (`DRAFT` page) before it is implemented.
 9. **In Review ≠ rework**: if an agent picks a PR up again after review, the task goes back to `In Progress` in Linear until the new push.
 10. **Product matrix (`docs/FEATURES.md`)**: with every new Audio, Video, Subtitles or Performance feature shipped, update `docs/FEATURES.md` in the same PR (move it from the Roadmap section to the Shipped section with the technical proof).
+11. **Mandatory skills (`.claude/skills/`)**: each skill below is required at the moment shown, and only then. Load it (read its `SKILL.md`) before doing that step, and list the skills you used in the PR body (`Skills:` line). This table is the full list: a new skill joins `.claude/skills/` together with its row here.
+
+    | Moment | Skill |
+    | :--- | :--- |
+    | Looking for the cause of a bug or a failing test, before proposing a fix | `systematic-debugging` |
+    | Fixing a bug: write a test that fails first, then the fix | `test-driven-development` |
+    | Any visible change (web app `web/`, site `site/`, Mac menu, Windows panel) | `break-ui` |
+    | A PR that adds or changes an animation or transition | `review-animations` |
+    | Anything touching accounts, sign-in, passwords, sessions or tokens, file paths, or access from the Internet | `security-audit` (focused review of the change, not a full audit) |
+    | Editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill | `writing-for-agents` |
+    | Before opening a PR or saying the work is done | `verification-before-completion` |
+    | Writing a PR body | `pr` |
+    | Handling CodeRabbit or review comments | `receiving-code-review` |
+    | Before every merge into `alpha` (the local `Relu: <sha>` review) | `spec-standards-review` |
 
 ## 4. Non-negotiable architecture & principles
 
@@ -86,7 +100,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 - **Embedded UI (`web/`):** React + Vite + TanStack Router/Query + Tailwind, compiled to static files and embedded through `rust-embed` (zero Node.js at runtime).
 - **Companion site (`site/`):** `caramel.video` in TanStack Start on Cloudflare Workers.
 - **Design & mockups (Kite):** https://kite.new/p/8jxb3pd62kxkr7qc
-- **Agent skills:** copied and pinned in `.claude/skills/` (with their licenses); `CLAUDE.md` always wins.
+- **Agent skills:** copied and pinned in `.claude/skills/` (with their licenses), each required at a set moment (§3, rule 11); `CLAUDE.md` always wins.
 - **Review:** follow `REVIEW.md`; automatic **CodeRabbit** review (`.coderabbit.yaml`, free for open source) + independent local review (`Relu: <sha>`).
 
 ## 5. Rust rules (lints)
