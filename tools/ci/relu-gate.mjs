@@ -115,7 +115,11 @@ async function main() {
   // someone pushes a conflict resolution, the head is theirs and the normal rule applies.
   if (pr.head.ref.startsWith("chore/sync-beta-to-alpha-")) {
     const commit = await api(`/commits/${headSha}`);
-    if (commit.author?.login === "github-actions[bot]" && commit.parents?.length === 2) {
+    if (
+      commit.author?.login === "github-actions[bot]" &&
+      commit.parents?.length === 2 &&
+      (commit.commit?.message || "").startsWith("chore(sync): merge beta into alpha")
+    ) {
       console.log(`PR #${number} is the automatic sync's merge commit: its Relu is set by the sync job.`);
       return;
     }
