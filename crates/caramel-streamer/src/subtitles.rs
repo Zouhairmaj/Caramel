@@ -204,11 +204,7 @@ fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
     let flush = |cue: Option<(u64, u64, Vec<&str>)>, cues: &mut Vec<SubtitleCue>| {
         if let Some((start_ms, end_ms, body)) = cue {
             let body = body.join("\n");
-            let text = if is_vtt {
-                sanitize(&decode_vtt_char_refs(&body))
-            } else {
-                sanitize(&body)
-            };
+            let text = sanitize(&body, is_vtt);
             let text = text.trim();
             if !text.is_empty() {
                 cues.push(SubtitleCue {
@@ -244,76 +240,51 @@ fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
     cues
 }
 
-/// Decodes the WebVTT character references (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`,
-/// `&nbsp;`, `&lrm;`, `&rlm;`, `&#38;`, `&#x26;`). Anything else is kept as written.
-/// A decoded `<` becomes text, not markup: [`sanitize`] escapes it again afterwards, but
-/// `&lt;i&gt;` would turn into an allowed `<i>` tag, so `<` and `>` from references are
-/// kept as private placeholders until [`sanitize`] has run.
-fn decode_vtt_char_refs(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        rest = &rest[amp..];
-        let decoded = rest.find(';').filter(|&end| end <= 10).and_then(|end| {
-            let name = &rest[1..end];
-            let ch = match name {
-                "amp" => Some('&'),
-                "lt" => Some(VTT_LT),
-                "gt" => Some(VTT_GT),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                "nbsp" => Some('\u{a0}'),
-                "lrm" => Some('\u{200e}'),
-                "rlm" => Some('\u{200f}'),
-                _ => {
-                    // Digits only: `parse` would also take a leading `+`.
-                    let code = if let Some(hex) =
-                        name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
-                    {
-                        hex.bytes()
-                            .all(|b| b.is_ascii_hexdigit())
-                            .then(|| u32::from_str_radix(hex, 16).ok())
-                            .flatten()
-                    } else {
-                        name.strip_prefix('#').and_then(|dec| {
-                            dec.bytes()
-                                .all(|b| b.is_ascii_digit())
-                                .then(|| dec.parse::<u32>().ok())
-                                .flatten()
-                        })
-                    };
-                    // No control characters (`&#0;`…) in cue text.
-                    code.and_then(char::from_u32)
-                        .filter(|c| !c.is_control())
-                        .map(|c| match c {
-                            '<' => VTT_LT,
-                            '>' => VTT_GT,
-                            c => c,
-                        })
-                }
-            };
-            ch.map(|c| (c, end + 1))
-        });
-        match decoded {
-            Some((ch, len)) => {
-                out.push(ch);
-                rest = &rest[len..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
+/// Longest WebVTT character reference read after a `&`: `#x10FFFF;` (9 bytes) fits.
+const MAX_CHAR_REF_LEN: usize = 10;
 
-/// Stand-ins for a `<` or `>` written as a character reference in a WebVTT file, so that
-/// [`sanitize`] never reads them as a tag; it turns them into `&lt;` / `&gt;`.
-const VTT_LT: char = '\u{f8f0}';
-const VTT_GT: char = '\u{f8f1}';
+/// Reads the WebVTT character reference at the start of `rest` (which starts with `&`):
+/// `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`, `&lrm;`, `&rlm;`, `&#38;`,
+/// `&#x26;`. Returns the character and the length of the reference, or `None` when the
+/// text is not one of them. The `;` is only looked for in the next few bytes, so a cue
+/// full of lone `&` stays linear.
+fn char_ref_at(rest: &str) -> Option<(char, usize)> {
+    let end = rest
+        .bytes()
+        .take(MAX_CHAR_REF_LEN + 1)
+        .position(|b| b == b';')?;
+    let name = rest.get(1..end)?;
+    let ch = match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => '\u{a0}',
+        "lrm" => '\u{200e}',
+        "rlm" => '\u{200f}',
+        _ => {
+            // Digits only: `parse` would also take a leading `+`.
+            let code =
+                if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                    hex.bytes()
+                        .all(|b| b.is_ascii_hexdigit())
+                        .then(|| u32::from_str_radix(hex, 16).ok())
+                        .flatten()
+                } else {
+                    name.strip_prefix('#').and_then(|dec| {
+                        dec.bytes()
+                            .all(|b| b.is_ascii_digit())
+                            .then(|| dec.parse::<u32>().ok())
+                            .flatten()
+                    })
+                };
+            // No control characters (`&#0;`…) in cue text.
+            code.and_then(char::from_u32).filter(|c| !c.is_control())?
+        }
+    };
+    Some((ch, end + 1))
+}
 
 /// `start --> end [settings]` to milliseconds.
 fn parse_timing_line(line: &str) -> Option<(u64, u64)> {
@@ -349,18 +320,18 @@ fn parse_timestamp(raw: &str) -> Option<u64> {
 
 /// Decodes one sample to WebVTT-safe cue text; `None` for an empty (gap) sample.
 fn decode_text(format: TextFormat, data: &[u8]) -> Option<String> {
-    let raw = match format {
+    // WebVTT cue text (MKV `S_TEXT/WEBVTT`, MP4 `wvtt`) carries character references.
+    let (raw, char_refs) = match format {
         TextFormat::Tx3g => {
             let len = usize::from(u16::from_be_bytes([*data.first()?, *data.get(1)?]));
-            decode_utf(data.get(2..2 + len)?)
+            (decode_utf(data.get(2..2 + len)?), false)
         }
-        // WebVTT cue text (MKV `S_TEXT/WEBVTT`, MP4 `wvtt`) carries character references.
-        TextFormat::Wvtt => decode_vtt_char_refs(&wvtt_payload(data)?),
-        TextFormat::WebVtt => decode_vtt_char_refs(&decode_utf(data)),
-        TextFormat::Srt => decode_utf(data),
-        TextFormat::Ass => ass_text(&decode_utf(data)),
+        TextFormat::Wvtt => (wvtt_payload(data)?, true),
+        TextFormat::WebVtt => (decode_utf(data), true),
+        TextFormat::Srt => (decode_utf(data), false),
+        TextFormat::Ass => (ass_text(&decode_utf(data)), false),
     };
-    let text = sanitize(&raw.replace("\r\n", "\n").replace('\r', "\n"));
+    let text = sanitize(&raw.replace("\r\n", "\n").replace('\r', "\n"), char_refs);
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
@@ -466,7 +437,9 @@ pub fn cue_text_without_references(text: &str) -> String {
 }
 
 /// Keeps `<i>`, `<b>`, `<u>` (and their closing tags); escapes every other `<`, `>` and `&`.
-fn sanitize(text: &str) -> String {
+/// With `char_refs` (WebVTT text), a character reference is decoded once and escaped
+/// again when needed, so `&amp;` stays `&amp;` and `&lt;i&gt;` stays text, never a tag.
+fn sanitize(text: &str, char_refs: bool) -> String {
     const ALLOWED: [&str; 6] = ["<i>", "</i>", "<b>", "</b>", "<u>", "</u>"];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -493,12 +466,22 @@ fn sanitize(text: &str) -> String {
                 continue;
             }
             out.push_str("&lt;");
-        } else if ch == '>' || ch == VTT_GT {
+        } else if ch == '>' {
             out.push_str("&gt;");
-        } else if ch == VTT_LT {
-            out.push_str("&lt;");
         } else if ch == '&' {
-            out.push_str("&amp;");
+            match char_ref_at(rest).filter(|_| char_refs) {
+                Some((decoded, len)) => {
+                    match decoded {
+                        '<' => out.push_str("&lt;"),
+                        '>' => out.push_str("&gt;"),
+                        '&' => out.push_str("&amp;"),
+                        c => out.push(c),
+                    }
+                    rest = &rest[len..];
+                    continue;
+                }
+                None => out.push_str("&amp;"),
+            }
         } else {
             out.push(ch);
         }
@@ -1269,6 +1252,16 @@ mod tests {
         // SRT has no character references: `&amp;` there is literal text.
         let srt = "1\n00:00:01,000 --> 00:00:02,000\nTom &amp; Jerry\n";
         assert_eq!(parse_srt_or_vtt(srt)[0].text, "Tom &amp;amp; Jerry");
+        // Private-use characters written in the file stay as they are.
+        let private = "a \u{f8f0} \u{f8f1} b";
+        let srt = format!("1\n00:00:01,000 --> 00:00:02,000\n{private}\n");
+        assert_eq!(parse_srt_or_vtt(&srt)[0].text, private);
+        let vtt = format!("WEBVTT\n\n00:01.000 --> 00:02.000\n{private} &lt;\n");
+        assert_eq!(parse_srt_or_vtt(&vtt)[0].text, format!("{private} &lt;"));
+        // A cue full of lone `&` is read in one pass.
+        let many = "&".repeat(1 << 20);
+        let vtt = format!("WEBVTT\n\n00:01.000 --> 00:02.000\n{many}\n");
+        assert_eq!(parse_srt_or_vtt(&vtt)[0].text, "&amp;".repeat(1 << 20));
     }
 
     #[test]

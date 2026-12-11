@@ -1006,6 +1006,10 @@ impl Updater {
         // request was out) must not bring back its offer: the check the switch started wins.
         if betas != updates::beta_updates_enabled(&self.data_dir) {
             info!(betas, "update check for the previous channel ignored");
+            // The click's check is over: give « Check for Updates » back.
+            if manual && state.update_note.as_deref() == Some("Checking…") {
+                state.update_note = None;
+            }
             return;
         }
         match result {
