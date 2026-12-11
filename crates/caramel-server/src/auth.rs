@@ -586,6 +586,7 @@ mod secret_file_tests {
         let dir = tempfile::tempdir().unwrap();
         let created = load_or_create_secret(dir.path()).unwrap();
         let path = dir.path().join(SECRET_FILENAME);
+        assert!(path.is_file());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
