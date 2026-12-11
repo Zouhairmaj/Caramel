@@ -457,7 +457,7 @@ fn ass_text(event: &str) -> String {
 }
 
 /// Cue text as plain text for formats with no character references (SRT): reverses the
-/// only three references [`sanitize`] writes. The allowed `<i>`/`<b>`/`<u>` tags stay.
+/// only three references the subtitle readers write. The allowed `<i>`/`<b>`/`<u>` tags stay.
 #[must_use]
 pub fn cue_text_without_references(text: &str) -> String {
     text.replace("&lt;", "<")
