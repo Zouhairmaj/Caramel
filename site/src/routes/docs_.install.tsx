@@ -5,7 +5,8 @@ import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
 // caramel.video/docs/install: one card per system, each with its own page (CAR-218).
-// More systems (Docker, QNAP, Unraid…) get a card and a page here as they ship.
+// More systems (QNAP, Unraid…) get a card and a page here as they ship. Linux and Docker
+// are in the betas since v0.4.0-beta.5, not in a stable release yet (CAR-256).
 
 const PATH = "/docs/install";
 const page = docPage(PATH);
@@ -15,7 +16,7 @@ export const Route = createFileRoute("/docs_/install")({
   component: InstallOverview,
 });
 
-type Status = "Ready" | "Coming soon" | "For developers";
+type Status = "Ready" | "Beta" | "Coming soon" | "For developers";
 
 const SYSTEMS: { to: string; name: string; logo: OsLogoName; tile: string; status: Status; text: string }[] = [
   {
@@ -35,20 +36,28 @@ const SYSTEMS: { to: string; name: string; logo: OsLogoName; tile: string; statu
     text: "A native package from Package Center, without Docker. DSM 7.",
   },
   {
+    to: "/docs/install/linux",
+    name: "Linux",
+    logo: "linux",
+    tile: "bg-[#fff6d6] text-[#1e1e1e]",
+    status: "Beta",
+    text: "One line in a terminal, with a systemd service. x86_64 and arm64.",
+  },
+  {
+    to: "/docs/install/docker",
+    name: "Docker",
+    logo: "docker",
+    tile: "bg-[#eef0ff] text-[#6172ff]",
+    status: "Beta",
+    text: "One small image for amd64 and arm64, with docker run or Compose.",
+  },
+  {
     to: "/docs/install/windows",
     name: "Windows",
     logo: "windows",
     tile: "bg-[#e6f2fb] text-[#0078d4]",
     status: "Coming soon",
     text: "One line in PowerShell, once the Windows version is published.",
-  },
-  {
-    to: "/docs/install/linux",
-    name: "Linux",
-    logo: "linux",
-    tile: "bg-[#fff6d6] text-[#1e1e1e]",
-    status: "Coming soon",
-    text: "One line in a terminal, once the Linux build is published.",
   },
   {
     to: "/docs/install/source",
@@ -62,6 +71,7 @@ const SYSTEMS: { to: string; name: string; logo: OsLogoName; tile: string; statu
 
 const PILL: Record<Status, string> = {
   Ready: "bg-[#e7f5ea] text-[#1f7a3a]",
+  Beta: "bg-[#fdf0e6] text-[#b4520f]",
   "Coming soon": "bg-[#f6f1ea] text-[#8a6d4d]",
   "For developers": "bg-[#eef0f3] text-[#4b5563]",
 };
@@ -76,7 +86,8 @@ function InstallOverview() {
     <DocsLayout path={PATH} toc={toc}>
       <H1>Install Caramel</H1>
       <Lead>
-        Caramel is one program with the web app inside. It runs on a Mac or a Synology NAS today, and from source anywhere Rust builds.
+        Caramel is one program with the web app inside. It runs on a Mac or a Synology NAS, on Linux or in Docker (in the betas for
+        now), and from source anywhere Rust builds.
       </Lead>
 
       <H2 id="pick-your-machine">Pick your machine</H2>

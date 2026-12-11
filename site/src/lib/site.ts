@@ -42,9 +42,8 @@ export const INSTALL_TARGETS: InstallTarget[] = [
     id: "linux",
     label: "Linux",
     prompt: "$",
-    command: "curl -fsSL https://caramel.video/install | sh",
-    note: "Paste it in a terminal. 64-bit Intel, AMD and ARM.",
-    comingSoon: "The Linux version is coming soon. This line will install it as soon as it is published.",
+    command: "curl -fsSL https://caramel.video/install | sudo sh",
+    note: "Paste it in a terminal. 64-bit Intel, AMD and ARM, with a systemd service. In beta: until a stable release has Linux, it installs the newest beta. Without sudo (| sh), it installs for your account only.",
   },
   {
     id: "synology",

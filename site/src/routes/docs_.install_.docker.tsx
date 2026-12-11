@@ -1,0 +1,129 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { Callout, Code, CodeBlock, Definitions, DocLink, DocsLayout, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
+import { docPage } from "../lib/docs";
+import { DOCKER_IMAGE } from "../lib/install-commands";
+import { seo } from "../lib/seo";
+
+// Checked against packaging/docker/Dockerfile (FROM scratch, /config volume, ports 8096/tcp
+// and 7359/udp, CARAMEL_DATA_DIR=/config) and packaging/docker/README.md (CAR-174), and the
+// tags pushed by .github/workflows/build-spk.yml: <version> and `beta` for a beta, plus
+// `latest` for a stable release. The first image is 0.4.0-beta.5, so `latest` does not
+// exist yet (CAR-256).
+
+const PATH = "/docs/install/docker";
+const page = docPage(PATH);
+
+export const Route = createFileRoute("/docs_/install_/docker")({
+  head: () =>
+    seo({
+      title: page.title,
+      description: page.description,
+      path: PATH,
+      jsonLd: docJsonLd({
+        path: PATH,
+        howTo: {
+          name: "Run Caramel with Docker",
+          steps: [
+            { name: "Start the container", text: `Run ${DOCKER_IMAGE} with port 8096, a /config volume and your media folders mounted read-only.` },
+            { name: "Open the web app", text: "Open http://<machine>:8096 in a browser." },
+            { name: "Add your folders", text: "Create the admin account and add the folders as they are inside the container, such as /media/movies." },
+          ],
+        },
+      }),
+    }),
+  component: DockerPage,
+});
+
+const toc = [
+  { id: "run", label: "docker run" },
+  { id: "compose", label: "Docker Compose" },
+  { id: "folders", label: "Folders and ports" },
+  { id: "apps", label: "Jellyfin apps" },
+  { id: "updates", label: "Updates" },
+];
+
+function DockerPage() {
+  return (
+    <DocsLayout path={PATH} toc={toc}>
+      <H1>Run Caramel with Docker</H1>
+      <Lead>
+        One image for linux/amd64 and linux/arm64. It holds only the Caramel program and the certificates it needs for HTTPS: no shell, no
+        base distribution.
+      </Lead>
+      <Callout title="Beta" warn>
+        The image exists since 0.4.0-beta.5 and is not in a stable release yet. Use the <Code>beta</Code> tag; <Code>latest</Code> will
+        appear with the first stable release that has the image.
+      </Callout>
+
+      <H2 id="run">docker run</H2>
+      <CodeBlock
+        label="docker run"
+        lines={[
+          "docker run -d --name caramel --restart unless-stopped \\",
+          "  -p 8096:8096 \\",
+          "  -v caramel-config:/config \\",
+          "  -v /path/to/movies:/media/movies:ro \\",
+          "  -v /path/to/shows:/media/shows:ro \\",
+          `  ${DOCKER_IMAGE}`,
+        ]}
+      />
+      <P>
+        Replace <Code>/path/to/movies</Code> and <Code>/path/to/shows</Code> with your folders. Then open{" "}
+        <Code>http://&lt;machine&gt;:8096</Code>, create the admin account and add <Code>/media/movies</Code> and{" "}
+        <Code>/media/shows</Code> as libraries (see <DocLink to="/docs/first-launch">First launch</DocLink>).
+      </P>
+
+      <H2 id="compose">Docker Compose</H2>
+      <CodeBlock
+        label="compose.yaml"
+        lines={[
+          "services:",
+          "  caramel:",
+          `    image: ${DOCKER_IMAGE}`,
+          "    restart: unless-stopped",
+          "    ports:",
+          '      - "8096:8096"',
+          "    volumes:",
+          "      - caramel-config:/config",
+          "      - /path/to/movies:/media/movies:ro",
+          "      - /path/to/shows:/media/shows:ro",
+          "volumes:",
+          "  caramel-config:",
+        ]}
+      />
+
+      <H2 id="folders">Folders and ports</H2>
+      <Definitions
+        items={[
+          { term: "/config", text: "Database, posters, caches and settings. Keep it in a volume or a folder of yours.", mono: true },
+          { term: "/media/…", text: "Your films and shows. Read-only (:ro) is enough: Caramel never writes there.", mono: true },
+          { term: "8096/tcp", text: "Web app and the Jellyfin-compatible API.", mono: true },
+          { term: "7359/udp", text: "Lets Jellyfin apps find Caramel on your network (see below).", mono: true },
+        ]}
+      />
+      <P>
+        Caramel runs as root inside the container. To run it as your own user, add <Code>--user "$(id -u):$(id -g)"</Code> and use a{" "}
+        <Code>/config</Code> folder that this user owns. Settings from the environment work as everywhere, such as{" "}
+        <Code>CARAMEL_LOG_LEVEL</Code> or <Code>CARAMEL_TMDB_API_KEY</Code>.
+      </P>
+
+      <H2 id="apps">Jellyfin apps</H2>
+      <P>
+        Jellyfin apps look for servers with a broadcast on UDP port 7359. Docker's default bridge network does not carry it: add{" "}
+        <Code>--network host</Code> (and drop <Code>-p</Code>) if you want the apps to find Caramel by themselves. Otherwise, type the
+        address <Code>http://&lt;machine&gt;:8096</Code> in the app. See <DocLink to="/docs/players">Players</DocLink>.
+      </P>
+
+      <H2 id="updates">Updates</H2>
+      <CodeBlock label="Update" lines={[`docker pull ${DOCKER_IMAGE}`, "docker rm -f caramel", "# then run the docker run line again"]} />
+      <P>
+        With Compose: <Code>docker compose pull</Code> then <Code>docker compose up -d</Code>. Your library stays in{" "}
+        <Code>/config</Code>.
+      </P>
+      <Callout title="Other ways">
+        Without Docker, the <DocLink to="/docs/install/linux">Linux install line</DocLink> sets up the same program with a systemd service.
+        On a Synology NAS, the <DocLink to="/docs/install/synology">native package</DocLink> needs no Docker.
+      </Callout>
+    </DocsLayout>
+  );
+}

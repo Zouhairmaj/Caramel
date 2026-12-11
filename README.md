@@ -98,7 +98,7 @@ These are planned but **not** in Caramel today:
 
 - **Faster video conversion** with the Mac's video chip, HDR → SDR tone mapping of converted films, and conversion for the Jellyfin apps (today only the web player asks for it).
 - **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
-- **Ready-made builds for Windows, Linux, Docker and Raspberry Pi**: today the Synology package and the Mac app are published; other systems build from source.
+- **A ready-made Windows build**: Windows builds from source for now. Linux and Docker builds exist since `v0.4.0-beta.5` but are not in a stable release yet, and have not been tried on a Raspberry Pi.
 - **Choosing another audio track in the web player**: it plays the film's default track for now (Jellyfin apps can switch).
 - In the Jellyfin API: favorites, live TV, music, the WebSocket, Quick Connect.
 
@@ -119,6 +119,33 @@ The `.spk` files (ARMv8 and x86_64) are also attached to each [GitHub release](h
 2. The app is not signed by Apple yet: the first time, macOS blocks it. Open **System Settings → Privacy & Security** and click **Open Anyway**.
 
 After that, updates install from the Caramel menu in one click.
+
+### 🐧 Linux (beta)
+
+For 64-bit Intel/AMD (`x86_64`) and ARM (`arm64`) machines. Linux builds are in the betas since `v0.4.0-beta.5`, not in a stable release yet, so the installer takes the newest beta.
+
+```bash
+curl -fsSL https://caramel.video/install | sudo sh
+```
+
+With `sudo`, Caramel goes to `/usr/local/bin/caramel`, keeps its data in `/var/lib/caramel` and gets a systemd service that starts with the machine and runs as your user. Without `sudo` (`… | sh`), it goes to `~/.local/bin`, data in `~/.local/share/caramel`, with a systemd user service. The installer checks the SHA-256 of the download. Run the same line again to update.
+
+The `caramel-<version>-linux-<arch>.tar.gz` files are also attached to each [GitHub release](https://github.com/Zouhairmaj/caramel/releases).
+
+### 🐳 Docker (beta)
+
+`ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. The image holds only the static `caramel` binary (no base distribution). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
+
+```bash
+docker run -d --name caramel --restart unless-stopped \
+  -p 8096:8096 \
+  -v caramel-config:/config \
+  -v /path/to/movies:/media/movies:ro \
+  -v /path/to/shows:/media/shows:ro \
+  ghcr.io/zouhairmaj/caramel:beta
+```
+
+Then add `/media/movies` and `/media/shows` as libraries. `/config` holds the database, artwork and settings. Jellyfin apps find the server by itself only with `--network host` (UDP port 7359); otherwise type its address. More in [`packaging/docker/README.md`](packaging/docker/README.md).
 
 ### 🛠️ From source (macOS, Linux, Windows)
 

@@ -1,6 +1,6 @@
 ---
 name: install-caramel
-description: Install the Caramel media server on a Mac, a Synology NAS or from source, open it for the first time, and connect Infuse or a Jellyfin app to it. Use when someone asks how to set up Caramel or watch their films with it.
+description: Install the Caramel media server on a Mac, a Synology NAS, Linux, Docker or from source, open it for the first time, and connect Infuse or a Jellyfin app to it. Use when someone asks how to set up Caramel or watch their films with it.
 ---
 
 # Install Caramel and connect a player
@@ -18,8 +18,14 @@ Pick the line for the user's system. Run commands only with the user's agreement
 - **Synology NAS, DSM 7** (ARMv8, x86_64): in Package Center, open Settings, then Package Sources,
   and add `https://caramel.video/synology`. Caramel then appears under Community, and updates arrive
   in Package Center. No Docker needed.
-- **Windows** (`irm https://caramel.video/install | iex`) and **Linux** (the macOS line): not published
-  yet, the line says so. Build from source meanwhile.
+- **Linux** (x86_64, arm64, beta): `curl -fsSL https://caramel.video/install | sudo sh`. It installs
+  `/usr/local/bin/caramel` with a systemd service (data in `/var/lib/caramel`). Without `sudo` (`| sh`):
+  `~/.local/bin` and a user service. Until a stable release has Linux, it installs the newest beta.
+- **Docker** (amd64, arm64, beta): image `ghcr.io/zouhairmaj/caramel:beta` (`latest` once a stable has it).
+  `docker run -d --name caramel --restart unless-stopped -p 8096:8096 -v caramel-config:/config -v /path/to/movies:/media/movies:ro ghcr.io/zouhairmaj/caramel:beta`,
+  then add `/media/movies` as a library. `--network host` lets Jellyfin apps find it (UDP 7359).
+- **Windows** (`irm https://caramel.video/install | iex`): not published yet, the line says so.
+  Build from source meanwhile.
 - **From source** (macOS, Linux, Windows), with stable Rust 1.99 or later, Node.js 24 and pnpm:
 
   ```sh
@@ -32,6 +38,7 @@ Pick the line for the user's system. Run commands only with the user's agreement
 
 1. Open Caramel in a browser:
    - Mac app or source build: `http://localhost:8096` (the Mac menu bar icon also opens it).
+   - Linux or Docker: `http://<machine>:8096`.
    - Synology package: `http://<nas-address>:8098`.
 2. Create the admin account.
 3. Add the folders that hold films and shows (a "Browse…" button lists the server's folders).

@@ -104,7 +104,7 @@ function Hero() {
       </p>
       <div className="mt-10 flex flex-col items-center gap-3.5">
         <InstallButton />
-        <p className="text-center text-sm text-muted">Step-by-step guide for macOS and Synology. Windows and Linux coming soon.</p>
+        <p className="text-center text-sm text-muted">Step-by-step guide for macOS, Synology, Linux and Docker. Windows coming soon.</p>
       </div>
 
       <figure className="mt-14 mb-20 w-full max-w-[1200px] overflow-hidden rounded-xl bg-ink shadow-[0_40px_80px_rgba(20,17,16,0.18),0_0_0_1px_rgba(20,17,16,0.08)] sm:mt-[72px] sm:mb-[120px] sm:rounded-2xl">
@@ -175,7 +175,7 @@ function Install() {
       </SectionHead>
       <div className="mt-10 flex flex-col items-center gap-3.5">
         <InstallButton label="Open the install guide" dark />
-        <p className="text-center text-sm text-muted">macOS 12 or later · Synology DSM 7 · Windows and Linux coming soon</p>
+        <p className="text-center text-sm text-muted">macOS 12 or later · Synology DSM 7 · Linux and Docker (beta) · Windows coming soon</p>
       </div>
     </section>
   );
