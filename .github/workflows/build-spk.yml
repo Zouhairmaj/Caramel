@@ -274,6 +274,14 @@ jobs:
           # /tmp must be writable by any user (`--user` runs): sticky, mode 1777.
           docker export caramel-test | tar -tvf - | grep -E ' tmp/?$' | tee /dev/stderr | grep -q '^drwxrwxrwt'
           echo "/tmp is drwxrwxrwt"
+      # The tag-picking script from this workflow's own commit: an older release tag
+      # rebuilt by hand may predate it.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-src
+          sparse-checkout: tools/release
+          persist-credentials: false
       - name: Tags
         id: tags
         env:
@@ -286,7 +294,7 @@ jobs:
             # An older release rebuilt by hand (v0.4.0 after v0.4.1) keeps only its own tag.
             gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name' \
               >"$RUNNER_TEMP/release-tags.txt"
-            MOVE="$(python3 tools/release/newest-release.py "$RELEASE_TAG" <"$RUNNER_TEMP/release-tags.txt")"
+            MOVE="$(python3 workflow-src/tools/release/newest-release.py "$RELEASE_TAG" <"$RUNNER_TEMP/release-tags.txt")"
             case "$MOVE" in *beta*) TAGS="$TAGS,$IMAGE:beta" ;; esac
             case "$MOVE" in *latest*) TAGS="$TAGS,$IMAGE:latest" ;; esac
           fi
