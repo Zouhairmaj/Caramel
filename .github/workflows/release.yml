@@ -71,6 +71,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
+      statuses: write
     uses: ./.github/workflows/sync-beta-to-alpha.yml
 
   # The packages are built by their own workflows, started on the release tag (CAR-250):
