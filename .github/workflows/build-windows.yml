@@ -22,6 +22,7 @@ on:
       - "site/src/install.ps1"
       - "crates/caramel-server/build.rs"
       - "crates/caramel-server/src/windows_app.rs"
+      - "crates/caramel-server/src/main.rs"
       - "crates/caramel-server/src/autostart.rs"
       - ".github/workflows/build-windows.yml"
 
@@ -108,21 +109,19 @@ jobs:
       - name: Inno Setup
         shell: pwsh
         run: |
-          $iscc = @(
-            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
-            "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
-            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          function Find-Iscc {
+            foreach ($major in 7, 6) {
+              foreach ($root in ${env:ProgramFiles(x86)}, $env:ProgramFiles) {
+                $p = Join-Path $root "Inno Setup $major\ISCC.exe"
+                if (Test-Path $p) { return $p }
+              }
+            }
+          }
+          $iscc = Find-Iscc
           if (-not $iscc) {
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw "Could not install Inno Setup" }
-            $iscc = @(
-              "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
-              "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
-              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            $iscc = Find-Iscc
           }
           if (-not $iscc) { throw "ISCC.exe not found" }
           "Using $iscc"
@@ -160,7 +159,9 @@ jobs:
           $data = Join-Path $env:LOCALAPPDATA 'Caramel'
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
-          $p = Start-Process -FilePath $env:SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log' -PassThru -Wait
+          # Not -Wait: it waits for every process setup starts, Caramel included (never ends).
+          $p = Start-Process -FilePath $env:SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log' -PassThru
+          if (-not $p.WaitForExit(300000)) { throw "Setup did not finish in 5 minutes" }
           if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 40; throw "Setup exited with $($p.ExitCode)" }
           if (-not (Test-Path $app)) { throw "caramel.exe not installed at $app" }
           $value = (Get-ItemProperty -Path $run -Name Caramel -ErrorAction SilentlyContinue).Caramel
@@ -182,14 +183,18 @@ jobs:
           $proc = Get-Process caramel -ErrorAction Stop | Select-Object -First 1
           "Running: $($proc.Path) (RAM $([Math]::Round($proc.WorkingSet64 / 1MB)) MB)"
           if ($proc.Path -ne $app) { throw "The running caramel.exe is not the installed one" }
-          if ($proc.MainWindowTitle -match 'caramel.exe') { throw "A console window is open" }
+          # No console: a GUI-subsystem caramel.exe has no conhost.exe child.
+          $conhost = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id) AND Name = 'conhost.exe'"
+          if ($conhost) { throw "caramel.exe opened a console window" }
           if (-not (Test-Path "$data\Logs\caramel.log")) { throw "No log file in $data\Logs" }
           if (-not (Get-ChildItem $data -Filter *.db -ErrorAction SilentlyContinue)) { throw "No database in $data" }
           # The panel shows a screen grab later in the log; here the checks are enough.
 
           # Uninstall: Caramel stops, the program and the Run value go, the library stays.
-          $p = Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\Caramel\unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "Uninstall exited with $($p.ExitCode)" }
+          # The uninstaller copies itself to %TEMP% and runs from there: wait for its file to go.
+          $p = Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\Caramel\unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+          if (-not $p.WaitForExit(120000)) { throw "Uninstall did not start in 2 minutes" }
+          foreach ($i in 1..60) { if (-not (Test-Path $app)) { break }; Start-Sleep -Seconds 1 }
           Start-Sleep -Seconds 3
           if (Get-Process caramel -ErrorAction SilentlyContinue) { throw "Caramel still running after uninstall" }
           if (Test-Path $app) { throw "caramel.exe still there after uninstall" }

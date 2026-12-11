@@ -49,12 +49,14 @@ pub fn render_windows_run_command(
     config_path: Option<&Path>,
     port: Option<u16>,
 ) -> String {
+    use std::fmt::Write as _;
     let mut line = format!("\"{}\" --tray", executable.display());
+    // Writing into a String cannot fail.
     if let Some(cfg) = config_path {
-        line.push_str(&format!(" --config \"{}\"", cfg.display()));
+        let _ = write!(line, " --config \"{}\"", cfg.display());
     }
     if let Some(port) = port {
-        line.push_str(&format!(" --port {port}"));
+        let _ = write!(line, " --port {port}");
     }
     line
 }
@@ -230,13 +232,25 @@ mod windows_run {
             .output()
     }
 
+    /// Run `reg.exe` and turn a refusal into an error carrying its message.
+    fn reg_change(args: &[&str]) -> Result<(), AutostartError> {
+        let out = reg(args)?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(AutostartError::Registry(
+                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            ))
+        }
+    }
+
     pub(super) fn is_enabled() -> bool {
         reg(&["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE])
             .is_ok_and(|out| out.status.success())
     }
 
     pub(super) fn enable(command_line: &str) -> Result<(), AutostartError> {
-        let out = reg(&[
+        reg_change(&[
             "add",
             WINDOWS_RUN_KEY,
             "/v",
@@ -246,28 +260,14 @@ mod windows_run {
             "/d",
             command_line,
             "/f",
-        ])?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(AutostartError::Registry(
-                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ))
-        }
+        ])
     }
 
     pub(super) fn disable() -> Result<(), AutostartError> {
         if !is_enabled() {
             return Ok(());
         }
-        let out = reg(&["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/f"])?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(AutostartError::Registry(
-                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ))
-        }
+        reg_change(&["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/f"])
     }
 }
 

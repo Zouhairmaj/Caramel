@@ -119,7 +119,9 @@
         }
 
         Write-Host 'Installing...'
-        $p = Start-Process -FilePath $setupPath -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
+        # Not -Wait: it waits for every process the installer starts, Caramel included.
+        $p = Start-Process -FilePath $setupPath -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+        $p.WaitForExit()
         if ($p.ExitCode -ne 0) {
             Write-Host "The installer stopped with code $($p.ExitCode)." -ForegroundColor Red
             return

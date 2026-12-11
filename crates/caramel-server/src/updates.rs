@@ -216,7 +216,8 @@ pub struct Asset {
 pub enum Target {
     /// Caramel.app on macOS: only releases that carry the Mac zip and its checksum.
     MacApp,
-    /// The Windows app: only releases that carry the Windows installer, shown with a link.
+    /// The installed Windows app: only releases that carry the Windows installer, shown with
+    /// a link.
     WindowsApp,
     /// Anything else (a bare binary): any newer release, shown with a link.
     Notify,

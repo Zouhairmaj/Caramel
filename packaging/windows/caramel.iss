@@ -9,7 +9,9 @@
 ;   the library (database, artwork, logs) lives in %LOCALAPPDATA%\Caramel (src/windows_app.rs)
 ;   and is kept when Caramel is uninstalled;
 ; - a Start menu shortcut, and « Start Caramel when I sign in » (the per-user Run value
-;   "Caramel", the same one as the « Start with Windows » switch of the panel, src/autostart.rs);
+;   "Caramel", the same one as the « Start with Windows » switch of the panel, src/autostart.rs).
+;   Only a first install writes it, so an upgrade keeps what the person chose in the panel;
+;   uninstalling always removes it;
 ; - Caramel starts at the end, also in silent mode (/VERYSILENT, used by
 ;   `irm https://caramel.video/install | iex`): an older Caramel still running is closed first.
 ;
@@ -77,23 +79,48 @@ Name: "{autoprograms}\Caramel"; Filename: "{app}\caramel.exe"
 Name: "{autodesktop}\Caramel"; Filename: "{app}\caramel.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
-  ValueName: "Caramel"; ValueData: """{app}\caramel.exe"" --tray"; Flags: uninsdeletevalue; \
-  Tasks: startup
+; First install only (see the top of this file); removed on uninstall by [Code].
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Caramel"; ValueData: """{app}\caramel.exe"" --tray"; Tasks: startup; Check: IsFirstInstall
 
 [Run]
 ; No skipifsilent: the one-line install (silent) starts Caramel too.
 Filename: "{app}\caramel.exe"; Description: "Start Caramel"; Flags: nowait postinstall
 
 [UninstallRun]
-; Stop Caramel before its files are removed (only this user's processes can be stopped).
-Filename: "{sys}\taskkill.exe"; Parameters: "/IM caramel.exe /F"; Flags: runhidden; \
-  RunOnceId: "StopCaramel"
+; Stop this Caramel before its files are removed: only the caramel.exe of {app}, never
+; another copy (a build from source, for instance).
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-Process caramel -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{code:InstalledExeForPowerShell}' } | Stop-Process -Force"""; Flags: runhidden waituntilterminated; RunOnceId: "StopCaramel"
 
 [Code]
 const
   // WebView2 runtime client id (Microsoft's documented detection key).
   WebView2Client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  // Where Windows lists this per-user install (AppId + "_is1").
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6300B34A-B459-4F1F-8808-53AB57268036}_is1';
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+
+var
+  FirstInstall: Boolean;
+
+// Set in InitializeSetup, before anything is written: Caramel was not installed for this user.
+function IsFirstInstall(): Boolean;
+begin
+  Result := FirstInstall;
+end;
+
+// {app}\caramel.exe inside a single-quoted PowerShell string (a ' is doubled).
+function InstalledExeForPowerShell(Param: String): String;
+begin
+  Result := ExpandConstant('{app}\caramel.exe');
+  StringChangeEx(Result, '''', '''''', True);
+end;
+
+// The Run value goes with Caramel, whoever wrote it (installer or the panel's switch).
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RegDeleteValue(HKCU, RunKey, 'Caramel');
+end;
 
 function WebView2Version(RootKey: Integer; SubKey: String): String;
 begin
@@ -110,7 +137,8 @@ var
   ErrorCode: Integer;
 begin
   Result := True;
-  Version := WebView2Version(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\');
+  FirstInstall := not RegKeyExists(HKCU, UninstallKey);
+  Version :=WebView2Version(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\');
   if (Version = '') or (Version = '0.0.0.0') then
     Version := WebView2Version(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\');
   if ((Version = '') or (Version = '0.0.0.0')) and not WizardSilent() then
