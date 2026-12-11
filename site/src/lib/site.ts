@@ -35,8 +35,7 @@ export const INSTALL_TARGETS: InstallTarget[] = [
     label: "Windows",
     prompt: "PS>",
     command: "irm https://caramel.video/install | iex",
-    note: "Paste it in PowerShell. Caramel then lives in the notification area, next to the clock.",
-    comingSoon: "The Windows version is coming soon. This line will install it as soon as it is published.",
+    note: "Paste it in PowerShell. Windows 10 or 11, 64-bit, installed for your account only. In beta: until a stable release has Windows, it installs the newest beta. Caramel then lives in the notification area, next to the clock.",
   },
   {
     id: "linux",

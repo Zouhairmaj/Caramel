@@ -58,7 +58,7 @@ export const DOCS: DocSection[] = [
         nav: "Overview",
         title: "Install Caramel: pick your machine · Caramel docs",
         description:
-          "Where Caramel runs and how to install it: macOS in one line, Synology NAS from Package Center, Linux and Docker in beta, from source. Windows coming soon.",
+          "Where Caramel runs and how to install it: macOS in one line, Synology NAS from Package Center, Windows, Linux and Docker in beta, or from source.",
       },
       {
         path: "/docs/install/macos",
