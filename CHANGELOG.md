@@ -3,6 +3,32 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.4.0 Beta 4 — 2026-12-11 — A steadier Mac menu, a security update, and release files you can verify
+
+The fourth 0.4 beta: the Mac menu keeps working when a drive is unplugged, a library Caramel relies on gets a security fix, and every release now comes with checksums, a list of what is inside and the licenses of the code it uses.
+
+### New
+
+- Every release now also includes `SHA256SUMS` (a checksum of each file), an SBOM listing every Rust crate inside the server, and `THIRD_PARTY_LICENSES.md`. The .spk packages and the Mac app also get a GitHub build attestation: `gh attestation verify <file> --repo Zouhairmaj/caramel` shows they were built by this repository's workflow from this release's commit. (#225)
+
+### Improved
+
+- Mac menu: "Check for Updates…" stays available when a library folder is missing; it only needs the internet. (#221)
+- Mac menu: "Retry" on the missing-folder card keeps the menu open, shows a small spinner while Caramel looks again, then "Still not found" if a folder is still missing. Once every folder is back, the card goes away by itself. (#221)
+
+### Fixed
+
+- Mac menu: an alert card whose sentence wraps onto two lines no longer loses its top border. (#221)
+
+### Security
+
+- serde_json updated to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, which affect how request bodies are read. (#222)
+
+### Good to know
+
+- The web player no longer bundles a GPL-3.0 polyfill for `requestVideoFrameCallback`: every current browser has it built in. Nothing changes on screen. (#225)
+- Building Caramel from source now needs Rust 1.99 or later.
+
 ## 0.4.0 Beta 3 — 2026-12-10 — Jellyfin apps find Caramel by themselves, Quick Connect, and a lighter touch on small NAS
 
 The third 0.4 beta: Jellyfin apps on your network list Caramel without typing an address, TVs sign in with a code, films show their chapters and preview thumbnails in those apps, and background work steps aside while you watch.
