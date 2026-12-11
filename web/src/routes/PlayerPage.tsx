@@ -613,7 +613,7 @@ export function PlayerPage() {
     <div
       ref={containerRef}
       onMouseMove={bumpHud}
-      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#141110] pt-[max(12px,env(safe-area-inset-top))] pr-[max(16px,env(safe-area-inset-right))] pb-[max(12px,env(safe-area-inset-bottom))] pl-[max(16px,env(safe-area-inset-left))] text-white select-none sm:p-8 md:p-10"
+      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#141110] pt-[max(12px,env(safe-area-inset-top))] pr-[max(16px,env(safe-area-inset-right))] pb-[max(12px,env(safe-area-inset-bottom))] pl-[max(16px,env(safe-area-inset-left))] text-white select-none sm:pt-[max(32px,env(safe-area-inset-top))] sm:pr-[max(32px,env(safe-area-inset-right))] sm:pb-[max(32px,env(safe-area-inset-bottom))] sm:pl-[max(32px,env(safe-area-inset-left))] md:pt-[max(40px,env(safe-area-inset-top))] md:pr-[max(40px,env(safe-area-inset-right))] md:pb-[max(40px,env(safe-area-inset-bottom))] md:pl-[max(40px,env(safe-area-inset-left))]"
     >
       {/* Video / Backdrop Surface */}
       {streamSource.url ? (
@@ -813,6 +813,7 @@ export function PlayerPage() {
             <button
               type="button"
               aria-label="Close Audio & Subtitles"
+              tabIndex={-1}
               onClick={() => setShowTracksPopover(false)}
               className="fixed inset-0 z-20 bg-black/45 sm:hidden"
             />
@@ -823,6 +824,8 @@ export function PlayerPage() {
             <div
               ref={setTracksPopoverEl}
               style={tracksMaxHeight ? { maxHeight: tracksMaxHeight } : undefined}
+              role="dialog"
+              aria-label="Audio & Subtitles"
               className="fixed inset-x-0 bottom-0 z-30 flex w-full flex-col rounded-t-[24px] border-t border-white/10 bg-[#1E1916]/96 pb-[env(safe-area-inset-bottom)] shadow-[0_-24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px] sm:absolute sm:right-0 sm:left-auto sm:w-[320px] sm:max-w-[calc(100vw-4rem)] sm:rounded-[18px] sm:border sm:bg-[#1E1916]/88 sm:pb-0 sm:shadow-[0_24px_64px_rgba(0,0,0,0.72)]"
             >
               <div className="flex shrink-0 flex-col px-4 pt-2 sm:hidden">

@@ -1,15 +1,13 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import { ArrowLeft, Search } from 'lucide-react';
-import { useMediaItem } from '@/api/queries';
 import { AccountMenu } from '@/components/AccountMenu';
 import { type BackFallback, useGoBack } from '@/lib/backNavigation';
 import { CaramelLogo } from '@/components/BrandMarks';
-import { NAV_ITEMS, activeNavTarget } from '@/lib/navigation';
+import { NAV_ITEMS, activeNavTarget, useCurrentMedia } from '@/lib/navigation';
 
 interface NavbarProps {
   onOpenSearch: () => void;
 }
-
 
 /** Where Back goes when we don't know where the user came from (fresh tab, shared link). */
 function logicalParent(pathname: string, mediaType: string | undefined): BackFallback {
@@ -30,9 +28,8 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
     pathname.startsWith('/media/') ||
     pathname.startsWith('/collections/') ||
     pathname.startsWith('/categories/');
-  const mediaId = pathname.startsWith('/media/') ? pathname.split('/')[2] : '';
   // Already cached by the page itself: only picks Movies vs Series as the fallback.
-  const { data: media } = useMediaItem(mediaId, mediaId !== '');
+  const media = useCurrentMedia(pathname);
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-[max(12px,env(safe-area-inset-top))] z-40 md:top-6">
