@@ -3,6 +3,31 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.4.0 Beta 6 — 2026-12-11 — Caramel for Windows
+
+The sixth 0.4 beta: Caramel now has a Windows installer, installed in one line from PowerShell, and this release fixes what the beta.5 review found in the Linux installer, Quick Connect and MKV files without an index.
+
+### New
+
+- Windows 10 (1809 or later) and Windows 11, 64-bit: in PowerShell, `irm https://caramel.video/install | iex` downloads the installer, checks it against its SHA-256 and installs Caramel for your account only, without administrator rights. Caramel runs in the notification area, starts again when you sign in, and keeps its library in `%LOCALAPPDATA%\Caramel`, which uninstalling (Settings › Apps) leaves in place. The installer, `Caramel-<version>-windows-x64-setup.exe`, is also attached to each release. While no stable release has a Windows installer, the line installs the newest beta. (#239)
+- Windows: the "Start with Windows" switch of the panel and the installer's "Start Caramel when I sign in" are now the same setting. (#239)
+
+### Improved
+
+- Mac menu: the "Folder not found" and update cards can be used from the keyboard. Arrow keys highlight the card and Return retries the missing folders, starts the update, or cancels a running one. (#240)
+- Quick Connect in the web app: after 5 wrong codes, the card unlocks as soon as the server allows a new try instead of after a fixed 10 minutes. Delete and Cut now clear a digit, and the account menu always reopens the Account settings. (#240)
+
+### Fixed
+
+- Linux installer: when the service cannot be enabled at boot, the installer now shows the error and the command to retry instead of saying Caramel will start with the machine. On the stable channel, an older stable release with a Linux download is preferred to a beta. (#240)
+- MKV files without an index (`Cues`): seeking follows the same video track as playback (the default track first), blocks that cannot be fully read are no longer taken for keyframes, and the estimated length of the film is no longer cut short. (#240)
+- Docker: rebuilding an older release no longer moves the `beta` or `latest` tags back to it. (#240)
+
+### Good to know
+
+- On Windows, Caramel shows new versions, but "Update" still opens the release page: the app does not install its own updates yet.
+- The Windows installer is not signed with a Microsoft certificate yet, so Windows may warn when you open it from a browser download. The PowerShell line is not affected.
+
 ## 0.4.0 Beta 5 — 2026-12-11 — Linux and Docker installs, Quick Connect from the web app
 
 The fifth 0.4 beta: Caramel now installs on Linux in one line and ships as a Docker image, a TV app can be signed in by typing its code in the Caramel web app, and playback stays steady when a film has several versions or no index.
