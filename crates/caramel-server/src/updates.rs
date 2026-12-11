@@ -164,7 +164,10 @@ pub fn set_beta_updates(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
     // Written to a temporary file then renamed over the old one: a failed write (full disk)
     // leaves the previous choice intact instead of an empty file read as "no choice".
     let target = data_dir.join(CHANNEL_FILENAME);
-    let tmp = data_dir.join(format!("{CHANNEL_FILENAME}.tmp-{}", std::process::id()));
+    // One name per write: Settings and the menu can save at the same moment.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = data_dir.join(format!("{CHANNEL_FILENAME}.tmp-{}-{n}", std::process::id()));
     let written = (|| {
         use std::io::Write as _;
         let mut file = std::fs::File::create(&tmp)?;
@@ -899,7 +902,7 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, [std::ffi::OsString::from(CHANNEL_FILENAME)]);
-        // A failed write keeps the previous choice (here: the target is not writable as a file).
+        // A write that cannot replace the file reports the error (here the target is a folder).
         let blocked = tmp.path().join("blocked");
         std::fs::create_dir_all(blocked.join(CHANNEL_FILENAME)).unwrap();
         assert!(set_beta_updates(&blocked, true).is_err());

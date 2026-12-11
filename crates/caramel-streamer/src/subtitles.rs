@@ -267,19 +267,30 @@ fn decode_vtt_char_refs(text: &str) -> String {
                 "lrm" => Some('\u{200e}'),
                 "rlm" => Some('\u{200f}'),
                 _ => {
+                    // Digits only: `parse` would also take a leading `+`.
                     let code = if let Some(hex) =
                         name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
                     {
-                        u32::from_str_radix(hex, 16).ok()
+                        hex.bytes()
+                            .all(|b| b.is_ascii_hexdigit())
+                            .then(|| u32::from_str_radix(hex, 16).ok())
+                            .flatten()
                     } else {
-                        name.strip_prefix('#')
-                            .and_then(|dec| dec.parse::<u32>().ok())
+                        name.strip_prefix('#').and_then(|dec| {
+                            dec.bytes()
+                                .all(|b| b.is_ascii_digit())
+                                .then(|| dec.parse::<u32>().ok())
+                                .flatten()
+                        })
                     };
-                    code.and_then(char::from_u32).map(|c| match c {
-                        '<' => VTT_LT,
-                        '>' => VTT_GT,
-                        c => c,
-                    })
+                    // No control characters (`&#0;`…) in cue text.
+                    code.and_then(char::from_u32)
+                        .filter(|c| !c.is_control())
+                        .map(|c| match c {
+                            '<' => VTT_LT,
+                            '>' => VTT_GT,
+                            c => c,
+                        })
                 }
             };
             ch.map(|c| (c, end + 1))
@@ -343,8 +354,10 @@ fn decode_text(format: TextFormat, data: &[u8]) -> Option<String> {
             let len = usize::from(u16::from_be_bytes([*data.first()?, *data.get(1)?]));
             decode_utf(data.get(2..2 + len)?)
         }
-        TextFormat::Wvtt => wvtt_payload(data)?,
-        TextFormat::Srt | TextFormat::WebVtt => decode_utf(data),
+        // WebVTT cue text (MKV `S_TEXT/WEBVTT`, MP4 `wvtt`) carries character references.
+        TextFormat::Wvtt => decode_vtt_char_refs(&wvtt_payload(data)?),
+        TextFormat::WebVtt => decode_vtt_char_refs(&decode_utf(data)),
+        TextFormat::Srt => decode_utf(data),
         TextFormat::Ass => ass_text(&decode_utf(data)),
     };
     let text = sanitize(&raw.replace("\r\n", "\n").replace('\r', "\n"));
@@ -441,6 +454,15 @@ fn ass_text(event: &str) -> String {
     out.replace("\\N", "\n")
         .replace("\\n", "\n")
         .replace("\\h", " ")
+}
+
+/// Cue text as plain text for formats with no character references (SRT): reverses the
+/// only three references [`sanitize`] writes. The allowed `<i>`/`<b>`/`<u>` tags stay.
+#[must_use]
+pub fn cue_text_without_references(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 /// Keeps `<i>`, `<b>`, `<u>` (and their closing tags); escapes every other `<`, `>` and `&`.
@@ -1237,6 +1259,12 @@ mod tests {
         assert_eq!(
             cues[0].text,
             "Tom &amp; Jerry &lt;i&gt; &amp; &lt;b&gt; <i>x</i> &amp;bogus; &amp; y"
+        );
+        let odd = parse_srt_or_vtt("WEBVTT\n\n00:01.000 --> 00:02.000\na&#0;b &#+38;\n");
+        assert_eq!(odd[0].text, "a&amp;#0;b &amp;#+38;");
+        assert_eq!(
+            cue_text_without_references(&cues[0].text),
+            "Tom & Jerry <i> & <b> <i>x</i> &bogus; & y"
         );
         // SRT has no character references: `&amp;` there is literal text.
         let srt = "1\n00:00:01,000 --> 00:00:02,000\nTom &amp; Jerry\n";

@@ -911,7 +911,7 @@ fn write_subtitle_file(cues: &[caramel_streamer::SubtitleCue], format: SubtitleF
             if format == SubtitleFormat::Srt {
                 // Cue text is stored escaped for HTML and WebVTT (`&amp;`, `&lt;`, `&gt;`);
                 // SRT has no character references, so players would show them as written.
-                out.push_str(&unescape_cue_text(line));
+                out.push_str(&caramel_streamer::cue_text_without_references(line));
             } else {
                 out.push_str(line);
             }
@@ -920,13 +920,6 @@ fn write_subtitle_file(cues: &[caramel_streamer::SubtitleCue], format: SubtitleF
         out.push('\n');
     }
     out
-}
-
-/// Reverses the only three references the subtitle reader writes into cue text.
-fn unescape_cue_text(line: &str) -> String {
-    line.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
 }
 
 async fn subtitle_impl(
