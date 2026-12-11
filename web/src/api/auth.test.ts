@@ -4,8 +4,8 @@ import type { SessionUser } from './types';
 
 const USER: SessionUser = {
   id: '6f1c',
-  username: 'zouhair',
-  display_name: 'zouhair',
+  username: 'owner',
+  display_name: 'owner',
   role: 'admin',
   created_at: '2026-12-01T00:00:00Z',
   updated_at: '2026-12-01T00:00:00Z',

@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 
 // « Install Caramel → » to the install guide. Replaces the command line on the
-// home page and the /alternative pages (choice of Zouhair, 10/12): the
+// home page and the /alternative pages): the
 // command and the OS tabs live in /docs/install.
 
 function Arrow() {

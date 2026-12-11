@@ -557,7 +557,7 @@ async fn argon2id_auth_and_users() {
     assert!(!db.has_any_user().await.expect("has_any_user false"));
 
     let admin = db
-        .create_user("Zouhair", "Zouhair", "super-secret-123", UserRole::Admin)
+        .create_user("Owner", "Owner", "super-secret-123", UserRole::Admin)
         .await
         .expect("create admin");
     assert_eq!(admin.role, UserRole::Admin);
@@ -565,7 +565,7 @@ async fn argon2id_auth_and_users() {
 
     // Case-insensitive username lookup
     let found = db
-        .get_user_by_username("zouhair")
+        .get_user_by_username("owner")
         .await
         .expect("get user")
         .expect("user exists");
@@ -573,14 +573,14 @@ async fn argon2id_auth_and_users() {
 
     // Duplicate username (case-insensitive) fails with Conflict
     let dup = db
-        .create_user("ZOUHAIR", "Dup", "another-pass", UserRole::Member)
+        .create_user("OWNER", "Dup", "another-pass", UserRole::Member)
         .await
         .expect_err("duplicate username should conflict");
     assert!(matches!(dup, CaramelError::Conflict(_)));
 
     // Authenticate valid & invalid passwords
     let (authed, epoch) = db
-        .authenticate_user("zouhair", "super-secret-123", ())
+        .authenticate_user("owner", "super-secret-123", ())
         .await
         .expect("auth valid")
         .expect("should authenticate");
@@ -588,7 +588,7 @@ async fn argon2id_auth_and_users() {
     assert_eq!(epoch, 0, "a new account starts at session epoch 0");
 
     assert!(
-        db.authenticate_user("zouhair", "wrong-password", ())
+        db.authenticate_user("owner", "wrong-password", ())
             .await
             .expect("auth invalid")
             .is_none()
@@ -1827,7 +1827,7 @@ async fn change_counters_follow_catalog_and_progress_writes() {
 #[tokio::test]
 async fn an_account_write_ends_even_when_nobody_waits_for_it() {
     let db = Database::connect_in_memory().await.expect("connect");
-    db.create_user("zouhair", "Zouhair", "password-123", UserRole::Admin)
+    db.create_user("owner", "Owner", "password-123", UserRole::Admin)
         .await
         .expect("admin");
     let user = db

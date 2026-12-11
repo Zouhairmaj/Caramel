@@ -174,7 +174,7 @@ async fn fixture() -> Fixture {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     let data_dir = TempDir::new().expect("data dir");
     let library_dir = TempDir::new().expect("library dir");
-    db.create_user("zouhair", "Zouhair", PASSWORD, UserRole::Admin)
+    db.create_user("owner", "Owner", PASSWORD, UserRole::Admin)
         .await
         .expect("admin");
     db.create_user("maman", "Maman", MEMBER_PASSWORD, UserRole::Member)
@@ -358,7 +358,7 @@ async fn web(
 #[tokio::test]
 async fn jellyfin_apps_carry_languages_to_the_next_episode() {
     let fx = fixture().await;
-    let token = jellyfin_sign_in(&fx.app, "zouhair", PASSWORD).await;
+    let token = jellyfin_sign_in(&fx.app, "owner", PASSWORD).await;
 
     // Nothing remembered: the file's own defaults.
     let source = playback_info(&fx.app, &token, fx.episodes[1]).await;
@@ -400,7 +400,7 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
 #[tokio::test]
 async fn web_player_reads_and_saves_languages_per_account() {
     let fx = fixture().await;
-    let admin = web_sign_in(&fx.app, "zouhair", PASSWORD).await;
+    let admin = web_sign_in(&fx.app, "owner", PASSWORD).await;
     let member = web_sign_in(&fx.app, "maman", MEMBER_PASSWORD).await;
     let ep1 = &fx.tracks[0];
     let ep2 = &fx.tracks[1];
@@ -489,7 +489,7 @@ async fn web_player_reads_and_saves_languages_per_account() {
 #[tokio::test]
 async fn hls_remux_keeps_the_remembered_audio_language() {
     let fx = fixture().await;
-    let token = jellyfin_sign_in(&fx.app, "zouhair", PASSWORD).await;
+    let token = jellyfin_sign_in(&fx.app, "owner", PASSWORD).await;
     let mut tracks = fx.tracks[1].clone();
     let file_id = tracks[0].media_file_id;
     tracks[0].codec = "hevc".to_owned();

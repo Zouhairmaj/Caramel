@@ -99,8 +99,8 @@ async fn jellyfin_get(app: &Router, uri: &str, token: &str) -> (StatusCode, Valu
 async fn setup() -> (Router, Uuid) {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     db.create_user(
-        "zouhair",
-        "Zouhair",
+        "owner",
+        "Owner",
         ADMIN_PASSWORD,
         caramel_core::UserRole::Admin,
     )
@@ -143,7 +143,7 @@ async fn setup() -> (Router, Uuid) {
 #[tokio::test]
 async fn admin_manages_accounts_and_members_cannot() {
     let (app, _) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
 
     // Create a member (default role), display name kept.
     let (status, body) = send(
@@ -197,7 +197,7 @@ async fn admin_manages_accounts_and_members_cannot() {
         .iter()
         .map(|u| u["username"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["zouhair", "maman"]);
+    assert_eq!(names, ["owner", "maman"]);
 
     // A member can browse but not administer.
     let member = token_for(&app, "maman", MEMBER_PASSWORD).await;
@@ -299,7 +299,7 @@ async fn library_is_private_without_a_session() {
 #[tokio::test]
 async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
     let (app, movie) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
     let (status, _) = send(
         &app,
         Method::POST,
@@ -333,7 +333,7 @@ async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(signed["User"]["Policy"]["IsAdministrator"], false);
     let member_jf = signed["AccessToken"].as_str().unwrap().to_owned();
-    let (_, admin_signed) = jellyfin_sign_in(&app, "zouhair", ADMIN_PASSWORD).await;
+    let (_, admin_signed) = jellyfin_sign_in(&app, "owner", ADMIN_PASSWORD).await;
     let admin_jf = admin_signed["AccessToken"].as_str().unwrap().to_owned();
 
     let item = movie.simple();
@@ -355,7 +355,7 @@ async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
 #[tokio::test]
 async fn password_changes_end_old_sessions() {
     let (app, _) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
     let (_, created) = send(
         &app,
         Method::POST,
@@ -427,13 +427,13 @@ async fn password_changes_end_old_sessions() {
 async fn repeated_wrong_passwords_are_slowed_down() {
     let (app, _) = setup().await;
     for _ in 0..caramel_server::login_limit::MAX_FAILURES {
-        let (status, _) = login(&app, "zouhair", "wrong-password").await;
+        let (status, _) = login(&app, "owner", "wrong-password").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
     // Even the right password is refused for a while, on the web and on Jellyfin.
-    let (status, body) = login(&app, "zouhair", ADMIN_PASSWORD).await;
+    let (status, body) = login(&app, "owner", ADMIN_PASSWORD).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    let (status, _) = jellyfin_sign_in(&app, "Zouhair", ADMIN_PASSWORD).await;
+    let (status, _) = jellyfin_sign_in(&app, "Owner", ADMIN_PASSWORD).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     // Other accounts are unaffected (requests in tests have no client IP).
     let (status, _) = login(&app, "someone", "whatever-password").await;
@@ -444,8 +444,8 @@ async fn repeated_wrong_passwords_are_slowed_down() {
 async fn sign_ins_get_a_quick_503_when_password_checks_are_saturated() {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     db.create_user(
-        "zouhair",
-        "Zouhair",
+        "owner",
+        "Owner",
         ADMIN_PASSWORD,
         caramel_core::UserRole::Admin,
     )
@@ -459,15 +459,15 @@ async fn sign_ins_get_a_quick_503_when_password_checks_are_saturated() {
     busy.password_checks.close();
     let busy_app = build_router(busy);
     for _ in 0..caramel_server::login_limit::MAX_FAILURES * 2 {
-        let (status, body) = login(&busy_app, "zouhair", "wrong-password").await;
+        let (status, body) = login(&busy_app, "owner", "wrong-password").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-        let (status, _) = jellyfin_sign_in(&busy_app, "zouhair", "wrong-password").await;
+        let (status, _) = jellyfin_sign_in(&busy_app, "owner", "wrong-password").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     // Refused attempts were never checked, so they do not count toward the lock
     // (the limiter is shared between both states).
-    let (status, body) = login(&build_router(state), "zouhair", ADMIN_PASSWORD).await;
+    let (status, body) = login(&build_router(state), "owner", ADMIN_PASSWORD).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 

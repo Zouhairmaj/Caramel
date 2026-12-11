@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Render the menu bar / system tray icons from the validated candy.
 
-Candy: assets/brand/caramel-candy-2048.png (Kite, Branding page, frame "08 · Icône par
-OS", validated by Zouhair on 9/12/2026). It is his drawing: only scaled and placed.
+Candy: assets/brand/caramel-candy-2048.png (Kite, Branding page, frame "08 · Icon per
+OS", approved on 2026-12-09). It is the reference drawing: only scaled and placed.
 - macOS: black template images, the candy silhouette with the C cut out (as the
   single-colour versions of the planche: the C is the light part of the drawing).
 - Windows: the candy itself, in colour.

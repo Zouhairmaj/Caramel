@@ -4,7 +4,7 @@ import bpy
 import bmesh
 from mathutils import Vector
 
-OUT_DIR = "/Users/zouhair/.gemini/antigravity/scratch/caramel-3d"
+OUT_DIR = os.environ.get("CARAMEL_ICON_OUT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"))
 os.makedirs(OUT_DIR, exist_ok=True)
 
 

@@ -64,7 +64,7 @@ struct Fixture {
 
 async fn fixture() -> Fixture {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
-    db.create_user("zouhair", "Zouhair", PASSWORD, UserRole::Admin)
+    db.create_user("owner", "Owner", PASSWORD, UserRole::Admin)
         .await
         .expect("admin");
     let member = db
@@ -117,7 +117,7 @@ async fn fixture() -> Fixture {
     .await
     .expect("credits");
     let app = build_router(AppState::for_tests(db.clone()));
-    let admin = token(&app, "zouhair").await;
+    let admin = token(&app, "owner").await;
     let member_token = token(&app, "maman").await;
     Fixture {
         app,
@@ -497,7 +497,7 @@ fn names(result: &Value) -> Vec<String> {
 async fn jellyfin_lists_follow_the_catalog_and_each_account_at_once() {
     let fx = fixture().await;
     let tv = jellyfin_token(&fx.app, "maman").await;
-    let other_tv = jellyfin_token(&fx.app, "zouhair").await;
+    let other_tv = jellyfin_token(&fx.app, "owner").await;
     let series = fx.series.simple();
     let movies = "/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName";
     let in_films = format!("/Items?ParentId={}&SortBy=SortName", fx.films.simple());

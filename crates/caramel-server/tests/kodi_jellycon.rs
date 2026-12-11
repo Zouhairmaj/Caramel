@@ -81,7 +81,7 @@ async fn jellycon_streams_with_the_play_session_id_of_playback_info() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let db = Database::connect_in_memory().await.unwrap();
-    db.create_user("zouhair", "Zouhair", "admin-password-1", UserRole::Admin)
+    db.create_user("owner", "Owner", "admin-password-1", UserRole::Admin)
         .await
         .unwrap();
     let library = db
@@ -103,7 +103,7 @@ async fn jellycon_streams_with_the_play_session_id_of_playback_info() {
                 r#"MediaBrowser Client="Kodi JellyCon", Device="Kodi", DeviceId="k1", Version="1.0""#,
             )
             .body(Body::from(
-                json!({"Username": "zouhair", "Pw": "admin-password-1"}).to_string(),
+                json!({"Username": "owner", "Pw": "admin-password-1"}).to_string(),
             ))
             .unwrap(),
     )

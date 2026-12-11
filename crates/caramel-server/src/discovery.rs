@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn answers_only_the_local_network() {
         for ip in [
-            "192.168.31.20",
+            "192.168.1.20",
             "10.0.0.5",
             "172.20.1.1",
             "169.254.3.4",
@@ -189,9 +189,9 @@ mod tests {
 
     #[test]
     fn answer_has_the_jellyfin_shape() {
-        let raw = answer("http://192.168.31.70:8098", "abc", "Caramel");
+        let raw = answer("http://192.168.1.70:8098", "abc", "Caramel");
         let v: Value = serde_json::from_slice(&raw).unwrap();
-        assert_eq!(v["Address"], "http://192.168.31.70:8098");
+        assert_eq!(v["Address"], "http://192.168.1.70:8098");
         assert_eq!(v["Id"], "abc");
         assert_eq!(v["Name"], "Caramel");
         assert!(v["EndpointAddress"].is_null());

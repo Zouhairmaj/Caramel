@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build every Caramel app icon from the validated candy (Kite, Branding page, frame
-"08 · Icône par OS" (icon per OS), validated by Zouhair on 2026-12-09).
+"08 · Icon per OS", approved on 2026-12-09).
 
 Source: assets/brand/caramel-candy-2048.png, the candy exactly as exported from Kite
-(2048 px, transparent). It is Zouhair's drawing: it is only scaled and placed, never
+(2048 px, transparent). It is the reference drawing: it is only scaled and placed, never
 retouched. Rules from the planche:
 - the candy box is 82 % of the plate (macOS, iOS, NAS); night plate #141110 by default;
 - Windows / Linux: the candy alone, no plate; at 16 px it is zoomed x1.18 so the C reads;

@@ -76,7 +76,7 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
     .unwrap();
 
     let db = Database::connect_in_memory().await.unwrap();
-    db.create_user("zouhair", "Zouhair", "admin-password-1", UserRole::Admin)
+    db.create_user("owner", "Owner", "admin-password-1", UserRole::Admin)
         .await
         .unwrap();
     let library = db
@@ -142,7 +142,7 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
         Method::POST,
         "/api/v1/auth/login",
         None,
-        Some(json!({ "username": "zouhair", "password": "admin-password-1" })),
+        Some(json!({ "username": "owner", "password": "admin-password-1" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -189,7 +189,7 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
                 r#"MediaBrowser Client="Infuse", Device="Apple TV", DeviceId="tv1", Version="8.0""#,
             )
             .body(Body::from(
-                json!({"Username": "zouhair", "Pw": "admin-password-1"}).to_string(),
+                json!({"Username": "owner", "Pw": "admin-password-1"}).to_string(),
             ))
             .unwrap(),
     )

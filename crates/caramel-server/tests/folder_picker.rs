@@ -106,7 +106,7 @@ async fn local_only_during_onboarding_then_admin_only() {
         (None, "localhost:8096"),
         (Some("192.168.1.20:5000"), "192.168.1.10:8096"),
         (Some("192.168.1.20:5000"), "localhost:8096"),
-        (Some("127.0.0.1:5000"), "zounas.tail1234.ts.net"),
+        (Some("127.0.0.1:5000"), "nas.tail1234.ts.net"),
     ] {
         let (status, _) = get_from(&app, &uri_for(dir.path()), peer, host).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{peer:?} {host}");
@@ -216,7 +216,7 @@ async fn native_dialog_only_for_this_computer() {
     // Admin from another device on the LAN, or through a proxy with a public host name.
     for (peer, host) in [
         ("192.168.1.20:5000", "192.168.1.10:8096"),
-        ("127.0.0.1:5000", "zounas.tail1234.ts.net"),
+        ("127.0.0.1:5000", "nas.tail1234.ts.net"),
     ] {
         let (status, body) = call(Method::GET, peer, host, Some(admin.clone())).await;
         assert_eq!(status, StatusCode::OK);
@@ -234,7 +234,7 @@ async fn onboarding_only_from_home_network() {
 
     let db = Database::connect_in_memory().await.unwrap();
     let app = build_router(AppState::for_tests(db));
-    let body = json!({ "username": "zouhair", "password": "admin-password-1" }).to_string();
+    let body = json!({ "username": "owner", "password": "admin-password-1" }).to_string();
     let post = |peer: &'static str, forwarded: bool| {
         let app = app.clone();
         let body = body.clone();
@@ -258,5 +258,5 @@ async fn onboarding_only_from_home_network() {
     // Tailscale Funnel / reverse proxy: loopback peer carrying a remote visitor.
     assert_eq!(post("127.0.0.1:5000", true).await, StatusCode::FORBIDDEN);
     // A phone or PC at home.
-    assert_eq!(post("192.168.31.20:5000", false).await, StatusCode::CREATED);
+    assert_eq!(post("192.168.1.20:5000", false).await, StatusCode::CREATED);
 }

@@ -26,7 +26,7 @@ import { GITHUB_URL } from "../lib/site";
 // Synology Developer Guide › Privilege Config), routes/filesystem.rs (« Caramel is not
 // allowed to open this folder ») and the SynoCommunity permissions guide for the DSM 7
 // labels (Control Panel › Shared Folder › Edit › Permissions › System internal user).
-// Checked on ZouNAS (10/12): the system user « Caramel » is listed with Read only on a
+// Checked on a DS223j (DSM 7.2): the system user « Caramel » is listed with Read only on a
 // shared folder. Caramel writes its caches in its own folder: Read only is enough.
 
 const PATH = "/docs/install/synology";
