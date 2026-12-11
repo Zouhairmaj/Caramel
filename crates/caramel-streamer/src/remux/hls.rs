@@ -750,10 +750,13 @@ impl HlsSession {
         out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
         let audio_group_attr = if include_night_rendition {
             let night_uri = append_query_to_uri(&variant_uri, "night=1");
-            let label = night_mode_label.unwrap_or("Audio — Mode Nuit (2.0)");
+            // Both values come from the media file (track language): they must stay inside
+            // their quoted attribute, whatever the file says.
+            let label =
+                quoted_attribute_text(night_mode_label.unwrap_or("Audio — Mode Nuit (2.0)"));
             let lang_attr = night_mode_language
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("und"))
+                .filter(|s| !s.eq_ignore_ascii_case("und") && is_language_tag(s))
                 .map(|l| format!(",LANGUAGE=\"{l}\""))
                 .unwrap_or_default();
             out.push_str(
@@ -1489,9 +1492,60 @@ fn build_bytes_response(
     response
 }
 
+/// Text safe inside an HLS quoted-string attribute (RFC 8216 §4.2: no `"`, CR or LF):
+/// a double quote becomes a single one, control characters are dropped.
+fn quoted_attribute_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '"' { '\'' } else { c })
+        .collect()
+}
+
+/// A plausible language tag (`fr`, `fre`, `pt-BR`, `zh-Hant-TW`): ASCII letters and digits in
+/// `-`-separated subtags of 1 to 8 characters, 35 characters at most (RFC 5646 §4.4.1).
+fn is_language_tag(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 35
+        && value.split('-').all(|part| {
+            (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_attribute_text_cannot_leave_its_quotes_or_its_line() {
+        let hostile = "fre\"\r\n#EXT-X-CONTENT-STEERING:SERVER-URI=\"https://evil.example/\"";
+        let safe = quoted_attribute_text(hostile);
+        assert!(!safe.contains('"') && !safe.contains('\n') && !safe.contains('\r'));
+        assert_eq!(
+            quoted_attribute_text("FRE — Mode Nuit (2.0)"),
+            "FRE — Mode Nuit (2.0)"
+        );
+    }
+
+    #[test]
+    fn language_tags_are_letters_digits_and_hyphens_only() {
+        for ok in ["fr", "fre", "pt-BR", "zh-Hant-TW", "es-419"] {
+            assert!(is_language_tag(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "fr\"",
+            "fr\nX",
+            "fr,URI=x",
+            "-fr",
+            "fr-",
+            "abcdefghi",
+            "fr fr",
+        ] {
+            assert!(!is_language_tag(bad), "{bad:?}");
+        }
+        assert!(!is_language_tag(&"a-".repeat(20)));
+    }
 
     #[test]
     fn groups_cues_into_target_duration_segments() {

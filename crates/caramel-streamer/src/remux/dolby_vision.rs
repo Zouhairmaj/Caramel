@@ -541,12 +541,162 @@ fn has_cmv40(rpu: &DoviRpu) -> bool {
         .is_some_and(|dm| dm.cmv40_metadata.is_some())
 }
 
+/// Largest `num_pivots_minus2` of a reshaping curve: a curve has at most 9 pivots (8 pieces).
+const MAX_RPU_NUM_PIVOTS_MINUS2: u64 = 7;
+
+/// What [`check_rpu_pivot_counts`] found before the `dolby_vision` crate parses an RPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RpuPivotCheck {
+    /// Not an RPU the crate reads a mapping from (wrong start bytes, prefix or type, or
+    /// `use_prev_vdr_rpu_flag`): it rejects or handles it without the pivot allocation.
+    NoMapping,
+    /// The three curves were read and each declares a count the format allows.
+    Counts([u64; 3]),
+    /// Anything else: a count over the maximum, a field coded on more bits than any real
+    /// RPU uses, or data that ends before the counts.
+    Refused,
+}
+
+/// Why [`RpuBits`] stopped: both are a refusal for the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RpuBitsError {
+    EndOfData,
+    /// An Exp-Golomb code with more than 32 leading zero bits. No RPU field is that large,
+    /// and past such a code this reader and the crate's would no longer agree on positions.
+    OversizedCode,
+}
+
+/// MSB-first bit reader over an RPU payload, for [`check_rpu_pivot_counts`] only.
+struct RpuBits<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl RpuBits<'_> {
+    fn bit(&mut self) -> Result<bool, RpuBitsError> {
+        let byte = *self.data.get(self.pos / 8).ok_or(RpuBitsError::EndOfData)?;
+        let bit = (byte >> (7 - self.pos % 8)) & 1 == 1;
+        self.pos += 1;
+        Ok(bit)
+    }
+
+    fn bits(&mut self, count: u32) -> Result<u64, RpuBitsError> {
+        let mut value = 0u64;
+        for _ in 0..count {
+            value = (value << 1) | u64::from(self.bit()?);
+        }
+        Ok(value)
+    }
+
+    fn skip(&mut self, count: u64) -> Result<(), RpuBitsError> {
+        let total_bits = (self.data.len() as u64).saturating_mul(8);
+        let end = (self.pos as u64)
+            .checked_add(count)
+            .filter(|end| *end <= total_bits)
+            .ok_or(RpuBitsError::EndOfData)?;
+        self.pos = usize::try_from(end).map_err(|_| RpuBitsError::EndOfData)?;
+        Ok(())
+    }
+
+    /// Unsigned Exp-Golomb, at most 32 leading zero bits (values below 2^33).
+    fn ue(&mut self) -> Result<u64, RpuBitsError> {
+        let mut zeros = 0u32;
+        while !self.bit()? {
+            zeros += 1;
+            if zeros > 32 {
+                return Err(RpuBitsError::OversizedCode);
+            }
+        }
+        Ok((1u64 << zeros) - 1 + self.bits(zeros)?)
+    }
+}
+
+/// Reads `num_pivots_minus2` of the three reshaping curves of an `UNSPEC62` RPU NALU, field
+/// by field the way `dolby_vision` 3.4.0 does (`RpuDataHeader::parse`, then the start of
+/// `RpuDataMapping::parse`), and refuses everything that is not plainly a well-formed start
+/// of RPU: the crate allocates its pivot table from the count it reads there.
+fn check_rpu_pivot_counts(nalu: &[u8]) -> RpuPivotCheck {
+    let Ok(trimmed) = DoviRpu::validated_trimmed_data(nalu) else {
+        return RpuPivotCheck::NoMapping;
+    };
+    let payload = dolby_vision::utils::clear_start_code_emulation_prevention_3_byte(trimmed);
+    let mut r = RpuBits {
+        data: &payload,
+        pos: 0,
+    };
+    let bl_bit_depth = match rpu_seek_first_pivot_count(&mut r) {
+        Ok(Some(depth)) => depth,
+        Ok(None) => return RpuPivotCheck::NoMapping,
+        Err(_) => return RpuPivotCheck::Refused,
+    };
+
+    let mut counts = [0u64; 3];
+    for count in &mut counts {
+        let read = r.ue().ok().filter(|c| *c <= MAX_RPU_NUM_PIVOTS_MINUS2);
+        let Some(value) = read else {
+            return RpuPivotCheck::Refused;
+        };
+        *count = value;
+        if r.skip((value + 2).saturating_mul(bl_bit_depth)).is_err() {
+            return RpuPivotCheck::Refused;
+        }
+    }
+    RpuPivotCheck::Counts(counts)
+}
+
+/// Moves `r` from the start of an RPU payload (prefix byte included) to the first curve's
+/// `num_pivots_minus2`, and returns the base layer bit depth (the width of each pivot).
+/// `Ok(None)`: the crate reads no mapping from this payload (see [`RpuPivotCheck::NoMapping`]).
+fn rpu_seek_first_pivot_count(r: &mut RpuBits) -> Result<Option<u64>, RpuBitsError> {
+    // rpu_nal_prefix, then rpu_data_header(): the crate stops at once on other values.
+    if r.bits(8)? != 25 || r.bits(6)? != 2 {
+        return Ok(None);
+    }
+    let rpu_format = r.bits(11)?;
+    r.skip(8)?; // vdr_rpu_profile, vdr_rpu_level
+    let mut bl_bit_depth = 8u64;
+    if r.bit()? {
+        // vdr_seq_info_present_flag
+        r.skip(1)?; // chroma_resampling_explicit_filter_flag
+        if r.bits(2)? == 0 {
+            r.ue()?; // coefficient_log2_denom
+        }
+        r.skip(3)?; // vdr_rpu_normalized_idc, bl_video_full_range_flag
+        if rpu_format & 0x700 == 0 {
+            bl_bit_depth = r.ue()? + 8;
+            r.ue()?; // el_bit_depth_minus8 (and ext_mapping_idc)
+            r.ue()?; // vdr_bit_depth_minus8
+            r.skip(6)?; // resampling flags, reserved bits, disable_residual_flag
+        }
+    }
+    r.skip(1)?; // vdr_dm_metadata_present_flag
+    if r.bit()? {
+        // use_prev_vdr_rpu_flag: no mapping in this RPU.
+        return Ok(None);
+    }
+    // rpu_data_mapping(): vdr_rpu_id, mapping_color_space, mapping_chroma_format_idc.
+    r.ue()?;
+    r.ue()?;
+    r.ue()?;
+    Ok(Some(bl_bit_depth))
+}
+
 /// Parses an HEVC `UNSPEC62` NALU and applies the requested [`DvSanitizeConfig`] transformations
 /// (Profile 7 → 8.1 conversion, L5 offset zeroing, CMv4.0 → CMv2.9 downgrade).
 ///
 /// Returns `Ok(Some(rewritten_nalu))` when the RPU was modified, or `Ok(None)` when the RPU
 /// already satisfies the config and can be copied bit-for-bit untouched.
 fn sanitize_rpu_nalu(nalu: &[u8], config: DvSanitizeConfig) -> CaramelResult<Option<Vec<u8>>> {
+    // `dolby_vision` 3.4.0 allocates the pivot table straight from the count written in the
+    // file, before reading a single pivot: a few bytes can ask for gigabytes, and a refused
+    // allocation aborts the whole server. Read the counts ourselves first.
+    if check_rpu_pivot_counts(nalu) == RpuPivotCheck::Refused {
+        return Err(CaramelError::Validation(
+            "Dolby Vision RPU is malformed or declares more pivots than the format allows"
+                .to_owned(),
+        ));
+    }
+
     let mut rpu = DoviRpu::parse_unspec62_nalu(nalu).map_err(|err| {
         CaramelError::Validation(format!("failed to parse Dolby Vision RPU: {err}"))
     })?;
@@ -625,6 +775,156 @@ mod tests {
         assert_eq!(rpu.dovi_profile, 8);
         rpu.write_hevc_unspec62_nalu()
             .expect("write_hevc_unspec62_nalu must succeed")
+    }
+
+    #[test]
+    fn reads_the_same_pivot_counts_as_the_dolby_vision_crate() {
+        for nalu in [build_p7_rpu_nalu(), build_p81_rpu_nalu()] {
+            let rpu = DoviRpu::parse_unspec62_nalu(&nalu).unwrap();
+            let mapping = rpu.rpu_data_mapping.as_ref().unwrap();
+            let expected: Vec<u64> = mapping
+                .curves
+                .iter()
+                .map(|curve| curve.num_pivots_minus2)
+                .collect();
+            let RpuPivotCheck::Counts(counts) = check_rpu_pivot_counts(&nalu) else {
+                panic!(
+                    "a valid RPU must be read: {:?}",
+                    check_rpu_pivot_counts(&nalu)
+                );
+            };
+            assert_eq!(counts.to_vec(), expected);
+        }
+        // Not an RPU at all: left to the crate, which rejects it without allocating.
+        assert_eq!(check_rpu_pivot_counts(&[0u8; 32]), RpuPivotCheck::NoMapping);
+    }
+
+    /// Bit position of each `ue` field between the header flags and the first pivot count of
+    /// the valid profile 8.1 RPU, and the payload they are in (emulation bytes removed).
+    fn p81_payload_and_first_count_position() -> (Vec<u8>, usize) {
+        let valid = build_p81_rpu_nalu();
+        let trimmed = DoviRpu::validated_trimmed_data(&valid).unwrap();
+        let payload = dolby_vision::utils::clear_start_code_emulation_prevention_3_byte(trimmed);
+        let mut r = RpuBits {
+            data: &payload,
+            pos: 0,
+        };
+        rpu_seek_first_pivot_count(&mut r).unwrap().unwrap();
+        let pos = r.pos;
+        (payload, pos)
+    }
+
+    /// `payload` with the Exp-Golomb code starting at bit `at` replaced by `code`, as a NALU.
+    fn nalu_with_code_replaced(payload: &[u8], at: usize, code: &[bool]) -> Vec<u8> {
+        let bit = |i: usize| (payload[i / 8] >> (7 - i % 8)) & 1 == 1;
+        // Length of the code being replaced: leading zeros, the one, as many suffix bits.
+        let zeros = (at..).take_while(|i| !bit(*i)).count();
+        let old_len = 2 * zeros + 1;
+        let mut bits: Vec<bool> = (0..at).map(bit).collect();
+        bits.extend_from_slice(code);
+        bits.extend((at + old_len..payload.len() * 8).map(bit));
+        let mut out = vec![0u8; bits.len().div_ceil(8)];
+        for (i, _) in bits.iter().enumerate().filter(|(_, set)| **set) {
+            out[i / 8] |= 1 << (7 - i % 8);
+        }
+        dolby_vision::utils::add_start_code_emulation_prevention_3_byte(&mut out);
+        let mut nalu = vec![0x7C, 0x01];
+        nalu.extend_from_slice(&out);
+        nalu
+    }
+
+    /// Exp-Golomb code of `value`.
+    fn ue_code(value: u128) -> Vec<bool> {
+        let v = value + 1;
+        let len = 128 - v.leading_zeros() as usize;
+        let mut code = vec![false; len - 1];
+        code.extend((0..len).rev().map(|i| (v >> i) & 1 == 1));
+        code
+    }
+
+    fn assert_refused(nalu: &[u8]) {
+        assert_eq!(check_rpu_pivot_counts(nalu), RpuPivotCheck::Refused);
+        let err = sanitize_rpu_nalu(
+            nalu,
+            DvSanitizeConfig {
+                mode: DvTransformMode::Profile7To81,
+                ..DvSanitizeConfig::default()
+            },
+        )
+        .expect_err("the hostile RPU must be refused before the crate parses it");
+        assert!(matches!(err, CaramelError::Validation(_)), "{err}");
+    }
+
+    #[test]
+    fn refuses_an_rpu_whose_pivot_count_asks_for_gigabytes() {
+        let (payload, count_at) = p81_payload_and_first_count_position();
+        // Just over the maximum, then counts that would make the crate allocate gigabytes.
+        for count in [8u128, (1 << 28) - 1, (1 << 31) - 1, (1 << 40) - 1] {
+            assert_refused(&nalu_with_code_replaced(
+                &payload,
+                count_at,
+                &ue_code(count),
+            ));
+        }
+    }
+
+    #[test]
+    fn refuses_an_rpu_that_hides_its_pivot_count_behind_an_oversized_field() {
+        // The crate accepts Exp-Golomb codes of up to 64 leading zeros and only validates the
+        // low byte of some fields: a field coded that long, which shifts every position after
+        // it, must not get a huge count past the check.
+        let (payload, count_at) = p81_payload_and_first_count_position();
+        let with_huge_count = {
+            let nalu = nalu_with_code_replaced(&payload, count_at, &ue_code((1 << 28) - 1));
+            let trimmed = DoviRpu::validated_trimmed_data(&nalu).unwrap();
+            dolby_vision::utils::clear_start_code_emulation_prevention_3_byte(trimmed)
+        };
+
+        // The `ue` fields before the count, in order: positions found by reading them again.
+        let mut r = RpuBits {
+            data: &with_huge_count,
+            pos: 8 + 6 + 11 + 8,
+        };
+        assert!(r.bit().unwrap(), "fixture has vdr_seq_info");
+        r.skip(1).unwrap();
+        assert_eq!(
+            r.bits(2).unwrap(),
+            0,
+            "fixture codes coefficient_log2_denom"
+        );
+        let mut field_positions = vec![r.pos]; // coefficient_log2_denom
+        r.ue().unwrap();
+        r.skip(3).unwrap();
+        for _ in 0..3 {
+            field_positions.push(r.pos); // bl, el, vdr bit depths
+            r.ue().unwrap();
+        }
+        r.skip(6 + 1 + 1).unwrap();
+        for _ in 0..3 {
+            field_positions.push(r.pos); // vdr_rpu_id, color space, chroma format
+            r.ue().unwrap();
+        }
+        assert_eq!(r.pos, count_at);
+
+        for at in field_positions {
+            // 2^33 + 2 + 2^25: 33 leading zeros, low byte 2 (what the crate checks on
+            // el_bit_depth_minus8).
+            let long_code = ue_code((1 << 33) + 2 + (1 << 25));
+            assert_refused(&nalu_with_code_replaced(&with_huge_count, at, &long_code));
+        }
+    }
+
+    #[test]
+    fn refuses_an_rpu_cut_before_its_pivot_counts() {
+        let (payload, count_at) = p81_payload_and_first_count_position();
+        let mut nalu = vec![0x7C, 0x01];
+        nalu.extend_from_slice(&payload[..count_at / 8]);
+        // Long enough for the crate's own length check, all zero bits after the cut.
+        nalu.resize(nalu.len().max(30), 0);
+        assert_ne!(
+            check_rpu_pivot_counts(&nalu),
+            RpuPivotCheck::Counts([0, 0, 0])
+        );
     }
 
     fn frame_nalus(nalus: &[&[u8]], nal_length_size: usize) -> Vec<u8> {

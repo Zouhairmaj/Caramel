@@ -1066,10 +1066,13 @@ fn decode_pgs_display_sets_in_window(
                 continue;
             }
 
-            let mut rgba = Vec::with_capacity(usize::from(out_w) * usize::from(out_h) * 4);
+            // Decode first: it refuses an object over the per-object and per-request pixel
+            // limits. The crop never exceeds the object, so the buffer reserved after it is
+            // bounded too (a file may declare 65535 x 65535, about 16 GiB of RGBA).
             let Some(obj_pixels) = decode_pgs_object(obj, &mut pixel_budget) else {
                 continue;
             };
+            let mut rgba = Vec::with_capacity(usize::from(out_w) * usize::from(out_h) * 4);
             let stride = usize::from(obj.width);
             for row in usize::from(crop_y)..usize::from(crop_y) + usize::from(out_h) {
                 let row_start = row * stride + usize::from(crop_x);
