@@ -528,7 +528,9 @@ mod tests {
             let _ = qc.find(user, "000000");
         }
         let left = qc.retry_after(user).expect("paused after 5 wrong codes");
-        assert!(left <= FAILURE_WINDOW && left > FAILURE_WINDOW - Duration::from_secs(60));
+        assert!(
+            left <= FAILURE_WINDOW && left > FAILURE_WINDOW.saturating_sub(Duration::from_secs(60))
+        );
     }
 
     #[test]
