@@ -57,3 +57,19 @@ test("feat/fix/perf on tooling only is red unless type-ok", () => {
   );
   assert.equal(decide({ headSha: head, title: "ci: x", files, notes: [note(`Relu: ${head}`)] }).state, "success");
 });
+
+test("a later changes-requested review withdraws the Relu", () => {
+  const notes = [
+    { ...note(`Relu: ${head}`), at: "2026-12-11T10:00:00Z" },
+    { ...note(`Review of ${head}: changes requested`), at: "2026-12-11T11:00:00Z" },
+  ];
+  assert.equal(decide({ headSha: head, title: "fix: x", files: code, notes }).state, "pending");
+  notes.push({ ...note(`Relu: ${head}`), at: "2026-12-11T12:00:00Z" });
+  assert.equal(decide({ headSha: head, title: "fix: x", files: code, notes }).state, "success");
+});
+
+test("type-ok is read on the line that names the head", () => {
+  const files = [".github/workflows/ci.yml"];
+  const body = `Relu: fedcba9876543210 type-ok\nRelu: ${head}`;
+  assert.equal(decide({ headSha: head, title: "fix(ci): x", files, notes: [note(body)] }).state, "failure");
+});

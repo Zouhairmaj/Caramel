@@ -15,6 +15,9 @@
  * It is red when the title uses feat/fix/perf but the PR only touches tooling or docs
  * (CLAUDE.md §2), unless the `Relu:` line ends with `type-ok`.
  * Otherwise it stays pending. A new push gets a new head, so it needs a new `Relu:`.
+ * The latest trusted note naming the head decides: a later `Review of <sha>: changes
+ * requested` withdraws a `Relu:`. Trusted includes the owner, and agents post with the
+ * owner's token, so like merge-guard this trusts the agents' own review process.
  *
  * Usage (in GitHub Actions): node tools/ci/relu-gate.mjs
  * Env: GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH, optional GITHUB_RUN_URL.
@@ -54,16 +57,19 @@ async function all(path) {
 
 /** Pure decision, exported for the tests. */
 export function decide({ headSha, title, files, notes }) {
-  const relu = notes.find((n) => {
-    if (!TRUSTED.has(n.association)) return false;
-    return (n.body || "").split(/\r?\n/).some((line) => {
-      const m = /^\s*Relu:\s*([0-9a-f]{7,40})\b/i.exec(line);
+  // Latest trusted note that names the head decides: a later "Review of <sha>: changes
+  // requested" withdraws an earlier `Relu:` on the same commit.
+  const headLine = (n) =>
+    (n.body || "").split(/\r?\n/).find((line) => {
+      const m = /^\s*(?:Relu:|Review of)\s*([0-9a-f]{7,40})\b/i.exec(line);
       return m && headSha.toLowerCase().startsWith(m[1].toLowerCase());
     });
-  });
-  const reluLine = relu
-    ? relu.body.split(/\r?\n/).find((l) => /^\s*Relu:/i.test(l)) || ""
-    : "";
+  const latest = notes
+    .filter((n) => TRUSTED.has(n.association) && headLine(n))
+    .sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")))
+    .at(-1);
+  const reluLine = latest && /^\s*Relu:/i.test(headLine(latest)) ? headLine(latest) : "";
+  const relu = reluLine ? latest : null;
   const typeOk = /\btype-ok\b/i.test(reluLine);
 
   const userFacing = /^(feat|fix|perf)(\([^)]+\))?!?:/.test(title);
@@ -110,8 +116,10 @@ async function main() {
     all(`/pulls/${number}/files`),
   ]);
   const notes = [
-    ...comments.map((c) => ({ body: c.body, association: c.author_association, login: c.user?.login })),
-    ...reviews.map((r) => ({ body: r.body, association: r.author_association, login: r.user?.login })),
+    ...comments.map((c) => ({ body: c.body, association: c.author_association, login: c.user?.login, at: c.updated_at })),
+    ...reviews
+      .filter((r) => r.state !== "DISMISSED")
+      .map((r) => ({ body: r.body, association: r.author_association, login: r.user?.login, at: r.submitted_at })),
   ];
   const result = decide({ headSha, title: pr.title, files: files.map((f) => f.filename), notes });
   console.log(`PR #${number} @ ${headSha}: ${result.state} (${result.description})`);
