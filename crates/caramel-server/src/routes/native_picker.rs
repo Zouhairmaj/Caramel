@@ -369,7 +369,7 @@ mod tests {
         // Tailscale Funnel / reverse proxy: loopback peer but a public Host or proxy headers.
         assert!(!is_same_computer(
             LOOPBACK,
-            &headers(&[("host", "zounas.tail1234.ts.net")])
+            &headers(&[("host", "nas.tail1234.ts.net")])
         ));
         assert!(!is_same_computer(
             LOOPBACK,

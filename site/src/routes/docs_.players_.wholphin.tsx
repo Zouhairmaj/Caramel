@@ -6,7 +6,7 @@ import { seo } from "../lib/seo";
 
 // Screen labels from damontecres/Wholphin, app/src/main/res/values/strings.xml
 // (Add Server, Discovered Servers, Enter Server IP or URL, Use username/password,
-// Username, Password, Login). Tested by Zouhair on an Android TV (10/12).
+// Username, Password, Login). Tested on an Android TV (10/12).
 
 const PATH = "/docs/players/wholphin";
 const page = docPage(PATH);
