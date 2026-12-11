@@ -44,6 +44,9 @@ import {
   isEpisodeWatched,
 } from '@/lib/viewModel';
 
+// About four lines of 15 px text on a 390 px phone: longer synopses get a "More" button.
+const SYNOPSIS_CLAMP_CHARS = 180;
+
 export function MediaDetailPage() {
   const { id } = useParams({ strict: false }) as { id: string };
   const { data: media, isLoading } = useMediaItem(id);
@@ -52,6 +55,7 @@ export function MediaDetailPage() {
 
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [synopsisOpen, setSynopsisOpen] = useState(false);
   const [episodeMenu, setEpisodeMenu] = useState<{
     episode: Episode;
     top: number;
@@ -217,9 +221,24 @@ export function MediaDetailPage() {
               />
             </div>
 
-            <p className="mt-6 line-clamp-4 max-w-[540px] text-[15px] leading-[1.55] text-white/78 md:line-clamp-none">
+            {/* Phones show four lines; "More" opens the rest. Desktop always shows it all. */}
+            <p
+              className={`mt-6 max-w-[540px] text-[15px] leading-[1.55] text-white/78 md:line-clamp-none ${
+                synopsisOpen ? '' : 'line-clamp-4'
+              }`}
+            >
               {media.synopsis}
             </p>
+            {media.synopsis.length > SYNOPSIS_CLAMP_CHARS && (
+              <button
+                type="button"
+                aria-expanded={synopsisOpen}
+                onClick={() => setSynopsisOpen((open) => !open)}
+                className="mt-1 text-[13px] font-semibold text-white/72 hover:text-white md:hidden"
+              >
+                {synopsisOpen ? 'Less' : 'More'}
+              </button>
+            )}
 
             <p className="mt-3 text-[13px] text-white/48">
               {media.type === 'show' && director ? `Created by ${director.name} · ` : ''}

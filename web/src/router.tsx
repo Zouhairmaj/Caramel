@@ -92,7 +92,7 @@ function RootLayout() {
     <div className="min-h-screen bg-[#141110] text-white">
       {!hideChrome && <Navbar onOpenSearch={() => setSearchOpen(true)} />}
       {/* Phones: room under the page for the tab bar and the home indicator. */}
-      <main className={hideChrome ? undefined : 'pb-[calc(84px+env(safe-area-inset-bottom))] md:pb-0'}>
+      <main className={hideChrome ? undefined : 'pr-[env(safe-area-inset-right)] pb-[calc(84px+env(safe-area-inset-bottom))] pl-[env(safe-area-inset-left)] md:pb-0'}>
         <Outlet />
       </main>
       {!hideChrome && <MobileTabBar onOpenSearch={() => setSearchOpen(true)} />}

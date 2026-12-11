@@ -50,6 +50,7 @@ import {
 const TRACKS_POPOVER_TOP_GAP = 24;
 /** Below Tailwind's `sm`: a phone held upright, where the Audio & Subtitles panel is a sheet. */
 const PHONE_QUERY = '(max-width: 639.98px)';
+const DEFAULT_VOLUME = 0.85;
 
 /** Subtitles are fetched in windows of this length as playback advances. */
 const SUBTITLE_WINDOW_MS = 120_000;
@@ -106,7 +107,7 @@ export function PlayerPage() {
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState<number>(initialTime);
-  const [volume, setVolume] = useState(0.85);
+  const [volume, setVolume] = useState(DEFAULT_VOLUME);
   const [muted, setMuted] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -114,6 +115,42 @@ export function PlayerPage() {
   const [showTracksPopover, setShowTracksPopover] = useState(search.panel === 'tracks');
   // Callback ref: the panel can mount after the first render (media still loading).
   const [tracksPopoverEl, setTracksPopoverEl] = useState<HTMLDivElement | null>(null);
+  const tracksButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Phones: the bottom sheet is modal. Focus moves into it, Tab stays inside, and focus goes back
+  // to the Audio & Subtitles button when it closes. The desktop popover stays non-modal.
+  useEffect(() => {
+    if (!tracksPopoverEl || !window.matchMedia(PHONE_QUERY).matches) return;
+    const opener = tracksButtonRef.current;
+    const focusables = () =>
+      Array.from(
+        tracksPopoverEl.querySelectorAll<HTMLElement>('button, [href], input, select, [tabindex]:not([tabindex="-1"])'),
+      );
+    focusables()[0]?.focus();
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const items = focusables();
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      if (!tracksPopoverEl.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onTab);
+    return () => {
+      document.removeEventListener('keydown', onTab);
+      opener?.focus();
+    };
+  }, [tracksPopoverEl]);
   const [tracksMaxHeight, setTracksMaxHeight] = useState<number | null>(null);
   // Keep the Audio & Subtitles panel inside the window: it grows upwards from the
   // controls, so its height is capped by the space above its bottom edge.
@@ -557,6 +594,9 @@ export function PlayerPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // A focused button, link or field handles Space itself (Close, a track, the volume slider).
+      const target = e.target as HTMLElement | null;
+      if (e.key === ' ' && target?.closest('button, a, input, select, textarea')) return;
       if (e.key === ' ') {
         e.preventDefault();
         setIsPlaying((p) => !p);
@@ -1076,8 +1116,16 @@ export function PlayerPage() {
             <div className="kite-glass-btn flex h-10 min-w-10 items-center justify-center gap-2.5 rounded-full px-3 sm:px-3.5">
               <button
                 type="button"
-                onClick={() => setMuted((m) => !m)}
-                aria-label={muted ? 'Unmute' : 'Mute'}
+                onClick={() => {
+                  // The slider is hidden on phones: unmuting at volume 0 brings the sound back.
+                  if (muted || volume === 0) {
+                    setMuted(false);
+                    if (volume === 0) setVolume(DEFAULT_VOLUME);
+                  } else {
+                    setMuted(true);
+                  }
+                }}
+                aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
                 className="text-white/85 hover:text-white"
               >
                 {muted || volume === 0 ? (
@@ -1107,6 +1155,7 @@ export function PlayerPage() {
 
           <div className="flex items-center gap-2 sm:gap-2.5">
             <button
+              ref={tracksButtonRef}
               type="button"
               onClick={() => setShowTracksPopover((v) => !v)}
               aria-label="Audio & Subtitles"

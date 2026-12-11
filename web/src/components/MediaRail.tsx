@@ -33,7 +33,7 @@ export function MediaRail({ title, subtitle, seeAllTo, seeAll, grid = false, chi
       </div>
 
       {grid ? (
-        <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:gap-4 md:grid-cols-5 lg:grid-cols-7">
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7">
           {children}
         </div>
       ) : (

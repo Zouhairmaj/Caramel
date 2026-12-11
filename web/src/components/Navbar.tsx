@@ -37,7 +37,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
           equally, so the pill stays centred on the page whether the left shows the logo or Back.
           Phones keep only the sides: the pill and the search button move to the tab bar at the
           bottom of the screen (MobileTabBar), so the top stays free for the picture. */}
-      <div className="grid h-[44px] w-full grid-cols-[1fr_auto] items-center gap-x-3 px-4 md:grid-cols-[1fr_auto_1fr] md:px-12">
+      <div className="grid h-[44px] w-full grid-cols-[1fr_auto] items-center gap-x-3 pr-[max(16px,env(safe-area-inset-right))] pl-[max(16px,env(safe-area-inset-left))] md:grid-cols-[1fr_auto_1fr] md:px-12">
         {/* Left: Caramel brand or the Back pill */}
         <div className="pointer-events-auto flex items-center justify-self-start">
           {hasBack ? (

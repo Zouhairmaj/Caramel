@@ -58,7 +58,7 @@ export function MobileTabBar({ onOpenSearch }: MobileTabBarProps) {
     <nav
       aria-label="Primary"
       inert={hidden}
-      className={`fixed inset-x-3.5 bottom-[max(12px,env(safe-area-inset-bottom))] z-40 flex h-[58px] items-stretch rounded-[29px] border border-white/[0.08] bg-[#241D19]/[0.92] px-2 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-[translate,opacity] duration-[250ms] ease-[cubic-bezier(0.23,1,0.32,1)] md:hidden ${
+      className={`fixed right-[max(14px,env(safe-area-inset-right))] left-[max(14px,env(safe-area-inset-left))] bottom-[max(12px,env(safe-area-inset-bottom))] z-40 flex h-[58px] items-stretch rounded-[29px] border border-white/[0.08] bg-[#241D19]/[0.92] px-2 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-[translate,opacity] duration-[250ms] ease-[cubic-bezier(0.23,1,0.32,1)] md:hidden ${
         hidden
           ? // Reduced motion: fades out in place instead of sliding away.
             'pointer-events-none translate-y-[calc(100%+40px)] motion-reduce:translate-y-0 motion-reduce:opacity-0'

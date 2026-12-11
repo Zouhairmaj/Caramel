@@ -286,7 +286,7 @@ export function CategoryPage() {
         {related.length > 0 && (
           <section className="mt-12">
             <h2 className="mb-4 text-[18px] font-semibold text-white">Related Categories</h2>
-            <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:gap-4 md:grid-cols-5 lg:grid-cols-7">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7">
               {related.map((other) => (
                 <CategoryCard key={other.slug} category={other} fluid />
               ))}
