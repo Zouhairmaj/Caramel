@@ -1,4 +1,6 @@
 use anyhow::{Result, bail, ensure};
+// Caramel patch: every Exp-Golomb read of this file is bounded.
+use crate::rpu::BoundedExpGolomb;
 use bitvec_helpers::bitstream_io_reader::BsIoSliceReader;
 
 #[cfg(feature = "serde")]
@@ -45,7 +47,7 @@ impl WithExtMetadataBlocks for CmV29DmData {
     }
 
     fn parse_block(&mut self, reader: &mut BsIoSliceReader) -> Result<()> {
-        let ext_block_length = reader.read_ue()?;
+        let ext_block_length = reader.read_ue_bounded()?;
         let ext_block_level = reader.read::<8, u8>()?;
 
         let ext_metadata_block = match ext_block_level {

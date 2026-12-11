@@ -1,4 +1,6 @@
 use anyhow::{Result, bail, ensure};
+// Caramel patch: every Exp-Golomb read of this file is bounded.
+use crate::rpu::BoundedExpGolomb;
 use bitvec_helpers::{
     bitstream_io_reader::BsIoSliceReader, bitstream_io_writer::BitstreamIoWriter,
 };
@@ -106,9 +108,9 @@ impl RpuDataMapping {
         header: &RpuDataHeader,
     ) -> Result<RpuDataMapping> {
         let mut mapping = RpuDataMapping {
-            vdr_rpu_id: reader.read_ue()?,
-            mapping_color_space: reader.read_ue()?,
-            mapping_chroma_format_idc: reader.read_ue()?,
+            vdr_rpu_id: reader.read_ue_bounded()?,
+            mapping_color_space: reader.read_ue_bounded()?,
+            mapping_chroma_format_idc: reader.read_ue_bounded()?,
             ..Default::default()
         };
 
@@ -117,7 +119,7 @@ impl RpuDataMapping {
         for cmp in 0..NUM_COMPONENTS {
             let curve = &mut mapping.curves[cmp];
 
-            curve.num_pivots_minus2 = reader.read_ue()?;
+            curve.num_pivots_minus2 = reader.read_ue_bounded()?;
             // Caramel patch: the specification allows at most 9 pivots per component.
             ensure!(
                 curve.num_pivots_minus2 <= MAX_NUM_PIVOTS_MINUS2,
@@ -149,8 +151,8 @@ impl RpuDataMapping {
             mapping.nlq_pred_pivot_value = Some(nlq_pred_pivot_value);
         }
 
-        mapping.num_x_partitions_minus1 = reader.read_ue()?;
-        mapping.num_y_partitions_minus1 = reader.read_ue()?;
+        mapping.num_x_partitions_minus1 = reader.read_ue_bounded()?;
+        mapping.num_y_partitions_minus1 = reader.read_ue_bounded()?;
 
         // rpu_data_mapping_param
 
@@ -159,7 +161,7 @@ impl RpuDataMapping {
             let num_pieces = (curve.num_pivots_minus2 + 1) as usize;
 
             for _ in 0..num_pieces {
-                let mapping_idc = DoviMappingMethod::try_from(reader.read_ue()?)?;
+                let mapping_idc = DoviMappingMethod::try_from(reader.read_ue_bounded()?)?;
                 curve.mapping_idc = mapping_idc;
 
                 // MAPPING_POLYNOMIAL
@@ -407,7 +409,7 @@ impl DoviPolynomialCurve {
     fn parse(&mut self, reader: &mut BsIoSliceReader, header: &RpuDataHeader) -> Result<()> {
         let coefficient_log2_denom_length = header.coefficient_log2_denom_length;
 
-        let poly_order_minus1 = reader.read_ue()?;
+        let poly_order_minus1 = reader.read_ue_bounded()?;
         ensure!(poly_order_minus1 <= 1);
 
         self.poly_order_minus1.push(poly_order_minus1);
@@ -425,7 +427,7 @@ impl DoviPolynomialCurve {
             bail!("parse: Polynomial interpolation is not supported");
 
             /*if header.coefficient_data_type == 0 {
-                self.pred_linear_interp_value_int[i] = reader.read_ue()?;
+                self.pred_linear_interp_value_int[i] = reader.read_ue_bounded()?;
             }
 
             self.pred_linear_interp_value[i] =
@@ -434,7 +436,7 @@ impl DoviPolynomialCurve {
             if pivot_idx as u64 == header.num_pivots_minus2[cmp] {
                 if header.coefficient_data_type == 0 {
                     self.pred_linear_interp_value_int[cmp][pivot_idx + 1] =
-                        reader.read_ue()?;
+                        reader.read_ue_bounded()?;
                 }
 
                 self.pred_linear_interp_value[cmp][pivot_idx + 1] =
@@ -447,7 +449,7 @@ impl DoviPolynomialCurve {
 
             for _j in 0..poly_coef_count {
                 if header.coefficient_data_type == 0 {
-                    poly_coef_int.push(reader.read_se()?);
+                    poly_coef_int.push(reader.read_se_bounded()?);
                 }
 
                 poly_coef.push(reader.read_var(coefficient_log2_denom_length)?);
@@ -504,7 +506,7 @@ impl DoviMMRCurve {
         let mmr_orders_count = mmr_order_minus1 as usize + 1;
 
         if header.coefficient_data_type == 0 {
-            self.mmr_constant_int.push(reader.read_se()?);
+            self.mmr_constant_int.push(reader.read_se_bounded()?);
         }
         self.mmr_constant
             .push(reader.read_var(coefficient_log2_denom_length)?);
@@ -518,7 +520,7 @@ impl DoviMMRCurve {
 
             for _k in 0..MMR_MAX_COEFFS {
                 if header.coefficient_data_type == 0 {
-                    mmr_coef_int2.push(reader.read_se()?);
+                    mmr_coef_int2.push(reader.read_se_bounded()?);
                 }
 
                 mmr_coef2.push(reader.read_var(coefficient_log2_denom_length)?);

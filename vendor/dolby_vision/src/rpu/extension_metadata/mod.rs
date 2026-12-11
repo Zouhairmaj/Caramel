@@ -1,4 +1,6 @@
 use anyhow::{Context, Result, ensure};
+// Caramel patch: every Exp-Golomb read of this file is bounded.
+use crate::rpu::BoundedExpGolomb;
 use bitvec_helpers::{
     bitstream_io_reader::BsIoSliceReader, bitstream_io_writer::BitstreamIoWriter,
 };
@@ -115,7 +117,7 @@ impl DmData {
     pub(crate) fn parse<T: WithExtMetadataBlocks + Default>(
         reader: &mut BsIoSliceReader,
     ) -> Result<Option<T>> {
-        let num_ext_blocks = reader.read_ue()?;
+        let num_ext_blocks = reader.read_ue_bounded()?;
         let mut meta = T::with_blocks_allocation(num_ext_blocks);
 
         meta.set_num_ext_blocks(num_ext_blocks);

@@ -1,4 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
+// Caramel patch: every Exp-Golomb read of this file is bounded.
+use crate::rpu::BoundedExpGolomb;
 use bitvec_helpers::{
     bitstream_io_reader::BsIoSliceReader, bitstream_io_writer::BitstreamIoWriter,
 };
@@ -85,9 +87,9 @@ pub(crate) fn vdr_dm_data_payload(
         VdrDmData {
             compressed: true,
 
-            affected_dm_metadata_id: reader.read_ue()?,
-            current_dm_metadata_id: reader.read_ue()?,
-            scene_refresh_flag: reader.read_ue()?,
+            affected_dm_metadata_id: reader.read_ue_bounded()?,
+            current_dm_metadata_id: reader.read_ue_bounded()?,
+            scene_refresh_flag: reader.read_ue_bounded()?,
             ..Default::default()
         }
     } else {
@@ -113,9 +115,9 @@ pub(crate) fn vdr_dm_data_payload(
 impl VdrDmData {
     pub(crate) fn parse(reader: &mut BsIoSliceReader) -> Result<VdrDmData> {
         let data = VdrDmData {
-            affected_dm_metadata_id: reader.read_ue()?,
-            current_dm_metadata_id: reader.read_ue()?,
-            scene_refresh_flag: reader.read_ue()?,
+            affected_dm_metadata_id: reader.read_ue_bounded()?,
+            current_dm_metadata_id: reader.read_ue_bounded()?,
+            scene_refresh_flag: reader.read_ue_bounded()?,
 
             ycc_to_rgb_coef0: reader.read::<16, i16>()?,
             ycc_to_rgb_coef1: reader.read::<16, i16>()?,

@@ -28,6 +28,48 @@ pub enum ConversionMode {
     To81MappingPreserved,
 }
 
+/// Caramel patch: most leading zero bits of an Exp-Golomb code read from an RPU. No field of
+/// the format needs more than 32 bits, and a larger value cannot be written back with a
+/// bounded amount of memory.
+pub(crate) const MAX_EXP_GOLOMB_LEADING_ZEROES: u32 = 31;
+
+/// Caramel patch: Exp-Golomb reads that refuse a code longer than any RPU field, in place of
+/// the reader's own `read_ue` / `read_se`, which accept (and overflow on) any length.
+pub(crate) trait BoundedExpGolomb {
+    fn read_ue_bounded(&mut self) -> std::io::Result<u64>;
+
+    fn read_se_bounded(&mut self) -> std::io::Result<i64> {
+        self.read_ue_bounded().map(|code_num| {
+            let magnitude = code_num.div_ceil(2) as i64;
+            if code_num % 2 == 0 {
+                -magnitude
+            } else {
+                magnitude
+            }
+        })
+    }
+}
+
+impl BoundedExpGolomb for bitvec_helpers::bitstream_io_reader::BsIoSliceReader<'_> {
+    fn read_ue_bounded(&mut self) -> std::io::Result<u64> {
+        let mut leading_zeroes = 0;
+        while !self.read_bit()? {
+            leading_zeroes += 1;
+            if leading_zeroes > MAX_EXP_GOLOMB_LEADING_ZEROES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Exp-Golomb code longer than any RPU field",
+                ));
+            }
+        }
+        if leading_zeroes == 0 {
+            return Ok(0);
+        }
+        self.read_var::<u64>(leading_zeroes)
+            .map(|suffix| suffix + (1 << leading_zeroes) - 1)
+    }
+}
+
 #[inline(always)]
 fn compute_crc32(data: &[u8]) -> u32 {
     CRC32_INSTANCE.checksum(data)

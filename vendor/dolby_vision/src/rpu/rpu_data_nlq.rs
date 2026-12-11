@@ -1,6 +1,8 @@
 use std::fmt::Display;
 
 use anyhow::{Result, ensure};
+// Caramel patch: every Exp-Golomb read of this file is bounded.
+use crate::rpu::BoundedExpGolomb;
 use bitvec_helpers::{
     bitstream_io_reader::BsIoSliceReader, bitstream_io_writer::BitstreamIoWriter,
 };
@@ -60,7 +62,7 @@ impl RpuDataNlq {
             data.nlq_offset[cmp] = reader.read_var((header.el_bit_depth_minus8 + 8) as u32)?;
 
             if header.coefficient_data_type == 0 {
-                data.vdr_in_max_int[cmp] = reader.read_ue()?;
+                data.vdr_in_max_int[cmp] = reader.read_ue_bounded()?;
             }
 
             data.vdr_in_max[cmp] = reader.read_var(coefficient_log2_denom_length)?;
@@ -71,13 +73,13 @@ impl RpuDataNlq {
                 .is_some_and(|nlq_method_idc| nlq_method_idc == DoviNlqMethod::LinearDeadzone)
             {
                 if header.coefficient_data_type == 0 {
-                    data.linear_deadzone_slope_int[cmp] = reader.read_ue()?;
+                    data.linear_deadzone_slope_int[cmp] = reader.read_ue_bounded()?;
                 }
 
                 data.linear_deadzone_slope[cmp] = reader.read_var(coefficient_log2_denom_length)?;
 
                 if header.coefficient_data_type == 0 {
-                    data.linear_deadzone_threshold_int[cmp] = reader.read_ue()?;
+                    data.linear_deadzone_threshold_int[cmp] = reader.read_ue_bounded()?;
                 }
 
                 data.linear_deadzone_threshold[cmp] =

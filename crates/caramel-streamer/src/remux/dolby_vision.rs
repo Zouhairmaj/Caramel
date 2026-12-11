@@ -957,6 +957,81 @@ mod tests {
         }
     }
 
+    /// CRC-32/MPEG-2, the checksum that closes an RPU.
+    fn rpu_crc32(data: &[u8]) -> u32 {
+        let mut crc = u32::MAX;
+        for byte in data {
+            crc ^= u32::from(*byte) << 24;
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 == 0 {
+                    crc << 1
+                } else {
+                    (crc << 1) ^ 0x04C1_1DB7
+                };
+            }
+        }
+        crc
+    }
+
+    /// The bits of a valid RPU before its checksum (prefix byte included).
+    fn rpu_body_bits(nalu: &[u8]) -> Vec<bool> {
+        let trimmed = DoviRpu::validated_trimmed_data(nalu).unwrap();
+        let payload = dolby_vision::utils::clear_start_code_emulation_prevention_3_byte(trimmed);
+        let body = &payload[..payload.len() - 5];
+        (0..body.len() * 8)
+            .map(|i| (body[i / 8] >> (7 - i % 8)) & 1 == 1)
+            .collect()
+    }
+
+    /// `body` as an RPU NALU with a correct checksum, so that damage is not stopped there.
+    fn sealed_rpu_nalu(body: &[bool]) -> Vec<u8> {
+        let mut out = vec![0u8; body.len().div_ceil(8)];
+        for (i, _) in body.iter().enumerate().filter(|(_, set)| **set) {
+            out[i / 8] |= 1 << (7 - i % 8);
+        }
+        let crc = rpu_crc32(&out[1..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out.push(0x80);
+        dolby_vision::utils::add_start_code_emulation_prevention_3_byte(&mut out);
+        let mut nalu = vec![0x7C, 0x01];
+        nalu.extend_from_slice(&out);
+        nalu
+    }
+
+    #[test]
+    fn a_sealed_copy_of_a_valid_rpu_is_still_valid() {
+        for valid in [build_p7_rpu_nalu(), build_p81_rpu_nalu()] {
+            assert_eq!(sealed_rpu_nalu(&rpu_body_bits(&valid)), valid);
+        }
+    }
+
+    /// Every field of a valid RPU, one at a time, replaced by a value far over anything the
+    /// format holds, with a correct checksum. Whatever the parser accepts, it must be able
+    /// to write back: a value it keeps but cannot write costs memory at the writing step.
+    #[test]
+    fn whatever_the_parser_accepts_can_be_written_back() {
+        for valid in [build_p7_rpu_nalu(), build_p81_rpu_nalu()] {
+            let body = rpu_body_bits(&valid);
+            for huge in [1u128 << 33, 1 << 40, u128::from(u64::MAX)] {
+                let code = ue_code(huge);
+                for at in 8..body.len() {
+                    let zeros = body[at..].iter().take_while(|set| !**set).count();
+                    let old_len = (2 * zeros + 1).min(body.len() - at);
+                    let mut damaged = body[..at].to_vec();
+                    damaged.extend_from_slice(&code);
+                    damaged.extend_from_slice(&body[at + old_len..]);
+                    let nalu = sealed_rpu_nalu(&damaged);
+                    if let Ok(rpu) = DoviRpu::parse_unspec62_nalu(&nalu) {
+                        let written = rpu
+                            .write_hevc_unspec62_nalu()
+                            .unwrap_or_else(|err| panic!("bit {at}, value {huge}: {err}"));
+                        assert!(written.len() < 4096, "bit {at}: {} bytes", written.len());
+                    }
+                }
+            }
+        }
+    }
+
     /// Damaged copies of valid RPUs through the whole sanitizer: runs of flipped bits at
     /// every position, then random damage. What cannot be read is refused, never a panic.
     #[test]
@@ -990,6 +1065,18 @@ mod tests {
                     flip(&mut nalu, 16 + next() % (bits - 16));
                 }
                 let _ = sanitize_rpu_nalu(&nalu, config);
+            }
+            // The same again with a correct checksum, to reach the conversion and the writer.
+            let body = rpu_body_bits(&valid);
+            for _ in 0..20_000 {
+                let mut damaged = body.clone();
+                for _ in 0..1 + next() % 4 {
+                    let bit = 8 + next() % (damaged.len() - 8);
+                    damaged[bit] = !damaged[bit];
+                }
+                if let Ok(Some(written)) = sanitize_rpu_nalu(&sealed_rpu_nalu(&damaged), config) {
+                    assert!(written.len() < 4096, "{} bytes", written.len());
+                }
             }
         }
     }
