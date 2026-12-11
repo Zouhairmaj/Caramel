@@ -358,13 +358,19 @@ async fn library_with_titles() -> Library2 {
 
 /// The router of a server on this library's data folder, and a signed-in owner's token.
 async fn server(lib: &Library2) -> (Router, String) {
-    lib.db
-        .create_user(
-            "owner",
-            "Owner",
-            "admin-password-1",
-            caramel_core::UserRole::Admin,
+    // Made at run time: a password written in the source is reported by CodeQL, which
+    // scans the unit tests under `src/`.
+    let password = {
+        use std::hash::{BuildHasher, Hasher};
+        format!(
+            "{:016x}",
+            std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish()
         )
+    };
+    lib.db
+        .create_user("owner", "Owner", &password, caramel_core::UserRole::Admin)
         .await
         .expect("owner");
     let app = crate::build_router(AppState::for_tests_with_data_dir(
@@ -379,7 +385,7 @@ async fn server(lib: &Library2) -> (Router, String) {
                 .uri("/api/v1/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "username": "owner", "password": "admin-password-1" }).to_string(),
+                    json!({ "username": "owner", "password": password }).to_string(),
                 ))
                 .expect("request"),
         )
