@@ -139,7 +139,7 @@ export const COMPETITORS: Competitor[] = [
         rows: [
           { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
-          { label: "Mac, Windows, Linux", caramel: "Mac app today. Windows and Linux coming soon.", other: "All three." },
+          { label: "Mac, Windows, Linux", caramel: "Mac app. Linux and Docker in beta. Windows coming soon.", other: "All three." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. No Caramel app yet.", other: "Plex apps on almost every device." },
         ],
       },
@@ -270,7 +270,7 @@ export const COMPETITORS: Competitor[] = [
           { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
           { label: "Scanning a library", caramel: "Reads file headers itself, in Rust.", other: "Runs ffprobe on each file." },
           { label: "Synology NAS", caramel: "Yes. Own package source, no Docker.", other: "Through Docker, per Jellyfin's guide." },
-          { label: "Mac, Windows, Linux", caramel: "Mac app today. Windows and Linux coming soon.", other: "All three, plus Docker." },
+          { label: "Mac, Windows, Linux", caramel: "Mac app. Linux and Docker in beta. Windows coming soon.", other: "All three, plus Docker." },
           { label: "TV and phone apps", caramel: "The same Jellyfin apps, and Infuse.", other: "Jellyfin apps on most devices, and Infuse." },
         ],
       },
@@ -384,7 +384,7 @@ export const COMPETITORS: Competitor[] = [
         rows: [
           { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
-          { label: "Mac, Windows, Linux", caramel: "Mac app today. Windows and Linux coming soon.", other: "All three, plus Docker." },
+          { label: "Mac, Windows, Linux", caramel: "Mac app. Linux and Docker in beta. Windows coming soon.", other: "All three, plus Docker." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. Emby apps don't connect.", other: "Emby apps: free on TVs (Android TV and Fire TV: up to 5 devices), phone apps need App Unlock or Premiere. And Infuse." },
         ],
       },
@@ -485,7 +485,7 @@ export const HUB = {
     ["Watching away from home", "Not built in. It works through a reverse proxy or Tailscale Funnel."],
     ["Offline downloads", "Not in the web app yet."],
     ["Watch history import", "History from Plex, Jellyfin or Emby isn't copied over."],
-    ["Windows and Linux", "Coming soon. Today: Mac app and Synology package."],
+    ["Windows", "Coming soon. Linux and Docker are in beta, not in a stable release yet."],
   ] as [string, string][],
   faq: [
     {

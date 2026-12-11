@@ -113,8 +113,8 @@ function LinuxPage() {
         <Code>sh -s --</Code>, as <DocLink to="/docs/install/macos" hash="options">on a Mac</DocLink>.
       </P>
       <P>
-        Without systemd (some containers, Alpine with OpenRC), the program is still installed and the script prints the line that starts
-        it.
+        Without systemd (some containers, Alpine with OpenRC), or when no user session is running (after <Code>su</Code>), the program is
+        still installed and the script prints the line that starts it.
       </P>
 
       <H2 id="service">The service</H2>
@@ -146,7 +146,20 @@ function LinuxPage() {
         ]}
       />
       <P>
-        The data stays in <Code>/var/lib/caramel</Code>: delete that folder too to remove everything.
+        The data stays in <Code>/var/lib/caramel</Code>: delete that folder too to remove everything. If the script created a{" "}
+        <Code>caramel</Code> system user, <Code>sudo userdel caramel</Code> removes it.
+      </P>
+      <P>Installed without sudo:</P>
+      <CodeBlock
+        label="Uninstall commands, user install"
+        lines={[
+          "systemctl --user disable --now caramel",
+          "rm ~/.config/systemd/user/caramel.service ~/.local/bin/caramel",
+          "systemctl --user daemon-reload",
+        ]}
+      />
+      <P>
+        Your data is in <Code>~/.local/share/caramel</Code>.
       </P>
       <Callout title="Other ways">
         The <Code>.tar.gz</Code> files are on each <ExtLink href={`${GITHUB_URL}/releases`}>GitHub release</ExtLink>. Prefer containers? Use

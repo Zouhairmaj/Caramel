@@ -134,7 +134,7 @@ The `caramel-<version>-linux-<arch>.tar.gz` files are also attached to each [Git
 
 ### 🐳 Docker (beta)
 
-`ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. The image holds only the static `caramel` binary (no base distribution). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
+`ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. The image holds only the static `caramel` binary, a CA bundle and an empty `/tmp` (no base distribution). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
 
 ```bash
 docker run -d --name caramel --restart unless-stopped \
