@@ -149,7 +149,7 @@
         } else {
             Write-Host 'Start it from the Start menu (Caramel), then open http://localhost:8096 to set it up.'
         }
-        # A first install turns « Start with Windows » on; an upgrade keeps the panel's choice.
+        # A first install turns "Start with Windows" on; an upgrade keeps the panel's choice.
         $run = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Caramel -ErrorAction SilentlyContinue
         if ($run) {
             Write-Host 'It starts again when you sign in (Start with Windows, in its panel).'

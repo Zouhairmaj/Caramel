@@ -216,7 +216,8 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $script = [scriptblock]::Create((Get-Content -Raw site\src\install.ps1))
+          # irm decodes the page as UTF-8 (the site sends charset=utf-8); Get-Content in 5.1 would not.
+          $script = [scriptblock]::Create((Get-Content -Raw -Encoding UTF8 site\src\install.ps1))
           function Rel([string]$tag, [bool]$setup) {
             $v = $tag.TrimStart('v'); $n = "Caramel-$v-windows-x64-setup.exe"
             $assets = @()
