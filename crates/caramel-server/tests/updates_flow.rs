@@ -17,7 +17,7 @@ use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use caramel_server::updates::{
-    self, Download, InstallStep, Release, Target, UpdateError, MAC_ZIP_SUFFIX,
+    self, Download, InstallStep, MAC_ZIP_SUFFIX, Release, Target, UpdateError,
 };
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -136,14 +136,21 @@ async fn serve_tunnel(
         .await?;
     let mut tls = acceptor.accept(stream).await?;
     while let Some(request) = read_head(&mut tls).await? {
-        let path = request.split_whitespace().nth(1).unwrap_or_default().to_owned();
-        seen.lock().expect("seen lock").push(format!("{host} {path}"));
+        let path = request
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        seen.lock()
+            .expect("seen lock")
+            .push(format!("{host} {path}"));
         let reply = routes.lock().expect("routes lock").get(&path).cloned();
         match reply {
             Some(Reply::Body(status, body)) => write_reply(&mut tls, status, &body).await?,
             Some(Reply::Stall { len, sent }) => {
-                let head =
-                    format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                );
                 tls.write_all(head.as_bytes()).await?;
                 tls.write_all(&sent).await?;
                 tls.flush().await?;
@@ -319,8 +326,8 @@ async fn check_finds_nothing_when_only_a_draft_is_newer() {
 
     assert_eq!(found, None);
     // The JSON shape the check reads is the one `Release` parses.
-    let parsed: Vec<Release> = serde_json::from_value(serde_json::Value::Array(releases))
-        .expect("release JSON parses");
+    let parsed: Vec<Release> =
+        serde_json::from_value(serde_json::Value::Array(releases)).expect("release JSON parses");
     assert!(parsed[0].draft);
 }
 
@@ -593,8 +600,7 @@ fn swap_puts_the_new_app_in_place_and_keeps_the_old_one_aside() {
         "new"
     );
     assert_eq!(
-        std::fs::read_to_string(stage_dir.join("Caramel-old.app/Contents/version"))
-            .expect("read"),
+        std::fs::read_to_string(stage_dir.join("Caramel-old.app/Contents/version")).expect("read"),
         "old"
     );
 }

@@ -32,7 +32,12 @@ fn has_ffmpeg() -> bool {
 fn generate_mkv(out: &Path) {
     let output = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y"])
-        .args(["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=25"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=24:duration=25",
+        ])
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "24"])
         .arg(out)
         .output()

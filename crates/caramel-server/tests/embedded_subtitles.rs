@@ -287,7 +287,11 @@ async fn subtitle_cues_refuse_bad_windows_and_non_subtitle_tracks() {
     let (status, _) = fx
         .json(&format!("/api/v1/subtitles/{}?start_ms=0", fx.video.id))
         .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "a video track is not a subtitle");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a video track is not a subtitle"
+    );
 
     let (status, _) = fx
         .json(&format!("/api/v1/subtitles/{}?start_ms=0", Uuid::new_v4()))
@@ -368,18 +372,54 @@ async fn whole_track_files_refuse_the_wrong_kind_of_track() {
 
     let cases = [
         // An SRT track is neither ASS nor PGS.
-        (format!("/api/v1/media/{film}/subtitles/{}.ass", fx.srt.id), StatusCode::UNSUPPORTED_MEDIA_TYPE),
-        (format!("/api/v1/media/{film}/subtitles/{}.sup", fx.srt.id), StatusCode::UNSUPPORTED_MEDIA_TYPE),
-        (format!("/api/v1/media/{film}/subtitles/{}/pgs?start_ms=0", fx.ass.id), StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        (
+            format!("/api/v1/media/{film}/subtitles/{}.ass", fx.srt.id),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            format!("/api/v1/media/{film}/subtitles/{}.sup", fx.srt.id),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            format!(
+                "/api/v1/media/{film}/subtitles/{}/pgs?start_ms=0",
+                fx.ass.id
+            ),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
         // Only .ass and .sup are served.
-        (format!("/api/v1/media/{film}/subtitles/{}.srt", fx.srt.id), StatusCode::NOT_FOUND),
-        (format!("/api/v1/media/{film}/subtitles/not-a-uuid.ass"), StatusCode::BAD_REQUEST),
+        (
+            format!("/api/v1/media/{film}/subtitles/{}.srt", fx.srt.id),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/v1/media/{film}/subtitles/not-a-uuid.ass"),
+            StatusCode::BAD_REQUEST,
+        ),
         // A file next to the film is not inside it.
-        (format!("/api/v1/media/{film}/subtitles/{}.ass", fx.external.id), StatusCode::BAD_REQUEST),
+        (
+            format!("/api/v1/media/{film}/subtitles/{}.ass", fx.external.id),
+            StatusCode::BAD_REQUEST,
+        ),
         // A track asked through another film.
-        (format!("/api/v1/media/{}/subtitles/{}.ass", fx.other_film.id, fx.ass.id), StatusCode::NOT_FOUND),
-        (format!("/api/v1/media/{film}/subtitles/{}.ass", fx.video.id), StatusCode::NOT_FOUND),
-        (format!("/api/v1/media/{film}/subtitles/{}/pgs?start_ms=9&end_ms=3", fx.ass.id), StatusCode::BAD_REQUEST),
+        (
+            format!(
+                "/api/v1/media/{}/subtitles/{}.ass",
+                fx.other_film.id, fx.ass.id
+            ),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/api/v1/media/{film}/subtitles/{}.ass", fx.video.id),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!(
+                "/api/v1/media/{film}/subtitles/{}/pgs?start_ms=9&end_ms=3",
+                fx.ass.id
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
     ];
     for (uri, expected) in cases {
         let (status, body) = send(&fx.app, fx.get(&uri).body(Body::empty()).expect("req")).await;
