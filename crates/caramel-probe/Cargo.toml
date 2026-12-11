@@ -11,8 +11,14 @@ caramel-core = { path = "../caramel-core" }
 serde = { workspace = true }
 
 [dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "probe"
+harness = false
