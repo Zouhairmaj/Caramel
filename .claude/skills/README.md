@@ -3,8 +3,8 @@
 Skills loaded by the agents that **develop Caramel** (Claude Code, subagents, worktrees). They are versioned here so that
 every agent reads the same copy. `CLAUDE.md` always wins over them.
 
-Only the 10 skills below are kept, and each one is **required at a set moment**: see `CLAUDE.md` §3, rule 11. A skill
-that is not listed there is not used, so do not add one without giving it a moment in that table.
+Only the 10 skills below are kept, and each one is **required at a set moment**: see `CLAUDE.md` §3, rule 11. A new
+skill comes with its row in that table.
 
 ## Origin
 

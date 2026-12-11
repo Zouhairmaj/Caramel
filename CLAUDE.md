@@ -78,7 +78,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 8. **Kite before code**: every new UI screen is validated in Kite (`DRAFT` page) before it is implemented.
 9. **In Review ≠ rework**: if an agent picks a PR up again after review, the task goes back to `In Progress` in Linear until the new push.
 10. **Product matrix (`docs/FEATURES.md`)**: with every new Audio, Video, Subtitles or Performance feature shipped, update `docs/FEATURES.md` in the same PR (move it from the Roadmap section to the Shipped section with the technical proof).
-11. **Mandatory skills (`.claude/skills/`)**: each skill below is required at the moment shown, and only then. Load it (read its `SKILL.md`) before doing that step, and list the skills you used in the PR body (`Skills:` line). A skill that is not in this table is not used.
+11. **Mandatory skills (`.claude/skills/`)**: each skill below is required at the moment shown, and only then. Load it (read its `SKILL.md`) before doing that step, and list the skills you used in the PR body (`Skills:` line). This table is the full list: a new skill joins `.claude/skills/` together with its row here.
 
     | Moment | Skill |
     | :--- | :--- |
