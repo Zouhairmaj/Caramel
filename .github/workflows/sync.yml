@@ -85,4 +85,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
+      statuses: write
     uses: ./.github/workflows/sync-beta-to-alpha.yml

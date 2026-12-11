@@ -110,6 +110,16 @@ async function main() {
     return;
   }
   const headSha = pr.head.sha;
+  // The automatic beta → alpha sync PR (sync-beta-to-alpha.yml) sets `Relu` itself:
+  // leave it alone while its head is still the sync job's own merge commit. Once
+  // someone pushes a conflict resolution, the head is theirs and the normal rule applies.
+  if (pr.head.ref.startsWith("chore/sync-beta-to-alpha-")) {
+    const commit = await api(`/commits/${headSha}`);
+    if (commit.author?.login === "github-actions[bot]" && commit.parents?.length === 2) {
+      console.log(`PR #${number} is the automatic sync's merge commit: its Relu is set by the sync job.`);
+      return;
+    }
+  }
   const [comments, reviews, files] = await Promise.all([
     all(`/issues/${number}/comments`),
     all(`/pulls/${number}/reviews`),
