@@ -45,10 +45,10 @@ export function CastRail({ children }: CastRailProps) {
     'kite-glass-btn absolute top-[60px] z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-white opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 md:flex';
 
   return (
-    <div className="group relative -mx-6 md:-mx-12">
+    <div className="group relative -mx-4 md:-mx-12">
       <div
         ref={scrollerRef}
-        className="no-scrollbar flex snap-x scroll-px-6 gap-6 overflow-x-auto px-6 pb-2 md:scroll-px-12 md:px-12"
+        className="no-scrollbar flex snap-x scroll-px-4 gap-6 overflow-x-auto px-4 pb-2 md:scroll-px-12 md:px-12"
       >
         {children}
       </div>

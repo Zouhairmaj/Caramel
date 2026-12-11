@@ -83,8 +83,8 @@ export function CollectionDetailPage() {
         <div className="kite-veil-left pointer-events-none absolute inset-0" />
         <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
 
-        <div className="relative mx-auto h-full w-full max-w-[1440px] px-6 md:px-12">
-          <div className="flex max-w-[620px] flex-col items-start pt-[168px]">
+        <div className="relative mx-auto h-full w-full max-w-[1440px] px-4 md:px-12">
+          <div className="flex max-w-[620px] flex-col items-start pt-[112px] md:pt-[168px]">
             <p className="text-[11px] font-bold tracking-[0.14em] text-[#F0854C] uppercase">
               Movie Collection
             </p>
@@ -140,7 +140,7 @@ export function CollectionDetailPage() {
       </section>
 
       {/* In This Collection list */}
-      <section className="relative z-10 mx-auto -mt-[48px] w-full max-w-[1440px] px-6 md:px-12">
+      <section className="relative z-10 mx-auto -mt-[48px] w-full max-w-[1440px] px-4 md:px-12">
         <div className="mb-4 flex items-baseline gap-3">
           <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-white">
             In This Collection

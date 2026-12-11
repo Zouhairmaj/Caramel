@@ -50,7 +50,7 @@ export function CategoryCard({ category, label = 'split', tab, fluid = false }: 
           />
         )}
         <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(20,17,16,0)_30%,rgba(20,17,16,0.78)_100%)]" />
-        <p className="relative text-[21px] leading-[1.1] font-extrabold tracking-[-0.01em] text-white">
+        <p className="relative text-[18px] leading-[1.1] break-words hyphens-auto sm:text-[21px] font-extrabold tracking-[-0.01em] text-white">
           {category.name}
         </p>
         <p className="relative mt-1.5 truncate text-[12px] text-white/72">

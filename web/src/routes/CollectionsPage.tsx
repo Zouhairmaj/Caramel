@@ -24,8 +24,8 @@ export function CollectionsPage() {
   }, [collections, sortBy]);
 
   return (
-    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-20">
-      <div className="w-full px-6 md:px-12">
+    <div className="min-h-screen bg-[#141110] pt-[96px] md:pt-[104px] pb-20">
+      <div className="w-full px-4 md:px-12">
         {/* Header Row — exact Kite 4.1 Grid */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
