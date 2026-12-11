@@ -71,7 +71,7 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
     std::fs::write(&video, b"not really a video").unwrap();
     std::fs::write(
         &srt,
-        "1\r\n00:00:01,000 --> 00:00:02,500\r\nHello <b>there</b>\r\n\r\n2\r\n00:03:00,000 --> 00:03:01,000\r\nLater\r\n",
+        "1\r\n00:00:01,000 --> 00:00:02,500\r\nHello <b>there</b>\r\n\r\n2\r\n00:03:00,000 --> 00:03:01,000\r\nTom & Jerry\r\n",
     )
     .unwrap();
 
@@ -278,13 +278,14 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(
         text,
-        "1\n00:00:01,000 --> 00:00:02,500\nHello <b>there</b>\n\n2\n00:03:00,000 --> 00:03:01,000\nLater\n\n"
+        "1\n00:00:01,000 --> 00:00:02,500\nHello <b>there</b>\n\n2\n00:03:00,000 --> 00:03:01,000\nTom & Jerry\n\n"
     );
     let vtt = url.replace("Stream.srt", "Stream.vtt");
     let (status, text) = raw(&app, get(vtt)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(
-        text.starts_with("WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello <b>there</b>\n"),
+        text.starts_with("WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello <b>there</b>\n")
+            && text.contains("\nTom &amp; Jerry\n"),
         "{text}"
     );
 

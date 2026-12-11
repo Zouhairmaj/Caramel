@@ -907,7 +907,14 @@ fn write_subtitle_file(cues: &[caramel_streamer::SubtitleCue], format: SubtitleF
             subtitle_timestamp(cue.end_ms, separator)
         ));
         for line in cue.text.lines().filter(|l| !l.trim().is_empty()) {
-            out.push_str(line.trim_end_matches('\r'));
+            let line = line.trim_end_matches('\r');
+            if format == SubtitleFormat::Srt {
+                // Cue text is stored escaped for HTML and WebVTT (`&amp;`, `&lt;`, `&gt;`);
+                // SRT has no character references, so players would show them as written.
+                out.push_str(&caramel_streamer::cue_text_without_references(line));
+            } else {
+                out.push_str(line);
+            }
             out.push('\n');
         }
         out.push('\n');
@@ -961,12 +968,14 @@ async fn subtitle_impl(
         .get_library(item.library_id)
         .await?
         .ok_or_else(not_found)?;
-    let path = caramel_streamer::resolve_safe_media_path(
-        std::path::Path::new(&library.root_path),
-        std::path::Path::new(&external),
-    )
-    .map_err(|_| not_found())?;
+    // Path checks (canonicalize, metadata) and the read both touch the disk: a sleeping NAS
+    // must block a blocking-pool thread, never a Tokio worker.
+    let root = library.root_path;
     let cues = tokio::task::spawn_blocking(move || {
+        let path = caramel_streamer::resolve_safe_media_path(
+            std::path::Path::new(&root),
+            std::path::Path::new(&external),
+        )?;
         caramel_streamer::read_external_subtitle_cues(&path, 0, u64::MAX)
     })
     .await
