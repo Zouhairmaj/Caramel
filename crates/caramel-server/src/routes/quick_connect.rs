@@ -8,13 +8,12 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
-use crate::jellyfin::quick_connect::{AuthorizeError, approval_target};
+use crate::jellyfin::quick_connect::{AuthorizeError, PendingDevice, approval_target};
 use crate::state::AppState;
 
 /// The device waiting behind a code.
@@ -22,12 +21,8 @@ use crate::state::AppState;
 #[serde(rename_all = "camelCase")]
 pub struct QuickConnectDevice {
     pub code: String,
-    pub device_name: String,
-    pub app_name: String,
-    pub app_version: String,
-    pub requested_at: DateTime<Utc>,
-    /// Someone already approved this code.
-    pub approved: bool,
+    #[serde(flatten)]
+    pub device: PendingDevice,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -43,9 +38,13 @@ fn quick_connect_error(err: &AuthorizeError) -> ApiError {
     match err {
         // 410, not 404: the web app reads a 404 as "API missing" (offline preview).
         AuthorizeError::UnknownCode => ApiError::gone(
-            "No device is waiting for this code. It may have a typo, or it expired after 10 minutes.",
+            "No device is waiting for this code. It may have a typo, or it expired after 10 minutes. \
+             Check the code on the TV, or start Quick Connect again there.",
         ),
-        AuthorizeError::AlreadyApproved => ApiError::conflict("This code is already approved."),
+        AuthorizeError::AlreadyApproved => ApiError::conflict(
+            "This code is already approved. The device should be signing in. If it isn't, \
+             start Quick Connect again on the device to get a new code.",
+        ),
         AuthorizeError::TooManyFailures => {
             ApiError::too_many_requests("Too many wrong codes. Try again in 10 minutes.")
         }
@@ -63,14 +62,7 @@ pub async fn find_device(
         .quick_connect
         .find(user.id, &code)
         .map_err(|err| quick_connect_error(&err))?;
-    Ok(Json(QuickConnectDevice {
-        code,
-        device_name: device.device_name,
-        app_name: device.app_name,
-        app_version: device.app_version,
-        requested_at: device.requested_at,
-        approved: device.approved,
-    }))
+    Ok(Json(QuickConnectDevice { code, device }))
 }
 
 /// `POST /api/v1/quick-connect/{code}/approve` — `{"userId": "…"}` (optional): the device
@@ -81,7 +73,17 @@ pub async fn approve(
     Path(code): Path<String>,
     Json(payload): Json<ApproveRequest>,
 ) -> ApiResult<StatusCode> {
-    let target = approval_target(&state, &user, payload.user_id).await?;
+    let target = approval_target(&state, &user, payload.user_id)
+        .await
+        .map_err(|err| {
+            // An account deleted since the list was shown: 410, as a 404 reads as "API
+            // missing" in the web app.
+            if err.status == StatusCode::NOT_FOUND {
+                ApiError::gone("That account no longer exists.")
+            } else {
+                err
+            }
+        })?;
     state
         .quick_connect
         .authorize(user.id, target, &code)

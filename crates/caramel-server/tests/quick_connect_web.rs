@@ -272,3 +272,30 @@ async fn unknown_codes_are_limited_across_lookup_and_approval() {
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test]
+async fn approving_for_a_deleted_account_says_so() {
+    let (app, _, member_id) = setup().await;
+    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let (code, _) = tv_code(&app).await;
+    let (status, _) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/users/{member_id}"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/quick-connect/{code}/approve"),
+        Some(&admin),
+        Some(json!({ "userId": member_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert_eq!(body["error"], "That account no longer exists.");
+}

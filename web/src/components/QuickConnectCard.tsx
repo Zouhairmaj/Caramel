@@ -16,19 +16,24 @@ import {
 
 type Notice = { tone: 'error' | 'warning' | 'locked'; text: string };
 
+// The server sends these sentences too; they are kept here for a server that does not.
 const NOT_FOUND =
   'No device is waiting for this code. It may have a typo, or it expired after 10 minutes. Check the code on the TV, or start Quick Connect again there.';
 const ALREADY_APPROVED =
   "This code is already approved. The device should be signing in. If it isn't, start Quick Connect again on the device to get a new code.";
 const LOCKED =
   'Too many wrong codes. For safety, Quick Connect is paused for this account. Try again in 10 minutes.';
+/** The server pauses Quick Connect for this long after too many wrong codes. */
+const LOCK_MS = 10 * 60_000;
 
 /** The message for a failed lookup or approval, from the server's status. */
 function noticeFor(err: unknown): Notice {
   if (err instanceof ApiHttpError) {
-    if (err.status === 410) return { tone: 'error', text: NOT_FOUND };
-    if (err.status === 409) return { tone: 'warning', text: ALREADY_APPROVED };
-    if (err.status === 429) return { tone: 'locked', text: LOCKED };
+    if (err.status === 410) return { tone: 'error', text: apiErrorMessage(err, NOT_FOUND) };
+    if (err.status === 409) {
+      return { tone: 'warning', text: apiErrorMessage(err, ALREADY_APPROVED) };
+    }
+    if (err.status === 429) return { tone: 'locked', text: apiErrorMessage(err, LOCKED) };
   }
   return {
     tone: 'error',
@@ -201,6 +206,12 @@ export function QuickConnectCard({
   }, [initialCode]);
 
   const locked = notice?.tone === 'locked';
+  // The server lifts the pause after 10 minutes: so does the card.
+  useEffect(() => {
+    if (!locked) return;
+    const timer = window.setTimeout(() => setNotice(null), LOCK_MS);
+    return () => window.clearTimeout(timer);
+  }, [locked]);
   const busy = findDevice.isPending || approve.isPending;
   const accounts = isAdmin && users && users.length > 1 ? users : null;
   const target = accounts?.find((u) => u.id === targetId) ?? currentUser;

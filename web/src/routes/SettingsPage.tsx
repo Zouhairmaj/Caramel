@@ -123,10 +123,12 @@ export function SettingsPage() {
   const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(
     search.tab === 'account' ? 'account' : null,
   );
-  // The account menu's « Quick Connect » opens the Account pane, even from another pane.
+  // The account menu's « Quick Connect » and a `?code=` link open the Account pane, even
+  // from another pane (a new code is a new link, so it runs again).
+  const linkedCode = search.code;
   useEffect(() => {
     if (search.tab === 'account') setSelectedTab('account');
-  }, [search.tab, search.code]);
+  }, [search.tab, linkedCode]);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
   // `null` while the session loads: show no pane rather than one the user may not be allowed.
   const activeTab: SettingsTab | null = sessionPending

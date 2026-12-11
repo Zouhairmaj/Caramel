@@ -102,12 +102,14 @@ pub struct QuickConnect {
 }
 
 /// The device behind a code, as the web app shows it before approving.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PendingDevice {
     pub device_name: String,
     pub app_name: String,
     pub app_version: String,
     pub requested_at: DateTime<Utc>,
+    /// Someone already approved this code.
     pub approved: bool,
 }
 
@@ -466,11 +468,8 @@ mod tests {
             Err(AuthorizeError::TooManyFailures)
         );
         // Another account is not affected.
-        {
-            let other = Uuid::new_v4();
-            qc.authorize(other, other, &r.code)
-        }
-        .unwrap();
+        let other = Uuid::new_v4();
+        qc.authorize(other, other, &r.code).unwrap();
     }
 
     #[test]
