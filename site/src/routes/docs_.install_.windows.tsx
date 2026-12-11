@@ -71,7 +71,7 @@ function WindowsPage() {
         items={[
           { term: "Program", text: <Code>%LOCALAPPDATA%\Programs\Caramel\caramel.exe</Code> },
           { term: "Data", text: <>Database, posters, caches and the log in <Code>%LOCALAPPDATA%\Caramel</Code></> },
-          { term: "Starts", text: "When you sign in to Windows. Turn it off with the Start with Windows switch in the panel." },
+          { term: "Starts", text: "When you sign in to Windows (set by the first install). Turn it off with the Start with Windows switch in the panel; an update keeps your choice." },
         ]}
       />
       <P>
@@ -88,7 +88,9 @@ function WindowsPage() {
       </P>
       <P>
         The panel is drawn by Microsoft Edge WebView2, which comes with Windows 11 and recent Windows 10. If it is missing, the installer
-        offers its download page; Caramel serves your library either way.
+        opened by hand offers its download page (the install line does not ask). Without it Caramel still serves your library, but its
+        panel does not open: install <ExtLink href="https://developer.microsoft.com/microsoft-edge/webview2/">WebView2</ExtLink> and
+        restart Caramel.
       </P>
 
       <H2 id="notification-area">In the notification area</H2>
@@ -99,8 +101,8 @@ function WindowsPage() {
 
       <H2 id="updates">Updates</H2>
       <P>
-        Caramel looks for a new version at launch, then every few hours. When one is ready, the panel shows it and Update opens its
-        release page. Or run the install line again: it closes Caramel, installs the new version and starts it. Your library, accounts
+        Caramel looks for a new version at launch, then every few hours. When one is ready, the panel shows it with a Download button
+        that opens its release page. Or run the install line again: it closes Caramel, installs the new version and starts it. Your library, accounts
         and settings stay in <Code>%LOCALAPPDATA%\Caramel</Code>.
       </P>
 

@@ -59,9 +59,30 @@ fn main() {
         std::process::exit(1);
     }
 
+    // The app (Finder, Start menu, sign-in) has no console to show a fatal error in.
+    let fatal_log = app_bundle.as_ref().map(|d| d.log_file.clone());
     if let Err(err) = run(cli, app_bundle) {
         eprintln!("caramel-server fatal error: {err}");
+        if let Some(path) = fatal_log {
+            append_fatal_error(&path, &err.to_string());
+        }
         std::process::exit(1);
+    }
+}
+
+/// Add a fatal error to the app's log file, also when it happened before logging started
+/// (a missing or broken config file): the only place the app's errors can be read.
+fn append_fatal_error(path: &Path, error: &str) {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "caramel-server fatal error: {error}");
     }
 }
 

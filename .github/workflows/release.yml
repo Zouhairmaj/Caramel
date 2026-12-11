@@ -98,6 +98,10 @@ jobs:
           for wf in build-spk.yml build-macos.yml build-windows.yml; do
             if gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"; then
               echo "Started $wf on $TAG"
+            elif [ "$wf" = build-windows.yml ]; then
+              # New in 0.4.0 (CAR-175): GitHub may refuse to start a workflow that is not on
+              # the default branch yet. The other packages still count; start it by hand.
+              echo "::warning::Could not start $wf on $TAG: run Build Windows app on the tag by hand."
             else
               echo "::error::Could not start $wf on $TAG"
               FAILED=1

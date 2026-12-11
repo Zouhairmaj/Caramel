@@ -45,7 +45,8 @@
     }
     Write-Host ''
 
-    $repo = 'Zouhairmaj/caramel'
+    # GitHub's own spelling: download addresses come back with it.
+    $repo = 'Zouhairmaj/Caramel'
     $suffix = '-windows-x64-setup.exe'
     $beta = $env:CARAMEL_CHANNEL -eq 'beta'
 
@@ -63,7 +64,13 @@
     try {
         Write-Host 'Looking for the newest Caramel for Windows...'
         $headers = @{ 'User-Agent' = 'caramel-install'; 'Accept' = 'application/vnd.github+json' }
-        $releases = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$repo/releases?per_page=100"
+        # Every page of releases (newest first): a stable may sit behind 100 betas.
+        $releases = @()
+        foreach ($page in 1..10) {
+            $batch = @(Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$repo/releases?per_page=100&page=$page")
+            $releases += $batch
+            if ($batch.Count -lt 100) { break }
+        }
 
         # Newest first. A release counts once its installer and checksum are attached.
         $usable = @(foreach ($rel in @($releases)) {
@@ -93,7 +100,7 @@
             return
         }
         foreach ($u in @($pick.Url, $pick.SumUrl)) {
-            if (-not $u.StartsWith("https://github.com/$repo/releases/download/")) {
+            if (-not $u.StartsWith("https://github.com/$repo/releases/download/", [StringComparison]::OrdinalIgnoreCase)) {
                 Write-Host "Unexpected download address, nothing installed: $u" -ForegroundColor Red
                 return
             }
@@ -139,7 +146,12 @@
         } else {
             Write-Host 'Start it from the Start menu (Caramel), then open http://localhost:8096 to set it up.'
         }
-        Write-Host 'It starts again when you sign in. Uninstall it from Settings > Apps.'
+        # A first install turns « Start with Windows » on; an upgrade keeps the panel's choice.
+        $run = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Caramel -ErrorAction SilentlyContinue
+        if ($run) {
+            Write-Host 'It starts again when you sign in (Start with Windows, in its panel).'
+        }
+        Write-Host 'Uninstall it from Settings > Apps.'
     } catch {
         Write-Host "Caramel could not be installed: $($_.Exception.Message)" -ForegroundColor Red
         Write-Host "  https://github.com/$repo/releases"

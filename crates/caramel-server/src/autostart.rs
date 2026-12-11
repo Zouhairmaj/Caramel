@@ -199,6 +199,11 @@ pub fn set_enabled(
     config_path: Option<&Path>,
     port: Option<u16>,
 ) -> Result<bool, AutostartError> {
+    // Started at login from another folder (System32, `/`): a relative --config would not
+    // be found there.
+    let absolute_config =
+        config_path.map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let config_path = absolute_config.as_deref();
     if cfg!(target_os = "windows") {
         if enabled {
             windows_run::enable(&render_windows_run_command(executable, config_path, port))?;
