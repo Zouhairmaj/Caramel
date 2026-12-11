@@ -23,6 +23,7 @@ import { Route as DocsInstallRouteImport } from './routes/docs_.install'
 import { Route as DocsLibrariesRouteImport } from './routes/docs_.libraries'
 import { Route as DocsPlayersRouteImport } from './routes/docs_.players'
 import { Route as DocsRemoteAccessRouteImport } from './routes/docs_.remote-access'
+import { Route as DocsInstallDockerRouteImport } from './routes/docs_.install_.docker'
 import { Route as DocsInstallLinuxRouteImport } from './routes/docs_.install_.linux'
 import { Route as DocsInstallMacosRouteImport } from './routes/docs_.install_.macos'
 import { Route as DocsInstallSourceRouteImport } from './routes/docs_.install_.source'
@@ -107,6 +108,11 @@ const DocsRemoteAccessRoute = DocsRemoteAccessRouteImport.update({
   path: '/docs/remote-access',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsInstallDockerRoute = DocsInstallDockerRouteImport.update({
+  id: '/docs_/install_/docker',
+  path: '/docs/install/docker',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DocsInstallLinuxRoute = DocsInstallLinuxRouteImport.update({
   id: '/docs_/install_/linux',
   path: '/docs/install/linux',
@@ -188,6 +194,7 @@ export interface FileRoutesByFullPath {
   '/docs/libraries': typeof DocsLibrariesRoute
   '/docs/players': typeof DocsPlayersRoute
   '/docs/remote-access': typeof DocsRemoteAccessRoute
+  '/docs/install/docker': typeof DocsInstallDockerRoute
   '/docs/install/linux': typeof DocsInstallLinuxRoute
   '/docs/install/macos': typeof DocsInstallMacosRoute
   '/docs/install/source': typeof DocsInstallSourceRoute
@@ -217,6 +224,7 @@ export interface FileRoutesByTo {
   '/docs/libraries': typeof DocsLibrariesRoute
   '/docs/players': typeof DocsPlayersRoute
   '/docs/remote-access': typeof DocsRemoteAccessRoute
+  '/docs/install/docker': typeof DocsInstallDockerRoute
   '/docs/install/linux': typeof DocsInstallLinuxRoute
   '/docs/install/macos': typeof DocsInstallMacosRoute
   '/docs/install/source': typeof DocsInstallSourceRoute
@@ -247,6 +255,7 @@ export interface FileRoutesById {
   '/docs_/libraries': typeof DocsLibrariesRoute
   '/docs_/players': typeof DocsPlayersRoute
   '/docs_/remote-access': typeof DocsRemoteAccessRoute
+  '/docs_/install_/docker': typeof DocsInstallDockerRoute
   '/docs_/install_/linux': typeof DocsInstallLinuxRoute
   '/docs_/install_/macos': typeof DocsInstallMacosRoute
   '/docs_/install_/source': typeof DocsInstallSourceRoute
@@ -278,6 +287,7 @@ export interface FileRouteTypes {
     | '/docs/libraries'
     | '/docs/players'
     | '/docs/remote-access'
+    | '/docs/install/docker'
     | '/docs/install/linux'
     | '/docs/install/macos'
     | '/docs/install/source'
@@ -307,6 +317,7 @@ export interface FileRouteTypes {
     | '/docs/libraries'
     | '/docs/players'
     | '/docs/remote-access'
+    | '/docs/install/docker'
     | '/docs/install/linux'
     | '/docs/install/macos'
     | '/docs/install/source'
@@ -336,6 +347,7 @@ export interface FileRouteTypes {
     | '/docs_/libraries'
     | '/docs_/players'
     | '/docs_/remote-access'
+    | '/docs_/install_/docker'
     | '/docs_/install_/linux'
     | '/docs_/install_/macos'
     | '/docs_/install_/source'
@@ -366,6 +378,7 @@ export interface RootRouteChildren {
   DocsLibrariesRoute: typeof DocsLibrariesRoute
   DocsPlayersRoute: typeof DocsPlayersRoute
   DocsRemoteAccessRoute: typeof DocsRemoteAccessRoute
+  DocsInstallDockerRoute: typeof DocsInstallDockerRoute
   DocsInstallLinuxRoute: typeof DocsInstallLinuxRoute
   DocsInstallMacosRoute: typeof DocsInstallMacosRoute
   DocsInstallSourceRoute: typeof DocsInstallSourceRoute
@@ -481,6 +494,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DocsRemoteAccessRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs_/install_/docker': {
+      id: '/docs_/install_/docker'
+      path: '/docs/install/docker'
+      fullPath: '/docs/install/docker'
+      preLoaderRoute: typeof DocsInstallDockerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/docs_/install_/linux': {
       id: '/docs_/install_/linux'
       path: '/docs/install/linux'
@@ -590,6 +610,7 @@ const rootRouteChildren: RootRouteChildren = {
   DocsLibrariesRoute: DocsLibrariesRoute,
   DocsPlayersRoute: DocsPlayersRoute,
   DocsRemoteAccessRoute: DocsRemoteAccessRoute,
+  DocsInstallDockerRoute: DocsInstallDockerRoute,
   DocsInstallLinuxRoute: DocsInstallLinuxRoute,
   DocsInstallMacosRoute: DocsInstallMacosRoute,
   DocsInstallSourceRoute: DocsInstallSourceRoute,

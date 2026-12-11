@@ -58,7 +58,7 @@ export const DOCS: DocSection[] = [
         nav: "Overview",
         title: "Install Caramel: pick your machine · Caramel docs",
         description:
-          "Where Caramel runs today and how to install it: macOS in one line, Synology NAS from Package Center, from source. Linux and Windows coming soon.",
+          "Where Caramel runs and how to install it: macOS in one line, Synology NAS from Package Center, Linux and Docker in beta, from source. Windows coming soon.",
       },
       {
         path: "/docs/install/macos",
@@ -80,9 +80,17 @@ export const DOCS: DocSection[] = [
         path: "/docs/install/linux",
         parent: "/docs/install",
         nav: "Linux",
-        title: "Install Caramel on Linux · Caramel docs",
+        title: "Install Caramel on Linux (x86_64, arm64, systemd) · Caramel docs",
         description:
-          "The Linux build of the Caramel media server is coming soon. How to run Caramel on Linux today by building it from source.",
+          "Install the Caramel media server on Linux in one line: a static binary, a systemd service, SHA-256 checked. x86_64 and arm64, beta for now.",
+      },
+      {
+        path: "/docs/install/docker",
+        parent: "/docs/install",
+        nav: "Docker",
+        title: "Run Caramel with Docker (amd64, arm64) · Caramel docs",
+        description:
+          "Run the Caramel media server in Docker: docker run or Compose, the /config volume, ports 8096 and 7359, Jellyfin app discovery. Beta image.",
       },
       {
         path: "/docs/install/windows",
