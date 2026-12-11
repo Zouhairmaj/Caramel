@@ -28,7 +28,7 @@ const STEPS: PlayerStep[] = [
     text: "Enter your Caramel username and password, then tap Log in.",
     body: (
       <>
-        Enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Log in</B>. Or use <B>Quick Connect</B> and approve the code from another Jellyfin app. SSO does not work with Caramel.
+        Enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Log in</B>. Or use <B>Quick Connect</B> and approve the code in Caramel (account menu, Quick Connect). SSO does not work with Caramel.
       </>
     ),
   },
