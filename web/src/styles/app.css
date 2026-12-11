@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Phones turned sideways: wide enough for sm/md, but only ~320-430 px high. */
+@custom-variant short (@media (orientation: landscape) and (max-height: 500px));
+
 @theme {
   /* Core Canvas & Surfaces (Kite "Refonte — App Web") */
   --color-obsidian: #141110;

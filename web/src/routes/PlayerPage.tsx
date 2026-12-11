@@ -613,7 +613,7 @@ export function PlayerPage() {
     <div
       ref={containerRef}
       onMouseMove={bumpHud}
-      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#141110] pt-[max(12px,env(safe-area-inset-top))] pr-[max(16px,env(safe-area-inset-right))] pb-[max(12px,env(safe-area-inset-bottom))] pl-[max(16px,env(safe-area-inset-left))] text-white select-none sm:pt-[max(32px,env(safe-area-inset-top))] sm:pr-[max(32px,env(safe-area-inset-right))] sm:pb-[max(32px,env(safe-area-inset-bottom))] sm:pl-[max(32px,env(safe-area-inset-left))] md:pt-[max(40px,env(safe-area-inset-top))] md:pr-[max(40px,env(safe-area-inset-right))] md:pb-[max(40px,env(safe-area-inset-bottom))] md:pl-[max(40px,env(safe-area-inset-left))]"
+      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#141110] pt-[max(12px,env(safe-area-inset-top))] pr-[max(16px,env(safe-area-inset-right))] pb-[max(12px,env(safe-area-inset-bottom))] pl-[max(16px,env(safe-area-inset-left))] text-white select-none sm:pt-[max(32px,env(safe-area-inset-top))] sm:pr-[max(32px,env(safe-area-inset-right))] sm:pb-[max(32px,env(safe-area-inset-bottom))] sm:pl-[max(32px,env(safe-area-inset-left))] md:pt-[max(40px,env(safe-area-inset-top))] md:pr-[max(40px,env(safe-area-inset-right))] md:pb-[max(40px,env(safe-area-inset-bottom))] md:pl-[max(40px,env(safe-area-inset-left))] short:pt-[max(12px,env(safe-area-inset-top))] short:pb-[max(12px,env(safe-area-inset-bottom))]"
     >
       {/* Video / Backdrop Surface */}
       {streamSource.url ? (
@@ -767,9 +767,10 @@ export function PlayerPage() {
       </div>
 
       {/* BOTTOM AREA: Subtitles, Skip Intro, Audio/Sub Popover, Scrubber & Controls */}
-      <div className="relative z-10 flex flex-col gap-3 sm:gap-5">
-        {/* Phones in landscape are only ~390 px high: the subtitle row shrinks to keep the controls on screen. */}
-        <div className="relative flex min-h-[56px] items-end justify-center sm:min-h-[120px] md:min-h-[220px]">
+      <div className="relative z-10 flex flex-col gap-3 sm:gap-5 short:gap-3">
+        {/* Phones in landscape are only ~320-430 px high, even when wider than md: the subtitle row
+            shrinks (the `short` variant, by height) to keep the controls on screen. */}
+        <div className="relative flex min-h-[56px] items-end justify-center sm:min-h-[120px] md:min-h-[220px] short:min-h-[56px]">
           {/* Subtitle Pill (exact Kite 3.4 Player): the active cues of the chosen text track */}
           {streamSource.url && subtitleLines.length > 0 && (
             <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[17px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] sm:text-[22px] md:text-[24px]">
