@@ -70,8 +70,6 @@ jobs:
     if: github.ref_name == 'beta'
     permissions:
       contents: write
-      checks: read
-      actions: write
       statuses: write
     uses: ./.github/workflows/sync-beta-to-alpha.yml
 

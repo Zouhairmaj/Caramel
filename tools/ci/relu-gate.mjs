@@ -110,6 +110,20 @@ async function main() {
     return;
   }
   const headSha = pr.head.sha;
+  // The beta → alpha sync commit (sync-beta-to-alpha.yml) gets its `Relu` from the
+  // sync job: leave it alone while the head is still that job's own merge commit, so
+  // opening the PR does not reset it to pending. Any other head gets the normal rule.
+  if (pr.head.ref.startsWith("chore/sync-beta-to-alpha-")) {
+    const commit = await api(`/commits/${headSha}`);
+    if (
+      commit.author?.login === "github-actions[bot]" &&
+      commit.parents?.length === 2 &&
+      (commit.commit?.message || "").startsWith("chore(sync): merge beta into alpha")
+    ) {
+      console.log(`PR #${number} is the sync job's merge commit: its Relu is set by that job.`);
+      return;
+    }
+  }
   const [comments, reviews, files] = await Promise.all([
     all(`/issues/${number}/comments`),
     all(`/pulls/${number}/reviews`),
