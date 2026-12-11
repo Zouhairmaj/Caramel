@@ -122,6 +122,29 @@ export function unplayableVideoReason(
   return undefined;
 }
 
+/** Videos taller than this are not converted on ARM boards and NAS (server rule, 1080p). */
+const MAX_CONVERTED_HEIGHT = 1088;
+
+/**
+ * What the player says when this device cannot decode the video and the server cannot
+ * convert it either: which part failed, so the viewer knows whether another device helps.
+ * `wasConverted` is true when the converted stream itself failed.
+ */
+export function decodeFailureMessage(item: MediaItem, wasConverted: boolean): string {
+  if (wasConverted) {
+    return 'This device cannot play this video, even after conversion by the server.';
+  }
+  const codec = item.specs?.videoCodec;
+  const height = item.specs?.height ?? 0;
+  const tall = height > MAX_CONVERTED_HEIGHT;
+  const format = [codec, tall ? '4K' : undefined].filter(Boolean).join(' ');
+  const what = format ? `${format} video` : 'this video';
+  const why = tall
+    ? 'and this server cannot convert it (only up to 1080p on a NAS)'
+    : 'and this server cannot convert it';
+  return `This device cannot decode ${what}, ${why}. Try a TV, a computer or another phone.`;
+}
+
 /** Adds `audio=opus` to an HLS URL (keeping any existing query string). */
 export function withOpusAudio(hlsUrl: string): string {
   return `${hlsUrl}${hlsUrl.includes('?') ? '&' : '?'}audio=opus`;

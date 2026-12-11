@@ -3,6 +3,7 @@ import type { MediaItem } from '@/api/types';
 import {
   browserNeedsOpusAudio,
   compareByReleaseDateDesc,
+  decodeFailureMessage,
   getMediaStreamSource,
   getOrderedCast,
   getPlaybackItem,
@@ -291,5 +292,30 @@ describe('getPlaybackSource', () => {
     });
     expect(source.url).toBeUndefined();
     expect(source.message).toContain('cannot stream yet');
+  });
+});
+
+describe('decodeFailureMessage', () => {
+  const video = (videoCodec: string, height: number) =>
+    ({ specs: { videoCodec, height } }) as unknown as MediaItem;
+
+  it('says a NAS converts only up to 1080p', () => {
+    const message = decodeFailureMessage(video('HEVC', 1920), false);
+    expect(message).toContain('cannot decode HEVC 4K video');
+    expect(message).toContain('up to 1080p');
+  });
+
+  it('names the codec when the server cannot convert a smaller video', () => {
+    const message = decodeFailureMessage(video('HEVC', 800), false);
+    expect(message).toContain('cannot decode HEVC video');
+    expect(message).toContain('cannot convert it');
+  });
+
+  it('says the converted stream failed too', () => {
+    expect(decodeFailureMessage(video('HEVC', 800), true)).toContain('even after conversion');
+  });
+
+  it('copes with a record without specs', () => {
+    expect(decodeFailureMessage({} as MediaItem, false)).toContain('cannot decode this video');
   });
 });
