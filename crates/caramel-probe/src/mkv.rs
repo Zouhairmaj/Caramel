@@ -43,6 +43,8 @@ const ID_CHAPTER_DISPLAY: u32 = 0x80;
 const ID_CHAP_STRING: u32 = 0x85;
 /// Maximum chapters kept per file (a feature film rarely has more than ~50).
 const MAX_CHAPTERS: usize = 512;
+/// Most secondary SeekHeads followed from the first one.
+const MAX_FOLLOWED_SEEK_HEADS: usize = 4;
 
 // Cues & children IDs
 const ID_CUE_POINT: u32 = 0xBB;
@@ -298,7 +300,12 @@ pub fn parse_mkv<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResu
                 continue;
             }
             match target_id {
-                ID_SEEK_HEAD if !visited_seek_heads.contains(&abs_offset) => {
+                // Real files have one SeekHead, sometimes a second one at the end. Each one
+                // followed is parsed with fresh limits, and a file can make them overlap.
+                ID_SEEK_HEAD
+                    if visited_seek_heads.len() < MAX_FOLLOWED_SEEK_HEADS
+                        && !visited_seek_heads.contains(&abs_offset) =>
+                {
                     visited_seek_heads.push(abs_offset);
                     if reader.seek(SeekFrom::Start(abs_offset)).is_ok()
                         && let Ok(h) = read_element_header(reader, segment_end)
@@ -1754,6 +1761,66 @@ mod tests {
              the Cluster payload was read",
             reader.bytes_read
         );
+    }
+
+    /// A film whose first SeekHead leads to its Cues through `secondary` SeekHeads at the
+    /// tail, each pointing at the next one.
+    fn mkv_with_chained_seek_heads(secondary: usize) -> Vec<u8> {
+        let info_el = elem(ID_INFO, &elem_uint(ID_TIMESTAMP_SCALE, 1_000_000));
+        let mut v_track = elem_uint(ID_TRACK_NUMBER, 1);
+        v_track.extend(elem_uint(ID_TRACK_TYPE, 1));
+        v_track.extend(elem(ID_CODEC_ID, b"V_MPEGH/ISO/HEVC"));
+        let tracks_el = elem(ID_TRACKS, &elem(ID_TRACK_ENTRY, &v_track));
+        let cluster = elem(ID_CLUSTER, &[0u8; 64]);
+
+        let seek_head = |target: u32, rel_offset: u64| {
+            let mut entry = elem(ID_SEEK_ID, &target.to_be_bytes());
+            entry.extend(elem(ID_SEEK_POSITION, &rel_offset.to_be_bytes()));
+            elem(ID_SEEK_HEAD, &elem(ID_SEEK, &entry))
+        };
+        let head_len = seek_head(ID_SEEK_HEAD, 0).len() as u64;
+        assert_eq!(seek_head(ID_CUES, 0).len() as u64, head_len);
+        let cluster_rel = head_len + (info_el.len() + tracks_el.len()) as u64;
+        let tail_rel = cluster_rel + cluster.len() as u64;
+        let cues_rel = tail_rel + secondary as u64 * head_len;
+
+        let mut cue = elem_uint(ID_CUE_TIME, 0);
+        let mut position = elem_uint(ID_CUE_TRACK, 1);
+        position.extend(elem_uint(ID_CUE_CLUSTER_POSITION, cluster_rel));
+        cue.extend(elem(ID_CUE_TRACK_POSITIONS, &position));
+        let cues_el = elem(ID_CUES, &elem(ID_CUE_POINT, &cue));
+
+        let next = |index: usize| {
+            if index == secondary {
+                seek_head(ID_CUES, cues_rel)
+            } else {
+                seek_head(ID_SEEK_HEAD, tail_rel + index as u64 * head_len)
+            }
+        };
+        let mut seg_payload = next(0);
+        seg_payload.extend(&info_el);
+        seg_payload.extend(&tracks_el);
+        seg_payload.extend(&cluster);
+        for index in 1..=secondary {
+            seg_payload.extend(next(index));
+        }
+        seg_payload.extend(&cues_el);
+
+        let mut mkv = elem(ID_EBML, &elem(ID_DOC_TYPE, b"matroska"));
+        mkv.extend(elem(ID_SEGMENT, &seg_payload));
+        mkv
+    }
+
+    #[test]
+    fn only_a_few_secondary_seek_heads_are_followed() {
+        for secondary in 0..=MAX_FOLLOWED_SEEK_HEADS {
+            let res = probe_bytes(&mkv_with_chained_seek_heads(secondary)).expect("probe");
+            assert_eq!(res.cues.len(), 1, "{secondary} secondary SeekHeads");
+        }
+        // One more: the probe still succeeds, without the seek index behind the chain.
+        let res =
+            probe_bytes(&mkv_with_chained_seek_heads(MAX_FOLLOWED_SEEK_HEADS + 1)).expect("probe");
+        assert!(res.cues.is_empty());
     }
 
     #[test]

@@ -228,11 +228,13 @@ pub async fn count_videos(
     // Public before the first account: at most two counts at a time, so repeated requests
     // cannot tie up the server's threads.
     static COUNTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let _permit = COUNTS
+    let permit = COUNTS
         .acquire()
         .await
         .map_err(|_| ApiError::internal("counting unavailable"))?;
     let (count, truncated) = tokio::task::spawn_blocking(move || {
+        // Held until the walk ends, even if the request that started it is cancelled.
+        let _permit = permit;
         let deadline = std::time::Instant::now() + COUNT_TIME_LIMIT;
         caramel_scanner::count_video_files(&path, COUNT_LIMIT, Some(deadline))
     })

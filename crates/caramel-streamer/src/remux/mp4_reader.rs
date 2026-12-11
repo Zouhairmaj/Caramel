@@ -14,12 +14,16 @@ use std::path::Path;
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind, TrackedReader};
 
-use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvTrack};
+use crate::remux::mkv_reader::{
+    CueEntry, MAX_SPARSE_READ_BYTES, MkvCodec, MkvFrame, MkvTrack, charge_window_frame,
+};
 
 /// Largest `moov` box read into memory (sample tables of a long film are a few MB).
 const MAX_MOOV_BYTES: u64 = 256 * 1024 * 1024;
 /// Upper bound on samples per track (about 12 h of 48 kHz E-AC-3 or 120 fps video).
 const MAX_SAMPLES_PER_TRACK: usize = 6_000_000;
+/// Most samples all the tracks of one file may declare together.
+const MAX_SAMPLES_PER_FILE: usize = 2 * MAX_SAMPLES_PER_TRACK;
 
 /// One media sample, in decode order.
 #[derive(Debug, Clone, Copy)]
@@ -112,6 +116,14 @@ impl Mp4Index {
                 b"trak" => {
                     if let Some(t) = parse_trak(body, movie_timescale)? {
                         parsed.push(t);
+                    }
+                    // A few bytes of `trak` can declare millions of samples, and a file
+                    // any number of tracks: what they declare together is bounded too.
+                    let declared: usize = parsed.iter().map(|(_, s)| s.samples.len()).sum();
+                    if declared > MAX_SAMPLES_PER_FILE {
+                        return Err(CaramelError::Validation(format!(
+                            "MP4 tracks declare more than {MAX_SAMPLES_PER_FILE} samples"
+                        )));
                     }
                 }
                 _ => {}
@@ -245,6 +257,7 @@ impl Mp4Index {
         wanted.sort_by_key(|&(slot, i)| self.samples[slot].samples[i].offset);
         let mut frames: Vec<(usize, usize, MkvFrame)> = Vec::with_capacity(wanted.len());
         let mut pos: Option<u64> = None;
+        let mut kept_bytes = 0u64;
         for (slot, i) in wanted {
             let track = &self.samples[slot];
             let s = track.samples[i];
@@ -262,6 +275,9 @@ impl Mp4Index {
                     reader.seek(SeekFrom::Start(s.offset))?;
                 }
             }
+            // Samples may all point at the same bytes of the file: what they cost together
+            // is counted before each buffer is made.
+            charge_window_frame(&mut kept_bytes, s.size as usize)?;
             let mut data = vec![0u8; s.size as usize];
             reader.read_exact(&mut data)?;
             pos = Some(s.offset + u64::from(s.size));
@@ -871,14 +887,26 @@ fn parse_sample_table(stbl: &[u8]) -> Option<Vec<Sample>> {
         .map(|i| Some((be32(stsc, 8 + i * 12)?, be32(stsc, 12 + i * 12)?)))
         .collect::<Option<_>>()?;
 
+    // The format wants the runs in ascending chunk order; that lets one cursor follow the
+    // chunks instead of a search through every run for each chunk.
+    if !runs.is_sorted_by(|a, b| a.0 < b.0) {
+        return None;
+    }
+
     let mut samples = Vec::with_capacity(n);
     let mut sample = 0usize;
+    let mut run = 0usize;
     for (ci, chunk_offset) in chunks.iter().enumerate() {
         let chunk_no = ci as u32 + 1;
+        while runs
+            .get(run + 1)
+            .is_some_and(|(first, _)| *first <= chunk_no)
+        {
+            run += 1;
+        }
         let per_chunk = runs
-            .iter()
-            .rev()
-            .find(|(first, _)| *first <= chunk_no)
+            .get(run)
+            .filter(|(first, _)| *first <= chunk_no)
             .map_or(0, |(_, spc)| *spc as usize);
         let mut offset = *chunk_offset;
         for _ in 0..per_chunk {
@@ -1020,7 +1048,8 @@ pub fn read_subtitle_samples(
     };
 
     let (from, to) = timed_range(&track, start_ms, end_ms);
-    let mut out = Vec::with_capacity(to - from);
+    let mut out = Vec::new();
+    let mut kept_bytes = 0u64;
     for i in from..to {
         let s = track.samples[i];
         if s.size == 0
@@ -1029,6 +1058,13 @@ pub fn read_subtitle_samples(
                 .is_none_or(|end| end > file_size)
         {
             continue;
+        }
+        // The same total as for Matroska subtitle tracks, counted before each buffer.
+        kept_bytes = kept_bytes.saturating_add(u64::from(s.size));
+        if kept_bytes > MAX_SPARSE_READ_BYTES {
+            return Err(CaramelError::Validation(format!(
+                "the subtitle track holds more than {MAX_SPARSE_READ_BYTES} bytes in the requested range"
+            )));
         }
         reader.seek(SeekFrom::Start(s.offset))?;
         let mut data = vec![0u8; s.size as usize];
@@ -1040,3 +1076,90 @@ pub fn read_subtitle_samples(
 
 /// A sparse track's samples: sample entry fourcc, then `(start_ns, duration_ns, payload)`.
 pub type SparseSamples = ([u8; 4], Vec<(u64, Option<u64>, Vec<u8>)>);
+
+#[cfg(test)]
+mod sample_table_tests {
+    use super::*;
+
+    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A sample table of `chunks` chunks at offsets 1000, 2000, … with one-byte samples and
+    /// the given `(first_chunk, samples_per_chunk)` runs.
+    fn sample_table(samples: u32, chunks: u32, runs: &[(u32, u32)]) -> Vec<u8> {
+        let mut stsz = vec![0u8; 4];
+        stsz.extend_from_slice(&1u32.to_be_bytes());
+        stsz.extend_from_slice(&samples.to_be_bytes());
+        let mut stco = vec![0u8; 4];
+        stco.extend_from_slice(&chunks.to_be_bytes());
+        for chunk in 0..chunks {
+            stco.extend_from_slice(&((chunk + 1) * 1000).to_be_bytes());
+        }
+        let mut stsc = vec![0u8; 4];
+        stsc.extend_from_slice(&(runs.len() as u32).to_be_bytes());
+        for (first, per_chunk) in runs {
+            stsc.extend_from_slice(&first.to_be_bytes());
+            stsc.extend_from_slice(&per_chunk.to_be_bytes());
+            stsc.extend_from_slice(&1u32.to_be_bytes());
+        }
+        let mut stbl = boxed(b"stsz", &stsz);
+        stbl.extend(boxed(b"stco", &stco));
+        stbl.extend(boxed(b"stsc", &stsc));
+        let mut stts = vec![0u8; 4];
+        stts.extend_from_slice(&1u32.to_be_bytes());
+        stts.extend_from_slice(&samples.to_be_bytes());
+        stts.extend_from_slice(&1u32.to_be_bytes());
+        stbl.extend(boxed(b"stts", &stts));
+        stbl
+    }
+
+    #[test]
+    fn each_chunk_takes_the_last_run_that_starts_at_or_before_it() {
+        // Chunks 1-2 hold 2 samples each, chunk 3 holds 1, chunks 4-5 hold 3 each.
+        let stbl = sample_table(11, 5, &[(1, 2), (3, 1), (4, 3)]);
+        let offsets: Vec<u64> = parse_sample_table(&stbl)
+            .expect("table")
+            .iter()
+            .map(|s| s.offset)
+            .collect();
+        assert_eq!(
+            offsets,
+            [
+                1000, 1001, 2000, 2001, 3000, 4000, 4001, 4002, 5000, 5001, 5002
+            ]
+        );
+
+        // A first run that starts after chunk 1 leaves the chunks before it empty.
+        let stbl = sample_table(2, 3, &[(3, 2)]);
+        let offsets: Vec<u64> = parse_sample_table(&stbl)
+            .expect("table")
+            .iter()
+            .map(|s| s.offset)
+            .collect();
+        assert_eq!(offsets, [3000, 3001]);
+    }
+
+    #[test]
+    fn runs_out_of_order_are_refused() {
+        assert!(parse_sample_table(&sample_table(4, 4, &[(2, 1), (1, 1)])).is_none());
+        assert!(parse_sample_table(&sample_table(4, 4, &[(1, 1), (1, 2)])).is_none());
+    }
+
+    #[test]
+    fn as_many_runs_as_chunks_are_resolved_in_one_pass() {
+        // 300,000 chunks and as many runs: 45 billion comparisons when every chunk searches
+        // the runs again, which no test run would wait for.
+        let count = 300_000u32;
+        let runs: Vec<(u32, u32)> = (1..=count).map(|chunk| (chunk, 1)).collect();
+        let samples = parse_sample_table(&sample_table(count, count, &runs)).expect("table");
+        assert_eq!(samples.len(), count as usize);
+        assert_eq!(
+            samples.last().map(|s| s.offset),
+            Some(u64::from(count) * 1000)
+        );
+    }
+}

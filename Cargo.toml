@@ -111,7 +111,7 @@ opt-level = 3
 [profile.dev.package.caramel-streamer]
 opt-level = 2
 
-# Patched copy of dolby_vision 3.4.0: bounds on three counts read from the file before
-# memory is reserved for them. See vendor/dolby_vision/README.md.
+# Patched copy of dolby_vision 3.4.0: it refuses damaged metadata instead of trusting it.
+# See vendor/dolby_vision/README.md.
 [patch.crates-io]
 dolby_vision = { path = "vendor/dolby_vision" }

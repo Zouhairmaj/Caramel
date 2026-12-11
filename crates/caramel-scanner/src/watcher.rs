@@ -3,9 +3,9 @@
 //! Wraps [`notify::RecommendedWatcher`] and debounces bursts of filesystem events per
 //! library [`Uuid`], emitting coalesced library IDs on a `tokio::sync::mpsc::Receiver<Uuid>`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use caramel_core::{CaramelError, CaramelResult};
@@ -38,6 +38,8 @@ impl LibraryWatcher {
         let (raw_tx, raw_rx) = mpsc::unbounded_channel::<Uuid>();
         let (out_tx, out_rx) = mpsc::channel::<Uuid>(64);
 
+        let dirty = DirtyLibraries::default();
+        let dirty_cb = dirty.clone();
         let roots_cb = Arc::clone(&roots);
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| match res {
             Ok(event) => {
@@ -48,7 +50,11 @@ impl LibraryWatcher {
                     return;
                 };
                 for path in &event.paths {
-                    if let Some(lib_id) = match_library_id(&guard, path) {
+                    // One queued notification per library, however many events arrive
+                    // before the debouncer takes it: the queue cannot grow with them.
+                    if let Some(lib_id) = match_library_id(&guard, path)
+                        && dirty_cb.mark(lib_id)
+                    {
                         let _ = raw_tx.send(lib_id);
                     }
                 }
@@ -59,7 +65,7 @@ impl LibraryWatcher {
         })
         .map_err(|err| CaramelError::Internal(format!("failed to create fs watcher: {err}")))?;
 
-        let debounce_task = tokio::spawn(run_debouncer(raw_rx, out_tx, debounce));
+        let debounce_task = tokio::spawn(run_debouncer(raw_rx, out_tx, debounce, dirty));
 
         Ok((
             Self {
@@ -141,10 +147,33 @@ fn match_library_id(roots: &[(Uuid, PathBuf)], path: &Path) -> Option<Uuid> {
     None
 }
 
+/// The libraries with a notification waiting in the watcher's queue.
+#[derive(Clone, Default)]
+struct DirtyLibraries(Arc<Mutex<HashSet<Uuid>>>);
+
+impl DirtyLibraries {
+    /// Marks `lib_id`; `true` when it was not marked yet, so its notification must be queued.
+    fn mark(&self, lib_id: Uuid) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(lib_id)
+    }
+
+    /// The debouncer took the notification of `lib_id`: the next event queues a new one.
+    fn taken(&self, lib_id: Uuid) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&lib_id);
+    }
+}
+
 async fn run_debouncer(
     mut raw_rx: mpsc::UnboundedReceiver<Uuid>,
     out_tx: mpsc::Sender<Uuid>,
     debounce: Duration,
+    dirty: DirtyLibraries,
 ) {
     let mut pending: HashMap<Uuid, Instant> = HashMap::new();
 
@@ -152,6 +181,7 @@ async fn run_debouncer(
         if pending.is_empty() {
             match raw_rx.recv().await {
                 Some(lib_id) => {
+                    dirty.taken(lib_id);
                     pending.insert(lib_id, Instant::now() + debounce);
                 }
                 None => break,
@@ -163,6 +193,7 @@ async fn run_debouncer(
                 maybe_id = raw_rx.recv() => {
                     match maybe_id {
                         Some(lib_id) => {
+                            dirty.taken(lib_id);
                             pending.insert(lib_id, Instant::now() + debounce);
                         }
                         None => {
@@ -190,5 +221,50 @@ async fn run_debouncer(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dirty_tests {
+    use super::*;
+
+    #[test]
+    fn a_library_has_one_queued_notification_until_the_debouncer_takes_it() {
+        let dirty = DirtyLibraries::default();
+        let (film, series) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(dirty.mark(film));
+        // A burst of events on the same library queues nothing more.
+        assert!((0..10_000).all(|_| !dirty.mark(film)));
+        assert!(dirty.mark(series));
+
+        dirty.taken(film);
+        assert!(dirty.mark(film));
+        assert!(!dirty.mark(series));
+    }
+
+    #[tokio::test]
+    async fn the_debouncer_still_emits_each_changed_library_once() {
+        let dirty = DirtyLibraries::default();
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let task = tokio::spawn(run_debouncer(
+            raw_rx,
+            out_tx,
+            Duration::from_millis(10),
+            dirty.clone(),
+        ));
+        let film = Uuid::new_v4();
+        for _ in 0..3 {
+            if dirty.mark(film) {
+                raw_tx.send(film).unwrap();
+            }
+        }
+        assert_eq!(out_rx.recv().await, Some(film));
+        // Taken by the debouncer: a later change is queued and emitted again.
+        assert!(dirty.mark(film));
+        raw_tx.send(film).unwrap();
+        assert_eq!(out_rx.recv().await, Some(film));
+        drop(raw_tx);
+        task.await.unwrap();
     }
 }

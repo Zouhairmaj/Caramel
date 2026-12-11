@@ -5,7 +5,7 @@ Source of the [`dolby_vision`](https://crates.io/crates/dolby_vision) crate, ver
 Caramel parses Dolby Vision metadata from files it does not control, so this copy refuses damaged metadata instead of trusting it. Every change is marked `Caramel patch` in the source:
 
 - `src/rpu/mod.rs` and every file of `src/rpu` that reads Exp-Golomb codes: `read_ue_bounded` / `read_se_bounded` replace the reader's `read_ue` / `read_se`. A code longer than any field of the format (more than 31 leading zero bits) is an error, so no value is kept that could not be written back with a few bytes.
-- `src/rpu/rpu_data_mapping.rs`: the pivot count per component is checked against the maximum of the format before the pivot table is created, and an unsupported interpolation mode is an error instead of a panic.
+- `src/rpu/rpu_data_mapping.rs`: the pivot count per component is checked against the maximum of the format before the pivot table is created, an unsupported interpolation mode is an error instead of a panic, and a curve whose pieces do not all use the same mapping method is refused (the writer cannot write it back).
 - `src/rpu/extension_metadata/cmv29.rs`, `cmv40.rs`, `mod.rs`: the declared number of extension blocks only hints the first allocation (at most 32), the list grows as blocks are really parsed.
 - `src/rpu/extension_metadata/blocks/reserved.rs`: a reserved block cannot be longer than the data left to read.
 - `src/rpu/extension_metadata/blocks/level8.rs`, `level9.rs`, `level10.rs`, `blocks/mod.rs`: a block with a length its level does not define is an error instead of a panic.

@@ -436,6 +436,9 @@ pub fn cue_text_without_references(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// Longest tag [`sanitize`] drops whole (`<font face=… color=…>`); a longer one is text.
+const MAX_DROPPED_TAG_BYTES: usize = 256;
+
 /// Keeps `<i>`, `<b>`, `<u>` (and their closing tags); escapes every other `<`, `>` and `&`.
 /// With `char_refs` (WebVTT text), a character reference is decoded once and escaped
 /// again when needed, so `&amp;` stays `&amp;` and `&lt;i&gt;` stays text, never a tag.
@@ -455,8 +458,14 @@ fn sanitize(text: &str, char_refs: bool) -> String {
                 continue;
             }
             // Other tags (`<font color=…>`) are dropped whole when they close on this line.
-            if let Some(end) = rest.find('>')
-                && !rest[..end].contains('\n')
+            // Looked for on this line and within the length of a real tag only: searching
+            // the whole rest of the cue for each `<` is quadratic on a cue full of them.
+            let close = rest
+                .char_indices()
+                .take_while(|(at, c)| *at <= MAX_DROPPED_TAG_BYTES && *c != '\n')
+                .find(|(_, c)| *c == '>')
+                .map(|(at, _)| at);
+            if let Some(end) = close
                 && rest[1..end]
                     .chars()
                     .next()
@@ -753,13 +762,28 @@ fn classify_font_attachment(filename: &str, mime_type: &str) -> Option<FontKind>
     }
 }
 
+/// Most name records [`extract_face_name`] decodes for one name of one font.
+const MAX_FONT_NAME_RECORDS_DECODED: usize = 32;
+
 fn extract_face_name(face: &Face<'_>, target_id: u16) -> Option<String> {
     // Prefer English Unicode records first, then any Unicode record.
     let mut fallback: Option<String> = None;
+    let mut decoded = 0;
     for name in face.names() {
         if name.name_id != target_id || !name.is_unicode() {
             continue;
         }
+        // Windows English (US) = 0x0409, Mac/Unicode English = 0
+        let english = name.language_id == 0x0409 || name.language_id == 0;
+        // A font can declare thousands of records that all point at the same long string:
+        // decode only what can still change the answer, and only so many times.
+        if !english && fallback.is_some() {
+            continue;
+        }
+        if decoded == MAX_FONT_NAME_RECORDS_DECODED {
+            break;
+        }
+        decoded += 1;
         let Some(text) = name.to_string() else {
             continue;
         };
@@ -767,8 +791,7 @@ fn extract_face_name(face: &Face<'_>, target_id: u16) -> Option<String> {
         if trimmed.is_empty() {
             continue;
         }
-        // Windows English (US) = 0x0409, Mac/Unicode English = 0
-        if name.language_id == 0x0409 || name.language_id == 0 {
+        if english {
             return Some(trimmed.to_string());
         }
         if fallback.is_none() {
@@ -1146,6 +1169,24 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cue_full_of_unclosed_brackets_is_escaped_in_one_pass() {
+        // A million `<` with no `>`: minutes when each one searches the rest of the cue.
+        let cue = "<a".repeat(500_000);
+        assert_eq!(sanitize(&cue, false), "&lt;a".repeat(500_000));
+    }
+
+    #[test]
+    fn only_a_tag_of_plausible_length_is_dropped() {
+        assert_eq!(sanitize("<font color=\"#fff\">Oui</font>", false), "Oui");
+        let long = format!("<font {}>Oui", "x".repeat(MAX_DROPPED_TAG_BYTES));
+        assert!(sanitize(&long, false).starts_with("&lt;font "));
+        assert_eq!(
+            sanitize("<font\ncolor>Oui", false),
+            "&lt;font\ncolor&gt;Oui"
+        );
+    }
 
     #[test]
     fn decodes_tx3g_and_skips_gaps() {

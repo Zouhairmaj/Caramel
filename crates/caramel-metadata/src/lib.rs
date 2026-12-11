@@ -711,7 +711,7 @@ impl MetadataResolver {
             let cache = self.artwork_cache.clone();
             let src_owned = src.to_path_buf();
             let cached = tokio::task::spawn_blocking(move || {
-                let bytes = std::fs::read(&src_owned)?;
+                let bytes = cache::read_file_capped(&src_owned, cache::MAX_ARTWORK_FILE_BYTES)?;
                 let logo = PreparedLogo::decode(&bytes)?;
                 cache.cache_logo(media_id, logo)
             })

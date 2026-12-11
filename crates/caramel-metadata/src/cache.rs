@@ -5,7 +5,7 @@
 //! so concurrent HTTP readers never observe partially written images.
 
 use std::fs::{self, File};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use caramel_core::{CaramelError, CaramelResult};
@@ -13,6 +13,43 @@ use fast_image_resize::images::Image;
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
 use uuid::Uuid;
+
+/// Largest local artwork file read into memory. Posters and fanart from scrapers are a few
+/// megabytes at most; a file named `poster.jpg` in a library folder can be anything.
+pub const MAX_ARTWORK_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Largest side of an image Caramel decodes (a 16K frame fits).
+const MAX_ARTWORK_SIDE: u32 = 16_384;
+
+/// Most memory one image may ask for while decoding. A few kilobytes of PNG or WebP can
+/// declare gigabytes of pixels; the header is checked against this before any is decoded.
+const MAX_ARTWORK_DECODE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Reads a file that must not be larger than `max_bytes`, without first reading more.
+pub fn read_file_capped(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("larger than the {max_bytes} bytes allowed"),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Decodes an image whose declared size stays within the artwork limits.
+fn decode_image_within_limits(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_ARTWORK_SIDE);
+    limits.max_image_height = Some(MAX_ARTWORK_SIDE);
+    limits.max_alloc = Some(MAX_ARTWORK_DECODE_BYTES);
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(limits);
+    reader.decode()
+}
 
 use crate::logo_tone::{self, LogoTone};
 
@@ -107,7 +144,7 @@ impl ArtworkCache {
         kind: ArtworkKind,
         source_path: &Path,
     ) -> CaramelResult<PathBuf> {
-        let bytes = fs::read(source_path).map_err(|err| {
+        let bytes = read_file_capped(source_path, MAX_ARTWORK_FILE_BYTES).map_err(|err| {
             CaramelError::Io(std::io::Error::new(
                 err.kind(),
                 format!(
@@ -185,7 +222,7 @@ pub struct PreparedLogo {
 impl PreparedLogo {
     /// Decode logo bytes (PNG, WebP, JPEG…) and measure their tone.
     pub fn decode(bytes: &[u8]) -> CaramelResult<Self> {
-        let img = image::load_from_memory(bytes).map_err(|err| {
+        let img = decode_image_within_limits(bytes).map_err(|err| {
             CaramelError::Validation(format!("failed to decode logo image: {err}"))
         })?;
         Ok(Self::from_image(img))
@@ -231,7 +268,7 @@ impl PreparedLogo {
 /// Decode an image from memory, proportionally downscale if wider than `max_width`
 /// using SIMD-accelerated [`fast_image_resize`] (`CatmullRom`), and encode it as WebP bytes.
 pub fn encode_resized_webp(bytes: &[u8], max_width: u32) -> CaramelResult<Vec<u8>> {
-    let img = image::load_from_memory(bytes).map_err(|err| {
+    let img = decode_image_within_limits(bytes).map_err(|err| {
         CaramelError::Validation(format!("failed to decode artwork image: {err}"))
     })?;
     encode_image_webp(img, max_width)
@@ -308,6 +345,29 @@ mod tests {
         img.write_to(&mut buf, ImageFormat::Png)
             .expect("encode png");
         buf.into_inner()
+    }
+
+    #[test]
+    fn an_image_larger_than_the_limit_is_refused_before_it_is_decoded() {
+        let widest = DynamicImage::ImageLuma8(GrayImage::new(MAX_ARTWORK_SIDE, 1));
+        assert!(encode_resized_webp(&encode_png(&widest), POSTER_MAX_WIDTH).is_ok());
+
+        let too_wide = encode_png(&DynamicImage::ImageLuma8(GrayImage::new(
+            MAX_ARTWORK_SIDE + 1,
+            1,
+        )));
+        assert!(encode_resized_webp(&too_wide, POSTER_MAX_WIDTH).is_err());
+        assert!(PreparedLogo::decode(&too_wide).is_err());
+    }
+
+    #[test]
+    fn a_file_over_the_cap_is_refused_and_one_at_the_cap_is_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("poster.jpg");
+        fs::write(&path, [7u8; 10]).expect("write");
+        assert_eq!(read_file_capped(&path, 10).expect("at the cap"), [7u8; 10]);
+        let err = read_file_capped(&path, 9).expect_err("over the cap");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 
     fn assert_valid_webp_magic(bytes: &[u8]) {

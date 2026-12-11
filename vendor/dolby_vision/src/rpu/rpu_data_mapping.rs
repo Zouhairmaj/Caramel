@@ -160,8 +160,14 @@ impl RpuDataMapping {
             let curve = &mut mapping.curves[cmp];
             let num_pieces = (curve.num_pivots_minus2 + 1) as usize;
 
-            for _ in 0..num_pieces {
+            for piece in 0..num_pieces {
                 let mapping_idc = DoviMappingMethod::try_from(reader.read_ue_bounded()?)?;
+                // Caramel patch: the curve keeps one method for all its pieces and the
+                // writer indexes on that, so pieces that disagree cannot be written back.
+                ensure!(
+                    piece == 0 || mapping_idc == curve.mapping_idc,
+                    "mapping_idc changes between the pieces of a curve"
+                );
                 curve.mapping_idc = mapping_idc;
 
                 // MAPPING_POLYNOMIAL
