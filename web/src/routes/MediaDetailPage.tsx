@@ -19,7 +19,7 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMediaItem, useRelatedMedia, useSetWatched, type WatchedTarget } from '@/api/queries';
 import { formatRemaining, formatRuntime, type Episode } from '@/api/types';
@@ -44,8 +44,20 @@ import {
   isEpisodeWatched,
 } from '@/lib/viewModel';
 
-// About four lines of 15 px text on a 390 px phone: longer synopses get a "More" button.
-const SYNOPSIS_CLAMP_CHARS = 180;
+/** True while a line-clamped element hides part of its text; re-checked when it resizes. */
+function useIsClamped(el: HTMLElement | null, text: string): boolean {
+  const [clamped, setClamped] = useState(false);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const check = () => setClamped(el.scrollHeight > el.clientHeight + 1);
+    check();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [el, text]);
+  return clamped;
+}
 
 export function MediaDetailPage() {
   const { id } = useParams({ strict: false }) as { id: string };
@@ -56,6 +68,8 @@ export function MediaDetailPage() {
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [synopsisOpen, setSynopsisOpen] = useState(false);
+  const [synopsisEl, setSynopsisEl] = useState<HTMLParagraphElement | null>(null);
+  const synopsisClamped = useIsClamped(synopsisEl, media?.synopsis ?? '');
   const [episodeMenu, setEpisodeMenu] = useState<{
     episode: Episode;
     top: number;
@@ -221,15 +235,16 @@ export function MediaDetailPage() {
               />
             </div>
 
-            {/* Phones show four lines; "More" opens the rest. Desktop always shows it all. */}
+            {/* Phones show four lines; "More" appears only when text is actually hidden. Desktop shows it all. */}
             <p
+              ref={setSynopsisEl}
               className={`mt-6 max-w-[540px] text-[15px] leading-[1.55] text-white/78 md:line-clamp-none ${
                 synopsisOpen ? '' : 'line-clamp-4'
               }`}
             >
               {media.synopsis}
             </p>
-            {media.synopsis.length > SYNOPSIS_CLAMP_CHARS && (
+            {(synopsisOpen || synopsisClamped) && (
               <button
                 type="button"
                 aria-expanded={synopsisOpen}
