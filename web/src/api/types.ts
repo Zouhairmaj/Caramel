@@ -196,6 +196,16 @@ export interface SessionUser {
   updated_at: string;
 }
 
+/** The device waiting behind a Quick Connect code (`GET /quick-connect/{code}`). */
+export interface QuickConnectDevice {
+  code: string;
+  deviceName: string;
+  appName: string;
+  appVersion: string;
+  requestedAt: string;
+  approved: boolean;
+}
+
 export interface CreateUserPayload {
   username: string;
   displayName: string;

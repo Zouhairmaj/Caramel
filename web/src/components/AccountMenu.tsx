@@ -1,10 +1,13 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { LogOut, Settings } from 'lucide-react';
+import { LogOut, Settings, Tv } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useLogout, useServerStatus, useSession } from '@/api/queries';
 import { Avatar } from '@/components/Avatar';
 
-/** Kite 6.1 Account Menu — v0.1 (DRAFT page): account header, Settings, Sign Out. */
+/**
+ * Kite 6.1 Account Menu — v0.1 (DRAFT page): account header, Settings, Quick Connect (Kite
+ * « Quick Connect », CAR-228), Sign Out.
+ */
 export function AccountMenu() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -111,6 +114,17 @@ export function AccountMenu() {
           >
             <Settings className="h-[17px] w-[17px] text-white/60" strokeWidth={2} />
             <span>Settings</span>
+          </Link>
+
+          <Link
+            to="/settings"
+            search={{ tab: 'account' }}
+            hash="quick-connect"
+            onClick={() => setOpen(false)}
+            className="flex h-[38px] items-center gap-3 rounded-[10px] px-2.5 text-[14px] font-medium text-white/85 transition hover:bg-white/[0.08] hover:text-white"
+          >
+            <Tv className="h-[17px] w-[17px] text-white/60" strokeWidth={2} />
+            <span>Quick Connect</span>
           </Link>
 
           <div className="m-1.5 h-px bg-white/[0.07]" />

@@ -58,6 +58,17 @@ impl ApiError {
         }
     }
 
+    /// The thing asked for existed or may have existed, and is no longer there (an expired
+    /// Quick Connect code). Unlike 404, the web app does not read it as "API missing".
+    #[must_use]
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::GONE,
+            code: "gone",
+            message: message.into(),
+        }
+    }
+
     #[must_use]
     pub fn conflict(message: impl Into<String>) -> Self {
         Self {
