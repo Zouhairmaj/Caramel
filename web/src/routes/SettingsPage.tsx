@@ -18,7 +18,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearch } from '@tanstack/react-router';
 import {
   useAddLibrary,
   useLibraries,
@@ -37,6 +38,7 @@ import {
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
+import { QuickConnectCard } from '@/components/QuickConnectCard';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
 import { AlertCard } from '@/components/AlertCard';
 import { CaramelIcon } from '@/components/BrandMarks';
@@ -117,7 +119,14 @@ export function SettingsPage() {
   const { data: updateSettings } = useUpdateSettings(isAdmin);
   const setReceiveBetaUpdates = useSetReceiveBetaUpdates();
 
-  const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(null);
+  const search = useSearch({ strict: false }) as { tab?: 'account'; code?: string };
+  const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(
+    search.tab === 'account' ? 'account' : null,
+  );
+  // The account menu's « Quick Connect » opens the Account pane, even from another pane.
+  useEffect(() => {
+    if (search.tab === 'account') setSelectedTab('account');
+  }, [search.tab, search.code]);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
   // `null` while the session loads: show no pane rather than one the user may not be allowed.
   const activeTab: SettingsTab | null = sessionPending
@@ -926,6 +935,14 @@ export function SettingsPage() {
                     Your account, stored only on this server.
                   </p>
                 </div>
+
+                {session && session.id !== 'preview' && (
+                  <QuickConnectCard
+                    initialCode={search.code ?? ''}
+                    currentUser={session}
+                    isAdmin={isAdmin}
+                  />
+                )}
 
                 <div className="kite-settings-card flex flex-wrap items-center justify-between gap-4 p-5">
                   <div className="flex items-center gap-4">

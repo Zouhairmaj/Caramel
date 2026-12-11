@@ -8,6 +8,10 @@
 //! Kept in memory only: a request lives 10 minutes (Jellyfin's timeout), a secret is 32
 //! random bytes and can be traded once. Guarding the 6-digit code: approving needs a
 //! signed-in account, and an account that enters 5 unknown codes waits 10 minutes.
+//!
+//! The Caramel web app approves codes too (`CAR-228`, `routes::quick_connect`): it first
+//! reads which device asked ([`QuickConnect::find`]), under the same 5-code limit, so the
+//! person can check the name before approving.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -97,9 +101,19 @@ pub struct QuickConnect {
     inner: Mutex<Inner>,
 }
 
-/// Why a code could not be approved.
+/// The device behind a code, as the web app shows it before approving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDevice {
+    pub device_name: String,
+    pub app_name: String,
+    pub app_version: String,
+    pub requested_at: DateTime<Utc>,
+    pub approved: bool,
+}
+
+/// Why a code could not be found or approved.
 #[derive(Debug, PartialEq, Eq)]
-enum AuthorizeError {
+pub enum AuthorizeError {
     UnknownCode,
     AlreadyApproved,
     TooManyFailures,
@@ -169,25 +183,43 @@ impl QuickConnect {
             .map(|(code, r)| r.result(code))
     }
 
-    /// `user` approves `code`.
-    fn authorize(&self, user: Uuid, code: &str) -> Result<(), AuthorizeError> {
+    /// The device waiting behind `code`, looked up by `user`. An unknown code counts as a
+    /// wrong code for `user`, like [`Self::authorize`], so looking codes up cannot be used to
+    /// guess them.
+    pub fn find(&self, user: Uuid, code: &str) -> Result<PendingDevice, AuthorizeError> {
         let mut inner = self.lock();
-        if inner
-            .failures
-            .get(&user)
-            .is_some_and(|(count, _)| *count >= MAX_FAILURES)
-        {
-            return Err(AuthorizeError::TooManyFailures);
-        }
+        check_failures(&inner, user)?;
+        let Some(request) = inner.requests.get(code.trim()) else {
+            note_failure(&mut inner, user);
+            return Err(AuthorizeError::UnknownCode);
+        };
+        Ok(PendingDevice {
+            device_name: request.device_name.clone(),
+            app_name: request.app_name.clone(),
+            app_version: request.app_version.clone(),
+            requested_at: request.added_at,
+            approved: request.approved_by.is_some(),
+        })
+    }
+
+    /// `approver` approves `code`; the device signs in as `target`. Unknown codes count
+    /// against `approver`, the person typing them.
+    pub fn authorize(
+        &self,
+        approver: Uuid,
+        target: Uuid,
+        code: &str,
+    ) -> Result<(), AuthorizeError> {
+        let mut inner = self.lock();
+        check_failures(&inner, approver)?;
         let Some(request) = inner.requests.get_mut(code.trim()) else {
-            let entry = inner.failures.entry(user).or_insert((0, Instant::now()));
-            entry.0 += 1;
+            note_failure(&mut inner, approver);
             return Err(AuthorizeError::UnknownCode);
         };
         if request.approved_by.is_some() {
             return Err(AuthorizeError::AlreadyApproved);
         }
-        request.approved_by = Some(user);
+        request.approved_by = Some(target);
         Ok(())
     }
 
@@ -201,6 +233,45 @@ impl QuickConnect {
             .map(|(code, _)| code.clone())?;
         inner.requests.remove(&code).and_then(|r| r.approved_by)
     }
+}
+
+/// `user` entered too many unknown codes and must wait.
+fn check_failures(inner: &Inner, user: Uuid) -> Result<(), AuthorizeError> {
+    if inner
+        .failures
+        .get(&user)
+        .is_some_and(|(count, _)| *count >= MAX_FAILURES)
+    {
+        return Err(AuthorizeError::TooManyFailures);
+    }
+    Ok(())
+}
+
+/// One more unknown code entered by `user`.
+fn note_failure(inner: &mut Inner, user: Uuid) {
+    let entry = inner.failures.entry(user).or_insert((0, Instant::now()));
+    entry.0 += 1;
+}
+
+/// The account a code is approved for: `requested` when given, else `user`. Only an
+/// administrator may approve a code for another account.
+pub async fn approval_target(
+    state: &AppState,
+    user: &User,
+    requested: Option<Uuid>,
+) -> ApiResult<Uuid> {
+    let Some(id) = requested else {
+        return Ok(user.id);
+    };
+    if id != user.id && user.role != UserRole::Admin {
+        return Err(ApiError::forbidden(
+            "only an administrator can approve a code for another account",
+        ));
+    }
+    if state.db.get_user_session(id).await?.is_none() {
+        return Err(ApiError::not_found("user not found"));
+    }
+    Ok(id)
 }
 
 /// `len` random bytes as uppercase hex, like Jellyfin's secrets.
@@ -293,22 +364,9 @@ pub async fn authorize(
     let code = q
         .get("code")
         .ok_or_else(|| ApiError::bad_request("code is required"))?;
-    let target = match q.get("userid") {
-        Some(raw) => {
-            let id = super::parse_id(raw)?;
-            if id != user.id && user.role != UserRole::Admin {
-                return Err(ApiError::forbidden(
-                    "only an administrator can approve a code for another account",
-                ));
-            }
-            if state.db.get_user_session(id).await?.is_none() {
-                return Err(ApiError::not_found("user not found"));
-            }
-            id
-        }
-        None => user.id,
-    };
-    match state.quick_connect.authorize(target, code) {
+    let requested = q.get("userid").map(super::parse_id).transpose()?;
+    let target = approval_target(&state, &user, requested).await?;
+    match state.quick_connect.authorize(user.id, target, code) {
         Ok(()) => {
             tracing::info!(user = %user.username, "quick connect code approved");
             Ok(Json(true))
@@ -376,10 +434,10 @@ mod tests {
         assert!(!qc.status(&r.secret).unwrap().authenticated);
         assert_eq!(qc.redeem(&r.secret), None, "not approved yet");
 
-        qc.authorize(user, &r.code).unwrap();
+        qc.authorize(user, user, &r.code).unwrap();
         assert!(qc.status(&r.secret).unwrap().authenticated);
         assert_eq!(
-            qc.authorize(user, &r.code),
+            qc.authorize(user, user, &r.code),
             Err(AuthorizeError::AlreadyApproved)
         );
         assert_eq!(qc.redeem(&r.secret), Some(user));
@@ -398,14 +456,86 @@ mod tests {
             "100000"
         };
         for _ in 0..MAX_FAILURES {
-            assert_eq!(qc.authorize(user, wrong), Err(AuthorizeError::UnknownCode));
+            assert_eq!(
+                qc.authorize(user, user, wrong),
+                Err(AuthorizeError::UnknownCode)
+            );
         }
         assert_eq!(
-            qc.authorize(user, &r.code),
+            qc.authorize(user, user, &r.code),
             Err(AuthorizeError::TooManyFailures)
         );
         // Another account is not affected.
-        qc.authorize(Uuid::new_v4(), &r.code).unwrap();
+        {
+            let other = Uuid::new_v4();
+            qc.authorize(other, other, &r.code)
+        }
+        .unwrap();
+    }
+
+    #[test]
+    fn wrong_codes_count_against_the_approver_not_the_target() {
+        let qc = QuickConnect::default();
+        let (admin, member) = (Uuid::new_v4(), Uuid::new_v4());
+        let r = start(&qc);
+        let wrong = if r.code == "100000" {
+            "100001"
+        } else {
+            "100000"
+        };
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(
+                qc.authorize(admin, member, wrong),
+                Err(AuthorizeError::UnknownCode)
+            );
+        }
+        // The member is not locked out by codes someone else typed for them.
+        qc.authorize(member, member, &r.code).unwrap();
+        assert_eq!(qc.redeem(&r.secret), Some(member));
+
+        let r = start(&qc);
+        let other = start(&qc);
+        assert_eq!(
+            qc.authorize(admin, member, &r.code),
+            Err(AuthorizeError::TooManyFailures)
+        );
+        let helper = Uuid::new_v4();
+        qc.authorize(helper, member, &other.code).unwrap();
+        assert_eq!(
+            qc.redeem(&other.secret),
+            Some(member),
+            "signs in as the target"
+        );
+    }
+
+    #[test]
+    fn find_shows_the_device_and_counts_unknown_codes() {
+        let qc = QuickConnect::default();
+        let user = Uuid::new_v4();
+        let r = start(&qc);
+        let device = qc.find(user, &format!(" {} ", r.code)).unwrap();
+        assert_eq!(device.device_name, "TV");
+        assert_eq!(device.app_name, "App");
+        assert_eq!(device.app_version, "1.0");
+        assert!(!device.approved);
+
+        qc.authorize(user, user, &r.code).unwrap();
+        assert!(qc.find(user, &r.code).unwrap().approved);
+
+        let wrong = if r.code == "100000" {
+            "100001"
+        } else {
+            "100000"
+        };
+        for _ in 0..MAX_FAILURES {
+            assert_eq!(qc.find(user, wrong), Err(AuthorizeError::UnknownCode));
+        }
+        assert_eq!(qc.find(user, &r.code), Err(AuthorizeError::TooManyFailures));
+        assert_eq!(
+            qc.authorize(user, user, &r.code),
+            Err(AuthorizeError::TooManyFailures),
+            "looking codes up and approving them share one limit"
+        );
     }
 
     #[test]

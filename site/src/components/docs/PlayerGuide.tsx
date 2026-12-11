@@ -13,8 +13,8 @@ import { ISSUES_URL, SITE_URL } from "../../lib/site";
 // - Quick Connect works (jellyfin/quick_connect.rs, CAR-128): 6-digit code,
 //   valid 10 minutes, approved from another Jellyfin app already signed in
 //   (Swiftfin LocalUserSettingsView › Quick Connect, Streamyfin settings
-//   « Authorize Quick Connect »). Caramel's web app has no screen for it yet
-//   (CAR-228).
+//   « Authorize Quick Connect »), or from Caramel's web app: Settings › Account ›
+//   Quick Connect, also in the account menu (routes/quick_connect.rs, CAR-228).
 // - Chapters and trickplay thumbnails are sent in the Jellyfin item
 //   (jellyfin/trickplay.rs, CAR-226), checked against Jellyfin 12.4 in CI.
 //   Not tried in each app on a device.
@@ -64,7 +64,7 @@ export function playerJsonLd(path: string, howToName: string, steps: PlayerStep[
 export const QUICK_CONNECT_FAQ: PlayerFaq = {
   question: "Can I sign in with Quick Connect?",
   answer:
-    "Yes. The app shows a 6-digit code. Within 10 minutes, enter it in a Jellyfin app already signed in to Caramel: in Swiftfin, Settings, your user, Quick Connect; in Streamyfin, Settings, Authorize Quick Connect. Caramel's web app cannot approve a code yet.",
+    "Yes. The app shows a 6-digit code. Within 10 minutes, open Caramel in a browser (your phone works), choose Quick Connect in the account menu, enter the code, check the device name and approve it. A Jellyfin app already signed in to Caramel can approve it too: in Swiftfin, Settings, your user, Quick Connect; in Streamyfin, Settings, Authorize Quick Connect.",
 };
 
 export const CHAPTERS_FAQ: PlayerFaq = {
