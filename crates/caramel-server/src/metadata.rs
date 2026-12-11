@@ -292,14 +292,49 @@ pub fn build_metadata_resolver(data_dir: &Path) -> CaramelResult<MetadataResolve
         // The flag is read before every request: work already running (scan, genre backfill)
         // stops calling TMDB as soon as Settings turns it off.
         Some(api_key) => Some(TmdbClient::new(
-            TmdbConfig::new(api_key)
-                .with_off_switch(data_dir.join(TMDB_DISABLED_FILENAME))
-                .with_language(metadata_language(data_dir)),
+            tmdb_config(api_key, data_dir).with_language(metadata_language(data_dir)),
         )?),
         None => None,
     };
 
     Ok(MetadataResolver::new(data_dir.join("cache"), tmdb))
+}
+
+/// Settings of every TMDB client the server builds: the key, and the Settings switch that
+/// is read again before each request.
+pub(crate) fn tmdb_config(api_key: String, data_dir: &Path) -> TmdbConfig {
+    let config = TmdbConfig::new(api_key).with_off_switch(data_dir.join(TMDB_DISABLED_FILENAME));
+    #[cfg(test)]
+    let config = match test_tmdb::base_urls() {
+        Some((api, images)) => {
+            let mut config = config.with_base_url(api).with_image_base_url(images);
+            config.min_request_interval = std::time::Duration::ZERO;
+            config
+        }
+        None => config,
+    };
+    config
+}
+
+/// Tests only: points the TMDB clients built on this thread at a fake TMDB. A
+/// `#[tokio::test]` runs its tasks on its own thread, so parallel tests do not see each
+/// other's fake.
+#[cfg(test)]
+pub(crate) mod test_tmdb {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BASE_URLS: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    }
+
+    /// `api` replaces `https://api.themoviedb.org/3`, `images` `https://image.tmdb.org/t/p`.
+    pub(crate) fn set(api: String, images: String) {
+        BASE_URLS.with(|cell| *cell.borrow_mut() = Some((api, images)));
+    }
+
+    pub(super) fn base_urls() -> Option<(String, String)> {
+        BASE_URLS.with(|cell| cell.borrow().clone())
+    }
 }
 
 /// Convert a cached artwork file path (`<cache_dir>/artwork/<filename>.webp`) into its public API URL.
@@ -1699,6 +1734,10 @@ async fn persist_resolved_metadata(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "metadata_tmdb_tests.rs"]
+mod tmdb_flow_tests;
 
 #[cfg(test)]
 mod tests {
