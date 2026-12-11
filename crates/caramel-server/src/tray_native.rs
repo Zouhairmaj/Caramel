@@ -907,6 +907,8 @@ impl Updater {
         // Without the update key built in, nothing is installed: the release page opens.
         if self.bundle.is_some() && updates::update_public_key().is_some() {
             Target::MacApp
+        } else if cfg!(target_os = "windows") {
+            Target::WindowsApp
         } else {
             Target::Notify
         }

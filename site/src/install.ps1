@@ -1,7 +1,15 @@
 # Caramel installer for Windows: irm https://caramel.video/install | iex
 #
-# The Windows version of Caramel is not published yet. Until it is, this script
-# only says so. It never calls `exit`, which would close the visitor's PowerShell.
+# Downloads the Caramel installer (Caramel-<version>-windows-x64-setup.exe) from the GitHub
+# releases, checks its SHA-256 against the .sha256 file published next to it, and runs it
+# silently: no administrator rights, Caramel goes to %LOCALAPPDATA%\Programs\Caramel, starts
+# in the notification area and starts again when you sign in. Your library lives in
+# %LOCALAPPDATA%\Caramel. Uninstall from Settings > Apps.
+#
+# Channel: the newest stable release with a Windows installer, else the newest beta that
+# has one. For the newest build, betas included, run first: $env:CARAMEL_CHANNEL = 'beta'
+#
+# It never calls `exit`, which would close the visitor's PowerShell window.
 #
 # Source: https://github.com/Zouhairmaj/caramel/blob/alpha/site/src/install.ps1
 & {
@@ -36,11 +44,106 @@
         Write-Host 'Caramel'
     }
     Write-Host ''
-    Write-Host 'Caramel for Windows is coming soon.' -ForegroundColor Yellow
-    Write-Host 'This same line will install it as soon as it is published:'
-    Write-Host '  https://github.com/Zouhairmaj/caramel/releases'
-    Write-Host ''
-    Write-Host 'Synology NAS: add the package source https://caramel.video/synology in Package Center.'
-    Write-Host 'Mac: curl -fsSL https://caramel.video/install | sh'
+
+    $repo = 'Zouhairmaj/caramel'
+    $suffix = '-windows-x64-setup.exe'
+    $beta = $env:CARAMEL_CHANNEL -eq 'beta'
+
+    if (-not [Environment]::Is64BitOperatingSystem) {
+        Write-Host 'Caramel for Windows needs 64-bit Windows 10 (version 1809) or Windows 11.' -ForegroundColor Red
+        return
+    }
+
+    # Windows PowerShell 5.1 may not offer TLS 1.2 by default; GitHub requires it.
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    # The progress bar makes Invoke-WebRequest many times slower in Windows PowerShell.
+    $oldProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('caramel-install-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        Write-Host 'Looking for the newest Caramel for Windows...'
+        $headers = @{ 'User-Agent' = 'caramel-install'; 'Accept' = 'application/vnd.github+json' }
+        $releases = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$repo/releases?per_page=100"
+
+        # Newest first. A release counts once its installer and checksum are attached.
+        $usable = @(foreach ($rel in @($releases)) {
+            if ($rel.draft) { continue }
+            $tag = [string]$rel.tag_name
+            $name = 'Caramel-' + $tag.TrimStart('v') + $suffix
+            $setup = @($rel.assets) | Where-Object { $_.name -eq $name } | Select-Object -First 1
+            $sum = @($rel.assets) | Where-Object { $_.name -eq "$name.sha256" } | Select-Object -First 1
+            if ($setup -and $sum) {
+                [pscustomobject]@{
+                    Tag = $tag; Name = $name; Beta = ($rel.prerelease -or $tag.Contains('-'))
+                    Url = [string]$setup.browser_download_url; SumUrl = [string]$sum.browser_download_url
+                }
+            }
+        })
+        $pick = $null
+        if (-not $beta) { $pick = $usable | Where-Object { -not $_.Beta } | Select-Object -First 1 }
+        if (-not $pick) {
+            $pick = $usable | Select-Object -First 1
+            if ($pick -and -not $beta) {
+                Write-Host 'No stable release of Caramel for Windows yet, installing the newest beta.' -ForegroundColor Yellow
+            }
+        }
+        if (-not $pick) {
+            Write-Host "No Caramel for Windows download found in the releases of $repo yet." -ForegroundColor Red
+            Write-Host "  https://github.com/$repo/releases"
+            return
+        }
+        foreach ($u in @($pick.Url, $pick.SumUrl)) {
+            if (-not $u.StartsWith("https://github.com/$repo/releases/download/")) {
+                Write-Host "Unexpected download address, nothing installed: $u" -ForegroundColor Red
+                return
+            }
+        }
+
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        $setupPath = Join-Path $tmp $pick.Name
+        Write-Host "Downloading Caramel $($pick.Tag.TrimStart('v'))..."
+        Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $pick.Url -OutFile $setupPath
+        $sumPath = "$setupPath.sha256"
+        Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $pick.SumUrl -OutFile $sumPath
+        $sumText = Get-Content -Raw -Path $sumPath
+        $line = $sumText -split "`n" | Where-Object { $_ -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $pick.Name } | Select-Object -First 1
+        if (-not $line) {
+            Write-Host 'The checksum file does not name this installer, nothing installed.' -ForegroundColor Red
+            return
+        }
+        $expected = ($line -split '\s+')[0].ToLowerInvariant()
+        $actual = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) {
+            Write-Host 'The download does not match its published SHA-256, nothing installed.' -ForegroundColor Red
+            return
+        }
+
+        Write-Host 'Installing...'
+        $p = Start-Process -FilePath $setupPath -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
+        if ($p.ExitCode -ne 0) {
+            Write-Host "The installer stopped with code $($p.ExitCode)." -ForegroundColor Red
+            return
+        }
+
+        # The installer starts Caramel; give it a few seconds to answer.
+        $up = $false
+        foreach ($i in 1..20) {
+            try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri 'http://127.0.0.1:8096/health' | Out-Null; $up = $true; break } catch { Start-Sleep -Seconds 1 }
+        }
+        Write-Host ''
+        Write-Host "Caramel $($pick.Tag.TrimStart('v')) is installed." -ForegroundColor Green
+        if ($up) {
+            Write-Host 'It runs in the notification area (bottom right). Open http://localhost:8096 to set it up.'
+        } else {
+            Write-Host 'Start it from the Start menu (Caramel), then open http://localhost:8096 to set it up.'
+        }
+        Write-Host 'It starts again when you sign in. Uninstall it from Settings > Apps.'
+    } catch {
+        Write-Host "Caramel could not be installed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "  https://github.com/$repo/releases"
+    } finally {
+        $ProgressPreference = $oldProgress
+        if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+    }
     Write-Host ''
 }

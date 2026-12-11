@@ -224,10 +224,25 @@ pub fn open_browser_command(url: &str) -> (&'static str, Vec<String>) {
     }
 }
 
+/// Windows: start a console helper (`cmd`, `clip`, `reg`…) without opening a console
+/// window. The installed app has no console of its own (`windows_subsystem`), so without
+/// this flag every helper would flash a black window. Does nothing elsewhere.
+pub fn no_console(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `CREATE_NO_WINDOW` from the Win32 process creation flags.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Open `url` in the system's default browser without blocking the caller.
 pub fn open_in_browser(url: &str) -> std::io::Result<()> {
     let (program, args) = open_browser_command(url);
-    Command::new(program)
+    let mut cmd = Command::new(program);
+    no_console(&mut cmd)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -289,7 +304,8 @@ pub fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
     } else {
         "pbcopy"
     };
-    let mut child = Command::new(program)
+    let mut cmd = Command::new(program);
+    let mut child = no_console(&mut cmd)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

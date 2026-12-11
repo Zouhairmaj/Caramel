@@ -1,5 +1,9 @@
 //! Caramel Media Server CLI & HTTP server entrypoint.
 
+// The installed Windows app (CARAMEL_WINDOWS_APP=1, see windows_app.rs) opens no console
+// window. Its output then goes nowhere: it runs in the notification area and logs to a file.
+#![cfg_attr(caramel_windows_app, windows_subsystem = "windows")]
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +16,7 @@ use caramel_server::cli::{CliArgs, USAGE, format_version};
 use caramel_server::logfile::{DEFAULT_KEEP, LogFileGuard, spawn_log_file};
 use caramel_server::macos_app::{AppBundleDefaults, current_app_bundle_defaults};
 use caramel_server::metadata::enrich_library_metadata;
+use caramel_server::windows_app::current_windows_app_defaults;
 use caramel_server::tray::{
     TrayRuntimeConfig, TrayServer, is_tray_supported, run_tray_loop, stopped_reason,
 };
@@ -40,8 +45,9 @@ fn main() {
         return;
     }
 
-    // Opened as Caramel.app (Finder, login item, Homebrew cask): menu bar mode by default.
-    let app_bundle = current_app_bundle_defaults();
+    // Opened as Caramel.app (Finder, login item) or as the installed Windows app (Start
+    // menu, sign-in): menu bar / notification area mode, per-user folders.
+    let app_bundle = current_app_bundle_defaults().or_else(current_windows_app_defaults);
     if app_bundle.is_some() && is_tray_supported() {
         cli.tray = true;
     }
@@ -64,7 +70,8 @@ fn run(
     app_bundle: Option<AppBundleDefaults>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let boot_start = Instant::now();
-    // Finder starts apps in `/`: Caramel.app keeps data and logs in the user's Library.
+    // Finder starts apps in `/`: Caramel.app keeps data and logs in the user's Library
+    // (the Windows app in %LOCALAPPDATA%\Caramel).
     let mut config = match &app_bundle {
         Some(defaults) => CaramelConfig::load_with_default_data_dir(
             cli.config.as_deref(),

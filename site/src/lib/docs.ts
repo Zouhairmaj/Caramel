@@ -98,7 +98,7 @@ export const DOCS: DocSection[] = [
         nav: "Windows",
         title: "Install Caramel on Windows · Caramel docs",
         description:
-          "The Windows version of the Caramel media server is coming soon. The PowerShell install line, and how to build it from source today.",
+          "Install the Caramel media server on Windows 10 or 11 with one PowerShell line or the installer: per user, no administrator rights, in the notification area.",
       },
       {
         path: "/docs/install/source",

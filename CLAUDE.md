@@ -50,6 +50,7 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 | `truehd` | `0.8.1` | Pure Rust Dolby TrueHD decoder, checked 2026-12-07 against FFmpeg (MSRV 1.88) | 2027-03 |
 | `craft-video` / `craft-media` | git `storytold/craft-libs` @ `0f07a23b` | Pure Rust video codecs (8-bit H.264, HEVC, VP9, AV1, MPEG-2 decoders; H.264 encoder) for the fallback transcoding of `CAR-18`, not on crates.io (the `filmcraft-*` 0.9.0 crates are frozen copies of them), MIT/Apache, checked 2026-12-08 (MSRV 1.95) | 2027-03 |
 | `mbx` (mr-boxington) | `2.0.1` | Shared Rust build cache used by `tools/agent-build.sh` when installed (`CAR-252`); measured on the Mac: a second worktree builds in 5 s instead of 102 s and adds 37 MB, MIT, checked 2026-12-10 | 2027-03 |
+| Inno Setup | `7.1.1` | Builds the Windows installer (`packaging/windows/caramel.iss`, `CAR-175`); the script also compiles with 6.3+, the CI uses the runner's copy or installs it from Chocolatey; latest stable on jrsoftware.org, checked 2026-12-11 | 2027-03 |
 | Node.js / pnpm | `24.22.1` / `10.30.1` | Latest local stables | 2027-03 |
 | FFmpeg / ffprobe | `7.1` | Reference for differential tests & GPU fallback | 2027-03 |
 

@@ -80,7 +80,7 @@ Everything in this section exists in the code of the current release. The detail
 
 - **Web app** embedded in the server (React), nothing else to install.
 - **Caramel.app for Mac** (macOS 12 or later, Apple Silicon and Intel): a native menu bar menu with the server status, local addresses, what is playing, library scans and Launch at Login. It finds new versions by itself and installs them in one click, and only installs updates signed by Caramel.
-- **Windows notification area panel** in the Windows 11 style, with the same information (not tried on a real Windows 11 PC yet).
+- **Caramel for Windows** (Windows 10 1809 or later, 64-bit, in beta): a per-user installer, no administrator rights, and a notification area panel in the Windows 11 style with the same information. Checked by installing it on a Windows Server machine on GitHub, not yet on a Windows 11 PC.
 - **Jellyfin-compatible API** (Caramel presents itself as Jellyfin 12.4, older 10.11 routes kept), checked in CI against the real Jellyfin API. It is built for Jellyfin clients such as Infuse, Swiftfin, Findroid, Jellyfin for Android TV and Wholphin. Testing with each app is still in progress.
 
 ### 🪶 Footprint
@@ -98,7 +98,7 @@ These are planned but **not** in Caramel today:
 
 - **Faster video conversion** with the Mac's video chip, HDR → SDR tone mapping of converted films, and conversion for the Jellyfin apps (today only the web player asks for it).
 - **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
-- **A ready-made Windows build**: Windows builds from source for now. Linux and Docker builds exist since `v0.4.0-beta.5` but are not in a stable release yet, and have not been tried on a Raspberry Pi.
+- **Stable Linux, Docker and Windows builds**: they are in the betas, not in a stable release yet. Linux has not been tried on a Raspberry Pi. The Windows installer is not signed with a Microsoft certificate, and the Windows app does not install its updates by itself yet (it opens the release page).
 - **Choosing another audio track in the web player**: it plays the film's default track for now (Jellyfin apps can switch).
 - In the Jellyfin API: favorites, live TV, music, the WebSocket, Quick Connect.
 
@@ -132,6 +132,18 @@ With `sudo`, Caramel goes to `/usr/local/bin/caramel`, keeps its data in `/var/l
 
 The `caramel-<version>-linux-<arch>.tar.gz` files are also attached to each [GitHub release](https://github.com/Zouhairmaj/caramel/releases).
 
+### 🪟 Windows (beta)
+
+For 64-bit Windows 11, or Windows 10 version 1809 or later. The Windows installer is in the betas, not in a stable release yet, so the install line takes the newest beta. In PowerShell:
+
+```powershell
+irm https://caramel.video/install | iex
+```
+
+It downloads `Caramel-<version>-windows-x64-setup.exe` from the GitHub release, checks its SHA-256 and installs it for your account, without administrator rights: the program goes to `%LOCALAPPDATA%\Programs\Caramel`, the library to `%LOCALAPPDATA%\Caramel`, and Caramel starts in the notification area and again when you sign in. Run the same line again to update; uninstall from **Settings → Apps**.
+
+The installer is also attached to each [GitHub release](https://github.com/Zouhairmaj/caramel/releases). It is not signed with a Microsoft certificate yet: opened from a browser download, SmartScreen asks first (**More info → Run anyway**).
+
 ### 🐳 Docker (beta)
 
 `ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. The image holds only the static `caramel` binary, a CA bundle and an empty `/tmp` (no base distribution). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
@@ -157,7 +169,7 @@ git clone https://github.com/Zouhairmaj/caramel && cd caramel
 cargo run --release -p caramel-server
 ```
 
-Then open http://localhost:8096 and follow the first-run setup. On macOS and Windows, a build with the `tray` feature can run with `--tray` to get a menu bar / system tray icon.
+Then open http://localhost:8096 and follow the first-run setup. On macOS and Windows, a build with the `tray` feature can run with `--tray` to get a menu bar / system tray icon. On Windows, `CARAMEL_WINDOWS_APP=1` at build time gives the installed app's build: no console window, notification area by default, data in `%LOCALAPPDATA%\Caramel`.
 
 ### ⚙️ Options
 
