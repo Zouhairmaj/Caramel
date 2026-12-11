@@ -124,7 +124,7 @@ export function HomePage() {
       )}
 
       {/* Main Content Rails — Exact Kite 1.2 Home Order (full-bleed edge-to-edge scroll) */}
-      <div className="relative z-10 -mt-[40px] w-full space-y-12 px-6 md:px-12">
+      <div className="relative z-10 -mt-[40px] w-full space-y-12 px-4 md:px-12">
         {/* 1. Continue Watching */}
         {continueWatching.length > 0 && (
           <MediaRail title="Continue Watching" seeAllTo="/movies">

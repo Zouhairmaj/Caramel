@@ -65,8 +65,8 @@ export function CatalogPage({ type }: CatalogPageProps) {
   const unit = type === 'movie' ? 'movies' : 'series';
 
   return (
-    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-20">
-      <div className="w-full px-6 md:px-12">
+    <div className="min-h-screen bg-[#141110] pt-[96px] md:pt-[104px] pb-20">
+      <div className="w-full px-4 md:px-12">
         {/* Header Row — exact Kite 2.1 Movies / 2.2 TV Shows */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -103,8 +103,8 @@ export function CatalogPage({ type }: CatalogPageProps) {
           </label>
         </div>
 
-        {/* Filter Chips */}
-        <div className="mt-5 flex flex-wrap items-center gap-2">
+        {/* Filter Chips: one line that scrolls sideways on a phone, wrapped on wider screens */}
+        <div className="no-scrollbar -mx-4 mt-5 flex items-center gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
           {filterChips.map((chip) => {
             const active = activeFilter === chip;
             return (
@@ -112,7 +112,7 @@ export function CatalogPage({ type }: CatalogPageProps) {
                 key={chip}
                 type="button"
                 onClick={() => setActiveFilter(chip)}
-                className={`flex h-[34px] items-center rounded-[17px] px-[14px] text-[13px] whitespace-nowrap transition ${
+                className={`flex h-[34px] shrink-0 items-center rounded-[17px] px-[14px] text-[13px] whitespace-nowrap transition ${
                   active
                     ? 'bg-white font-semibold text-[#141110]'
                     : 'border border-white/[0.08] bg-white/[0.05] font-medium text-white/72 hover:bg-white/[0.1] hover:text-white'
@@ -126,7 +126,7 @@ export function CatalogPage({ type }: CatalogPageProps) {
 
         {/* 7-column Poster Grid */}
         {isLoading && items.length === 0 ? (
-          <div className="mt-7 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7">
+          <div className="mt-7 grid grid-cols-3 gap-x-4 gap-y-7 md:grid-cols-5 lg:grid-cols-7">
             {Array.from({ length: 14 }).map((_, i) => (
               <div key={i} className="squircle aspect-[2/3] animate-pulse bg-white/[0.05]" />
             ))}

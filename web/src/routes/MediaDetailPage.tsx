@@ -195,10 +195,10 @@ export function MediaDetailPage() {
           <div className="kite-veil-bottom absolute inset-0" />
         </div>
 
-        <div className="relative flex w-full px-6 md:px-12">
+        <div className="relative flex w-full px-4 md:px-12">
           {/* Title block centred vertically between the navbar and the cast overlap; the hero
               grows instead of clipping when the content is taller (small screens). */}
-          <div className="flex max-w-[640px] flex-col items-start justify-center pt-[144px] md:pt-[96px] pb-[72px]">
+          <div className="flex w-full max-w-[640px] flex-col items-start justify-center pt-[72px] md:pt-[96px] pb-[72px]">
             <HeroTitle title={media.title} logoUrl={getMediaLogoUrl(media)} size="detail" />
 
             <p className="mt-3.5 text-[14px] text-white/65">{metaLine}</p>
@@ -217,7 +217,7 @@ export function MediaDetailPage() {
               />
             </div>
 
-            <p className="mt-6 max-w-[540px] text-[15px] leading-[1.55] text-white/78">
+            <p className="mt-6 line-clamp-4 max-w-[540px] text-[15px] leading-[1.55] text-white/78 md:line-clamp-none">
               {media.synopsis}
             </p>
 
@@ -232,13 +232,14 @@ export function MediaDetailPage() {
               </div>
             )}
 
-            {/* Primary Actions Row */}
-            <div className="relative z-30 mt-6 flex flex-wrap items-center gap-3">
+            {/* Primary Actions Row. Phones (Kite M3/M4): Play alone on a full-width first line,
+                the glass buttons on the second. */}
+            <div className="relative z-30 mt-6 flex w-full flex-wrap items-center gap-2.5 md:w-auto md:gap-3">
               <Link
                 to="/play/$id"
                 params={{ id: media.id }}
                 search={activeEpisode ? { episode: activeEpisode.id } : {}}
-                className="flex h-[46px] items-center gap-2.5 rounded-[23px] bg-white px-6 text-[14px] font-semibold text-[#141110] transition hover:bg-white/92"
+                className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[23px] bg-white px-6 text-[14px] font-semibold text-[#141110] transition hover:bg-white/92 md:w-auto"
               >
                 <Play className="h-[16px] w-[16px] fill-current" />
                 <span>{primaryLabel}</span>
@@ -257,7 +258,7 @@ export function MediaDetailPage() {
                         }
                       : {}
                   }
-                  className="kite-glass-btn flex h-[46px] items-center gap-2 rounded-[23px] px-5 text-[14px] font-semibold text-white transition"
+                  className="kite-glass-btn flex h-[46px] flex-1 items-center justify-center gap-2 rounded-[23px] px-5 text-[14px] font-semibold text-white transition md:flex-none"
                 >
                   <Shuffle className="h-[15px] w-[15px]" />
                   <span>Shuffle</span>
@@ -266,7 +267,7 @@ export function MediaDetailPage() {
                 <Link
                   to="/play/$id"
                   params={{ id: media.id }}
-                  className="kite-glass-btn flex h-[46px] items-center gap-2 rounded-[23px] px-5 text-[14px] font-semibold text-white transition"
+                  className="kite-glass-btn flex h-[46px] flex-1 items-center justify-center gap-2 rounded-[23px] px-5 text-[14px] font-semibold text-white transition md:flex-none"
                 >
                   <RotateCcw className="h-[15px] w-[15px]" />
                   <span>Start Over</span>
@@ -297,7 +298,7 @@ export function MediaDetailPage() {
                 </button>
 
                 {actionsMenuOpen && (
-                  <div className="kite-glass-menu absolute top-[54px] left-0 z-40 w-[300px] rounded-[18px] p-1.5 text-[13px] text-white/90">
+                  <div className="kite-glass-menu absolute top-[54px] right-0 z-40 w-[min(300px,calc(100vw-32px))] rounded-[18px] p-1.5 text-[13px] text-white/90 md:right-auto md:left-0">
                     <button
                       type="button"
                       disabled={setWatched.isPending}
@@ -421,7 +422,7 @@ export function MediaDetailPage() {
       </section>
 
       {/* Main Content Sections */}
-      <div className="relative z-10 -mt-[48px] w-full space-y-14 px-6 md:px-12">
+      <div className="relative z-10 -mt-[48px] w-full space-y-14 px-4 md:px-12">
         {/* Episodes Section (Series only — exact Kite 3.2 & 3.3 Episode Menu) */}
         {media.type === 'show' && seasonEpisodes.length > 0 && (
           <section>
@@ -469,7 +470,7 @@ export function MediaDetailPage() {
               </button>
             </div>
 
-            <div className="no-scrollbar -mx-6 flex gap-4 overflow-x-auto px-6 pb-2 md:-mx-12 md:px-12">
+            <div className="no-scrollbar -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:-mx-12 md:px-12">
               {seasonEpisodes.map((ep) => {
                 const epRatio = ep.progressSeconds
                   ? Math.min(1, ep.progressSeconds / ep.durationSeconds)
@@ -479,9 +480,9 @@ export function MediaDetailPage() {
                 const menuOpen = episodeMenu?.episode.id === ep.id;
 
                 return (
-                  <div key={ep.id} className="group relative w-[320px] shrink-0">
+                  <div key={ep.id} className="group relative w-[300px] shrink-0 md:w-[320px]">
                     <div
-                      className={`relative h-[180px] w-[320px] overflow-hidden rounded-[10px] bg-[#1E1916] ${
+                      className={`relative h-[169px] w-[300px] overflow-hidden rounded-[10px] md:h-[180px] md:w-[320px] bg-[#1E1916] ${
                         epInProgress ? 'ring-1 ring-[#E25B13]/75' : ''
                       }`}
                     >

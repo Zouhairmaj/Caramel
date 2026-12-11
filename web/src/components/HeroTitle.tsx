@@ -40,8 +40,8 @@ export function HeroTitle({ title, logoUrl, size = 'home' }: HeroTitleProps) {
     <h1
       className={
         size === 'home'
-          ? 'text-[54px] leading-[1.02] font-extrabold tracking-[-0.04em] text-white sm:text-[64px]'
-          : 'text-[52px] leading-[1.03] font-extrabold tracking-[-0.04em] text-white sm:text-[62px]'
+          ? 'text-[44px] leading-[1.02] font-extrabold tracking-[-0.04em] text-white sm:text-[64px]'
+          : 'text-[42px] leading-[1.03] font-extrabold tracking-[-0.04em] text-white sm:text-[62px]'
       }
     >
       {title}

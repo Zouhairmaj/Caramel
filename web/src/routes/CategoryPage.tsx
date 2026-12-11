@@ -147,7 +147,7 @@ export function CategoryPage() {
     <div className="min-h-screen bg-[#141110] pb-[72px]">
       {/* Colour banner: the genre colour and its five best rated posters, tinted. */}
       <section
-        className="relative flex h-[400px] w-full flex-col justify-end overflow-hidden px-6 pb-10 md:px-12"
+        className="relative flex h-[400px] w-full flex-col justify-end overflow-hidden px-4 pb-10 md:px-12"
         style={{ backgroundColor: color }}
       >
         <div className="pointer-events-none absolute inset-0 hidden md:block" aria-hidden="true">
@@ -206,7 +206,7 @@ export function CategoryPage() {
         </div>
       </section>
 
-      <div className="w-full px-6 pt-2 md:px-12">
+      <div className="w-full px-4 pt-2 md:px-12">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">
             {tabs.map(({ key, label, count }) => {
@@ -286,7 +286,7 @@ export function CategoryPage() {
         {related.length > 0 && (
           <section className="mt-12">
             <h2 className="mb-4 text-[18px] font-semibold text-white">Related Categories</h2>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7">
+            <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:gap-4 md:grid-cols-5 lg:grid-cols-7">
               {related.map((other) => (
                 <CategoryCard key={other.slug} category={other} fluid />
               ))}

@@ -16,6 +16,7 @@ import { setUnauthorizedHandler } from '@/api/client';
 import { queryKeys, sessionQueryOptions, statusQueryOptions } from '@/api/queries';
 import { isUserScopedQuery, queryClient } from '@/api/queryClient';
 import type { ServerStatus, SessionUser } from '@/api/types';
+import { MobileTabBar } from '@/components/MobileTabBar';
 import { Navbar } from '@/components/Navbar';
 import { type CategoryTab, parseCategoryTab } from '@/lib/categories';
 import { codeFromSearch } from '@/lib/quickConnect';
@@ -90,9 +91,11 @@ function RootLayout() {
   return (
     <div className="min-h-screen bg-[#141110] text-white">
       {!hideChrome && <Navbar onOpenSearch={() => setSearchOpen(true)} />}
-      <main>
+      {/* Phones: room under the page for the tab bar and the home indicator. */}
+      <main className={hideChrome ? undefined : 'pb-[calc(84px+env(safe-area-inset-bottom))] md:pb-0'}>
         <Outlet />
       </main>
+      {!hideChrome && <MobileTabBar onOpenSearch={() => setSearchOpen(true)} />}
       {searchOpen && !hideChrome && (
         <SearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
       )}

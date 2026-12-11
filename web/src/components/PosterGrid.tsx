@@ -10,7 +10,7 @@ export const POSTER_BLOCK_SIZE = 210;
 
 /** The grid of one block. The stylesheet (`.poster-grid`) counts the same columns at the same widths. */
 export const POSTER_GRID_CLASSES =
-  'grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-7';
+  'grid grid-cols-3 gap-x-4 gap-y-7 md:grid-cols-5 lg:grid-cols-7';
 
 /** Cuts the list into full blocks, the rest in a last shorter one. */
 export function posterBlocks<T>(items: T[], size: number = POSTER_BLOCK_SIZE): T[][] {
