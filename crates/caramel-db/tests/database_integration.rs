@@ -2023,3 +2023,32 @@ async fn tmdb_rating_and_votes_are_stored_without_touching_the_rest() {
     assert_eq!(saved.title, "Avengers: Endgame");
     assert_eq!(saved.overview.as_deref(), Some("Part of the journey."));
 }
+
+#[tokio::test]
+async fn first_admin_is_created_once_even_when_two_setups_race() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+
+    // Both setups saw "no user yet" and hash their password at the same time.
+    let (a, b) = tokio::join!(
+        db.create_first_admin("alice", "Alice", "first-password"),
+        db.create_first_admin("mallory", "Mallory", "other-password"),
+    );
+    let created = [a.expect("first setup"), b.expect("second setup")];
+    assert_eq!(
+        created.iter().filter(|user| user.is_some()).count(),
+        1,
+        "exactly one setup may create the admin account"
+    );
+    assert_eq!(db.list_users().await.expect("list users").len(), 1);
+
+    // Later attempts are refused too, and ordinary account creation still works.
+    assert!(
+        db.create_first_admin("late", "Late", "third-password")
+            .await
+            .expect("late setup")
+            .is_none()
+    );
+    db.create_user("bob", "Bob", "secret-pass", UserRole::Member)
+        .await
+        .expect("create member");
+}

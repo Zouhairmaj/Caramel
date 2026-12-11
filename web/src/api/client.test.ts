@@ -399,3 +399,70 @@ describe('caramelApi.setWatched', () => {
     });
   });
 });
+
+describe('caramelApi browser copies', () => {
+  const PROGRESS_KEY = 'caramel.preview.progress.v1';
+  const TMDB_KEY = 'caramel.settings.tmdb_key.v1';
+  const down = () => {
+    throw new TypeError('Failed to fetch');
+  };
+  let store: Map<string, string>;
+
+  beforeEach(async () => {
+    store = new Map();
+    vi.stubGlobal('window', globalThis);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    });
+    vi.resetModules();
+    caramelApi = (await import('./client')).caramelApi;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('never stores watch progress or the TMDB key when a real server is momentarily down', async () => {
+    mockServer({
+      'GET /api/v1/system/status': () => json(200, { version: '0.1.0', onboardingCompleted: true }),
+    });
+    await caramelApi.getServerStatus();
+    mockServer({
+      'PUT /api/v1/media/m1/progress': down,
+      'PUT /api/v1/settings/metadata': down,
+      'GET /api/v1/system/status': down,
+    });
+
+    await expect(caramelApi.updatePlaybackProgress('m1', 120)).rejects.toThrow();
+    await expect(caramelApi.updateMetadataSettings('my-real-tmdb-key')).rejects.toThrow();
+    expect(store.size).toBe(0);
+  });
+
+  it('keeps only a marker, never the key, in the offline preview', async () => {
+    mockServer({ 'PUT /api/v1/settings/metadata': down, 'GET /api/v1/system/status': down });
+
+    expect(await caramelApi.updateMetadataSettings('my-real-tmdb-key')).toEqual({
+      tmdbConfigured: true,
+    });
+    expect(store.get(TMDB_KEY)).toBeDefined();
+    expect([...store.values()].join()).not.toContain('my-real-tmdb-key');
+  });
+
+  it('removes copies left by older versions at sign-out and when a key is saved', async () => {
+    store.set(TMDB_KEY, 'old-real-key');
+    store.set(PROGRESS_KEY, JSON.stringify({ m1: 120 }));
+    mockServer({
+      'PUT /api/v1/settings/metadata': () => json(200, { tmdbConfigured: true }),
+    });
+    await caramelApi.updateMetadataSettings('new-key');
+    expect(store.size).toBe(0);
+
+    store.set(TMDB_KEY, 'old-real-key');
+    store.set(PROGRESS_KEY, JSON.stringify({ m1: 120 }));
+    mockServer({ 'POST /api/v1/auth/logout': () => json(200, { ok: true }) });
+    await caramelApi.logout();
+    expect(store.size).toBe(0);
+  });
+});

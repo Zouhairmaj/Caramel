@@ -2072,6 +2072,34 @@ impl Database {
         password: &str,
         role: UserRole,
     ) -> CaramelResult<User> {
+        self.insert_user(username, display_name, password, role, false)
+            .await?
+            .ok_or_else(|| CaramelError::Internal("user insert affected no row".to_owned()))
+    }
+
+    /// Create the very first account, as admin, only while the server has no user at all.
+    ///
+    /// `None` when an account already exists. The check and the insert are one SQL
+    /// statement: two first-run setups racing each other cannot both get an admin account
+    /// (the password hash, which takes a while, is computed before it).
+    pub async fn create_first_admin(
+        &self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> CaramelResult<Option<User>> {
+        self.insert_user(username, display_name, password, UserRole::Admin, true)
+            .await
+    }
+
+    async fn insert_user(
+        &self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+        role: UserRole,
+        only_if_no_user: bool,
+    ) -> CaramelResult<Option<User>> {
         let username = username.trim();
         if username.is_empty() {
             return Err(CaramelError::Validation(
@@ -2096,10 +2124,11 @@ impl Database {
             updated_at: now,
         };
 
-        sqlx::query(
+        let result = sqlx::query(
             r#"
             INSERT INTO users (id, username, display_name, password_hash, role, show_night_mode_tracks, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+            WHERE ?9 = 0 OR NOT EXISTS (SELECT 1 FROM users)
             "#,
         )
         .bind(user.id.to_string())
@@ -2110,11 +2139,12 @@ impl Database {
         .bind(i64::from(user.show_night_mode_tracks))
         .bind(fmt_ts(user.created_at))
         .bind(fmt_ts(user.updated_at))
+        .bind(i64::from(only_if_no_user))
         .execute(&self.pool)
         .await
         .map_err(map_sqlx_err)?;
 
-        Ok(user)
+        Ok((result.rows_affected() > 0).then_some(user))
     }
 
     /// Look up a user by username (case-insensitive).

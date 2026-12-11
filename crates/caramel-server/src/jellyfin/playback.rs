@@ -14,7 +14,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::auth::{JellyfinUser, extract_jellyfin_token, percent_decode};
+use super::auth::{JellyfinSession, JellyfinUser, extract_jellyfin_token, percent_decode};
 use super::dto::{MediaSourceDto, TICKS_PER_SECOND, UserItemDataDto, jf_id, order_files};
 use super::items::load_media;
 use super::parse_id;
@@ -405,7 +405,10 @@ pub(crate) fn device_profile_wants_hdr10_fallback(body: &Value) -> bool {
 /// HLS remux for a Dolby Vision Profile 7 file the client cannot decode.
 pub async fn playback_info(
     State(state): State<AppState>,
-    JellyfinUser(user): JellyfinUser,
+    JellyfinSession {
+        user,
+        epoch: session_epoch,
+    }: JellyfinSession,
     AxumPath(id): AxumPath<String>,
     uri: Uri,
     body: Bytes,
@@ -433,7 +436,7 @@ pub async fn playback_info(
         })
         .and_then(|raw| Uuid::parse_str(&raw).ok());
 
-    let stream_ticket = issue_stream_ticket(&state, item.id, &user).await?;
+    let stream_ticket = issue_stream_ticket(&state, item.id, &user, session_epoch)?;
     let external_subtitle_formats = device_profile_external_subtitle_formats(&body);
     let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
     let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);

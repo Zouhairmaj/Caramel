@@ -16,9 +16,11 @@
 //!   that name for strangers, but never for Alex at home. Those peers keep their own
 //!   per-IP limit.
 //!
-//! The table is bounded (`MAX_TRACKED_KEYS`): when full, the stalest entry is evicted. An
-//! attacker would need thousands of attempts to push one name out, each costing a full
-//! Argon2 check. State lives in memory only: a restart forgets it.
+//! The table is bounded (`MAX_TRACKED_KEYS`): when full, the entry with the fewest counted
+//! attempts (the stalest among those) is evicted, and never a name or address that is
+//! blocked right now: a flood of made-up usernames pushes its own entries out, not the
+//! block on a real account. When every entry is a running block, new names are refused
+//! until one expires. State lives in memory only: a restart forgets it.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -125,6 +127,10 @@ impl LoginLimiter {
         for key in reservation.keys {
             if let Some(entry) = map.get_mut(&key) {
                 entry.failures = entry.failures.saturating_sub(1);
+                // Nothing left to remember: do not let unchecked attempts hold a slot.
+                if entry.failures == 0 {
+                    map.remove(&key);
+                }
             }
         }
     }
@@ -152,18 +158,35 @@ impl LoginLimiter {
             return Err(wait);
         }
 
-        for key in &keys {
-            if !map.contains_key(key) && map.len() >= MAX_TRACKED_KEYS {
-                map.retain(|_, a| now.duration_since(a.window_start) < WINDOW);
-                if map.len() >= MAX_TRACKED_KEYS
-                    && let Some(oldest) = map
-                        .iter()
-                        .min_by_key(|(_, a)| a.window_start)
-                        .map(|(k, _)| k.clone())
-                {
-                    map.remove(&oldest);
+        // Make room first, so that nothing is counted when the attempt has to be refused.
+        let missing = keys.iter().filter(|key| !map.contains_key(*key)).count();
+        if map.len() + missing > MAX_TRACKED_KEYS {
+            map.retain(|_, a| now.duration_since(a.window_start) < WINDOW);
+        }
+        while map.len() + missing > MAX_TRACKED_KEYS {
+            // Never a running block (the table was just cleared of expired windows, so
+            // `failures >= MAX_FAILURES` means blocked now), nor this attempt's own keys.
+            let evictable = map
+                .iter()
+                .filter(|(k, a)| a.failures < MAX_FAILURES && !keys.contains(*k))
+                .min_by_key(|(_, a)| (a.failures, a.window_start))
+                .map(|(k, _)| k.clone());
+            match evictable {
+                Some(key) => {
+                    map.remove(&key);
+                }
+                None => {
+                    let wait = map
+                        .values()
+                        .filter_map(|a| (a.window_start + WINDOW).checked_duration_since(now))
+                        .min()
+                        .unwrap_or(WINDOW);
+                    return Err(wait);
                 }
             }
+        }
+
+        for key in &keys {
             let entry = map.entry(key.clone()).or_insert(Attempts {
                 failures: 0,
                 window_start: now,
@@ -293,6 +316,65 @@ mod tests {
         }
         assert!(limiter.reserve_at("target", LOCAL, t1).is_err());
         assert!(limiter.len() <= MAX_TRACKED_KEYS);
+    }
+
+    #[test]
+    fn a_flood_of_new_names_never_evicts_a_running_block() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        for _ in 0..MAX_FAILURES {
+            fail(&limiter, "victim", LOCAL, t0);
+        }
+        assert!(limiter.reserve_at("victim", LOCAL, t0).is_err());
+        // "victim" is now the oldest entry of the table: the flood must not push it out.
+        let t1 = t0 + Duration::from_secs(1);
+        for i in 0..MAX_TRACKED_KEYS * 2 {
+            fail(&limiter, &format!("junk{i}"), LOCAL, t1);
+        }
+        assert!(limiter.len() <= MAX_TRACKED_KEYS);
+        assert!(limiter.reserve_at("victim", LOCAL, t1).is_err());
+    }
+
+    #[test]
+    fn a_flood_evicts_its_own_single_attempts_before_a_name_close_to_the_block() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        for _ in 0..MAX_FAILURES - 1 {
+            fail(&limiter, "victim", LOCAL, t0);
+        }
+        let t1 = t0 + Duration::from_secs(1);
+        for i in 0..MAX_TRACKED_KEYS * 2 {
+            fail(&limiter, &format!("junk{i}"), LOCAL, t1);
+        }
+        // The count survived: one more wrong password blocks the name.
+        fail(&limiter, "victim", LOCAL, t1);
+        assert!(limiter.reserve_at("victim", LOCAL, t1).is_err());
+    }
+
+    #[test]
+    fn a_table_full_of_running_blocks_refuses_new_names_without_counting_them() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        for i in 0..MAX_TRACKED_KEYS {
+            for _ in 0..MAX_FAILURES {
+                fail(&limiter, &format!("blocked{i}"), LOCAL, t0);
+            }
+        }
+        assert_eq!(limiter.len(), MAX_TRACKED_KEYS);
+        assert!(limiter.reserve_at("newcomer", LOCAL, t0).is_err());
+        assert_eq!(limiter.len(), MAX_TRACKED_KEYS);
+        // Once the blocks expire, the table takes new names again.
+        assert!(limiter.reserve_at("newcomer", LOCAL, t0 + WINDOW).is_ok());
+    }
+
+    #[test]
+    fn a_cancelled_attempt_frees_its_slot() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        let reservation = limiter.reserve_at("busy", REMOTE, t0).expect("free");
+        assert_eq!(limiter.len(), 2);
+        limiter.cancel(reservation);
+        assert_eq!(limiter.len(), 0);
     }
 
     #[test]

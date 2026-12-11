@@ -34,3 +34,12 @@ Caramel is a self-hosted media server, often reachable from the internet. Report
 - the update mechanism of the Mac app (Ed25519-signed checksums).
 
 Caramel sends no telemetry. A report showing user data leaving the server is treated as a vulnerability.
+
+## Known limits
+
+These are deliberate choices, not oversights. A report that only restates one of them will be closed with a link to this section; a way around the stated condition is a vulnerability.
+
+- **Plain HTTP on the home network.** Caramel listens on HTTP, like other self-hosted media servers, and the Synology launcher opens that address. Passwords and sessions are not encrypted between the browser and the server on that network. For access from outside, put Caramel behind HTTPS (Tailscale, or a reverse proxy with a certificate).
+- **Jellyfin artwork needs no sign-in.** `/Items/{id}/Images/...` answers without a token, as a Jellyfin server does, because Jellyfin apps load posters that way. An image can only be fetched by someone who already knows the item's random identifier. Everything else in the Jellyfin-compatible API needs a session.
+- **Whoever can write to a library folder is trusted.** Caramel reads what the folders contain with its own rights. A person with write access to a library folder can already make Caramel serve what they put there, including a symbolic link to another file Caramel can read, or swap a file between two reads. Give write access to library folders only to people you would give the files to.
+- **Media files are parsed with limits, not in a sandbox.** Caramel bounds what a single file can make it allocate or compute, and treats a crash or runaway memory use caused by a crafted file as a bug to fix. It does not isolate parsing in a separate process.
