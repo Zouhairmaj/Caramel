@@ -9,6 +9,7 @@ description: Try to break a piece of UI by feeding it worst-case data — long n
 >
 > - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
 > - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
+> - `prototype` and `emil-design-eng`, named below, are not kept in this repository: design work happens in Kite (`CLAUDE.md` §3, rule 8).
 
 An adversarial skill. It does ONE thing: take a piece of UI that looks right with demo data, find the realistic worst case for every value it renders, put both datasets behind a toggle, and report what broke. It does not redesign the component (that's `prototype`), critique its taste (that's `emil-design-eng`), or review its motion (that's `review-animations`).
 
