@@ -16,6 +16,8 @@ use crate::{
 const MAX_BOXES_PER_LEVEL: usize = 4096;
 /// Maximum payload size read into memory for small metadata boxes (`colr`, `esds`, `dvcC`, etc.).
 const MAX_META_BOX_BYTES: u64 = 64 * 1024;
+/// Most tracks whose first sample is read (Atmos and HDR10+ detection) in one file.
+const MAX_SAMPLE_READS_PER_FILE: u32 = 64;
 
 #[derive(Debug, Clone, Copy)]
 struct BoxHeader {
@@ -107,6 +109,7 @@ fn parse_moov<R: Read + Seek>(
 ) -> CaramelResult<(Option<f64>, Vec<ProbedTrack>)> {
     let mut duration_seconds: Option<f64> = None;
     let mut tracks: Vec<ProbedTrack> = Vec::new();
+    let mut sample_reads_left = MAX_SAMPLE_READS_PER_FILE;
 
     for _ in 0..MAX_BOXES_PER_LEVEL {
         let pos = reader.stream_position()?;
@@ -120,7 +123,9 @@ fn parse_moov<R: Read + Seek>(
             }
             b"trak" => {
                 let stream_index = i32::try_from(tracks.len()).unwrap_or(i32::MAX);
-                if let Some(track) = parse_trak(reader, header.end, stream_index)? {
+                if let Some(track) =
+                    parse_trak(reader, header.end, stream_index, &mut sample_reads_left)?
+                {
                     tracks.push(track);
                 }
             }
@@ -205,6 +210,7 @@ fn parse_trak<R: Read + Seek>(
     reader: &mut R,
     trak_end: u64,
     stream_index: i32,
+    sample_reads_left: &mut u32,
 ) -> CaramelResult<Option<ProbedTrack>> {
     let mut tb = TrackBuilder {
         is_default: true,
@@ -249,7 +255,9 @@ fn parse_trak<R: Read + Seek>(
             (TrackKind::Video, "hevc", Some(HdrFormat::Hdr10)) => 64 * 1024,
             _ => 0,
         };
-        if wanted > 0 {
+        // Any number of tracks can point at the same sample: only so many are read per file.
+        if wanted > 0 && *sample_reads_left > 0 {
+            *sample_reads_left -= 1;
             let head = read_sample_head(reader, offset, wanted);
             match kind {
                 TrackKind::Video => {

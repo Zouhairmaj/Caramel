@@ -541,6 +541,10 @@ fn has_cmv40(rpu: &DoviRpu) -> bool {
         .is_some_and(|dm| dm.cmv40_metadata.is_some())
 }
 
+/// Largest Dolby Vision RPU NALU the sanitizer reads. Real ones stay under 1 KiB; the
+/// container readers accept frames of several megabytes.
+const MAX_RPU_NALU_BYTES: usize = 64 * 1024;
+
 /// Largest `num_pivots_minus2` of a reshaping curve: a curve has at most 9 pivots (8 pieces).
 const MAX_RPU_NUM_PIVOTS_MINUS2: u64 = 7;
 
@@ -687,6 +691,15 @@ fn rpu_seek_first_pivot_count(r: &mut RpuBits) -> Result<Option<u64>, RpuBitsErr
 /// Returns `Ok(Some(rewritten_nalu))` when the RPU was modified, or `Ok(None)` when the RPU
 /// already satisfies the config and can be copied bit-for-bit untouched.
 fn sanitize_rpu_nalu(nalu: &[u8], config: DvSanitizeConfig) -> CaramelResult<Option<Vec<u8>>> {
+    // A real RPU is a few hundred bytes. The parser keeps trailing padding and the writer
+    // escapes it byte by byte, so the time to rewrite one grows with the square of its size.
+    if nalu.len() > MAX_RPU_NALU_BYTES {
+        return Err(CaramelError::Validation(format!(
+            "Dolby Vision RPU of {} bytes, at most {MAX_RPU_NALU_BYTES} allowed",
+            nalu.len()
+        )));
+    }
+
     // Read the pivot counts ourselves before the parser does: a few bytes must not be able to
     // ask it for gigabytes. `vendor/dolby_vision` carries the same bound; this one stays so
     // that a future return to the upstream crate cannot silently drop it.
@@ -955,6 +968,45 @@ mod tests {
                 let _ = DoviRpu::parse_unspec62_nalu(&nalu);
             }
         }
+    }
+
+    #[test]
+    fn an_rpu_padded_far_past_its_real_size_is_refused() {
+        let config = DvSanitizeConfig::default();
+        let mut nalu = build_p7_rpu_nalu();
+        assert!(sanitize_rpu_nalu(&nalu, config).unwrap().is_some());
+
+        nalu.resize(MAX_RPU_NALU_BYTES, 0);
+        assert!(sanitize_rpu_nalu(&nalu, config).unwrap().is_some());
+        nalu.push(0);
+        assert!(sanitize_rpu_nalu(&nalu, config).is_err());
+    }
+
+    #[test]
+    fn a_curve_whose_pieces_change_method_is_refused() {
+        // Profile 8.4 has an 8-piece luma curve: flip the method of each piece in turn.
+        let valid = DoviRpu::profile84_config(&GenerateConfig::default())
+            .unwrap()
+            .write_hevc_unspec62_nalu()
+            .unwrap();
+        let body = rpu_body_bits(&valid);
+        let mut refused = 0;
+        for at in 8..body.len() {
+            // `mapping_idc` 0 is the single bit `1`; 1 is the code `010`.
+            if !body[at] {
+                continue;
+            }
+            let mut damaged = body[..at].to_vec();
+            damaged.extend_from_slice(&[false, true, false]);
+            damaged.extend_from_slice(&body[at + 1..]);
+            match DoviRpu::parse_unspec62_nalu(&sealed_rpu_nalu(&damaged)) {
+                // The writer may refuse it; what it must not do is index past a curve.
+                Ok(rpu) => drop(rpu.write_hevc_unspec62_nalu()),
+                Err(err) if err.to_string().contains("mapping_idc changes") => refused += 1,
+                Err(_) => {}
+            }
+        }
+        assert!(refused > 0, "no mutant reached the mixed-method check");
     }
 
     /// CRC-32/MPEG-2, the checksum that closes an RPU.

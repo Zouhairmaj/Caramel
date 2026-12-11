@@ -748,6 +748,7 @@ pub async fn video_hls(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    let raw_query = carried_hls_query(&uri)?;
     authorize_video_stream(&state, &id, &uri, &headers).await?;
     let target = stream_target(&state, &id, &uri).await?;
     // `dv=p81|cm29|hdr10|hdr10plus`, `dv_fix_l5=1`, `dv_cm29=1`, `night=1`, and `audio_track=N`
@@ -778,7 +779,6 @@ pub async fn video_hls(
         video_transcode,
     )
     .await?;
-    let raw_query = uri.query().filter(|q| !q.is_empty());
     let suffix = raw_query.map(|q| format!("?{q}")).unwrap_or_default();
 
     match file.as_str() {
@@ -817,6 +817,42 @@ pub async fn video_hls(
                 .await
                 .map_err(crate::routes::hls::map_hls_error)
         }
+    }
+}
+
+/// Longest query string an HLS request may carry. The media playlist repeats the query on
+/// every segment line (a long film has thousands), so an unbounded one would be multiplied
+/// by the segment count in memory. Real queries (ticket, session, mode switches) stay far
+/// below this.
+const MAX_HLS_QUERY_BYTES: usize = 4 * 1024;
+
+/// The query string the playlists repeat on each of their lines, refused when it is too long
+/// to be repeated safely.
+fn carried_hls_query(uri: &Uri) -> ApiResult<Option<&str>> {
+    let query = uri.query().filter(|q| !q.is_empty());
+    if query.is_some_and(|q| q.len() > MAX_HLS_QUERY_BYTES) {
+        return Err(ApiError::bad_request("query string too long"));
+    }
+    Ok(query)
+}
+
+#[cfg(test)]
+mod hls_query_tests {
+    use super::*;
+
+    #[test]
+    fn a_normal_query_is_carried_and_a_padded_one_is_refused() {
+        let normal: Uri = "/Videos/1/hls/media.m3u8?tag=abc&dv=p81".parse().unwrap();
+        assert_eq!(carried_hls_query(&normal).unwrap(), Some("tag=abc&dv=p81"));
+
+        let bare: Uri = "/Videos/1/hls/media.m3u8".parse().unwrap();
+        assert_eq!(carried_hls_query(&bare).unwrap(), None);
+
+        let padding = "x".repeat(MAX_HLS_QUERY_BYTES);
+        let padded: Uri = format!("/Videos/1/hls/media.m3u8?tag=abc&pad={padding}")
+            .parse()
+            .unwrap();
+        assert!(carried_hls_query(&padded).is_err());
     }
 }
 

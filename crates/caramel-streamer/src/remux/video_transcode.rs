@@ -56,6 +56,45 @@ pub fn source_too_tall(height: u32) -> bool {
     max_source_height().is_some_and(|max| height > max)
 }
 
+/// Most coded luma samples of an H.264 picture: the largest frame of level 6.2 (8192×4352).
+pub(crate) const MAX_H264_CODED_PIXELS: u64 = 8192 * 4352;
+
+/// Most pictures one packet may hand back. A packet is one access unit; with reordering the
+/// decoder releases a few at once, never dozens.
+const MAX_PICTURES_PER_PACKET: usize = 32;
+
+/// The coded size an H.264 NAL declares when it is a sequence parameter set, `None` for any
+/// other NAL. `Some(None)`: a parameter set that cannot be read, which no decoder should get.
+///
+/// The decoder sizes its pictures on this, wherever the parameter set comes from: the
+/// configuration record or the middle of the stream. The container's width and height are
+/// other fields, which a file can set to anything.
+pub(crate) fn h264_sps_coded_size(nal: &rust_h264::nal::NalUnit<'_>) -> Option<Option<(u32, u32)>> {
+    if nal.nal_unit_type != rust_h264::nal::NalUnitType::Sps {
+        return None;
+    }
+    Some(
+        rust_h264::nal::parse_sps_info(nal)
+            .ok()
+            .map(|info| (info.coded_width, info.coded_height)),
+    )
+}
+
+/// `true` when the fallback transcode may give `nal` to its H.264 decoder: any NAL but a
+/// parameter set that is unreadable, larger than the format allows, or taller than this
+/// machine can decode (see [`max_source_height`]).
+fn h264_nal_fits_this_machine(nal: &rust_h264::nal::NalUnit<'_>) -> bool {
+    match h264_sps_coded_size(nal) {
+        None => true,
+        Some(None) => false,
+        Some(Some((width, height))) => {
+            u64::from(width) * u64::from(height) <= MAX_H264_CODED_PIXELS
+                // Coded heights are multiples of 16: 1080 lines are coded as 1088.
+                && !source_too_tall(height)
+        }
+    }
+}
+
 /// Serialises video transcodes across every session of the server.
 static TRANSCODE_TURN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
@@ -433,6 +472,11 @@ impl SourceDecoder {
                     CaramelError::Validation(format!("H.264 configuration unreadable: {e}"))
                 })?;
                 for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
+                    if !h264_nal_fits_this_machine(nal) {
+                        return Err(CaramelError::Validation(
+                            "H.264 picture too large to decode on this machine".into(),
+                        ));
+                    }
                     decoder
                         .decode_nal_with_meta(nal, 0)
                         .map_err(|e| CaramelError::Validation(format!("H.264 SPS/PPS: {e}")))?;
@@ -467,6 +511,18 @@ impl SourceDecoder {
             } => {
                 let mut out = Vec::new();
                 for nal in rust_h264::nal::parse_avcc(packet, *length_size) {
+                    // A parameter set in the stream can ask for far larger pictures than the
+                    // one the transcode was accepted with: it is checked like the first.
+                    if !h264_nal_fits_this_machine(&nal) {
+                        self.last_error = Some("H.264 picture size changed past the limit".into());
+                        continue;
+                    }
+                    // One packet is one picture. A packet stuffed with pictures would keep
+                    // them all in memory until its last byte is decoded.
+                    if out.len() >= MAX_PICTURES_PER_PACKET {
+                        self.last_error = Some("too many pictures in one packet".into());
+                        break;
+                    }
                     // The decoder panics on input it considers impossible: keep the server up.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         decoder.decode_nal_with_meta(&nal, pts)
@@ -824,5 +880,70 @@ mod tests {
     fn deep_planes_round_to_eight_bits() {
         let plane = Plane::packed(2, 1, 10, Samples::U16(vec![1023, 512])).unwrap();
         assert_eq!(plane_to_u8(&plane), vec![255, 128]);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod sps_limit_tests {
+    use super::*;
+
+    /// An Annex B H.264 sequence parameter set (Baseline, progressive, no cropping) that
+    /// declares a coded picture of `width_mbs` × `height_mbs` macroblocks.
+    pub(crate) fn annex_b_sps(width_mbs: u32, height_mbs: u32) -> Vec<u8> {
+        let mut bits: Vec<bool> = Vec::new();
+        let ue = |bits: &mut Vec<bool>, value: u32| {
+            let v = u64::from(value) + 1;
+            let len = 64 - v.leading_zeros();
+            bits.extend(std::iter::repeat_n(false, len as usize - 1));
+            bits.extend((0..len).rev().map(|i| (v >> i) & 1 == 1));
+        };
+        ue(&mut bits, 0); // seq_parameter_set_id
+        ue(&mut bits, 0); // log2_max_frame_num_minus4
+        ue(&mut bits, 0); // pic_order_cnt_type
+        ue(&mut bits, 0); // log2_max_pic_order_cnt_lsb_minus4
+        ue(&mut bits, 1); // max_num_ref_frames
+        bits.push(false); // gaps_in_frame_num_value_allowed_flag
+        ue(&mut bits, width_mbs - 1);
+        ue(&mut bits, height_mbs - 1);
+        bits.push(true); // frame_mbs_only_flag
+        bits.push(true); // direct_8x8_inference_flag
+        bits.push(false); // frame_cropping_flag
+        bits.push(false); // vui_parameters_present_flag
+        bits.push(true); // rbsp_stop_one_bit
+        // Start code, NAL header (SPS), profile 66, constraint flags, level 4.0.
+        let mut out = vec![0, 0, 0, 1, 0x67, 66, 0xC0, 40];
+        let mut rbsp = vec![0u8; bits.len().div_ceil(8)];
+        for (i, _) in bits.iter().enumerate().filter(|(_, set)| **set) {
+            rbsp[i / 8] |= 1 << (7 - i % 8);
+        }
+        out.extend(rbsp);
+        out
+    }
+
+    fn fits(width_mbs: u32, height_mbs: u32) -> bool {
+        let data = annex_b_sps(width_mbs, height_mbs);
+        let nals = rust_h264::nal::parse_annex_b(&data);
+        h264_nal_fits_this_machine(&nals[0])
+    }
+
+    #[test]
+    fn the_coded_size_is_read_from_a_parameter_set_only() {
+        let data = annex_b_sps(120, 68);
+        let nals = rust_h264::nal::parse_annex_b(&data);
+        assert_eq!(h264_sps_coded_size(&nals[0]), Some(Some((1920, 1088))));
+
+        // A picture parameter set (NAL type 8) is no size at all.
+        let pps = [0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80];
+        let nals = rust_h264::nal::parse_annex_b(&pps);
+        assert_eq!(h264_sps_coded_size(&nals[0]), None);
+    }
+
+    #[test]
+    fn a_parameter_set_past_the_format_or_the_machine_is_kept_from_the_decoder() {
+        assert!(fits(120, 68), "1080p");
+        // 16,384 × 16,384: four times the largest picture of the format.
+        assert!(!fits(1024, 1024));
+        // 4K is refused only where the machine cannot decode it.
+        assert_eq!(fits(240, 135), !source_too_tall(2160));
     }
 }
