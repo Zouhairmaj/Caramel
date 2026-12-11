@@ -317,8 +317,10 @@ pub(crate) fn tmdb_config(api_key: String, data_dir: &Path) -> TmdbConfig {
 }
 
 /// Tests only: points the TMDB clients built on this thread at a fake TMDB. A
-/// `#[tokio::test]` runs its tasks on its own thread, so parallel tests do not see each
-/// other's fake.
+/// `#[tokio::test]` (current-thread runtime) runs its tasks on its own thread, so parallel
+/// tests do not see each other's fake. A client built on another thread (`spawn_blocking`,
+/// a multi-thread runtime) does not see it either: tests that set it must build their
+/// clients on the test's own thread.
 #[cfg(test)]
 pub(crate) mod test_tmdb {
     use std::cell::RefCell;

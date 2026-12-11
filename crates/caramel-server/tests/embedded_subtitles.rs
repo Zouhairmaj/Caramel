@@ -238,6 +238,7 @@ impl Fixture {
 #[tokio::test]
 async fn web_player_reads_an_embedded_srt_track_by_window() {
     if !has_ffmpeg() {
+        eprintln!("skipped: ffmpeg is not installed");
         return;
     }
     let fx = fixture().await;
@@ -272,6 +273,7 @@ async fn web_player_reads_an_embedded_srt_track_by_window() {
 #[tokio::test]
 async fn subtitle_cues_refuse_bad_windows_and_non_subtitle_tracks() {
     if !has_ffmpeg() {
+        eprintln!("skipped: ffmpeg is not installed");
         return;
     }
     let fx = fixture().await;
@@ -309,6 +311,7 @@ async fn subtitle_cues_refuse_bad_windows_and_non_subtitle_tracks() {
 #[tokio::test]
 async fn ass_script_is_extracted_once_and_revalidated_by_etag() {
     if !has_ffmpeg() {
+        eprintln!("skipped: ffmpeg is not installed");
         return;
     }
     let fx = fixture().await;
@@ -365,6 +368,7 @@ async fn ass_script_is_extracted_once_and_revalidated_by_etag() {
 #[tokio::test]
 async fn whole_track_files_refuse_the_wrong_kind_of_track() {
     if !has_ffmpeg() {
+        eprintln!("skipped: ffmpeg is not installed");
         return;
     }
     let fx = fixture().await;

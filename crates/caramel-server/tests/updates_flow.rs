@@ -289,6 +289,22 @@ async fn check_offers_the_newer_mac_release_from_github() {
         github.seen(),
         ["api.github.com /repos/Zouhairmaj/caramel/releases?per_page=30"]
     );
+
+    // The next step takes exactly what the check found: the signed zip is downloaded.
+    let (pair, public) = signing_key();
+    serve_release(&github, &pair, b"the new app", &zip);
+    let dir = TempDir::new().expect("temp dir");
+    let path = updates::download(
+        &github.client(),
+        &download,
+        &public,
+        dir.path(),
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .expect("download of the release the check found");
+    assert_eq!(std::fs::read(path).expect("read zip"), b"the new app");
 }
 
 #[tokio::test]
@@ -638,7 +654,7 @@ fn swap_reports_a_bundle_it_cannot_move() {
 }
 
 #[test]
-fn stage_cleans_up_when_the_zip_cannot_be_unpacked() {
+fn stage_removes_its_folder_when_unpacking_fails() {
     let root = TempDir::new().expect("temp dir");
     let bundle = root.path().join("Caramel.app");
     std::fs::create_dir_all(&bundle).expect("installed app");
@@ -647,11 +663,106 @@ fn stage_cleans_up_when_the_zip_cannot_be_unpacked() {
     // A stage folder left by an earlier attempt is replaced, not reused.
     std::fs::create_dir_all(root.path().join(".caramel-update/leftover")).expect("leftover");
 
-    // macOS: `ditto` refuses the file; elsewhere `ditto` does not exist. Either way the
-    // install stops and the stage folder is gone.
+    // macOS: `ditto` refuses the file; elsewhere `ditto` does not exist (the checks of the
+    // unpacked app are tested on macOS below). Either way the install stops and the stage
+    // folder is gone.
     let err = updates::stage(&zip, &bundle, VERSION).expect_err("broken zip");
 
     assert!(matches!(err, UpdateError::Install(_)), "{err:?}");
     assert!(!root.path().join(".caramel-update").exists());
     assert!(bundle.is_dir(), "installed app untouched");
+}
+
+/// A zip of `dir` (its name kept at the top), made the way the release workflow does.
+#[cfg(target_os = "macos")]
+fn zip_of(dir: &Path, zip: &Path) {
+    let status = std::process::Command::new("/usr/bin/ditto")
+        .args(["-c", "-k", "--keepParent"])
+        .arg(dir)
+        .arg(zip)
+        .status()
+        .expect("run ditto");
+    assert!(status.success(), "ditto could not zip {}", dir.display());
+}
+
+/// A minimal `Caramel.app` with this bundle id and short version.
+#[cfg(target_os = "macos")]
+fn fake_app(root: &Path, bundle_id: &str, short_version: &str) -> std::path::PathBuf {
+    let app = root.join("Caramel.app");
+    std::fs::create_dir_all(app.join("Contents/MacOS")).expect("app folders");
+    std::fs::write(app.join("Contents/MacOS/caramel"), b"#!/bin/sh\n").expect("binary");
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{bundle_id}</string>
+<key>CFBundleShortVersionString</key><string>{short_version}</string>
+</dict></plist>
+"#
+        ),
+    )
+    .expect("Info.plist");
+    app
+}
+
+/// Runs `stage` on `zip` next to an installed app and returns its error.
+#[cfg(target_os = "macos")]
+fn stage_error(zip: &Path, version: &str) -> String {
+    let install = TempDir::new().expect("install dir");
+    let bundle = install.path().join("Caramel.app");
+    std::fs::create_dir_all(&bundle).expect("installed app");
+    let err = updates::stage(zip, &bundle, version).expect_err("stage refuses");
+    assert!(matches!(err, UpdateError::Install(_)), "{err:?}");
+    assert!(
+        !install.path().join(".caramel-update").exists(),
+        "cleaned up"
+    );
+    assert!(bundle.is_dir(), "installed app untouched");
+    err.to_string()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stage_refuses_an_archive_without_caramel_app() {
+    let src = TempDir::new().expect("source dir");
+    let other = src.path().join("Other.app");
+    std::fs::create_dir_all(other.join("Contents/MacOS")).expect("folders");
+    std::fs::write(other.join("Contents/MacOS/other"), b"x").expect("file");
+    let zip = src.path().join("update.zip");
+    zip_of(&other, &zip);
+
+    assert_eq!(
+        stage_error(&zip, VERSION),
+        "The download has no Caramel.app"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stage_refuses_an_app_of_another_version() {
+    let src = TempDir::new().expect("source dir");
+    let app = fake_app(src.path(), updates::BUNDLE_ID, "1.0.0");
+    let zip = src.path().join("update.zip");
+    zip_of(&app, &zip);
+
+    assert_eq!(
+        stage_error(&zip, VERSION),
+        format!("The download is version 1.0.0, not {VERSION}")
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stage_refuses_an_app_that_is_not_caramel() {
+    let src = TempDir::new().expect("source dir");
+    let app = fake_app(src.path(), "com.example.other", VERSION);
+    let zip = src.path().join("update.zip");
+    zip_of(&app, &zip);
+
+    assert_eq!(
+        stage_error(&zip, VERSION),
+        "Unexpected app com.example.other"
+    );
 }

@@ -45,6 +45,7 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 | `ttf-parser` | `0.25.1` | Pure Rust TrueType/OpenType parser, zero dependencies, checked 2026-12-07 (MSRV 1.63) | 2027-03 |
 | `libpgs` | `0.6.0` | Pure Rust extraction & RLE decoding of Blu-ray PGS subtitles (`.sup`), checked 2026-12-07 | 2027-03 |
 | `futures-core` | `0.3.34` | `Stream` trait only, to hand direct play blocks to the HTTP layer without a copy; already compiled into the binary (dependency of `axum`, `hyper`, `tokio-util`), checked 2026-12-09 | 2027-03 |
+| `tokio-rustls` | `0.26.6` | Dev-dependency only: the fake GitHub served over HTTPS in `crates/caramel-server/tests/updates_flow.rs` (`CAR-277`); already compiled into the binary (TLS of `reqwest`), checked 2026-12-11 | 2027-03 |
 | `flate2` | `1.1.11` | zlib decompression (pure Rust `miniz_oxide`) for compressed MKV tracks, checked 2026-12-07 (MSRV 1.67) | 2027-03 |
 | `oxideav-dts` | `0.0.3` | Pure Rust DTS Core decoder (without `oxideav-core`), checked 2026-12-07 against FFmpeg (MSRV 1.95) | 2027-03 |
 | `truehd` | `0.8.1` | Pure Rust Dolby TrueHD decoder, checked 2026-12-07 against FFmpeg (MSRV 1.88) | 2027-03 |

@@ -199,6 +199,7 @@ async fn wait_for_complete_set(set_dir: &Path) {
 #[tokio::test]
 async fn apps_get_tile_sheets_once_every_thumbnail_is_ready() {
     if !has_ffmpeg() {
+        eprintln!("skipped: ffmpeg is not installed");
         return;
     }
     let fx = fixture().await;
@@ -259,6 +260,7 @@ async fn apps_get_tile_sheets_once_every_thumbnail_is_ready() {
 #[tokio::test]
 async fn tile_requests_outside_the_set_are_not_found() {
     if !has_ffmpeg() {
+        eprintln!("skipped: ffmpeg is not installed");
         return;
     }
     let fx = fixture().await;
