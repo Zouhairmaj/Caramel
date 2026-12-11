@@ -248,7 +248,7 @@ Full process active **from the first commit**:
 
 ### Branches & releases
 - **`alpha` (integration)**: every task PR lands there as a **squash** (merged by the orchestrator through `merge-guard`). Publishes nothing.
-- **`beta` (pre-releases)**: **1 PR per wave** `alpha → beta` as a *merge commit* (with the person's explicit agreement) → publishes a GitHub Releases beta (`cargo-dist`). Then `beta` is brought back into `alpha` automatically (`Sync beta to alpha` workflow, merge commit).
+- **`beta` (pre-releases)**: **1 PR per wave** `alpha → beta` as a *merge commit* (with the person's explicit agreement) → publishes a GitHub Releases beta (`cargo-dist`). Then `beta` is brought back into `alpha` through a sync PR opened after the release (`Sync beta to alpha` workflow, merge commit).
 - **`main` (production)**: only the "Ship to prod" PR or `hotfix/*` (with the person's agreement).
 - Automatic branch deletion after merge **turned off** on GitHub (protects `alpha`).
 

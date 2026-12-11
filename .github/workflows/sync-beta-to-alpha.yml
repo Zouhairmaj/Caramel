@@ -61,7 +61,9 @@ jobs:
           fi
 
           git checkout -B sync-work origin/alpha
-          if ! git merge --no-edit -m "chore(sync): merge beta into alpha" origin/beta; then
+          # --no-ff: right after a promotion alpha is often an ancestor of beta, and a
+          # fast-forward would hand beta's release commit over as the "sync commit".
+          if ! git merge --no-ff --no-edit -m "chore(sync): merge beta into alpha" origin/beta; then
             git merge --abort
             CONFLICT="chore/sync-beta-to-alpha-conflict-${GITHUB_RUN_ID}"
             git push origin "origin/beta:refs/heads/${CONFLICT}"

@@ -1,7 +1,7 @@
 // Run with: node --test tools/ci/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide } from "./relu-gate.mjs";
+import { decide, isSyncJobCommit } from "./relu-gate.mjs";
 
 const head = "0123456789abcdef0123456789abcdef01234567";
 const code = ["crates/caramel-server/src/main.rs"];
@@ -72,4 +72,18 @@ test("type-ok is read on the line that names the head", () => {
   const files = [".github/workflows/ci.yml"];
   const body = `Relu: fedcba9876543210 type-ok\nRelu: ${head}`;
   assert.equal(decide({ headSha: head, title: "fix(ci): x", files, notes: [note(body)] }).state, "failure");
+});
+
+test("only the sync job's own merge commit is left alone", () => {
+  const ref = "chore/sync-beta-to-alpha-1-1";
+  const sync = {
+    author: { login: "github-actions[bot]" },
+    parents: [{}, {}],
+    commit: { message: "chore(sync): merge beta into alpha" },
+  };
+  assert.equal(isSyncJobCommit(ref, sync), true);
+  assert.equal(isSyncJobCommit(ref, { ...sync, parents: [{}] }), false); // fast-forward
+  assert.equal(isSyncJobCommit(ref, { ...sync, author: { login: "someone" } }), false);
+  assert.equal(isSyncJobCommit(ref, { ...sync, commit: { message: "Merge branch 'alpha'" } }), false);
+  assert.equal(isSyncJobCommit("feature/x", sync), false);
 });
