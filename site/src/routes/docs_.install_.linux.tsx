@@ -107,7 +107,7 @@ function LinuxPage() {
       <P>Just for your own account, with no administrator rights:</P>
       <Command command={UNIX_INSTALL} phone={UNIX_INSTALL_PHONE} />
       <P>
-        Caramel then goes in <Code>~/.local/bin</Code>, its data in <Code>~/.local/share/caramel</Code>, with a systemd user service
+        Caramel then goes in <Code>~/.local/bin</Code>, its data in <Code>~/.local/share/caramel</Code> (under <Code>$XDG_DATA_HOME</Code> if you set it), with a systemd user service
         that starts when you log in. To start it with the machine, before anyone logs in, run{" "}
         <Code>sudo loginctl enable-linger $USER</Code> once. Options: <Code>--beta</Code> and <Code>--no-launch</Code> after{" "}
         <Code>sh -s --</Code>, as <DocLink to="/docs/install/macos" hash="options">on a Mac</DocLink>.
