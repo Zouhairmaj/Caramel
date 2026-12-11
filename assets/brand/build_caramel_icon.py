@@ -4,11 +4,21 @@ import bpy
 import bmesh
 from mathutils import Vector
 
+
+def script_dir():
+    """Folder of this script. Run from Blender's Text Editor, `__file__` points inside the
+    open .blend file, so use the text block's own file path instead."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.path.isdir(here):
+        return here
+    text = getattr(bpy.context, "edit_text", None)
+    if text is not None and text.filepath:
+        return os.path.dirname(bpy.path.abspath(text.filepath))
+    return os.getcwd()
+
+
 # Output folder: $CARAMEL_ICON_OUT, or assets/brand/out/ (ignored by git).
-OUT_DIR = os.environ.get(
-    "CARAMEL_ICON_OUT",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"),
-)
+OUT_DIR = os.environ.get("CARAMEL_ICON_OUT", os.path.join(script_dir(), "out"))
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
