@@ -2,7 +2,8 @@ name: Relu
 
 # Sets the `Relu` commit status on the head of every PR into alpha (tools/ci/relu-gate.mjs).
 # The alpha ruleset requires `CI OK` and `Relu`, and GitHub auto-merge then merges the PR
-# on its own (squash) as soon as both are green: no merge-guard run, no Mac needed.
+# on its own as soon as both are green (squash; merge commit for the beta → alpha sync PR,
+# whose `Relu` the sync job sets): no merge-guard run, no Mac needed.
 # beta and main are untouched: they keep merge-guard and the person's explicit agreement.
 #
 # Event-driven only, nothing polls:
