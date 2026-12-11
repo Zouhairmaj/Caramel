@@ -98,10 +98,22 @@ print_logo() {
 # First download URL in a GitHub releases JSON (one release or a list, newest first)
 # whose name ends with $1 (so never its `.sha256`). No JSON tool is needed: GitHub writes
 # one URL per field.
+# With $3 = "stable", only a stable download: its version (between "caramel-" and the
+# suffix) has no "-", unlike "0.4.0-beta.5".
 first_asset_url() {
   grep -o '"browser_download_url": *"[^"]*"' "$2" | sed 's/.*"\(https*:[^"]*\)"$/\1/' |
-    awk -v s="$1" 'length($0) >= length(s) && substr($0, length($0) - length(s) + 1) == s' |
-    head -n 1
+    awk -v s="$1" -v only_stable="${3:-}" '
+      length($0) >= length(s) && substr($0, length($0) - length(s) + 1) == s {
+        if (only_stable == "stable") {
+          name = $0
+          sub(/.*\//, "", name)
+          version = substr(name, 1, length(name) - length(s))
+          sub(/^caramel-/, "", version)
+          if (index(version, "-") > 0) next
+        }
+        print
+        exit
+      }'
 }
 
 sha256_of() {
@@ -157,7 +169,8 @@ install_linux() {
   trap 'rm -rf "$TMP"' EXIT
   trap 'exit 130' INT TERM
 
-  # stable: newest stable release with a Linux download, else the newest beta that has one.
+  # stable: newest stable release with a Linux download (an older stable before any beta),
+  #         else the newest beta that has one.
   # beta:   newest release with a Linux download, stable or beta.
   URL=""
   if [ "$CHANNEL" = "stable" ] && curl -fsSL -o "$TMP/latest.json" "$API/latest" 2>/dev/null; then
@@ -166,7 +179,10 @@ install_linux() {
   if [ -z "$URL" ]; then
     curl -fsSL -o "$TMP/releases.json" "$API?per_page=100" ||
       fail "cannot reach GitHub to find the latest Caramel (check your internet connection)."
-    URL="$(first_asset_url "$SUFFIX" "$TMP/releases.json" || true)"
+    if [ "$CHANNEL" = "stable" ]; then
+      URL="$(first_asset_url "$SUFFIX" "$TMP/releases.json" stable || true)"
+    fi
+    [ -n "$URL" ] || URL="$(first_asset_url "$SUFFIX" "$TMP/releases.json" || true)"
   fi
   [ -n "$URL" ] || fail "no Caramel for Linux ($ARCH) download found in the GitHub releases of $REPO yet."
 
@@ -228,22 +244,35 @@ install_linux() {
   say "Caramel $VERSION installed in $BIN"
 
   STARTED=0
+  # Set when the service could not be turned on at boot/login: the install still
+  # finishes (the binary is in place), but ends with an error and the command to retry.
+  ENABLE_RETRY=""
   if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     if [ -n "$RUN_AS" ]; then
       write_unit /etc/systemd/system/caramel.service "$BIN" "$DATA_DIR" "$RUN_AS"
       systemctl daemon-reload
-      systemctl enable caramel.service >/dev/null 2>&1 || true
+      if systemctl enable caramel.service >"$TMP/enable.log" 2>&1; then
+        say "Service: systemctl status caramel (runs as $RUN_AS, starts with the machine)."
+      else
+        sed 's/^/  /' "$TMP/enable.log" >&2
+        say "Warning: the caramel service could not be set to start with the machine." >&2
+        ENABLE_RETRY="sudo systemctl enable caramel.service"
+      fi
       if [ "$LAUNCH" -eq 1 ] && systemctl restart caramel.service; then STARTED=1; fi
-      say "Service: systemctl status caramel (runs as $RUN_AS, starts with the machine)."
     else
       UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
       mkdir -p "$UNIT_DIR"
       write_unit "$UNIT_DIR/caramel.service" "$BIN" "$DATA_DIR" ""
       if systemctl --user daemon-reload 2>/dev/null; then
-        systemctl --user enable caramel.service >/dev/null 2>&1 || true
+        if systemctl --user enable caramel.service >"$TMP/enable.log" 2>&1; then
+          say "Service: systemctl --user status caramel (starts when you log in)."
+          say "To start it with the machine, before anyone logs in: sudo loginctl enable-linger $(id -un)"
+        else
+          sed 's/^/  /' "$TMP/enable.log" >&2
+          say "Warning: the caramel user service could not be set to start when you log in." >&2
+          ENABLE_RETRY="systemctl --user enable caramel.service"
+        fi
         if [ "$LAUNCH" -eq 1 ] && systemctl --user restart caramel.service; then STARTED=1; fi
-        say "Service: systemctl --user status caramel (starts when you log in)."
-        say "To start it with the machine, before anyone logs in: sudo loginctl enable-linger $(id -un)"
       fi
     fi
   fi
@@ -262,6 +291,9 @@ install_linux() {
     *":$BIN_DIR:"*) ;;
     *) say "Note: $BIN_DIR is not in your PATH." ;;
   esac
+  if [ -n "$ENABLE_RETRY" ]; then
+    fail "Caramel is installed but will not start on its own after a restart. Fix the error above, then run: $ENABLE_RETRY"
+  fi
 }
 
 print_logo
