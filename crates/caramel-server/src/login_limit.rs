@@ -19,8 +19,10 @@
 //! The table is bounded (`MAX_TRACKED_KEYS`): when full, the entry with the fewest counted
 //! attempts (the stalest among those) is evicted, and never a name or address that is
 //! blocked right now: a flood of made-up usernames pushes its own entries out, not the
-//! block on a real account. When every entry is a running block, new names are refused
-//! until one expires. State lives in memory only: a restart forgets it.
+//! block on a real account. When every entry is a running block, new names and new
+//! addresses are refused until one expires, home network included: getting there takes
+//! five attempts on each of `MAX_TRACKED_KEYS` names, every 15 minutes. State lives in
+//! memory only: a restart forgets it.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
