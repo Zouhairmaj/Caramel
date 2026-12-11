@@ -667,7 +667,18 @@ impl MkvIndex {
         if cues.is_empty()
             && let Some(cluster_start) = first_cluster_offset
         {
-            cues = scan_cluster_index(reader, cluster_start, segment_end, timestamp_scale)?;
+            let video_track = tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible())
+                .or_else(|| tracks.iter().find(|t| t.kind == TrackKind::Video))
+                .map(|t| t.track_number);
+            cues = scan_cluster_index(
+                reader,
+                cluster_start,
+                segment_end,
+                timestamp_scale,
+                video_track,
+            )?;
         }
 
         // Normalize cues: prefer primary video track cues if available, sort & deduplicate by offset.
@@ -2738,14 +2749,24 @@ fn parse_cues<R: Read + Seek>(
 
 /// Fallback when an MKV has no `Cues` element: walks Cluster headers using `Seek`
 /// to skip Cluster payloads, collecting `(timestamp_ms, cluster_offset)` pairs.
+///
+/// With a video track, only the clusters whose first video block is a keyframe become
+/// entries (CAR-31): a segment that starts in the middle of a GOP has no picture of its
+/// own, and its frames would have to be read past the end of the previous segment. A muxer
+/// with a cluster time limit shorter than the GOP (FFmpeg's `-cluster_time_limit`, live
+/// recordings) writes many such clusters. The first cluster always stays.
 fn scan_cluster_index<R: Read + Seek>(
     reader: &mut R,
     first_cluster_offset: u64,
     segment_end: u64,
     timestamp_scale: u64,
+    video_track: Option<u64>,
 ) -> CaramelResult<Vec<CueEntry>> {
     seek_to(reader, first_cluster_offset)?;
     let mut cues = Vec::new();
+    // Per entry: does the cluster start with a video keyframe (`None`: no video block seen
+    // among its first elements).
+    let mut starts_with_key: Vec<Option<bool>> = Vec::new();
 
     for _ in 0..MAX_CLUSTERS_SCAN {
         let pos = reader.stream_position()?;
@@ -2769,12 +2790,13 @@ fn scan_cluster_index<R: Read + Seek>(
         };
 
         if header.id == ID_CLUSTER {
-            let ts_ms = peek_cluster_timestamp_ms(reader, elem_end, timestamp_scale)?;
+            let (ticks, key) = peek_cluster_start(reader, elem_end, video_track)?;
             cues.push(CueEntry {
-                timestamp_ms: ts_ms,
+                timestamp_ms: ticks.map_or(0, |t| t.saturating_mul(timestamp_scale) / 1_000_000),
                 cluster_offset: pos,
                 track_number: 0,
             });
+            starts_with_key.push(key);
         }
         if elem_end <= pos {
             break;
@@ -2782,7 +2804,119 @@ fn scan_cluster_index<R: Read + Seek>(
         seek_to(reader, elem_end)?;
     }
 
+    if video_track.is_some() && starts_with_key.iter().skip(1).any(|k| *k == Some(true)) {
+        let mut i = 0;
+        cues.retain(|_| {
+            let keep = i == 0 || starts_with_key.get(i).copied().flatten() == Some(true);
+            i += 1;
+            keep
+        });
+    }
     Ok(cues)
+}
+
+/// Elements of a cluster looked at to find its timestamp and first video block.
+const CLUSTER_PEEK_ELEMENTS: usize = 64;
+
+/// The `Timestamp` of the cluster whose data starts at the reader's position (in
+/// `TimestampScale` units) and whether its first block of `video_track` is a keyframe.
+/// Only element and block headers are read: payloads are jumped over.
+fn peek_cluster_start<R: Read + Seek>(
+    reader: &mut R,
+    cluster_end: u64,
+    video_track: Option<u64>,
+) -> CaramelResult<(Option<u64>, Option<bool>)> {
+    let mut ticks = None;
+    let mut key = None;
+    for _ in 0..CLUSTER_PEEK_ELEMENTS {
+        let pos = reader.stream_position()?;
+        if pos >= cluster_end || (ticks.is_some() && (key.is_some() || video_track.is_none())) {
+            break;
+        }
+        let Ok(sub) = read_element_header(reader, cluster_end) else {
+            break;
+        };
+        let sub_end = sub.data_end(cluster_end).unwrap_or(cluster_end);
+        let len = sub_end.saturating_sub(sub.data_start);
+        match sub.id {
+            ID_CLUSTER_TIMESTAMP if len <= 8 => ticks = Some(read_uint(reader, len)?),
+            ID_SIMPLE_BLOCK if key.is_none() => {
+                if let (Some(video), Some((track, flags))) =
+                    (video_track, read_block_track_and_flags(reader, len)?)
+                    && track == video
+                {
+                    key = Some(flags & 0x80 != 0);
+                }
+            }
+            ID_BLOCK_GROUP if key.is_none() => {
+                if let Some(video) = video_track {
+                    key = peek_block_group_key(reader, sub_end, video)?;
+                }
+            }
+            _ => {}
+        }
+        if sub_end <= pos {
+            break;
+        }
+        seek_to(reader, sub_end)?;
+    }
+    Ok((ticks, key))
+}
+
+/// Track number and flags byte of a (Simple)Block of `len` bytes at the reader's position.
+fn read_block_track_and_flags<R: Read + Seek>(
+    reader: &mut R,
+    len: u64,
+) -> CaramelResult<Option<(u64, u8)>> {
+    let mut head = [0u8; 11];
+    let n = usize::try_from(len.min(11)).unwrap_or(11);
+    reader.read_exact(&mut head[..n])?;
+    let Ok((track, vint_len)) = read_slice_vint(&head[..n]) else {
+        return Ok(None);
+    };
+    // Track number, then a 16-bit relative timestamp, then the flags.
+    Ok(head
+        .get(..n)
+        .and_then(|h| h.get(vint_len + 2))
+        .map(|&flags| (track, flags)))
+}
+
+/// Whether the `BlockGroup` ending at `group_end` holds a keyframe of `video_track`
+/// (`None` when its block belongs to another track). A `ReferenceBlock` means the frame
+/// depends on another one.
+fn peek_block_group_key<R: Read + Seek>(
+    reader: &mut R,
+    group_end: u64,
+    video_track: u64,
+) -> CaramelResult<Option<bool>> {
+    let mut is_video = false;
+    let mut has_reference = false;
+    for _ in 0..CLUSTER_PEEK_ELEMENTS {
+        let pos = reader.stream_position()?;
+        if pos >= group_end {
+            break;
+        }
+        let Ok(g) = read_element_header(reader, group_end) else {
+            break;
+        };
+        let g_end = g.data_end(group_end).unwrap_or(group_end);
+        match g.id {
+            ID_BLOCK => {
+                let len = g_end.saturating_sub(g.data_start);
+                match read_block_track_and_flags(reader, len)? {
+                    Some((track, _)) if track == video_track => is_video = true,
+                    _ => return Ok(None),
+                }
+            }
+            ID_REFERENCE_BLOCK => has_reference = true,
+            _ => {}
+        }
+        if g_end <= pos {
+            break;
+        }
+        seek_to(reader, g_end)?;
+    }
+    Ok(is_video.then_some(!has_reference))
 }
 
 fn peek_cluster_timestamp_ms<R: Read + Seek>(

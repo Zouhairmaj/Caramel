@@ -219,7 +219,7 @@ pub async fn hls_master(
     let dts_core = query.dts_core_passthrough();
     let night_mode = query.night_mode();
     let audio_output_codec = query.audio_output_codec();
-    let session = resolve_or_open_session(
+    let (session, file_id) = resolve_or_open_session_with_file(
         &state,
         id,
         query.audio_to_opus(),
@@ -253,8 +253,16 @@ pub async fn hls_master(
         .find(|t| t.kind == TrackKind::Audio)
         .and_then(|t| t.language.as_deref());
     let night_label = night_mode_display_title(night_lang);
+    // Opened with the item id, the rest of the playback names the exact file chosen now
+    // (CAR-31): if a rescan changes the preferred version mid-film, the media playlist,
+    // init segment and segments keep coming from the same file instead of mixing two.
+    let media_uri = if file_id == id {
+        "media.m3u8".to_owned()
+    } else {
+        format!("../{file_id}/media.m3u8")
+    };
     let mut playlist = session.build_master_playlist_with_night_mode(
-        "media.m3u8",
+        &media_uri,
         show_night_mode,
         Some(&night_label),
         night_lang,
@@ -394,6 +402,38 @@ pub(crate) async fn resolve_or_open_session(
     dts_core: bool,
     video_transcode: bool,
 ) -> ApiResult<Arc<HlsSession>> {
+    resolve_or_open_session_with_file(
+        state,
+        id,
+        audio_to_opus,
+        audio_output_codec,
+        night_mode,
+        audio_track,
+        dv_mode,
+        dts_core,
+        video_transcode,
+    )
+    .await
+    .map(|(session, _)| session)
+}
+
+/// Like [`resolve_or_open_session`], with the id of the media file the session plays
+/// (`id` itself when it already names a file).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same request options as resolve_or_open_session"
+)]
+pub(crate) async fn resolve_or_open_session_with_file(
+    state: &AppState,
+    id: Uuid,
+    audio_to_opus: bool,
+    audio_output_codec: AudioOutputCodec,
+    night_mode: bool,
+    audio_track: Option<u32>,
+    dv_mode: DvHlsMode,
+    dts_core: bool,
+    video_transcode: bool,
+) -> ApiResult<(Arc<HlsSession>, Uuid)> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
     // For an item with several versions, play the one whose audio HLS can carry.
     let (file, tracks) = match state.db.get_media_file(id).await? {
@@ -496,8 +536,9 @@ pub(crate) async fn resolve_or_open_session(
         }
     };
 
+    let file_id = file.id;
     let cache_key = HlsSessionKey {
-        file_id: file.id,
+        file_id,
         size_bytes: metadata.len(),
         modified_nanos,
         audio_to_opus: audio_to_opus || night_mode,
@@ -512,7 +553,7 @@ pub(crate) async fn resolve_or_open_session(
     {
         let mut cache = state.hls_sessions.lock().await;
         if let Some(session) = cache.get(&cache_key) {
-            return Ok(session);
+            return Ok((session, file_id));
         }
     }
 
@@ -556,7 +597,7 @@ pub(crate) async fn resolve_or_open_session(
     let turn = if video_transcode {
         let turn = transcode_turn().await;
         if let Some(session) = sessions.lock().await.get(&cache_key) {
-            return Ok(session);
+            return Ok((session, file_id));
         }
         Some(turn)
     } else {
@@ -579,6 +620,7 @@ pub(crate) async fn resolve_or_open_session(
     })
     .await
     .map_err(|err| ApiError::internal(format!("HLS open task failed: {err}")))?
+    .map(|session| (session, file_id))
 }
 
 pub(crate) fn map_hls_error(err: CaramelError) -> ApiError {

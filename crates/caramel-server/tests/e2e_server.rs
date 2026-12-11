@@ -1041,7 +1041,35 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     let master_m3u8 =
         String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(master_m3u8.starts_with("#EXTM3U"));
-    assert!(master_m3u8.contains("media.m3u8"));
+    // Opened with the item id, the variant names the file chosen now (CAR-31): the rest of
+    // the playback stays on that file even if a rescan changes the preferred version.
+    let variant = master_m3u8
+        .lines()
+        .find(|l| l.contains("media.m3u8") && !l.starts_with('#'))
+        .expect("variant line")
+        .to_owned();
+    let file_part = variant
+        .strip_prefix("../")
+        .and_then(|rest| rest.strip_suffix("/media.m3u8"))
+        .expect("variant points to ../<file id>/media.m3u8");
+    let file_id = Uuid::parse_str(file_part).expect("file id");
+    assert_ne!(
+        file_id.to_string(),
+        media_id,
+        "the variant names the file, not the item"
+    );
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/hls/{file_id}/media.m3u8"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
 
     let res = app
         .clone()
