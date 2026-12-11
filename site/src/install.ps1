@@ -66,10 +66,12 @@
         $headers = @{ 'User-Agent' = 'caramel-install'; 'Accept' = 'application/vnd.github+json' }
         # Every page of releases (newest first): a stable may sit behind 100 betas.
         $releases = @()
-        foreach ($page in 1..10) {
+        $page = 1
+        while ($true) {
             $batch = @(Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$repo/releases?per_page=100&page=$page")
             $releases += $batch
             if ($batch.Count -lt 100) { break }
+            $page++
         }
 
         # Newest first. A release counts once its installer and checksum are attached.
