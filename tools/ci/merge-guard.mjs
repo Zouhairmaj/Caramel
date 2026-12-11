@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Caramel Merge Guard — adapted from Kinomo's product workflow.
+ * Caramel Merge Guard.
  * Never merge PRs with raw `gh pr merge` or GitHub UI.
  *
  * Usage:

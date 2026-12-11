@@ -7,7 +7,7 @@ import { seo } from "../lib/seo";
 // Screen labels from jellyfin/jellyfin-androidtv, app/src/main/res/values/strings.xml
 // (Discovered servers, Enter server address, Connect, Please sign in, Username,
 // Password, Sign in, Use Quick Connect, Unable to connect to server, Invalid
-// username and/or password). Tested by Zouhair on an Android TV.
+// username and/or password). Tested on an Android TV.
 
 const PATH = "/docs/players/android-tv";
 const page = docPage(PATH);

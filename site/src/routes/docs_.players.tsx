@@ -5,7 +5,7 @@ import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 import { ISSUES_URL } from "../lib/site";
 
-// Statuses: memory of the project (tested by Zouhair: Infuse, Jellyfin for
+// Statuses: manual tests (Infuse, Jellyfin for
 // Android TV, Wholphin) and tools/jellyfin-compat/client-calls.json (calls read
 // in the code of Swiftfin, Findroid, Streamyfin). LG app: loads /web from the
 // server, which Caramel does not serve. Emby apps: Caramel speaks the Jellyfin API only.

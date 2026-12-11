@@ -12,8 +12,8 @@
 //!   lock everyone out.
 //! - **Username**, for attempts from loopback (so from the Internet through Funnel) or from
 //!   public addresses. Attempts from the home network or the tailnet (private, CGNAT and
-//!   link-local addresses) skip it: a stranger hammering `zouhair` through Funnel can block
-//!   that name for strangers, but never for the owner at home. Those peers keep their own
+//!   link-local addresses) skip it: a stranger hammering `alex` through Funnel can block
+//!   that name for strangers, but never for Alex at home. Those peers keep their own
 //!   per-IP limit.
 //!
 //! The table is bounded (`MAX_TRACKED_KEYS`): when full, the stalest entry is evicted. An
@@ -241,13 +241,13 @@ mod tests {
         let limiter = LoginLimiter::default();
         let t0 = Instant::now();
         for _ in 0..MAX_FAILURES {
-            fail(&limiter, "zouhair", LOCAL, t0);
+            fail(&limiter, "owner", LOCAL, t0);
         }
-        assert!(limiter.reserve_at("zouhair", LOCAL, t0).is_err());
-        assert!(limiter.reserve_at("zouhair", LAN, t0).is_ok());
-        assert!(limiter.reserve_at("zouhair", TAILNET, t0).is_ok());
+        assert!(limiter.reserve_at("owner", LOCAL, t0).is_err());
+        assert!(limiter.reserve_at("owner", LAN, t0).is_ok());
+        assert!(limiter.reserve_at("owner", TAILNET, t0).is_ok());
         let ula = Some(IpAddr::V6(Ipv6Addr::new(0xfd7a, 0x115c, 0, 0, 0, 0, 0, 1)));
-        assert!(limiter.reserve_at("zouhair", ula, t0).is_ok());
+        assert!(limiter.reserve_at("owner", ula, t0).is_ok());
         // …but a LAN device guessing still hits its own per-IP limit.
         for _ in 0..MAX_FAILURES - 1 {
             fail(&limiter, "x", LAN, t0);

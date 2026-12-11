@@ -78,13 +78,13 @@ async fn token_for(app: &Router, username: &str, password: &str) -> String {
     body["token"].as_str().unwrap().to_owned()
 }
 
-/// Router with an admin ("zouhair") and a member ("maman"); returns their ids.
+/// Router with an admin ("owner") and a member ("nora"); returns their ids.
 async fn setup() -> (Router, String, String) {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     let admin = db
         .create_user(
-            "zouhair",
-            "Zouhair",
+            "owner",
+            "Owner",
             &ADMIN_PASSWORD,
             caramel_core::UserRole::Admin,
         )
@@ -92,8 +92,8 @@ async fn setup() -> (Router, String, String) {
         .expect("admin");
     let member = db
         .create_user(
-            "maman",
-            "Maman",
+            "nora",
+            "Nora",
             &MEMBER_PASSWORD,
             caramel_core::UserRole::Member,
         )
@@ -123,7 +123,7 @@ fn other_code(code: &str) -> &'static str {
 #[tokio::test]
 async fn web_shows_the_device_then_approves_it() {
     let (app, _, member_id) = setup().await;
-    let admin = token_for(&app, "zouhair", &ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", &ADMIN_PASSWORD).await;
     let (code, secret) = tv_code(&app).await;
 
     // Signed-out visitors learn nothing.
@@ -191,13 +191,13 @@ async fn web_shows_the_device_then_approves_it() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{session}");
-    assert_eq!(session["User"]["Name"], "Maman", "signed in as the member");
+    assert_eq!(session["User"]["Name"], "Nora", "signed in as the member");
 }
 
 #[tokio::test]
 async fn members_approve_only_for_themselves() {
     let (app, admin_id, _) = setup().await;
-    let member = token_for(&app, "maman", &MEMBER_PASSWORD).await;
+    let member = token_for(&app, "nora", &MEMBER_PASSWORD).await;
     let (code, secret) = tv_code(&app).await;
 
     let (status, _) = send(
@@ -226,13 +226,13 @@ async fn members_approve_only_for_themselves() {
         Some(json!({ "Secret": secret })),
     )
     .await;
-    assert_eq!(session["User"]["Name"], "Maman", "signed in as the member");
+    assert_eq!(session["User"]["Name"], "Nora", "signed in as the member");
 }
 
 #[tokio::test]
 async fn unknown_codes_are_limited_across_lookup_and_approval() {
     let (app, _, _) = setup().await;
-    let admin = token_for(&app, "zouhair", &ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", &ADMIN_PASSWORD).await;
     let (code, _) = tv_code(&app).await;
     let wrong = other_code(&code);
 
@@ -279,7 +279,7 @@ async fn unknown_codes_are_limited_across_lookup_and_approval() {
 #[tokio::test]
 async fn approving_for_a_deleted_account_says_so() {
     let (app, _, member_id) = setup().await;
-    let admin = token_for(&app, "zouhair", &ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "owner", &ADMIN_PASSWORD).await;
     let (code, _) = tv_code(&app).await;
     let (status, _) = send(
         &app,

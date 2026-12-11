@@ -242,7 +242,7 @@ A single Rust core built automatically through GitHub Actions (`cargo-dist`):
 
 ---
 
-## 10. Development process & workflow *(day 1, inherited from Kinomo)*
+## 10. Development process & workflow *(day 1)*
 
 Full process active **from the first commit**:
 

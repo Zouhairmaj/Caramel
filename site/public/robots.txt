@@ -1,5 +1,5 @@
 # Content Signals (https://contentsignals.org): search engines, AI answers and
-# AI training may all use the text of caramel.video (choice of Zouhair, 10/12/2026).
+# AI training may all use the text of caramel.video.
 User-agent: *
 Content-Signal: search=yes, ai-input=yes, ai-train=yes
 Allow: /

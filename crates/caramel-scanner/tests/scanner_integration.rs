@@ -561,7 +561,7 @@ async fn pruning_an_empty_duplicate_keeps_its_watch_progress() {
     db.upsert_media_item(&empty).await.unwrap();
 
     let user = db
-        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .create_user("sam", "Sam", "password123", caramel_core::UserRole::Member)
         .await
         .unwrap();
     db.upsert_watch_progress(&caramel_core::WatchProgress {
@@ -887,7 +887,7 @@ async fn renamed_file_keeps_progress_and_collections() {
     let old = db.list_library_media_items(library.id).await.unwrap()[0].clone();
 
     let user = db
-        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .create_user("sam", "Sam", "password123", caramel_core::UserRole::Member)
         .await
         .unwrap();
     watch(&db, user.id, old.id, 3600, true).await;
@@ -955,7 +955,7 @@ async fn file_moved_between_libraries_keeps_progress_in_either_scan_order() {
         scan_library(&db, &lib_movies).await.unwrap();
         let old = db.list_library_media_items(lib_downloads.id).await.unwrap()[0].clone();
         let user = db
-            .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+            .create_user("sam", "Sam", "password123", caramel_core::UserRole::Member)
             .await
             .unwrap();
         watch(&db, user.id, old.id, 1234, false).await;
@@ -1015,7 +1015,7 @@ async fn deleted_file_does_not_give_its_progress_to_another_file() {
     scan_library(&db, &library).await.unwrap();
     let old = db.list_library_media_items(library.id).await.unwrap()[0].clone();
     let user = db
-        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .create_user("sam", "Sam", "password123", caramel_core::UserRole::Member)
         .await
         .unwrap();
     watch(&db, user.id, old.id, 999, true).await;
@@ -1061,7 +1061,7 @@ async fn history_follows_whichever_version_moved() {
     assert_eq!(items.len(), 1, "three versions of one title");
     let old = items[0].clone();
     let user = db
-        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .create_user("sam", "Sam", "password123", caramel_core::UserRole::Member)
         .await
         .unwrap();
     watch(&db, user.id, old.id, 777, true).await;
@@ -1114,7 +1114,7 @@ async fn same_size_but_other_duration_is_another_file() {
     scan_library(&db, &library).await.unwrap();
     let old = db.list_library_media_items(library.id).await.unwrap()[0].clone();
     let user = db
-        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .create_user("sam", "Sam", "password123", caramel_core::UserRole::Member)
         .await
         .unwrap();
     watch(&db, user.id, old.id, 999, true).await;
@@ -1164,7 +1164,7 @@ async fn a_folder_emptied_by_an_unmount_keeps_every_title_and_history() {
     let (db, library) = films_library(&share, 29).await;
     let item = db.list_library_media_items(library.id).await.unwrap()[0].clone();
     let user = db
-        .create_user("zou", "Zou", "password123", caramel_core::UserRole::Member)
+        .create_user("sam", "Sam", "password123", caramel_core::UserRole::Member)
         .await
         .unwrap();
     watch(&db, user.id, item.id, 7200, true).await;
