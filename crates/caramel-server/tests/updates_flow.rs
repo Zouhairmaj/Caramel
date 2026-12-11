@@ -558,10 +558,10 @@ async fn cancelling_a_download_deletes_the_partial_zip() {
     let mut started_tx = Some(started_tx);
     let task = tokio::spawn(async move {
         updates::download(&client, &dl, &public, &dir_path, &token, move |step| {
-            if matches!(step, InstallStep::Downloading { done, .. } if done > 0) {
-                if let Some(tx) = started_tx.take() {
-                    let _ = tx.send(());
-                }
+            if matches!(step, InstallStep::Downloading { done, .. } if done > 0)
+                && let Some(tx) = started_tx.take()
+            {
+                let _ = tx.send(());
             }
         })
         .await

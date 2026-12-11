@@ -123,7 +123,7 @@ fn stereo_energy(channels: u16, active: usize, format: Format) -> (f64, f64) {
         let n = decoder
             .decode(&packet.data, 960, &mut pcm)
             .expect("decode packet");
-        for frame in pcm[..n * 2].chunks_exact(2) {
+        for frame in pcm[..n * 2].as_chunks::<2>().0 {
             left += f64::from(frame[0]).powi(2);
             right += f64::from(frame[1]).powi(2);
         }
