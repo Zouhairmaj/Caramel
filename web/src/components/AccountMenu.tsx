@@ -120,6 +120,7 @@ export function AccountMenu() {
             to="/settings"
             search={{ tab: 'account' }}
             hash="quick-connect"
+            state={() => ({ quickConnectAt: Date.now() })}
             onClick={() => setOpen(false)}
             className="flex h-[38px] items-center gap-3 rounded-[10px] px-2.5 text-[14px] font-medium text-white/85 transition hover:bg-white/[0.08] hover:text-white"
           >

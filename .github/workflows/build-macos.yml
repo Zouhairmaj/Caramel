@@ -256,9 +256,10 @@ jobs:
 
   # SHA256SUMS lists the zip, also when this build runs again by hand on a release that
   # already has its other files (CAR-250).
+  # Also when one build failed: the files that did upload still get their sums.
   checksums:
     needs: build-app
-    if: inputs.tag != ''
+    if: ${{ !cancelled() && inputs.tag != '' }}
     permissions:
       contents: write
     uses: ./.github/workflows/release-checksums.yml

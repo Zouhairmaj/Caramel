@@ -663,30 +663,28 @@ impl MkvIndex {
         // re-parsing Cues is only needed if timestamp_scale != 1_000_000.)
         let has_native_cues = cues_parsed && !cues.is_empty();
 
+        // Same track as HLS remuxes (`primary_video_track`), else any video track.
+        let primary_video_track = index_video_track(&tracks).map(|t| t.track_number);
+
+        // Timestamp of the last cluster seen by the fallback scan, before its index keeps
+        // only the clusters that start on a keyframe: the duration estimate needs the end.
+        let mut last_scanned_cluster_ms = None;
         // Fallback: if the MKV has no Cues, scan Cluster headers sequentially (skipping payloads).
         if cues.is_empty()
             && let Some(cluster_start) = first_cluster_offset
         {
-            let video_track = tracks
-                .iter()
-                .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible())
-                .or_else(|| tracks.iter().find(|t| t.kind == TrackKind::Video))
-                .map(|t| t.track_number);
-            cues = scan_cluster_index(
+            let scan = scan_cluster_index(
                 reader,
                 cluster_start,
                 segment_end,
                 timestamp_scale,
-                video_track,
+                primary_video_track,
             )?;
+            cues = scan.cues;
+            last_scanned_cluster_ms = scan.last_cluster_ms;
         }
 
         // Normalize cues: prefer primary video track cues if available, sort & deduplicate by offset.
-        let primary_video_track = tracks
-            .iter()
-            .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible())
-            .or_else(|| tracks.iter().find(|t| t.kind == TrackKind::Video))
-            .map(|t| t.track_number);
 
         if let Some(v_num) = primary_video_track {
             let video_cues: Vec<CueEntry> = cues
@@ -742,7 +740,12 @@ impl MkvIndex {
                     None
                 }
             })
-            .unwrap_or_else(|| cues.last().map(|c| c.timestamp_ms + 1000).unwrap_or(0));
+            .unwrap_or_else(|| {
+                cues.last()
+                    .map(|c| c.timestamp_ms)
+                    .max(last_scanned_cluster_ms)
+                    .map_or(0, |ms| ms + 1000)
+            });
 
         Ok(Self {
             file_size,
@@ -760,14 +763,7 @@ impl MkvIndex {
 
     /// Returns the primary fMP4-compatible video track, if any.
     pub fn primary_video_track(&self) -> Option<&MkvTrack> {
-        self.tracks
-            .iter()
-            .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible() && t.is_default)
-            .or_else(|| {
-                self.tracks
-                    .iter()
-                    .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible())
-            })
+        primary_fmp4_video_track(&self.tracks)
     }
 
     /// Returns the primary audio track for HLS (fMP4-compatible, else DTS or TrueHD to convert).
@@ -2747,6 +2743,32 @@ fn parse_cues<R: Read + Seek>(
     Ok(cues)
 }
 
+/// The default fMP4-compatible video track, else the first fMP4-compatible one: the
+/// track HLS remuxes.
+fn primary_fmp4_video_track(tracks: &[MkvTrack]) -> Option<&MkvTrack> {
+    tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible() && t.is_default)
+        .or_else(|| {
+            tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible())
+        })
+}
+
+/// The video track whose keyframes the seek index follows: the one HLS remuxes, else
+/// (no fMP4-compatible video) the first video track.
+fn index_video_track(tracks: &[MkvTrack]) -> Option<&MkvTrack> {
+    primary_fmp4_video_track(tracks).or_else(|| tracks.iter().find(|t| t.kind == TrackKind::Video))
+}
+
+/// Result of [`scan_cluster_index`].
+struct ClusterScan {
+    cues: Vec<CueEntry>,
+    /// Timestamp of the last cluster walked, also when the index left it out.
+    last_cluster_ms: Option<u64>,
+}
+
 /// Fallback when an MKV has no `Cues` element: walks Cluster headers using `Seek`
 /// to skip Cluster payloads, collecting `(timestamp_ms, cluster_offset)` pairs.
 ///
@@ -2761,7 +2783,7 @@ fn scan_cluster_index<R: Read + Seek>(
     segment_end: u64,
     timestamp_scale: u64,
     video_track: Option<u64>,
-) -> CaramelResult<Vec<CueEntry>> {
+) -> CaramelResult<ClusterScan> {
     seek_to(reader, first_cluster_offset)?;
     let mut cues = Vec::new();
     // Per entry: does the cluster start with a video keyframe (`None`: no video block seen
@@ -2804,6 +2826,7 @@ fn scan_cluster_index<R: Read + Seek>(
         seek_to(reader, elem_end)?;
     }
 
+    let last_cluster_ms = cues.iter().map(|c| c.timestamp_ms).max();
     if video_track.is_some() && starts_with_key.iter().skip(1).any(|k| *k == Some(true)) {
         let mut i = 0;
         cues.retain(|_| {
@@ -2812,7 +2835,10 @@ fn scan_cluster_index<R: Read + Seek>(
             keep
         });
     }
-    Ok(cues)
+    Ok(ClusterScan {
+        cues,
+        last_cluster_ms,
+    })
 }
 
 /// Elements of a cluster looked at to find its timestamp and first video block.
@@ -2828,9 +2854,13 @@ fn peek_cluster_start<R: Read + Seek>(
 ) -> CaramelResult<(Option<u64>, Option<bool>)> {
     let mut ticks = None;
     let mut key = None;
+    // The first video block was found but its kind could not be told: later blocks must
+    // not stand in for it, the answer stays `None`.
+    let mut first_video_unknown = false;
     for _ in 0..CLUSTER_PEEK_ELEMENTS {
         let pos = reader.stream_position()?;
-        if pos >= cluster_end || (ticks.is_some() && (key.is_some() || video_track.is_none())) {
+        let key_settled = key.is_some() || video_track.is_none() || first_video_unknown;
+        if pos >= cluster_end || (ticks.is_some() && key_settled) {
             break;
         }
         let Ok(sub) = read_element_header(reader, cluster_end) else {
@@ -2840,7 +2870,7 @@ fn peek_cluster_start<R: Read + Seek>(
         let len = sub_end.saturating_sub(sub.data_start);
         match sub.id {
             ID_CLUSTER_TIMESTAMP if len <= 8 => ticks = Some(read_uint(reader, len)?),
-            ID_SIMPLE_BLOCK if key.is_none() => {
+            ID_SIMPLE_BLOCK if key.is_none() && !first_video_unknown => {
                 if let (Some(video), Some((track, flags))) =
                     (video_track, read_block_track_and_flags(reader, len)?)
                     && track == video
@@ -2848,9 +2878,13 @@ fn peek_cluster_start<R: Read + Seek>(
                     key = Some(flags & 0x80 != 0);
                 }
             }
-            ID_BLOCK_GROUP if key.is_none() => {
+            ID_BLOCK_GROUP if key.is_none() && !first_video_unknown => {
                 if let Some(video) = video_track {
-                    key = peek_block_group_key(reader, sub_end, video)?;
+                    match peek_block_group_key(reader, sub_end, video)? {
+                        GroupKey::OtherTrack => {}
+                        GroupKey::Key(is_key) => key = Some(is_key),
+                        GroupKey::Unknown => first_video_unknown = true,
+                    }
                 }
             }
             _ => {}
@@ -2881,19 +2915,33 @@ fn read_block_track_and_flags<R: Read + Seek>(
         .map(|&flags| (track, flags)))
 }
 
-/// Whether the `BlockGroup` ending at `group_end` holds a keyframe of `video_track`
-/// (`None` when its block belongs to another track). A `ReferenceBlock` means the frame
-/// depends on another one.
+/// What [`peek_block_group_key`] found in a `BlockGroup`.
+#[derive(Debug, PartialEq, Eq)]
+enum GroupKey {
+    /// Its block belongs to another track (or it has no block).
+    OtherTrack,
+    /// A block of the video track: keyframe or not.
+    Key(bool),
+    /// A block of the video track, but the group could not be read to its end: a
+    /// `ReferenceBlock` may follow, so it is not known to be a keyframe.
+    Unknown,
+}
+
+/// Whether the `BlockGroup` ending at `group_end` holds a keyframe of `video_track`.
+/// A `ReferenceBlock` means the frame depends on another one; only a group read to its
+/// end without one is a keyframe.
 fn peek_block_group_key<R: Read + Seek>(
     reader: &mut R,
     group_end: u64,
     video_track: u64,
-) -> CaramelResult<Option<bool>> {
+) -> CaramelResult<GroupKey> {
     let mut is_video = false;
     let mut has_reference = false;
+    let mut complete = false;
     for _ in 0..CLUSTER_PEEK_ELEMENTS {
         let pos = reader.stream_position()?;
         if pos >= group_end {
+            complete = true;
             break;
         }
         let Ok(g) = read_element_header(reader, group_end) else {
@@ -2905,7 +2953,7 @@ fn peek_block_group_key<R: Read + Seek>(
                 let len = g_end.saturating_sub(g.data_start);
                 match read_block_track_and_flags(reader, len)? {
                     Some((track, _)) if track == video_track => is_video = true,
-                    _ => return Ok(None),
+                    _ => return Ok(GroupKey::OtherTrack),
                 }
             }
             ID_REFERENCE_BLOCK => has_reference = true,
@@ -2916,7 +2964,15 @@ fn peek_block_group_key<R: Read + Seek>(
         }
         seek_to(reader, g_end)?;
     }
-    Ok(is_video.then_some(!has_reference))
+    if !complete && reader.stream_position()? >= group_end {
+        complete = true;
+    }
+    Ok(match (is_video, has_reference) {
+        (false, _) => GroupKey::OtherTrack,
+        (true, true) => GroupKey::Key(false),
+        (true, false) if complete => GroupKey::Key(true),
+        (true, false) => GroupKey::Unknown,
+    })
 }
 
 fn peek_cluster_timestamp_ms<R: Read + Seek>(
@@ -3948,5 +4004,93 @@ mod tests {
         assert!(fallback.has_native_cues);
         assert_eq!(fallback.cues.len(), 1);
         assert_eq!(fallback.cues[0].cluster_offset, cluster_abs);
+    }
+}
+
+#[cfg(test)]
+mod car254_tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    fn video_track(number: u64, codec: MkvCodec, is_default: bool) -> MkvTrack {
+        MkvTrack {
+            track_number: number,
+            kind: TrackKind::Video,
+            codec,
+            codec_id: String::new(),
+            codec_private: Vec::new(),
+            default_duration_ns: None,
+            is_default,
+            language: None,
+            name: None,
+            width: None,
+            height: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            header_strip_bytes: Vec::new(),
+            zlib_compressed: false,
+            dv_config: None,
+        }
+    }
+
+    #[test]
+    fn seek_index_follows_the_default_video_track_like_hls() {
+        let tracks = vec![
+            video_track(1, MkvCodec::H264, false),
+            video_track(2, MkvCodec::H264, true),
+        ];
+        assert_eq!(index_video_track(&tracks).map(|t| t.track_number), Some(2));
+        assert_eq!(
+            primary_fmp4_video_track(&tracks).map(|t| t.track_number),
+            Some(2)
+        );
+        let no_default = vec![
+            video_track(1, MkvCodec::H264, false),
+            video_track(2, MkvCodec::H264, false),
+        ];
+        assert_eq!(
+            index_video_track(&no_default).map(|t| t.track_number),
+            Some(1)
+        );
+    }
+
+    /// A `BlockGroup` body: a `Block` of track 1, `voids` empty `Void` elements, then an
+    /// optional `ReferenceBlock`.
+    fn block_group(voids: usize, reference: bool) -> Vec<u8> {
+        // Block: id 0xA1, size 4, track 1 (0x81), timestamp 0, flags 0.
+        let mut body = vec![0xA1, 0x84, 0x81, 0x00, 0x00, 0x00];
+        for _ in 0..voids {
+            body.extend_from_slice(&[0xEC, 0x80]);
+        }
+        if reference {
+            // ReferenceBlock: id 0xFB, size 1, value -1.
+            body.extend_from_slice(&[0xFB, 0x81, 0xFF]);
+        }
+        body
+    }
+
+    fn peek(body: &[u8]) -> GroupKey {
+        let mut reader = Cursor::new(body.to_vec());
+        peek_block_group_key(&mut reader, body.len() as u64, 1).unwrap()
+    }
+
+    #[test]
+    fn block_group_keyframe_needs_the_whole_group() {
+        assert_eq!(peek(&block_group(0, false)), GroupKey::Key(true));
+        assert_eq!(peek(&block_group(0, true)), GroupKey::Key(false));
+        assert_eq!(peek(&block_group(10, true)), GroupKey::Key(false));
+        // 63 Voids: the 64-element limit stops before the ReferenceBlock.
+        assert_eq!(peek(&block_group(63, true)), GroupKey::Unknown);
+        // Same length without a reference: the limit stops right at the group's end.
+        assert_eq!(peek(&block_group(63, false)), GroupKey::Key(true));
+        assert_eq!(peek(&block_group(64, false)), GroupKey::Unknown);
+    }
+
+    #[test]
+    fn block_group_of_another_track_is_skipped() {
+        let body = [0xA1, 0x84, 0x82, 0x00, 0x00, 0x00];
+        assert_eq!(peek(&body), GroupKey::OtherTrack);
     }
 }

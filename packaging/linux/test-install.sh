@@ -94,3 +94,35 @@ run_installer >/dev/null
 "$BIN" --version >/dev/null || { echo "FAIL: binary broken after the second run" >&2; exit 1; }
 [ ! -e "$WORK/home/.local/bin/.caramel.new" ] || { echo "FAIL: temporary copy left behind" >&2; exit 1; }
 echo "ok: second run replaces the binary"
+
+# 5. The service cannot be turned on (CAR-257): the installer says so, gives the command
+#    to retry and ends with an error. Needs systemd on the machine (GitHub runners have it).
+if [ -d /run/systemd/system ]; then
+  mkdir -p "$WORK/fakebin"
+  cat >"$WORK/fakebin/systemctl" <<'SH'
+#!/bin/sh
+case " $* " in
+  *" enable "*) echo "Failed to enable unit: test refusal" >&2; exit 1 ;;
+esac
+exit 0
+SH
+  chmod +x "$WORK/fakebin/systemctl"
+  if env -i PATH="$WORK/fakebin:/usr/local/bin:/usr/bin:/bin" HOME="$WORK/home" TERM=dumb \
+    CARAMEL_RELEASES_API="http://127.0.0.1:$PORT/releases" \
+    sh "$INSTALLER" --no-launch >"$WORK/enable.log" 2>&1; then
+    cat "$WORK/enable.log"
+    echo "FAIL: the installer ended in success although the service could not be enabled" >&2
+    exit 1
+  fi
+  grep -q "test refusal" "$WORK/enable.log" || { cat "$WORK/enable.log"; echo "FAIL: systemctl error not shown" >&2; exit 1; }
+  grep -q "systemctl --user enable caramel.service" "$WORK/enable.log" ||
+    { cat "$WORK/enable.log"; echo "FAIL: no retry command" >&2; exit 1; }
+  if grep -q "starts when you log in" "$WORK/enable.log"; then
+    cat "$WORK/enable.log"
+    echo "FAIL: claims the service starts at login" >&2
+    exit 1
+  fi
+  echo "ok: a failed systemctl enable is reported, with the command to retry"
+else
+  echo "skip: no systemd here, systemctl enable failure not tested"
+fi

@@ -14,7 +14,12 @@ import {
   normalizeCode,
 } from '@/lib/quickConnect';
 
-type Notice = { tone: 'error' | 'warning' | 'locked'; text: string };
+type Notice = {
+  tone: 'error' | 'warning' | 'locked';
+  text: string;
+  /** `locked` only: how long the server keeps Quick Connect paused. */
+  lockMs?: number;
+};
 
 // The server sends these sentences too; they are kept here for a server that does not.
 const NOT_FOUND =
@@ -23,8 +28,26 @@ const ALREADY_APPROVED =
   "This code is already approved. The device should be signing in. If it isn't, start Quick Connect again on the device to get a new code.";
 const LOCKED =
   'Too many wrong codes. For safety, Quick Connect is paused for this account. Try again in 10 minutes.';
-/** The server pauses Quick Connect for this long after too many wrong codes. */
+/** The server pauses Quick Connect for at most this long after too many wrong codes. */
 const LOCK_MS = 10 * 60_000;
+/** Ids that tie the code boxes to the line under them, for screen readers. */
+const NOTICE_ID = 'quick-connect-notice';
+const HELP_ID = 'quick-connect-help';
+
+/** How long the server said to wait (`retryAfterSecs`, CAR-254), else the full pause. */
+function lockMsFor(err: ApiHttpError): number {
+  const body = err.message.replace(/^API \d+: /, '');
+  try {
+    const parsed = JSON.parse(body) as { retryAfterSecs?: unknown };
+    const secs = parsed.retryAfterSecs;
+    if (typeof secs === 'number' && Number.isFinite(secs) && secs > 0) {
+      return Math.min(secs * 1000, LOCK_MS);
+    }
+  } catch {
+    // Not JSON: fall through.
+  }
+  return LOCK_MS;
+}
 
 /** The message for a failed lookup or approval, from the server's status. */
 function noticeFor(err: unknown): Notice {
@@ -33,7 +56,9 @@ function noticeFor(err: unknown): Notice {
     if (err.status === 409) {
       return { tone: 'warning', text: apiErrorMessage(err, ALREADY_APPROVED) };
     }
-    if (err.status === 429) return { tone: 'locked', text: apiErrorMessage(err, LOCKED) };
+    if (err.status === 429) {
+      return { tone: 'locked', text: apiErrorMessage(err, LOCKED), lockMs: lockMsFor(err) };
+    }
   }
   return {
     tone: 'error',
@@ -46,7 +71,11 @@ function NoticeLine({ notice }: { notice: Notice }) {
     notice.tone === 'warning' ? 'text-[#F0A04B]' : 'text-[#E67B65]';
   const Icon = notice.tone === 'warning' ? Info : notice.tone === 'locked' ? Lock : AlertCircle;
   return (
-    <p role="alert" className={`flex items-start gap-2.5 text-[13px] leading-[19px] ${color}`}>
+    <p
+      id={NOTICE_ID}
+      role="alert"
+      className={`flex items-start gap-2.5 text-[13px] leading-[19px] ${color}`}
+    >
       <Icon className="mt-0.5 h-4 w-4 shrink-0" />
       {notice.text}
     </p>
@@ -58,11 +87,14 @@ function CodeInput({
   onChange,
   invalid,
   disabled,
+  describedBy,
 }: {
   value: string;
   onChange: (code: string) => void;
   invalid: boolean;
   disabled: boolean;
+  /** Id of the line under the boxes (help text or notice). */
+  describedBy: string;
 }) {
   const refs = useRef<(HTMLInputElement | null)[]>([]);
   // The code as last typed: a box focused right after typing must not see a stale value.
@@ -91,8 +123,18 @@ function CodeInput({
           autoComplete={index === 0 ? 'one-time-code' : 'off'}
           aria-label={`Digit ${index + 1}`}
           disabled={disabled}
+          aria-invalid={invalid}
+          aria-describedby={describedBy}
           value={value[index] ?? ''}
           onChange={(e) => {
+            // Delete or Cut emptied the box: the code stops before it, like Backspace.
+            if (e.target.value === '') {
+              if (latest.current.length > index) {
+                latest.current = latest.current.slice(0, index);
+                onChange(latest.current);
+              }
+              return;
+            }
             const typed = normalizeCode(e.target.value);
             if (!typed) return;
             // Typing or pasting fills from this box on.
@@ -110,6 +152,12 @@ function CodeInput({
               latest.current = current.slice(0, cut);
               onChange(latest.current);
               focus(cut);
+            } else if (e.key === 'Delete') {
+              e.preventDefault();
+              const current = latest.current;
+              if (current.length <= index) return;
+              latest.current = current.slice(0, index);
+              onChange(latest.current);
             } else if (e.key === 'ArrowLeft') {
               focus(index - 1);
             } else if (e.key === 'ArrowRight') {
@@ -206,12 +254,13 @@ export function QuickConnectCard({
   }, [initialCode]);
 
   const locked = notice?.tone === 'locked';
-  // The server lifts the pause after 10 minutes: so does the card.
+  const lockMs = locked ? (notice.lockMs ?? LOCK_MS) : 0;
+  // The card lifts the pause when the server does (it says how long is left).
   useEffect(() => {
-    if (!locked) return;
-    const timer = window.setTimeout(() => setNotice(null), LOCK_MS);
+    if (!lockMs) return;
+    const timer = window.setTimeout(() => setNotice(null), lockMs);
     return () => window.clearTimeout(timer);
-  }, [locked]);
+  }, [lockMs]);
   const busy = findDevice.isPending || approve.isPending;
   const accounts = isAdmin && users && users.length > 1 ? users : null;
   const target = accounts?.find((u) => u.id === targetId) ?? currentUser;
@@ -346,6 +395,7 @@ export function QuickConnectCard({
               }}
               invalid={notice?.tone === 'error' && code.length === QUICK_CONNECT_CODE_LENGTH}
               disabled={locked}
+              describedBy={notice ? NOTICE_ID : HELP_ID}
             />
             <button
               type="submit"
@@ -358,7 +408,7 @@ export function QuickConnectCard({
           {notice ? (
             <NoticeLine notice={notice} />
           ) : (
-            <p className="text-[13px] text-white/45">
+            <p id={HELP_ID} className="text-[13px] text-white/45">
               On the TV, choose Quick Connect on the sign-in screen to get a 6-digit code. Codes
               last 10 minutes.
             </p>

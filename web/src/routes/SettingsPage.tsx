@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useSearch } from '@tanstack/react-router';
+import { useRouterState, useSearch } from '@tanstack/react-router';
 import {
   useAddLibrary,
   useLibraries,
@@ -124,11 +124,15 @@ export function SettingsPage() {
     search.tab === 'account' ? 'account' : null,
   );
   // The account menu's « Quick Connect » and a `?code=` link open the Account pane, even
-  // from another pane (a new code is a new link, so it runs again).
+  // from another pane (a new code is a new link, and each menu click carries a new
+  // `quickConnectAt`, so it runs again on the same URL).
   const linkedCode = search.code;
+  const quickConnectAt = useRouterState({
+    select: (s) => s.location.state.quickConnectAt,
+  });
   useEffect(() => {
     if (search.tab === 'account') setSelectedTab('account');
-  }, [search.tab, linkedCode]);
+  }, [search.tab, linkedCode, quickConnectAt]);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
   // `null` while the session loads: show no pane rather than one the user may not be allowed.
   const activeTab: SettingsTab | null = sessionPending
