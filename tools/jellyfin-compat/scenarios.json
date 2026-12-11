@@ -1059,21 +1059,25 @@
  {
   "method": "GET",
   "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/0/Stream.srt",
+  "expectOk": true,
   "sameText": true
  },
  {
   "method": "GET",
   "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/Stream.srt",
+  "expectOk": true,
   "sameText": true
  },
  {
   "method": "GET",
   "path": "/Videos/{movie2}/{movie2Source}/Subtitles/{externalSub}/Stream.vtt",
+  "expectOk": true,
   "sameText": true
  },
  {
   "method": "GET",
   "path": "/Videos/{movie2}/{movie2}/Subtitles/{externalSub}/Stream.subrip",
+  "expectOk": true,
   "sameText": true,
   "sameType": false
  },

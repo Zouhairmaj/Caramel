@@ -29,7 +29,7 @@ const STEPS: PlayerStep[] = [
     body: (
       <>
         On the sign-in screen, enter your Caramel <B>Username</B> and <B>Password</B>, then tap <B>Sign in</B>. Or tap{" "}
-        <B>Quick Connect</B> and approve the code from another Jellyfin app.
+        <B>Quick Connect</B> and approve the code in Caramel (account menu, Quick Connect).
       </>
     ),
   },

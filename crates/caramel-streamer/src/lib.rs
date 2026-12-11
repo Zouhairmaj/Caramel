@@ -26,9 +26,10 @@ pub use remux::{
 };
 pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
 pub use subtitles::{
-    EmbeddedFont, EmbeddedFontData, PgsSubtitleCue, SubtitleCue, decode_pgs_display_sets,
-    list_embedded_fonts, read_ass_subtitle_script, read_embedded_font, read_external_subtitle_cues,
-    read_pgs_subtitle_cues, read_pgs_sup_stream, read_text_subtitle_cues,
+    EmbeddedFont, EmbeddedFontData, PgsSubtitleCue, SubtitleCue, cue_text_without_references,
+    decode_pgs_display_sets, list_embedded_fonts, read_ass_subtitle_script, read_embedded_font,
+    read_external_subtitle_cues, read_pgs_subtitle_cues, read_pgs_sup_stream,
+    read_text_subtitle_cues,
 };
 pub use trickplay::{
     DEFAULT_THUMBNAIL_WIDTH, ExtractedThumbnail, KeyframeReader, MAX_THUMBNAIL_SOURCE_PIXELS,

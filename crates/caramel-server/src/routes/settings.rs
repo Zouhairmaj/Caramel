@@ -6,7 +6,7 @@ use axum::extract::State;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AdminUser;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::metadata::{
     TmdbKeySource, is_tmdb_configured, metadata_language, save_tmdb_api_key, set_metadata_language,
     set_tmdb_enabled, tmdb_disabled_by_environment, tmdb_enabled, tmdb_key_source,
@@ -178,7 +178,12 @@ pub async fn update_update_settings(
     AdminUser(_admin): AdminUser,
     Json(payload): Json<UpdateUpdateSettingsRequest>,
 ) -> ApiResult<Json<UpdateSettingsResponse>> {
-    crate::updates::set_beta_updates(&state.data_dir, payload.receive_beta_updates)
+    // The save flushes the file to disk: keep it off the async workers.
+    let data_dir = state.data_dir.clone();
+    let enabled = payload.receive_beta_updates;
+    tokio::task::spawn_blocking(move || crate::updates::set_beta_updates(&data_dir, enabled))
+        .await
+        .map_err(|err| ApiError::internal(format!("saving the update channel failed: {err}")))?
         .map_err(caramel_core::CaramelError::from)?;
     Ok(Json(update_settings(&state)))
 }

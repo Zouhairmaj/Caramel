@@ -388,6 +388,21 @@ export function useResetUserPassword() {
   });
 }
 
+export function useFindQuickConnectDevice() {
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (code: string) => caramelApi.findQuickConnectDevice(code),
+  });
+}
+
+export function useApproveQuickConnect() {
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: ({ code, userId }: { code: string; userId?: string }) =>
+      caramelApi.approveQuickConnect(code, userId),
+  });
+}
+
 export function useUpdatePassword() {
   return useMutation({
     networkMode: 'always',

@@ -161,7 +161,24 @@ pub fn beta_updates_enabled(data_dir: &Path) -> bool {
 pub fn set_beta_updates(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
     let value: &[u8] = if enabled { b"beta\n" } else { b"stable\n" };
-    std::fs::write(data_dir.join(CHANNEL_FILENAME), value)?;
+    // Written to a temporary file then renamed over the old one: a failed write (full disk)
+    // leaves the previous choice intact instead of an empty file read as "no choice".
+    let target = data_dir.join(CHANNEL_FILENAME);
+    // One name per write: Settings and the menu can save at the same moment.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = data_dir.join(format!("{CHANNEL_FILENAME}.tmp-{}-{n}", std::process::id()));
+    let written = (|| {
+        use std::io::Write as _;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(value)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &target)
+    })();
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
     info!(beta = enabled, "update channel changed");
     // `notify_one` keeps a permit if the updater is between checks: it is not lost.
     RECHECK.notify_one();
@@ -879,6 +896,16 @@ mod tests {
         assert!(beta_updates_enabled(tmp.path()));
         set_beta_updates(tmp.path(), false).unwrap();
         assert!(!beta_updates_enabled(tmp.path()));
+        // Replaced in one step: no temporary file is left behind.
+        let names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(CHANNEL_FILENAME)]);
+        // A write that cannot replace the file reports the error (here the target is a folder).
+        let blocked = tmp.path().join("blocked");
+        std::fs::create_dir_all(blocked.join(CHANNEL_FILENAME)).unwrap();
+        assert!(set_beta_updates(&blocked, true).is_err());
         // Anything else in the file: back to the default.
         std::fs::write(tmp.path().join(CHANNEL_FILENAME), "nightly").unwrap();
         assert_eq!(saved_beta_choice(tmp.path()), None);

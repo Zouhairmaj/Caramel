@@ -21,7 +21,7 @@ You can expect a first answer within 7 days. Once a fix is released, the advisor
 From 0.4.0-beta.4 on, each release carries:
 
 - `SHA256SUMS`: the SHA-256 of every release file except the checksum and signature files (`sha256sum -c SHA256SUMS --ignore-missing`);
-- a GitHub build provenance attestation for the Synology `.spk` files and the Mac zip, which proves the file was built by this repository's workflows from the tagged commit: `gh attestation verify <file> --repo Zouhairmaj/caramel`;
+- a GitHub build provenance attestation for the Synology `.spk` files, the Linux downloads (`caramel-<version>-linux-<arch>.tar.gz`) and the Mac zip, which proves the file was built by this repository's workflows from the tagged commit: `gh attestation verify <file> --repo Zouhairmaj/caramel`. A published Docker image carries one too: `gh attestation verify oci://ghcr.io/zouhairmaj/caramel:<version> --repo Zouhairmaj/caramel`;
 - `caramel-<version>-sbom.cdx.json`: the CycloneDX list of every crate inside the server, for every target system.
 
 ## Scope

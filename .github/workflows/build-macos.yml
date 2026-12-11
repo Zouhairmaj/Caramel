@@ -1,19 +1,14 @@
 name: Build macOS app
 
 on:
+  # The Release workflow starts this one on the release tag for every new release (see
+  # release.yml): the build and its provenance attestation then belong to the tag's commit.
   workflow_dispatch:
     inputs:
       tag:
         description: "Release tag to attach Caramel.app to (empty = build only)"
         required: false
         default: ""
-  # Called by the Release workflow for every new release (see release.yml).
-  workflow_call:
-    inputs:
-      tag:
-        description: "Release tag to build and attach the macOS zip to (e.g. v0.3.0-beta.3)"
-        required: true
-        type: string
   pull_request:
     branches: [alpha, beta, main]
     paths:
@@ -43,6 +38,16 @@ jobs:
       # Free space required on the Mac before building (GB). Two release targets take ~5-10 GB.
       MIN_FREE_GB: ${{ vars.CARAMEL_MACOS_BUILD_MIN_FREE_GB || '10' }}
     steps:
+      # The provenance attestation names the commit the run started on: a release build
+      # must start on its tag (release.yml does), not on a branch with the tag as input.
+      - name: Started on the release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+            echo "::error::Start this workflow on the tag: Run workflow > Use workflow from > Tags > $RELEASE_TAG (now: $GITHUB_REF)."
+            exit 1
+          fi
+
       # --- Self-hosted only: refuse to start on a full disk, keep every file under one folder.
       - name: Check free disk space (self-hosted)
         if: runner.environment == 'self-hosted'
@@ -248,3 +253,14 @@ jobs:
           fi
           FREE_GB=$(( $(df -k "$RUNNER_TEMP" | awk 'NR==2 {print $4}') / 1024 / 1024 ))
           echo "Free disk space after cleanup: ${FREE_GB} GB"
+
+  # SHA256SUMS lists the zip, also when this build runs again by hand on a release that
+  # already has its other files (CAR-250).
+  checksums:
+    needs: build-app
+    if: inputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-checksums.yml
+    with:
+      tag: ${{ inputs.tag }}

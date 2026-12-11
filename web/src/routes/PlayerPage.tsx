@@ -768,15 +768,14 @@ export function PlayerPage() {
               ))}
             </div>
           )}
-          {/* Why the video cannot play: the shared alert card, on a dark glass so it reads over the picture. */}
+          {/* Why the video cannot play: the shared alert card, on a dark glass so it reads over the picture.
+              The glass sits on its own wrapper: the card's tinted background would win over it. */}
           {playbackMessage && (
-            <AlertCard
-              icon={CircleAlert}
-              title="Can’t play this video"
-              className="w-full max-w-[420px] bg-[#141110]/80 backdrop-blur-[8px]"
-            >
-              {playbackMessage}
-            </AlertCard>
+            <div className="w-full max-w-[420px] rounded-[12px] bg-[#141110]/80 backdrop-blur-[8px]">
+              <AlertCard icon={CircleAlert} title="Can’t play this video" className="w-full">
+                {playbackMessage}
+              </AlertCard>
+            </div>
           )}
           {/* Offline preview only: the mock-up's sample subtitle. */}
           {subtitlesEnabled && !showStats && !streamSource.url && !playbackMessage && (

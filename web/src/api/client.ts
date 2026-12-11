@@ -13,6 +13,7 @@ import type {
   MetadataSettings,
   OnboardingPayload,
   PosterWall,
+  QuickConnectDevice,
   ScanJobStatus,
   ServerStatus,
   SessionUser,
@@ -803,6 +804,17 @@ export const caramelApi = {
     await fetchJson<void>('/account/password', {
       method: 'POST',
       body: JSON.stringify({ currentPassword, nextPassword }),
+    });
+  },
+
+  async findQuickConnectDevice(code: string): Promise<QuickConnectDevice> {
+    return fetchJson<QuickConnectDevice>(`/quick-connect/${encodeURIComponent(code)}`);
+  },
+
+  async approveQuickConnect(code: string, userId?: string): Promise<void> {
+    await fetchJson<void>(`/quick-connect/${encodeURIComponent(code)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(userId ? { userId } : {}),
     });
   },
 

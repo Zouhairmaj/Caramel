@@ -94,6 +94,14 @@ pub fn build_router(state: AppState) -> Router {
                 .put(routes::settings::update_update_settings),
         )
         .route("/account/password", post(routes::auth::update_password))
+        .route(
+            "/quick-connect/{code}",
+            get(routes::quick_connect::find_device),
+        )
+        .route(
+            "/quick-connect/{code}/approve",
+            post(routes::quick_connect::approve),
+        )
         // Users (self preferences + admin management)
         .route("/users/me", patch(routes::users::update_me))
         .route(
