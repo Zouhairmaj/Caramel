@@ -15,6 +15,8 @@ name: Sync beta to alpha
 #      which reports `CI OK` on the same commit;
 #   4. pushes that commit to alpha and deletes the branch.
 # If alpha moved meanwhile, it starts again on the new alpha (3 rounds at most).
+# Called by release.yml and sync.yml through workflow_call, not `workflow_run`:
+# those only run from the default branch (main).
 # No PR is opened: opening one with GITHUB_TOKEN would need the "Allow GitHub Actions
 # to create and approve pull requests" setting, which is off. On a conflict, the job
 # pushes `chore/sync-beta-to-alpha-conflict-<run>` (beta only) and fails: open a PR
@@ -26,7 +28,7 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
+  checks: read # gh run watch
   actions: write # dispatch ci.yml on the sync branch and watch it
   statuses: write # set `Relu` on the sync commit
 
@@ -84,7 +86,7 @@ jobs:
             for _ in $(seq 1 30); do
               sleep 10
               RUN="$(gh run list --workflow ci.yml --branch "$BRANCH" --event workflow_dispatch \
-                --json databaseId,headSha --jq "[.[] | select(.headSha == \"${SHA}\")][0].databaseId // empty")"
+                --json databaseId,headSha --jq "[.[] | select(.headSha == \"${SHA}\")][0].databaseId // empty" || true)"
               [ -n "$RUN" ] && break
             done
             if [ -z "$RUN" ]; then
@@ -105,8 +107,8 @@ jobs:
               exit 0
             fi
             echo "$push_out" >&2
-            git push origin --delete "$BRANCH" || true
             if echo "$push_out" | grep -Eqi 'non-fast-forward|fetch first|\[rejected\]'; then
+              git push origin --delete "$BRANCH" || true
               echo "[sync] alpha moved during the CI run, round ${round}/3: starting again on the new alpha."
               continue
             fi
