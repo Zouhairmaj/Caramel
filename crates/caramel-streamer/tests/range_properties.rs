@@ -5,9 +5,13 @@ use caramel_streamer::{RangeError, parse_byte_range};
 use proptest::prelude::*;
 
 proptest! {
-    /// Any header text, any file size: no panic, and an `Ok` range is inside the file.
+    /// Any header text (random, or close to `bytes=…`), any file size: no panic, and an `Ok`
+    /// range is inside the file.
     #[test]
-    fn any_header_gives_a_range_inside_the_file(header in ".{0,40}", size in any::<u64>()) {
+    fn any_header_gives_a_range_inside_the_file(
+        header in prop_oneof![".{0,40}", "[bB]ytes ?= ?[0-9 ,-]{0,30}"],
+        size in any::<u64>(),
+    ) {
         if let Ok(range) = parse_byte_range(&header, size) {
             prop_assert!(range.start <= range.end);
             prop_assert!(range.end < size);

@@ -17,14 +17,14 @@ They need `ffmpeg` in `PATH`: each run builds its own test files (10-minute H.26
 | :--- | :--- | :--- |
 | `probe_file / mkv` | `caramel_probe::probe_file`: everything a scan reads from an MKV (EBML header, tracks, duration, Cues) | 10 min, 320×240 H.264 + AAC, MKV |
 | `probe_file / mp4` | The same for MP4 (`moov` box) | Same content, MP4 |
-| `hls segment 30, cold session` | `caramel_streamer::serve_hls_segment`: opens the file, finds segment 30 (at 5 minutes) through the Cues, remuxes it to fragmented MP4. The video is copied, never re-encoded | 10 min, 1280×720 H.264 + AAC + SRT, MKV |
+| `hls segment 30, cold session` | `caramel_streamer::serve_hls_segment`: opens the file, finds segment 30 (about 2 minutes in; segments target 4 seconds) through the Cues, remuxes it to fragmented MP4. The video is copied, never re-encoded | 10 min, 1280×720 H.264 + AAC + SRT, MKV |
 | `srt cues, 5-minute window` | `caramel_streamer::subtitles::read_text_subtitle_cues` for minutes 2 to 7 of the SRT track | Same file |
 
 The files sit in the operating system's cache after the first iteration: these numbers measure Caramel's own work (parsing, remuxing), not the disk. On a NAS with spinning disks, reading from the disk usually dominates.
 
 ## Results
 
-Measured on 2026-12-10, commit before this page was added, Rust 1.99.1, release profile (`cargo bench`).
+Measured on 2026-12-10 on that day's `alpha` (before this page was added), Rust 1.99.1, release profile (`cargo bench`).
 Machine: cloud VM, 4 vCPU Intel Xeon @ 2.30 GHz, Linux.
 
 | Benchmark | Median time |
@@ -34,7 +34,7 @@ Machine: cloud VM, 4 vCPU Intel Xeon @ 2.30 GHz, Linux.
 | `hls segment 30, cold session` | 0.98 ms |
 | `srt cues, 5-minute window` | 0.38 ms |
 
-In plain words: reading the headers of a film takes well under a millisecond of processor time, and a 10-second piece of a 720p film is ready to stream in about a millisecond.
+In plain words: reading the headers of a film takes well under a millisecond of processor time, and a 4-second piece of a 720p film is ready to stream in about a millisecond.
 
 ## Adding a benchmark
 
