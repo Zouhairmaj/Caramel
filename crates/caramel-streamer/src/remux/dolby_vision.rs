@@ -687,9 +687,9 @@ fn rpu_seek_first_pivot_count(r: &mut RpuBits) -> Result<Option<u64>, RpuBitsErr
 /// Returns `Ok(Some(rewritten_nalu))` when the RPU was modified, or `Ok(None)` when the RPU
 /// already satisfies the config and can be copied bit-for-bit untouched.
 fn sanitize_rpu_nalu(nalu: &[u8], config: DvSanitizeConfig) -> CaramelResult<Option<Vec<u8>>> {
-    // `dolby_vision` 3.4.0 allocates the pivot table straight from the count written in the
-    // file, before reading a single pivot: a few bytes can ask for gigabytes, and a refused
-    // allocation aborts the whole server. Read the counts ourselves first.
+    // Read the pivot counts ourselves before the parser does: a few bytes must not be able to
+    // ask it for gigabytes. `vendor/dolby_vision` carries the same bound; this one stays so
+    // that a future return to the upstream crate cannot silently drop it.
     if check_rpu_pivot_counts(nalu) == RpuPivotCheck::Refused {
         return Err(CaramelError::Validation(
             "Dolby Vision RPU is malformed or declares more pivots than the format allows"
@@ -697,6 +697,20 @@ fn sanitize_rpu_nalu(nalu: &[u8], config: DvSanitizeConfig) -> CaramelResult<Opt
         ));
     }
 
+    // Last line of defence: the parser and its bit reader still have arithmetic that can
+    // panic on damaged data. One bad RPU must end this stream, not take a worker down.
+    std::panic::catch_unwind(|| rewrite_checked_rpu_nalu(nalu, config)).unwrap_or_else(|_| {
+        Err(CaramelError::Validation(
+            "Dolby Vision RPU is malformed: its parser gave up".to_owned(),
+        ))
+    })
+}
+
+/// The parsing and rewriting half of [`sanitize_rpu_nalu`], after its checks.
+fn rewrite_checked_rpu_nalu(
+    nalu: &[u8],
+    config: DvSanitizeConfig,
+) -> CaramelResult<Option<Vec<u8>>> {
     let mut rpu = DoviRpu::parse_unspec62_nalu(nalu).map_err(|err| {
         CaramelError::Validation(format!("failed to parse Dolby Vision RPU: {err}"))
     })?;
@@ -799,8 +813,8 @@ mod tests {
         assert_eq!(check_rpu_pivot_counts(&[0u8; 32]), RpuPivotCheck::NoMapping);
     }
 
-    /// Bit position of each `ue` field between the header flags and the first pivot count of
-    /// the valid profile 8.1 RPU, and the payload they are in (emulation bytes removed).
+    /// The payload of the valid profile 8.1 RPU (emulation bytes removed) and the bit position
+    /// of its first pivot count.
     fn p81_payload_and_first_count_position() -> (Vec<u8>, usize) {
         let valid = build_p81_rpu_nalu();
         let trimmed = DoviRpu::validated_trimmed_data(&valid).unwrap();
@@ -921,10 +935,63 @@ mod tests {
         nalu.extend_from_slice(&payload[..count_at / 8]);
         // Long enough for the crate's own length check, all zero bits after the cut.
         nalu.resize(nalu.len().max(30), 0);
-        assert_ne!(
-            check_rpu_pivot_counts(&nalu),
-            RpuPivotCheck::Counts([0, 0, 0])
-        );
+        assert_eq!(check_rpu_pivot_counts(&nalu), RpuPivotCheck::Refused);
+    }
+
+    /// Every field of a valid RPU, one at a time, replaced by a count no file can back with
+    /// data: the parser has to answer (accept or refuse) without reserving memory for it.
+    /// A parser that trusts one of them ends the whole test process, not just this test.
+    #[test]
+    fn no_count_read_from_an_rpu_makes_the_parser_reserve_memory_for_it() {
+        let valid = build_p81_rpu_nalu();
+        let trimmed = DoviRpu::validated_trimmed_data(&valid).unwrap();
+        let payload = dolby_vision::utils::clear_start_code_emulation_prevention_3_byte(trimmed);
+        for huge in [1u128 << 24, 1 << 40] {
+            let code = ue_code(huge);
+            for at in 0..payload.len() * 8 - 48 {
+                let mut nalu = nalu_with_code_replaced(&payload, at, &code);
+                // The tail the parser checks before it reads anything else.
+                nalu.extend_from_slice(&[1, 1, 1, 1, 0x80]);
+                let _ = DoviRpu::parse_unspec62_nalu(&nalu);
+            }
+        }
+    }
+
+    /// Damaged copies of valid RPUs through the whole sanitizer: runs of flipped bits at
+    /// every position, then random damage. What cannot be read is refused, never a panic.
+    #[test]
+    fn a_damaged_rpu_is_refused_without_a_panic() {
+        let config = DvSanitizeConfig {
+            mode: DvTransformMode::Profile7To81,
+            fix_l5: true,
+            downgrade_cmv40_to_cmv29: true,
+        };
+        let flip = |nalu: &mut [u8], bit: usize| nalu[bit / 8] ^= 1 << (7 - bit % 8);
+        for valid in [build_p7_rpu_nalu(), build_p81_rpu_nalu()] {
+            let bits = valid.len() * 8;
+            for width in [1usize, 2, 8] {
+                for at in 16..bits - width {
+                    let mut nalu = valid.clone();
+                    (at..at + width).for_each(|bit| flip(&mut nalu, bit));
+                    let _ = sanitize_rpu_nalu(&nalu, config);
+                }
+            }
+            // xorshift64: the same damage on every run.
+            let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as usize
+            };
+            for _ in 0..20_000 {
+                let mut nalu = valid.clone();
+                for _ in 0..1 + next() % 4 {
+                    flip(&mut nalu, 16 + next() % (bits - 16));
+                }
+                let _ = sanitize_rpu_nalu(&nalu, config);
+            }
+        }
     }
 
     fn frame_nalus(nalus: &[&[u8]], nal_length_size: usize) -> Vec<u8> {
