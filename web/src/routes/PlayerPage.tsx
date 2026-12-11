@@ -35,6 +35,7 @@ import {
   skipLabel,
 } from '@/lib/skipSegments';
 import {
+  decodeFailureMessage,
   getMediaBackdropUrl,
   getPlaybackItem,
   isTextSubtitle,
@@ -231,6 +232,8 @@ export function PlayerPage() {
     if (playable && !resolvedSource.transcoding && getMediaTranscodeUrl(playable)) {
       fallbackStartRef.current = videoRef.current?.currentTime ?? null;
       setTranscodeFor(playable.id);
+    } else if (playable) {
+      setStreamError(decodeFailureMessage(playable, resolvedSource.transcoding));
     } else {
       setStreamError('This video cannot be played on this device.');
     }

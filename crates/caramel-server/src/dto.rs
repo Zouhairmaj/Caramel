@@ -359,6 +359,10 @@ pub struct MediaSummaryDto {
     /// that cannot decode the source video (MPEG-2, 10-bit H.264, HEVC in Firefox…).
     #[serde(rename = "transcodeUrl", skip_serializing_if = "Option::is_none")]
     pub transcode_url: Option<String>,
+    /// Why this server will not convert the video (`playback::video_transcode_refusal`), so
+    /// the player can tell a viewer whose device cannot decode it what blocks.
+    #[serde(rename = "transcodeRefusal", skip_serializing_if = "Option::is_none")]
+    pub transcode_refusal: Option<&'static str>,
     pub art: ArtPaletteDto,
     pub specs: TechnicalSpecsDto,
     #[serde(rename = "audioTracks")]
@@ -707,18 +711,21 @@ pub fn build_media_summary_with_options(
         video_tracks_iter(),
         primary_file.is_some_and(crate::playback::is_mp4_container),
     );
-    let transcode_url = (transcode_track.is_some_and(|t| {
+    let transcode_refusal = transcode_track.and_then(|t| {
         crate::playback::video_transcode_refusal(
             t,
             caramel_streamer::remux::video_transcode::max_source_height(),
         )
-        .is_none()
-    }) && primary_file.is_some_and(|f| {
-        let mkv =
-            crate::playback::is_hls_container(f) || f.container.trim().eq_ignore_ascii_case("webm");
-        let mpeg2 = transcode_track.is_some_and(|t| !crate::playback::is_hls_video_codec(&t.codec));
-        mkv || (crate::playback::is_mp4_container(f) && !mpeg2)
-    }))
+    });
+    let transcode_url = (transcode_track.is_some()
+        && transcode_refusal.is_none()
+        && primary_file.is_some_and(|f| {
+            let mkv = crate::playback::is_hls_container(f)
+                || f.container.trim().eq_ignore_ascii_case("webm");
+            let mpeg2 =
+                transcode_track.is_some_and(|t| !crate::playback::is_hls_video_codec(&t.codec));
+            mkv || (crate::playback::is_mp4_container(f) && !mpeg2)
+        }))
     .then(|| format!("/api/v1/hls/{}/master.m3u8?video=h264", item.id));
     let poster_url = item
         .poster_path
@@ -762,6 +769,7 @@ pub fn build_media_summary_with_options(
         stream_url: format!("/api/v1/stream/{}", item.id),
         hls_url,
         transcode_url,
+        transcode_refusal,
         art: ArtPaletteDto::for_uuid(item.id),
         specs: TechnicalSpecsDto {
             resolution,
@@ -1133,5 +1141,33 @@ mod tests {
                 "{path} ({codec})"
             );
         }
+    }
+
+    #[test]
+    fn says_why_a_dolby_vision_profile_5_video_is_not_converted() {
+        let item = item();
+        let f = file(&item, "/m/film.mkv");
+        let mut video = track(&f, TrackKind::Video, "hevc", true);
+        video.dv_profile = Some(5);
+        let tracks = vec![video, track(&f, TrackKind::Audio, "aac", true)];
+        let summary = build_media_summary(&item, &[f], &tracks, &[], Vec::new(), None);
+        assert!(summary.transcode_url.is_none());
+        assert_eq!(
+            summary.transcode_refusal,
+            Some("Dolby Vision Profile 5 video cannot be converted")
+        );
+    }
+
+    #[test]
+    fn gives_no_refusal_when_the_video_can_be_converted() {
+        let item = item();
+        let f = file(&item, "/m/film.mkv");
+        let tracks = vec![
+            track(&f, TrackKind::Video, "hevc", true),
+            track(&f, TrackKind::Audio, "aac", true),
+        ];
+        let summary = build_media_summary(&item, &[f], &tracks, &[], Vec::new(), None);
+        assert!(summary.transcode_url.is_some());
+        assert!(summary.transcode_refusal.is_none());
     }
 }
