@@ -8,10 +8,13 @@ use caramel_db::Database;
 use caramel_server::{AppState, build_router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 use tower::ServiceExt;
+use uuid::Uuid;
 
-const ADMIN_PASSWORD: &str = "admin-password-1";
-const MEMBER_PASSWORD: &str = "member-password-1";
+/// Passwords made at run time: no credential written in the source.
+static ADMIN_PASSWORD: LazyLock<String> = LazyLock::new(|| format!("admin-{}", Uuid::new_v4()));
+static MEMBER_PASSWORD: LazyLock<String> = LazyLock::new(|| format!("member-{}", Uuid::new_v4()));
 const TV_HEADER: &str = r#"MediaBrowser Client="Jellyfin Android TV", Device="Living Room TV", DeviceId="tv-qc-1", Version="0.18.2""#;
 
 async fn send(
@@ -71,7 +74,7 @@ async fn token_for(app: &Router, username: &str, password: &str) -> String {
         Some(json!({ "username": username, "password": password })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "login {username}: {body}");
+    assert_eq!(status, StatusCode::OK, "sign-in failed: {body}");
     body["token"].as_str().unwrap().to_owned()
 }
 
@@ -82,7 +85,7 @@ async fn setup() -> (Router, String, String) {
         .create_user(
             "zouhair",
             "Zouhair",
-            ADMIN_PASSWORD,
+            &ADMIN_PASSWORD,
             caramel_core::UserRole::Admin,
         )
         .await
@@ -91,7 +94,7 @@ async fn setup() -> (Router, String, String) {
         .create_user(
             "maman",
             "Maman",
-            MEMBER_PASSWORD,
+            &MEMBER_PASSWORD,
             caramel_core::UserRole::Member,
         )
         .await
@@ -120,7 +123,7 @@ fn other_code(code: &str) -> &'static str {
 #[tokio::test]
 async fn web_shows_the_device_then_approves_it() {
     let (app, _, member_id) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "zouhair", &ADMIN_PASSWORD).await;
     let (code, secret) = tv_code(&app).await;
 
     // Signed-out visitors learn nothing.
@@ -194,7 +197,7 @@ async fn web_shows_the_device_then_approves_it() {
 #[tokio::test]
 async fn members_approve_only_for_themselves() {
     let (app, admin_id, _) = setup().await;
-    let member = token_for(&app, "maman", MEMBER_PASSWORD).await;
+    let member = token_for(&app, "maman", &MEMBER_PASSWORD).await;
     let (code, secret) = tv_code(&app).await;
 
     let (status, _) = send(
@@ -229,7 +232,7 @@ async fn members_approve_only_for_themselves() {
 #[tokio::test]
 async fn unknown_codes_are_limited_across_lookup_and_approval() {
     let (app, _, _) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "zouhair", &ADMIN_PASSWORD).await;
     let (code, _) = tv_code(&app).await;
     let wrong = other_code(&code);
 
@@ -276,7 +279,7 @@ async fn unknown_codes_are_limited_across_lookup_and_approval() {
 #[tokio::test]
 async fn approving_for_a_deleted_account_says_so() {
     let (app, _, member_id) = setup().await;
-    let admin = token_for(&app, "zouhair", ADMIN_PASSWORD).await;
+    let admin = token_for(&app, "zouhair", &ADMIN_PASSWORD).await;
     let (code, _) = tv_code(&app).await;
     let (status, _) = send(
         &app,
