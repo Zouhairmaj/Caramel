@@ -1861,6 +1861,10 @@ fn decode_ac3_access_unit(
 }
 
 #[cfg(test)]
+#[path = "audio_transcode_layout_tests.rs"]
+mod layout_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

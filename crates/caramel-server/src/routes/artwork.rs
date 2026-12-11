@@ -5,8 +5,8 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 
+use caramel_metadata::TmdbClient;
 use caramel_metadata::cache::encode_resized_webp;
-use caramel_metadata::{TmdbClient, TmdbConfig};
 use std::collections::VecDeque;
 use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
@@ -110,8 +110,7 @@ async fn shared_tmdb_client(api_key: String, data_dir: &std::path::Path) -> Opti
     }
     // The client re-reads the off switch before each call: a photo still queued when TMDB
     // is turned off is not fetched.
-    let config = TmdbConfig::new(api_key.clone())
-        .with_off_switch(data_dir.join(crate::metadata::TMDB_DISABLED_FILENAME));
+    let config = crate::metadata::tmdb_config(api_key.clone(), data_dir);
     match TmdbClient::new(config) {
         Ok(client) => {
             *slot = Some((api_key, client.clone()));
