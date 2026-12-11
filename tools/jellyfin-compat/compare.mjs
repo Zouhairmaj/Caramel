@@ -318,6 +318,12 @@ for (const sc of all) {
   const { jellyfin: jf, caramel: car } = res;
   const label = `${sc.method} ${sc.path}`;
   let note = '';
+  // `expectOk`: both servers must answer 2xx (e.g. subtitle files): two matching 404s would
+  // otherwise pass as "same answer" without anything being delivered.
+  if (sc.expectOk) {
+    if (jf.status < 200 || jf.status >= 300) problem(label, `Jellyfin answers ${jf.status}, a 2xx is expected (check the test media)`);
+    if (car.status < 200 || car.status >= 300) problem(label, `status ${car.status}, a 2xx is expected`);
+  }
   if (sc.sameItems === false && sc.why) notOffered.push(`\`${sc.method} ${sc.path}\`: different items. ${sc.why}`);
   if (sc.caramelStatus) {
     // A documented difference: a feature Caramel does not offer.

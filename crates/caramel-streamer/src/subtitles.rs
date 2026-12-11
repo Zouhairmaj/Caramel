@@ -195,12 +195,20 @@ fn windows_1252_char(byte: u8) -> char {
 /// dropped.
 fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    // WebVTT cue text carries character references (`&amp;`, `&lt;`…): decode them once
+    // before escaping, or `&amp;` would come out as `&amp;amp;`. SRT has none.
+    let is_vtt = text.trim_start_matches('\u{feff}').starts_with("WEBVTT");
     let lines: Vec<&str> = text.lines().collect();
     let mut cues = Vec::new();
     let mut current: Option<(u64, u64, Vec<&str>)> = None;
     let flush = |cue: Option<(u64, u64, Vec<&str>)>, cues: &mut Vec<SubtitleCue>| {
         if let Some((start_ms, end_ms, body)) = cue {
-            let text = sanitize(&body.join("\n"));
+            let body = body.join("\n");
+            let text = if is_vtt {
+                sanitize(&decode_vtt_char_refs(&body))
+            } else {
+                sanitize(&body)
+            };
             let text = text.trim();
             if !text.is_empty() {
                 cues.push(SubtitleCue {
@@ -235,6 +243,66 @@ fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
     cues.sort_by_key(|c| c.start_ms);
     cues
 }
+
+/// Decodes the WebVTT character references (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`,
+/// `&nbsp;`, `&lrm;`, `&rlm;`, `&#38;`, `&#x26;`). Anything else is kept as written.
+/// A decoded `<` becomes text, not markup: [`sanitize`] escapes it again afterwards, but
+/// `&lt;i&gt;` would turn into an allowed `<i>` tag, so `<` and `>` from references are
+/// kept as private placeholders until [`sanitize`] has run.
+fn decode_vtt_char_refs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let decoded = rest.find(';').filter(|&end| end <= 10).and_then(|end| {
+            let name = &rest[1..end];
+            let ch = match name {
+                "amp" => Some('&'),
+                "lt" => Some(VTT_LT),
+                "gt" => Some(VTT_GT),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some('\u{a0}'),
+                "lrm" => Some('\u{200e}'),
+                "rlm" => Some('\u{200f}'),
+                _ => {
+                    let code = if let Some(hex) =
+                        name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
+                    {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        name.strip_prefix('#')
+                            .and_then(|dec| dec.parse::<u32>().ok())
+                    };
+                    code.and_then(char::from_u32).map(|c| match c {
+                        '<' => VTT_LT,
+                        '>' => VTT_GT,
+                        c => c,
+                    })
+                }
+            };
+            ch.map(|c| (c, end + 1))
+        });
+        match decoded {
+            Some((ch, len)) => {
+                out.push(ch);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Stand-ins for a `<` or `>` written as a character reference in a WebVTT file, so that
+/// [`sanitize`] never reads them as a tag; it turns them into `&lt;` / `&gt;`.
+const VTT_LT: char = '\u{f8f0}';
+const VTT_GT: char = '\u{f8f1}';
 
 /// `start --> end [settings]` to milliseconds.
 fn parse_timing_line(line: &str) -> Option<(u64, u64)> {
@@ -403,8 +471,10 @@ fn sanitize(text: &str) -> String {
                 continue;
             }
             out.push_str("&lt;");
-        } else if ch == '>' {
+        } else if ch == '>' || ch == VTT_GT {
             out.push_str("&gt;");
+        } else if ch == VTT_LT {
+            out.push_str("&lt;");
         } else if ch == '&' {
             out.push_str("&amp;");
         } else {
@@ -1158,6 +1228,19 @@ mod tests {
                 text: "Hi &amp; bye".into()
             }]
         );
+    }
+
+    #[test]
+    fn webvtt_character_references_are_decoded_once() {
+        let vtt = "WEBVTT\n\n00:01.000 --> 00:02.000\nTom &amp; Jerry &lt;i&gt; &#38; &#x3C;b> <i>x</i> &bogus; & y\n";
+        let cues = parse_srt_or_vtt(vtt);
+        assert_eq!(
+            cues[0].text,
+            "Tom &amp; Jerry &lt;i&gt; &amp; &lt;b&gt; <i>x</i> &amp;bogus; &amp; y"
+        );
+        // SRT has no character references: `&amp;` there is literal text.
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nTom &amp; Jerry\n";
+        assert_eq!(parse_srt_or_vtt(srt)[0].text, "Tom &amp;amp; Jerry");
     }
 
     #[test]

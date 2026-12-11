@@ -91,9 +91,11 @@ enum UserEvent {
     ScansRunning(bool),
     ServerStopped,
     /// Result of a look at the GitHub releases; `manual` when the person clicked.
+    /// `betas`: the « Receive Beta Updates » choice the check was made with.
     UpdateChecked {
         result: Result<Option<Update>, String>,
         manual: bool,
+        betas: bool,
     },
     UpdateProgress(updates::InstallStep),
     /// The new Caramel.app is in place; the old one waits in this folder.
@@ -556,8 +558,12 @@ pub fn run(
                     }
                 }
             },
-            Event::UserEvent(UserEvent::UpdateChecked { result, manual }) => {
-                updater.checked(&mut state, result, manual);
+            Event::UserEvent(UserEvent::UpdateChecked {
+                result,
+                manual,
+                betas,
+            }) => {
+                updater.checked(&mut state, result, manual, betas);
                 push_state(panel.as_ref(), &state);
             }
             Event::UserEvent(UserEvent::ClearUpdateNote) => {
@@ -929,7 +935,8 @@ impl Updater {
                 let due =
                     last.is_none_or(|t| t.elapsed().unwrap_or_default() >= updates::CHECK_EVERY);
                 let allowed = asked || updates::automatic_checks_enabled(&data_dir);
-                if (due || asked) && allowed && lan_ip().is_some() {
+                let run = (due || asked) && allowed && lan_ip().is_some();
+                if run {
                     let betas = updates::beta_updates_enabled(&data_dir);
                     let result = updates::check(&client, target, betas).await;
                     if result.is_ok() {
@@ -943,16 +950,19 @@ impl Updater {
                         .send_event(UserEvent::UpdateChecked {
                             result,
                             manual: false,
+                            betas,
                         })
                         .is_err()
                     {
                         break;
                     }
                 }
-                asked = tokio::select! {
+                let requested = tokio::select! {
                     () = tokio::time::sleep(UPDATE_WAKE_EVERY) => false,
                     () = updates::recheck_requested() => true,
                 };
+                // A request made while offline waits for the network instead of being lost.
+                asked = requested || (asked && !run);
             }
         });
     }
@@ -964,6 +974,7 @@ impl Updater {
             let _ = proxy.send_event(UserEvent::UpdateChecked {
                 result: Err("No network client".to_owned()),
                 manual: true,
+                betas: updates::beta_updates_enabled(&self.data_dir),
             });
             return;
         };
@@ -976,6 +987,7 @@ impl Updater {
             let _ = proxy.send_event(UserEvent::UpdateChecked {
                 result,
                 manual: true,
+                betas,
             });
         });
     }
@@ -985,8 +997,15 @@ impl Updater {
         state: &mut PanelState,
         result: Result<Option<Update>, String>,
         manual: bool,
+        betas: bool,
     ) {
         if self.busy(state) {
+            return;
+        }
+        // A reply for a channel no longer chosen (« Receive Beta Updates » switched while the
+        // request was out) must not bring back its offer: the check the switch started wins.
+        if betas != updates::beta_updates_enabled(&self.data_dir) {
+            info!(betas, "update check for the previous channel ignored");
             return;
         }
         match result {

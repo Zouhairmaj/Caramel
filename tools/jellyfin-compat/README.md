@@ -42,6 +42,8 @@ The legacy `/Users/{userId}/…` routes are not in the OpenAPI description, but 
 server answers them, so they are compared too. A route the server still answers but no
 longer describes (deprecated in Jellyfin 12: `/MusicGenres`, `/Artists/InstantMix`…)
 carries `notInSpec`: it is compared with the server's answer, not with the description.
+A call that must deliver something (the subtitle files) carries `expectOk`: both servers
+must answer 2xx, so two matching 404s fail instead of passing as the same answer.
 
 ## Jellyfin 12 and older apps
 
