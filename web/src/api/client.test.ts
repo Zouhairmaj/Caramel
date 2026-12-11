@@ -86,7 +86,7 @@ describe('caramelApi auth', () => {
     });
 
     const err = await caramelApi
-      .createUser({ username: 'maman', displayName: 'Maman', password: 'password-1', role: 'member' })
+      .createUser({ username: 'nora', displayName: 'Nora', password: 'password-1', role: 'member' })
       .catch((e: unknown) => e);
     expect(client.apiErrorMessage(err, 'fallback')).toBe('this username is already taken');
     expect(client.apiErrorMessage(new Error('x'), 'fallback')).toBe('fallback');

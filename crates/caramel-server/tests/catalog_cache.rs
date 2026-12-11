@@ -68,7 +68,7 @@ async fn fixture() -> Fixture {
         .await
         .expect("admin");
     let member = db
-        .create_user("maman", "Maman", PASSWORD, UserRole::Member)
+        .create_user("nora", "Nora", PASSWORD, UserRole::Member)
         .await
         .expect("member");
     let films = db
@@ -118,7 +118,7 @@ async fn fixture() -> Fixture {
     .expect("credits");
     let app = build_router(AppState::for_tests(db.clone()));
     let admin = token(&app, "owner").await;
-    let member_token = token(&app, "maman").await;
+    let member_token = token(&app, "nora").await;
     Fixture {
         app,
         db,
@@ -496,7 +496,7 @@ fn names(result: &Value) -> Vec<String> {
 #[tokio::test]
 async fn jellyfin_lists_follow_the_catalog_and_each_account_at_once() {
     let fx = fixture().await;
-    let tv = jellyfin_token(&fx.app, "maman").await;
+    let tv = jellyfin_token(&fx.app, "nora").await;
     let other_tv = jellyfin_token(&fx.app, "owner").await;
     let series = fx.series.simple();
     let movies = "/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName";
@@ -617,7 +617,7 @@ async fn a_remembered_session_ends_with_the_account() {
 
     // Signed in again with the new password and remembered again: deleting the account
     // ends that session at once too.
-    let again = token_with(&fx.app, "maman", "a-brand-new-password").await;
+    let again = token_with(&fx.app, "nora", "a-brand-new-password").await;
     get(&fx.app, "/api/v1/auth/me", &again).await;
     let (status, _, _) = call(
         &fx.app,

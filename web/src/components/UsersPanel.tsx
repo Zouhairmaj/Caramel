@@ -203,7 +203,7 @@ function AddProfileModal({ onClose }: { onClose: () => void }) {
             data-autofocus
             value={displayName}
             onChange={(e) => onNameChange(e.target.value)}
-            placeholder="Maman"
+            placeholder="Nora"
             className={inputClass}
           />
         </div>
@@ -225,7 +225,7 @@ function AddProfileModal({ onClose }: { onClose: () => void }) {
               setUsernameTouched(true);
               setUsername(e.target.value);
             }}
-            placeholder="maman"
+            placeholder="nora"
             className={inputClass}
           />
           <p className="mt-1.5 text-[12px] text-white/42">

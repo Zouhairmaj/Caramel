@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 const ADMIN_PASSWORD: &str = "admin-password-1";
-const MEMBER_PASSWORD: &str = "maman-password-1";
+const MEMBER_PASSWORD: &str = "nora-password-1";
 
 async fn send(
     app: &Router,
@@ -151,12 +151,12 @@ async fn admin_manages_accounts_and_members_cannot() {
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "maman", "displayName": "Maman", "password": MEMBER_PASSWORD })),
+        Some(json!({ "username": "nora", "displayName": "Nora", "password": MEMBER_PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["role"], "member");
-    assert_eq!(body["display_name"], "Maman");
+    assert_eq!(body["display_name"], "Nora");
     assert!(body.get("password_hash").is_none());
     let member_id = body["id"].as_str().unwrap().to_owned();
 
@@ -166,7 +166,7 @@ async fn admin_manages_accounts_and_members_cannot() {
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "MAMAN", "password": MEMBER_PASSWORD })),
+        Some(json!({ "username": "NORA", "password": MEMBER_PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -175,7 +175,7 @@ async fn admin_manages_accounts_and_members_cannot() {
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "papa", "password": "short" })),
+        Some(json!({ "username": "leo", "password": "short" })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -197,10 +197,10 @@ async fn admin_manages_accounts_and_members_cannot() {
         .iter()
         .map(|u| u["username"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["owner", "maman"]);
+    assert_eq!(names, ["owner", "nora"]);
 
     // A member can browse but not administer.
-    let member = token_for(&app, "maman", MEMBER_PASSWORD).await;
+    let member = token_for(&app, "nora", MEMBER_PASSWORD).await;
     let (status, _) = send(&app, Method::GET, "/api/v1/media", Some(&member), None).await;
     assert_eq!(status, StatusCode::OK);
     for (method, uri, body) in [
@@ -223,7 +223,7 @@ async fn admin_manages_accounts_and_members_cannot() {
 
     // The status endpoint describes the signed-in user, and nobody to strangers.
     let (_, status_json) = send(&app, Method::GET, "/api/v1/status", Some(&member), None).await;
-    assert_eq!(status_json["account"]["username"], "maman");
+    assert_eq!(status_json["account"]["username"], "nora");
     assert_eq!(status_json["account"]["role"], "Member");
     let (_, status_json) = send(&app, Method::GET, "/api/v1/status", None, None).await;
     assert_eq!(status_json["account"]["username"], "");
@@ -305,11 +305,11 @@ async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "maman", "password": MEMBER_PASSWORD })),
+        Some(json!({ "username": "nora", "password": MEMBER_PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let member = token_for(&app, "maman", MEMBER_PASSWORD).await;
+    let member = token_for(&app, "nora", MEMBER_PASSWORD).await;
 
     // The member watches half the film in the web player.
     let (status, _) = send(
@@ -329,7 +329,7 @@ async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
 
     // Infuse: the member signs in as a non-admin and sees the same resume point;
     // the admin's Infuse session does not.
-    let (status, signed) = jellyfin_sign_in(&app, "maman", MEMBER_PASSWORD).await;
+    let (status, signed) = jellyfin_sign_in(&app, "nora", MEMBER_PASSWORD).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(signed["User"]["Policy"]["IsAdministrator"], false);
     let member_jf = signed["AccessToken"].as_str().unwrap().to_owned();
@@ -349,7 +349,7 @@ async fn each_account_has_its_own_progress_in_web_and_jellyfin() {
     // /Users lists only the caller, never the other accounts.
     let (_, users) = jellyfin_get(&app, "/Users", &member_jf).await;
     assert_eq!(users.as_array().map(Vec::len), Some(1));
-    assert_eq!(users[0]["Name"], "maman");
+    assert_eq!(users[0]["Name"], "nora");
 }
 
 #[tokio::test]
@@ -361,12 +361,12 @@ async fn password_changes_end_old_sessions() {
         Method::POST,
         "/api/v1/users",
         Some(&admin),
-        Some(json!({ "username": "maman", "password": MEMBER_PASSWORD })),
+        Some(json!({ "username": "nora", "password": MEMBER_PASSWORD })),
     )
     .await;
     let member_id = created["id"].as_str().unwrap().to_owned();
-    let web = token_for(&app, "maman", MEMBER_PASSWORD).await;
-    let (_, signed) = jellyfin_sign_in(&app, "maman", MEMBER_PASSWORD).await;
+    let web = token_for(&app, "nora", MEMBER_PASSWORD).await;
+    let (_, signed) = jellyfin_sign_in(&app, "nora", MEMBER_PASSWORD).await;
     let tv = signed["AccessToken"].as_str().unwrap().to_owned();
 
     // Admin resets the forgotten password: the web and TV sessions both end.
@@ -375,7 +375,7 @@ async fn password_changes_end_old_sessions() {
         Method::PUT,
         &format!("/api/v1/users/{member_id}/password"),
         Some(&admin),
-        Some(json!({ "password": "new-maman-password" })),
+        Some(json!({ "password": "new-nora-password" })),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -383,9 +383,9 @@ async fn password_changes_end_old_sessions() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = jellyfin_get(&app, "/Users/Me", &tv).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = login(&app, "maman", MEMBER_PASSWORD).await;
+    let (status, _) = login(&app, "nora", MEMBER_PASSWORD).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let web = token_for(&app, "maman", "new-maman-password").await;
+    let web = token_for(&app, "nora", "new-nora-password").await;
 
     // Changing one's own password keeps this browser signed in (new cookie), ends the rest.
     let request = Request::builder()
@@ -394,7 +394,7 @@ async fn password_changes_end_old_sessions() {
         .header(header::AUTHORIZATION, format!("Bearer {web}"))
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            json!({ "currentPassword": "new-maman-password", "nextPassword": "third-password" })
+            json!({ "currentPassword": "new-nora-password", "nextPassword": "third-password" })
                 .to_string(),
         ))
         .unwrap();

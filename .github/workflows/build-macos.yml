@@ -25,7 +25,7 @@ jobs:
     # Releases (and manual runs) build on the maintainer's Mac: the self-hosted runner that already
     # runs the Release job. GitHub's macos-latest machines made beta.3/beta.4 wait 15-30 min.
     # Pull requests keep macos-latest: no PR code runs on that Mac, and its disk
-    # (~30 GB free) is kept for releases.
+    # space is kept for releases.
     # Only this job attests the release files (GitHub artifact attestations, CAR-241).
     permissions:
       contents: write

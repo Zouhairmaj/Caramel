@@ -145,13 +145,13 @@ async fn local_only_during_onboarding_then_admin_only() {
     db.create_user("admin", "Admin", "admin-password-1", UserRole::Admin)
         .await
         .unwrap();
-    db.create_user("maman", "Maman", "maman-password-1", UserRole::Member)
+    db.create_user("nora", "Nora", "nora-password-1", UserRole::Member)
         .await
         .unwrap();
     let (status, _) = get(&app, &uri_for(dir.path()), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let member = token_for(&app, "maman", "maman-password-1").await;
+    let member = token_for(&app, "nora", "nora-password-1").await;
     let (status, _) = get(&app, &uri_for(dir.path()), Some(&member)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 

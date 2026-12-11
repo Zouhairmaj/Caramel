@@ -177,7 +177,7 @@ async fn fixture() -> Fixture {
     db.create_user("owner", "Owner", PASSWORD, UserRole::Admin)
         .await
         .expect("admin");
-    db.create_user("maman", "Maman", MEMBER_PASSWORD, UserRole::Member)
+    db.create_user("nora", "Nora", MEMBER_PASSWORD, UserRole::Member)
         .await
         .expect("member");
     let root = library_dir.path().to_string_lossy().into_owned();
@@ -392,7 +392,7 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
     assert_eq!(source["DefaultAudioStreamIndex"], 1);
 
     // Another account keeps its own choice.
-    let member = jellyfin_sign_in(&fx.app, "maman", MEMBER_PASSWORD).await;
+    let member = jellyfin_sign_in(&fx.app, "nora", MEMBER_PASSWORD).await;
     let source = playback_info(&fx.app, &member, fx.episodes[1]).await;
     assert_eq!(source["DefaultAudioStreamIndex"], 1);
 }
@@ -401,7 +401,7 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
 async fn web_player_reads_and_saves_languages_per_account() {
     let fx = fixture().await;
     let admin = web_sign_in(&fx.app, "owner", PASSWORD).await;
-    let member = web_sign_in(&fx.app, "maman", MEMBER_PASSWORD).await;
+    let member = web_sign_in(&fx.app, "nora", MEMBER_PASSWORD).await;
     let ep1 = &fx.tracks[0];
     let ep2 = &fx.tracks[1];
     let uri = |id: Uuid| format!("/api/v1/media/{id}/track-prefs");

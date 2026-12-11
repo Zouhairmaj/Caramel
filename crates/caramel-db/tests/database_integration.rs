@@ -1776,7 +1776,7 @@ async fn change_counters_follow_catalog_and_progress_writes() {
     assert!(tagged.catalog > scanned.catalog, "genres move the catalog");
 
     let user = db
-        .create_user("zou", "Zou", "password-123", UserRole::Admin)
+        .create_user("sam", "Sam", "password-123", UserRole::Admin)
         .await
         .expect("user");
     assert_eq!(
@@ -1831,7 +1831,7 @@ async fn an_account_write_ends_even_when_nobody_waits_for_it() {
         .await
         .expect("admin");
     let user = db
-        .create_user("maman", "Maman", "password-123", UserRole::Member)
+        .create_user("nora", "Nora", "password-123", UserRole::Member)
         .await
         .expect("user");
     db.get_user_session(user.id)
@@ -1877,7 +1877,7 @@ async fn an_account_write_ends_even_when_nobody_waits_for_it() {
 async fn a_signed_in_user_is_forgotten_as_soon_as_the_account_changes() {
     let db = Database::connect_in_memory().await.expect("connect");
     let user = db
-        .create_user("maman", "Maman", "password-123", UserRole::Member)
+        .create_user("nora", "Nora", "password-123", UserRole::Member)
         .await
         .expect("user");
     // Twice: the second answer comes from memory and must say the same.
@@ -1934,11 +1934,11 @@ async fn watched_series_from_the_users_history_match_the_per_series_check() {
         .await
         .expect("library");
     let user = db
-        .create_user("zou", "Zou", "password-123", UserRole::Admin)
+        .create_user("sam", "Sam", "password-123", UserRole::Admin)
         .await
         .expect("user");
     let other = db
-        .create_user("maman", "Maman", "password-123", UserRole::Member)
+        .create_user("nora", "Nora", "password-123", UserRole::Member)
         .await
         .expect("user");
 

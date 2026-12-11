@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build every Caramel app icon from the validated candy (Kite, Branding page, frame
-"08 · Icon per OS", approved on 2026-12-09).
+"08 · Icône par OS" (icon per OS), approved on 2026-12-09).
 
 Source: assets/brand/caramel-candy-2048.png, the candy exactly as exported from Kite
 (2048 px, transparent). It is the reference drawing: it is only scaled and placed, never

@@ -78,7 +78,7 @@ async fn token_for(app: &Router, username: &str, password: &str) -> String {
     body["token"].as_str().unwrap().to_owned()
 }
 
-/// Router with an admin ("owner") and a member ("maman"); returns their ids.
+/// Router with an admin ("owner") and a member ("nora"); returns their ids.
 async fn setup() -> (Router, String, String) {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     let admin = db
@@ -92,8 +92,8 @@ async fn setup() -> (Router, String, String) {
         .expect("admin");
     let member = db
         .create_user(
-            "maman",
-            "Maman",
+            "nora",
+            "Nora",
             &MEMBER_PASSWORD,
             caramel_core::UserRole::Member,
         )
@@ -191,13 +191,13 @@ async fn web_shows_the_device_then_approves_it() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{session}");
-    assert_eq!(session["User"]["Name"], "Maman", "signed in as the member");
+    assert_eq!(session["User"]["Name"], "Nora", "signed in as the member");
 }
 
 #[tokio::test]
 async fn members_approve_only_for_themselves() {
     let (app, admin_id, _) = setup().await;
-    let member = token_for(&app, "maman", &MEMBER_PASSWORD).await;
+    let member = token_for(&app, "nora", &MEMBER_PASSWORD).await;
     let (code, secret) = tv_code(&app).await;
 
     let (status, _) = send(
@@ -226,7 +226,7 @@ async fn members_approve_only_for_themselves() {
         Some(json!({ "Secret": secret })),
     )
     .await;
-    assert_eq!(session["User"]["Name"], "Maman", "signed in as the member");
+    assert_eq!(session["User"]["Name"], "Nora", "signed in as the member");
 }
 
 #[tokio::test]

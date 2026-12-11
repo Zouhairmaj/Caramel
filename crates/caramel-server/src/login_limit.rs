@@ -12,8 +12,8 @@
 //!   lock everyone out.
 //! - **Username**, for attempts from loopback (so from the Internet through Funnel) or from
 //!   public addresses. Attempts from the home network or the tailnet (private, CGNAT and
-//!   link-local addresses) skip it: a stranger hammering `owner` through Funnel can block
-//!   that name for strangers, but never for the owner at home. Those peers keep their own
+//!   link-local addresses) skip it: a stranger hammering `alex` through Funnel can block
+//!   that name for strangers, but never for Alex at home. Those peers keep their own
 //!   per-IP limit.
 //!
 //! The table is bounded (`MAX_TRACKED_KEYS`): when full, the stalest entry is evicted. An
