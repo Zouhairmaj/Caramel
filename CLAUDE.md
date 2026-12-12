@@ -122,12 +122,13 @@ Taken from [BeautifulRust](https://github.com/morganlinton/BeautifulRust) (`lint
 
 Each line is a guard that already exists and protects users. Keep it working in every change; loosening or removing one needs Zouhair's agreement, written in the PR body.
 
-- **Resource budget in CI**: the `Performance budget` job (`ci.yml`, `tools/ci/perf-budget.py`, `CAR-286`) fails a PR whose server starts in 1 s or more, holds 30 MiB or more at rest, or gets slower or heavier than its base (+10 % time or CPU, +15 % RAM, in most rounds). The `perf-ok` label accepts a measured regression and is set only with Zouhair's agreement; the absolute budget has no label. The job reads the script from the base, so a PR changing it is measured by the old rules.
+- **Resource budget in CI**: the `Performance budget` job (`ci.yml`, `tools/ci/perf-budget.py`, `CAR-286`) fails a PR whose server takes more than 1 s to start, holds more than 30 MiB at rest, or gets slower or heavier than its base (+10 % time or CPU, +15 % RAM, in most rounds). The `perf-ok` label accepts a measured regression and is set only with Zouhair's agreement; the absolute budget has no label. The job reads its script from the base, so a PR changing the script is measured by the old rules; the job itself lives in the PR's `ci.yml`, so a change to the job is for the reviewer to catch.
 - **A missing library folder deletes nothing**: an unplugged disk or unmounted share looks like an empty folder; the scanner keeps the titles and their watch history (`crates/caramel-scanner/src/scanner.rs`, test in `tests/scanner_integration.rs`, `CAR-199`).
 - **Signed Mac updates only**: the app installs an update only when the release's `.sha256` carries a valid Ed25519 signature (`crates/caramel-server/src/updates.rs`).
 - **Sign-in protection**: Argon2 passwords, the login limit (`login_limit.rs`) and the CSRF check (`csrf.rs`).
 - **Bounded parsing of untrusted files**: `vendor/dolby_vision` is a patched copy with bounds on counts read from files (read its `README.md` before updating); the probe reads headers in Rust with differential tests (§3, rule 5).
 - **Hardened workflows**: actions pinned by full SHA, `permissions: contents: read` by default, `persist-credentials: false` on checkouts that do not push.
+- **PR policy in CI**: the `PR policy` job (`ci.yml`, `tools/ci/pr-policy.py`, `CAR-287`) fails a PR into `alpha` that adds an unpinned action, a `pull_request_target`/`workflow_run` trigger, a write permission, a secret (`secrets: inherit` included), untrusted event text inside a command, a compiled binary, a file over 5 MiB or a symlink in a CI folder; `cargo-deny` reads `deny.toml` from the base. The `policy-ok` label accepts a flagged change, set only with Zouhair's agreement (then re-run the job). Both rules files come from the base.
 
 ### Gotchas
 
