@@ -2026,7 +2026,11 @@ async fn tmdb_rating_and_votes_are_stored_without_touching_the_rest() {
 
 #[tokio::test]
 async fn first_admin_is_created_once_even_when_two_setups_race() {
-    let db = Database::connect_in_memory().await.expect("in-memory db");
+    // A file database, like a real install: several pool connections, so the two setups can
+    // really run side by side (the in-memory database has a single connection).
+    let dir = tempdir().expect("create temp dir");
+    let url = format!("sqlite://{}", dir.path().join("caramel.db").display());
+    let db = Database::connect(&url).await.expect("connect file db");
 
     // Both setups saw "no user yet" and hash their password at the same time.
     let (a, b) = tokio::join!(
