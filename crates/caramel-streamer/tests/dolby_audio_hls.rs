@@ -114,9 +114,22 @@ fn assert_decodes_cleanly(path: &Path) {
 }
 
 /// Decodes the first audio stream of `path` to interleaved f32 at 48 kHz, 5.1 (side).
+///
+/// For Matroska, the decoder keeps the encoder's priming samples, as FFmpeg 6 does (CAR-247):
+/// FFmpeg 9 drops them by default (`initial_padding`, 256 samples for AC-3/E-AC-3), which
+/// would shift the reference by ~5 ms against Caramel's output and make every window of these
+/// sine tones look wrong; Caramel keeping those 5 ms is tracked apart (CAR-285). For MP4 the
+/// edit list says which samples to skip, and FFmpeg and Caramel both apply it (FFmpeg does it
+/// through the same skip mechanism, so `skip_manual` would turn it off).
 fn decode_pcm(path: &Path) -> Vec<f32> {
     let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        .args(["-v", "error"])
+        .args(if path.extension().is_some_and(|e| e == "mp4") {
+            &[][..]
+        } else {
+            &["-flags2", "+skip_manual"][..]
+        })
+        .arg("-i")
         .arg(path)
         .args([
             "-map", "0:a:0", "-ac", "6", "-ar", "48000", "-f", "f32le", "-",
@@ -349,6 +362,41 @@ fn mp4_eac3_converts_to_seamless_opus_51() {
     assert_seamless_opus_51(&mp4, dir.path());
 }
 
+/// Sets the `media_time` of the audio track's edit list, as FFmpeg 9 writes it for the
+/// encoder's priming samples (CAR-247): the audio then starts `ticks` into its first packet.
+fn set_audio_edit_media_time(mp4: &Path, ticks: u32) {
+    let mut bytes = fs::read(mp4).unwrap();
+    let soun = bytes.windows(4).rposition(|w| w == b"soun").unwrap();
+    let elst = bytes[..soun]
+        .windows(4)
+        .rposition(|w| w == b"elst")
+        .unwrap();
+    assert_eq!(bytes[elst + 4], 0, "version 0 edit list");
+    // elst: version+flags (4), count (4), then segment_duration (4) and media_time (4).
+    let at = elst + 4 + 4 + 4 + 4;
+    bytes[at..at + 4].copy_from_slice(&ticks.to_be_bytes());
+    fs::write(mp4, bytes).unwrap();
+}
+
+#[test]
+fn mp4_eac3_with_priming_edit_list_converts_to_seamless_opus_51() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 10);
+    let mp4 = dir.path().join("eac3.mp4");
+    remux_to_mp4(&mkv, &mp4, false);
+    set_audio_edit_media_time(&mp4, 240);
+    assert_seamless_opus_51(&mp4, dir.path());
+}
+
+#[test]
+fn ac3_51_converts_to_seamless_opus_51() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("ac3.mkv");
+    generate_dolby_mkv(&mkv, "ac3", "448k", 10);
+    assert_seamless_opus_51(&mkv, dir.path());
+}
+
 #[test]
 fn mp4_passthrough_keeps_every_frame() {
     let dir = tempdir().unwrap();
@@ -574,6 +622,8 @@ fn generate_audio_mkv(
         .arg(channels.to_string())
         .args(["-af"])
         .arg(format!("aformat=channel_layouts={layout}"))
+        // FFmpeg's own Vorbis encoder is flagged experimental.
+        .args(["-strict", "-2"])
         .arg(out);
     run(&mut cmd);
 }
@@ -637,7 +687,8 @@ fn aac_44100_and_symphonia_opus_codecs_produce_valid_night_mode_opus() {
         ("flac_51", "flac", 48_000, 6),
         ("flac_44k", "flac", 44_100, 2),
         ("mp3_44k", "libmp3lame", 44_100, 2),
-        ("vorbis_48k", "libvorbis", 48_000, 2),
+        // FFmpeg's own Vorbis encoder: Homebrew's ffmpeg has no libvorbis (CAR-247).
+        ("vorbis_48k", "vorbis", 48_000, 2),
         ("pcm_44k", "pcm_s16le", 44_100, 2),
         ("opus_48k", "libopus", 48_000, 2),
     ];
