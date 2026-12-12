@@ -285,9 +285,13 @@ async fn check_offers_the_newer_mac_release_from_github() {
     let download = found.download.expect("the Mac zip can be installed");
     assert_eq!(download.zip_name, zip);
     assert_eq!(download.zip_size, 1234);
+    // caramel.video answered 404 (no route), so GitHub was asked directly.
     assert_eq!(
         github.seen(),
-        ["api.github.com /repos/Zouhairmaj/caramel/releases?per_page=30"]
+        [
+            format!("caramel.video {}", proxy_path(Target::MacApp)),
+            "api.github.com /repos/Zouhairmaj/caramel/releases?per_page=30".to_owned(),
+        ]
     );
 
     // The next step takes exactly what the check found: the signed zip is downloaded.
@@ -305,6 +309,71 @@ async fn check_offers_the_newer_mac_release_from_github() {
     .await
     .expect("download of the release the check found");
     assert_eq!(std::fs::read(path).expect("read zip"), b"the new app");
+}
+
+/// Path of the releases list on caramel.video for this test build.
+fn proxy_path(target: Target) -> String {
+    let url = updates::proxy_url(target, env!("CARGO_PKG_VERSION"));
+    url.trim_start_matches("https://caramel.video").to_owned()
+}
+
+#[tokio::test]
+async fn check_asks_caramel_video_first_and_stops_there_when_it_answers() {
+    let github = FakeGithub::start().await;
+    let releases = serde_json::json!([{
+        "tag_name": "v99.0.0",
+        "html_url": "https://github.com/Zouhairmaj/caramel/releases/tag/v99.0.0",
+        "assets": [],
+    }]);
+    github.route(
+        &proxy_path(Target::Notify),
+        Reply::Body(200, releases.to_string().into_bytes()),
+    );
+
+    let found = updates::check(&github.client(), Target::Notify, false)
+        .await
+        .expect("check succeeds")
+        .expect("an update is offered");
+
+    assert_eq!(found.version, VERSION);
+    assert_eq!(
+        github.seen(),
+        [format!("caramel.video {}", proxy_path(Target::Notify))]
+    );
+}
+
+#[tokio::test]
+async fn check_from_caramel_video_still_refuses_download_addresses_outside_github() {
+    let github = FakeGithub::start().await;
+    let zip = zip_name();
+    let asset = |name: &str| {
+        serde_json::json!({
+            "name": name,
+            "browser_download_url": format!("https://caramel.video/files/{name}"),
+            "size": 1234,
+        })
+    };
+    let releases = serde_json::json!([{
+        "tag_name": "v99.0.0",
+        "html_url": "https://caramel.video/elsewhere",
+        "assets": [asset(&zip), asset(&format!("{zip}.sha256")), asset(&format!("{zip}.sha256.sig"))],
+    }]);
+    github.route(
+        &proxy_path(Target::MacApp),
+        Reply::Body(200, releases.to_string().into_bytes()),
+    );
+
+    let found = updates::check(&github.client(), Target::MacApp, false)
+        .await
+        .expect("check succeeds");
+
+    // A list that points anywhere but GitHub never yields an installable update.
+    assert!(
+        found.as_ref().is_none_or(
+            |u| u.download.is_none() && u.notes_url != "https://caramel.video/elsewhere"
+        ),
+        "{found:?}"
+    );
 }
 
 #[tokio::test]
