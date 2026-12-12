@@ -186,10 +186,11 @@ def budget_failures(candidate: list[Sample]) -> list[str]:
     failures = []
     startup = statistics.median(s.startup_ms for s in candidate)
     idle = statistics.median(s.idle_rss_kib for s in candidate)
-    if startup > BUDGET_STARTUP_MS:
-        failures.append(f"start-up {startup:.0f} ms is over the {BUDGET_STARTUP_MS:.0f} ms budget")
-    if idle > BUDGET_IDLE_RSS_KIB:
-        failures.append(f"idle RAM {idle / 1024:.1f} MiB is over the {BUDGET_IDLE_RSS_KIB / 1024:.0f} MiB budget")
+    # The budget is strict (CLAUDE.md §4: start-up < 1 s, < 30 MB at rest): its value fails.
+    if startup >= BUDGET_STARTUP_MS:
+        failures.append(f"start-up {startup:.0f} ms is not under the {BUDGET_STARTUP_MS:.0f} ms budget")
+    if idle >= BUDGET_IDLE_RSS_KIB:
+        failures.append(f"idle RAM {idle / 1024:.1f} MiB is not under the {BUDGET_IDLE_RSS_KIB / 1024:.0f} MiB budget")
     return failures
 
 

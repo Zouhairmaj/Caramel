@@ -22,6 +22,7 @@ pub use dolby_vision::{
     DEFAULT_NAL_LENGTH_SIZE, DvProfile7To81Transform, DvSanitizeConfig, DvSanitizeTransform,
     DvTransformMode, HEVC_NAL_UNSPEC62, HEVC_NAL_UNSPEC63, SameSizeOutcome,
     convert_p7_sample_same_size, parse_hvcc_nal_length_size, rewrite_dv_config_p7_to_81,
+    strip_dv_sample_same_size,
 };
 pub use dv_direct::{DvDirectPlan, DvDirectReader, DvDirectStats};
 pub use fmp4::{
