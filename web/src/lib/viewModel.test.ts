@@ -8,6 +8,7 @@ import {
   getOrderedCast,
   getPlaybackItem,
   getPlaybackSource,
+  servedAudioTrackId,
   withOpusAudio,
   isTextSubtitle,
   subtitleTrackLabel,
@@ -318,5 +319,101 @@ describe('decodeFailureMessage', () => {
 
   it('copes with a record without specs', () => {
     expect(decodeFailureMessage({} as MediaItem, false)).toContain('cannot decode this video');
+  });
+});
+
+describe('audio track choice (CAR-196)', () => {
+  const plays = () => true;
+  const track = (id: string, streamIndex: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    streamIndex,
+    language: 'EN',
+    languageCode: 'en',
+    codec: 'AAC',
+    channels: '2.0',
+    title: id,
+    directPlay: true,
+    ...extra,
+  });
+  const film = (audioTracks: unknown[], container = 'MKV', hlsUrl?: string) =>
+    ({
+      specs: { videoCodec: 'H.264', container },
+      hlsUrl: hlsUrl ?? (container === 'MKV' ? '/api/v1/hls/x/master.m3u8' : undefined),
+      streamUrl: '/api/v1/stream/x',
+      transcodeUrl: '/api/v1/hls/x/master.m3u8?video=h264',
+      audioTracks,
+    }) as unknown as MediaItem;
+  const english = track('en', 1, { isDefault: true });
+  const french = track('fr', 2, { languageCode: 'fr' });
+
+  it('names the track the server plays when the address names none', () => {
+    expect(servedAudioTrackId(film([english, french]))).toBe('en');
+    // A default DTS track the remuxer skips: the server plays the first track it can copy.
+    const dts = track('dts', 1, { isDefault: true, codec: 'DTS-HD MA', directPlay: false });
+    expect(servedAudioTrackId(film([dts, french]))).toBe('fr');
+    // Only converted tracks (DTS, TrueHD): the default one is converted to Opus.
+    const truehd = track('thd', 2, { codec: 'TrueHD', directPlay: false });
+    expect(servedAudioTrackId(film([truehd, { ...dts, isDefault: false }]))).toBe('thd');
+    expect(
+      servedAudioTrackId(film([track('night', 1001, { nightMode: true, isDefault: true }), french])),
+    ).toBe('fr');
+  });
+
+  it('keeps the stream address for the track the server already plays', () => {
+    const source = getPlaybackSource(film([english, french]), {
+      audioTrackId: 'en',
+      needsOpusAudio: false,
+      playsVideoType: plays,
+    });
+    expect(source.url).toBe('/api/v1/hls/x/master.m3u8');
+  });
+
+  it('asks the server for another track by its stream index', () => {
+    const source = getPlaybackSource(film([english, french]), {
+      audioTrackId: 'fr',
+      needsOpusAudio: true,
+      playsVideoType: plays,
+    });
+    expect(source.url).toBe('/api/v1/hls/x/master.m3u8?audio=opus&audio_track=2');
+  });
+
+  it('asks for Night Mode on the real track behind a Night Mode entry', () => {
+    const night = track('en:night', 1001, { nightMode: true, directPlay: false });
+    const source = getPlaybackSource(film([english, french, night]), {
+      audioTrackId: 'en:night',
+      needsOpusAudio: false,
+      playsVideoType: plays,
+    });
+    expect(source.url).toBe('/api/v1/hls/x/master.m3u8?audio_track=1&night=1');
+  });
+
+  it('keeps the chosen track on the converted (H.264) stream', () => {
+    const source = getPlaybackSource(film([english, french]), {
+      audioTrackId: 'fr',
+      forceTranscode: true,
+      needsOpusAudio: false,
+      playsVideoType: plays,
+    });
+    expect(source.url).toBe('/api/v1/hls/x/master.m3u8?video=h264&audio_track=2');
+  });
+
+  it('plays an MP4 through HLS when another track is chosen and the server offers HLS', () => {
+    const mp4 = film([english, french], 'MP4', '/api/v1/hls/x/master.m3u8');
+    expect(
+      getPlaybackSource(mp4, { audioTrackId: 'en', needsOpusAudio: false, playsVideoType: plays })
+        .url,
+    ).toBe('/api/v1/stream/x');
+    expect(
+      getPlaybackSource(mp4, { audioTrackId: 'fr', needsOpusAudio: false, playsVideoType: plays }),
+    ).toMatchObject({ url: '/api/v1/hls/x/master.m3u8?audio_track=2', isHls: true });
+  });
+
+  it('ignores a track id the item does not have', () => {
+    const source = getPlaybackSource(film([english, french]), {
+      audioTrackId: 'gone',
+      needsOpusAudio: false,
+      playsVideoType: plays,
+    });
+    expect(source.url).toBe('/api/v1/hls/x/master.m3u8');
   });
 });
