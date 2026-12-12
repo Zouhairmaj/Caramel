@@ -3,6 +3,32 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.4.0 Beta 7 — 2026-12-12 — A real phone layout, and a security pass
+
+The seventh 0.4 beta: the web app is now laid out for phones, a security review of the whole server is closed, and when a video cannot play the player says why.
+
+### New
+
+- Phones: the web app has its own phone layout, in the same style as on a computer. A tab bar at the bottom (Home, Movies, Series, Collections, Search) hides while you scroll, poster grids show 3 columns, title pages put Play first, and the player keeps its controls on screen in both orientations. Computers and tablets are unchanged. (#255)
+
+### Improved
+
+- When a device cannot decode a video and the server cannot convert it, the player now says why, with the codec and the resolution, for example a 4K HEVC film on a phone whose browser cannot play HEVC 10-bit while the NAS converts up to 1080p only. (#253)
+- The web app no longer keeps your watch progress or your TMDB key in the browser's storage. (#252)
+
+### Fixed
+
+- caramel.video changelog: links to several pull requests in one line keep their commas. (#207)
+- The 0.4.0-beta.6 notes now say that a Windows update keeps the "Start with Windows" choice made in the panel. (#251)
+
+### Security
+
+- Writes sent to Caramel by another website through your browser are refused on the Caramel API, and lose your sign-in cookie on the Jellyfin-compatible routes; Jellyfin apps, which sign in with a token, are not affected. (#252, #258)
+- First-run setup creates a single administrator, even when two setups are sent at the same time. Many sign-in attempts with made-up names no longer lift a running block. The session secret file is readable by its owner only. (#252)
+- A damaged or crafted media file can no longer make the server reserve unbounded memory or work: limits on artwork, NFO and subtitle files, MKV and MP4 reading, audio and video decoding, thumbnails, and Dolby Vision metadata, which is now refused when damaged instead of trusted. (#252, #254, #257)
+- Track names and languages from a file can no longer add lines to an HLS playlist. (#252)
+- `SECURITY.md` lists the known limits: plain HTTP on the home network, Jellyfin artwork, and who can write to your library folders. (#252)
+
 ## 0.4.0 Beta 6 — 2026-12-11 — Caramel for Windows
 
 The sixth 0.4 beta: Caramel now has a Windows installer, installed in one line from PowerShell, and this release fixes what the beta.5 review found in the Linux installer, Quick Connect and MKV files without an index.

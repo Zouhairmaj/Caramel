@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-core"
-version = "0.4.0-beta.6"
+version = "0.4.0-beta.7"
 dependencies = [
  "chrono",
  "serde",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-db"
-version = "0.4.0-beta.6"
+version = "0.4.0-beta.7"
 dependencies = [
  "argon2",
  "caramel-core",
@@ -513,14 +513,14 @@ dependencies = [
 
 [[package]]
 name = "caramel-macos-menu"
-version = "0.4.0-beta.6"
+version = "0.4.0-beta.7"
 dependencies = [
  "tray-icon",
 ]
 
 [[package]]
 name = "caramel-metadata"
-version = "0.4.0-beta.6"
+version = "0.4.0-beta.7"
 dependencies = [
  "axum",
  "caramel-core",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-probe"
-version = "0.4.0-beta.6"
+version = "0.4.0-beta.7"
 dependencies = [
  "caramel-core",
  "criterion",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-scanner"
-version = "0.4.0-beta.6"
+version = "0.4.0-beta.7"
 dependencies = [
  "caramel-core",
  "caramel-db",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-server"
-version = "0.4.0-beta.6"
+version = "0.4.0-beta.7"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-streamer"
-version = "0.4.0-beta.6"
+version = "0.4.0-beta.7"
 dependencies = [
  "axum",
  "base64 0.23.1",
