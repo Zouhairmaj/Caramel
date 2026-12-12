@@ -59,8 +59,10 @@ const AAC_WARMUP_FRAMES: u64 = 2;
 const OPUS_FRAME_NS: u64 = 20_000_000;
 /// Extra source audio read before the warm-up (decoder overlap + Matroska jitter), in ms.
 pub const READ_MARGIN_MS: u64 = 100;
-/// Longest `CodecDelay` taken from a file (1 s); real encoders prime with tens of milliseconds.
-const MAX_CODEC_DELAY_NS: u64 = 1_000_000_000;
+/// Longest `CodecDelay` taken from a file (80 ms); real encoders prime with 5 to 45 ms. The
+/// delay moves the audio earlier, so a segment needs that much audio past its end: it must stay
+/// under [`READ_MARGIN_MS`].
+const MAX_CODEC_DELAY_NS: u64 = 80_000_000;
 /// Encoder complexity: 8 to 10 are within noise of each other; 5 saves CPU on small NAS CPUs.
 const OPUS_COMPLEXITY: i32 = 5;
 /// FLAC compression level for on-the-fly streaming (fast on NAS ARM CPUs, solid lossless ratio).
@@ -1547,7 +1549,7 @@ pub fn transcode_segment_with_codec(
     if source.codec_delay_ns > 0 {
         // The delay comes from the file: real encoders prime with a few thousand samples.
         let delay_ns = source.codec_delay_ns.min(MAX_CODEC_DELAY_NS);
-        let delay = (u128::from(delay_ns) * u128::from(active_sr) / 1_000_000_000) as u64;
+        let delay = delay_ns.saturating_mul(u64::from(active_sr)) / 1_000_000_000;
         if delay > raw_start {
             // The start of the track: the priming samples play before 0.
             let drop = usize::try_from(delay - raw_start)

@@ -419,9 +419,9 @@ fn mp4_passthrough_keeps_every_frame() {
 /// The tones [`generate_dolby_mkv`] encodes, as FFmpeg's `sine` source makes them (amplitude
 /// 1/8, phase 0 at the first sample), interleaved like `decoded` (5.1) and as long. Which tone
 /// sits on which channel is read off `decoded`: it depends on how FFmpeg's `join` lays them out.
-/// `encoder_delay` is how many samples the source's encoder shifts its audio by without saying
+/// `unannounced_delay` is how many samples the source's encoder shifts its audio by without saying
 /// so in the file (FFmpeg's DTS encoder: 512), which no player can take out either.
-fn source_tones(decoded: &[f32], encoder_delay: usize) -> Vec<f32> {
+fn source_tones(decoded: &[f32], unannounced_delay: usize) -> Vec<f32> {
     let ch = 6;
     let len = decoded.len() / ch;
     let probe = (48_000..96_000).filter(|&n| n < len);
@@ -446,7 +446,7 @@ fn source_tones(decoded: &[f32], encoder_delay: usize) -> Vec<f32> {
         .flat_map(|n| {
             tones
                 .iter()
-                .map(move |w| match n.checked_sub(encoder_delay) {
+                .map(move |w| match n.checked_sub(unannounced_delay) {
                     Some(t) => ((w * t as f64).sin() / 8.0) as f32,
                     None => 0.0,
                 })
@@ -456,8 +456,8 @@ fn source_tones(decoded: &[f32], encoder_delay: usize) -> Vec<f32> {
 
 /// Converts `source` (MKV or MP4 with E-AC-3 5.1 tones) to Opus through HLS and checks the
 /// result against the source: 5.1, same length, in sync, and no gap or click at segment joins.
-/// `encoder_delay`: see [`source_tones`].
-fn assert_seamless_opus_51(source: &Path, dir: &Path, encoder_delay: usize) {
+/// `unannounced_delay`: see [`source_tones`].
+fn assert_seamless_opus_51(source: &Path, dir: &Path, unannounced_delay: usize) {
     let session = HlsSession::open_with_options(
         source,
         HlsOptions {
@@ -498,7 +498,7 @@ fn assert_seamless_opus_51(source: &Path, dir: &Path, encoder_delay: usize) {
     let ref_len = decode_pcm(source).len() / ch;
     let converted = decode_pcm(&out);
     let conv_len = converted.len() / ch;
-    let reference = source_tones(&converted, encoder_delay);
+    let reference = source_tones(&converted, unannounced_delay);
     assert!(
         ref_len.abs_diff(conv_len) <= 48 * 40,
         "audio length differs: source {ref_len} vs converted {conv_len} samples"
@@ -561,7 +561,7 @@ fn mkv_aac_51_converted_to_flac_drops_the_encoder_priming() {
     assert_eq!(audio_stream(&out)["codec_name"], "flac");
 
     // The first segment only: that is where the priming samples are. (Later AAC segments start
-    // on millisecond-rounded timestamps, a few samples off, which is tracked apart.)
+    // on millisecond-rounded timestamps, a few samples off: CAR-293.)
     let converted = decode_pcm(&out);
     let first_segment = (session.segments()[0].duration_secs * 48_000.0) as usize;
     let worst = worst_window_snr(&source_tones(&converted, 0), &converted, first_segment);
