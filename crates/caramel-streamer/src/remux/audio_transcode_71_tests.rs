@@ -49,6 +49,7 @@ fn pcm_source(channels: u16, bits: u16) -> AudioSourceConfig {
         channels,
         bit_depth: Some(bits),
         timeline_origin_ns: None,
+        codec_delay_ns: 0,
     }
 }
 

@@ -98,6 +98,7 @@ fn source(channels: u16, format: Format) -> AudioSourceConfig {
         channels,
         bit_depth: Some(format.bits()),
         timeline_origin_ns: None,
+        codec_delay_ns: 0,
     }
 }
 
@@ -238,6 +239,7 @@ fn unsupported_pcm_bit_depths_are_refused() {
             channels: 2,
             bit_depth: Some(bits),
             timeline_origin_ns: None,
+            codec_delay_ns: 0,
         };
         let err = transcode_segment(
             &pcm_frames(2, 0, Format::S16Le),
@@ -266,6 +268,7 @@ fn flac_and_vorbis_tracks_without_their_headers_are_refused() {
             channels: 2,
             bit_depth: None,
             timeline_origin_ns: None,
+            codec_delay_ns: 0,
         };
         let err = transcode_segment(
             &pcm_frames(2, 0, Format::S16Le),
