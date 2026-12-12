@@ -141,7 +141,7 @@ fn bt2390_eetf(nits: f64, source_peak: f64, target_peak: f64) -> f64 {
 
 /// A table of `f(x)` for `x` in `[0, max]`, indexed by `sqrt(x / max)`: fine steps near black,
 /// where the eye and the gamma curve need them.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct SqrtTable {
     scale: f32,
     values: Vec<f32>,
@@ -169,8 +169,7 @@ impl SqrtTable {
     }
 }
 
-/// Converts HDR pictures to SDR. Built once per film; cheap to share between segments.
-#[derive(Clone)]
+/// Converts HDR pictures to SDR. Built once per film and shared between segments.
 pub struct ToneMapper {
     transfer: HdrTransfer,
     peak_nits: f64,
@@ -235,18 +234,6 @@ impl ToneMapper {
             tone_ratio,
             gamma,
         }
-    }
-
-    /// The transfer function this mapper reads.
-    #[must_use]
-    pub fn transfer(&self) -> HdrTransfer {
-        self.transfer
-    }
-
-    /// The peak light level mapped to SDR white, in cd/m².
-    #[must_use]
-    pub fn peak_nits(&self) -> f64 {
-        self.peak_nits
     }
 
     #[inline]

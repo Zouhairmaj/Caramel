@@ -22,7 +22,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use craft_media::{CodecId, CodecParams};
 use craft_video::TrackDecoder;
-use craft_video::frame::{ColorFamily, FieldOrder, Plane, Samples, Subsampling, VideoFrame};
+use craft_video::frame::{
+    ColorFamily, ColorTags, FieldOrder, Plane, Samples, Subsampling, VideoFrame,
+};
 use craft_video::h264::{
     ColorConfig, Encoder, EncoderConfig, PacketFormat, Preset, Profile, RateControl, YuvFrame,
 };
@@ -298,12 +300,6 @@ impl VideoTranscoder {
         self.source
     }
 
-    /// The tone mapping applied to an HDR source, `None` for SDR.
-    #[must_use]
-    pub fn tone_map(&self) -> Option<&ToneMapper> {
-        self.tone_map.as_deref()
-    }
-
     /// Duration of one output frame, in nanoseconds.
     #[must_use]
     pub fn frame_duration_ns(&self) -> u64 {
@@ -509,6 +505,9 @@ enum DecoderKind {
     DeepH264 {
         decoder: Box<rust_h264::decoder::OrderedDecoder<i64>>,
         length_size: usize,
+        /// The colour description of the stream's SPS: `rust_h264` pictures carry none, and
+        /// an HDR source must be recognised to be tone-mapped.
+        color: ColorTags,
     },
 }
 
@@ -536,9 +535,20 @@ impl SourceDecoder {
                         .decode_nal_with_meta(nal, 0)
                         .map_err(|e| CaramelError::Validation(format!("H.264 SPS/PPS: {e}")))?;
                 }
+                let color = config
+                    .sps_nals
+                    .first()
+                    .and_then(|nal| rust_h264::nal::parse_sps_info(nal).ok())
+                    .map_or(ColorTags::UNSPECIFIED, |sps| ColorTags {
+                        primaries: sps.primaries,
+                        transfer: sps.transfer,
+                        matrix: sps.matrix,
+                        full_range: sps.full_range,
+                    });
                 DecoderKind::DeepH264 {
                     decoder,
                     length_size: config.length_size,
+                    color,
                 }
             } else {
                 DecoderKind::Craft(TrackDecoder::new(params).map_err(|e| {
@@ -563,6 +573,7 @@ impl SourceDecoder {
             DecoderKind::DeepH264 {
                 decoder,
                 length_size,
+                color,
             } => {
                 let mut out = Vec::new();
                 for nal in rust_h264::nal::parse_avcc(packet, *length_size) {
@@ -583,7 +594,11 @@ impl SourceDecoder {
                         decoder.decode_nal_with_meta(&nal, pts)
                     }));
                     match result {
-                        Ok(Ok(frames)) => out.extend(frames.into_iter().filter_map(deep_frame)),
+                        Ok(Ok(frames)) => out.extend(
+                            frames
+                                .into_iter()
+                                .filter_map(|frame| deep_frame(frame, *color)),
+                        ),
                         Ok(Err(e)) => self.last_error = Some(e.to_string()),
                         Err(_) => self.last_error = Some("H.264 decoder panicked".into()),
                     }
@@ -596,17 +611,27 @@ impl SourceDecoder {
     fn flush(&mut self) -> Vec<VideoFrame> {
         match &mut self.kind {
             DecoderKind::Craft(decoder) => decoder.flush().unwrap_or_default(),
-            DecoderKind::DeepH264 { decoder, .. } => {
+            DecoderKind::DeepH264 { decoder, color, .. } => {
+                let color = *color;
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.flush_with_meta()))
-                    .map(|frames| frames.into_iter().filter_map(deep_frame).collect())
+                    .map(|frames| {
+                        frames
+                            .into_iter()
+                            .filter_map(|frame| deep_frame(frame, color))
+                            .collect()
+                    })
                     .unwrap_or_default()
             }
         }
     }
 }
 
-/// A `rust_h264` picture (packed, 16-bit little-endian above 8 bits) as a [`VideoFrame`].
-fn deep_frame((frame, pts): (rust_h264::decoder::Frame, i64)) -> Option<VideoFrame> {
+/// A `rust_h264` picture (packed, 16-bit little-endian above 8 bits) as a [`VideoFrame`], with
+/// the colour description of its SPS.
+fn deep_frame(
+    (frame, pts): (rust_h264::decoder::Frame, i64),
+    color: ColorTags,
+) -> Option<VideoFrame> {
     let subsampling = match frame.chroma_format {
         rust_h264::decoder::ChromaFormat::Yuv420 => Subsampling::S420,
         rust_h264::decoder::ChromaFormat::Yuv422 => Subsampling::S422,
@@ -641,6 +666,7 @@ fn deep_frame((frame, pts): (rust_h264::decoder::Frame, i64)) -> Option<VideoFra
     )
     .ok()?;
     out.pts = Some(pts);
+    out.color = color;
     Some(out)
 }
 
@@ -825,7 +851,8 @@ impl Scaler {
         if pw == width && ph == height {
             return Ok(packed);
         }
-        let bytes = packed.iter().flat_map(|s| s.to_ne_bytes()).collect();
+        // `fast_image_resize` reads 16-bit pixels as native-endian byte pairs.
+        let bytes = packed.into_iter().flat_map(u16::to_ne_bytes).collect();
         let src = Image::from_vec_u8(pw, ph, bytes, PixelType::U16)
             .map_err(|e| CaramelError::Internal(format!("invalid decoded plane: {e}")))?;
         let mut dst = Image::new(width, height, PixelType::U16);
@@ -834,7 +861,7 @@ impl Scaler {
             .resize(&src, &mut dst, &options)
             .map_err(|e| CaramelError::Internal(format!("video scaling failed: {e}")))?;
         Ok(dst
-            .into_vec()
+            .buffer()
             .as_chunks::<2>()
             .0
             .iter()
