@@ -13,7 +13,7 @@ export function isInstallPath(pathname: string): boolean {
 }
 
 /** PowerShell's Invoke-RestMethod sends "WindowsPowerShell/5.1" or "PowerShell/7.x". */
-function wantsPowerShell(request: Request, pathname: string): boolean {
+export function wantsPowerShell(request: Request, pathname: string): boolean {
   if (pathname === "/install.ps1") return true;
   if (pathname === "/install.sh") return false;
   return /PowerShell\//i.test(request.headers.get("user-agent") ?? "");
