@@ -6,6 +6,145 @@ every agent reads the same copy. `CLAUDE.md` always wins over them.
 Each skill kept here is **required at a set moment**: see `CLAUDE.md` §3, rule 11. A new
 skill comes with its row in that table.
 
+## At a glance
+
+| Skill | Comes from | Required when |
+| --- | --- | --- |
+| [`systematic-debugging`](#systematic-debugging) | Jesse Vincent, [obra/superpowers](https://github.com/obra/superpowers) | Looking for the cause of a bug or a failing test |
+| [`test-driven-development`](#test-driven-development) | Jesse Vincent, [obra/superpowers](https://github.com/obra/superpowers) | Fixing a bug |
+| [`verification-before-completion`](#verification-before-completion) | Jesse Vincent, [obra/superpowers](https://github.com/obra/superpowers) | Before opening a PR or saying the work is done |
+| [`receiving-code-review`](#receiving-code-review) | Jesse Vincent, [obra/superpowers](https://github.com/obra/superpowers) | Handling CodeRabbit or review comments |
+| [`spec-standards-review`](#spec-standards-review) | Matt Pocock, [mattpocock/skills](https://github.com/mattpocock/skills), adapted for Caramel | Before every merge into `alpha` (the local `Relu: <sha>` review) |
+| [`pr`](#pr) | Matt Pocock, [mattpocock/skills](https://github.com/mattpocock/skills) | Writing a PR body |
+| [`writing-for-agents`](#writing-for-agents) | Matt Pocock, [mattpocock/skills](https://github.com/mattpocock/skills) | Editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill |
+| [`break-ui`](#break-ui) | Emil Kowalski, [emilkowalski/skills](https://github.com/emilkowalski/skills) | Any visible change |
+| [`review-animations`](#review-animations) | Emil Kowalski, [emilkowalski/skills](https://github.com/emilkowalski/skills) | Adding or changing an animation or transition |
+| [`security-audit`](#security-audit) | Cloudflare, [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) | Touching accounts, sign-in, tokens, file paths or Internet access |
+
+The exact commit and license of each copy are in [Origin](#origin).
+
+## The skills one by one
+
+Each entry says what the skill does, why Caramel keeps it, and the moment it becomes required. Every `SKILL.md` starts
+with a short **Caramel note** that points back to `CLAUDE.md`.
+
+### Bugs and tests
+
+#### `systematic-debugging`
+
+- **Source:** [obra/superpowers](https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/systematic-debugging) by Jesse Vincent (MIT).
+- **What it does:** forbids proposing a fix before the root cause is found. Four phases: investigate (read the error,
+  reproduce, check recent changes, trace the data back to where it goes wrong), compare with working code, test one
+  hypothesis at a time, then fix. After three failed fixes it stops and questions the design.
+- **Why Caramel keeps it:** most Caramel bugs sit far from where they show: a black screen in the player can come from
+  an MKV header, a segment boundary or a codec setting. Guessing and patching the symptom wastes builds on a slow NAS.
+  The skill also matches `CLAUDE.md` §3 rule 6 (stop after 3 failures on the same problem).
+- **Required:** when looking for the cause of a bug or a failing test, before proposing a fix.
+- **Extra files:** `root-cause-tracing.md`, `defense-in-depth.md`, `condition-based-waiting.md` (+ a TypeScript
+  example) for flaky tests that wait on timers, and `find-polluter.sh` to find which test leaves state behind.
+
+#### `test-driven-development`
+
+- **Source:** [obra/superpowers](https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/test-driven-development) by Jesse Vincent (MIT).
+- **What it does:** red, green, refactor. Write the test, watch it fail for the right reason, write the smallest code
+  that makes it pass, then clean up.
+- **Why Caramel keeps it:** a test that never failed may not test anything. For a bug, the failing test proves the bug
+  is understood, and it stays in the suite so the bug cannot come back silently in a later beta.
+- **Required:** when fixing a bug: first a test that fails, then the fix.
+- **Extra file:** `writing-good-tests.md` (what makes a test useful, which mocks to avoid).
+
+#### `verification-before-completion`
+
+- **Source:** [obra/superpowers](https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/verification-before-completion) by Jesse Vincent (MIT).
+- **What it does:** no "done", "fixed" or "tests pass" without running the command that proves it, in the same turn,
+  and reading its output.
+- **Why Caramel keeps it:** agents report to a person who is often away. A wrong "it works" costs a beta. This skill
+  makes every claim come with its evidence (test output, screenshot, measured value).
+- **Required:** before opening a PR or saying the work is done.
+
+#### `receiving-code-review`
+
+- **Source:** [obra/superpowers](https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/receiving-code-review) by Jesse Vincent (MIT).
+- **What it does:** read the whole comment, restate it, check it against the code, then fix it or push back with a
+  technical reason. No blind changes, no polite agreement without checking.
+- **Why Caramel keeps it:** CodeRabbit and the local review are sometimes wrong, or miss a rule of `CLAUDE.md`. This
+  skill keeps a correct design from being changed just because a bot asked.
+- **Required:** when handling CodeRabbit or review comments.
+
+### Review and pull requests
+
+#### `spec-standards-review`
+
+- **Source:** [mattpocock/skills](https://github.com/mattpocock/skills/tree/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d/skills/engineering) (`code-review`) by Matt Pocock (MIT), renamed and adapted for Caramel.
+- **What it does:** reviews a PR on two separate axes, each in its own sub-agent: **Rules** (does the diff follow
+  `CLAUDE.md`, `REVIEW.md` and the Rust rules, plus classic code smells) and **Ticket** (does it do exactly what the
+  Linear `CAR-n` ticket asked, nothing missing, nothing extra). It puts both reports side by side.
+- **Why Caramel keeps it:** this is the independent local review. It posts `Relu: <sha>` on the PR only when nothing
+  blocks, and the `Relu` check is required before a PR can merge into `alpha`. If something blocks, it posts "changes
+  requested" without the word `Relu`, so the merge stays blocked.
+- **Required:** before every merge into `alpha` (the local `Relu: <sha>` review, see `REVIEW.md`).
+- **Extra file:** `agents/openai.yaml` (display name for other agent tools).
+
+#### `pr`
+
+- **Source:** [mattpocock/skills](https://github.com/mattpocock/skills/tree/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d/skills/engineering/pr) by Matt Pocock (MIT); its Summary section comes from Dex Horthy's `show-me` skill (see `pr/CREDITS.md`).
+- **What it does:** a short PR template: **Summary** (the smallest diagram, tree or sketch that shows the change),
+  **Evidence** (before and after: screenshot, output, test run), **Merge Danger** (one-way or two-way door, blast
+  radius).
+- **Why Caramel keeps it:** every PR reads the same way, for the person, for CodeRabbit and for the reviewer. The
+  Caramel note adds the `Skills:` line at the end of Evidence, which `REVIEW.md` checks.
+- **Required:** when writing a PR body.
+
+#### `writing-for-agents`
+
+- **Source:** [mattpocock/skills](https://github.com/mattpocock/skills/tree/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d/skills/productivity) by Matt Pocock (MIT).
+- **What it does:** how to write a document an agent reads: when it gets loaded, how to word the trigger, what to
+  cut, how to keep every run on the same path.
+- **Why Caramel keeps it:** `CLAUDE.md`, `REVIEW.md` and these skills steer every agent that works on Caramel. A vague
+  or bloated rule gets skipped or applied in the wrong place.
+- **Required:** when editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill.
+- **Extra file:** `SKILL-MECHANICS.md` (skill header, how a skill is invoked).
+
+### Interface
+
+#### `break-ui`
+
+- **Source:** [emilkowalski/skills](https://github.com/emilkowalski/skills/tree/715c1807e08c497cfd1dc4feb450a2a3300ef2a9) by Emil Kowalski (MIT).
+- **What it does:** feeds a screen realistic worst-case data (very long titles, missing posters, 0 or 10,000 items,
+  non-Latin text, emoji, a count of exactly 1), shows it behind a "Demo data / Worst case" toggle, and lists what
+  breaks with a fix for each.
+- **Why Caramel keeps it:** real libraries are messy: long French or Japanese titles, films with no poster or no
+  logo, series with hundreds of episodes. Screens designed with clean demo data break on them. Design critique stays
+  in Kite (`CLAUDE.md` §3 rule 8); this skill only finds what breaks.
+- **Required:** for any visible change (web app `web/`, site `site/`, Mac menu, Windows panel).
+- **Extra file:** `CATALOG.md` (worst-case values by kind of field).
+
+#### `review-animations`
+
+- **Source:** [emilkowalski/skills](https://github.com/emilkowalski/skills/tree/715c1807e08c497cfd1dc4feb450a2a3300ef2a9) by Emil Kowalski (MIT).
+- **What it does:** reviews motion code against ten strict rules (is the motion justified, how often it is seen,
+  easing, under 300 ms, where it starts, can it be interrupted, `transform`/`opacity` only, reduced motion) and
+  flags by default.
+- **Why Caramel keeps it:** Caramel runs on small NAS boxes and TVs and should feel light. A slow or janky transition
+  makes the app feel heavy. It replaces the eight animation skills removed in CAR-261.
+- **Required:** for a PR that adds or changes an animation or transition.
+- **Extra file:** `STANDARDS.md` (curves, duration tables, spring values, accessibility).
+
+### Security
+
+#### `security-audit`
+
+- **Source:** [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill/tree/c1c8a8c1471069fb0e188eeaff69b8e8db6564a8/skills/security-audit) by Cloudflare (MIT).
+- **What it does:** finds flaws that cross a real trust boundary and gives, for each one, the code evidence, a safe
+  way to reproduce it, a priority and the smallest fix. It has a light guidance mode and a full audit mode.
+- **Why Caramel keeps it:** Caramel serves personal files to friends and family, sometimes from the Internet
+  (Tailscale, port forwarding). A path that escapes the library folder, a weak session or a leaked token is a real
+  risk. In Caramel it is used in guidance mode: a focused review of the change, not a full audit.
+- **Required:** for anything touching accounts, sign-in, passwords, sessions or tokens, file paths, or access from
+  the Internet.
+- **Extra files:** one sheet per area (web and auth, client side, desktop and local IPC, supply chain and release,
+  resource exhaustion, data isolation…), `report-schema.json` and two validators (`validate-*.cjs`) for full audits.
+
 ## Origin
 
 Each skill is **pinned to an exact commit** of its repository (latest version on the day of the import, repository not archived).
