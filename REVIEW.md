@@ -3,7 +3,7 @@
 Used by **CodeRabbit** (`.coderabbit.yaml`) and by the independent review agent before any merge into `alpha`. The local review uses the `spec-standards-review` skill (`.claude/skills/`).
 
 ## 1. Performance & resource budget
-- No RAM regression at rest (target **< 30 MB**) and no needless allocations in the hot streaming (`crates/streamer`) or parsing (`crates/probe`) loops.
+- No RAM regression at rest (target **< 30 MB**, measured by the `Performance budget` CI job; a `perf-ok` label needs Zouhair's agreement in the PR body) and no needless allocations in the hot streaming (`crates/streamer`) or parsing (`crates/probe`) loops.
 - No `ffprobe` call added to the scan paths (`crates/probe` / `crates/scanner`).
 - Zero `unsafe` (`unsafe_code = "forbid"` in every crate). The one exception is `crates/caramel-macos-menu`, the FFI bridge to the Swift menu (`unsafe_code = "deny"`, allowed once in `src/lib.rs`): every `unsafe` block there has a `// SAFETY:` comment.
 

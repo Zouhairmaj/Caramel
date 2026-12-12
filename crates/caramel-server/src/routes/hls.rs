@@ -53,7 +53,7 @@ pub struct HlsQuery {
     /// Optional 0-based container stream index of the audio track to remux/transcode.
     #[serde(default)]
     audio_track: Option<u32>,
-    /// Dolby Vision transform mode: `p81`, `cm29`, `hdr10`, or `hdr10plus`.
+    /// Dolby Vision transform mode: `p81`, `cm29`, `hdr10`, `hdr10plus`, or `dv2hdr10plus`.
     #[serde(default)]
     dv: Option<String>,
     /// `1` / `true`: zero out L5 active area crop offsets to prevent grey/tinted letterbox bars.
@@ -502,6 +502,13 @@ pub(crate) async fn resolve_or_open_session_with_file(
             && t.dv_profile.is_none()
     });
 
+    // Dolby Vision with an HDR10 base layer (profile 7 or 8): the only kind that can become
+    // HDR10+ (the session checks the configuration record again).
+    let has_dv_hdr10_base = tracks
+        .iter()
+        .any(|t| t.kind == TrackKind::Video && matches!(t.dv_profile, Some(7 | 8)));
+    let dv_to_hdr10plus = dv_mode == DvHlsMode::DvToHdr10Plus && has_dv_hdr10_base;
+
     let (effective_dv_mode, dv_sanitize, hdr10plus_to_dv81) = match dv_mode {
         DvHlsMode::Auto => {
             if is_dv_p7 {
@@ -530,6 +537,13 @@ pub(crate) async fn resolve_or_open_session_with_file(
             // frames again and stays a plain remux if they carry no HDR10+ statistics.
             if is_hdr10plus {
                 (DvHlsMode::Hdr10PlusToDv, None, true)
+            } else {
+                (DvHlsMode::Auto, None, false)
+            }
+        }
+        DvHlsMode::DvToHdr10Plus => {
+            if dv_to_hdr10plus {
+                (DvHlsMode::DvToHdr10Plus, None, false)
             } else {
                 (DvHlsMode::Auto, None, false)
             }
@@ -565,6 +579,7 @@ pub(crate) async fn resolve_or_open_session_with_file(
         night_mode,
         audio_track,
         hdr10plus_to_dv81,
+        dv_to_hdr10plus,
         dts_core_passthrough: dts_core,
         video_transcode: video_transcode.then(video_transcode_target),
         ..HlsOptions::default()
