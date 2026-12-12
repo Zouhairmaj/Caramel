@@ -29,6 +29,7 @@ export const queryKeys = {
   homeDiscover: ['media', 'home-discover'] as const,
   libraries: ['libraries'] as const,
   metadataSettings: ['settings', 'metadata'] as const,
+  updateSettings: ['settings', 'updates'] as const,
   users: ['users'] as const,
 };
 
@@ -294,10 +295,42 @@ export function useMediaSegments(id: string | undefined, enabled = true) {
   });
 }
 
+/** « Receive Beta Updates » of the desktop app; `available` is false on a NAS. */
+export function useUpdateSettings(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.updateSettings,
+    queryFn: () => caramelApi.getUpdateSettings(),
+    staleTime: 30_000,
+    enabled,
+    // An older server has no such route: nothing to show, nothing to retry.
+    retry: false,
+  });
+}
+
+export function useSetReceiveBetaUpdates() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => caramelApi.setReceiveBetaUpdates(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.updateSettings, data);
+    },
+  });
+}
+
 export function useSetTmdbEnabled() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (enabled: boolean) => caramelApi.setTmdbEnabled(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.metadataSettings, data);
+    },
+  });
+}
+
+export function useSetMetadataLanguage() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (language: string) => caramelApi.setMetadataLanguage(language),
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.metadataSettings, data);
     },
@@ -352,6 +385,21 @@ export function useResetUserPassword() {
     networkMode: 'always',
     mutationFn: ({ id, password }: { id: string; password: string }) =>
       caramelApi.resetUserPassword(id, password),
+  });
+}
+
+export function useFindQuickConnectDevice() {
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (code: string) => caramelApi.findQuickConnectDevice(code),
+  });
+}
+
+export function useApproveQuickConnect() {
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: ({ code, userId }: { code: string; userId?: string }) =>
+      caramelApi.approveQuickConnect(code, userId),
   });
 }
 

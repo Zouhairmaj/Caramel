@@ -88,15 +88,34 @@ pub fn load_or_create_secret(data_dir: &Path) -> CaramelResult<[u8; 32]> {
 
     let secret = generate_secret()?;
     let encoded = URL_SAFE_NO_PAD.encode(secret);
-    fs::write(&secret_path, encoded)?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&secret_path, fs::Permissions::from_mode(0o600));
-    }
+    write_secret_file(&secret_path, encoded.as_bytes())?;
 
     Ok(secret)
+}
+
+/// Writes the session secret so that no other local user can ever open it: the file is
+/// created private (0600) before the first byte lands, through a temporary file renamed
+/// into place. A `chmod` after `fs::write` would leave a window where the default umask
+/// applies, and a reader who opened the file then keeps it.
+fn write_secret_file(path: &Path, contents: &[u8]) -> CaramelResult<()> {
+    use std::io::Write;
+
+    let tmp = path.with_extension("tmp");
+    // A leftover from an interrupted start: `create_new` below must own a fresh file.
+    let _ = fs::remove_file(&tmp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Signed claims embedded in a per-item Jellyfin stream ticket (`MediaSource.ETag` → `?tag=…`).
@@ -110,17 +129,22 @@ pub struct StreamTicketClaims {
 }
 
 /// Sign a short-lived HMAC-SHA256 stream ticket bound to one `(item_id, user, session_epoch)`.
-pub async fn issue_stream_ticket(
+///
+/// `session_epoch` is the epoch of the session that asked for the ticket (see
+/// [`resolve_session`]), never one read again from the database: a request authenticated
+/// just before a password change must not come out with a ticket valid after it.
+pub fn issue_stream_ticket(
     state: &AppState,
     item_id: Uuid,
     user: &User,
+    session_epoch: i64,
 ) -> ApiResult<String> {
-    let (_, epoch) = state
-        .db
-        .get_user_session(user.id)
-        .await?
-        .ok_or_else(|| ApiError::unauthorized("user account no longer exists"))?;
-    Ok(sign_stream_ticket(item_id, user.id, epoch, &state.secret)?)
+    Ok(sign_stream_ticket(
+        item_id,
+        user.id,
+        session_epoch,
+        &state.secret,
+    )?)
 }
 
 /// Pure HMAC-SHA256 signer for per-item stream tickets (domain-separated from session tokens).
@@ -347,6 +371,12 @@ pub fn build_clear_session_cookie() -> HeaderValue {
 /// Resolve the user behind a session token: valid signature, not expired, account still
 /// there, and password not changed since the token was signed.
 pub async fn resolve_session_user(state: &AppState, token: &str) -> ApiResult<User> {
+    Ok(resolve_session(state, token).await?.0)
+}
+
+/// [`resolve_session_user`], with the session epoch the token was checked against. Sign
+/// anything derived from this session (a stream ticket) with that epoch.
+pub async fn resolve_session(state: &AppState, token: &str) -> ApiResult<(User, i64)> {
     let claims = verify_session_token(token, &state.secret)?;
     let (user, epoch) = state
         .db
@@ -356,7 +386,7 @@ pub async fn resolve_session_user(state: &AppState, token: &str) -> ApiResult<Us
     if claims.ep != epoch {
         return Err(ApiError::unauthorized("session ended, sign in again"));
     }
-    Ok(user)
+    Ok((user, epoch))
 }
 
 /// Password checks (Argon2id, about 19 MiB each) allowed to run at the same time.
@@ -544,5 +574,43 @@ mod cookie_tests {
                 .unwrap()
                 .contains("Secure")
         );
+    }
+}
+
+#[cfg(test)]
+mod secret_file_tests {
+    use super::*;
+
+    #[test]
+    fn the_secret_file_is_private_from_its_first_byte_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = load_or_create_secret(dir.path()).unwrap();
+        let path = dir.path().join(SECRET_FILENAME);
+        assert!(path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "mode {mode:o}");
+        }
+        // No temporary file left behind, and the next start reads the same key.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(load_or_create_secret(dir.path()).unwrap(), created);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_temporary_file_never_lends_its_permissions_to_the_secret() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SECRET_FILENAME);
+        let leftover = path.with_extension("tmp");
+        fs::write(&leftover, "stale").unwrap();
+        fs::set_permissions(&leftover, fs::Permissions::from_mode(0o644)).unwrap();
+
+        load_or_create_secret(dir.path()).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "mode {mode:o}");
     }
 }

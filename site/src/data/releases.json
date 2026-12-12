@@ -1,0 +1,1155 @@
+[
+  {
+    "version": "0.4.0-beta.2",
+    "tag": "v0.4.0-beta.2",
+    "prerelease": true,
+    "date": "2026-12-09T22:16:36Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.4.0-beta.2",
+    "title": "Clearer alerts, beta updates on demand, and subtitle files in Infuse",
+    "intro": [
+      "The second 0.4 beta: every alert now looks the same on the Mac, Windows and the web, you choose whether the app receives betas, and the subtitle files next to your films show up in Infuse and Jellyfin apps."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Subtitle files placed next to a film (.srt, .vtt) now appear in Infuse and other Jellyfin apps, and are picked by default like on Jellyfin. Languages remembered per series can now point to one of these files. (#199)",
+          "\"Receive Beta Updates\" switch in Settings > About (admins, Mac and Windows app): turn it on to get betas, off to stay on stable releases. Changing it checks for an update right away. (#198)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "One style for every alert on the Mac menu, the Windows panel and the web app: a framed card with the library name, the folder path, one sentence and the right buttons. Red for errors, amber for warnings, and missing folders grouped in a single card. (#193)",
+          "The app now checks for a new version every 4 hours instead of once a day: a new release shows up within about 4 hours. (#198)",
+          "The Mac menu and the Windows panel no longer show \"Friends & Family\": accounts are managed in Settings. (#197)"
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "items": [
+          "With the switch off on a beta, the app waits for the next stable release: it never goes back to an older version.",
+          ".ass subtitle files next to a film are not offered to Infuse and Jellyfin apps yet."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.4.0-beta.1",
+    "tag": "v0.4.0-beta.1",
+    "prerelease": true,
+    "date": "2026-12-09T17:27:18Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.4.0-beta.1",
+    "title": "A new candy icon everywhere, and one colour per account",
+    "intro": [
+      "The first 0.4 beta: Caramel's new candy icon on the Mac, Windows, Synology, the menu bar and the browser tab, and account avatars you can tell apart at a glance."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "New app icon: the candy drawn for Caramel, on the Mac app (with the macOS 26 look when the system supports it), the Windows app, the Synology package, the menu bar and notification area icons, and the web app's tab and home screen icons. (#195)",
+          "One colour per account: each account's avatar is a solid colour, always the same, with its initial in bold white. It shows in the account menu, the Users & Family list, and \"Now Playing\" in the Mac menu and the Windows panel. (#194)"
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "items": [
+          "The Windows icon has not been tried on a real Windows PC yet.",
+          "The new Mac icon was checked on a recent macOS; older versions (macOS 12 to 25) use the classic icon file, which carries the same candy."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.1",
+    "tag": "v0.3.1",
+    "prerelease": false,
+    "date": "2026-12-09T12:24:41Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.1",
+    "title": "Titles stay put when a disk or share goes away",
+    "intro": [
+      "A fix release: a library scan no longer deletes your titles, and what you watched, when the disk or network share behind a library is unplugged."
+    ],
+    "sections": [
+      {
+        "heading": "Improved",
+        "items": [
+          "The TMDB vote counts shown next to the rating (\"8.2 on TMDB · 29.7K votes\") are fetched when the server starts, so a library scanned before 0.3 gets them without a new scan. (#189)",
+          "The Mac app shows a single progress bar while it updates, and it follows the download instead of jumping to the end. (#186)",
+          "The README lists what Caramel 0.3 does and how to install the Mac app, and its version line now updates by itself with each stable release. (#188, #190)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "A scan that runs while a library's disk or network share is unplugged, or unmounting, no longer deletes its titles and their \"Watched\" status. An empty, missing or unmounted folder deletes nothing: the scan stops with a \"library folder offline\" error. When more than half of a library (at least 5 files) vanishes at once, Caramel waits for a second scan that finds the same files missing before removing anything. (#187)"
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "items": [
+          "If you empty a library's folder on purpose, its titles now stay. To forget them, remove the library in Settings."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.1-beta.1",
+    "tag": "v0.3.1-beta.1",
+    "prerelease": true,
+    "date": "2026-12-09T11:59:43Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.1-beta.1",
+    "title": "Titles stay put when a disk or share goes away",
+    "intro": [
+      "A fix release: a library scan no longer deletes your titles, and what you watched, when the disk or network share behind a library is unplugged."
+    ],
+    "sections": [
+      {
+        "heading": "Improved",
+        "items": [
+          "The TMDB vote counts shown next to the rating (\"8.2 on TMDB · 29.7K votes\") are fetched when the server starts, so a library scanned before 0.3 gets them without a new scan. (#189)",
+          "The Mac app shows a single progress bar while it updates, and it follows the download instead of jumping to the end. (#186)",
+          "The README lists what Caramel 0.3 does and how to install the Mac app, and its version line now updates by itself with each stable release. (#188, #190)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "A scan that runs while a library's disk or network share is unplugged, or unmounting, no longer deletes its titles and their \"Watched\" status. An empty, missing or unmounted folder deletes nothing: the scan stops with a \"library folder offline\" error. When more than half of a library vanishes at once, Caramel waits for a second scan that finds the same files missing before removing anything. (#187)"
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "items": [
+          "If you empty a library's folder on purpose, its titles now stay. To forget them, remove the library in Settings."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.0",
+    "tag": "v0.3.0",
+    "prerelease": false,
+    "date": "2026-12-09T11:09:24Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.0",
+    "title": "Caramel 0.3: a Mac app, every subtitle in the browser, and much lighter on a small NAS",
+    "intro": [
+      "The third stable version of Caramel. It gathers everything tested in the six 0.3 betas: a Mac app in the menu bar that updates itself, Blu-ray and anime subtitles in the web player, videos the browser cannot play converted on the fly, a first launch with nothing to set up, and a server that asks much less of a small NAS."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Caramel.app for Mac (macOS 12 or later, Apple Silicon and Intel): a native menu in the menu bar with the server status, local addresses, what is playing, library scans and Launch at Login. It finds new versions by itself and installs them in one click, and only installs an update signed by Caramel. Install it with one line from caramel.video/install.",
+          "Windows notification area panel in the Windows 11 style, with the same information as the Mac menu.",
+          "The web player shows Blu-ray PGS subtitles and styled ASS/SSA subtitles with the fonts stored in the MKV file.",
+          "Fallback video conversion, without FFmpeg: when the browser cannot play a film's video (DVD MPEG-2, 10-bit H.264, HEVC in Firefox…), Caramel converts it to H.264 on the fly, up to 720p on a computer and 480p on an ARM NAS. AV1 and VP9 films play without conversion.",
+          "First launch in 3 steps over a wall of posters: admin account, then your folders, with a \"Browse…\" button instead of typing paths.",
+          "Posters and summaries with nothing to set up, thanks to a built-in TMDB key, and a switch in Settings to never contact TMDB.",
+          "Languages per series: the audio and subtitle languages you pick in an episode are used for the next ones, per account, in Jellyfin apps. The web player remembers subtitles.",
+          "Films and episodes moved or renamed on the disk keep \"Watched\", their progress and their collections.",
+          "A new look: new logo, icons and orange colour everywhere."
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Much lighter on a small NAS: lists served from memory, files read with far fewer disk calls, scans in batches that leave room for whoever is watching, 4K playback with about half the memory, and subtitles inside MKV files that start in about 2 seconds instead of 16 to 20 on the DS223j.",
+          "Movies, Series and Home stay fast with thousands of titles, and search in Jellyfin apps pages correctly past 200 results.",
+          "Honest ratings: TMDB's own score in stars with its number of votes, instead of made-up Rotten Tomatoes, IMDb and Metacritic badges.",
+          "Series pages show the real quality, sound, size and number of episodes of their files.",
+          "\"Recently Added\" is ordered by when the file arrived on the disk. Categories are on Home, dark title logos are readable, and Back goes to the page you came from."
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "A library scan finishes even if you close the tab, and a scan from the Mac menu fetches posters too.",
+          "\"Who is watching\" shows a play after 3 seconds.",
+          "Quit and Restart from the menu no longer freeze while a film is playing."
+        ]
+      },
+      {
+        "heading": "Security",
+        "items": [
+          "Before the first account exists, creating the admin account and browsing folders only work from the computer running Caramel or your home network, and refuse pages reached through a public domain name.",
+          "Mac app updates must carry Caramel's signature, come from GitHub over HTTPS and have a safe file name."
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "items": [
+          "Your libraries and watch history are kept. The first start updates vote counts and file details in the background.",
+          "The first account cannot be created over Tailscale: do it from your home Wi-Fi.",
+          "The Mac app is not signed by Apple yet: a copy downloaded with a browser is blocked the first time it opens. The install line avoids this.",
+          "The web player still plays a film's default audio track: choosing another one, or a remembered one, only works in Jellyfin apps for now.",
+          "Video conversion is slow on a small ARM NAS such as the DS223j: about 0.7 times real speed at 480p, so it can stutter there.",
+          "The Windows panel has not been tried on a Windows 11 PC yet."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.0-beta.6",
+    "tag": "v0.3.0-beta.6",
+    "prerelease": true,
+    "date": "2026-12-09T10:33:57Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.0-beta.6",
+    "title": "Series remember your languages, moved files keep their history",
+    "intro": [
+      "An episode starts in the audio and subtitle languages you chose last in its series, a film moved or renamed on the disk keeps \"Watched\" and its progress, and 4K playback needs much less memory."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Languages per series: the audio and subtitle languages you pick in an episode are used for the next episodes of that series, per account, in Jellyfin apps (Infuse, Swiftfin, Android TV…). The web player remembers subtitles, and turning them off; it still plays the file's default audio track. Choosing a track by hand, or naming one in the address, always wins. (#178)",
+          "Moved or renamed files keep their history: when a film or an episode moves to another folder or library, or gets a new name, the next scans give it back \"Watched\", where you stopped and its collections. Only a file of the same size and the same length counts. (#173)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Honest ratings: the home page and the film page show TMDB's own score in stars with its number of votes (\"8.2 on TMDB · 29.7K votes\"). The Rotten Tomatoes, IMDb and Metacritic badges, which were not real scores, are gone. Existing libraries get the vote counts at their next scan. (#183)",
+          "4K playback uses much less memory: each video piece is built once, at its exact size, and played-directly files are sent without extra copies. On a test server, the memory peak of a 70 Mbit/s film went from 81 MB to 44 MB. (#175)",
+          "Subtitles inside MKV files start much faster the first time: Caramel goes straight to the subtitle lines using the file's own index instead of reading the whole film (on 5 test files, 859 MB read became 2.3 MB). Files whose index looks incomplete are still read the old way. (#179)",
+          "The Audio & Subtitles menu of the web player stays inside the screen: a long list of tracks scrolls inside it. (#180)",
+          "When a film has the same picture as an MP4 and as an MKV, the MP4 now counts the sound browsers play themselves (MP3, Opus, FLAC), so it is no longer passed over for a version with no playable sound. (#176)",
+          "Preview thumbnails of films removed from your libraries are deleted, at startup and when another film is scrubbed. (#177)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "A library scan started from the web page finishes even if you close or reload the tab: before, the titles after that moment kept their file name and no poster. A scan from the Mac menu now fetches the posters and details too. (#181)",
+          "\"Who is watching\" shows a play after 3 seconds instead of 15 to 20, and an open Mac menu updates its line at once. (#181)",
+          "Infuse and other Jellyfin apps keep the series' remembered audio language when they get the converted stream. (#182)",
+          "A moved file only gets a history back when its size (never 0) and its duration match, so two unrelated files of the same size no longer share one. (#182)"
+        ]
+      },
+      {
+        "heading": "Security",
+        "items": [
+          "Mac app updates are signed: the app now installs an update only if it carries Caramel's signature (made with a key that never leaves the release Mac), comes from GitHub over HTTPS and has a safe file name. A partial download is always deleted. (#182)"
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "items": [
+          "The memory figures were measured on a test server, not yet on a Synology NAS.",
+          "Languages are remembered from this version on: the first episode you watch sets them.",
+          "History is given back by the scan after the move: it shows up once both folders have been scanned."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.0-beta.5",
+    "tag": "v0.3.0-beta.5",
+    "prerelease": true,
+    "date": "2026-12-09T00:44:14Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.0-beta.5",
+    "title": "Faster on a small NAS, and the Mac app updates itself",
+    "intro": [
+      "Pages and TV apps answer from memory while nothing changes, files are read with far fewer disk calls, and the Mac app now finds and installs new versions by itself."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "App updates: the Mac and Windows app looks for a new Caramel at launch, then once a day, and when you click \"Check for Updates…\". On Mac, \"Update\" downloads it, checks it and restarts Caramel in one click. On Windows, the button opens the release page. A beta is offered betas and stables, a stable only stables. The check only reads the public list of releases on GitHub, sends nothing about you, and can be turned off with `CARAMEL_UPDATE_CHECK_DISABLED=1`. (#166)",
+          "TMDB switch: Settings has a \"Get posters and details from TMDB\" switch. Turned off, Caramel never contacts TMDB, not even with its built-in key, and only uses the `.nfo` files and pictures next to your films. `CARAMEL_TMDB_DISABLED=1` turns it off from the very first launch. (#164)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Home, Movies and Series load a much lighter list of titles (about 2.4 MB instead of 11 MB for a big library), kept in memory and served again until the library changes. A browser that already has it gets an empty answer. (#165)",
+          "Infuse and other Jellyfin apps: series, seasons, episodes and genres are shared between the many requests a TV screen makes, instead of being read again for each one. On a test server, a list of series went from 283 ms to 6 ms. (#165)",
+          "Files are read with far fewer disk calls: analysing a film went from about 11,000 system calls to 8, and converting the sound of a film no longer reads its picture. (#169)",
+          "Movies, Series and category pages with thousands of titles open and re-sort faster: the browser only lays out the posters near the screen. Home rows show 24 cards, \"See All\" opens the rest. (#171)",
+          "Search in Infuse and other Jellyfin apps gives the exact number of results and full pages past the first 200. (#172)",
+          "Scans analyse files in folder order, a batch at a time with a few threads, and save each batch before the next: new films show up during a scan, and a scan leaves the processor to whoever is watching something. (#169)",
+          "Whole subtitle tracks (ASS, Blu-ray PGS) are kept on disk after the first time, up to 256 MB, instead of reading the film again each time. (#169)",
+          "\"Recently Added\" is ordered by when the file arrived on the disk, like Jellyfin, not by the scan that found it. A new episode brings its series back to the top. Existing libraries are fixed by their next scan. (#170)",
+          "Mac menu: Launch at Login is the real macOS switch, the status pill stays on one line, and when the server stopped, the reason has its own line. (#168)",
+          "Quit and Restart in the Mac and Windows menus no longer freeze while a film is playing: the server gives open connections 3 seconds, then stops. (#164)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "The server refuses to convert a video it cannot handle (Dolby Vision Profile 5, and above 1080p on a NAS, whose memory is too small), even when the address is typed by hand. (#164)",
+          "A conversion the player gave up on (seek, closed tab) stops instead of making the next one wait. (#164)",
+          "First-time setup refuses a page reached through a public domain name pointed at your NAS (DNS rebinding). (#164)",
+          "\"Retry\" in the menu reads the folders again at once, and \"Settings…\" is greyed out while the server is not running. (#164)",
+          "Blu-ray subtitles the server refuses say so at once instead of failing silently. (#164)"
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "items": [
+          "These speed-ups were measured on a test server, not yet on a Synology NAS.",
+          "The first time a subtitle track is used, the whole film is still read once to extract it.",
+          "Updates from the app start with this version: a Mac on beta.4 or older still updates with the install script once.",
+          "The Mac app is still not signed by Apple. The Windows panel has not been tried on a Windows 11 PC yet."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.0-beta.4",
+    "tag": "v0.3.0-beta.4",
+    "prerelease": true,
+    "date": "2026-12-08T21:45:41Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.0-beta.4",
+    "title": "A native Mac menu and a Windows 11 panel",
+    "intro": [
+      "The Caramel icon in the menu bar now opens a real macOS menu, and the Windows panel takes on the look of Windows 11."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Native Mac menu: clicking the Caramel icon opens a real macOS menu, with its glass, keyboard navigation and Scan submenu. It shows the server status with a \"Live\" dot (green, orange or red), the local addresses with a copy button, what is playing with its progress, the first-setup welcome and alerts (server offline, folder not found). Launch at Login is now a switch. (#159)",
+          "Windows 11 panel: the notification area panel uses the Windows 11 translucent background, rounded corners and shadow, Segoe UI Variable, icons in front of every action, a Windows 11 switch for \"Start with Windows\", and alerts shown as Windows info bars. Where the translucent background is not available (Windows 10), the panel is plain dark grey. (#160)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "\"Running\" is now \"Live\" everywhere: Mac menu, Windows panel and the icon tooltip. (#159, #160)",
+          "\"On This Network\" shows your home network address even when a VPN such as Tailscale holds the default route. (#159)",
+          "Categories are back on Home, as one row that scrolls sideways before New Movies, and no longer repeat on the Movies and Series pages. (#163)",
+          "The poster wall of the first launch fills in on its own when TMDB is slow the first time, instead of needing a page reload, and gains a fifth column so wide screens have no empty corner."
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "The Windows build of the menu compiles again. (#160)"
+        ]
+      },
+      {
+        "heading": "Good to know",
+        "items": [
+          "The Mac app now needs macOS 12 (Monterey) or later. The install script stops with a clear message on older Macs.",
+          "The Mac app is still not signed by Apple: a copy downloaded with a browser is blocked the first time it opens.",
+          "The Windows panel was checked on a Windows Server 2025 machine on GitHub, not yet on a Windows 11 PC.",
+          "Remote access and update checks are not in the menu yet. \"Check for Updates\" opens the releases page."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.0-beta.3",
+    "tag": "v0.3.0-beta.3",
+    "prerelease": true,
+    "date": "2026-12-08T18:16:10Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.0-beta.3",
+    "title": "Caramel on the Mac, a new first launch, and posters with nothing to set up",
+    "intro": [
+      "Caramel now runs as a Mac app in the menu bar, the first launch walks you through setup over a wall of posters, posters and summaries arrive without a TMDB key, and you can pick your library folders instead of typing their paths."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Caramel.app for Mac (Apple Silicon and Intel): it lives in the menu bar, with no Dock icon, and keeps its data in your Library folder. Each release now also ships a Mac zip next to the Synology packages. The app is not signed by Apple yet, so a copy downloaded with a browser is blocked the first time it opens. (#143)",
+          "Menu bar panel, on Mac and Windows: server status with a colored pill, local address with a copy button, what is playing, library scans, Show Logs, Launch at Login, Restart and Quit. If the server cannot start (port in use, no access to the data folder), Caramel stays in the menu bar and says why. (#147, #155)",
+          "New first launch in 3 steps: a slowly scrolling wall of posters, then the admin account, then your folders with the number of videos in each, and a live scan progress before Home opens. (#149)",
+          "Posters and summaries with nothing to set up: Caramel builds come with a built-in TMDB key, like Jellyfin. Your own key in Settings is still used first if you add one. (#146)",
+          "\"Browse…\" button to pick library folders. On the computer running Caramel it opens the Finder or File Explorer, elsewhere it lists the server's folders, for the admin only. (#144, #145)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Dark title logos are now readable on the Home banner: a dark, single-color logo is drawn in white, and colored logos stay as they are. (#141)",
+          "Categories moved to the bottom of Collections, in a grid that wraps instead of scrolling sideways. Movies, Series and Collections now use the full width of the screen. (#142)",
+          "The category page has its gradient back and shows five posters on wide screens. (#148)",
+          "\"Release Date\" sorting groups titles by the year shown on the card, and Jellyfin apps sort by the same date they display. (#151)",
+          "During a TMDB outage, a scan no longer waits for TMDB on every title without a release date; it tries again on the next scan. (#156)",
+          "The top menu is always centered, whether the logo or Back is shown, and moves to a second line on phones. (#157)",
+          "Fields filled in by the browser keep the dark theme instead of turning light blue. (#140)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.0-beta.2",
+    "tag": "v0.3.0-beta.2",
+    "prerelease": true,
+    "date": "2026-12-08T12:40:47Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.0-beta.2",
+    "title": "Videos the browser can't play now play, AV1 and VP9 films, and a new look",
+    "intro": [
+      "When the browser can't read a film's video, Caramel now converts it on the fly, without FFmpeg. AV1 and VP9 films play without conversion, the Back button goes where you expect, and Caramel has a new look."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Fallback video conversion: when the browser can't play a film's video (DVD MPEG-2, 10-bit H.264, HEVC in Firefox, AV1 or VP9 on older devices), the web player asks Caramel to convert it to H.264 on the fly, still without FFmpeg. It is capped at 720p on a computer or an Intel NAS, and at 480p on an ARM NAS such as the DS223j, which does not convert 4K films. Only one piece of video is converted at a time, and films your browser can play are never converted. (#137)",
+          "AV1 and VP9 films in MKV and MP4 play in the web player without conversion. When a device really can't play a video, the player now says so instead of staying black. (#135)",
+          "A new look: new logo and icons in the web app, the menu bar, Synology Package Center and the browser tab, and a new README banner. (#138)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Back goes up to the page you came from: film page → player → Back → film page → Back now returns to the list instead of restarting the film. Escape in the player goes back to the film page, and the Back button looks the same everywhere. (#136)",
+          "\"TV Shows\" is now called \"Series\" everywhere in the web app. (#136)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.3.0-beta.1",
+    "tag": "v0.3.0-beta.1",
+    "prerelease": true,
+    "date": "2026-12-08T10:22:32Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.3.0-beta.1",
+    "title": "Blu-ray and styled anime subtitles in the browser, and accurate series pages",
+    "intro": [
+      "The web player now shows Blu-ray image subtitles and styled ASS subtitles with their own fonts, and series pages describe the real files of their episodes."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "The web player shows Blu-ray PGS subtitles and styled ASS/SSA subtitles (colours, positions, signs), using the fonts stored in the MKV file. The video is not re-encoded, and the ±0.5 s subtitle delay works with them too. If the browser cannot draw ASS subtitles, the player falls back to plain text. (#132)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "The README now only lists what Caramel really does, with a \"Not there yet\" section, and no longer promises a fixed memory figure. (#131)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "A series page now shows the quality, sound and subtitles of its best episode file, the range of resolutions when episodes differ (for example 1080p–4K), the total size of its files and the real number of seasons and episodes. It used to show default values such as 1080p, AAC 2.0 and 0.0 GB. Each episode also shows its own resolution and length. (#130, #133)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0",
+    "tag": "v0.2.0",
+    "prerelease": false,
+    "date": "2026-12-08T01:23:17Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0",
+    "title": "Caramel 0.2: accounts for the family, a home page for each of them, and sound that plays everywhere",
+    "intro": [
+      "The second stable version of Caramel. It gathers everything tested in the ten 0.2 betas: accounts for friends and family, browsing by genre, Skip Intro, previews on the progress bar, and Dolby, DTS and TrueHD sound that plays in the browser and on more TVs."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Accounts for friends and family: admins add them in Settings › Users & Family. Each account has its own Continue Watching, positions and watched badges, in the web app and in Jellyfin apps, and everyone can change their own password.",
+          "A home banner chosen for each account that changes every day: what you are watching, the latest addition, picks from your favourite genres and one title at random.",
+          "Categories: browse by genre and by theme (Samurai, Superheroes, True Story, Space…) from the home page, Movies and TV Shows, each card with its own poster.",
+          "Skip Intro, Recap and Credits in the web player and in Jellyfin apps that support it, from the file's chapters, and from TheIntroDB if an admin turns it on.",
+          "Hover the progress bar of the web player to see a preview of the film at that point.",
+          "Subtitle files (.srt, .vtt) stored next to a film show up in the web player.",
+          "Night Mode: an extra stereo audio track with clearer voices and loud scenes evened out, for Dolby, DTS, TrueHD, AAC and most other sound formats.",
+          "DTS, DTS-HD MA, DTS:X, TrueHD and Atmos films play with sound in the web player, and on Apple TV and smart TVs that cannot play them directly.",
+          "Dolby Atmos and HDR10+ badges on film pages. HDR10+ films play as Dolby Vision on screens that only support Dolby Vision, and Dolby Vision films play as clean HDR10 on screens without it.",
+          "Jellyfin apps see Caramel as a Jellyfin 12.4 server, while Infuse and older apps keep working as before."
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Safer sign-in: your library always requires an account, and repeated wrong passwords pause sign-in for a while.",
+          "Faster on the NAS: grouped database queries, compressed web pages, faster image resizing, the disk woken up before playback, and a read-ahead buffer for 4K.",
+          "Search covers your whole library instead of the first 100 titles."
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Episodes of a series play with their own audio and subtitle tracks in the web player.",
+          "Dolby Vision Profile 7 films no longer restart in a loop in Jellyfin for Android TV, and no longer show tinted bars."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.10",
+    "tag": "v0.2.0-beta.10",
+    "prerelease": true,
+    "date": "2026-12-08T01:12:37Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.10",
+    "title": "Newer Jellyfin apps, Night Mode for every sound, and Skip Intro without going online",
+    "intro": [
+      "Caramel now talks to Jellyfin apps like a Jellyfin 12.4 server, Night Mode and DTS/TrueHD reach Apple TV and smart TVs, and TheIntroDB is only asked when you turn it on."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Jellyfin apps now see Caramel as a Jellyfin 12.4 server. Recent apps such as Streamyfin can filter your library by audio and subtitle language. Infuse and older apps keep working as before. (#124)",
+          "Night Mode now works with AAC sound in 5.1 and 7.1, not just stereo. (#127)",
+          "Apple TV, Safari, Samsung, LG and Roku apps that cannot play Opus now receive Night Mode and converted DTS/TrueHD sound as AAC, so they are no longer silent. (#127)",
+          "Films with DTS or TrueHD sound in an MP4 file are no longer silent in the web player. (#125)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Skip Intro: TheIntroDB is now off by default. Caramel uses the file's chapters, and only asks TheIntroDB when an admin turns it on in Settings › Playback. When the chapters already mark both the intro and the credits, it does not ask at all. (#125)",
+          "Progress bar previews use less of the NAS: one preview is made at a time, and the preview cache is capped at 256 MB, oldest films first. (#125)",
+          "In the web player, the preview image no longer reloads at every step while you drag along the progress bar, and seeking back into a recap after an intro no longer skips it again. (#125)",
+          "The navigation buttons at the top of the web app have a stronger frosted-glass blur, which also works in Safari. (#126)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.9",
+    "tag": "v0.2.0-beta.9",
+    "prerelease": true,
+    "date": "2026-12-07T23:49:57Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.9",
+    "title": "A home page picked for each account, and a different poster on every category",
+    "intro": [
+      "The big banner at the top of the home page now changes every day and follows what each person watches, and category cards no longer repeat the same poster."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "The banner at the top of the home page is now chosen for each account and changes every day: what you are watching, the latest addition you have not seen, picks from the genres you watch most, and one title at random. It never shows two titles from the same main genre, and stays the same for the whole day. A new account with no history gets the best-rated titles it has not seen. (#122)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Each category card now shows its own poster: the same film no longer appears on several cards. (#121)",
+          "The film logo in the home banner is bigger, and the \"Movie · year · length\" line above it is gone. (#122)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.8",
+    "tag": "v0.2.0-beta.8",
+    "prerelease": true,
+    "date": "2026-12-07T22:38:11Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.8",
+    "title": "Skip Intro, DTS and TrueHD in the browser, and previews on the progress bar",
+    "intro": [
+      "Skip intros and credits, hear DTS and TrueHD films in the web player, see a frame when you hover the progress bar, and use subtitle files stored next to your films."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Skip Intro, Recap, Credits and Preview: a button appears at the right moment in the web player, and Jellyfin apps that read media segments show it too. Caramel uses the file's chapters, then TheIntroDB, a free service that only receives the TMDB id (plus season and episode numbers for a series). Admins can turn TheIntroDB off in Settings › Playback. \"Automatically skip intros\" now works and is remembered. (#117)",
+          "Films whose only sound is DTS, DTS-HD MA, DTS:X, TrueHD or TrueHD Atmos are no longer silent in the web player: the sound is converted to 5.1 on the fly. (#115)",
+          "Hover the progress bar in the web player to see a preview of the film at that point. (#118)",
+          "Subtitle files (.srt, .vtt) stored next to a film or in a Subs folder show up in the web player, with their language and \"forced\" flag read from the file name. (#116)",
+          "Categories now include themes such as Samurai, Superheroes, True Story, Space, Dystopia and Anime. (#114)",
+          "Caramel's server can now read Blu-ray PGS subtitles, raw ASS subtitles and the fonts embedded in MKV files. Showing them in the web player and in apps comes in a later version. (#113)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Series are sorted into the right genres: a show tagged \"Sci-Fi & Fantasy\" or \"Action & Adventure\" by TMDB now keeps only the half that fits, so The Boys is no longer under Fantasy. (#114)",
+          "Night Mode now also works with AAC (stereo), FLAC, MP3, Vorbis, PCM and Opus sound, not just Dolby Digital. (#112)",
+          "Posters and backdrops are resized faster on the NAS. (#111)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.7",
+    "tag": "v0.2.0-beta.7",
+    "prerelease": true,
+    "date": "2026-12-07T20:18:59Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.7",
+    "title": "Night Mode audio, DTS on more devices and cleaner Dolby Vision",
+    "intro": [
+      "Watch late at night without waking the house, play DTS-HD and DTS:X films on devices that only know plain DTS, and get a clean picture on HDR10 screens."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Night Mode: films and shows with Dolby Digital or Dolby Digital Plus sound get an extra audio track, named after its language code, for example \"ENG — Mode Nuit (2.0)\". It mixes down to stereo, makes voices clearer and evens out loud scenes. Pick it like any other audio track; the picture is not touched. (#108)",
+          "DTS-HD MA and DTS:X films now play on devices that support plain DTS but not DTS-HD: Caramel sends them the 5.1 DTS core of the track instead. Devices that handle DTS-HD keep the full track. (#107)",
+          "Dolby Vision films with an HDR10 base play as clean HDR10 on screens that support HDR10 but not Dolby Vision. (#105)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Opening a film or episode page wakes the NAS disk in advance, so playback starts sooner when the disk was asleep. (#106)",
+          "MKV files added or changed from now on open and seek faster, because Caramel remembers where each part of the file is. (#106)",
+          "Smoother playback of high-bitrate 4K films thanks to a small read-ahead buffer. (#106)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Converting Dolby Vision Profile 7 to 8.1 no longer leaves grey or tinted bars above and below the picture. (#105)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.6",
+    "tag": "v0.2.0-beta.6",
+    "prerelease": true,
+    "date": "2026-12-07T18:07:44Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.6",
+    "title": "Browse by genre, Dolby Atmos badges and HDR10+ on Dolby Vision screens",
+    "intro": [
+      "Find films and shows by genre, see which ones have Dolby Atmos or HDR10+, and play HDR10+ films on screens that only know Dolby Vision."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Categories: browse your films and shows by genre from the home page, from the bottom of Movies and TV Shows, and on a page per genre with All / Movies / TV Shows / Unwatched tabs and sorting. Genres also appear in Infuse and other Jellyfin apps. (#99)",
+          "Films with Dolby Atmos or HDR10+ now show it on their page and in Jellyfin apps, and Atmos is kept when Caramel streams over HLS. (#101)",
+          "HDR10+ films play as Dolby Vision 8.1 on devices that accept Dolby Vision but not HDR10+. The picture is never re-encoded; every other device keeps playing the file directly. (#102)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Posters and category cards have smooth squircle corners. (#99)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Dolby Vision Profile 7 films no longer restart in a loop in Jellyfin for Android TV. (#98)",
+          "The web player plays the episode you picked, with its own audio and subtitle tracks, and saves your position on that episode instead of the show. (#100)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.5",
+    "tag": "v0.2.0-beta.5",
+    "prerelease": true,
+    "date": "2026-12-07T16:15:50Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.5",
+    "title": "Dolby Vision Profile 7 playback in Jellyfin apps",
+    "intro": [
+      "Jellyfin apps can now play Dolby Vision Profile 7 movies that they couldn't handle before, and several compatibility issues with Jellyfin apps are fixed."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Dolby Vision Profile 7 MKV files now play in Jellyfin apps that don't support them: Caramel automatically converts them on the fly to Dolby Vision Profile 8.1 over HLS, without re-encoding the video."
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Jellyfin apps work more reliably with Caramel: direct streaming works, A–Z and year filters return the right results, and connecting to a server reached over HTTPS no longer fails."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.4",
+    "tag": "v0.2.0-beta.4",
+    "prerelease": true,
+    "date": "2026-12-07T15:20:11Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.4",
+    "title": "Fixes for Jellyfin apps and episode menus",
+    "intro": [
+      "This beta fixes playback in the Jellyfin Android TV and Wholphin apps, and stops the episode actions menu from being cut off."
+    ],
+    "sections": [
+      {
+        "heading": "Fixed",
+        "items": [
+          "Videos now play correctly in the Jellyfin Android TV and Wholphin apps when connected to Caramel.",
+          "The episode actions menu is now fully visible instead of being cut off inside horizontal episode rows."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.3",
+    "tag": "v0.2.0-beta.3",
+    "prerelease": true,
+    "date": "2026-12-07T14:23:54Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.3",
+    "title": "Faster browsing, scans and full-size libraries",
+    "intro": [
+      "This beta focuses on speed. The web interface, library pages and scans are noticeably quicker, and large libraries now show every title."
+    ],
+    "sections": [
+      {
+        "heading": "Improved",
+        "items": [
+          "Library pages and Jellyfin-compatible apps load faster, especially with large collections.",
+          "The web interface opens faster and uses less bandwidth, which helps on slow or remote connections.",
+          "Subtitles embedded in MKV files appear faster when you switch to them or come back to a video.",
+          "Library scans are quicker, especially for series with many episodes, and the server stays responsive while it processes artwork.",
+          "Search and library updates are faster."
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Libraries with more than 100 titles now show the full catalog instead of stopping at 100.",
+          "The player now keeps your chosen audio and subtitle tracks when your watch progress is saved."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.2",
+    "tag": "v0.2.0-beta.2",
+    "prerelease": true,
+    "date": "2026-12-07T13:54:46Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.2",
+    "title": "Safer sign-in, ready to open Caramel to your friends",
+    "intro": [
+      "Sign-in is hardened so Caramel can be reached from outside your home without putting your NAS at risk."
+    ],
+    "sections": [
+      {
+        "heading": "Fixed",
+        "items": [
+          "A flood of sign-in attempts with random names can no longer use up the NAS memory: Caramel checks at most 4 passwords at the same time and asks the others to try again a moment later. (#82)",
+          "Changing a password while someone is signing in with the old one no longer leaves them a valid session. (#82)",
+          "Very long usernames sent to the sign-in page no longer take up memory. (#82)",
+          "Sign-in protection now recognises home-network addresses correctly when Caramel listens on IPv6 as well. (#82)",
+          "In Settings › Users & Family, the add and edit dialogs keep the keyboard focus, close with Escape and work with screen readers. (#82)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.2.0-beta.1",
+    "tag": "v0.2.0-beta.1",
+    "prerelease": true,
+    "date": "2026-12-07T13:29:42Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.2.0-beta.1",
+    "title": "Accounts for friends and family, and sign-in required everywhere",
+    "intro": [
+      "Give each person their own account, with their own history, and get Caramel ready to be reached from outside your home."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Admins can add accounts for friends and family in Settings › Users & Family: name, username, password and role (Member or Admin), then change a password or remove an account later. (#78)",
+          "Each account keeps its own Continue Watching, resume positions and watched badges, in the web app and in Infuse or other Jellyfin apps. (#78)",
+          "Everyone can change their own password in Settings › Account. Members only see the settings that concern them. (#78)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Your library, streams and artwork now always require a signed-in account, and only admins can change libraries and metadata settings. (#78)",
+          "Changing a password signs out every other session of that account, and a removed account is signed out at once. (#78)",
+          "After 5 wrong passwords in 15 minutes, sign-in is paused with a clear message, in the web app and in Jellyfin apps. On your home network the owner is never locked out. (#78)",
+          "The sign-in screen no longer shows the admin's name. (#78)",
+          "On the home page, each Collections card is exactly as wide as two posters and the row scrolls like the others, instead of stretching across the screen. (#79)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
+    "tag": "v0.1.0",
+    "prerelease": false,
+    "date": "2026-12-07T12:26:46Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0",
+    "title": "Caramel 0.1: your movies and shows, from your NAS to every screen",
+    "intro": [
+      "The first stable version of Caramel: a light media server that scans your library, plays your files as they are, and works with Infuse and other Jellyfin apps. It gathers everything tested in the thirteen betas."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Add your movie and show folders: Caramel scans them quickly, recognizes titles, seasons and episodes from file names, and notices files you add, rename or delete. It reads MKV and MP4 details (resolution, codecs, audio and subtitle tracks, HDR) on its own, with no extra software.",
+          "Titles, descriptions, posters, title logos, cast photos and episode images come from your local .nfo files first, then from TMDB, cached on your server.",
+          "A cinema-style web app: a home banner that skips what you have already seen, Continue Watching, a Discover row of your best rated unwatched titles, collections, sorting by release date, fast search, and a \"watched\" badge on posters.",
+          "Direct Play streams files exactly as they are. MKV files play in the browser over HLS without re-encoding, Dolby Vision Profile 7 is converted on the fly to Profile 8.1, and Dolby Digital (Plus) sound is converted so it plays in Chrome, in 5.1.",
+          "The web player shows text subtitles named by language, saves your position every 15 seconds, and resumes where you stopped.",
+          "Infuse, Swiftfin and other Jellyfin apps can sign in, browse your library and play your files directly. Caramel answers them like a real Jellyfin 10.11 server, and watched status and positions are shared with the web app.",
+          "A native Synology DSM 7 package, with updates in Package Center from caramel.video/synology. On the NAS, Caramel keeps its own log file, which admins can read from Caramel.",
+          "User accounts with password sign-in, and no data sent anywhere: Caramel has zero telemetry."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.13",
+    "tag": "v0.1.0-beta.13",
+    "prerelease": true,
+    "date": "2026-12-07T10:10:58Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.13",
+    "title": "A home page that suggests what you haven't seen, and no more duplicate movies",
+    "intro": [
+      "The big banner and a new Discover row now skip titles you have already watched, and a movie renamed by TMDB no longer shows up twice."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "The big banner at the top of the home page no longer shows movies you have finished or shows whose episodes you have all watched. Titles you are in the middle of still come first. (#71)",
+          "\"Recently Added\" becomes \"Discover\": movies and shows mixed together, chosen from your whole library, best rated first, without the ones you have seen. It updates as soon as you mark a title watched or unwatched. \"New Movies\" and \"New TV Shows\" stay sorted by date added. (#71, #72)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "A movie or show that TMDB renamed (for example \"Avatar Fire And Ash\" becoming \"Avatar: Fire and Ash\") no longer appears twice after a new scan, and the empty duplicate left by earlier versions is removed at the next scan. (#73)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.12",
+    "tag": "v0.1.0-beta.12",
+    "prerelease": true,
+    "date": "2026-12-06T19:34:09Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.12",
+    "title": "A \"watched\" badge on posters, and Continue Watching keeps your place",
+    "intro": [
+      "Posters show a check mark once you have seen a title, and a movie stopped in Infuse now shows up in Continue Watching."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "A black circle with a white check mark appears on the poster of every movie or episode you have watched, and on a show once all its episodes are watched. Titles marked as watched from Infuse count too. (#67)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Starting a movie no longer erases the position you stopped at, so a title stopped in Infuse now appears in Continue Watching. As on Jellyfin, a title stopped in its first 5% is not kept. (#68)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.11",
+    "tag": "v0.1.0-beta.11",
+    "prerelease": true,
+    "date": "2026-12-06T18:10:23Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.11",
+    "title": "Infuse gets past sign-in, and the log can be read from Caramel",
+    "intro": [
+      "Infuse on Apple TV no longer stops with \"An error occurred\" right after signing in. Admins can also read Caramel's log without opening DSM."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Admins can read the end of Caramel's log file from Caramel itself, without logging in to DSM. (#64)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Infuse no longer shows \"An error occurred\" after signing in: Caramel now answers its request for library grouping options, as a real Jellyfin server does. (#64)",
+          "Jellyfin apps get an empty answer instead of \"not found\" for pages Caramel has no content for yet, such as Live TV, trailers or years, checked against a real Jellyfin 10.11 server. (#64)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.10",
+    "tag": "v0.1.0-beta.10",
+    "prerelease": true,
+    "date": "2026-12-06T16:49:50Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.10",
+    "title": "Subtitles in the web player, a closer match to Jellyfin, a log file on the NAS",
+    "intro": [
+      "Text subtitles now show in the web player. Caramel answers Jellyfin apps the way a real Jellyfin server does, and on a Synology it keeps a log file you can read when something goes wrong."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Text subtitles (SRT, ASS/SSA, WebVTT and MP4 subtitles) are shown in the web player, and the sync buttons shift them. Picture subtitles (PGS, VobSub) are marked as not shown in the browser. (#56)",
+          "On a Synology NAS, Caramel writes its own log file, capped at 10 MB with two older copies kept. It records each request and each playback start, so you can see what an app asked for. (#59)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Jellyfin apps get the same answers as from a real Jellyfin 10.11 server, checked call by call against one: more of the pages they ask for are available, and an unknown request gets a clear \"not found\" instead of a web page. (#60)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.9",
+    "tag": "v0.1.0-beta.9",
+    "prerelease": true,
+    "date": "2026-12-06T15:32:08Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.9",
+    "title": "Resume where you stopped, Dolby MP4 sound in Chrome, Infuse sign-in",
+    "intro": [
+      "Resume now starts the movie where you left it. MP4 files with Dolby sound play with sound in Chrome, and Infuse can sign in to Caramel again."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Movies and TV Shows can be sorted by release date, newest first, using the real release day instead of only the year. (#51)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "Subtitle tracks are named by their language, such as \"English\" or \"Français\", with \"Forced\" when it applies, instead of a technical codec name. (#52)",
+          "Automatic collections are only shown once your library holds at least two films from them. (#53)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Resume starts at the saved position, and your position is saved every 15 seconds, on pause and when you leave the player. (#52)",
+          "MP4 files with Dolby Digital or Dolby Digital Plus sound now play with sound in Chrome. (#52)",
+          "The \"Skip Intro\" button no longer appears at the wrong moment. (#52)",
+          "Infuse no longer reports a wrong username or password when signing in to Caramel. (#54)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.8",
+    "tag": "v0.1.0-beta.8",
+    "prerelease": true,
+    "date": "2026-12-06T14:30:53Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.8",
+    "title": "Seeking works again, and Mark as watched is saved",
+    "intro": [
+      "Clicking on the timeline now jumps to that moment instead of restarting the movie. Mark as watched and Mark as unwatched are now saved on your server."
+    ],
+    "sections": [
+      {
+        "heading": "Improved",
+        "items": [
+          "When Dolby sound is converted for your browser, the player now says \"Audio → Opus\" instead of \"Direct Play\". (#48)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Clicking on the timeline no longer restarts the movie from the beginning. (#48)",
+          "The movie tagline no longer appears over the video as if it were a frozen subtitle. (#48)",
+          "Mark as watched and Mark as unwatched are now saved on the server, for a movie, a whole series, a season or one episode, and stay after a reload. (#47)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.7",
+    "tag": "v0.1.0-beta.7",
+    "prerelease": true,
+    "date": "2026-12-06T13:39:19Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.7",
+    "title": "Dolby sound in Chrome, actor photos and episode images",
+    "intro": [
+      "Movies with Dolby Digital sound now play with sound in Chrome, and 5.1 tracks stay in 5.1. Movie pages show the cast with their photos, and each episode gets its own image."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Movie pages show the cast in a scrolling row with each actor's photo. (#40)",
+          "Each episode shows its own image, from a local thumbnail next to the file or from TMDB, instead of the series backdrop. (#42)"
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "The movie page title block is centred in the header. (#40)",
+          "Title logos in the home carousel are bigger. (#41)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Movies with Dolby Digital (AC-3) or Dolby Digital Plus (E-AC-3) sound now play with sound in Chrome. (#39)",
+          "5.1 Dolby tracks are no longer shown as stereo when streamed. (#39)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.6",
+    "tag": "v0.1.0-beta.6",
+    "prerelease": true,
+    "date": "2026-12-06T12:44:31Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.6",
+    "title": "Infuse and Swiftfin support, new home carousel",
+    "intro": [
+      "You can now browse and play your Caramel library from Jellyfin apps such as Infuse and Swiftfin. The home screen shows a carousel of five titles, and movie pages open again."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Jellyfin apps such as Infuse and Swiftfin can connect to Caramel, browse your library and play your files directly. (#32)",
+          "The top of the home screen now rotates through five titles: what you are watching first, then your latest additions. (#33)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Opening a movie page with cast and crew information no longer shows an error. (#34)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.5",
+    "tag": "v0.1.0-beta.5",
+    "prerelease": true,
+    "date": "2026-12-06T12:12:53Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.5",
+    "title": "Sign-in screen and smoother HEVC playback",
+    "intro": [
+      "This beta adds a sign-in screen to the web app, plays HEVC streams without glitches, and picks the version of a movie you can actually hear. Caramel now also appears in Synology Package Center."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "The web app now has a sign-in screen and a sign-out button, and saving your TMDB key no longer fails. (#28)"
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "HEVC movies streamed as HLS no longer show glitches between segments. (#27)",
+          "When a movie has several versions, Caramel plays the one whose video and sound can be streamed, for example an MP4 with AAC sound instead of an MKV with DTS that would play silent. (#27, #31)",
+          "After your session expires or you sign in with another account, data from the previous account is no longer shown. (#31)",
+          "The Collections screen only shows the collections that exist on your server, and an unknown collection link now says so. (#30)",
+          "Caramel now appears in Synology DSM Package Center. (#26)"
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.4",
+    "tag": "v0.1.0-beta.4",
+    "prerelease": true,
+    "date": "2026-12-05T12:21:30Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.4",
+    "title": "Title logos from TMDB and a cleaner Web UI",
+    "intro": [
+      "Movies and shows can now display their official title logo, fetched from TMDB, and the Web interface has been polished. Installing on Synology through Package Center is also more reliable."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Movies and shows now display their official title logo from TMDB in the Web interface."
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "The Web interface has been visually polished."
+        ]
+      },
+      {
+        "heading": "Fixed",
+        "items": [
+          "Caramel now appears and installs correctly from Synology DSM 7 Package Center."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.3",
+    "tag": "v0.1.0-beta.3",
+    "prerelease": true,
+    "date": "2026-12-05T11:04:13Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.3",
+    "title": "Synology package, TMDB metadata and a redesigned web app",
+    "intro": [
+      "Caramel now installs natively on Synology DSM 7 through Package Center, fills your library with TMDB posters and details, and plays MKV files directly in the browser. The web app has also been fully redesigned."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Install Caramel as a native Synology DSM 7 package, and get updates in Package Center by adding caramel.video/synology as a package source.",
+          "Your library now pulls titles, descriptions, posters and artwork from TMDB, and you can set up TMDB in the settings.",
+          "MKV files now play in the browser over HLS, with no full transcode."
+        ]
+      },
+      {
+        "heading": "Improved",
+        "items": [
+          "The web app has a complete redesign, with a cleaner and more consistent interface across all screens."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.2",
+    "tag": "v0.1.0-beta.2",
+    "prerelease": true,
+    "date": "2026-12-04T22:47:18Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.2",
+    "title": "Instant MKV playback, Dolby Vision, metadata, menu bar",
+    "intro": [
+      "This beta lets you play MKV files directly in the browser and on Apple devices without re-encoding, makes Dolby Vision Profile 7 files playable, enriches your library with posters and details, and adds a menu bar mode on macOS."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "MKV files now play directly as HLS streams in the browser and on Apple TV, converted on the fly with no re-encoding and no loss of quality.",
+          "Dolby Vision Profile 7 files (common on UHD Blu-ray rips) are converted on the fly to Profile 8.1, so they play on devices that don't support Profile 7.",
+          "Your library now shows titles, descriptions and artwork, read from your local .nfo files first and completed from TMDB, with images cached locally for faster browsing.",
+          "Caramel can run from the macOS menu bar or the system tray, so the server stays out of your way while it runs."
+        ]
+      }
+    ]
+  },
+  {
+    "version": "0.1.0-beta.1",
+    "tag": "v0.1.0-beta.1",
+    "prerelease": true,
+    "date": "2026-12-04T22:00:05Z",
+    "url": "https://github.com/Zouhairmaj/caramel/releases/tag/v0.1.0-beta.1",
+    "title": "First beta: scan, browse and play your library",
+    "intro": [
+      "Caramel's first public beta brings the essentials of a self-hosted media server in a single standalone app: it scans your movie and show folders, organizes them, and plays them in your browser with no conversion."
+    ],
+    "sections": [
+      {
+        "heading": "New",
+        "items": [
+          "Add your movie and show folders and Caramel scans them quickly, picks up only what changed on later scans, and automatically notices files you add, rename or delete.",
+          "Titles, years, seasons and episodes are recognized straight from your file names.",
+          "Caramel reads the details of your MKV and MP4 files (resolution, codecs, audio and subtitle tracks, HDR) on its own, with no extra software to install.",
+          "Direct Play streams your files exactly as they are, with instant seeking and no transcoding.",
+          "A new cinema-style web interface lets you browse your library and watch from any browser.",
+          "Fast search across your whole library.",
+          "User accounts with password sign-in protect access to your server.",
+          "The caramel.video website is live, with a first presentation of the project."
+        ]
+      }
+    ]
+  }
+]

@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::header::{HOST, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use caramel_core::{LibraryKind, User, UserRole};
+use caramel_core::{LibraryKind, User};
 use caramel_scanner::ScanReport;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -106,8 +106,8 @@ fn is_private_network_ip(ip: IpAddr) -> bool {
 }
 
 /// A `Host` (port removed) that can only name a machine of the home network: a private or
-/// loopback address, `localhost`, a bare name (`zounas`), or a name under a suffix reserved
-/// for local use (`zounas.local`, `nas.lan`, `nas.home.arpa`…). A public domain name is not.
+/// loopback address, `localhost`, a bare name (`mynas`), or a name under a suffix reserved
+/// for local use (`mynas.local`, `nas.lan`, `nas.home.arpa`…). A public domain name is not.
 fn is_private_network_host(host: &str) -> bool {
     const LOCAL_SUFFIXES: [&str; 6] = [
         ".local",
@@ -164,10 +164,12 @@ pub async fn onboarding(
         .filter(|s| !s.is_empty())
         .unwrap_or(username);
 
+    // Checked again inside the insert: of two setups sent at the same moment, one wins.
     let user = state
         .db
-        .create_user(username, display_name, &payload.password, UserRole::Admin)
-        .await?;
+        .create_first_admin(username, display_name, &payload.password)
+        .await?
+        .ok_or_else(|| ApiError::conflict("onboarding has already been completed"))?;
 
     let mut created_library = None;
     let mut scan_report = None;
@@ -342,7 +344,7 @@ mod setup_network_tests {
         for ok in [
             "127.0.0.1",
             "::1",
-            "192.168.31.20",
+            "192.168.1.20",
             "10.0.0.5",
             "172.20.1.2",
             "169.254.3.4",
@@ -367,14 +369,14 @@ mod setup_network_tests {
         assert!(!is_setup_network(ip("127.0.0.1"), &proxied));
         // Another website posting through the owner's browser.
         let mut cross = HeaderMap::new();
-        cross.insert("host", HeaderValue::from_static("192.168.31.70:8096"));
+        cross.insert("host", HeaderValue::from_static("192.168.1.70:8096"));
         cross.insert("origin", HeaderValue::from_static("https://evil.example"));
-        assert!(!is_setup_network(ip("192.168.31.20"), &cross));
+        assert!(!is_setup_network(ip("192.168.1.20"), &cross));
         cross.insert(
             "origin",
-            HeaderValue::from_static("http://192.168.31.70:8096"),
+            HeaderValue::from_static("http://192.168.1.70:8096"),
         );
-        assert!(is_setup_network(ip("192.168.31.20"), &cross));
+        assert!(is_setup_network(ip("192.168.1.20"), &cross));
     }
 
     #[test]
@@ -394,14 +396,14 @@ mod setup_network_tests {
             );
             headers
         };
-        let lan = "192.168.31.20".parse().ok();
+        let lan = "192.168.1.20".parse().ok();
         for ok in [
-            "192.168.31.70:8096",
+            "192.168.1.70:8096",
             "localhost:8096",
             "[::1]:8096",
             "[fd12::1]:8096",
-            "zounas:8096",
-            "ZouNAS.local:8096",
+            "mynas:8096",
+            "MyNAS.local:8096",
             "nas.lan",
             "nas.home.arpa:8096",
         ] {

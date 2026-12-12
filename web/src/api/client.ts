@@ -13,11 +13,13 @@ import type {
   MetadataSettings,
   OnboardingPayload,
   PosterWall,
+  QuickConnectDevice,
   ScanJobStatus,
   ServerStatus,
   SessionUser,
   SkipSegment,
   SubtitleCue,
+  UpdateSettings,
   VideoCount,
 } from './types';
 
@@ -213,6 +215,25 @@ function writeStored<T>(key: string, value: T): void {
   }
 }
 
+/** What the preview stores in place of a TMDB key. */
+const PREVIEW_TMDB_MARKER = 'preview';
+
+/**
+ * Removes what the offline preview keeps in the browser (watch progress, the "TMDB key
+ * entered" marker). Against a real server those copies are leftovers of older versions,
+ * which stored the real key and real progress there: they go at sign-out and at the next
+ * saved key, so the next person on this browser finds nothing.
+ */
+function clearBrowserCopies(): void {
+  if (!realServerSeen) return;
+  try {
+    window.localStorage.removeItem(STORAGE_KEY_TMDB);
+    window.localStorage.removeItem(STORAGE_KEY_PROGRESS);
+  } catch {
+    // Ignore storage errors in private browsing.
+  }
+}
+
 function getPreviewProgressMap(): Record<string, number> {
   return readStored<Record<string, number>>(STORAGE_KEY_PROGRESS, {});
 }
@@ -319,6 +340,7 @@ export const caramelApi = {
    */
   async logout(): Promise<void> {
     await fetchJson<void>('/auth/logout', { method: 'POST' });
+    clearBrowserCopies();
   },
 
   async getServerStatus(): Promise<ServerStatus> {
@@ -735,7 +757,9 @@ export const caramelApi = {
         body: JSON.stringify({ progressSeconds, episodeId }),
       });
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
+      // Preview only: a real server that is briefly unreachable must not leave what this
+      // account watched in the browser, readable by whoever uses it next.
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       const progressMap = getPreviewProgressMap();
       const clamped = Math.max(0, Math.floor(progressSeconds));
       if (episodeId) {
@@ -805,6 +829,17 @@ export const caramelApi = {
     });
   },
 
+  async findQuickConnectDevice(code: string): Promise<QuickConnectDevice> {
+    return fetchJson<QuickConnectDevice>(`/quick-connect/${encodeURIComponent(code)}`);
+  },
+
+  async approveQuickConnect(code: string, userId?: string): Promise<void> {
+    await fetchJson<void>(`/quick-connect/${encodeURIComponent(code)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(userId ? { userId } : {}),
+    });
+  },
+
   async getMetadataSettings(): Promise<MetadataSettings> {
     try {
       return await fetchJson<MetadataSettings>('/settings/metadata');
@@ -827,6 +862,24 @@ export const caramelApi = {
     });
   },
 
+  async getUpdateSettings(): Promise<UpdateSettings> {
+    return await fetchJson<UpdateSettings>('/settings/updates');
+  },
+
+  async setReceiveBetaUpdates(enabled: boolean): Promise<UpdateSettings> {
+    return await fetchJson<UpdateSettings>('/settings/updates', {
+      method: 'PUT',
+      body: JSON.stringify({ receiveBetaUpdates: enabled }),
+    });
+  },
+
+  async setMetadataLanguage(language: string): Promise<MetadataSettings> {
+    return await fetchJson<MetadataSettings>('/settings/metadata', {
+      method: 'PUT',
+      body: JSON.stringify({ metadataLanguage: language }),
+    });
+  },
+
   async setTmdbEnabled(enabled: boolean): Promise<MetadataSettings> {
     return await fetchJson<MetadataSettings>('/settings/metadata', {
       method: 'PUT',
@@ -837,15 +890,18 @@ export const caramelApi = {
   async updateMetadataSettings(tmdbApiKey: string): Promise<MetadataSettings> {
     const trimmed = tmdbApiKey.trim();
     try {
-      return await fetchJson<MetadataSettings>('/settings/metadata', {
+      const saved = await fetchJson<MetadataSettings>('/settings/metadata', {
         method: 'PUT',
         body: JSON.stringify({ tmdbApiKey: trimmed }),
       });
+      clearBrowserCopies();
+      return saved;
     } catch (err) {
-      if (!isUnavailableError(err)) throw err;
+      if (!isUnavailableError(err) || !(await isOfflinePreview())) throw err;
       try {
         if (trimmed) {
-          window.localStorage.setItem(STORAGE_KEY_TMDB, trimmed);
+          // The preview only needs to know that a key was entered, never the key itself.
+          window.localStorage.setItem(STORAGE_KEY_TMDB, PREVIEW_TMDB_MARKER);
         } else {
           window.localStorage.removeItem(STORAGE_KEY_TMDB);
         }

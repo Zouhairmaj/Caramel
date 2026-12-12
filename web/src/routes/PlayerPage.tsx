@@ -3,6 +3,7 @@ import type Hls from 'hls.js';
 import {
   ArrowLeft,
   Check,
+  CircleAlert,
   Info,
   Maximize,
   Minimize,
@@ -14,10 +15,12 @@ import {
   Subtitles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
 import { formatDuration } from '@/api/types';
+import { AlertCard } from '@/components/AlertCard';
 import { ScrubPreview } from '@/components/ScrubPreview';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
 import { subtitleRenderKind } from '@/lib/subtitleRender';
@@ -33,6 +36,7 @@ import {
   skipLabel,
 } from '@/lib/skipSegments';
 import {
+  decodeFailureMessage,
   getMediaBackdropUrl,
   getPlaybackItem,
   isTextSubtitle,
@@ -44,6 +48,9 @@ import {
 
 /** Gap kept between the top of the window and the Audio & Subtitles panel. */
 const TRACKS_POPOVER_TOP_GAP = 24;
+/** Below Tailwind's `sm`: a phone held upright, where the Audio & Subtitles panel is a sheet. */
+const PHONE_QUERY = '(max-width: 639.98px)';
+const DEFAULT_VOLUME = 0.85;
 
 /** Subtitles are fetched in windows of this length as playback advances. */
 const SUBTITLE_WINDOW_MS = 120_000;
@@ -100,7 +107,7 @@ export function PlayerPage() {
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTime, setCurrentTime] = useState<number>(initialTime);
-  const [volume, setVolume] = useState(0.85);
+  const [volume, setVolume] = useState(DEFAULT_VOLUME);
   const [muted, setMuted] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -108,6 +115,42 @@ export function PlayerPage() {
   const [showTracksPopover, setShowTracksPopover] = useState(search.panel === 'tracks');
   // Callback ref: the panel can mount after the first render (media still loading).
   const [tracksPopoverEl, setTracksPopoverEl] = useState<HTMLDivElement | null>(null);
+  const tracksButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Phones: the bottom sheet is modal. Focus moves into it, Tab stays inside, and focus goes back
+  // to the Audio & Subtitles button when it closes. The desktop popover stays non-modal.
+  useEffect(() => {
+    if (!tracksPopoverEl || !window.matchMedia(PHONE_QUERY).matches) return;
+    const opener = tracksButtonRef.current;
+    const focusables = () =>
+      Array.from(
+        tracksPopoverEl.querySelectorAll<HTMLElement>('button, [href], input, select, [tabindex]:not([tabindex="-1"])'),
+      );
+    focusables()[0]?.focus();
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const items = focusables();
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      if (!tracksPopoverEl.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onTab);
+    return () => {
+      document.removeEventListener('keydown', onTab);
+      opener?.focus();
+    };
+  }, [tracksPopoverEl]);
   const [tracksMaxHeight, setTracksMaxHeight] = useState<number | null>(null);
   // Keep the Audio & Subtitles panel inside the window: it grows upwards from the
   // controls, so its height is capped by the space above its bottom edge.
@@ -115,6 +158,11 @@ export function PlayerPage() {
     const anchor = tracksPopoverEl?.parentElement;
     if (!anchor) return;
     const fit = () => {
+      // Phones: the panel is a sheet at the bottom of the screen, three quarters high at most.
+      if (window.matchMedia(PHONE_QUERY).matches) {
+        setTracksMaxHeight(Math.floor(window.innerHeight * 0.75));
+        return;
+      }
       const spaceAbove = anchor.getBoundingClientRect().bottom - TRACKS_POPOVER_TOP_GAP;
       setTracksMaxHeight(Math.max(160, Math.floor(spaceAbove)));
     };
@@ -229,6 +277,8 @@ export function PlayerPage() {
     if (playable && !resolvedSource.transcoding && getMediaTranscodeUrl(playable)) {
       fallbackStartRef.current = videoRef.current?.currentTime ?? null;
       setTranscodeFor(playable.id);
+    } else if (playable) {
+      setStreamError(decodeFailureMessage(playable, resolvedSource.transcoding));
     } else {
       setStreamError('This video cannot be played on this device.');
     }
@@ -544,6 +594,10 @@ export function PlayerPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Inside Audio & Subtitles (Close, a track) Space presses the focused control, not play/pause.
+      // Everywhere else it stays play/pause, even after clicking a control or dragging a slider.
+      const target = e.target as HTMLElement | null;
+      if (e.key === ' ' && target?.closest('[role="dialog"], select, textarea, input:not([type="range"])')) return;
       if (e.key === ' ') {
         e.preventDefault();
         setIsPlaying((p) => !p);
@@ -600,7 +654,7 @@ export function PlayerPage() {
     <div
       ref={containerRef}
       onMouseMove={bumpHud}
-      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#141110] p-8 text-white select-none md:p-10"
+      className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#141110] pt-[max(12px,env(safe-area-inset-top))] pr-[max(16px,env(safe-area-inset-right))] pb-[max(12px,env(safe-area-inset-bottom))] pl-[max(16px,env(safe-area-inset-left))] text-white select-none sm:pt-[max(32px,env(safe-area-inset-top))] sm:pr-[max(32px,env(safe-area-inset-right))] sm:pb-[max(32px,env(safe-area-inset-bottom))] sm:pl-[max(32px,env(safe-area-inset-left))] md:pt-[max(40px,env(safe-area-inset-top))] md:pr-[max(40px,env(safe-area-inset-right))] md:pb-[max(40px,env(safe-area-inset-bottom))] md:pl-[max(40px,env(safe-area-inset-left))] short:pt-[max(12px,env(safe-area-inset-top))] short:pb-[max(12px,env(safe-area-inset-bottom))]"
     >
       {/* Video / Backdrop Surface */}
       {streamSource.url ? (
@@ -668,8 +722,8 @@ export function PlayerPage() {
           controlsVisible || showStats || showTracksPopover ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        <div className="flex flex-col gap-[18px]">
-          <div className="flex items-center gap-4">
+        <div className="flex min-w-0 flex-col gap-[18px]">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-4">
             <button
               type="button"
               onClick={() => backToDetails(media.id)}
@@ -679,15 +733,15 @@ export function PlayerPage() {
               <ArrowLeft className="h-[18px] w-[18px]" strokeWidth={2} />
               Back
             </button>
-            <div className="flex flex-col gap-0.5">
-              <h1 className="text-[16px] leading-tight font-semibold text-white">{media.title}</h1>
-              <p className="text-[13px] text-white/60">{subtitleHeader}</p>
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <h1 className="truncate text-[16px] leading-tight font-semibold text-white">{media.title}</h1>
+              <p className="truncate text-[13px] text-white/60">{subtitleHeader}</p>
             </div>
           </div>
 
           {/* Playback Stats Overlay — exact Kite 10.1 Player — Skip Intro & Stats */}
           {showStats && (
-            <div className="kite-glass-stats w-[340px] rounded-[16px] px-[18px] py-4">
+            <div className="kite-glass-stats w-[min(340px,calc(100vw-32px))] rounded-[16px] px-[18px] py-4">
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-semibold text-white">Playback Stats</span>
                 <span className="font-mono text-[11px] font-semibold text-[#5BC883]">
@@ -718,8 +772,8 @@ export function PlayerPage() {
           )}
         </div>
 
-        {/* Top-Right Direct Play + Format Pill */}
-        <div className="kite-glass-pill flex h-[38px] items-center gap-[14px] rounded-[19px] px-4">
+        {/* Top-Right Direct Play + Format Pill. Not on a phone held upright: the title needs the row. */}
+        <div className="kite-glass-pill hidden h-[38px] shrink-0 items-center gap-[14px] rounded-[19px] px-4 sm:flex">
           <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[#5BC883]">
             <span className="h-2 w-2 rounded-full bg-[#5BC883]" />
             <span>
@@ -754,11 +808,13 @@ export function PlayerPage() {
       </div>
 
       {/* BOTTOM AREA: Subtitles, Skip Intro, Audio/Sub Popover, Scrubber & Controls */}
-      <div className="relative z-10 flex flex-col gap-5">
-        <div className="relative flex min-h-[220px] items-end justify-center">
+      <div className="relative z-10 flex flex-col gap-3 sm:gap-5 short:gap-3">
+        {/* Phones in landscape are only ~320-430 px high, even when wider than md: the subtitle row
+            shrinks (the `short` variant, by height) to keep the controls on screen. */}
+        <div className="relative flex min-h-[56px] items-end justify-center sm:min-h-[120px] md:min-h-[220px] short:min-h-[56px]">
           {/* Subtitle Pill (exact Kite 3.4 Player): the active cues of the chosen text track */}
           {streamSource.url && subtitleLines.length > 0 && (
-            <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[22px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] md:text-[24px]">
+            <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[17px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] sm:text-[22px] md:text-[24px]">
               {subtitleLines.map((line, i) => (
                 <div key={i}>
                   <CueText text={line} />
@@ -766,18 +822,18 @@ export function PlayerPage() {
               ))}
             </div>
           )}
-          {/* Why the video cannot play (same pill as subtitles, so no new layout). */}
+          {/* Why the video cannot play: the shared alert card, on a dark glass so it reads over the picture.
+              The glass sits on its own wrapper: the card's tinted background would win over it. */}
           {playbackMessage && (
-            <div
-              role="alert"
-              className="max-w-[640px] rounded-[10px] bg-[#141110]/72 px-5 py-3 text-center text-[17px] leading-[1.4] font-medium text-white backdrop-blur-[8px]"
-            >
-              {playbackMessage}
+            <div className="w-full max-w-[420px] rounded-[12px] bg-[#141110]/80 backdrop-blur-[8px]">
+              <AlertCard icon={CircleAlert} title="Can’t play this video" className="w-full">
+                {playbackMessage}
+              </AlertCard>
             </div>
           )}
           {/* Offline preview only: the mock-up's sample subtitle. */}
           {subtitlesEnabled && !showStats && !streamSource.url && !playbackMessage && (
-            <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[22px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] md:text-[24px]">
+            <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[17px] font-medium tracking-[-0.3px] text-white backdrop-blur-[8px] sm:text-[22px] md:text-[24px]">
               {media.tagline || 'May thy knife chip and shatter.'}
             </div>
           )}
@@ -787,20 +843,47 @@ export function PlayerPage() {
             <button
               type="button"
               onClick={() => seekTo(skipPill.to)}
-              className="absolute right-0 bottom-0 flex h-[46px] items-center gap-2 rounded-[23px] bg-white/94 px-[22px] text-[14px] font-semibold text-[#141110] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
+              className="absolute right-0 bottom-0 flex h-10 items-center gap-2 rounded-[20px] bg-white/94 px-4 text-[14px] sm:h-[46px] sm:rounded-[23px] sm:px-[22px] font-semibold text-[#141110] shadow-[0_12px_32px_rgba(0,0,0,0.45)] transition hover:bg-white"
             >
               <span>{skipPill.label}</span>
               <SkipForward className="h-4 w-4" />
             </button>
           )}
 
-          {/* Audio & Subtitles Popover — exact Kite 3.4 Player */}
+          {/* Phones: tapping the picture above the sheet closes it. */}
+          {showTracksPopover && (
+            <button
+              type="button"
+              aria-label="Close Audio & Subtitles"
+              tabIndex={-1}
+              onClick={() => setShowTracksPopover(false)}
+              className="fixed inset-0 z-20 bg-black/45 sm:hidden"
+            />
+          )}
+
+          {/* Audio & Subtitles Popover — exact Kite 3.4 Player; a bottom sheet on phones (Kite M6) */}
           {showTracksPopover && (
             <div
               ref={setTracksPopoverEl}
               style={tracksMaxHeight ? { maxHeight: tracksMaxHeight } : undefined}
-              className="absolute right-0 bottom-0 flex w-[320px] max-w-[calc(100vw-4rem)] flex-col rounded-[18px] border border-white/10 bg-[#1E1916]/88 shadow-[0_24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px]"
+              role="dialog"
+              aria-label="Audio & Subtitles"
+              className="fixed inset-x-0 bottom-0 z-30 flex w-full flex-col rounded-t-[24px] border-t border-white/10 bg-[#1E1916]/96 pb-[env(safe-area-inset-bottom)] shadow-[0_-24px_64px_rgba(0,0,0,0.72)] backdrop-blur-[36px] sm:absolute sm:right-0 sm:left-auto sm:w-[320px] sm:max-w-[calc(100vw-4rem)] sm:rounded-[18px] sm:border sm:bg-[#1E1916]/88 sm:pb-0 sm:shadow-[0_24px_64px_rgba(0,0,0,0.72)]"
             >
+              <div className="flex shrink-0 flex-col px-4 pt-2 sm:hidden">
+                <span className="mx-auto h-[5px] w-9 rounded-full bg-white/25" />
+                <div className="flex items-center justify-between px-2 pt-2.5">
+                  <span className="text-[16px] font-semibold text-white">Audio &amp; Subtitles</span>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    onClick={() => setShowTracksPopover(false)}
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-white/60 hover:text-white"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+              </div>
               {/* Long track lists (30+ subtitles) scroll inside the panel; Sync Offset stays pinned. */}
               <div
                 className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-0"
@@ -998,7 +1081,7 @@ export function PlayerPage() {
             controlsVisible || showTracksPopover ? 'opacity-100' : 'opacity-0'
           }`}
         >
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setIsPlaying((p) => !p)}
@@ -1030,11 +1113,20 @@ export function PlayerPage() {
               <RotateCw className="h-[17px] w-[17px]" />
             </button>
 
-            <div className="kite-glass-btn flex h-10 items-center gap-2.5 rounded-full px-3.5">
+            {/* Phones set the volume with their own buttons: only the mute button stays. */}
+            <div className="kite-glass-btn flex h-10 min-w-10 items-center justify-center gap-2.5 rounded-full px-3 sm:px-3.5">
               <button
                 type="button"
-                onClick={() => setMuted((m) => !m)}
-                aria-label={muted ? 'Unmute' : 'Mute'}
+                onClick={() => {
+                  // The slider is hidden on phones: unmuting at volume 0 brings the sound back.
+                  if (muted || volume === 0) {
+                    setMuted(false);
+                    if (volume === 0) setVolume(DEFAULT_VOLUME);
+                  } else {
+                    setMuted(true);
+                  }
+                }}
+                aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
                 className="text-white/85 hover:text-white"
               >
                 {muted || volume === 0 ? (
@@ -1054,7 +1146,7 @@ export function PlayerPage() {
                   setVolume(Number(e.target.value));
                 }}
                 aria-label="Volume"
-                className="cinema-range h-1 w-20 rounded-full accent-white"
+                className="cinema-range hidden h-1 w-20 rounded-full accent-white sm:block"
                 style={{
                   background: `linear-gradient(90deg, #FFFFFF ${(muted ? 0 : volume) * 100}%, rgba(255,255,255,0.22) ${(muted ? 0 : volume) * 100}%)`,
                 }}
@@ -1062,16 +1154,18 @@ export function PlayerPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <button
+              ref={tracksButtonRef}
               type="button"
               onClick={() => setShowTracksPopover((v) => !v)}
-              className={`kite-glass-btn flex h-10 items-center gap-2 rounded-full px-4 text-[13px] font-medium text-white ${
+              aria-label="Audio & Subtitles"
+              className={`kite-glass-btn flex h-10 min-w-10 items-center justify-center gap-2 rounded-full px-3 text-[13px] font-medium text-white sm:px-4 ${
                 showTracksPopover ? 'bg-white/22' : ''
               }`}
             >
               <Subtitles className="h-4 w-4" />
-              <span>Audio &amp; Subtitles</span>
+              <span className="hidden sm:inline">Audio &amp; Subtitles</span>
             </button>
 
             <button

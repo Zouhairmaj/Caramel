@@ -20,6 +20,8 @@ use crate::Database;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivePlayback {
     pub user_name: String,
+    /// Login name, which picks the account's avatar colour (CAR-206).
+    pub username: String,
     pub title: String,
     /// Series name when the item is an episode.
     pub series_title: Option<String>,
@@ -1735,6 +1737,78 @@ impl Database {
             .collect()
     }
 
+    /// Movies and series of `library` matched on TMDB whose texts are in another language
+    /// than `language` (`NULL` counts as `en-US`, the only language before the setting).
+    pub async fn list_titles_in_other_language(
+        &self,
+        library_id: Uuid,
+        language: &str,
+    ) -> CaramelResult<Vec<Uuid>> {
+        let rows = sqlx::query(
+            "SELECT id FROM media_items \
+             WHERE library_id = ?1 AND kind IN ('movie', 'series') AND tmdb_id IS NOT NULL \
+             AND COALESCE(metadata_language, 'en-US') <> ?2",
+        )
+        .bind(library_id.to_string())
+        .bind(language)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        rows.iter()
+            .map(|row| {
+                let raw: String = row.try_get("id").map_err(map_sqlx_err)?;
+                Uuid::parse_str(&raw)
+                    .map_err(|err| CaramelError::Database(format!("invalid media item id: {err}")))
+            })
+            .collect()
+    }
+
+    /// Record the language of a title's texts (see [`Self::list_titles_in_other_language`]).
+    pub async fn set_metadata_language(
+        &self,
+        media_item_id: Uuid,
+        language: &str,
+    ) -> CaramelResult<()> {
+        sqlx::query("UPDATE media_items SET metadata_language = ?2 WHERE id = ?1")
+            .bind(media_item_id.to_string())
+            .bind(language)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// Replace a title's texts, touching nothing else, so a pass running beside a scan cannot
+    /// overwrite what the scan just saved. `None` keeps the stored value.
+    pub async fn set_title_texts(
+        &self,
+        media_item_id: Uuid,
+        title: Option<&str>,
+        sort_title: Option<&str>,
+        overview: Option<&str>,
+        tagline: Option<&str>,
+        language: &str,
+    ) -> CaramelResult<()> {
+        sqlx::query(
+            "UPDATE media_items SET \
+             title = COALESCE(?2, title), sort_title = COALESCE(?3, sort_title), \
+             overview = COALESCE(?4, overview), tagline = COALESCE(?5, tagline), \
+             metadata_language = ?6, updated_at = ?7 \
+             WHERE id = ?1",
+        )
+        .bind(media_item_id.to_string())
+        .bind(title)
+        .bind(sort_title)
+        .bind(overview)
+        .bind(tagline)
+        .bind(language)
+        .bind(fmt_ts(Utc::now()))
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
     /// Remember that a title's genres were looked up and none was found, without touching
     /// its genres: a title whose genres were saved in the meantime keeps them.
     pub async fn mark_genres_looked_up(&self, media_item_id: Uuid) -> CaramelResult<()> {
@@ -1998,6 +2072,34 @@ impl Database {
         password: &str,
         role: UserRole,
     ) -> CaramelResult<User> {
+        self.insert_user(username, display_name, password, role, false)
+            .await?
+            .ok_or_else(|| CaramelError::Internal("user insert affected no row".to_owned()))
+    }
+
+    /// Create the very first account, as admin, only while the server has no user at all.
+    ///
+    /// `None` when an account already exists. The check and the insert are one SQL
+    /// statement: two first-run setups racing each other cannot both get an admin account
+    /// (the password hash, which takes a while, is computed before it).
+    pub async fn create_first_admin(
+        &self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+    ) -> CaramelResult<Option<User>> {
+        self.insert_user(username, display_name, password, UserRole::Admin, true)
+            .await
+    }
+
+    async fn insert_user(
+        &self,
+        username: &str,
+        display_name: &str,
+        password: &str,
+        role: UserRole,
+        only_if_no_user: bool,
+    ) -> CaramelResult<Option<User>> {
         let username = username.trim();
         if username.is_empty() {
             return Err(CaramelError::Validation(
@@ -2022,10 +2124,11 @@ impl Database {
             updated_at: now,
         };
 
-        sqlx::query(
+        let result = sqlx::query(
             r#"
             INSERT INTO users (id, username, display_name, password_hash, role, show_night_mode_tracks, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+            WHERE ?9 = 0 OR NOT EXISTS (SELECT 1 FROM users)
             "#,
         )
         .bind(user.id.to_string())
@@ -2036,11 +2139,12 @@ impl Database {
         .bind(i64::from(user.show_night_mode_tracks))
         .bind(fmt_ts(user.created_at))
         .bind(fmt_ts(user.updated_at))
+        .bind(i64::from(only_if_no_user))
         .execute(&self.pool)
         .await
         .map_err(map_sqlx_err)?;
 
-        Ok(user)
+        Ok((result.rows_affected() > 0).then_some(user))
     }
 
     /// Look up a user by username (case-insensitive).
@@ -2359,6 +2463,7 @@ impl Database {
             r#"
             SELECT
                 u.display_name AS user_name,
+                u.username AS username,
                 m.title AS title,
                 CASE
                     WHEN gp.kind = 'series' THEN gp.title
@@ -2388,6 +2493,7 @@ impl Database {
             .map(|row| {
                 Ok(ActivePlayback {
                     user_name: row.try_get("user_name").map_err(map_sqlx_err)?,
+                    username: row.try_get("username").map_err(map_sqlx_err)?,
                     title: row.try_get("title").map_err(map_sqlx_err)?,
                     series_title: row.try_get("series_title").map_err(map_sqlx_err)?,
                     season_number: row.try_get("season_number").map_err(map_sqlx_err)?,
@@ -3090,7 +3196,7 @@ impl Database {
 
     /// List the collections shown to users, with their ordered member media item IDs.
     ///
-    /// Collections holding fewer than [`MIN_VISIBLE_COLLECTION_ITEMS`] items are
+    /// Collections holding fewer than `MIN_VISIBLE_COLLECTION_ITEMS` items are
     /// left out (a "saga" of one film is noise). They stay in the database, so a
     /// collection shows up as soon as a second film joins it.
     pub async fn list_collections(&self) -> CaramelResult<Vec<(Collection, Vec<Uuid>)>> {
@@ -3292,7 +3398,7 @@ impl Database {
     /// List the visible collection IDs that contain the given media item.
     ///
     /// Like [`Self::list_collections`], collections with fewer than
-    /// [`MIN_VISIBLE_COLLECTION_ITEMS`] items are left out.
+    /// `MIN_VISIBLE_COLLECTION_ITEMS` items are left out.
     pub async fn list_collection_ids_for_item(
         &self,
         media_item_id: Uuid,

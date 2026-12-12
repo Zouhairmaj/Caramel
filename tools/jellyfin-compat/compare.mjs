@@ -177,7 +177,16 @@ function diff(jf, car, rawSchema, path, out) {
     return;
   }
   if (tj === 'object') {
+    // A dictionary keyed by ids (`Trickplay` by media source id): the two servers have
+    // different ids, so entries are paired by position when the key is not shared.
+    const isMap = !schema.properties && typeof schema.additionalProperties === 'object';
+    Object.entries(jf).forEach(([k, v], i) => {
+      if (isMap && !(k in car) && Object.values(car)[i] !== undefined) {
+        diff(v, Object.values(car)[i], schema.additionalProperties, `${path}.<${i}>`, out);
+      }
+    });
     for (const [k, v] of Object.entries(jf)) {
+      if (isMap && !(k in car) && Object.keys(car).length > 0) continue;
       const kind = (name === 'BaseItemDto' || name === 'MediaStream') && typeof jf.Type === 'string' ? `${name}[${jf.Type}]` : name;
       const label = `${kind ?? path}.${k}`;
       if (!(k in car)) {
@@ -218,6 +227,22 @@ async function context(server) {
     return r.Items[0].Id;
   };
   const series = await first('Series');
+  // The second movie has a subtitle file next to it: its index and media source differ
+  // between the servers (Jellyfin lists external files first), so they are read here.
+  const movie2 = (await get('/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&SortOrder=Ascending')).Items[1].Id;
+  const info = await call(server, 'POST', `/Items/${movie2}/PlaybackInfo`, {
+    token,
+    body: { UserId: userId, DeviceProfile: { SubtitleProfiles: [{ Format: 'srt', Method: 'External' }] } },
+  });
+  const source2 = info.json?.MediaSources?.[0];
+  const externalSub = source2?.MediaStreams?.find((s) => s.Type === 'Subtitle' && s.IsExternal);
+  if (!externalSub) throw new Error(`${server}: no external subtitle on the second movie`);
+  // A Quick Connect request, approved and redeemed by the scenarios.
+  // Another device id: Jellyfin signs out the other sessions of the device that redeems it.
+  const qc = await call(server, 'POST', '/QuickConnect/Initiate', {
+    headers: { Authorization: 'MediaBrowser Client="caramel-compat", Device="tv", DeviceId="caramel-compat-tv", Version="1.0.0"' },
+  });
+  if (qc.status !== 200 || !qc.json?.Secret) throw new Error(`${server}: POST /QuickConnect/Initiate -> ${qc.status}`);
   const season = (await get(`/Shows/${series}/Seasons`)).Items[0].Id;
   const episodes = (await get(`/Shows/${series}/Episodes?SeasonId=${season}`)).Items;
   return {
@@ -228,12 +253,17 @@ async function context(server) {
       moviesView: view('movies'),
       showsView: view('tvshows'),
       movie: await first('Movie'),
+      movie2,
+      movie2Source: source2.Id,
+      externalSub: externalSub.Index,
       series,
       season,
       episode: episodes[0].Id,
       episode2: episodes[1].Id,
       root: (await get('/Items/Root')).Id,
       unknownId: '11111111222233334444555555555555',
+      qcSecret: qc.json.Secret,
+      qcCode: qc.json.Code,
     },
   };
 }
@@ -288,6 +318,12 @@ for (const sc of all) {
   const { jellyfin: jf, caramel: car } = res;
   const label = `${sc.method} ${sc.path}`;
   let note = '';
+  // `expectOk`: both servers must answer 2xx (e.g. subtitle files): two matching 404s would
+  // otherwise pass as "same answer" without anything being delivered.
+  if (sc.expectOk) {
+    if (jf.status < 200 || jf.status >= 300) problem(label, `Jellyfin answers ${jf.status}, a 2xx is expected (check the test media)`);
+    if (car.status < 200 || car.status >= 300) problem(label, `status ${car.status}, a 2xx is expected`);
+  }
   if (sc.sameItems === false && sc.why) notOffered.push(`\`${sc.method} ${sc.path}\`: different items. ${sc.why}`);
   if (sc.caramelStatus) {
     // A documented difference: a feature Caramel does not offer.
@@ -306,6 +342,8 @@ for (const sc of all) {
     problem(label, `body is ${car.json !== undefined ? 'JSON' : car.type || 'empty'}, Jellyfin sends ${jf.json !== undefined ? 'JSON' : jf.type || 'empty'}`);
   else if (jf.json === undefined && sc.sameType !== false && jf.type !== car.type && jf.status < 400)
     problem(label, `content type ${car.type || 'none'}, Jellyfin sends ${jf.type || 'none'}`);
+  else if (sc.sameText && jf.text.replace(/\r/g, '').trimEnd() !== car.text.replace(/\r/g, '').trimEnd())
+    problem(label, `body differs: Caramel ${JSON.stringify(car.text)}, Jellyfin ${JSON.stringify(jf.text)}`);
 
   if (!sc.caramelStatus && car.json !== undefined && car.status < 400) {
     // `notInSpec`: a route the reference server still answers but hides from its OpenAPI

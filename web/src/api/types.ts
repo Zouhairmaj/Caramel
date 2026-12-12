@@ -196,6 +196,16 @@ export interface SessionUser {
   updated_at: string;
 }
 
+/** The device waiting behind a Quick Connect code (`GET /quick-connect/{code}`). */
+export interface QuickConnectDevice {
+  code: string;
+  deviceName: string;
+  appName: string;
+  appVersion: string;
+  requestedAt: string;
+  approved: boolean;
+}
+
 export interface CreateUserPayload {
   username: string;
   displayName: string;
@@ -230,6 +240,18 @@ export interface MetadataSettings {
   tmdbDisabledByEnvironment?: boolean;
   /** Ask TheIntroDB for "Skip Intro" / "Skip Credits" times (on by default). */
   onlineSkipTimes?: boolean;
+  /** Language asked from TMDB (`en-US`, `fr-FR`…), for the whole server. Absent on older servers. */
+  metadataLanguage?: string;
+}
+
+/** Update channel of the desktop app (CAR-209). */
+export interface UpdateSettings {
+  /** `true` only when this server is the Mac/Windows app, which updates itself. */
+  available: boolean;
+  /** Offer betas as well as stable versions. */
+  receiveBetaUpdates: boolean;
+  /** The version that runs is a beta (the default of the switch until it is changed). */
+  installedIsBeta: boolean;
 }
 
 /** A skippable part of a movie or episode (CAR-26). */

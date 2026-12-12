@@ -13,7 +13,7 @@ pub use parser::{
     ParsedEpisode, ParsedMedia, ParsedMovie, compute_sort_title, parse_filename, parse_media_path,
 };
 pub use scanner::{
-    ScanProgress, ScanReport, count_video_files, library_scan_lock, scan_library,
+    ScanProgress, ScanReport, count_video_files, library_scan_lock, running_scans, scan_library,
     scan_library_with_progress,
 };
 pub use watcher::{DEFAULT_DEBOUNCE, LibraryWatcher};

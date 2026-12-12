@@ -337,6 +337,23 @@ fn select_color_space(frame: &DecodedYuvFrame, hdr_hint: Option<bool>) -> YuvCol
     }
 }
 
+/// Refuses an H.264 parameter set that declares a picture larger than
+/// [`MAX_THUMBNAIL_SOURCE_PIXELS`].
+fn check_h264_thumbnail_source(nal: &rust_h264::nal::NalUnit<'_>) -> CaramelResult<()> {
+    match crate::remux::video_transcode::h264_sps_coded_size(nal) {
+        // Not a parameter set, or one the decoder will refuse by itself (same parser).
+        None | Some(None) => Ok(()),
+        Some(Some((width, height)))
+            if u64::from(width) * u64::from(height) <= MAX_THUMBNAIL_SOURCE_PIXELS =>
+        {
+            Ok(())
+        }
+        Some(Some(_)) => Err(CaramelError::Validation(
+            "H.264 picture too large for a thumbnail".into(),
+        )),
+    }
+}
+
 /// Decodes a single H.264/AVC keyframe using pure-Rust `rust_h264`.
 fn decode_h264_keyframe(codec_private: &[u8], sample: &[u8]) -> CaramelResult<DecodedYuvFrame> {
     use rust_h264::decoder::{ChromaFormat, Decoder};
@@ -345,25 +362,26 @@ fn decode_h264_keyframe(codec_private: &[u8], sample: &[u8]) -> CaramelResult<De
     let mut decoder = Decoder::new();
     let mut emitted = None;
 
-    if let Ok(cfg) = parse_avcc_config(codec_private) {
-        for nal in cfg.sps_nals.iter().chain(cfg.pps_nals.iter()) {
-            let _ = decoder.decode_nal(nal);
-        }
-        for nal in &parse_avcc(sample, cfg.length_size) {
-            if let Ok(Some(frame)) = decoder.decode_nal(nal) {
-                emitted = Some(frame);
-                break;
-            }
-        }
+    let (config_nals, sample_nals) = if let Ok(cfg) = parse_avcc_config(codec_private) {
+        let sample_nals = parse_avcc(sample, cfg.length_size);
+        let mut config_nals = cfg.sps_nals;
+        config_nals.extend(cfg.pps_nals);
+        (config_nals, sample_nals)
     } else {
-        for nal in &parse_annex_b(codec_private) {
-            let _ = decoder.decode_nal(nal);
-        }
-        for nal in &parse_annex_b(sample) {
-            if let Ok(Some(frame)) = decoder.decode_nal(nal) {
-                emitted = Some(frame);
-                break;
-            }
+        (parse_annex_b(codec_private), parse_annex_b(sample))
+    };
+    // The decoder sizes its pictures on the parameter sets, in the configuration or in the
+    // sample itself, not on the container's width and height: each one is checked.
+    for nal in config_nals.iter().chain(&sample_nals) {
+        check_h264_thumbnail_source(nal)?;
+    }
+    for nal in &config_nals {
+        let _ = decoder.decode_nal(nal);
+    }
+    for nal in &sample_nals {
+        if let Ok(Some(frame)) = decoder.decode_nal(nal) {
+            emitted = Some(frame);
+            break;
         }
     }
 
@@ -411,9 +429,16 @@ fn le_bytes_to_u16(bytes: &[u8]) -> Vec<u16> {
 
 /// Decodes a single H.265/HEVC keyframe (8-bit Main or 10-bit Main 10) using pure-Rust `rust_h265`.
 fn decode_hevc_keyframe(codec_private: &[u8], sample: &[u8]) -> CaramelResult<DecodedYuvFrame> {
-    use rust_h265::{Decoder, NalUnitType, PixelData, parse_annex_b, parse_hvcc, parse_nal};
+    use rust_h265::{
+        DecodeLimits, Decoder, NalUnitType, PixelData, parse_annex_b, parse_hvcc, parse_nal,
+    };
 
-    let mut decoder = Decoder::new();
+    // The decoder refuses, before it allocates, any parameter set (configuration or sample)
+    // that declares a larger picture than a thumbnail may be made from.
+    let mut decoder = Decoder::with_limits(DecodeLimits {
+        max_picture_pixels: MAX_THUMBNAIL_SOURCE_PIXELS,
+        ..DecodeLimits::default()
+    });
     let mut emitted = None;
 
     if let Some((length_size, config_nals)) = parse_hvcc_config(codec_private) {
@@ -671,7 +696,10 @@ fn read_sample(planes: &YuvPlanes, plane_idx: usize, idx: usize) -> f32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plane buffers, strides and sizes of one frame, passed as is to the pixel loop"
+)]
 fn convert_sdr(
     frame: &DecodedYuvFrame,
     w: usize,
@@ -772,7 +800,10 @@ fn linear_to_srgb_u8(linear: f32) -> u8 {
     (srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plane buffers, strides and sizes of one frame, passed as is to the pixel loop"
+)]
 fn convert_hdr10_pq_to_srgb(
     frame: &DecodedYuvFrame,
     w: usize,
@@ -902,6 +933,23 @@ fn encode_rgb8(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_h264_parameter_set_larger_than_the_thumbnail_limit_is_refused_before_decoding() {
+        use crate::remux::video_transcode::sps_limit_tests::annex_b_sps;
+
+        // 4096 × 2304, the limit itself: the parameter set passes (no picture follows).
+        let at_limit = annex_b_sps(256, 144);
+        let err = decode_h264_keyframe(&at_limit, &[]).expect_err("no picture");
+        assert!(err.to_string().contains("no frame"), "{err}");
+
+        // One macroblock row more, in the configuration or in the sample itself.
+        let too_large = annex_b_sps(256, 145);
+        for (config, sample) in [(&too_large[..], &[][..]), (&at_limit[..], &too_large[..])] {
+            let err = decode_h264_keyframe(config, sample).expect_err("too large");
+            assert!(err.to_string().contains("too large"), "{err}");
+        }
+    }
 
     #[test]
     fn sdr_bt709_8bit_yuv_to_rgb8_maps_black_white_and_midgrey() {

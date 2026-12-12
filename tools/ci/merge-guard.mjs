@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Caramel Merge Guard — adapted from Kinomo's product workflow.
+ * Caramel Merge Guard.
  * Never merge PRs with raw `gh pr merge` or GitHub UI.
  *
  * Usage:
@@ -42,7 +42,7 @@ const prJson = JSON.parse(
     "view",
     prNumber,
     "--json",
-    "number,title,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,comments,files",
+    "number,title,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup,comments,reviews,files",
   ])
 );
 
@@ -69,10 +69,19 @@ if (prJson.mergeable === "CONFLICTING") {
 // A `Relu: <sha>` comment on the head is an independent review, so a CodeRabbit
 // check that is still running does not block. A finished non-green CodeRabbit does.
 const headShort = prJson.headRefOid.slice(0, 7);
-const comments = prJson.comments || [];
+// The review skill posts the `Relu:` as a PR review (relu.yml reacts to reviews), so
+// review bodies count as much as plain comments.
+const comments = [
+  ...(prJson.comments || []),
+  ...(prJson.reviews || []).filter((r) => r.state !== "DISMISSED"),
+];
+// Anyone can comment on a public repository: only a `Relu:` written by the owner, a member
+// or a collaborator counts (same rule as tools/ci/relu-gate.mjs).
+const TRUSTED_REVIEWERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const hasLocalReview = comments.some(
   (c) =>
     typeof c.body === "string" &&
+    TRUSTED_REVIEWERS.has(c.authorAssociation) &&
     (c.body.includes(`Relu: ${prJson.headRefOid}`) || c.body.includes(`Relu: ${headShort}`))
 );
 const PENDING_STATES = ["IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "REQUESTED", "EXPECTED"];
@@ -88,6 +97,9 @@ for (const c of checks) {
     console.log(`Note: CodeRabbit still running (${state}); 'Relu: ${headShort}' covers the head.`);
     continue;
   }
+  // The `Relu` status (relu.yml) is for GitHub auto-merge. merge-guard checks the same
+  // things itself below (review, docs only, title type, with --type-ok), so it skips it.
+  if (name === "Relu" || name === "Relu gate") continue;
   if (!["SUCCESS", "NEUTRAL", "SKIPPED"].includes(state)) {
     errors.push(`Check '${name}' is not green (${state}).`);
   }

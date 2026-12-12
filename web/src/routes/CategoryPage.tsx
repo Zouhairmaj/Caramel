@@ -1,8 +1,9 @@
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { ChevronDown, Shuffle } from 'lucide-react';
+import { ChevronDown, ServerOff, Shuffle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useMediaList } from '@/api/queries';
 import type { MediaItem } from '@/api/types';
+import { AlertCard } from '@/components/AlertCard';
 import { CategoryCard } from '@/components/CategoryCard';
 import { PosterGrid } from '@/components/PosterGrid';
 import {
@@ -100,9 +101,13 @@ export function CategoryPage() {
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#141110] px-6 text-center">
         {!isPending && (
           <>
-            <p className="text-[18px] font-semibold text-white">
-              {isError ? "Couldn't reach the Caramel server" : 'Category not found'}
-            </p>
+            {isError ? (
+              <AlertCard icon={ServerOff} title="Can’t reach Caramel" className="w-full max-w-[360px]">
+                The server isn’t answering. Check that it’s running, then reload the page.
+              </AlertCard>
+            ) : (
+              <p className="text-[18px] font-semibold text-white">Category not found</p>
+            )}
             <Link
               to="/categories"
               className="h-10 rounded-full border border-white/12 px-5 text-[13px] leading-10 font-medium text-white/80 hover:bg-white/10"
@@ -142,7 +147,7 @@ export function CategoryPage() {
     <div className="min-h-screen bg-[#141110] pb-[72px]">
       {/* Colour banner: the genre colour and its five best rated posters, tinted. */}
       <section
-        className="relative flex h-[400px] w-full flex-col justify-end overflow-hidden px-6 pb-10 md:px-12"
+        className="relative flex h-[400px] w-full flex-col justify-end overflow-hidden px-4 pb-10 md:px-12"
         style={{ backgroundColor: color }}
       >
         <div className="pointer-events-none absolute inset-0 hidden md:block" aria-hidden="true">
@@ -201,7 +206,7 @@ export function CategoryPage() {
         </div>
       </section>
 
-      <div className="w-full px-6 pt-2 md:px-12">
+      <div className="w-full px-4 pt-2 md:px-12">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2">
             {tabs.map(({ key, label, count }) => {

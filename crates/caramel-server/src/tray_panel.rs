@@ -68,6 +68,8 @@ impl PanelPhase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NowPlaying {
     pub user: String,
+    /// Avatar fill of this account, `#RRGGBB` (CAR-206, [`crate::avatar::avatar_color`]).
+    pub color: String,
     pub title: String,
     /// "Andor · S1 E4" for an episode, empty for a movie.
     pub subtitle: String,
@@ -359,6 +361,12 @@ const WIN_LOADING: [IconImage; LOADING_FRAMES] = [
 ];
 
 impl TrayIconKind {
+    /// Every frame of the spinning ring, in order.
+    #[must_use]
+    pub fn loading_frames(windows: bool) -> [IconImage; LOADING_FRAMES] {
+        if windows { WIN_LOADING } else { MAC_LOADING }
+    }
+
     /// Image for this icon; `frame` animates the loading ring.
     #[must_use]
     pub fn image(self, windows: bool, frame: usize) -> IconImage {
@@ -571,6 +579,7 @@ mod tests {
         assert_eq!(s.icon(), TrayIconKind::Running);
         s.now_playing.push(NowPlaying {
             user: "Sarah".into(),
+            color: "#C44B0E".into(),
             title: "Dune".into(),
             subtitle: String::new(),
             percent: 40,
@@ -729,8 +738,8 @@ mod tests {
 
     #[test]
     fn prefers_the_home_network_over_tailscale() {
-        let ts: IpAddr = "100.75.114.98".parse().unwrap();
-        let home: IpAddr = "192.168.31.20".parse().unwrap();
+        let ts: IpAddr = "100.64.0.10".parse().unwrap();
+        let home: IpAddr = "192.168.1.20".parse().unwrap();
         let v6: IpAddr = "fd7a:115c:a1e0::1".parse().unwrap();
         assert_eq!(pick_lan(ts, [v6, home]), home);
         assert_eq!(pick_lan(home, [ts]), home);
@@ -740,10 +749,10 @@ mod tests {
     #[test]
     fn builds_local_url() {
         let any: SocketAddr = "0.0.0.0:8096".parse().unwrap();
-        let lan: IpAddr = "192.168.31.70".parse().unwrap();
+        let lan: IpAddr = "192.168.1.70".parse().unwrap();
         assert_eq!(
             local_url(any, Some(lan)).as_deref(),
-            Some("http://192.168.31.70:8096")
+            Some("http://192.168.1.70:8096")
         );
         assert_eq!(local_url(any, None), None);
         let bound: SocketAddr = "10.0.0.5:9000".parse().unwrap();

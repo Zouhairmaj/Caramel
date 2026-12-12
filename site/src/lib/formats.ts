@@ -1,0 +1,132 @@
+// The Formats and codecs page (CAR-218), from the Kite frame « Docs — Formats
+// and codecs ». Checked against crates/probe, the scanner (extensions),
+// mkv_reader, video_transcode and hls on the alpha branch.
+
+export type Verdict = "Works" | "Converted" | "Not yet" | "Not tested";
+
+export interface Cell {
+  verdict: Verdict;
+  note?: string;
+}
+
+export interface FormatRow {
+  name: string;
+  detail?: string;
+  web: Cell;
+  apps: Cell;
+}
+
+export interface FormatGroup {
+  id: string;
+  title: string;
+  rows: FormatRow[];
+  box?: { title: string; text: string };
+}
+
+const works = (note?: string): Cell => ({ verdict: "Works", note });
+const converted = (note?: string): Cell => ({ verdict: "Converted", note });
+const notYet = (note?: string): Cell => ({ verdict: "Not yet", note });
+
+export const FORMAT_GROUPS: FormatGroup[] = [
+  {
+    id: "files",
+    title: "Files",
+    rows: [
+      { name: "MKV", detail: ".mkv", web: works("Repackaged for the browser. The picture is copied, not re-encoded."), apps: works("Sent as is.") },
+      { name: "MP4, M4V, MOV", web: works(), apps: works() },
+      { name: "WebM", web: works("Played directly by the browser."), apps: works() },
+      { name: "AVI, TS, M2TS, MPG, VOB, WMV, FLV", web: notYet(), apps: notYet("The scan sees them but doesn't add them.") },
+      { name: "Disc images", detail: ".iso, Blu-ray and DVD folders", web: notYet(), apps: notYet() },
+    ],
+  },
+  {
+    id: "video",
+    title: "Video",
+    rows: [
+      { name: "H.264", detail: "AVC, 8 bit", web: works(), apps: works() },
+      { name: "HEVC", detail: "H.265, 8 and 10 bit", web: works("When the browser plays HEVC. Otherwise converted to H.264."), apps: works() },
+      {
+        name: "AV1, VP9",
+        web: works("Copied as is when the browser plays it. Otherwise converted to H.264, or a clear message instead of a black screen."),
+        apps: works(),
+      },
+      { name: "H.264 10 bit", web: converted("To H.264 8 bit. Browsers don't play 10 bit H.264."), apps: works("If the app decodes it.") },
+      { name: "MPEG-2", detail: "DVD rips in MKV", web: converted("To H.264, interlacing and wide pixels fixed."), apps: works("If the app decodes it.") },
+      { name: "VC-1, Xvid, DivX", detail: "inside an MKV", web: notYet(), apps: { verdict: "Not tested", note: "Sent as is." } },
+    ],
+    box: {
+      title: "Limits of video conversion",
+      text: "Up to 720p on a Mac or PC and 480p on an ARM NAS. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films are not tone-mapped to SDR yet.",
+    },
+  },
+  {
+    id: "hdr",
+    title: "HDR and Dolby Vision",
+    rows: [
+      { name: "HDR10, HLG", web: works("When the browser and screen handle HDR."), apps: works() },
+      {
+        name: "HDR10+",
+        web: works("Plays as HDR10."),
+        apps: works("Players with Dolby Vision but no HDR10+ get it converted to Dolby Vision 8.1. Not tried on a TV yet."),
+      },
+      { name: "Dolby Vision Profile 8", web: works("When the browser plays HEVC."), apps: works() },
+      {
+        name: "Dolby Vision Profile 7",
+        detail: "UHD Blu-ray remux",
+        web: works("When the browser plays HEVC."),
+        apps: works("As is in Infuse. Players that can't read Profile 7 get Profile 8.1, without re-encoding."),
+      },
+      { name: "Dolby Vision Profile 5", web: notYet(), apps: works("If the app and TV do Dolby Vision.") },
+    ],
+    box: {
+      title: "TVs without Dolby Vision",
+      text: "When a player says it does HDR10 but not Dolby Vision, Caramel removes the Dolby Vision layer so the film plays as clean HDR10, without green or purple pictures.",
+    },
+  },
+  {
+    id: "sound",
+    title: "Sound",
+    rows: [
+      { name: "AAC, MP3, FLAC, Opus, Vorbis, PCM", web: works("Copied as is when the browser plays it."), apps: works() },
+      {
+        name: "Dolby Digital, Dolby Digital Plus",
+        detail: "AC-3, E-AC-3",
+        web: converted("To Opus 5.1 in Chrome and Firefox. As is where the browser plays Dolby."),
+        apps: works(),
+      },
+      {
+        name: "Dolby Atmos",
+        detail: "in Dolby Digital Plus",
+        web: converted("5.1, without Atmos."),
+        apps: works("Atmos kept, even when Caramel repackages the film."),
+      },
+      {
+        name: "Dolby TrueHD, TrueHD Atmos",
+        web: converted("To Opus 5.1. Checked with test files, not a full Blu-ray yet."),
+        apps: works("Sent bit for bit to the app and your amplifier."),
+      },
+      {
+        name: "DTS, DTS-HD MA, DTS:X",
+        web: converted("The DTS 5.1 core, to Opus 5.1."),
+        apps: works("As is. A TV or soundbar that reads DTS but not DTS-HD gets the DTS 5.1 core."),
+      },
+      { name: "7.1 in the browser", web: notYet("Converted sound is 5.1 at most."), apps: works() },
+    ],
+    box: {
+      title: "Night mode",
+      text: "Every soundtrack can also play in Night mode: stereo, clearer voices, quieter explosions. It shows up as an extra audio track in the web app and in the apps.",
+    },
+  },
+  {
+    id: "subtitles",
+    title: "Subtitles",
+    rows: [
+      { name: "SRT, WebVTT, MP4 text", detail: "inside the file", web: works(), apps: works("The app reads them from the file.") },
+      { name: "ASS, SSA", detail: "styled, often anime", web: works("With their styles and the fonts stored in the MKV."), apps: works("The app draws them.") },
+      { name: "PGS", detail: "Blu-ray picture subtitles", web: works("Drawn over the video, without re-encoding it."), apps: works("The app draws them.") },
+      { name: "VobSub, DVB", detail: "DVD, TV recordings", web: notYet(), apps: works("If the app reads them.") },
+      { name: ".srt and .vtt files", detail: "next to the film", web: works(), apps: works("Since 0.4.0-beta.2.") },
+      { name: ".ass files", detail: "next to the film", web: notYet(), apps: notYet() },
+    ],
+  },
+];

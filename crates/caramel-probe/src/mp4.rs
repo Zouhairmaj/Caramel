@@ -16,6 +16,8 @@ use crate::{
 const MAX_BOXES_PER_LEVEL: usize = 4096;
 /// Maximum payload size read into memory for small metadata boxes (`colr`, `esds`, `dvcC`, etc.).
 const MAX_META_BOX_BYTES: u64 = 64 * 1024;
+/// Most tracks whose first sample is read (Atmos and HDR10+ detection) in one file.
+const MAX_SAMPLE_READS_PER_FILE: u32 = 64;
 
 #[derive(Debug, Clone, Copy)]
 struct BoxHeader {
@@ -107,6 +109,7 @@ fn parse_moov<R: Read + Seek>(
 ) -> CaramelResult<(Option<f64>, Vec<ProbedTrack>)> {
     let mut duration_seconds: Option<f64> = None;
     let mut tracks: Vec<ProbedTrack> = Vec::new();
+    let mut sample_reads_left = MAX_SAMPLE_READS_PER_FILE;
 
     for _ in 0..MAX_BOXES_PER_LEVEL {
         let pos = reader.stream_position()?;
@@ -120,7 +123,9 @@ fn parse_moov<R: Read + Seek>(
             }
             b"trak" => {
                 let stream_index = i32::try_from(tracks.len()).unwrap_or(i32::MAX);
-                if let Some(track) = parse_trak(reader, header.end, stream_index)? {
+                if let Some(track) =
+                    parse_trak(reader, header.end, stream_index, &mut sample_reads_left)?
+                {
                     tracks.push(track);
                 }
             }
@@ -205,6 +210,7 @@ fn parse_trak<R: Read + Seek>(
     reader: &mut R,
     trak_end: u64,
     stream_index: i32,
+    sample_reads_left: &mut u32,
 ) -> CaramelResult<Option<ProbedTrack>> {
     let mut tb = TrackBuilder {
         is_default: true,
@@ -249,7 +255,9 @@ fn parse_trak<R: Read + Seek>(
             (TrackKind::Video, "hevc", Some(HdrFormat::Hdr10)) => 64 * 1024,
             _ => 0,
         };
-        if wanted > 0 {
+        // Any number of tracks can point at the same sample: only so many are read per file.
+        if wanted > 0 && *sample_reads_left > 0 {
+            *sample_reads_left -= 1;
             let head = read_sample_head(reader, offset, wanted);
             match kind {
                 TrackKind::Video => {
@@ -1028,9 +1036,9 @@ fn read_u64_be<R: Read>(reader: &mut R) -> CaramelResult<u64> {
 mod tests {
     use super::*;
     use crate::probe_bytes;
+    use crate::test_io::CountingReader;
     use caramel_core::HdrFormat;
     use std::io::Write;
-    use std::time::Instant;
 
     fn mp4_box(fourcc: &[u8; 4], payload: &[u8]) -> Vec<u8> {
         let size = (8 + payload.len()) as u32;
@@ -1219,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_2gib_mdat_to_reach_trailing_moov_in_under_5ms() {
+    fn skips_2gib_mdat_to_reach_trailing_moov_without_reading_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("trailing_moov_2gib.mp4");
         let (ftyp, moov) = build_synthetic_mp4(b"isom", Some(16), None);
@@ -1238,16 +1246,21 @@ mod tests {
             f.write_all(&moov).unwrap();
         }
 
-        let start = Instant::now();
         let res = crate::probe_file(&path).expect("probe 2 GiB MP4 with trailing moov");
-        let elapsed = start.elapsed();
-
         assert_eq!(res.container, "mp4");
         assert_eq!(res.tracks.len(), 2);
         assert_eq!(res.tracks[0].hdr_format, Some(HdrFormat::Hdr10));
+
+        // The same probe through a counting reader: only the box headers and the `moov` are
+        // read, never the payload of the `mdat` (a few KiB against 2 GiB).
+        let mut reader = CountingReader::new(std::fs::File::open(&path).unwrap());
+        let counted = crate::probe_reader(&mut reader).expect("probe through counting reader");
+        assert_eq!(counted.tracks.len(), 2);
+        let budget = (ftyp.len() + moov.len()) as u64 + 64 * 1024;
         assert!(
-            elapsed.as_millis() < 5,
-            "expected < 5ms latency on 2 GiB MP4 with trailing moov, got {elapsed:?}"
+            reader.bytes_read <= budget,
+            "read {} bytes of a 2 GiB MP4, expected at most {budget}: the mdat was not skipped",
+            reader.bytes_read
         );
     }
 }

@@ -1,6 +1,7 @@
-import { ArrowUpDown, ChevronDown } from 'lucide-react';
+import { ArrowUpDown, ChevronDown, ServerOff } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useCollections, useMediaList } from '@/api/queries';
+import { AlertCard } from '@/components/AlertCard';
 import { CategoryRail } from '@/components/CategoryRail';
 import { CollectionCard } from '@/components/CollectionCard';
 import { buildCategories } from '@/lib/categories';
@@ -23,8 +24,8 @@ export function CollectionsPage() {
   }, [collections, sortBy]);
 
   return (
-    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-20">
-      <div className="w-full px-6 md:px-12">
+    <div className="min-h-screen bg-[#141110] pt-[96px] md:pt-[104px] pb-20">
+      <div className="w-full px-4 md:px-12">
         {/* Header Row — exact Kite 4.1 Grid */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -69,16 +70,14 @@ export function CollectionsPage() {
           </div>
 
           {isError ? (
-            <div className="flex flex-col items-center gap-4 rounded-[14px] border border-dashed border-white/15 bg-white/[0.02] px-6 py-10 text-center">
-              <p className="text-[14px] text-white/55">Couldn&apos;t reach the Caramel server.</p>
-              <button
-                type="button"
-                onClick={() => void refetch()}
-                className="h-10 rounded-full border border-white/12 px-5 text-[13px] font-medium text-white/80 hover:bg-white/10"
-              >
-                Try again
-              </button>
-            </div>
+            <AlertCard
+              icon={ServerOff}
+              title="Can’t reach Caramel"
+              className="max-w-[420px]"
+              primary={{ label: 'Try Again', onClick: () => void refetch() }}
+            >
+              The server isn’t answering. Check that it’s running, then try again.
+            </AlertCard>
           ) : sortedCollections.length > 0 ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               {sortedCollections.map((collection) => {

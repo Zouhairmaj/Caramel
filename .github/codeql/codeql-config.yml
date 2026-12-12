@@ -1,0 +1,6 @@
+# CodeQL settings for .github/workflows/codeql.yml.
+# Integration test folders are skipped: their accounts use fake, hard-coded passwords on
+# purpose, which the "hard-coded cryptographic value" query reports as critical every time
+# a test line changes. Production code and the unit tests inside `src/` are still scanned.
+paths-ignore:
+  - crates/*/tests

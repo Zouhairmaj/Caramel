@@ -47,7 +47,7 @@ pub struct DirectoriesResponse {
     /// Folder one level up (`None` at a root or for the roots list).
     pub parent: Option<String>,
     pub directories: Vec<DirectoryEntry>,
-    /// `true` when the listing was cut at [`MAX_ENTRIES`].
+    /// `true` when the listing was cut at `MAX_ENTRIES`.
     pub truncated: bool,
 }
 
@@ -174,13 +174,19 @@ fn validate_path(path: &Path) -> ApiResult<()> {
     }
     // Windows: `\\host\share` is "absolute" and opening it makes the server authenticate to
     // that host over SMB (leaking the service account's NTLM hash). Only local drives.
-    if cfg!(windows) {
-        let raw = path.to_string_lossy();
-        if raw.starts_with("\\\\") || raw.starts_with("//") {
-            return Err(ApiError::bad_request("network paths are not supported"));
-        }
+    if cfg!(windows) && is_windows_network_path(&path.to_string_lossy()) {
+        return Err(ApiError::bad_request("network paths are not supported"));
     }
     Ok(())
+}
+
+/// A Windows path that leaves the local drives: UNC (`\\host\share`), device and verbatim
+/// prefixes (`\\?\`, `\\.\`). Windows takes `/` for `\` in the two leading separators,
+/// in any mix (`\/host`, `/\host`), so each of the two is checked on its own.
+fn is_windows_network_path(raw: &str) -> bool {
+    let mut chars = raw.chars();
+    let is_separator = |c: Option<char>| matches!(c, Some('\\' | '/'));
+    is_separator(chars.next()) && is_separator(chars.next())
 }
 
 /// Stop counting past this many files, or after [`COUNT_TIME_LIMIT`].
@@ -222,11 +228,13 @@ pub async fn count_videos(
     // Public before the first account: at most two counts at a time, so repeated requests
     // cannot tie up the server's threads.
     static COUNTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let _permit = COUNTS
+    let permit = COUNTS
         .acquire()
         .await
         .map_err(|_| ApiError::internal("counting unavailable"))?;
     let (count, truncated) = tokio::task::spawn_blocking(move || {
+        // Held until the walk ends, even if the request that started it is cancelled.
+        let _permit = permit;
         let deadline = std::time::Instant::now() + COUNT_TIME_LIMIT;
         caramel_scanner::count_video_files(&path, COUNT_LIMIT, Some(deadline))
     })
@@ -319,6 +327,23 @@ fn roots() -> Vec<DirectoryEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_network_paths_are_recognised_with_any_mix_of_separators() {
+        for raw in [
+            r"\\host\share",
+            "//host/share",
+            r"\/host/share",
+            r"/\host\share",
+            r"\\?\C:\Users",
+            r"\\.\pipe\x",
+        ] {
+            assert!(is_windows_network_path(raw), "{raw}");
+        }
+        for raw in [r"C:\Users", "C:/Users", r"\Users", "/Users", "", "D:"] {
+            assert!(!is_windows_network_path(raw), "{raw}");
+        }
+    }
 
     #[test]
     fn lists_only_visible_folders_sorted() {

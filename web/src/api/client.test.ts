@@ -18,8 +18,8 @@ const UNAUTHORIZED = { code: 'unauthorized', error: 'authentication required' };
 const ME = {
   user: {
     id: '6f1c',
-    username: 'zouhair',
-    display_name: 'zouhair',
+    username: 'owner',
+    display_name: 'owner',
     role: 'admin',
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
@@ -86,7 +86,7 @@ describe('caramelApi auth', () => {
     });
 
     const err = await caramelApi
-      .createUser({ username: 'maman', displayName: 'Maman', password: 'password-1', role: 'member' })
+      .createUser({ username: 'nora', displayName: 'Nora', password: 'password-1', role: 'member' })
       .catch((e: unknown) => e);
     expect(client.apiErrorMessage(err, 'fallback')).toBe('this username is already taken');
     expect(client.apiErrorMessage(new Error('x'), 'fallback')).toBe('fallback');
@@ -112,7 +112,7 @@ describe('caramelApi auth', () => {
       'GET /api/v1/auth/me': () => json(401, UNAUTHORIZED),
     });
 
-    await expect(caramelApi.login('zouhair', 'nope')).rejects.toMatchObject({ status: 401 });
+    await expect(caramelApi.login('owner', 'nope')).rejects.toMatchObject({ status: 401 });
     expect(await caramelApi.getSessionUser()).toBeNull();
     expect(onUnauthorized).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -121,14 +121,14 @@ describe('caramelApi auth', () => {
   it('returns the signed-in user from login and /auth/me', async () => {
     mockServer({
       'POST /api/v1/auth/login': (init) => {
-        expect(JSON.parse(String(init?.body))).toEqual({ username: 'zouhair', password: 'pw' });
+        expect(JSON.parse(String(init?.body))).toEqual({ username: 'owner', password: 'pw' });
         return json(200, { token: 't', ...ME });
       },
       'GET /api/v1/auth/me': () => json(200, ME),
     });
 
-    expect((await caramelApi.login('zouhair', 'pw')).username).toBe('zouhair');
-    expect((await caramelApi.getSessionUser())?.username).toBe('zouhair');
+    expect((await caramelApi.login('owner', 'pw')).username).toBe('owner');
+    expect((await caramelApi.getSessionUser())?.username).toBe('owner');
   });
 
   it('shares one /auth/me check across concurrent 401 writes', async () => {
@@ -154,7 +154,7 @@ describe('caramelApi auth', () => {
       'GET /api/v1/system/status': () => json(200, { version: '0.1.0', onboardingCompleted: true }),
     });
 
-    await expect(caramelApi.login('zouhair', 'anything')).rejects.toThrow();
+    await expect(caramelApi.login('owner', 'anything')).rejects.toThrow();
     await expect(caramelApi.getSessionUser()).rejects.toThrow();
   });
 
@@ -164,7 +164,7 @@ describe('caramelApi auth', () => {
       'GET /api/v1/system/status': () => new Response('<html></html>', { status: 404 }),
     });
 
-    expect((await caramelApi.login('zouhair', 'pw')).id).toBe('preview');
+    expect((await caramelApi.login('owner', 'pw')).id).toBe('preview');
   });
 
   it('reports a failed sign-out instead of pretending the cookie was cleared', async () => {
@@ -199,7 +199,7 @@ describe('caramelApi auth', () => {
 
   it('counts a successful sign-in as a real server, even if status was never loaded', async () => {
     mockServer({ 'POST /api/v1/auth/login': () => json(200, { token: 't', ...ME }) });
-    await caramelApi.login('zouhair', 'pw');
+    await caramelApi.login('owner', 'pw');
 
     const down = () => {
       throw new TypeError('Failed to fetch');
@@ -397,5 +397,72 @@ describe('caramelApi.setWatched', () => {
       audioTrackId: null,
       subtitleTrackId: null,
     });
+  });
+});
+
+describe('caramelApi browser copies', () => {
+  const PROGRESS_KEY = 'caramel.preview.progress.v1';
+  const TMDB_KEY = 'caramel.settings.tmdb_key.v1';
+  const down = () => {
+    throw new TypeError('Failed to fetch');
+  };
+  let store: Map<string, string>;
+
+  beforeEach(async () => {
+    store = new Map();
+    vi.stubGlobal('window', globalThis);
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    });
+    vi.resetModules();
+    caramelApi = (await import('./client')).caramelApi;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('never stores watch progress or the TMDB key when a real server is momentarily down', async () => {
+    mockServer({
+      'GET /api/v1/system/status': () => json(200, { version: '0.1.0', onboardingCompleted: true }),
+    });
+    await caramelApi.getServerStatus();
+    mockServer({
+      'PUT /api/v1/media/m1/progress': down,
+      'PUT /api/v1/settings/metadata': down,
+      'GET /api/v1/system/status': down,
+    });
+
+    await expect(caramelApi.updatePlaybackProgress('m1', 120)).rejects.toThrow();
+    await expect(caramelApi.updateMetadataSettings('my-real-tmdb-key')).rejects.toThrow();
+    expect(store.size).toBe(0);
+  });
+
+  it('keeps only a marker, never the key, in the offline preview', async () => {
+    mockServer({ 'PUT /api/v1/settings/metadata': down, 'GET /api/v1/system/status': down });
+
+    expect(await caramelApi.updateMetadataSettings('my-real-tmdb-key')).toEqual({
+      tmdbConfigured: true,
+    });
+    expect(store.get(TMDB_KEY)).toBeDefined();
+    expect([...store.values()].join()).not.toContain('my-real-tmdb-key');
+  });
+
+  it('removes copies left by older versions at sign-out and when a key is saved', async () => {
+    store.set(TMDB_KEY, 'old-real-key');
+    store.set(PROGRESS_KEY, JSON.stringify({ m1: 120 }));
+    mockServer({
+      'PUT /api/v1/settings/metadata': () => json(200, { tmdbConfigured: true }),
+    });
+    await caramelApi.updateMetadataSettings('new-key');
+    expect(store.size).toBe(0);
+
+    store.set(TMDB_KEY, 'old-real-key');
+    store.set(PROGRESS_KEY, JSON.stringify({ m1: 120 }));
+    mockServer({ 'POST /api/v1/auth/logout': () => json(200, { ok: true }) });
+    await caramelApi.logout();
+    expect(store.size).toBe(0);
   });
 });

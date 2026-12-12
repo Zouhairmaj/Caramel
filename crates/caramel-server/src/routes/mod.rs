@@ -9,6 +9,7 @@ pub mod libraries;
 pub mod media;
 pub mod native_picker;
 pub mod onboarding;
+pub mod quick_connect;
 pub mod settings;
 pub mod spa;
 pub mod stream;

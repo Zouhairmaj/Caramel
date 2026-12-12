@@ -195,12 +195,16 @@ fn windows_1252_char(byte: u8) -> char {
 /// dropped.
 fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    // WebVTT cue text carries character references (`&amp;`, `&lt;`…): decode them once
+    // before escaping, or `&amp;` would come out as `&amp;amp;`. SRT has none.
+    let is_vtt = text.trim_start_matches('\u{feff}').starts_with("WEBVTT");
     let lines: Vec<&str> = text.lines().collect();
     let mut cues = Vec::new();
     let mut current: Option<(u64, u64, Vec<&str>)> = None;
     let flush = |cue: Option<(u64, u64, Vec<&str>)>, cues: &mut Vec<SubtitleCue>| {
         if let Some((start_ms, end_ms, body)) = cue {
-            let text = sanitize(&body.join("\n"));
+            let body = body.join("\n");
+            let text = sanitize(&body, is_vtt);
             let text = text.trim();
             if !text.is_empty() {
                 cues.push(SubtitleCue {
@@ -234,6 +238,52 @@ fn parse_srt_or_vtt(text: &str) -> Vec<SubtitleCue> {
     flush(current.take(), &mut cues);
     cues.sort_by_key(|c| c.start_ms);
     cues
+}
+
+/// Longest WebVTT character reference read after a `&`: `#x10FFFF;` (9 bytes) fits.
+const MAX_CHAR_REF_LEN: usize = 10;
+
+/// Reads the WebVTT character reference at the start of `rest` (which starts with `&`):
+/// `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`, `&lrm;`, `&rlm;`, `&#38;`,
+/// `&#x26;`. Returns the character and the length of the reference, or `None` when the
+/// text is not one of them. The `;` is only looked for in the next few bytes, so a cue
+/// full of lone `&` stays linear.
+fn char_ref_at(rest: &str) -> Option<(char, usize)> {
+    let end = rest
+        .bytes()
+        .take(MAX_CHAR_REF_LEN + 1)
+        .position(|b| b == b';')?;
+    let name = rest.get(1..end)?;
+    let ch = match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => '\u{a0}',
+        "lrm" => '\u{200e}',
+        "rlm" => '\u{200f}',
+        _ => {
+            // Digits only: `parse` would also take a leading `+`.
+            let code =
+                if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                    hex.bytes()
+                        .all(|b| b.is_ascii_hexdigit())
+                        .then(|| u32::from_str_radix(hex, 16).ok())
+                        .flatten()
+                } else {
+                    name.strip_prefix('#').and_then(|dec| {
+                        dec.bytes()
+                            .all(|b| b.is_ascii_digit())
+                            .then(|| dec.parse::<u32>().ok())
+                            .flatten()
+                    })
+                };
+            // No control characters (`&#0;`…) in cue text.
+            code.and_then(char::from_u32).filter(|c| !c.is_control())?
+        }
+    };
+    Some((ch, end + 1))
 }
 
 /// `start --> end [settings]` to milliseconds.
@@ -270,16 +320,18 @@ fn parse_timestamp(raw: &str) -> Option<u64> {
 
 /// Decodes one sample to WebVTT-safe cue text; `None` for an empty (gap) sample.
 fn decode_text(format: TextFormat, data: &[u8]) -> Option<String> {
-    let raw = match format {
+    // WebVTT cue text (MKV `S_TEXT/WEBVTT`, MP4 `wvtt`) carries character references.
+    let (raw, char_refs) = match format {
         TextFormat::Tx3g => {
             let len = usize::from(u16::from_be_bytes([*data.first()?, *data.get(1)?]));
-            decode_utf(data.get(2..2 + len)?)
+            (decode_utf(data.get(2..2 + len)?), false)
         }
-        TextFormat::Wvtt => wvtt_payload(data)?,
-        TextFormat::Srt | TextFormat::WebVtt => decode_utf(data),
-        TextFormat::Ass => ass_text(&decode_utf(data)),
+        TextFormat::Wvtt => (wvtt_payload(data)?, true),
+        TextFormat::WebVtt => (decode_utf(data), true),
+        TextFormat::Srt => (decode_utf(data), false),
+        TextFormat::Ass => (ass_text(&decode_utf(data)), false),
     };
-    let text = sanitize(&raw.replace("\r\n", "\n").replace('\r', "\n"));
+    let text = sanitize(&raw.replace("\r\n", "\n").replace('\r', "\n"), char_refs);
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
@@ -375,8 +427,22 @@ fn ass_text(event: &str) -> String {
         .replace("\\h", " ")
 }
 
+/// Cue text as plain text for formats with no character references (SRT): reverses the
+/// only three references the subtitle readers write. The allowed `<i>`/`<b>`/`<u>` tags stay.
+#[must_use]
+pub fn cue_text_without_references(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// Longest tag [`sanitize`] drops whole (`<font face=… color=…>`); a longer one is text.
+const MAX_DROPPED_TAG_BYTES: usize = 256;
+
 /// Keeps `<i>`, `<b>`, `<u>` (and their closing tags); escapes every other `<`, `>` and `&`.
-fn sanitize(text: &str) -> String {
+/// With `char_refs` (WebVTT text), a character reference is decoded once and escaped
+/// again when needed, so `&amp;` stays `&amp;` and `&lt;i&gt;` stays text, never a tag.
+fn sanitize(text: &str, char_refs: bool) -> String {
     const ALLOWED: [&str; 6] = ["<i>", "</i>", "<b>", "</b>", "<u>", "</u>"];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -392,8 +458,14 @@ fn sanitize(text: &str) -> String {
                 continue;
             }
             // Other tags (`<font color=…>`) are dropped whole when they close on this line.
-            if let Some(end) = rest.find('>')
-                && !rest[..end].contains('\n')
+            // Looked for on this line and within the length of a real tag only: searching
+            // the whole rest of the cue for each `<` is quadratic on a cue full of them.
+            let close = rest
+                .char_indices()
+                .take_while(|(at, c)| *at <= MAX_DROPPED_TAG_BYTES && *c != '\n')
+                .find(|(_, c)| *c == '>')
+                .map(|(at, _)| at);
+            if let Some(end) = close
                 && rest[1..end]
                     .chars()
                     .next()
@@ -406,7 +478,19 @@ fn sanitize(text: &str) -> String {
         } else if ch == '>' {
             out.push_str("&gt;");
         } else if ch == '&' {
-            out.push_str("&amp;");
+            match char_ref_at(rest).filter(|_| char_refs) {
+                Some((decoded, len)) => {
+                    match decoded {
+                        '<' => out.push_str("&lt;"),
+                        '>' => out.push_str("&gt;"),
+                        '&' => out.push_str("&amp;"),
+                        c => out.push(c),
+                    }
+                    rest = &rest[len..];
+                    continue;
+                }
+                None => out.push_str("&amp;"),
+            }
         } else {
             out.push(ch);
         }
@@ -678,13 +762,28 @@ fn classify_font_attachment(filename: &str, mime_type: &str) -> Option<FontKind>
     }
 }
 
+/// Most name records [`extract_face_name`] decodes for one name of one font.
+const MAX_FONT_NAME_RECORDS_DECODED: usize = 32;
+
 fn extract_face_name(face: &Face<'_>, target_id: u16) -> Option<String> {
     // Prefer English Unicode records first, then any Unicode record.
     let mut fallback: Option<String> = None;
+    let mut decoded = 0;
     for name in face.names() {
         if name.name_id != target_id || !name.is_unicode() {
             continue;
         }
+        // Windows English (US) = 0x0409, Mac/Unicode English = 0
+        let english = name.language_id == 0x0409 || name.language_id == 0;
+        // A font can declare thousands of records that all point at the same long string:
+        // decode only what can still change the answer, and only so many times.
+        if !english && fallback.is_some() {
+            continue;
+        }
+        if decoded == MAX_FONT_NAME_RECORDS_DECODED {
+            break;
+        }
+        decoded += 1;
         let Some(text) = name.to_string() else {
             continue;
         };
@@ -692,8 +791,7 @@ fn extract_face_name(face: &Face<'_>, target_id: u16) -> Option<String> {
         if trimmed.is_empty() {
             continue;
         }
-        // Windows English (US) = 0x0409, Mac/Unicode English = 0
-        if name.language_id == 0x0409 || name.language_id == 0 {
+        if english {
             return Some(trimmed.to_string());
         }
         if fallback.is_none() {
@@ -991,10 +1089,13 @@ fn decode_pgs_display_sets_in_window(
                 continue;
             }
 
-            let mut rgba = Vec::with_capacity(usize::from(out_w) * usize::from(out_h) * 4);
+            // Decode first: it refuses an object over the per-object and per-request pixel
+            // limits. The crop never exceeds the object, so the buffer reserved after it is
+            // bounded too (a file may declare 65535 x 65535, about 16 GiB of RGBA).
             let Some(obj_pixels) = decode_pgs_object(obj, &mut pixel_budget) else {
                 continue;
             };
+            let mut rgba = Vec::with_capacity(usize::from(out_w) * usize::from(out_h) * 4);
             let stride = usize::from(obj.width);
             for row in usize::from(crop_y)..usize::from(crop_y) + usize::from(out_h) {
                 let row_start = row * stride + usize::from(crop_x);
@@ -1068,6 +1169,24 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cue_full_of_unclosed_brackets_is_escaped_in_one_pass() {
+        // A million `<` with no `>`: minutes when each one searches the rest of the cue.
+        let cue = "<a".repeat(500_000);
+        assert_eq!(sanitize(&cue, false), "&lt;a".repeat(500_000));
+    }
+
+    #[test]
+    fn only_a_tag_of_plausible_length_is_dropped() {
+        assert_eq!(sanitize("<font color=\"#fff\">Oui</font>", false), "Oui");
+        let long = format!("<font {}>Oui", "x".repeat(MAX_DROPPED_TAG_BYTES));
+        assert!(sanitize(&long, false).starts_with("&lt;font "));
+        assert_eq!(
+            sanitize("<font\ncolor>Oui", false),
+            "&lt;font\ncolor&gt;Oui"
+        );
+    }
 
     #[test]
     fn decodes_tx3g_and_skips_gaps() {
@@ -1158,6 +1277,35 @@ mod tests {
                 text: "Hi &amp; bye".into()
             }]
         );
+    }
+
+    #[test]
+    fn webvtt_character_references_are_decoded_once() {
+        let vtt = "WEBVTT\n\n00:01.000 --> 00:02.000\nTom &amp; Jerry &lt;i&gt; &#38; &#x3C;b> <i>x</i> &bogus; & y\n";
+        let cues = parse_srt_or_vtt(vtt);
+        assert_eq!(
+            cues[0].text,
+            "Tom &amp; Jerry &lt;i&gt; &amp; &lt;b&gt; <i>x</i> &amp;bogus; &amp; y"
+        );
+        let odd = parse_srt_or_vtt("WEBVTT\n\n00:01.000 --> 00:02.000\na&#0;b &#+38;\n");
+        assert_eq!(odd[0].text, "a&amp;#0;b &amp;#+38;");
+        assert_eq!(
+            cue_text_without_references(&cues[0].text),
+            "Tom & Jerry <i> & <b> <i>x</i> &bogus; & y"
+        );
+        // SRT has no character references: `&amp;` there is literal text.
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nTom &amp; Jerry\n";
+        assert_eq!(parse_srt_or_vtt(srt)[0].text, "Tom &amp;amp; Jerry");
+        // Private-use characters written in the file stay as they are.
+        let private = "a \u{f8f0} \u{f8f1} b";
+        let srt = format!("1\n00:00:01,000 --> 00:00:02,000\n{private}\n");
+        assert_eq!(parse_srt_or_vtt(&srt)[0].text, private);
+        let vtt = format!("WEBVTT\n\n00:01.000 --> 00:02.000\n{private} &lt;\n");
+        assert_eq!(parse_srt_or_vtt(&vtt)[0].text, format!("{private} &lt;"));
+        // A cue full of lone `&` is read in one pass.
+        let many = "&".repeat(1 << 20);
+        let vtt = format!("WEBVTT\n\n00:01.000 --> 00:02.000\n{many}\n");
+        assert_eq!(parse_srt_or_vtt(&vtt)[0].text, "&amp;".repeat(1 << 20));
     }
 
     #[test]

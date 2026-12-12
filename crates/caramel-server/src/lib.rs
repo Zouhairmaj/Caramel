@@ -3,8 +3,11 @@
 
 pub mod auth;
 pub mod autostart;
+pub mod avatar;
 pub mod catalog_cache;
 pub mod cli;
+pub mod csrf;
+pub mod discovery;
 pub mod dto;
 pub mod error;
 pub mod jellyfin;
@@ -26,6 +29,7 @@ pub mod tray;
 mod tray_native;
 pub mod tray_panel;
 pub mod updates;
+pub mod windows_app;
 
 use axum::Router;
 use axum::body::HttpBody;
@@ -86,7 +90,20 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::settings::get_metadata_settings)
                 .put(routes::settings::update_metadata_settings),
         )
+        .route(
+            "/settings/updates",
+            get(routes::settings::get_update_settings)
+                .put(routes::settings::update_update_settings),
+        )
         .route("/account/password", post(routes::auth::update_password))
+        .route(
+            "/quick-connect/{code}",
+            get(routes::quick_connect::find_device),
+        )
+        .route(
+            "/quick-connect/{code}/approve",
+            post(routes::quick_connect::approve),
+        )
         // Users (self preferences + admin management)
         .route("/users/me", patch(routes::users::update_me))
         .route(
@@ -176,11 +193,15 @@ pub fn build_router(state: AppState) -> Router {
     let app = Router::new()
         .nest(
             "/api/v1",
-            public_v1.merge(private_v1.route_layer(require_session.clone())),
+            public_v1
+                .merge(private_v1.route_layer(require_session.clone()))
+                // Sign-out, scans and every other write: never on behalf of another website.
+                .layer(from_fn(csrf::reject_forged_browser_writes)),
         )
         .merge(legacy_stream.route_layer(require_session))
         // Jellyfin-compatible API at the server root (Infuse, Swiftfin, Findroid…)
-        .merge(jellyfin::router())
+        // Its writes never use the web session cookie on behalf of another website.
+        .merge(jellyfin::router().layer(from_fn(csrf::drop_cookies_on_forged_browser_writes)))
         .fallback(routes::spa::serve_spa)
         .with_state(state);
 

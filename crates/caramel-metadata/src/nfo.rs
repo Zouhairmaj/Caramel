@@ -6,7 +6,6 @@
 //! [`CreditRole::Actor`], regardless of XML element order.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use caramel_core::{CaramelError, CaramelResult, CreditRole, PersonCredit};
@@ -167,14 +166,22 @@ pub fn find_episode_nfo(episode_path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Largest `.nfo` read into memory. Real ones are a few kilobytes, long cast lists included.
+const MAX_NFO_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Read and parse a local `.nfo` file from disk.
 pub fn parse_nfo_file(path: &Path) -> CaramelResult<NfoMetadata> {
-    let content = fs::read_to_string(path).map_err(|err| {
-        CaramelError::Io(std::io::Error::new(
-            err.kind(),
-            format!("failed to read NFO file {}: {err}", path.display()),
-        ))
-    })?;
+    let content = crate::cache::read_file_capped(path, MAX_NFO_FILE_BYTES)
+        .and_then(|bytes| {
+            String::from_utf8(bytes)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+        })
+        .map_err(|err| {
+            CaramelError::Io(std::io::Error::new(
+                err.kind(),
+                format!("failed to read NFO file {}: {err}", path.display()),
+            ))
+        })?;
     parse_nfo_str(&content)
 }
 
@@ -513,4 +520,25 @@ fn split_credit_names(raw: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
         .collect()
+}
+
+#[cfg(test)]
+mod file_limit_tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_nfo_file_is_refused_without_being_parsed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("movie.nfo");
+        let padding = " ".repeat(MAX_NFO_FILE_BYTES as usize);
+        std::fs::write(&path, format!("<movie><title>Big</title></movie>{padding}"))
+            .expect("write");
+        assert!(parse_nfo_file(&path).is_err());
+
+        std::fs::write(&path, "<movie><title>Small</title></movie>").expect("write");
+        assert_eq!(
+            parse_nfo_file(&path).expect("small nfo").title.as_deref(),
+            Some("Small")
+        );
+    }
 }

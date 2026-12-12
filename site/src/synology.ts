@@ -1,5 +1,8 @@
 const GITHUB_RELEASES_URL =
   "https://api.github.com/repos/Zouhairmaj/caramel/releases?per_page=30";
+// GitHub's newest stable release, whatever the number of betas published after it.
+const GITHUB_LATEST_URL =
+  "https://api.github.com/repos/Zouhairmaj/caramel/releases/latest";
 
 const PACKAGE_DESCRIPTION =
   "Fast, lightweight open-source media server in Rust (low memory footprint, Direct Play, native MKV/MP4 probe, zero telemetry).";
@@ -213,7 +216,7 @@ function formatChangelog(release: GitHubRelease): string {
   return `${plain.slice(0, 317).trimEnd()}...`;
 }
 
-async function readRequestParams(
+export async function readRequestParams(
   request: Request,
   url: URL,
 ): Promise<URLSearchParams> {
@@ -260,6 +263,26 @@ function jsonResponse(payload: SynologyFeedResponse, status = 200): Response {
       "Cache-Control": "no-cache",
     },
   });
+}
+
+async function fetchLatestStable(
+  init: CloudflareRequestInit,
+  targetArch: SpkArch | "any",
+): Promise<{ release: GitHubRelease; asset: GitHubAsset } | undefined> {
+  try {
+    const upstream = await fetch(GITHUB_LATEST_URL, init);
+    if (!upstream.ok) {
+      return undefined;
+    }
+    const release = (await upstream.json()) as GitHubRelease;
+    if (!release || release.draft || release.prerelease) {
+      return undefined;
+    }
+    const asset = findMatchingAsset(release.assets ?? [], targetArch);
+    return asset ? { release, asset } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function handleSynologyFeed(
@@ -340,7 +363,12 @@ export async function handleSynologyFeed(
   // flagged `beta`, the feed itself must not serve them to stable devices.
   const includePrereleases = channel === "beta";
 
-  const selected = includePrereleases ? candidates[0] : stableCandidates[0];
+  let selected: { release: GitHubRelease; asset: GitHubAsset } | undefined =
+    includePrereleases ? candidates[0] : stableCandidates[0];
+  if (!selected && !includePrereleases) {
+    // More than 30 betas since the last stable: it is not in the list above (CAR-31).
+    selected = await fetchLatestStable(init, targetArch);
+  }
   if (!selected) {
     return jsonResponse({ packages: [] });
   }

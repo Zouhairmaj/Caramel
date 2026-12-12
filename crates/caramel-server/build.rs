@@ -22,6 +22,9 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/swift");
     }
 
+    windows_icon(&manifest_dir);
+    windows_app();
+
     if !index_html.exists() {
         fs::create_dir_all(&dist_dir).expect("failed to create placeholder web/dist directory");
         fs::write(
@@ -42,3 +45,34 @@ fn main() {
         .expect("failed to write placeholder web/dist/index.html");
     }
 }
+
+/// The installed Windows app (CAR-175): `CARAMEL_WINDOWS_APP=1` on a Windows build with the
+/// tray feature sets the `caramel_windows_app` cfg (GUI subsystem, notification area mode,
+/// per-user folders: see src/windows_app.rs). Only build-windows.yml sets it.
+fn windows_app() {
+    println!("cargo::rustc-check-cfg=cfg(caramel_windows_app)");
+    println!("cargo:rerun-if-env-changed=CARAMEL_WINDOWS_APP");
+    if std::env::var("CARAMEL_WINDOWS_APP").as_deref() == Ok("1")
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var_os("CARGO_FEATURE_TRAY").is_some()
+    {
+        println!("cargo:rustc-cfg=caramel_windows_app");
+    }
+}
+
+/// Embed the app icon (Explorer, taskbar, Alt+Tab) in caramel.exe.
+#[cfg(windows)]
+fn windows_icon(manifest_dir: &std::path::Path) {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let ico = manifest_dir.join("../../packaging/windows/caramel.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon(&ico.to_string_lossy());
+    res.compile()
+        .expect("failed to embed packaging/windows/caramel.ico in caramel.exe");
+}
+
+#[cfg(not(windows))]
+fn windows_icon(_manifest_dir: &std::path::Path) {}

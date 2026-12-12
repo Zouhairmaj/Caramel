@@ -3,6 +3,7 @@ import type { MediaItem } from '@/api/types';
 import {
   browserNeedsOpusAudio,
   compareByReleaseDateDesc,
+  decodeFailureMessage,
   getMediaStreamSource,
   getOrderedCast,
   getPlaybackItem,
@@ -291,5 +292,31 @@ describe('getPlaybackSource', () => {
     });
     expect(source.url).toBeUndefined();
     expect(source.message).toContain('cannot stream yet');
+  });
+});
+
+describe('decodeFailureMessage', () => {
+  const video = (videoCodec: string, resolution: string, transcodeRefusal?: string) =>
+    ({ specs: { videoCodec, resolution }, transcodeRefusal }) as unknown as MediaItem;
+
+  it("quotes the server's reason for not converting the video", () => {
+    const refusal = 'this video is too big to convert on this machine (1080p at most)';
+    expect(decodeFailureMessage(video('HEVC', '4K', refusal), false)).toBe(
+      `This device cannot decode HEVC 4K video, and the server cannot convert it: ${refusal}. Try another device.`,
+    );
+  });
+
+  it('names the format when the server gives no reason', () => {
+    expect(decodeFailureMessage(video('HEVC', '1080p'), false)).toBe(
+      'This device cannot decode HEVC 1080p video, and the server cannot convert it. Try another device.',
+    );
+  });
+
+  it('says the converted stream failed too', () => {
+    expect(decodeFailureMessage(video('HEVC', '1080p'), true)).toContain('even after conversion');
+  });
+
+  it('copes with a record without specs', () => {
+    expect(decodeFailureMessage({} as MediaItem, false)).toContain('cannot decode this video');
   });
 });

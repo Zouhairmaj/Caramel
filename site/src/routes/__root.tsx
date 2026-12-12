@@ -1,59 +1,71 @@
-import {
-  HeadContent,
-  Outlet,
-  Scripts,
-  createRootRoute,
-} from "@tanstack/react-router";
+import { HeadContent, Link, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import { useEffect } from "react";
 import appCss from "../styles/app.css?url";
+import { SiteFooter, SiteNav } from "../components/Layout";
+import { registerWebMcpTools } from "../lib/webmcp";
 
 export const Route = createRootRoute({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Caramel — Fast, open-source media server" },
-      {
-        name: "description",
-        content:
-          "A fast, lightweight, open-source media server written in Rust — built for Synology NAS, macOS, and Docker.",
-      },
-      { name: "theme-color", content: "#141110" },
-      { property: "og:title", content: "Caramel" },
-      {
-        property: "og:description",
-        content:
-          "A fast, lightweight, open-source media server written in Rust.",
-      },
-      { property: "og:type", content: "website" },
-      { property: "og:url", content: "https://caramel.video" },
+      { name: "theme-color", content: "#ffffff" },
+      { name: "color-scheme", content: "light" },
+      { name: "format-detection", content: "telephone=no" },
     ],
     links: [
+      { rel: "preload", href: "/fonts/plus-jakarta-sans-latin.woff2", as: "font", type: "font/woff2", crossOrigin: "anonymous" },
       { rel: "stylesheet", href: appCss },
-      { rel: "icon", type: "image/png", sizes: "16x16", href: "/favicon-16.png" },
       { rel: "icon", type: "image/png", sizes: "32x32", href: "/favicon-32.png" },
+      { rel: "icon", type: "image/png", sizes: "16x16", href: "/favicon-16.png" },
       { rel: "icon", type: "image/png", sizes: "192x192", href: "/favicon.png" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap",
-      },
+      { rel: "manifest", href: "/site.webmanifest" },
+      { rel: "alternate", type: "application/atom+xml", title: "Caramel releases", href: "https://github.com/Zouhairmaj/caramel/releases.atom" },
     ],
+    // Ahrefs Web Analytics: visits of this
+    // site only. The Caramel server itself still sends nothing anywhere.
+    scripts: [{ src: "https://analytics.ahrefs.com/analytics.js", "data-key": "LFxAU68PWiboM0MVnYEFnw", async: true }],
   }),
   component: RootDocument,
+  notFoundComponent: NotFound,
 });
 
 function RootDocument() {
+  // Tools for AI agents in the visitor's browser (WebMCP), when it has them.
+  useEffect(() => registerWebMcpTools(), []);
   return (
-    <html lang="en" className="dark">
+    <html lang="en">
       <head>
         <HeadContent />
       </head>
-      <body className="min-h-screen bg-[#141110] text-[#FAF5EC] selection:bg-[#E25B13]/30 selection:text-white">
+      <body className="min-h-screen bg-white text-ink">
+        <a
+          href="#main"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-ink focus:px-4 focus:py-2 focus:text-white"
+        >
+          Skip to content
+        </a>
+        <SiteNav />
         <Outlet />
+        <SiteFooter />
         <Scripts />
       </body>
     </html>
+  );
+}
+
+function NotFound() {
+  return (
+    <main id="main" className="mx-auto flex max-w-[640px] flex-col items-center px-5 py-28 text-center">
+      <title>Page not found · Caramel</title>
+      <meta name="robots" content="noindex" />
+      <p className="eyebrow">404</p>
+      <h1 className="mt-3 text-4xl font-extrabold tracking-[-1.2px] sm:text-5xl">This page does not exist.</h1>
+      <p className="mt-5 text-lg leading-relaxed text-body">The link may be old. Everything about Caramel starts on the home page.</p>
+      <Link to="/" className="mt-8 rounded-[10px] bg-ink px-5 py-3 text-sm font-bold text-white hover:bg-black">
+        Go to the home page
+      </Link>
+    </main>
   );
 }

@@ -1,8 +1,9 @@
 import { Link, useParams } from '@tanstack/react-router';
-import { Check, MoreHorizontal, Play } from 'lucide-react';
+import { Check, MoreHorizontal, Play, ServerOff } from 'lucide-react';
 import { useMemo } from 'react';
 import { useCollections, useMediaList } from '@/api/queries';
 import { formatRemaining, formatRuntime } from '@/api/types';
+import { AlertCard } from '@/components/AlertCard';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import {
   getMediaBackdropUrl,
@@ -35,9 +36,13 @@ export function CollectionDetailPage() {
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#141110] px-6 text-center">
         {!isPending && (
           <>
-            <p className="text-[18px] font-semibold text-white">
-              {isError ? "Couldn't reach the Caramel server" : 'Collection not found'}
-            </p>
+            {isError ? (
+              <AlertCard icon={ServerOff} title="Can’t reach Caramel" className="w-full max-w-[360px]">
+                The server isn’t answering. Check that it’s running, then reload the page.
+              </AlertCard>
+            ) : (
+              <p className="text-[18px] font-semibold text-white">Collection not found</p>
+            )}
             <Link
               to="/collections"
               className="h-10 rounded-full border border-white/12 px-5 text-[13px] leading-10 font-medium text-white/80 hover:bg-white/10"
@@ -78,8 +83,8 @@ export function CollectionDetailPage() {
         <div className="kite-veil-left pointer-events-none absolute inset-0" />
         <div className="kite-veil-bottom pointer-events-none absolute inset-0" />
 
-        <div className="relative mx-auto h-full w-full max-w-[1440px] px-6 md:px-12">
-          <div className="flex max-w-[620px] flex-col items-start pt-[168px]">
+        <div className="relative mx-auto h-full w-full max-w-[1440px] px-4 md:px-12">
+          <div className="flex max-w-[620px] flex-col items-start pt-[112px] md:pt-[168px]">
             <p className="text-[11px] font-bold tracking-[0.14em] text-[#F0854C] uppercase">
               Movie Collection
             </p>
@@ -135,7 +140,7 @@ export function CollectionDetailPage() {
       </section>
 
       {/* In This Collection list */}
-      <section className="relative z-10 mx-auto -mt-[48px] w-full max-w-[1440px] px-6 md:px-12">
+      <section className="relative z-10 mx-auto -mt-[48px] w-full max-w-[1440px] px-4 md:px-12">
         <div className="mb-4 flex items-baseline gap-3">
           <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-white">
             In This Collection

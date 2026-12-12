@@ -1,4 +1,5 @@
-//! Subtitle files next to the video (`Movie.en.srt`) reach the web player.
+//! Subtitle files next to the video (`Movie.en.srt`) reach the web player and the apps that
+//! use the Jellyfin API (CAR-210).
 
 use axum::Router;
 use axum::body::Body;
@@ -70,12 +71,12 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
     std::fs::write(&video, b"not really a video").unwrap();
     std::fs::write(
         &srt,
-        "1\r\n00:00:01,000 --> 00:00:02,500\r\nHello <b>there</b>\r\n\r\n2\r\n00:03:00,000 --> 00:03:01,000\r\nLater\r\n",
+        "1\r\n00:00:01,000 --> 00:00:02,500\r\nHello <b>there</b>\r\n\r\n2\r\n00:03:00,000 --> 00:03:01,000\r\nTom & Jerry\r\n",
     )
     .unwrap();
 
     let db = Database::connect_in_memory().await.unwrap();
-    db.create_user("zouhair", "Zouhair", "admin-password-1", UserRole::Admin)
+    db.create_user("owner", "Owner", "admin-password-1", UserRole::Admin)
         .await
         .unwrap();
     let library = db
@@ -141,7 +142,7 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
         Method::POST,
         "/api/v1/auth/login",
         None,
-        Some(json!({ "username": "zouhair", "password": "admin-password-1" })),
+        Some(json!({ "username": "owner", "password": "admin-password-1" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -175,4 +176,151 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
         cues["cues"],
         json!([{ "startMs": 1000, "endMs": 2500, "text": "Hello <b>there</b>" }])
     );
+
+    // Jellyfin apps (Infuse, Swiftfin…): the file is an external stream of the source…
+    let (status, auth) = raw(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/Users/AuthenticateByName")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                "X-Emby-Authorization",
+                r#"MediaBrowser Client="Infuse", Device="Apple TV", DeviceId="tv1", Version="8.0""#,
+            )
+            .body(Body::from(
+                json!({"Username": "owner", "Pw": "admin-password-1"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auth}");
+    let auth: Value = serde_json::from_str(&auth).unwrap();
+    let jf_token = auth["AccessToken"].as_str().unwrap().to_owned();
+    let item = movie.id.simple().to_string();
+    let source_id = file.id.simple().to_string();
+    let (status, info) = raw(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{item}/PlaybackInfo"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-Emby-Token", &jf_token)
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    let info: Value = serde_json::from_str(&info).unwrap();
+    let source = &info["MediaSources"][0];
+    // Jellyfin's "Default" subtitle mode turns a file next to the video on.
+    assert_eq!(source["DefaultSubtitleStreamIndex"], 10_000);
+    let subs: Vec<&Value> = source["MediaStreams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["Type"] == "Subtitle")
+        .collect();
+    assert_eq!(subs.len(), 1);
+    let sub = subs[0];
+    assert_eq!(sub["Index"], 10_000);
+    assert_eq!(sub["Codec"], "subrip");
+    assert_eq!(sub["Language"], "eng");
+    assert_eq!(sub["IsExternal"], true);
+    assert_eq!(sub["SupportsExternalStream"], true);
+    assert_eq!(sub["IsTextSubtitleStream"], true);
+    assert_eq!(sub["DeliveryMethod"], "External");
+    assert_eq!(sub["IsExternalUrl"], false);
+    let url = sub["DeliveryUrl"].as_str().unwrap().to_owned();
+    assert!(
+        url.starts_with(&format!(
+            "/Videos/{item}/{source_id}/Subtitles/10000/0/Stream.srt?tag="
+        )),
+        "{url}"
+    );
+
+    // An app that takes only WebVTT files gets the `.srt` as `vtt`.
+    let (status, info) = raw(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{item}/PlaybackInfo"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-Emby-Token", &jf_token)
+            .body(Body::from(
+                json!({"DeviceProfile": {"SubtitleProfiles": [
+                    {"Format": "vtt", "Method": "External"},
+                    {"Format": "srt", "Method": "Embed"}
+                ]}})
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    let info: Value = serde_json::from_str(&info).unwrap();
+    let vtt_url = info["MediaSources"][0]["MediaStreams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["IsExternal"] == true)
+        .and_then(|s| s["DeliveryUrl"].as_str())
+        .unwrap()
+        .to_owned();
+    assert!(
+        vtt_url.contains("/Subtitles/10000/0/Stream.vtt?tag="),
+        "{vtt_url}"
+    );
+
+    // …downloaded with the link alone (the app adds no header), re-encoded in UTF-8…
+    let get = |uri: String| Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let (status, text) = raw(&app, get(url.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        text,
+        "1\n00:00:01,000 --> 00:00:02,500\nHello <b>there</b>\n\n2\n00:03:00,000 --> 00:03:01,000\nTom & Jerry\n\n"
+    );
+    let vtt = url.replace("Stream.srt", "Stream.vtt");
+    let (status, text) = raw(&app, get(vtt)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        text.starts_with("WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello <b>there</b>\n")
+            && text.contains("\nTom &amp; Jerry\n"),
+        "{text}"
+    );
+
+    // …or with the item id as media source and the session token, as apps build it.
+    let (status, text) = raw(
+        &app,
+        Request::builder()
+            .uri(format!(
+                "/videos/{item}/{item}/subtitles/10000/stream.subrip"
+            ))
+            .header("X-Emby-Token", &jf_token)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.starts_with("1\n00:00:01,000"), "{text}");
+
+    // Never without a token or a ticket; no other stream or format.
+    let bare = format!("/Videos/{item}/{source_id}/Subtitles/10000/Stream.srt");
+    let (status, _) = raw(&app, get(bare)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for wrong in [
+        url.replace("/10000/", "/10001/"),
+        url.replace("/10000/", "/1/"),
+        url.replace("Stream.srt", "Stream.ass"),
+    ] {
+        let (status, _) = raw(&app, get(wrong.clone())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{wrong}");
+    }
+}
+
+async fn raw(app: &Router, request: Request<Body>) -> (StatusCode, String) {
+    let res = app.clone().oneshot(request).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
 }

@@ -327,6 +327,51 @@ impl SubtitleCueSink {
 /// A block of a sparse (subtitle) track: `(start_ns, duration_ns, payload)`.
 pub type SparseBlock = (u64, Option<u64>, Vec<u8>);
 
+/// Most memory the frames of one window (an HLS segment and its lookahead) may hold, the
+/// record of each frame included. A ten-second segment of a UHD Blu-ray remux stays under
+/// 200 MiB; a file can point any number of blocks or samples at the same few bytes.
+pub(crate) const MAX_WINDOW_FRAME_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Charges one more frame of `payload_bytes` to `kept_bytes`, the running cost of a window.
+pub(crate) fn charge_window_frame(kept_bytes: &mut u64, payload_bytes: usize) -> CaramelResult<()> {
+    let cost = (payload_bytes + std::mem::size_of::<MkvFrame>()) as u64;
+    *kept_bytes = kept_bytes.saturating_add(cost);
+    if *kept_bytes > MAX_WINDOW_FRAME_BYTES {
+        return Err(CaramelError::Validation(format!(
+            "the requested range holds more than {MAX_WINDOW_FRAME_BYTES} bytes of frames"
+        )));
+    }
+    Ok(())
+}
+
+/// Most decoded bytes one sparse read (a subtitle track, whole or a window of it) keeps in
+/// memory. A full PGS track of a long film is tens of megabytes; each block has its own
+/// limit, but a file can hold any number of blocks that each inflate to it.
+pub(crate) const MAX_SPARSE_READ_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The blocks a sparse read has kept so far and what they weigh.
+#[derive(Default)]
+struct SparseBlocks {
+    blocks: Vec<SparseBlock>,
+    bytes: u64,
+}
+
+impl SparseBlocks {
+    /// What one more block may still weigh, never more than a block's own limit.
+    fn allowance(&self) -> u64 {
+        MAX_BLOCK_BYTES.min(MAX_SPARSE_READ_BYTES.saturating_sub(self.bytes))
+    }
+
+    fn check_budget(&self) -> CaramelResult<()> {
+        if self.bytes > MAX_SPARSE_READ_BYTES {
+            return Err(CaramelError::Validation(format!(
+                "the track holds more than {MAX_SPARSE_READ_BYTES} decoded bytes in the requested range"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// What [`MkvIndex::read_sparse_blocks`] needs to know about the track it reads.
 struct SparseTrack {
     number: u64,
@@ -663,19 +708,28 @@ impl MkvIndex {
         // re-parsing Cues is only needed if timestamp_scale != 1_000_000.)
         let has_native_cues = cues_parsed && !cues.is_empty();
 
+        // Same track as HLS remuxes (`primary_video_track`), else any video track.
+        let primary_video_track = index_video_track(&tracks).map(|t| t.track_number);
+
+        // Timestamp of the last cluster seen by the fallback scan, before its index keeps
+        // only the clusters that start on a keyframe: the duration estimate needs the end.
+        let mut last_scanned_cluster_ms = None;
         // Fallback: if the MKV has no Cues, scan Cluster headers sequentially (skipping payloads).
         if cues.is_empty()
             && let Some(cluster_start) = first_cluster_offset
         {
-            cues = scan_cluster_index(reader, cluster_start, segment_end, timestamp_scale)?;
+            let scan = scan_cluster_index(
+                reader,
+                cluster_start,
+                segment_end,
+                timestamp_scale,
+                primary_video_track,
+            )?;
+            cues = scan.cues;
+            last_scanned_cluster_ms = scan.last_cluster_ms;
         }
 
         // Normalize cues: prefer primary video track cues if available, sort & deduplicate by offset.
-        let primary_video_track = tracks
-            .iter()
-            .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible())
-            .or_else(|| tracks.iter().find(|t| t.kind == TrackKind::Video))
-            .map(|t| t.track_number);
 
         if let Some(v_num) = primary_video_track {
             let video_cues: Vec<CueEntry> = cues
@@ -731,7 +785,12 @@ impl MkvIndex {
                     None
                 }
             })
-            .unwrap_or_else(|| cues.last().map(|c| c.timestamp_ms + 1000).unwrap_or(0));
+            .unwrap_or_else(|| {
+                cues.last()
+                    .map(|c| c.timestamp_ms)
+                    .max(last_scanned_cluster_ms)
+                    .map_or(0, |ms| ms + 1000)
+            });
 
         Ok(Self {
             file_size,
@@ -749,14 +808,7 @@ impl MkvIndex {
 
     /// Returns the primary fMP4-compatible video track, if any.
     pub fn primary_video_track(&self) -> Option<&MkvTrack> {
-        self.tracks
-            .iter()
-            .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible() && t.is_default)
-            .or_else(|| {
-                self.tracks
-                    .iter()
-                    .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible())
-            })
+        primary_fmp4_video_track(&self.tracks)
     }
 
     /// Returns the primary audio track for HLS (fMP4-compatible, else DTS or TrueHD to convert).
@@ -1012,7 +1064,7 @@ impl MkvIndex {
             return Ok(Vec::new());
         };
         seek_to(reader, offset)?;
-        let mut out = Vec::new();
+        let mut out = SparseBlocks::default();
 
         for _ in 0..MAX_CLUSTERS_SCAN {
             let pos = reader.stream_position()?;
@@ -1083,7 +1135,7 @@ impl MkvIndex {
                 seek_to(reader, cluster_end)?;
             }
         }
-        Ok(out)
+        Ok(out.blocks)
     }
 
     /// Whether [`Self::read_sparse_blocks`] reaches the blocks of `track_number` by jumping to
@@ -1131,7 +1183,7 @@ impl MkvIndex {
         if cues.is_empty() {
             return Ok(None);
         }
-        let mut out = Vec::new();
+        let mut out = SparseBlocks::default();
 
         // The cluster being read: (offset, start of its data, end of its data, timestamp).
         let mut cluster: Option<(u64, u64, u64, u64)> = None;
@@ -1222,7 +1274,7 @@ impl MkvIndex {
                             cluster_ts,
                             0,
                             0,
-                            &mut Vec::new(),
+                            &mut SparseBlocks::default(),
                         )
                         .is_ok_and(|ticks| ticks.is_some());
                     let has_its_entry = cues.get(i + 1).is_some_and(|following| {
@@ -1235,7 +1287,7 @@ impl MkvIndex {
                 }
             }
         }
-        Ok(Some(out))
+        Ok(Some(out.blocks))
     }
 
     /// Reads the cluster element `sub` (a `SimpleBlock` or a `BlockGroup`) when it holds a
@@ -1244,7 +1296,10 @@ impl MkvIndex {
     /// Returns the timestamp of the block, in `TimestampScale` units, when it was a block
     /// of that track. Of another track's block only the track number is read. The reader
     /// is left somewhere inside the element.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot block-parsing path: reader state is passed explicitly to avoid a per-block struct"
+    )]
     fn read_sparse_element<R: Read + Seek>(
         &self,
         reader: &mut R,
@@ -1254,7 +1309,7 @@ impl MkvIndex {
         cluster_ts: u64,
         start_ms: u64,
         end_ms: u64,
-        out: &mut Vec<SparseBlock>,
+        out: &mut SparseBlocks,
     ) -> CaramelResult<Option<u64>> {
         let len = sub_end.saturating_sub(sub.data_start);
         let (block, duration) = if sub.id == ID_SIMPLE_BLOCK {
@@ -1292,7 +1347,7 @@ impl MkvIndex {
         let Some(block) = block else {
             return Ok(None);
         };
-        Ok(self.push_sparse(
+        let ticks = self.push_sparse(
             &block,
             cluster_ts,
             duration,
@@ -1301,7 +1356,9 @@ impl MkvIndex {
             start_ms,
             end_ms,
             out,
-        ))
+        );
+        out.check_budget()?;
+        Ok(ticks)
     }
 
     /// Seeks directly to the nearest keyframe at or before `ts_ms` (or the first keyframe in
@@ -1455,7 +1512,10 @@ impl MkvIndex {
         Ok(None)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot block-parsing path: reader state is passed explicitly to avoid a per-block struct"
+    )]
     fn extract_keyframe_from_block(
         &self,
         block: &[u8],
@@ -1551,7 +1611,10 @@ impl MkvIndex {
 
     /// Adds a block of a sparse track to `out` when it starts in `[start_ms, end_ms)`.
     /// Returns its timestamp in `TimestampScale` units (`None`: no readable block header).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot block-parsing path: reader state is passed explicitly to avoid a per-block struct"
+    )]
     fn push_sparse(
         &self,
         block: &[u8],
@@ -1561,7 +1624,7 @@ impl MkvIndex {
         zlib_compressed: bool,
         start_ms: u64,
         end_ms: u64,
-        out: &mut Vec<SparseBlock>,
+        out: &mut SparseBlocks,
     ) -> Option<u64> {
         let (_, consumed) = read_slice_vint(block).ok()?;
         if block.len() < consumed + 3 {
@@ -1580,19 +1643,26 @@ impl MkvIndex {
             // Read one byte past the limit so an oversized frame is rejected instead of
             // silently truncated; a frame that fails to inflate is dropped, never passed on
             // still compressed.
-            let mut decoder =
-                flate2::read::ZlibDecoder::new(data.as_slice()).take(MAX_BLOCK_BYTES + 1);
+            // Never inflated past what the whole read may still keep either.
+            let allowance = out.allowance();
+            let mut decoder = flate2::read::ZlibDecoder::new(data.as_slice()).take(allowance + 1);
             let mut decompressed = Vec::new();
             match decoder.read_to_end(&mut decompressed) {
-                Ok(n) if (n as u64) <= MAX_BLOCK_BYTES => data = decompressed,
+                Ok(n) if (n as u64) <= allowance => data = decompressed,
+                // Over the block limit: dropped, as before. Over the read's budget: counted,
+                // so the caller refuses the read instead of returning a track cut short.
+                Ok(n) if allowance < MAX_BLOCK_BYTES => {
+                    out.bytes = out.bytes.saturating_add(n as u64);
+                    return Some(ticks);
+                }
                 _ => return Some(ticks),
             }
         }
-        out.push((start_ns, duration_ns, data));
+        out.bytes = out.bytes.saturating_add(data.len() as u64);
+        out.blocks.push((start_ns, duration_ns, data));
         Some(ticks)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn parse_block_group<R: Read + Seek>(
         &self,
         reader: &mut R,
@@ -1649,7 +1719,10 @@ impl MkvIndex {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot block-parsing path: reader state is passed explicitly to avoid a per-block struct"
+    )]
     fn parse_block_into_frames(
         &self,
         buf: &[u8],
@@ -1717,9 +1790,18 @@ impl MkvIndex {
             });
             let pts_ns = base_pts_ns.saturating_add(offset_ns);
             offset_ns = offset_ns.saturating_add(frame_dur_ns.unwrap_or(0));
+            // An empty laced slice is no frame of any codec: giving each one its restored
+            // header would turn a block of a few bytes into hundreds of frames.
+            if frame_slice.is_empty() && lacing != 0 {
+                continue;
+            }
             if !window.accepts(track.kind, pts_ns, is_keyframe && i == 0) {
                 continue;
             }
+            charge_window_frame(
+                &mut window.kept_bytes,
+                track.header_strip_bytes.len() + frame_slice.len(),
+            )?;
 
             let mut data = Vec::with_capacity(track.header_strip_bytes.len() + frame_slice.len());
             if !track.header_strip_bytes.is_empty() {
@@ -1765,6 +1847,8 @@ struct FrameWindow {
     start_ns: u64,
     end_ns: u64,
     video: VideoCut,
+    /// What the frames kept so far cost, see [`charge_window_frame`].
+    kept_bytes: u64,
 }
 
 impl FrameWindow {
@@ -1773,6 +1857,7 @@ impl FrameWindow {
             start_ns: start_ms.saturating_mul(1_000_000),
             end_ns: end_ms.saturating_mul(1_000_000),
             video: VideoCut::Waiting,
+            kept_bytes: 0,
         }
     }
 
@@ -2725,16 +2810,52 @@ fn parse_cues<R: Read + Seek>(
     Ok(cues)
 }
 
+/// The default fMP4-compatible video track, else the first fMP4-compatible one: the
+/// track HLS remuxes.
+fn primary_fmp4_video_track(tracks: &[MkvTrack]) -> Option<&MkvTrack> {
+    tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible() && t.is_default)
+        .or_else(|| {
+            tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Video && t.codec.is_fmp4_compatible())
+        })
+}
+
+/// The video track whose keyframes the seek index follows: the one HLS remuxes, else
+/// (no fMP4-compatible video) the first video track.
+fn index_video_track(tracks: &[MkvTrack]) -> Option<&MkvTrack> {
+    primary_fmp4_video_track(tracks).or_else(|| tracks.iter().find(|t| t.kind == TrackKind::Video))
+}
+
+/// Result of [`scan_cluster_index`].
+struct ClusterScan {
+    cues: Vec<CueEntry>,
+    /// Timestamp of the last cluster walked, also when the index left it out.
+    last_cluster_ms: Option<u64>,
+}
+
 /// Fallback when an MKV has no `Cues` element: walks Cluster headers using `Seek`
 /// to skip Cluster payloads, collecting `(timestamp_ms, cluster_offset)` pairs.
+///
+/// With a video track, only the clusters whose first video block is a keyframe become
+/// entries (CAR-31): a segment that starts in the middle of a GOP has no picture of its
+/// own, and its frames would have to be read past the end of the previous segment. A muxer
+/// with a cluster time limit shorter than the GOP (FFmpeg's `-cluster_time_limit`, live
+/// recordings) writes many such clusters. The first cluster always stays.
 fn scan_cluster_index<R: Read + Seek>(
     reader: &mut R,
     first_cluster_offset: u64,
     segment_end: u64,
     timestamp_scale: u64,
-) -> CaramelResult<Vec<CueEntry>> {
+    video_track: Option<u64>,
+) -> CaramelResult<ClusterScan> {
     seek_to(reader, first_cluster_offset)?;
     let mut cues = Vec::new();
+    // Per entry: does the cluster start with a video keyframe (`None`: no video block seen
+    // among its first elements).
+    let mut starts_with_key: Vec<Option<bool>> = Vec::new();
 
     for _ in 0..MAX_CLUSTERS_SCAN {
         let pos = reader.stream_position()?;
@@ -2758,12 +2879,13 @@ fn scan_cluster_index<R: Read + Seek>(
         };
 
         if header.id == ID_CLUSTER {
-            let ts_ms = peek_cluster_timestamp_ms(reader, elem_end, timestamp_scale)?;
+            let (ticks, key) = peek_cluster_start(reader, elem_end, video_track)?;
             cues.push(CueEntry {
-                timestamp_ms: ts_ms,
+                timestamp_ms: ticks.map_or(0, |t| t.saturating_mul(timestamp_scale) / 1_000_000),
                 cluster_offset: pos,
                 track_number: 0,
             });
+            starts_with_key.push(key);
         }
         if elem_end <= pos {
             break;
@@ -2771,7 +2893,153 @@ fn scan_cluster_index<R: Read + Seek>(
         seek_to(reader, elem_end)?;
     }
 
-    Ok(cues)
+    let last_cluster_ms = cues.iter().map(|c| c.timestamp_ms).max();
+    if video_track.is_some() && starts_with_key.iter().skip(1).any(|k| *k == Some(true)) {
+        let mut i = 0;
+        cues.retain(|_| {
+            let keep = i == 0 || starts_with_key.get(i).copied().flatten() == Some(true);
+            i += 1;
+            keep
+        });
+    }
+    Ok(ClusterScan {
+        cues,
+        last_cluster_ms,
+    })
+}
+
+/// Elements of a cluster looked at to find its timestamp and first video block.
+const CLUSTER_PEEK_ELEMENTS: usize = 64;
+
+/// The `Timestamp` of the cluster whose data starts at the reader's position (in
+/// `TimestampScale` units) and whether its first block of `video_track` is a keyframe.
+/// Only element and block headers are read: payloads are jumped over.
+fn peek_cluster_start<R: Read + Seek>(
+    reader: &mut R,
+    cluster_end: u64,
+    video_track: Option<u64>,
+) -> CaramelResult<(Option<u64>, Option<bool>)> {
+    let mut ticks = None;
+    let mut key = None;
+    // The first video block was found but its kind could not be told: later blocks must
+    // not stand in for it, the answer stays `None`.
+    let mut first_video_unknown = false;
+    for _ in 0..CLUSTER_PEEK_ELEMENTS {
+        let pos = reader.stream_position()?;
+        let key_settled = key.is_some() || video_track.is_none() || first_video_unknown;
+        if pos >= cluster_end || (ticks.is_some() && key_settled) {
+            break;
+        }
+        let Ok(sub) = read_element_header(reader, cluster_end) else {
+            break;
+        };
+        let sub_end = sub.data_end(cluster_end).unwrap_or(cluster_end);
+        let len = sub_end.saturating_sub(sub.data_start);
+        match sub.id {
+            ID_CLUSTER_TIMESTAMP if len <= 8 => ticks = Some(read_uint(reader, len)?),
+            ID_SIMPLE_BLOCK if key.is_none() && !first_video_unknown => {
+                if let (Some(video), Some((track, flags))) =
+                    (video_track, read_block_track_and_flags(reader, len)?)
+                    && track == video
+                {
+                    key = Some(flags & 0x80 != 0);
+                }
+            }
+            ID_BLOCK_GROUP if key.is_none() && !first_video_unknown => {
+                if let Some(video) = video_track {
+                    match peek_block_group_key(reader, sub_end, video)? {
+                        GroupKey::OtherTrack => {}
+                        GroupKey::Key(is_key) => key = Some(is_key),
+                        GroupKey::Unknown => first_video_unknown = true,
+                    }
+                }
+            }
+            _ => {}
+        }
+        if sub_end <= pos {
+            break;
+        }
+        seek_to(reader, sub_end)?;
+    }
+    Ok((ticks, key))
+}
+
+/// Track number and flags byte of a (Simple)Block of `len` bytes at the reader's position.
+fn read_block_track_and_flags<R: Read + Seek>(
+    reader: &mut R,
+    len: u64,
+) -> CaramelResult<Option<(u64, u8)>> {
+    let mut head = [0u8; 11];
+    let n = usize::try_from(len.min(11)).unwrap_or(11);
+    reader.read_exact(&mut head[..n])?;
+    let Ok((track, vint_len)) = read_slice_vint(&head[..n]) else {
+        return Ok(None);
+    };
+    // Track number, then a 16-bit relative timestamp, then the flags.
+    Ok(head
+        .get(..n)
+        .and_then(|h| h.get(vint_len + 2))
+        .map(|&flags| (track, flags)))
+}
+
+/// What [`peek_block_group_key`] found in a `BlockGroup`.
+#[derive(Debug, PartialEq, Eq)]
+enum GroupKey {
+    /// Its block belongs to another track (or it has no block).
+    OtherTrack,
+    /// A block of the video track: keyframe or not.
+    Key(bool),
+    /// A block of the video track, but the group could not be read to its end: a
+    /// `ReferenceBlock` may follow, so it is not known to be a keyframe.
+    Unknown,
+}
+
+/// Whether the `BlockGroup` ending at `group_end` holds a keyframe of `video_track`.
+/// A `ReferenceBlock` means the frame depends on another one; only a group read to its
+/// end without one is a keyframe.
+fn peek_block_group_key<R: Read + Seek>(
+    reader: &mut R,
+    group_end: u64,
+    video_track: u64,
+) -> CaramelResult<GroupKey> {
+    let mut is_video = false;
+    let mut has_reference = false;
+    let mut complete = false;
+    for _ in 0..CLUSTER_PEEK_ELEMENTS {
+        let pos = reader.stream_position()?;
+        if pos >= group_end {
+            complete = true;
+            break;
+        }
+        let Ok(g) = read_element_header(reader, group_end) else {
+            break;
+        };
+        let g_end = g.data_end(group_end).unwrap_or(group_end);
+        match g.id {
+            ID_BLOCK => {
+                let len = g_end.saturating_sub(g.data_start);
+                match read_block_track_and_flags(reader, len)? {
+                    Some((track, _)) if track == video_track => is_video = true,
+                    _ => return Ok(GroupKey::OtherTrack),
+                }
+            }
+            ID_REFERENCE_BLOCK => has_reference = true,
+            _ => {}
+        }
+        if g_end <= pos {
+            break;
+        }
+        seek_to(reader, g_end)?;
+    }
+    if !complete && reader.stream_position()? >= group_end {
+        complete = true;
+    }
+    Ok(match (is_video, has_reference) {
+        (false, _) => GroupKey::OtherTrack,
+        (true, true) => GroupKey::Key(false),
+        (true, false) if complete => GroupKey::Key(true),
+        (true, false) => GroupKey::Unknown,
+    })
 }
 
 fn peek_cluster_timestamp_ms<R: Read + Seek>(
@@ -3380,6 +3648,85 @@ mod tests {
         file
     }
 
+    #[test]
+    fn a_window_counts_each_frame_and_its_record_against_one_budget() {
+        let record = std::mem::size_of::<MkvFrame>() as u64;
+        let mut kept = 0;
+        charge_window_frame(&mut kept, 100).expect("first frame");
+        charge_window_frame(&mut kept, 0).expect("empty frame");
+        assert_eq!(kept, 100 + 2 * record);
+
+        let mut kept = MAX_WINDOW_FRAME_BYTES - record - 10;
+        charge_window_frame(&mut kept, 10).expect("exactly at the budget");
+        assert!(charge_window_frame(&mut kept, 0).is_err());
+    }
+
+    #[test]
+    fn empty_laced_slices_are_not_turned_into_frames() {
+        let file = subtitle_film(SubtitleCues::PerBlock);
+        let index =
+            MkvIndex::parse(&mut std::io::Cursor::new(&file), file.len() as u64).expect("index");
+        let frames_of = |block: &[u8]| {
+            let mut out = Vec::new();
+            index
+                .parse_block_into_frames(
+                    block,
+                    0,
+                    None,
+                    None,
+                    &mut FrameWindow::new(0, u64::MAX),
+                    &[1],
+                    &mut out,
+                )
+                .expect("block");
+            out.len()
+        };
+        // Track 1, keyframe, fixed-size lacing (0x04), 256 slices of no byte at all.
+        assert_eq!(frames_of(&[0x81, 0, 0, 0x84, 0xFF]), 0);
+        // The same lacing with one byte per slice still gives its two frames.
+        assert_eq!(frames_of(&[0x81, 0, 0, 0x84, 0x01, 0xAA, 0xBB]), 2);
+    }
+
+    #[test]
+    fn a_sparse_read_refuses_blocks_that_inflate_past_its_total_budget() {
+        use std::io::Write as _;
+
+        let index = subtitle_index(&subtitle_film(SubtitleCues::PerBlock), 2);
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&[0u8; 1000]).unwrap();
+        // Track number, relative timestamp, flags, then the compressed payload.
+        let mut block = vec![0x82, 0, 0, 0];
+        block.extend(encoder.finish().unwrap());
+        let push = |out: &mut SparseBlocks| {
+            index.push_sparse(&block, 0, None, &[], true, 0, u64::MAX, out);
+        };
+
+        let mut out = SparseBlocks::default();
+        push(&mut out);
+        assert_eq!(out.blocks.len(), 1);
+        assert_eq!(out.bytes, 1000);
+        assert!(out.check_budget().is_ok());
+
+        // 999 bytes left: the 1000-byte block is not kept, and the read is refused.
+        let mut out = SparseBlocks {
+            blocks: Vec::new(),
+            bytes: MAX_SPARSE_READ_BYTES - 999,
+        };
+        push(&mut out);
+        assert!(out.blocks.is_empty());
+        assert!(out.check_budget().is_err());
+
+        // Exactly enough left: kept.
+        let mut out = SparseBlocks {
+            blocks: Vec::new(),
+            bytes: MAX_SPARSE_READ_BYTES - 1000,
+        };
+        push(&mut out);
+        assert_eq!(out.blocks.len(), 1);
+        assert!(out.check_budget().is_ok());
+    }
+
     /// The index of `file`, opened for the subtitle track `track` (2 or 3) the way the
     /// subtitle readers open it.
     fn subtitle_index(file: &[u8], track: u64) -> MkvIndex {
@@ -3803,5 +4150,93 @@ mod tests {
         assert!(fallback.has_native_cues);
         assert_eq!(fallback.cues.len(), 1);
         assert_eq!(fallback.cues[0].cluster_offset, cluster_abs);
+    }
+}
+
+#[cfg(test)]
+mod car254_tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    fn video_track(number: u64, codec: MkvCodec, is_default: bool) -> MkvTrack {
+        MkvTrack {
+            track_number: number,
+            kind: TrackKind::Video,
+            codec,
+            codec_id: String::new(),
+            codec_private: Vec::new(),
+            default_duration_ns: None,
+            is_default,
+            language: None,
+            name: None,
+            width: None,
+            height: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            header_strip_bytes: Vec::new(),
+            zlib_compressed: false,
+            dv_config: None,
+        }
+    }
+
+    #[test]
+    fn seek_index_follows_the_default_video_track_like_hls() {
+        let tracks = vec![
+            video_track(1, MkvCodec::H264, false),
+            video_track(2, MkvCodec::H264, true),
+        ];
+        assert_eq!(index_video_track(&tracks).map(|t| t.track_number), Some(2));
+        assert_eq!(
+            primary_fmp4_video_track(&tracks).map(|t| t.track_number),
+            Some(2)
+        );
+        let no_default = vec![
+            video_track(1, MkvCodec::H264, false),
+            video_track(2, MkvCodec::H264, false),
+        ];
+        assert_eq!(
+            index_video_track(&no_default).map(|t| t.track_number),
+            Some(1)
+        );
+    }
+
+    /// A `BlockGroup` body: a `Block` of track 1, `voids` empty `Void` elements, then an
+    /// optional `ReferenceBlock`.
+    fn block_group(voids: usize, reference: bool) -> Vec<u8> {
+        // Block: id 0xA1, size 4, track 1 (0x81), timestamp 0, flags 0.
+        let mut body = vec![0xA1, 0x84, 0x81, 0x00, 0x00, 0x00];
+        for _ in 0..voids {
+            body.extend_from_slice(&[0xEC, 0x80]);
+        }
+        if reference {
+            // ReferenceBlock: id 0xFB, size 1, value -1.
+            body.extend_from_slice(&[0xFB, 0x81, 0xFF]);
+        }
+        body
+    }
+
+    fn peek(body: &[u8]) -> GroupKey {
+        let mut reader = Cursor::new(body.to_vec());
+        peek_block_group_key(&mut reader, body.len() as u64, 1).unwrap()
+    }
+
+    #[test]
+    fn block_group_keyframe_needs_the_whole_group() {
+        assert_eq!(peek(&block_group(0, false)), GroupKey::Key(true));
+        assert_eq!(peek(&block_group(0, true)), GroupKey::Key(false));
+        assert_eq!(peek(&block_group(10, true)), GroupKey::Key(false));
+        // 63 Voids: the 64-element limit stops before the ReferenceBlock.
+        assert_eq!(peek(&block_group(63, true)), GroupKey::Unknown);
+        // Same length without a reference: the limit stops right at the group's end.
+        assert_eq!(peek(&block_group(63, false)), GroupKey::Key(true));
+        assert_eq!(peek(&block_group(64, false)), GroupKey::Unknown);
+    }
+
+    #[test]
+    fn block_group_of_another_track_is_skipped() {
+        let body = [0xA1, 0x84, 0x82, 0x00, 0x00, 0x00];
+        assert_eq!(peek(&body), GroupKey::OtherTrack);
     }
 }

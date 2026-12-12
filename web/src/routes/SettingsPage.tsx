@@ -18,7 +18,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useRouterState, useSearch } from '@tanstack/react-router';
 import {
   useAddLibrary,
   useLibraries,
@@ -28,13 +29,18 @@ import {
   useScanLibrary,
   useServerStatus,
   useSession,
+  useSetMetadataLanguage,
   useSetOnlineSkipTimes,
+  useSetReceiveBetaUpdates,
   useSetTmdbEnabled,
   useUpdateMetadataSettings,
+  useUpdateSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
+import { QuickConnectCard } from '@/components/QuickConnectCard';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
+import { AlertCard } from '@/components/AlertCard';
 import { CaramelIcon } from '@/components/BrandMarks';
 import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 
@@ -77,6 +83,20 @@ function ToggleSwitch({
   );
 }
 
+/** Languages offered for titles and descriptions (TMDB language codes). */
+const METADATA_LANGUAGES: { code: string; label: string }[] = [
+  { code: 'en-US', label: 'English' },
+  { code: 'fr-FR', label: 'French' },
+  { code: 'es-ES', label: 'Spanish' },
+  { code: 'de-DE', label: 'German' },
+  { code: 'it-IT', label: 'Italian' },
+  { code: 'pt-BR', label: 'Portuguese (Brazil)' },
+  { code: 'pt-PT', label: 'Portuguese (Portugal)' },
+  { code: 'nl-NL', label: 'Dutch' },
+  { code: 'ja-JP', label: 'Japanese' },
+  { code: 'ar-SA', label: 'Arabic' },
+];
+
 export function SettingsPage() {
   const { data: libraries = [] } = useLibraries();
   const { data: media = [] } = useMediaList();
@@ -94,8 +114,25 @@ export function SettingsPage() {
   const updateMetadataSettings = useUpdateMetadataSettings();
   const setOnlineSkipTimes = useSetOnlineSkipTimes();
   const setTmdbEnabled = useSetTmdbEnabled();
+  const setMetadataLanguage = useSetMetadataLanguage();
+  // « Receive Beta Updates » (CAR-209): only the Mac/Windows app updates itself.
+  const { data: updateSettings } = useUpdateSettings(isAdmin);
+  const setReceiveBetaUpdates = useSetReceiveBetaUpdates();
 
-  const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(null);
+  const search = useSearch({ strict: false }) as { tab?: 'account'; code?: string };
+  const [selectedTab, setSelectedTab] = useState<SettingsTab | null>(
+    search.tab === 'account' ? 'account' : null,
+  );
+  // The account menu's « Quick Connect » and a `?code=` link open the Account pane, even
+  // from another pane (a new code is a new link, and each menu click carries a new
+  // `quickConnectAt`, so it runs again on the same URL).
+  const linkedCode = search.code;
+  const quickConnectAt = useRouterState({
+    select: (s) => s.location.state.quickConnectAt,
+  });
+  useEffect(() => {
+    if (search.tab === 'account') setSelectedTab('account');
+  }, [search.tab, linkedCode, quickConnectAt]);
   const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
   // `null` while the session loads: show no pane rather than one the user may not be allowed.
   const activeTab: SettingsTab | null = sessionPending
@@ -124,7 +161,6 @@ export function SettingsPage() {
   const [showTmdbKey, setShowTmdbKey] = useState(false);
   const [tmdbSaved, setTmdbSaved] = useState(false);
   const [tmdbError, setTmdbError] = useState<string | null>(null);
-  const [metaLang, setMetaLang] = useState('English');
   const [ageRating, setAgeRating] = useState('United States');
   const [showOriginalTitles, setShowOriginalTitles] = useState(false);
   const [useLocalArtwork, setUseLocalArtwork] = useState(true);
@@ -160,6 +196,12 @@ export function SettingsPage() {
   const tmdbEnabled = metadataSettings?.tmdbEnabled ?? true;
   const tmdbLockedOff = metadataSettings?.tmdbDisabledByEnvironment ?? false;
   const canToggleTmdb = metadataSettings?.tmdbEnabled !== undefined && !tmdbLockedOff;
+  // Older servers always fetch English: the menu is then shown but cannot change.
+  const metaLang = metadataSettings?.metadataLanguage ?? 'en-US';
+  const canChooseLanguage = metadataSettings?.metadataLanguage !== undefined && tmdbEnabled;
+  const languageChoices = METADATA_LANGUAGES.some((l) => l.code === metaLang)
+    ? METADATA_LANGUAGES
+    : [...METADATA_LANGUAGES, { code: metaLang, label: metaLang }];
 
   const handleClearTmdb = async () => {
     setTmdbError(null);
@@ -236,8 +278,8 @@ export function SettingsPage() {
   ).filter((tab) => isAdmin || !adminOnlyTabs.includes(tab.id));
 
   return (
-    <div className="min-h-screen bg-[#141110] pt-[152px] md:pt-[104px] pb-24">
-      <div className="mx-auto w-full max-w-[1440px] px-6 md:px-12">
+    <div className="min-h-screen bg-[#141110] pt-[96px] md:pt-[104px] pb-24">
+      <div className="mx-auto w-full max-w-[1440px] px-4 md:px-12">
         <h1 className="text-[32px] leading-tight font-bold tracking-[-0.8px] text-white">
           Settings
         </h1>
@@ -580,7 +622,9 @@ export function SettingsPage() {
                         )}
                       </div>
                       {tmdbError && (
-                        <p className="mt-2 text-[12px] text-[#FF6B5E]">{tmdbError}</p>
+                        <AlertCard icon={KeyRound} title="TMDB key not saved" className="mt-3">
+                          {tmdbError}
+                        </AlertCard>
                       )}
                     </form>
 
@@ -595,9 +639,9 @@ export function SettingsPage() {
                             : 'Posters, descriptions, cast and ratings. Turn off and Caramel never contacts TMDB: only the .nfo files and pictures next to your films are used. Skip-intro lookups have their own switch below.'}
                         </p>
                         {setTmdbEnabled.isError && (
-                          <p role="alert" className="mt-1 text-[12.5px] text-red-400">
-                            Could not change this setting. Try again.
-                          </p>
+                          <AlertCard icon={AlertCircle} title="Setting not changed" className="mt-2">
+                            The server didn’t answer. Try again.
+                          </AlertCard>
                         )}
                       </div>
                       {canToggleTmdb ? (
@@ -618,22 +662,26 @@ export function SettingsPage() {
                         <p className="text-[14px] font-medium text-white">Language</p>
                         <p className="mt-0.5 text-[12.5px] text-white/45">
                           Titles and descriptions are shown in this language when available.
+                          Changing it updates your library in the background.
                         </p>
+                        {setMetadataLanguage.isError && (
+                          <AlertCard icon={AlertCircle} title="Language not changed" className="mt-2">
+                            The server didn’t answer. Try again.
+                          </AlertCard>
+                        )}
                       </div>
                       <select
                         value={metaLang}
-                        onChange={(e) => setMetaLang(e.target.value)}
-                        className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white"
+                        onChange={(e) => setMetadataLanguage.mutate(e.target.value)}
+                        disabled={!canChooseLanguage || setMetadataLanguage.isPending}
+                        aria-label="Language of titles and descriptions"
+                        className="rounded-[9px] border border-white/12 bg-white/[0.06] px-3.5 py-1.5 text-[13px] font-medium text-white disabled:opacity-60"
                       >
-                        <option value="English" className="bg-[#1E1916]">
-                          English
-                        </option>
-                        <option value="French" className="bg-[#1E1916]">
-                          French
-                        </option>
-                        <option value="Japanese" className="bg-[#1E1916]">
-                          Japanese
-                        </option>
+                        {languageChoices.map((l) => (
+                          <option key={l.code} value={l.code} className="bg-[#1E1916]">
+                            {l.label}
+                          </option>
+                        ))}
                       </select>
                     </div>
 
@@ -894,6 +942,14 @@ export function SettingsPage() {
                   </p>
                 </div>
 
+                {session && session.id !== 'preview' && (
+                  <QuickConnectCard
+                    initialCode={search.code ?? ''}
+                    currentUser={session}
+                    isAdmin={isAdmin}
+                  />
+                )}
+
                 <div className="kite-settings-card flex flex-wrap items-center justify-between gap-4 p-5">
                   <div className="flex items-center gap-4">
                     <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#E25B13]/60 bg-[#E25B13]/12 text-[17px] font-semibold text-white">
@@ -975,6 +1031,38 @@ export function SettingsPage() {
                     </div>
                   </div>
                 </div>
+
+                {updateSettings?.available && (
+                  <div>
+                    <p className="mb-2.5 text-[12px] font-medium text-white/45">App Updates</p>
+                    <div className="kite-settings-card">
+                      <div className="flex items-center justify-between gap-4 px-5 py-4">
+                        <div>
+                          <p className="text-[14px] font-medium text-white">
+                            Receive Beta Updates
+                          </p>
+                          <p className="mt-0.5 text-[12.5px] text-white/45">
+                            {updateSettings.receiveBetaUpdates
+                              ? 'Get new features first. Betas may have rough edges.'
+                              : updateSettings.installedIsBeta
+                                ? 'This beta stays installed until the next stable version.'
+                                : 'Only stable versions are offered.'}
+                          </p>
+                          {setReceiveBetaUpdates.isError && (
+                            <p role="alert" className="mt-1 text-[12.5px] text-red-400">
+                              Could not change this setting. Try again.
+                            </p>
+                          )}
+                        </div>
+                        <ToggleSwitch
+                          checked={updateSettings.receiveBetaUpdates}
+                          onChange={(next) => setReceiveBetaUpdates.mutate(next)}
+                          label="Receive Beta Updates"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           ref: beta
@@ -45,8 +45,8 @@ jobs:
               --base beta \
               --head "$BRANCH" \
               --title "chore(sync): merge main into beta (conflict)" \
-              --body "La synchronisation automatique \`main → beta\` a rencontré un conflit. Résoudre et fusionner dans \`beta\`."
-            echo "[sync] Conflit détecté — PR ouverte sur ${BRANCH}."
+              --body "The automatic \`main → beta\` sync hit a conflict. Resolve it and merge into \`beta\`."
+            echo "[sync] Conflict detected: PR opened on ${BRANCH}."
           }
 
           for attempt in 1 2 3; do
@@ -62,20 +62,20 @@ jobs:
             push_out=""
             if push_out=$(git push origin beta 2>&1); then
               [ -n "$push_out" ] && echo "$push_out"
-              echo "[sync] main synchronisée dans beta."
+              echo "[sync] main synced into beta."
               exit 0
             fi
             echo "$push_out" >&2
 
             if echo "$push_out" | grep -Eqi 'non-fast-forward|fetch first|\[rejected\]'; then
-              echo "[sync] Push refusé (mise à jour concurrente sur beta), tentative ${attempt}/3..."
+              echo "[sync] Push rejected (concurrent update on beta), attempt ${attempt}/3..."
               if [ "$attempt" -lt 3 ]; then
                 sleep 2
                 continue
               fi
             fi
 
-            echo "[sync] Échec du push sur beta." >&2
+            echo "[sync] Push to beta failed." >&2
             exit 1
           done
 
@@ -84,5 +84,5 @@ jobs:
     needs: sync
     permissions:
       contents: write
-      pull-requests: write
+      statuses: write
     uses: ./.github/workflows/sync-beta-to-alpha.yml

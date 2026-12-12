@@ -1,27 +1,20 @@
 name: Build macOS app
 
 on:
+  # The Release workflow starts this one on the release tag for every new release (see
+  # release.yml): the build and its provenance attestation then belong to the tag's commit.
   workflow_dispatch:
     inputs:
       tag:
         description: "Release tag to attach Caramel.app to (empty = build only)"
         required: false
         default: ""
-  # Called by the Release workflow for every new release (see release.yml).
-  workflow_call:
-    inputs:
-      tag:
-        description: "Release tag to build and attach the macOS zip to (e.g. v0.3.0-beta.3)"
-        required: true
-        type: string
   pull_request:
     branches: [alpha, beta, main]
     paths:
       - "packaging/macos/**"
       - "crates/caramel-macos-menu/**"
       - "crates/caramel-server/src/tray*.rs"
-      - "site/src/install.sh"
-      - ".github/workflows/build-macos.yml"
 
 permissions:
   contents: write
@@ -29,10 +22,15 @@ permissions:
 jobs:
   build-app:
     name: Build Caramel.app (universal)
-    # Releases (and manual runs) build on Zouhair's Mac: the self-hosted runner that already
+    # Releases (and manual runs) build on the maintainer's Mac: the self-hosted runner that already
     # runs the Release job. GitHub's macos-latest machines made beta.3/beta.4 wait 15-30 min.
-    # Pull requests keep macos-latest: no PR code runs on the personal Mac, and its disk
-    # (~30 GB free) is kept for releases.
+    # Pull requests keep macos-latest: no PR code runs on that Mac, and its disk
+    # space is kept for releases.
+    # Only this job attests the release files (GitHub artifact attestations, CAR-241).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     runs-on: ${{ github.event_name == 'pull_request' && 'macos-latest' || fromJSON('["self-hosted","macOS","caramel"]') }}
     timeout-minutes: 60
     env:
@@ -40,6 +38,16 @@ jobs:
       # Free space required on the Mac before building (GB). Two release targets take ~5-10 GB.
       MIN_FREE_GB: ${{ vars.CARAMEL_MACOS_BUILD_MIN_FREE_GB || '10' }}
     steps:
+      # The provenance attestation names the commit the run started on: a release build
+      # must start on its tag (release.yml does), not on a branch with the tag as input.
+      - name: Started on the release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+            echo "::error::Start this workflow on the tag: Run workflow > Use workflow from > Tags > $RELEASE_TAG (now: $GITHUB_REF)."
+            exit 1
+          fi
+
       # --- Self-hosted only: refuse to start on a full disk, keep every file under one folder.
       - name: Check free disk space (self-hosted)
         if: runner.environment == 'self-hosted'
@@ -74,17 +82,17 @@ jobs:
             [ -n "$LATEST_NODE" ] && echo "$HOME/.nvm/versions/node/$LATEST_NODE/bin" >> "$GITHUB_PATH"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
       # --- Web UI (web/dist is embedded in the binary).
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: runner.environment == 'github-hosted'
         with:
           version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         if: runner.environment == 'github-hosted'
         with:
           node-version: "22"
@@ -106,11 +114,11 @@ jobs:
           $PNPM build
 
       # --- Rust toolchain.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: runner.environment == 'github-hosted'
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
           key: macos-universal
@@ -172,7 +180,7 @@ jobs:
         run: sh -n site/src/install.sh
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: caramel-macos-universal
           path: |
@@ -216,6 +224,14 @@ jobs:
           echo "::add-mask::$SECRET_KEY"
           CARAMEL_UPDATE_SIGNING_KEY="$SECRET_KEY" "$SIGNER" sign "$ZIP.sha256"
 
+      # Signed statement, stored by GitHub, that this zip was built by this workflow from
+      # this commit: `gh attestation verify <file> --repo Zouhairmaj/caramel` checks it.
+      - name: Attest build provenance
+        if: env.RELEASE_TAG != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.app.outputs.zip }}
+
       - name: Attach to GitHub Release
         if: env.RELEASE_TAG != ''
         env:
@@ -237,3 +253,15 @@ jobs:
           fi
           FREE_GB=$(( $(df -k "$RUNNER_TEMP" | awk 'NR==2 {print $4}') / 1024 / 1024 ))
           echo "Free disk space after cleanup: ${FREE_GB} GB"
+
+  # SHA256SUMS lists the zip, also when this build runs again by hand on a release that
+  # already has its other files (CAR-250).
+  # Also when one build failed: the files that did upload still get their sums.
+  checksums:
+    needs: build-app
+    if: ${{ !cancelled() && inputs.tag != '' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-checksums.yml
+    with:
+      tag: ${{ inputs.tag }}

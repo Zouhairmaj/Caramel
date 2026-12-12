@@ -160,6 +160,7 @@ pub async fn scan_library_with_progress(
     // other one has created but not yet attached its file to.
     let lock = library_scan_lock(library.id);
     let _guard = lock.lock().await;
+    let _running = RunningScan::start();
     let started = Instant::now();
     let root = PathBuf::from(&library.root_path);
 
@@ -309,9 +310,16 @@ pub async fn scan_library_with_progress(
             if batch.is_empty() {
                 break;
             }
+            // Memory guard (CAR-224): wait for room before reading the next batch, and read
+            // it one file at a time while a film is being watched or memory is short.
+            caramel_core::load_guard::wait_turn(caramel_core::load_guard::SCAN).await;
             let root_for_parse = root.clone();
             let progress_for_probe = progress.clone();
-            let pool = pool.clone();
+            let pool = if caramel_core::load_guard::go_slow() {
+                None
+            } else {
+                pool.clone()
+            };
             let outcomes: Vec<ProbeOutcome> = tokio::task::spawn_blocking(move || {
                 let probe_one = |item: PendingProbe| {
                     let Some(p) = progress_for_probe.as_deref() else {
@@ -523,6 +531,34 @@ fn probe_pool() -> Option<Arc<rayon::ThreadPool>> {
         .map_err(|err| warn!(error = %err, "scanner probe threads did not start"))
         .ok()?;
     Some(Arc::clone(POOL.get_or_init(|| Arc::new(built))))
+}
+
+/// Number of library scans running now, whatever started them (menu bar, web page, API,
+/// folder watcher, start-up). Watch it to show that Caramel is scanning.
+#[must_use]
+pub fn running_scans() -> tokio::sync::watch::Receiver<usize> {
+    running_scans_sender().subscribe()
+}
+
+fn running_scans_sender() -> &'static tokio::sync::watch::Sender<usize> {
+    static RUNNING: OnceLock<tokio::sync::watch::Sender<usize>> = OnceLock::new();
+    RUNNING.get_or_init(|| tokio::sync::watch::Sender::new(0))
+}
+
+/// Counts one scan in [`running_scans`] while it lives, also if the scan fails or panics.
+struct RunningScan;
+
+impl RunningScan {
+    fn start() -> Self {
+        running_scans_sender().send_modify(|n| *n += 1);
+        Self
+    }
+}
+
+impl Drop for RunningScan {
+    fn drop(&mut self) {
+        running_scans_sender().send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 /// Return the per-library async mutex shared by [`scan_library`] and metadata enrichment.
@@ -1187,7 +1223,10 @@ impl CatalogIndex {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one probed file and its context, persisted in a single transaction"
+)]
 async fn persist_probed_file(
     db: &Database,
     catalog: &mut CatalogIndex,

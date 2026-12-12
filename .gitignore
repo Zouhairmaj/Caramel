@@ -34,3 +34,4 @@ dist/
 # Python
 __pycache__/
 *.py[cod]
+assets/brand/out/

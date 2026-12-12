@@ -174,10 +174,10 @@ async fn fixture() -> Fixture {
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     let data_dir = TempDir::new().expect("data dir");
     let library_dir = TempDir::new().expect("library dir");
-    db.create_user("zouhair", "Zouhair", PASSWORD, UserRole::Admin)
+    db.create_user("owner", "Owner", PASSWORD, UserRole::Admin)
         .await
         .expect("admin");
-    db.create_user("maman", "Maman", MEMBER_PASSWORD, UserRole::Member)
+    db.create_user("nora", "Nora", MEMBER_PASSWORD, UserRole::Member)
         .await
         .expect("member");
     let root = library_dir.path().to_string_lossy().into_owned();
@@ -358,7 +358,7 @@ async fn web(
 #[tokio::test]
 async fn jellyfin_apps_carry_languages_to_the_next_episode() {
     let fx = fixture().await;
-    let token = jellyfin_sign_in(&fx.app, "zouhair", PASSWORD).await;
+    let token = jellyfin_sign_in(&fx.app, "owner", PASSWORD).await;
 
     // Nothing remembered: the file's own defaults.
     let source = playback_info(&fx.app, &token, fx.episodes[1]).await;
@@ -371,12 +371,12 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
     assert_eq!(source["DefaultAudioStreamIndex"], 2);
     assert_eq!(source["DefaultSubtitleStreamIndex"], 3);
 
-    // Episode 3 only has an external English `.srt`, which Jellyfin apps are not shown:
-    // PlaybackInfo must not point at it, and the -1 the app then reports is no "off".
+    // Episode 3 only has an external English `.srt`: Jellyfin apps get it too (CAR-210), so
+    // the remembered English subtitles point at it, and picking it keeps English.
     let source = playback_info(&fx.app, &token, fx.episodes[2]).await;
     assert_eq!(source["DefaultAudioStreamIndex"], 2);
-    assert_ne!(source["DefaultSubtitleStreamIndex"], 10_000);
-    stopped(&fx.app, &token, fx.episodes[2], 2, -1).await;
+    assert_eq!(source["DefaultSubtitleStreamIndex"], 10_000);
+    stopped(&fx.app, &token, fx.episodes[2], 2, 10_000).await;
     let source = playback_info(&fx.app, &token, fx.episodes[1]).await;
     assert_eq!(source["DefaultSubtitleStreamIndex"], 3);
 
@@ -392,7 +392,7 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
     assert_eq!(source["DefaultAudioStreamIndex"], 1);
 
     // Another account keeps its own choice.
-    let member = jellyfin_sign_in(&fx.app, "maman", MEMBER_PASSWORD).await;
+    let member = jellyfin_sign_in(&fx.app, "nora", MEMBER_PASSWORD).await;
     let source = playback_info(&fx.app, &member, fx.episodes[1]).await;
     assert_eq!(source["DefaultAudioStreamIndex"], 1);
 }
@@ -400,8 +400,8 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
 #[tokio::test]
 async fn web_player_reads_and_saves_languages_per_account() {
     let fx = fixture().await;
-    let admin = web_sign_in(&fx.app, "zouhair", PASSWORD).await;
-    let member = web_sign_in(&fx.app, "maman", MEMBER_PASSWORD).await;
+    let admin = web_sign_in(&fx.app, "owner", PASSWORD).await;
+    let member = web_sign_in(&fx.app, "nora", MEMBER_PASSWORD).await;
     let ep1 = &fx.tracks[0];
     let ep2 = &fx.tracks[1];
     let uri = |id: Uuid| format!("/api/v1/media/{id}/track-prefs");
@@ -489,7 +489,7 @@ async fn web_player_reads_and_saves_languages_per_account() {
 #[tokio::test]
 async fn hls_remux_keeps_the_remembered_audio_language() {
     let fx = fixture().await;
-    let token = jellyfin_sign_in(&fx.app, "zouhair", PASSWORD).await;
+    let token = jellyfin_sign_in(&fx.app, "owner", PASSWORD).await;
     let mut tracks = fx.tracks[1].clone();
     let file_id = tracks[0].media_file_id;
     tracks[0].codec = "hevc".to_owned();

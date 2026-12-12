@@ -3,18 +3,10 @@ name: test-driven-development
 description: Use when implementing any feature or bugfix, before writing implementation code
 ---
 
-> **Réglages Kinomo** (prioritaires sur le reste de ce fichier)
+> **Caramel note** (takes precedence over the rest of this file)
 >
-> - **`CLAUDE.md` l'emporte** sur tout ce qui suit, puis `README.md` et `docs/`. En cas de contradiction, suivre le dépôt et le signaler.
-> - Code de l'app en **Swift 6, concurrence stricte** ; tests Swift en **XCTest** ; Swift Testing et les autres nouveautés de Swift 6.4 seulement dans leur issue dédiée (règle « Code » de `CLAUDE.md`).
-> - Compiler et tester **uniquement par `tools/agent-build.sh`** (`build`, `test --filter Motif`, `run -- …`), jamais `swift build`, `swift test` ou `tools/build.sh` lancés directement. Tests Node : `node tools/…` comme dans `.github/workflows/tests-node.yml`.
-> - Constats dans les **issues GitHub** (ou en commentaire de la PR), **jamais de rapport ni de plan écrit dans le dépôt**.
-> - **Aucun sous-agent lancé par ce skill** : faire le travail soi-même, dans la conversation en cours.
-> - Travailler et rendre compte en français ; le rapport final de l'agent cite ce skill parmi les skills utilisés.
-> - Les exemples sont en TypeScript / `npm test` : ici, test XCTest ciblé (`tools/agent-build.sh test --filter Motif`) pour l'app, script `node tools/…-test.mjs` pour le moteur, le Worker et le MCP. « Run the project's test command » = ces commandes, pas `swift test` ni `npm test` à la racine.
-> - La PR donne la preuve « le test échoue sans le correctif » dans sa section Vérification.
-> - Exceptions sans demander : documentation, configuration, textes, et ce qui ne se teste pas sans une personne (geste trackpad réel, rendu jugé à l'œil) — le dire dans « non vérifié ». « your human partner » = la personne. Un agent autonome ne s'arrête pas pour lui poser une question : il suit le brief et le disjoncteur du lot ; s'il est vraiment bloqué, issue Linear en « Blocked » avec la question et la réponse recommandée, et mention dans le rapport.
-> - « Delete it. Start over » ne vise que le code de la branche en cours, jamais le travail d'autrui ni des fichiers hors de la session.
+> - **`CLAUDE.md` wins** over everything below, then `README.md` and `docs/`. If they disagree, follow the repository and say so.
+> - Caramel's interfaces are the React web app (`web/`), the site (`site/`), the native Mac menu (`crates/caramel-macos-menu`) and the Windows panel (`crates/caramel-server/assets/tray/`). Libraries the skill names (Motion, Vaul…) are not in the repository: no new dependency without the person's agreement.
 
 # Test-Driven Development (TDD)
 

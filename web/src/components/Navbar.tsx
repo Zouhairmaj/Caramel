@@ -1,20 +1,13 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import { ArrowLeft, Search } from 'lucide-react';
-import { useMediaItem } from '@/api/queries';
 import { AccountMenu } from '@/components/AccountMenu';
 import { type BackFallback, useGoBack } from '@/lib/backNavigation';
 import { CaramelLogo } from '@/components/BrandMarks';
+import { NAV_ITEMS, activeNavTarget, useCurrentMedia } from '@/lib/navigation';
 
 interface NavbarProps {
   onOpenSearch: () => void;
 }
-
-const NAV_ITEMS = [
-  { label: 'Home', to: '/' as const },
-  { label: 'Movies', to: '/movies' as const },
-  { label: 'Series', to: '/shows' as const },
-  { label: 'Collections', to: '/collections' as const },
-];
 
 /** Where Back goes when we don't know where the user came from (fresh tab, shared link). */
 function logicalParent(pathname: string, mediaType: string | undefined): BackFallback {
@@ -35,16 +28,16 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
     pathname.startsWith('/media/') ||
     pathname.startsWith('/collections/') ||
     pathname.startsWith('/categories/');
-  const mediaId = pathname.startsWith('/media/') ? pathname.split('/')[2] : '';
   // Already cached by the page itself: only picks Movies vs Series as the fallback.
-  const { data: media } = useMediaItem(mediaId, mediaId !== '');
+  const media = useCurrentMedia(pathname);
 
   return (
-    <header className="pointer-events-none fixed inset-x-0 top-6 z-40">
+    <header className="pointer-events-none fixed inset-x-0 top-[max(12px,env(safe-area-inset-top))] z-40 md:top-6">
       {/* Three columns (1fr auto 1fr): the side columns always share the leftover width
           equally, so the pill stays centred on the page whether the left shows the logo or Back.
-          Phones have no room for all three on one line: the pill drops to a centred second row. */}
-      <div className="grid w-full grid-cols-[1fr_auto] items-center gap-x-3 gap-y-3 px-6 md:h-[44px] md:grid-cols-[1fr_auto_1fr] md:px-12">
+          Phones keep only the sides: the pill and the search button move to the tab bar at the
+          bottom of the screen (MobileTabBar), so the top stays free for the picture. */}
+      <div className="grid h-[44px] w-full grid-cols-[1fr_auto] items-center gap-x-3 pr-[max(16px,env(safe-area-inset-right))] pl-[max(16px,env(safe-area-inset-left))] md:grid-cols-[1fr_auto_1fr] md:px-12">
         {/* Left: Caramel brand or the Back pill */}
         <div className="pointer-events-auto flex items-center justify-self-start">
           {hasBack ? (
@@ -58,7 +51,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
             </button>
           ) : (
             <Link to="/" aria-label="Caramel home" className="group flex items-center">
-              <CaramelLogo className="h-[40px] w-auto" />
+              <CaramelLogo className="h-[34px] w-auto md:h-[40px]" />
             </Link>
           )}
         </div>
@@ -66,14 +59,10 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
         {/* Center: Floating glass pill navigation */}
         <nav
           aria-label="Primary"
-          className="kite-glass-nav pointer-events-auto col-span-2 row-start-2 flex items-center gap-[2px] justify-self-center rounded-[22px] p-1 md:col-span-1 md:col-start-2 md:row-start-1"
+          className="kite-glass-nav pointer-events-auto col-start-2 row-start-1 hidden items-center gap-[2px] justify-self-center rounded-[22px] p-1 md:flex"
         >
           {NAV_ITEMS.map((item) => {
-            const active =
-              item.to === '/'
-                ? // Categories are reached from Home and have no tab of their own.
-                  pathname === '/' || pathname.startsWith('/categories')
-                : pathname === item.to || pathname.startsWith(`${item.to}/`);
+            const active = activeNavTarget(pathname) === item.to;
 
             return (
               <Link
@@ -98,7 +87,7 @@ export function Navbar({ onOpenSearch }: NavbarProps) {
             onClick={onOpenSearch}
             aria-label="Search library"
             title="Search (⌘K)"
-            className="kite-glass-nav flex h-10 w-10 items-center justify-center rounded-full text-white/85 transition hover:bg-white/[0.14] hover:text-white"
+            className="kite-glass-nav hidden h-10 w-10 items-center justify-center rounded-full text-white/85 md:flex transition hover:bg-white/[0.14] hover:text-white"
           >
             <Search className="h-[18px] w-[18px]" strokeWidth={1.9} />
           </button>
