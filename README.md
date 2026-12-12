@@ -23,7 +23,7 @@
 
 Caramel is a lightweight, open-source media server written in Rust. It plays your 4K HDR and Dolby Vision films without transcoding the video, uses very little memory, and needs no cloud account, no ads and no telemetry.
 
-Current stable release: **v0.3.1** — [releases](https://github.com/Zouhairmaj/caramel/releases) · website: **https://caramel.video**
+Current stable release: **v0.4.0** — [releases](https://github.com/Zouhairmaj/caramel/releases) · website: **https://caramel.video**
 
 ---
 

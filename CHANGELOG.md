@@ -3,6 +3,56 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.4.0 — 2026-12-12 — Caramel 0.4: Windows, Linux and Docker, a phone layout, and Jellyfin apps that find Caramel by themselves
+
+The fourth stable version of Caramel. It gathers everything tested in the eight 0.4 betas: Caramel now installs on Windows, Linux and Docker as well as Mac and Synology, the web app has a real phone layout, Jellyfin apps find the server and sign TVs in with a code, and a security pass covers the whole server.
+
+### New
+
+- Windows 10 (1809 or later) and Windows 11, 64-bit: `irm https://caramel.video/install | iex` in PowerShell downloads the installer, checks its SHA-256 and installs Caramel for your account, without administrator rights. Caramel runs in the notification area and starts again when you sign in. The installer is also attached to each release.
+- Linux: `curl -fsSL https://caramel.video/install | sh` installs Caramel and, with systemd, starts it as a service (`| sudo sh` installs it for every user of the machine). The download is checked against its SHA-256.
+- Docker: an image for `linux/amd64` and `linux/arm64` at `ghcr.io/zouhairmaj/caramel`, with the same static binary as the Synology package and nothing else. This release is the first under the `latest` tag.
+- Phones: the web app has its own phone layout. A tab bar at the bottom (Home, Movies, Series, Collections, Search) hides while you scroll. Poster grids show 3 columns, title pages put Play first, and the player keeps its controls on screen in both orientations.
+- Jellyfin apps on your home network (Swiftfin, Findroid, Jellyfin for Android TV, Streamyfin…) find Caramel by themselves. Only devices on the local network get an answer.
+- Quick Connect: sign a TV in without a password. Type the 6-digit code it shows in Settings › Account of the web app, or approve it from another Jellyfin app. A code lasts 10 minutes and works once.
+- Chapters and preview thumbnails in Jellyfin apps, and titles, summaries and taglines from TMDB in the language you pick in Settings › Metadata.
+- Subtitle files placed next to a film (.srt, .vtt) appear in Infuse and other Jellyfin apps.
+- "Receive Beta Updates" switch in Settings › About (admins, Mac and Windows app). With it off, the app stays on stable releases and never goes back to an older version.
+- A new candy icon on every platform, and one colour per account for avatars.
+
+### Improved
+
+- On a small NAS like the DS223j, library scans, preview thumbnails and TMDB downloads wait when memory is short and slow down while a film plays, so playback comes first.
+- When a device cannot play a video and the server cannot convert it, the player says why, with the codec and the resolution.
+- One style for every alert on the Mac menu, the Windows panel and the web app. The Mac menu keeps working when a drive is unplugged, and its cards can be used from the keyboard.
+- The apps check for a new version every 4 hours instead of once a day.
+- Every release comes with `SHA256SUMS`, an SBOM, `THIRD_PARTY_LICENSES.md` and GitHub build attestations, so you can check where each file comes from.
+- The Mac and Windows apps now ask caramel.video for the list of releases, and the site counts these requests to know roughly how many apps run each day. It keeps only the system, the processor, the version, the update channel and a once-a-day flag: no identifier, no IP address and no crash report. If the site does not answer, the app asks GitHub directly. `CARAMEL_UPDATE_CHECK_DISABLED=1` turns the check off.
+- The players guide on caramel.video covers Samsung TVs (not tried with Caramel yet) and comparison pages with Plex, Jellyfin and Emby.
+
+### Fixed
+
+- MKV files without an index (`Cues`): segments start on keyframes whenever the file has them, seeking follows the right video track, and the film's length is no longer cut short.
+- HLS playback keeps reading the same file to the end, even if a rescan picks another version of the film.
+- MP4 films whose Dolby sound is converted no longer play the first seconds about 5 ms late.
+- Films and episodes start in Kodi's JellyCon add-on.
+- The Synology package feed always offers the latest stable release, however many betas came after it.
+- Subtitles in Jellyfin apps show `&`, `<` and `>` as written.
+
+### Security
+
+- Writes sent to Caramel by another website through your browser are refused. First-run setup creates a single administrator even under concurrent requests. The session secret file is readable by its owner only.
+- A damaged or crafted media file can no longer make the server reserve unbounded memory or work. This covers artwork, NFO and subtitle files, MKV and MP4 reading, audio and video decoding, thumbnails and Dolby Vision metadata.
+- Track names and languages from a file can no longer add lines to an HLS playlist.
+- The web app no longer keeps your watch progress or your TMDB key in the browser's storage.
+- serde_json updated for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. `SECURITY.md` lists the known limits.
+
+### Good to know
+
+- On Windows, "Update" still opens the release page: the app does not install its own updates yet. The installer is not signed with a Microsoft certificate yet, so Windows may warn when you open it from a browser.
+- The Jellyfin app for LG TVs does not work with Caramel yet. The Samsung app has not been tried.
+- Building Caramel from source needs Rust 1.99 or later.
+
 ## 0.4.0 Beta 8 — 2026-12-12 — Smoother sound in MP4 films, and Samsung TVs in the players guide
 
 The eighth and last 0.4 beta: converted sound no longer jumps at the start of some MP4 films, the update check now goes through caramel.video, and the players guide covers Samsung TVs.
