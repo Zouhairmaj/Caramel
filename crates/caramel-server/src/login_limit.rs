@@ -191,11 +191,12 @@ impl LoginLimiter {
                         .filter(|(k, _)| !keys.contains(*k))
                         .filter_map(|(_, a)| (a.window_start + WINDOW).checked_duration_since(now))
                         .collect();
-                    expiries.sort_unstable();
-                    let wait = expiries
-                        .get(needed.saturating_sub(1))
-                        .copied()
-                        .unwrap_or(WINDOW);
+                    let nth = needed.saturating_sub(1);
+                    let wait = if nth < expiries.len() {
+                        *expiries.select_nth_unstable(nth).1
+                    } else {
+                        WINDOW
+                    };
                     return Err(wait);
                 }
             }
@@ -407,16 +408,21 @@ mod tests {
         for _ in 0..MAX_FAILURES {
             fail(&limiter, "early", LOCAL, t0);
         }
+        for _ in 0..MAX_FAILURES {
+            fail(&limiter, "second", LOCAL, t0 + Duration::from_secs(60));
+        }
         let t1 = t0 + Duration::from_secs(10 * 60);
-        for i in 0..MAX_TRACKED_KEYS - 1 {
+        for i in 0..MAX_TRACKED_KEYS - 2 {
             for _ in 0..MAX_FAILURES {
                 fail(&limiter, &format!("blocked{i}"), LOCAL, t1);
             }
         }
-        // A remote newcomer needs two slots (name and IP): one expiring block is not enough.
+        // A remote newcomer needs two slots (name and IP): it waits for the second block to
+        // expire (6 min from now), not the first one (5 min).
         let wait = limiter
             .reserve_at("newcomer", REMOTE, t1)
             .expect_err("the table is full of running blocks");
+        assert_eq!(wait, Duration::from_secs(6 * 60));
         assert!(
             limiter.reserve_at("newcomer", REMOTE, t1 + wait).is_ok(),
             "retrying after the announced delay must succeed"
