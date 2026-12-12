@@ -17,6 +17,7 @@ skill comes with its row in that table.
 | [`spec-standards-review`](#spec-standards-review) | Matt Pocock, [mattpocock/skills](https://github.com/mattpocock/skills), adapted for Caramel | Before every merge into `alpha` (the local `Relu: <sha>` review) |
 | [`pr`](#pr) | Matt Pocock, [mattpocock/skills](https://github.com/mattpocock/skills) | Writing a PR body |
 | [`writing-for-agents`](#writing-for-agents) | Matt Pocock, [mattpocock/skills](https://github.com/mattpocock/skills) | Editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill |
+| [`rust-review`](#rust-review) | Morgan Linton, [morganlinton/BeautifulRust](https://github.com/morganlinton/BeautifulRust) | Before opening a PR that changes Rust code |
 | [`break-ui`](#break-ui) | Emil Kowalski, [emilkowalski/skills](https://github.com/emilkowalski/skills) | Any visible change |
 | [`review-animations`](#review-animations) | Emil Kowalski, [emilkowalski/skills](https://github.com/emilkowalski/skills) | Adding or changing an animation or transition |
 | [`security-audit`](#security-audit) | Cloudflare, [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) | Touching accounts, sign-in, tokens, file paths or Internet access |
@@ -105,6 +106,23 @@ with a short **Caramel note** that points back to `CLAUDE.md`.
 - **Required:** when editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill.
 - **Extra file:** `SKILL-MECHANICS.md` (skill header, how a skill is invoked).
 
+### Rust
+
+#### `rust-review`
+
+- **Source:** [morganlinton/BeautifulRust](https://github.com/morganlinton/BeautifulRust/tree/355776404b0a115df476401f86e3cbe2bc9cd15d/skills/rust-review) by Morgan Linton (MIT), the same project as the lints of `CLAUDE.md` §5.
+- **What it does:** reviews Rust code in priority order (soundness and reachable panics, error handling, API
+  design, idiom, docs and tests) and writes a report sorted into **Must fix**, **Should fix** and **Consider**.
+  Every finding cites a location, the rule it breaks (Rust API Guidelines, Effective Rust, a clippy lint…) and the
+  fix as code, and the report ends with what is already good.
+- **Why Caramel keeps it:** almost all of Caramel is Rust. The blocking lints of `CLAUDE.md` §5 catch the mechanical
+  mistakes; this skill covers what clippy cannot see: an error that loses the file path, a lock held across
+  `.await`, an `unwrap` reachable from a file on disk, a clone that hides a design problem.
+- **Required:** before opening a PR that changes Rust code (`.rs` files): the author reviews the Rust diff and fixes
+  Must fix and Should fix in the same PR.
+- **Not copied:** the `evals/` folder (the author's test cases for the skill, including a Bevy game) and the companion
+  `rust-best-practices` skill.
+
 ### Interface
 
 #### `break-ui`
@@ -156,10 +174,12 @@ Each skill is **pinned to an exact commit** of its repository (latest version on
 | `spec-standards-review` (originally `code-review`) | [mattpocock/skills](https://github.com/mattpocock/skills) (`skills/engineering/`) | `4ae2317` | October 31, 2026 | MIT: [LICENSE-mattpocock](LICENSE-mattpocock) |
 | `pr` (+ `CREDITS.md`) | [mattpocock/skills](https://github.com/mattpocock/skills) (`skills/engineering/`) | `4ae2317` | October 31, 2026 | MIT: [LICENSE-mattpocock](LICENSE-mattpocock) |
 | `writing-for-agents` (+ `SKILL-MECHANICS.md`) | [mattpocock/skills](https://github.com/mattpocock/skills) (`skills/productivity/`) | `4ae2317` | October 31, 2026 | MIT: [LICENSE-mattpocock](LICENSE-mattpocock) |
+| `rust-review` (`SKILL.md` only) | [morganlinton/BeautifulRust](https://github.com/morganlinton/BeautifulRust) (`skills/rust-review/`) | `3557764` | December 10, 2026 | MIT: [LICENSE-beautifulrust](LICENSE-beautifulrust) |
 | `security-audit` (+ per-domain sheets, schema and validators) | [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) (`skills/security-audit/`) | `c1c8a8c` | September 14, 2026 | MIT: [LICENSE-cloudflare](LICENSE-cloudflare) |
 
 Full commits: `715c1807e08c497cfd1dc4feb450a2a3300ef2a9`, `22f0b463e7a5e579904dd6211a520321035526f7`,
-`4ae2317ddb22b046e26455e4f9c9b3aaaf62212d`, `c1c8a8c1471069fb0e188eeaff69b8e8db6564a8`.
+`4ae2317ddb22b046e26455e4f9c9b3aaaf62212d`, `c1c8a8c1471069fb0e188eeaff69b8e8db6564a8`,
+`355776404b0a115df476401f86e3cbe2bc9cd15d`.
 
 ## Changes made to the copies
 
@@ -189,6 +209,11 @@ Caramel, December 11, 2026 (CAR-261):
   `codebase-design`, `improve-codebase-architecture`, `retro`;
 - `break-ui`: its description and note send design critique to Kite instead of the removed skills;
 - `pr` note: a `Skills:` line in **Evidence**, and no `GLOSSARY.md` in this repository.
+
+Caramel, December 12, 2026 (CAR-279):
+- `rust-review` added from BeautifulRust, `SKILL.md` only (the `evals/` folder is the author's test material); its
+  Caramel note makes it the author's review of their own Rust diff, sets the application rules, points the tools to
+  `./tools/agent-build.sh`, and skips the "Offer the lints" step since the lints are already in `CLAUDE.md` §5.
 
 The rest is the exact copy of the commit, reference files included.
 
