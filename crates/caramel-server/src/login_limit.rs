@@ -161,10 +161,14 @@ impl LoginLimiter {
         }
 
         // Make room first, so that nothing is counted when the attempt has to be refused.
-        let missing = keys.iter().filter(|key| !map.contains_key(*key)).count();
-        if map.len() + missing > MAX_TRACKED_KEYS {
+        let count_missing = |map: &HashMap<String, Attempts>| {
+            keys.iter().filter(|key| !map.contains_key(*key)).count()
+        };
+        if map.len() + count_missing(&map) > MAX_TRACKED_KEYS {
             map.retain(|_, a| now.duration_since(a.window_start) < WINDOW);
         }
+        // Clearing may have removed an expired key of this attempt: count again.
+        let missing = count_missing(&map);
         while map.len() + missing > MAX_TRACKED_KEYS {
             // Never a running block (the table was just cleared of expired windows, so
             // `failures >= MAX_FAILURES` means blocked now), nor this attempt's own keys.
@@ -178,10 +182,19 @@ impl LoginLimiter {
                     map.remove(&key);
                 }
                 None => {
-                    let wait = map
-                        .values()
-                        .filter_map(|a| (a.window_start + WINDOW).checked_duration_since(now))
-                        .min()
+                    // Wait until enough blocks expire to make room for every missing key.
+                    // This attempt's own entries do not count: once expired, they are
+                    // missing again.
+                    let needed = map.len() + missing - MAX_TRACKED_KEYS;
+                    let mut expiries: Vec<Duration> = map
+                        .iter()
+                        .filter(|(k, _)| !keys.contains(*k))
+                        .filter_map(|(_, a)| (a.window_start + WINDOW).checked_duration_since(now))
+                        .collect();
+                    expiries.sort_unstable();
+                    let wait = expiries
+                        .get(needed.saturating_sub(1))
+                        .copied()
                         .unwrap_or(WINDOW);
                     return Err(wait);
                 }
@@ -367,6 +380,47 @@ mod tests {
         assert_eq!(limiter.len(), MAX_TRACKED_KEYS);
         // Once the blocks expire, the table takes new names again.
         assert!(limiter.reserve_at("newcomer", LOCAL, t0 + WINDOW).is_ok());
+    }
+
+    #[test]
+    fn an_expired_key_of_this_attempt_still_counts_as_a_new_slot() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        // `u:alice` is tracked, then its window runs out while the table fills with blocks.
+        fail(&limiter, "alice", None, t0);
+        let t1 = t0 + WINDOW / 2;
+        for i in 0..MAX_TRACKED_KEYS - 1 {
+            for _ in 0..MAX_FAILURES {
+                fail(&limiter, &format!("blocked{i}"), LOCAL, t1);
+            }
+        }
+        assert_eq!(limiter.len(), MAX_TRACKED_KEYS);
+        // Clearing the expired `u:alice` frees one slot, but this attempt needs two.
+        assert!(limiter.reserve_at("alice", REMOTE, t0 + WINDOW).is_err());
+        assert!(limiter.len() <= MAX_TRACKED_KEYS);
+    }
+
+    #[test]
+    fn the_retry_delay_covers_every_slot_the_attempt_needs() {
+        let limiter = LoginLimiter::default();
+        let t0 = Instant::now();
+        for _ in 0..MAX_FAILURES {
+            fail(&limiter, "early", LOCAL, t0);
+        }
+        let t1 = t0 + Duration::from_secs(10 * 60);
+        for i in 0..MAX_TRACKED_KEYS - 1 {
+            for _ in 0..MAX_FAILURES {
+                fail(&limiter, &format!("blocked{i}"), LOCAL, t1);
+            }
+        }
+        // A remote newcomer needs two slots (name and IP): one expiring block is not enough.
+        let wait = limiter
+            .reserve_at("newcomer", REMOTE, t1)
+            .expect_err("the table is full of running blocks");
+        assert!(
+            limiter.reserve_at("newcomer", REMOTE, t1 + wait).is_ok(),
+            "retrying after the announced delay must succeed"
+        );
     }
 
     #[test]
