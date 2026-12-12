@@ -17,13 +17,13 @@
 //!   own curve from the statistics.
 
 use caramel_core::{CaramelResult, TrackKind};
-use dolby_vision::rpu::dovi_rpu::DoviRpu;
 use dolby_vision::rpu::extension_metadata::blocks::{ExtMetadataBlock, ExtMetadataBlockLevel1};
 use dolby_vision::utils::{add_start_code_emulation_prevention_3_byte, pq_to_nits};
 
 use crate::remux::dolby_vision::{
     DEFAULT_NAL_LENGTH_SIZE, DvSanitizeConfig, DvSanitizeTransform, HEVC_NAL_UNSPEC62,
-    hevc_nal_unit_type, parse_hvcc_nal_length_size, read_nal_length, write_nal_length,
+    hevc_nal_unit_type, parse_hvcc_nal_length_size, parse_rpu_nalu_checked, read_nal_length,
+    write_nal_length,
 };
 use crate::remux::fmp4::{FrameContext, FrameTransform};
 use crate::remux::hdr10plus_dv::access_unit_hdr10plus;
@@ -129,9 +129,11 @@ impl Hdr10PlusStats {
         w.bytes
     }
 
-    /// Prefix SEI NAL unit (without length prefix) carrying [`Self::t35_payload`].
+    /// Prefix SEI NAL unit (without length prefix) carrying [`Self::t35_payload`], in layer 0
+    /// with the given `nuh_temporal_id_plus1` (that of the access unit's slices: an SEI takes
+    /// the temporal id of its access unit).
     #[must_use]
-    pub fn sei_nal(&self) -> Vec<u8> {
+    pub fn sei_nal(&self, temporal_id_plus1: u8) -> Vec<u8> {
         let payload = self.t35_payload();
         let mut rbsp = vec![SEI_USER_DATA_T35];
         let mut size = payload.len();
@@ -142,8 +144,8 @@ impl Hdr10PlusStats {
         rbsp.push(u8::try_from(size).expect("remainder below 255"));
         rbsp.extend_from_slice(&payload);
         rbsp.push(0x80); // rbsp_trailing_bits
-        // NAL header: prefix SEI, layer 0, temporal id 1.
-        let mut nal = vec![HEVC_NAL_PREFIX_SEI << 1, 1];
+        // NAL header: forbidden bit 0, prefix SEI, nuh_layer_id 0, nuh_temporal_id_plus1.
+        let mut nal = vec![HEVC_NAL_PREFIX_SEI << 1, temporal_id_plus1.clamp(1, 7)];
         nal.extend_from_slice(&rbsp);
         add_start_code_emulation_prevention_3_byte(&mut nal);
         nal
@@ -171,9 +173,10 @@ impl BitWriter {
     }
 }
 
-/// Level 1 block of a Dolby Vision RPU NAL unit, if it parses and has one.
+/// Level 1 block of a Dolby Vision RPU NAL unit, if it passes the parser guards, parses and
+/// has one.
 fn rpu_level1(nalu: &[u8]) -> Option<ExtMetadataBlockLevel1> {
-    let rpu = DoviRpu::parse_unspec62_nalu(nalu).ok()?;
+    let rpu = parse_rpu_nalu_checked(nalu)?;
     match rpu.vdr_dm_data.as_ref()?.get_block(1)? {
         ExtMetadataBlock::Level1(l1) => Some(l1.clone()),
         _ => None,
@@ -203,6 +206,7 @@ impl DvToHdr10PlusTransform {
     /// with both keeps its own).
     fn hdr10plus_sei(&self, payload: &[u8]) -> Option<Vec<u8>> {
         let mut level1 = None;
+        let mut temporal_id_plus1 = None;
         let mut pos = 0usize;
         while pos < payload.len() {
             let header_end = pos.checked_add(self.nal_length_size)?;
@@ -216,8 +220,11 @@ impl DvToHdr10PlusTransform {
                 // Not a valid HEVC NAL unit: leave the sample to the plain strip.
                 return None;
             }
-            if hevc_nal_unit_type(nalu) == HEVC_NAL_UNSPEC62 {
+            let nal_type = hevc_nal_unit_type(nalu);
+            if nal_type == HEVC_NAL_UNSPEC62 {
                 level1 = rpu_level1(nalu);
+            } else if nal_type < 32 && temporal_id_plus1.is_none() {
+                temporal_id_plus1 = Some(nalu[1] & 0x07);
             }
             pos = end;
         }
@@ -225,7 +232,7 @@ impl DvToHdr10PlusTransform {
         if access_unit_hdr10plus(payload, self.nal_length_size).is_some() {
             return None;
         }
-        Some(Hdr10PlusStats::from_level1(&level1).sei_nal())
+        Some(Hdr10PlusStats::from_level1(&level1).sei_nal(temporal_id_plus1.unwrap_or(1)))
     }
 }
 
@@ -242,14 +249,28 @@ impl FrameTransform for DvToHdr10PlusTransform {
 
         // A prefix SEI must come before the first slice of the access unit: insert it in
         // front of the first VCL NAL unit (types 0–31), after any VPS / SPS / PPS / SEI.
+        // `hdr10plus_sei` checked the framing and the strip only removes whole units, but the
+        // bounds are checked again here: a surprise leaves the stripped sample as it is.
         let mut out = Vec::with_capacity(stripped.len() + self.nal_length_size + sei.len());
         let mut inserted = false;
         let mut pos = 0usize;
         while pos < stripped.len() {
+            let Some(header_end) = pos
+                .checked_add(self.nal_length_size)
+                .filter(|&e| e <= stripped.len())
+            else {
+                return Ok(stripped);
+            };
             let nal_len = read_nal_length(&stripped[pos..], self.nal_length_size);
-            let end = pos + self.nal_length_size + nal_len;
-            let nal_type = hevc_nal_unit_type(&stripped[pos + self.nal_length_size..end]);
-            if !inserted && nal_type < 32 {
+            let Some(nalu) = header_end
+                .checked_add(nal_len)
+                .and_then(|end| stripped.get(header_end..end))
+                .filter(|n| !n.is_empty())
+            else {
+                return Ok(stripped);
+            };
+            let end = header_end + nal_len;
+            if !inserted && hevc_nal_unit_type(nalu) < 32 {
                 write_nal_length(&mut out, sei.len(), self.nal_length_size)?;
                 out.extend_from_slice(&sei);
                 inserted = true;
@@ -280,6 +301,7 @@ mod tests {
     use crate::remux::dolby_vision::HEVC_NAL_UNSPEC63;
     use crate::remux::hdr10plus_dv::parse_hdr10plus_t35;
     use crate::remux::hdr10plus_dv::test_support::{access_unit, hdr10plus_t35, sei_nal};
+    use dolby_vision::rpu::dovi_rpu::DoviRpu;
     use dolby_vision::rpu::generate::GenerateConfig;
     use dolby_vision::rpu::vdr_dm_data::CmVersion;
     use dolby_vision::utils::nits_to_pq_12_bit;
@@ -405,15 +427,19 @@ mod tests {
             stats.t35_payload().len(),
             hdr10plus_t35([1, 2, 3], 4, 5).len()
         );
-        assert_eq!(t35_of(&stats.sei_nal()), stats.t35_payload());
+        assert_eq!(t35_of(&stats.sei_nal(1)), stats.t35_payload());
+        // The SEI takes the temporal id it is given (that of the access unit).
+        assert_eq!(stats.sei_nal(3)[1], 3);
     }
 
     #[test]
     fn replaces_the_rpu_with_an_hdr10plus_sei_before_the_slice() {
         let transform = DvToHdr10PlusTransform::from_hvcc(&hvcc());
+        // A non-reference picture of temporal layer 1 (`TRAIL_N`, temporal_id_plus1 = 2).
+        let slice = [0, 2, 0xAF, 0x42];
         let source = access_unit(&[
             VPS.to_vec(),
-            SLICE.to_vec(),
+            slice.to_vec(),
             rpu(level1(1000.0, 120.0)),
             EL.to_vec(),
         ]);
@@ -422,7 +448,8 @@ mod tests {
         assert_eq!(out_nals.len(), 3, "VPS, SEI, slice: RPU and EL removed");
         assert_eq!(out_nals[0], VPS);
         assert_eq!(hevc_nal_unit_type(out_nals[1]), HEVC_NAL_PREFIX_SEI);
-        assert_eq!(out_nals[2], SLICE, "slice copied bit for bit");
+        assert_eq!(out_nals[2], slice, "slice copied bit for bit");
+        assert_eq!(out_nals[1][1], 2, "SEI in the slice's temporal layer");
         let frame = parse_hdr10plus_t35(&t35_of(out_nals[1])).unwrap();
         assert!((f64::from(frame.max_scl) / 10.0 - 1000.0).abs() < 10.0);
         assert!((f64::from(frame.average_max_rgb) / 10.0 - 120.0).abs() < 1.2);
@@ -448,6 +475,11 @@ mod tests {
         );
         let broken = access_unit(&[SLICE.to_vec(), vec![HEVC_NAL_UNSPEC62 << 1, 1, 0x19]]);
         assert_eq!(transform.transform_frame(&ctx(), broken).unwrap(), plain);
+        // A valid RPU padded past the parser guard's 64 KiB bound is not parsed, only dropped.
+        let mut huge = rpu(level1(1000.0, 120.0));
+        huge.resize(64 * 1024 + 1, 0);
+        let oversized = access_unit(&[SLICE.to_vec(), huge]);
+        assert_eq!(transform.transform_frame(&ctx(), oversized).unwrap(), plain);
 
         // Audio and badly framed samples pass through.
         let mut audio = ctx();

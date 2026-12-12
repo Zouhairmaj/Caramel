@@ -719,6 +719,18 @@ fn sanitize_rpu_nalu(nalu: &[u8], config: DvSanitizeConfig) -> CaramelResult<Opt
     })
 }
 
+/// Parses an `UNSPEC62` RPU NALU behind the same guards as [`sanitize_rpu_nalu`]: size bound,
+/// our own pivot-count check before the crate allocates, and `catch_unwind` around the
+/// parser. `None` for any RPU that fails one of them, so a caller can fall back to dropping it.
+pub(crate) fn parse_rpu_nalu_checked(nalu: &[u8]) -> Option<DoviRpu> {
+    if nalu.len() > MAX_RPU_NALU_BYTES || check_rpu_pivot_counts(nalu) == RpuPivotCheck::Refused {
+        return None;
+    }
+    std::panic::catch_unwind(|| DoviRpu::parse_unspec62_nalu(nalu).ok())
+        .ok()
+        .flatten()
+}
+
 /// The parsing and rewriting half of [`sanitize_rpu_nalu`], after its checks.
 fn rewrite_checked_rpu_nalu(
     nalu: &[u8],
