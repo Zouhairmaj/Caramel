@@ -821,6 +821,11 @@ pub fn convert_p7_sample_same_size(sample: &mut [u8], nal_length_size: usize) ->
         }
         match nal_type {
             HEVC_NAL_UNSPEC63 => {}
+            // The filler goes just before the RPU, and a filler unit may not come before the
+            // first slice of its access unit: an RPU ahead of the slices is not converted.
+            HEVC_NAL_UNSPEC62 if rpu.is_none() && temporal_id_plus1.is_none() => {
+                return SameSizeOutcome::Kept;
+            }
             HEVC_NAL_UNSPEC62 if rpu.is_none() => rpu = Some(nalu),
             // Two RPUs in one access unit: not a stream this conversion knows.
             HEVC_NAL_UNSPEC62 => return SameSizeOutcome::Kept,

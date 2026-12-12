@@ -144,6 +144,20 @@ fn keeps_a_sample_without_room_for_a_filler() {
 }
 
 #[test]
+fn keeps_a_sample_whose_rpu_comes_before_the_slices() {
+    // A filler unit may not precede the first slice of its access unit.
+    let mut el = vec![HEVC_NAL_UNSPEC63 << 1, 0x01];
+    el.extend([0x55; 64]);
+    let mut sample = prefixed(&[&p7_rpu_nalu(), &[0x26, 0x01, 0xAB], &el]);
+    let original = sample.clone();
+    assert_eq!(
+        convert_p7_sample_same_size(&mut sample, 4),
+        SameSizeOutcome::Kept
+    );
+    assert_eq!(sample, original);
+}
+
+#[test]
 fn keeps_a_sample_whose_rpu_is_damaged() {
     let mut el = vec![HEVC_NAL_UNSPEC63 << 1, 0x01];
     el.extend([0x55; 64]);

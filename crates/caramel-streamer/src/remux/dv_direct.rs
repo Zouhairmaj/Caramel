@@ -316,8 +316,6 @@ pub struct DvDirectReader<R> {
     walk: Option<Walk>,
     /// The converted payload of the last frame read, with its offset.
     frame: Option<(u64, Vec<u8>)>,
-    /// After a structure the walk cannot read, the rest of the file is served as it is.
-    raw_from: Option<u64>,
     stats: DvDirectStats,
 }
 
@@ -330,7 +328,6 @@ impl<R: Read + Seek> DvDirectReader<R> {
             pos: 0,
             walk: None,
             frame: None,
-            raw_from: None,
             stats: DvDirectStats::default(),
         }
     }
@@ -348,23 +345,22 @@ impl<R: Read + Seek> DvDirectReader<R> {
                 end: self.plan.clusters_start,
             });
         }
-        if let Some(from) = self.raw_from
-            && pos >= from
-        {
-            return Ok(Span::Raw {
-                end: self.plan.file_size,
-            });
-        }
         match self.walk_to(pos) {
             Ok(span) => Ok(span),
             Err(CaramelError::Io(err)) => Err(err),
             Err(_) => {
-                // A damaged or unusual structure: the rest goes out as it is on disk.
+                // A damaged or unusual structure: the bytes up to the next cluster listed in
+                // `Cues` go out as they are on disk, and the walk starts again there, as a
+                // range request starting at that cluster would.
                 self.walk = None;
-                self.raw_from = Some(pos);
-                Ok(Span::Raw {
-                    end: self.plan.file_size,
-                })
+                let next = self.plan.cluster_hints.partition_point(|&o| o <= pos);
+                let end = self
+                    .plan
+                    .cluster_hints
+                    .get(next)
+                    .copied()
+                    .unwrap_or(self.plan.file_size);
+                Ok(Span::Raw { end })
             }
         }
     }

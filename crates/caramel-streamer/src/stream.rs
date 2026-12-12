@@ -220,7 +220,7 @@ fn cached_dv_plan(path: &Path, metadata: &std::fs::Metadata) -> Option<Arc<DvDir
     if let Ok(cache) = dv_plan_cache().lock()
         && let Some((_, plan)) = cache.iter().find(|(k, _)| *k == key)
     {
-        return plan.clone();
+        return plan.as_ref().map(Arc::clone);
     }
     let plan = DvDirectPlan::open(path).ok().flatten().map(Arc::new);
     if let Ok(mut cache) = dv_plan_cache().lock() {
@@ -228,7 +228,7 @@ fn cached_dv_plan(path: &Path, metadata: &std::fs::Metadata) -> Option<Arc<DvDir
         if cache.len() >= DV_PLAN_CACHE_SIZE {
             cache.remove(0);
         }
-        cache.push((key, plan.clone()));
+        cache.push((key, plan.as_ref().map(Arc::clone)));
     }
     plan
 }
