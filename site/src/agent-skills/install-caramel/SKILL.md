@@ -48,7 +48,9 @@ Pick the line for the user's system. Run commands only with the user's agreement
    - Synology package: `http://<nas-address>:8098`.
 2. Create the admin account.
 3. Add the folders that hold films and shows (a "Browse…" button lists the server's folders).
-4. Caramel scans them and fetches posters and summaries from TMDB, with nothing to set up.
+4. Caramel scans them and fetches posters and summaries from TMDB. Every download (Mac, Windows,
+   Linux, Docker, Synology) ships with a TMDB key, so there is nothing to set up. A build from
+   source has none: set `CARAMEL_TMDB_API_KEY`, or paste a key in Settings.
 
 Options of the server: `-p, --port`, `CARAMEL_LISTEN_ADDR`, `CARAMEL_DATA_DIR` (see the README).
 

@@ -23,8 +23,8 @@ export function CategoriesPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#141110] pt-[156px] md:pt-[108px] pb-[72px]">
-      <div className="w-full px-6 md:px-12">
+    <div className="min-h-screen bg-[#141110] pt-[100px] md:pt-[108px] pb-[72px]">
+      <div className="w-full px-4 md:px-12">
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-[36px] leading-tight font-extrabold tracking-[-0.02em] text-white">

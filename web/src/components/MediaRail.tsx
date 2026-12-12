@@ -37,7 +37,7 @@ export function MediaRail({ title, subtitle, seeAllTo, seeAll, grid = false, chi
           {children}
         </div>
       ) : (
-        <div className="no-scrollbar -mx-6 flex gap-4 overflow-x-auto px-6 pb-1 md:-mx-12 md:px-12">
+        <div className="no-scrollbar -mx-4 flex gap-4 overflow-x-auto px-4 pb-1 md:-mx-12 md:px-12">
           {children}
         </div>
       )}

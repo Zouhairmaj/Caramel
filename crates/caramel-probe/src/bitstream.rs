@@ -251,11 +251,18 @@ pub fn hevc_has_hdr10_plus(data: &[u8], nal_length_size: usize) -> bool {
         if nal_type < 32 {
             return false;
         }
-        let end = pos.saturating_add(len).min(data.len());
+        // `data` may stop inside this NAL: what is there is still looked at, then the walk
+        // ends, since the next length would be read past the end (and, on a 32-bit target,
+        // a position pushed to the maximum would overflow the loop's own check).
+        let truncated = len > data.len() - pos;
+        let end = if truncated { data.len() } else { pos + len };
         if nal_type == HEVC_NAL_PREFIX_SEI && sei_has_hdr10_plus(&data[pos + 2..end]) {
             return true;
         }
-        pos = pos.saturating_add(len);
+        if truncated {
+            return false;
+        }
+        pos = end;
     }
     false
 }
@@ -518,6 +525,20 @@ mod tests {
         assert!(!hevc_has_hdr10_plus(&hevc_access_unit(false), 4));
         assert!(!hevc_has_hdr10_plus(&[], 4));
         assert!(!hevc_has_hdr10_plus(&hevc_access_unit(true), 0));
+    }
+
+    #[test]
+    fn a_nal_length_past_the_end_of_the_sample_ends_the_walk() {
+        // An access unit delimiter (type 35) that claims four gigabytes, then what would be
+        // an HDR10+ SEI if the walk went on reading lengths from the middle of that NAL.
+        let mut data = vec![0xFF, 0xFF, 0xFF, 0xFF, 35 << 1, 1];
+        data.extend(hevc_access_unit(true));
+        assert!(!hevc_has_hdr10_plus(&data, 4));
+
+        // A NAL that ends exactly at the end of the sample is still walked past.
+        let mut data = vec![0, 0, 0, 2, 35 << 1, 1];
+        data.extend(hevc_access_unit(true));
+        assert!(hevc_has_hdr10_plus(&data, 4));
     }
 
     #[test]

@@ -23,6 +23,11 @@ const SUBTITLE_DIRS: &[&str] = &["subs", "subtitles", "sub", "subtitle"];
 /// `stream_index` of the first external subtitle, after every stream of the container.
 pub const EXTERNAL_SUBTITLE_STREAM_INDEX: i32 = 10_000;
 
+/// Most subtitle files kept for one video. A real release ships a few dozen
+/// at most; a folder holding thousands of them would otherwise turn into
+/// thousands of rows and reads for a single title.
+const MAX_SUBTITLES_PER_VIDEO: usize = 256;
+
 /// Returns `true` for a subtitle file the scanner lists next to videos.
 #[must_use]
 pub fn is_subtitle_file(path: &Path) -> bool {
@@ -136,13 +141,17 @@ impl SubtitleIndex {
             .iter()
             .chain(&entry.subs_dir)
             .filter(|p| alone || belongs(p))
+            // Videos whose names differ only by case share a stem, and each would get its
+            // own copy of every subtitle of the folder: no video keeps more than this.
+            .take(MAX_SUBTITLES_PER_VIDEO)
             .cloned()
             .collect();
         if let Some(named) = entry.named_dirs.get(&stem) {
-            out.extend(named.iter().cloned());
+            out.extend(named.iter().take(MAX_SUBTITLES_PER_VIDEO).cloned());
         }
         out.sort();
         out.dedup();
+        out.truncate(MAX_SUBTITLES_PER_VIDEO);
         out
     }
 }
@@ -357,6 +366,17 @@ mod tests {
                 p(&format!("{dir}/Subs/English Forced.eng.srt")),
             ]
         );
+    }
+
+    #[test]
+    fn a_folder_full_of_subtitles_gives_a_bounded_list() {
+        let video = p("/lib/Film/Film.mkv");
+        let subtitles = (0..MAX_SUBTITLES_PER_VIDEO * 4)
+            .map(|n| p(&format!("/lib/Film/Subs/{n:05}.srt")))
+            .collect();
+        let index = SubtitleIndex::new(subtitles);
+        let found = index.for_video(&video, &[video_stem_key(&video)]);
+        assert_eq!(found.len(), MAX_SUBTITLES_PER_VIDEO);
     }
 
     #[test]

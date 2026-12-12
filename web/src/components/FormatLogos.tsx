@@ -51,14 +51,14 @@ export function FormatStrip({
   extraText?: string;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-[14px]">
+    <div className="flex flex-wrap items-center gap-3 md:gap-[14px]">
       <ResolutionBox resolution={resolutionLabel ?? resolution} />
 
       {hdr !== 'SDR' && (
         <>
           <span className="h-4 w-px bg-white/20" />
           {hdr === 'Dolby Vision' ? (
-            <DolbyVisionLogo className="h-4 w-[108px]" />
+            <DolbyVisionLogo className="h-[13px] w-[88px] md:h-4 md:w-[108px]" />
           ) : (
             <span className="text-[13px] font-semibold tracking-wide text-white/90">{hdr}</span>
           )}
@@ -67,16 +67,18 @@ export function FormatStrip({
 
       <span className="h-4 w-px bg-white/20" />
       {audio === 'Dolby Atmos' ? (
-        <DolbyAtmosLogo className="h-4 w-[113px]" />
+        <DolbyAtmosLogo className="h-[13px] w-[92px] md:h-4 md:w-[113px]" />
       ) : (
         <span className="text-[13px] font-semibold tracking-wide text-white/90">{audio}</span>
       )}
 
+      {/* Phones: the text gets its own line (the logos fill the first one), so no separator is
+          ever left alone at the end or the start of a line. */}
       {extraText && (
-        <>
-          <span className="h-4 w-px bg-white/20" />
+        <span className="flex basis-full items-center gap-3 md:basis-auto md:gap-[14px]">
+          <span className="hidden h-4 w-px bg-white/20 md:block" />
           <span className="text-[13px] text-white/70">{extraText}</span>
-        </>
+        </span>
       )}
     </div>
   );

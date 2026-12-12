@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Fuzz targets build with nightly through cargo-fuzz, outside the workspace.
-exclude = ["crates/caramel-probe/fuzz"]
+exclude = ["crates/caramel-probe/fuzz", "vendor/dolby_vision"]
 members = [
   "crates/caramel-core",
   "crates/caramel-db",
@@ -110,3 +110,8 @@ opt-level = 3
 # Its per-pixel loops (scaling, deinterlacing, audio DSP) too: 14 s → 2 s per transcode test.
 [profile.dev.package.caramel-streamer]
 opt-level = 2
+
+# Patched copy of dolby_vision 3.4.0: it refuses damaged metadata instead of trusting it.
+# See vendor/dolby_vision/README.md.
+[patch.crates-io]
+dolby_vision = { path = "vendor/dolby_vision" }

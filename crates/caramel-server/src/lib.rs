@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod avatar;
 pub mod catalog_cache;
 pub mod cli;
+pub mod csrf;
 pub mod discovery;
 pub mod dto;
 pub mod error;
@@ -192,11 +193,15 @@ pub fn build_router(state: AppState) -> Router {
     let app = Router::new()
         .nest(
             "/api/v1",
-            public_v1.merge(private_v1.route_layer(require_session.clone())),
+            public_v1
+                .merge(private_v1.route_layer(require_session.clone()))
+                // Sign-out, scans and every other write: never on behalf of another website.
+                .layer(from_fn(csrf::reject_forged_browser_writes)),
         )
         .merge(legacy_stream.route_layer(require_session))
         // Jellyfin-compatible API at the server root (Infuse, Swiftfin, Findroid…)
-        .merge(jellyfin::router())
+        // Its writes never use the web session cookie on behalf of another website.
+        .merge(jellyfin::router().layer(from_fn(csrf::drop_cookies_on_forged_browser_writes)))
         .fallback(routes::spa::serve_spa)
         .with_state(state);
 

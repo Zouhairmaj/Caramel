@@ -1319,6 +1319,21 @@ fn deinterleave_opus_to_wav(interleaved: &[f32], channels: usize) -> (Vec<Vec<f3
     }
 }
 
+/// Lowest and highest sample rate a source may declare: 7,350 Hz is the lowest AAC rate,
+/// 192 kHz the highest of TrueHD, DTS-HD and FLAC on disc.
+const MIN_SOURCE_SAMPLE_RATE: u32 = 7_350;
+const MAX_SOURCE_SAMPLE_RATE: u32 = 192_000;
+
+/// Most audio one segment converts. HLS segments last seconds; a file whose cue points are
+/// minutes apart still fits, a made-up interval or timestamp jump of hours does not.
+const MAX_SEGMENT_AUDIO_SECONDS: u64 = 300;
+
+fn too_long_for_one_segment() -> CaramelError {
+    CaramelError::Validation(format!(
+        "more than {MAX_SEGMENT_AUDIO_SECONDS} seconds of audio in one segment"
+    ))
+}
+
 /// Pure-Rust Catmull-Rom cubic Hermite resampler for interleaved `f32` PCM buffers.
 ///
 /// Converts any source sample rate (e.g. 44.1 kHz, 32 kHz, 96 kHz) cleanly to `dst_rate`
@@ -1457,6 +1472,13 @@ pub fn transcode_segment_with_codec(
         let sr = if frame_sr > 0 { frame_sr } else { active_sr };
         if raw_start_sample.is_none() {
             active_sr = sr;
+            // The rate comes from the file. Resampling to 48 kHz multiplies the audio by
+            // 48,000 / rate, so a rate no codec uses is refused before it sizes anything.
+            if !(MIN_SOURCE_SAMPLE_RATE..=MAX_SOURCE_SAMPLE_RATE).contains(&active_sr) {
+                return Err(CaramelError::Validation(format!(
+                    "audio sample rate of {active_sr} Hz is not supported"
+                )));
+            }
         }
         let at = (u128::from(frame.pts_ns) * u128::from(active_sr) / 1_000_000_000) as u64;
         let start = *raw_start_sample.get_or_insert(at);
@@ -1464,6 +1486,15 @@ pub fn transcode_segment_with_codec(
         // Matroska timestamps are rounded to the millisecond: allow that much jitter (TrueHD
         // access units last less than a millisecond).
         let tolerance = (frame_samples / 2).max(u64::from(active_sr) / 500);
+        // Timestamps come from the file too: a jump of hours would be filled with as much
+        // silence. One segment never holds more than a few minutes of audio.
+        let frames_after = at
+            .max(cursor)
+            .saturating_sub(start)
+            .saturating_add(frame_samples);
+        if frames_after > u64::from(active_sr) * MAX_SEGMENT_AUDIO_SECONDS {
+            return Err(too_long_for_one_segment());
+        }
         if at > cursor + tolerance {
             // Gap in the source timeline: keep it as silence so the grid stays in sync.
             let gap = (at - cursor) as usize * ch;
@@ -1510,6 +1541,12 @@ pub fn transcode_segment_with_codec(
         dsp.process_buffer(&mut pcm);
     }
     let pcm_end = pcm_start + (pcm.len() / ch) as u64;
+
+    // The interval comes from the cue points of the file: the encoders size their buffers
+    // on it and fill what the audio does not cover with silence.
+    if end_ms != u64::MAX && end_ms.saturating_sub(start_ms) > MAX_SEGMENT_AUDIO_SECONDS * 1000 {
+        return Err(too_long_for_one_segment());
+    }
 
     match output_codec {
         AudioOutputCodec::Opus => encode_opus_segment(
@@ -1824,6 +1861,10 @@ fn decode_ac3_access_unit(
 }
 
 #[cfg(test)]
+#[path = "audio_transcode_layout_tests.rs"]
+mod layout_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2033,6 +2074,95 @@ mod tests {
             (peak - 0.5).abs() < 0.05,
             "expected resampled peak ~0.5, got {peak}"
         );
+    }
+
+    /// 20 ms packets of 16-bit stereo PCM silence at `sample_rate`, at the given timestamps.
+    fn pcm_frames(sample_rate: u32, at_ms: &[u64]) -> (Vec<MkvFrame>, AudioSourceConfig) {
+        let frames = at_ms
+            .iter()
+            .map(|ms| MkvFrame {
+                track_number: 2,
+                kind: TrackKind::Audio,
+                pts_ns: ms * 1_000_000,
+                duration_ns: Some(20_000_000),
+                is_keyframe: true,
+                data: vec![0u8; (sample_rate as usize / 50).max(1) * 4],
+            })
+            .collect();
+        let source = AudioSourceConfig {
+            codec: MkvCodec::PcmIntLe,
+            codec_private: Vec::new(),
+            sample_rate,
+            channels: 2,
+            bit_depth: Some(16),
+            timeline_origin_ns: None,
+        };
+        (frames, source)
+    }
+
+    #[test]
+    fn a_timestamp_jump_of_hours_is_refused_instead_of_filled_with_silence() {
+        let stereo = OpusLayout::stereo();
+        // A two-second hole is kept as silence, as before.
+        let (frames, source) = pcm_frames(48_000, &[0, 20, 2_000]);
+        assert!(transcode_segment(&frames, 2, &source, &stereo, 0, 2_020, false).is_ok());
+
+        // Ten hours later: 14 GiB of silence if it were filled.
+        let (frames, source) = pcm_frames(48_000, &[0, 20, 36_000_000]);
+        for codec in [
+            AudioOutputCodec::Opus,
+            AudioOutputCodec::Aac,
+            AudioOutputCodec::Flac,
+        ] {
+            let result = transcode_segment_with_codec(
+                &frames,
+                2,
+                &source,
+                &stereo,
+                0,
+                u64::MAX,
+                false,
+                codec,
+            );
+            assert!(result.is_err(), "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn a_segment_interval_of_hours_is_refused_before_any_encoder_sizes_on_it() {
+        let stereo = OpusLayout::stereo();
+        let (frames, source) = pcm_frames(48_000, &[0, 20, 40]);
+        for codec in [
+            AudioOutputCodec::Opus,
+            AudioOutputCodec::Aac,
+            AudioOutputCodec::Flac,
+        ] {
+            let result = transcode_segment_with_codec(
+                &frames, 2, &source, &stereo, 0, 36_000_000, false, codec,
+            );
+            assert!(result.is_err(), "{codec:?}");
+        }
+        // A long but plausible segment still converts, padded with silence.
+        assert!(transcode_segment(&frames, 2, &source, &stereo, 0, 10_000, false).is_ok());
+    }
+
+    #[test]
+    fn a_sample_rate_no_codec_uses_is_refused() {
+        let stereo = OpusLayout::stereo();
+        for rate in [1, 100, 7_349, 192_001, 4_000_000] {
+            let (frames, source) = pcm_frames(rate, &[0, 20]);
+            assert!(
+                transcode_segment(&frames, 2, &source, &stereo, 0, 40, false).is_err(),
+                "{rate} Hz"
+            );
+        }
+        for rate in [8_000, 44_100, 192_000] {
+            let (frames, source) = pcm_frames(rate, &[0, 20]);
+            assert!(
+                transcode_segment(&frames, 2, &source, &stereo, 0, 40, false).is_ok(),
+                "{rate} Hz"
+            );
+        }
     }
 
     #[test]

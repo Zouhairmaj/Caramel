@@ -480,6 +480,26 @@ fn eac3_51_night_mode_outputs_stereo_opus_with_clean_decode() {
         advertised.contains("URI=\"media.m3u8?audio=opus&night=1\""),
         "expected night=1 URI in master playlist:\n{advertised}"
     );
+    // The label and the language come from the file's track metadata: a hostile value must
+    // not add a line or an attribute to the playlist.
+    let hostile = standard.build_master_playlist_with_night_mode(
+        "media.m3u8",
+        true,
+        Some("X\"\n#EXT-X-CONTENT-STEERING:SERVER-URI=\"https://evil.example/\""),
+        Some("fr\"\n#EXT-X-CONTENT-STEERING:SERVER-URI=\"https://evil.example/"),
+    );
+    assert_eq!(
+        hostile.lines().count(),
+        advertised.lines().count(),
+        "{hostile}"
+    );
+    assert!(
+        !hostile
+            .lines()
+            .any(|l| l.starts_with("#EXT-X-CONTENT-STEERING")),
+        "{hostile}"
+    );
+    assert!(!hostile.contains("LANGUAGE="), "{hostile}");
 
     // 2. Night Mode session downmixes 5.1 E-AC-3 to 2.0 stereo Opus with DRC + center boost.
     let session = HlsSession::open_with_options(

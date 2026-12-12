@@ -103,9 +103,10 @@ pub async fn media_thumbnail(
 
     // Single shared semaphore (1 permit) across on-demand and background decodes so Caramel
     // never runs two concurrent 4K 10-bit HEVC decodes on a 1 GB RAM NAS.
-    let _permit = state
-        .trickplay_permits
-        .acquire()
+    // The permit is owned and travels into the blocking decode: a request cancelled midway
+    // (seek bar dragged on) must keep the slot taken until its decoder really stops.
+    let permit = Arc::clone(&state.trickplay_permits)
+        .acquire_owned()
         .await
         .map_err(|_| ApiError::internal("trickplay decode semaphore closed"))?;
 
@@ -117,7 +118,7 @@ pub async fn media_thumbnail(
         }
     }
 
-    let bytes = decode_slot(&source, slot, options)
+    let bytes = decode_slot(&source, slot, options, permit)
         .await
         .map_err(map_trickplay_error)?;
 
@@ -272,11 +273,14 @@ async fn decode_slot(
     source: &ThumbnailSource,
     slot: u64,
     options: ThumbnailOptions,
+    permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<Vec<u8>, CaramelError> {
     let path = source.path.clone();
     let cues = source.cached_cues.clone();
     let ts_ms = slot * TRICKPLAY_INTERVAL_SECS * 1000;
     tokio::task::spawn_blocking(move || {
+        // Released when the decode returns, not when the request that asked for it goes away.
+        let _permit = permit;
         extract_keyframe_thumbnail(&path, cues.as_deref(), ts_ms, options).map(|thumb| thumb.bytes)
     })
     .await
@@ -285,6 +289,11 @@ async fn decode_slot(
 
 /// Hard upper bound on slot index when `duration_seconds` is unknown (5 hours at 10 s intervals).
 const MAX_UNKNOWN_DURATION_SLOT: u64 = 1800;
+/// Last slot of a film whose duration is known (12 hours at 10 s intervals).
+const MAX_KNOWN_DURATION_SLOT: u64 = 4320;
+/// Most bytes the background warm-up writes for one film in one run. Pruning spares the film
+/// being watched, so this is what keeps that film inside the cache budget.
+const MAX_WARM_BYTES_PER_FILM: u64 = MAX_TRICKPLAY_DISK_CACHE_BYTES / 2;
 /// Maximum total size of `<data_dir>/cache/trickplay/` on disk (256 MiB).
 const MAX_TRICKPLAY_DISK_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 /// Gentle pause between background warm-up slots (and when yielding to on-demand decodes).
@@ -364,7 +373,8 @@ fn last_slot(duration_seconds: Option<f64>) -> Option<u64> {
         reason = "duration is finite and positive; whole seconds of a film fit in u64"
     )]
     let secs = duration as u64;
-    Some(secs / TRICKPLAY_INTERVAL_SECS)
+    // The duration is what the file's header claims, which can be years.
+    Some((secs / TRICKPLAY_INTERVAL_SECS).min(MAX_KNOWN_DURATION_SLOT))
 }
 
 /// Background warm-up stops when nobody has asked for a thumbnail of the film for this long
@@ -462,9 +472,15 @@ pub(crate) fn start_warmer_for(
 }
 
 enum WarmSlotOutcome {
-    Decoded,
+    /// A thumbnail of that many bytes was written.
+    Decoded(u64),
     Failed,
     CannotOpen,
+}
+
+/// `true` once a warm-up run has written its share of the disk cache for one film.
+fn warm_budget_spent(written_bytes: u64) -> bool {
+    written_bytes >= MAX_WARM_BYTES_PER_FILM
 }
 
 async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
@@ -486,6 +502,7 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
     };
     let mut reader: Option<KeyframeReader> = None;
     let mut failures_in_a_row = 0u32;
+    let mut written_bytes = 0u64;
     let mut slot = 0u64;
     let mut guard_passed = false;
 
@@ -544,7 +561,7 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
             match r.thumbnail_at(slot * TRICKPLAY_INTERVAL_SECS * 1000, options) {
                 Ok(thumb) => {
                     write_slot_blocking(&blocking_path, &thumb.bytes);
-                    (Some(r), WarmSlotOutcome::Decoded)
+                    (Some(r), WarmSlotOutcome::Decoded(thumb.bytes.len() as u64))
                 }
                 Err(err) => {
                     tracing::debug!(
@@ -560,9 +577,14 @@ async fn warm_film(state: &AppState, source: &ThumbnailSource, last: u64) {
         .await;
 
         match step {
-            Ok((returned_reader, WarmSlotOutcome::Decoded)) => {
+            Ok((returned_reader, WarmSlotOutcome::Decoded(bytes))) => {
                 reader = returned_reader;
                 failures_in_a_row = 0;
+                written_bytes += bytes;
+                if warm_budget_spent(written_bytes) {
+                    tracing::debug!(file_id = %source.file_id, slot, "trickplay warm-up stopped at its disk budget");
+                    return;
+                }
                 slot += 1;
                 tokio::time::sleep(WARM_SLOT_DELAY).await;
             }
@@ -774,6 +796,22 @@ mod tests {
         assert_eq!(clamp_slot(999_999_999_000, None), MAX_UNKNOWN_DURATION_SLOT);
         assert_eq!(clamp_slot(25_000, None), 2);
         assert_eq!(clamp_slot(999_999_999_000, Some(120.0)), 12);
+    }
+
+    #[test]
+    fn a_claimed_duration_of_years_does_not_set_the_number_of_thumbnails() {
+        assert_eq!(last_slot(Some(7200.0)), Some(720));
+        assert_eq!(last_slot(Some(1e12)), Some(MAX_KNOWN_DURATION_SLOT));
+        assert_eq!(
+            clamp_slot(u64::MAX, Some(f64::MAX)),
+            MAX_KNOWN_DURATION_SLOT
+        );
+    }
+
+    #[test]
+    fn a_warm_up_run_stops_at_half_the_cache_budget_for_one_film() {
+        assert!(!warm_budget_spent(MAX_WARM_BYTES_PER_FILM - 1));
+        assert!(warm_budget_spent(MAX_WARM_BYTES_PER_FILM));
     }
 
     #[test]

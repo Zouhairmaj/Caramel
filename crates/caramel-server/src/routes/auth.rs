@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::header::{HOST, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use caramel_core::{LibraryKind, User, UserRole};
+use caramel_core::{LibraryKind, User};
 use caramel_scanner::ScanReport;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -164,10 +164,12 @@ pub async fn onboarding(
         .filter(|s| !s.is_empty())
         .unwrap_or(username);
 
+    // Checked again inside the insert: of two setups sent at the same moment, one wins.
     let user = state
         .db
-        .create_user(username, display_name, &payload.password, UserRole::Admin)
-        .await?;
+        .create_first_admin(username, display_name, &payload.password)
+        .await?
+        .ok_or_else(|| ApiError::conflict("onboarding has already been completed"))?;
 
     let mut created_library = None;
     let mut scan_report = None;

@@ -28,6 +28,8 @@ export interface ExtendedCredit {
 type ExtendedMediaRecord = MediaItem & {
   hlsUrl?: string;
   transcodeUrl?: string;
+  /** Why the server will not convert the video, when it says so. */
+  transcodeRefusal?: string;
   credits?: ExtendedCredit[];
   logoUrl?: string;
   watched?: boolean;
@@ -120,6 +122,25 @@ export function unplayableVideoReason(
     return `This browser cannot play ${codec} video. Try a recent Chrome, Edge or Firefox, or a newer device.`;
   }
   return undefined;
+}
+
+/**
+ * What the player says when this device cannot decode the video and the server cannot
+ * convert it either: which part failed, so the viewer knows whether another device helps.
+ * The server's own reason (`transcodeRefusal`: Dolby Vision Profile 5, above 1080p on a NAS)
+ * is quoted when it sent one. `wasConverted` is true when the converted stream itself failed.
+ */
+export function decodeFailureMessage(item: MediaItem, wasConverted: boolean): string {
+  if (wasConverted) {
+    return 'This device cannot play this video, even after conversion by the server.';
+  }
+  const format = [item.specs?.videoCodec, item.specs?.resolution].filter(Boolean).join(' ');
+  const what = format ? `${format} video` : 'this video';
+  const refusal = (item as ExtendedMediaRecord).transcodeRefusal;
+  const why = refusal
+    ? `and the server cannot convert it: ${refusal}`
+    : 'and the server cannot convert it';
+  return `This device cannot decode ${what}, ${why}. Try another device.`;
 }
 
 /** Adds `audio=opus` to an HLS URL (keeping any existing query string). */

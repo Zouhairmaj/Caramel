@@ -327,6 +327,51 @@ impl SubtitleCueSink {
 /// A block of a sparse (subtitle) track: `(start_ns, duration_ns, payload)`.
 pub type SparseBlock = (u64, Option<u64>, Vec<u8>);
 
+/// Most memory the frames of one window (an HLS segment and its lookahead) may hold, the
+/// record of each frame included. A ten-second segment of a UHD Blu-ray remux stays under
+/// 200 MiB; a file can point any number of blocks or samples at the same few bytes.
+pub(crate) const MAX_WINDOW_FRAME_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Charges one more frame of `payload_bytes` to `kept_bytes`, the running cost of a window.
+pub(crate) fn charge_window_frame(kept_bytes: &mut u64, payload_bytes: usize) -> CaramelResult<()> {
+    let cost = (payload_bytes + std::mem::size_of::<MkvFrame>()) as u64;
+    *kept_bytes = kept_bytes.saturating_add(cost);
+    if *kept_bytes > MAX_WINDOW_FRAME_BYTES {
+        return Err(CaramelError::Validation(format!(
+            "the requested range holds more than {MAX_WINDOW_FRAME_BYTES} bytes of frames"
+        )));
+    }
+    Ok(())
+}
+
+/// Most decoded bytes one sparse read (a subtitle track, whole or a window of it) keeps in
+/// memory. A full PGS track of a long film is tens of megabytes; each block has its own
+/// limit, but a file can hold any number of blocks that each inflate to it.
+pub(crate) const MAX_SPARSE_READ_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The blocks a sparse read has kept so far and what they weigh.
+#[derive(Default)]
+struct SparseBlocks {
+    blocks: Vec<SparseBlock>,
+    bytes: u64,
+}
+
+impl SparseBlocks {
+    /// What one more block may still weigh, never more than a block's own limit.
+    fn allowance(&self) -> u64 {
+        MAX_BLOCK_BYTES.min(MAX_SPARSE_READ_BYTES.saturating_sub(self.bytes))
+    }
+
+    fn check_budget(&self) -> CaramelResult<()> {
+        if self.bytes > MAX_SPARSE_READ_BYTES {
+            return Err(CaramelError::Validation(format!(
+                "the track holds more than {MAX_SPARSE_READ_BYTES} decoded bytes in the requested range"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// What [`MkvIndex::read_sparse_blocks`] needs to know about the track it reads.
 struct SparseTrack {
     number: u64,
@@ -1019,7 +1064,7 @@ impl MkvIndex {
             return Ok(Vec::new());
         };
         seek_to(reader, offset)?;
-        let mut out = Vec::new();
+        let mut out = SparseBlocks::default();
 
         for _ in 0..MAX_CLUSTERS_SCAN {
             let pos = reader.stream_position()?;
@@ -1090,7 +1135,7 @@ impl MkvIndex {
                 seek_to(reader, cluster_end)?;
             }
         }
-        Ok(out)
+        Ok(out.blocks)
     }
 
     /// Whether [`Self::read_sparse_blocks`] reaches the blocks of `track_number` by jumping to
@@ -1138,7 +1183,7 @@ impl MkvIndex {
         if cues.is_empty() {
             return Ok(None);
         }
-        let mut out = Vec::new();
+        let mut out = SparseBlocks::default();
 
         // The cluster being read: (offset, start of its data, end of its data, timestamp).
         let mut cluster: Option<(u64, u64, u64, u64)> = None;
@@ -1229,7 +1274,7 @@ impl MkvIndex {
                             cluster_ts,
                             0,
                             0,
-                            &mut Vec::new(),
+                            &mut SparseBlocks::default(),
                         )
                         .is_ok_and(|ticks| ticks.is_some());
                     let has_its_entry = cues.get(i + 1).is_some_and(|following| {
@@ -1242,7 +1287,7 @@ impl MkvIndex {
                 }
             }
         }
-        Ok(Some(out))
+        Ok(Some(out.blocks))
     }
 
     /// Reads the cluster element `sub` (a `SimpleBlock` or a `BlockGroup`) when it holds a
@@ -1264,7 +1309,7 @@ impl MkvIndex {
         cluster_ts: u64,
         start_ms: u64,
         end_ms: u64,
-        out: &mut Vec<SparseBlock>,
+        out: &mut SparseBlocks,
     ) -> CaramelResult<Option<u64>> {
         let len = sub_end.saturating_sub(sub.data_start);
         let (block, duration) = if sub.id == ID_SIMPLE_BLOCK {
@@ -1302,7 +1347,7 @@ impl MkvIndex {
         let Some(block) = block else {
             return Ok(None);
         };
-        Ok(self.push_sparse(
+        let ticks = self.push_sparse(
             &block,
             cluster_ts,
             duration,
@@ -1311,7 +1356,9 @@ impl MkvIndex {
             start_ms,
             end_ms,
             out,
-        ))
+        );
+        out.check_budget()?;
+        Ok(ticks)
     }
 
     /// Seeks directly to the nearest keyframe at or before `ts_ms` (or the first keyframe in
@@ -1577,7 +1624,7 @@ impl MkvIndex {
         zlib_compressed: bool,
         start_ms: u64,
         end_ms: u64,
-        out: &mut Vec<SparseBlock>,
+        out: &mut SparseBlocks,
     ) -> Option<u64> {
         let (_, consumed) = read_slice_vint(block).ok()?;
         if block.len() < consumed + 3 {
@@ -1596,15 +1643,23 @@ impl MkvIndex {
             // Read one byte past the limit so an oversized frame is rejected instead of
             // silently truncated; a frame that fails to inflate is dropped, never passed on
             // still compressed.
-            let mut decoder =
-                flate2::read::ZlibDecoder::new(data.as_slice()).take(MAX_BLOCK_BYTES + 1);
+            // Never inflated past what the whole read may still keep either.
+            let allowance = out.allowance();
+            let mut decoder = flate2::read::ZlibDecoder::new(data.as_slice()).take(allowance + 1);
             let mut decompressed = Vec::new();
             match decoder.read_to_end(&mut decompressed) {
-                Ok(n) if (n as u64) <= MAX_BLOCK_BYTES => data = decompressed,
+                Ok(n) if (n as u64) <= allowance => data = decompressed,
+                // Over the block limit: dropped, as before. Over the read's budget: counted,
+                // so the caller refuses the read instead of returning a track cut short.
+                Ok(n) if allowance < MAX_BLOCK_BYTES => {
+                    out.bytes = out.bytes.saturating_add(n as u64);
+                    return Some(ticks);
+                }
                 _ => return Some(ticks),
             }
         }
-        out.push((start_ns, duration_ns, data));
+        out.bytes = out.bytes.saturating_add(data.len() as u64);
+        out.blocks.push((start_ns, duration_ns, data));
         Some(ticks)
     }
 
@@ -1735,9 +1790,18 @@ impl MkvIndex {
             });
             let pts_ns = base_pts_ns.saturating_add(offset_ns);
             offset_ns = offset_ns.saturating_add(frame_dur_ns.unwrap_or(0));
+            // An empty laced slice is no frame of any codec: giving each one its restored
+            // header would turn a block of a few bytes into hundreds of frames.
+            if frame_slice.is_empty() && lacing != 0 {
+                continue;
+            }
             if !window.accepts(track.kind, pts_ns, is_keyframe && i == 0) {
                 continue;
             }
+            charge_window_frame(
+                &mut window.kept_bytes,
+                track.header_strip_bytes.len() + frame_slice.len(),
+            )?;
 
             let mut data = Vec::with_capacity(track.header_strip_bytes.len() + frame_slice.len());
             if !track.header_strip_bytes.is_empty() {
@@ -1783,6 +1847,8 @@ struct FrameWindow {
     start_ns: u64,
     end_ns: u64,
     video: VideoCut,
+    /// What the frames kept so far cost, see [`charge_window_frame`].
+    kept_bytes: u64,
 }
 
 impl FrameWindow {
@@ -1791,6 +1857,7 @@ impl FrameWindow {
             start_ns: start_ms.saturating_mul(1_000_000),
             end_ns: end_ms.saturating_mul(1_000_000),
             video: VideoCut::Waiting,
+            kept_bytes: 0,
         }
     }
 
@@ -3579,6 +3646,85 @@ mod tests {
         let mut file = ebml(ID_EBML, &[]);
         file.extend(ebml(ID_SEGMENT, &segment));
         file
+    }
+
+    #[test]
+    fn a_window_counts_each_frame_and_its_record_against_one_budget() {
+        let record = std::mem::size_of::<MkvFrame>() as u64;
+        let mut kept = 0;
+        charge_window_frame(&mut kept, 100).expect("first frame");
+        charge_window_frame(&mut kept, 0).expect("empty frame");
+        assert_eq!(kept, 100 + 2 * record);
+
+        let mut kept = MAX_WINDOW_FRAME_BYTES - record - 10;
+        charge_window_frame(&mut kept, 10).expect("exactly at the budget");
+        assert!(charge_window_frame(&mut kept, 0).is_err());
+    }
+
+    #[test]
+    fn empty_laced_slices_are_not_turned_into_frames() {
+        let file = subtitle_film(SubtitleCues::PerBlock);
+        let index =
+            MkvIndex::parse(&mut std::io::Cursor::new(&file), file.len() as u64).expect("index");
+        let frames_of = |block: &[u8]| {
+            let mut out = Vec::new();
+            index
+                .parse_block_into_frames(
+                    block,
+                    0,
+                    None,
+                    None,
+                    &mut FrameWindow::new(0, u64::MAX),
+                    &[1],
+                    &mut out,
+                )
+                .expect("block");
+            out.len()
+        };
+        // Track 1, keyframe, fixed-size lacing (0x04), 256 slices of no byte at all.
+        assert_eq!(frames_of(&[0x81, 0, 0, 0x84, 0xFF]), 0);
+        // The same lacing with one byte per slice still gives its two frames.
+        assert_eq!(frames_of(&[0x81, 0, 0, 0x84, 0x01, 0xAA, 0xBB]), 2);
+    }
+
+    #[test]
+    fn a_sparse_read_refuses_blocks_that_inflate_past_its_total_budget() {
+        use std::io::Write as _;
+
+        let index = subtitle_index(&subtitle_film(SubtitleCues::PerBlock), 2);
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&[0u8; 1000]).unwrap();
+        // Track number, relative timestamp, flags, then the compressed payload.
+        let mut block = vec![0x82, 0, 0, 0];
+        block.extend(encoder.finish().unwrap());
+        let push = |out: &mut SparseBlocks| {
+            index.push_sparse(&block, 0, None, &[], true, 0, u64::MAX, out);
+        };
+
+        let mut out = SparseBlocks::default();
+        push(&mut out);
+        assert_eq!(out.blocks.len(), 1);
+        assert_eq!(out.bytes, 1000);
+        assert!(out.check_budget().is_ok());
+
+        // 999 bytes left: the 1000-byte block is not kept, and the read is refused.
+        let mut out = SparseBlocks {
+            blocks: Vec::new(),
+            bytes: MAX_SPARSE_READ_BYTES - 999,
+        };
+        push(&mut out);
+        assert!(out.blocks.is_empty());
+        assert!(out.check_budget().is_err());
+
+        // Exactly enough left: kept.
+        let mut out = SparseBlocks {
+            blocks: Vec::new(),
+            bytes: MAX_SPARSE_READ_BYTES - 1000,
+        };
+        push(&mut out);
+        assert_eq!(out.blocks.len(), 1);
+        assert!(out.check_budget().is_ok());
     }
 
     /// The index of `file`, opened for the subtitle track `track` (2 or 3) the way the

@@ -112,6 +112,28 @@ impl FromRequestParts<AppState> for JellyfinUser {
     }
 }
 
+/// [`JellyfinUser`], with the session epoch the request was authenticated at: for handlers
+/// that sign something derived from the session (stream tickets).
+#[derive(Debug, Clone)]
+pub struct JellyfinSession {
+    pub user: User,
+    pub epoch: i64,
+}
+
+impl FromRequestParts<AppState> for JellyfinSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = extract_jellyfin_token(&parts.headers, parts.uri.query())
+            .ok_or_else(|| ApiError::unauthorized("authentication required"))?;
+        let (user, epoch) = crate::auth::resolve_session(state, &token).await?;
+        Ok(Self { user, epoch })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

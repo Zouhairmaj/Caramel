@@ -75,9 +75,13 @@ const comments = [
   ...(prJson.comments || []),
   ...(prJson.reviews || []).filter((r) => r.state !== "DISMISSED"),
 ];
+// Anyone can comment on a public repository: only a `Relu:` written by the owner, a member
+// or a collaborator counts (same rule as tools/ci/relu-gate.mjs).
+const TRUSTED_REVIEWERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const hasLocalReview = comments.some(
   (c) =>
     typeof c.body === "string" &&
+    TRUSTED_REVIEWERS.has(c.authorAssociation) &&
     (c.body.includes(`Relu: ${prJson.headRefOid}`) || c.body.includes(`Relu: ${headShort}`))
 );
 const PENDING_STATES = ["IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "REQUESTED", "EXPECTED"];

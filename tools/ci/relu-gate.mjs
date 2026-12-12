@@ -18,6 +18,7 @@
  * The latest trusted note naming the head decides: a later `Review of <sha>: changes
  * requested` withdraws a `Relu:`. Trusted includes the owner, and agents post with the
  * owner's token, so like merge-guard this trusts the agents' own review process.
+ * Exception: the beta → alpha sync PR keeps the `Relu` its job set (isSyncJobCommit).
  *
  * Usage (in GitHub Actions): node tools/ci/relu-gate.mjs
  * Env: GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH, optional GITHUB_RUN_URL.
@@ -53,6 +54,21 @@ async function all(path) {
     out.push(...items);
     if (items.length < 100) return out;
   }
+}
+
+/**
+ * True for the beta → alpha merge commit made by sync-beta-to-alpha.yml, whose `Relu`
+ * the sync job sets itself. Skipping only keeps a status already on the commit, it
+ * never sets one. While the head is that commit, a "changes requested" review cannot
+ * withdraw it: turn auto-merge off or close the PR instead.
+ */
+export function isSyncJobCommit(headRef, commit) {
+  return (
+    headRef.startsWith("chore/sync-beta-to-alpha-") &&
+    commit?.author?.login === "github-actions[bot]" &&
+    commit?.parents?.length === 2 &&
+    (commit?.commit?.message || "").startsWith("chore(sync): merge beta into alpha")
+  );
 }
 
 /** Pure decision, exported for the tests. */
@@ -110,6 +126,17 @@ async function main() {
     return;
   }
   const headSha = pr.head.sha;
+  // The beta → alpha sync commit (sync-beta-to-alpha.yml) gets its `Relu` from the
+  // sync job: leave it alone while the head is still that job's own merge commit, so
+  // opening the PR does not reset it to pending. Any other head gets the normal rule.
+  if (pr.head.ref.startsWith("chore/sync-beta-to-alpha-")) {
+    const commit = await api(`/commits/${headSha}`);
+    if (isSyncJobCommit(pr.head.ref, commit)) {
+      console.log(`PR #${number} is the sync job's merge commit: its Relu is set by that job.`);
+      return;
+    }
+  }
+
   const [comments, reviews, files] = await Promise.all([
     all(`/issues/${number}/comments`),
     all(`/pulls/${number}/reviews`),

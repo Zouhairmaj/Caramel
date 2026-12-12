@@ -15,9 +15,9 @@ describe('posterBlocks', () => {
   });
 
   it('ends every full block on a full row, whatever the number of columns', () => {
-    // The column counts come from the classes of the grid itself (grid-cols-2 sm:… lg:grid-cols-7).
+    // The column counts come from the classes of the grid itself (grid-cols-3 md:… lg:grid-cols-7).
     const columns = [...POSTER_GRID_CLASSES.matchAll(/grid-cols-(\d+)/g)].map((m) => Number(m[1]));
-    expect(columns).toEqual([2, 3, 5, 7]);
+    expect(columns).toEqual([3, 5, 7]);
     for (const count of columns) {
       expect(POSTER_BLOCK_SIZE % count).toBe(0);
     }
