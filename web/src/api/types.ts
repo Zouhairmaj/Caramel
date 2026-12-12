@@ -19,6 +19,10 @@ export interface AudioTrack {
   title: string;
   isDefault?: boolean;
   directPlay: boolean;
+  /** The track's index in the file, which the HLS routes take as `audio_track`. */
+  streamIndex?: number;
+  /** A Night Mode entry (dialogue boost, stereo): `streamIndex` is 1000 + the real track's. */
+  nightMode?: boolean;
 }
 
 export interface SubtitleTrack {
