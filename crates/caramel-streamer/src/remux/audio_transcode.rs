@@ -1499,7 +1499,7 @@ pub fn transcode_segment_with_codec(
             // Gap in the source timeline: keep it as silence so the grid stays in sync.
             let gap = (at - cursor) as usize * ch;
             raw_pcm.resize(raw_pcm.len() + gap, 0.0);
-        } else if source.timeline_origin_ns.is_some() {
+        } else if source.timeline_origin_ns.is_some() || !raw_pcm.is_empty() {
             rounding.push(at as i64 - cursor as i64);
         }
         grid_unit = if source.codec == MkvCodec::TrueHd {
@@ -1527,6 +1527,15 @@ pub fn transcode_segment_with_codec(
     };
     if let Some(origin_ns) = source.timeline_origin_ns {
         raw_start = grid_start(raw_start, &mut rounding, origin_ns, active_sr, grid_unit);
+    } else if raw_start == 0
+        && let Some(early) = clamped_start_samples(&mut rounding, active_sr)
+    {
+        // The first frame starts before 0 (an MP4 edit list that skips the encoder's
+        // priming samples): its timestamp was clamped to 0, so the audio would sit that
+        // much late in this segment only and jump back at the next one. Drop the samples
+        // that come before 0, as the edit list asks (CAR-247).
+        let drop = (early as usize).saturating_mul(ch).min(raw_pcm.len());
+        raw_pcm.drain(..drop);
     }
     let (mut pcm, pcm_start) = if active_sr == OPUS_SAMPLE_RATE {
         (raw_pcm, raw_start)
@@ -1808,6 +1817,20 @@ fn encode_flac_segment(
 /// timestamp. `rounding` holds, for every frame, its timestamp minus its position in the decoded
 /// audio: their median is the first frame's own rounding error, and the corrected start is then
 /// snapped to the grid of `grid`-sample frames that begins at `origin_ns`.
+/// How many samples the first frame of a segment really starts before 0, when every later
+/// frame says the decoded audio sits that much late (`rounding` holds each later frame's
+/// timestamp minus where the decoded audio puts it). Only a first frame at 0 can be clamped,
+/// and Matroska's millisecond rounding (a few samples either way) is not mistaken for it.
+fn clamped_start_samples(rounding: &mut [i64], sample_rate: u32) -> Option<u64> {
+    if rounding.len() < 2 {
+        return None;
+    }
+    rounding.sort_unstable();
+    let median = rounding[rounding.len() / 2];
+    let jitter = i64::from(sample_rate / 500);
+    (median < -jitter).then(|| median.unsigned_abs())
+}
+
 fn grid_start(
     first_at: u64,
     rounding: &mut [i64],

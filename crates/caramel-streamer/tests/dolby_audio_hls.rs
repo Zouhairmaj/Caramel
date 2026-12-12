@@ -115,17 +115,19 @@ fn assert_decodes_cleanly(path: &Path) {
 
 /// Decodes the first audio stream of `path` to interleaved f32 at 48 kHz, 5.1 (side).
 ///
-/// The encoder's priming samples are kept, as FFmpeg 6 does (CAR-247): newer FFmpeg (9.x)
-/// drops them by default (`initial_padding`, 256 samples for AC-3/E-AC-3, and the MP4 edit
-/// list), which would shift the reference by ~5 ms against Caramel's output and make every
-/// window of these sine tones look wrong. Caramel keeping those 5 ms is tracked apart.
+/// For Matroska, the decoder keeps the encoder's priming samples, as FFmpeg 6 does (CAR-247):
+/// FFmpeg 9 drops them by default (`initial_padding`, 256 samples for AC-3/E-AC-3), which
+/// would shift the reference by ~5 ms against Caramel's output and make every window of these
+/// sine tones look wrong; Caramel keeping those 5 ms is tracked apart (CAR-285). For MP4 the
+/// edit list says which samples to skip, and FFmpeg and Caramel both apply it (FFmpeg does it
+/// through the same skip mechanism, so `skip_manual` would turn it off).
 fn decode_pcm(path: &Path) -> Vec<f32> {
     let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-flags2", "+skip_manual"])
+        .args(["-v", "error"])
         .args(if path.extension().is_some_and(|e| e == "mp4") {
-            &["-ignore_editlist", "1"][..]
-        } else {
             &[][..]
+        } else {
+            &["-flags2", "+skip_manual"][..]
         })
         .arg("-i")
         .arg(path)
@@ -357,6 +359,33 @@ fn mp4_eac3_converts_to_seamless_opus_51() {
     let mp4 = dir.path().join("eac3.mp4");
     remux_to_mp4(&mkv, &mp4, false);
     assert!(HlsSession::open(&mp4).unwrap().mkv_index().is_none());
+    assert_seamless_opus_51(&mp4, dir.path());
+}
+
+/// Sets the `media_time` of the audio track's edit list, as FFmpeg 9 writes it for the
+/// encoder's priming samples (CAR-247): the audio then starts `ticks` into its first packet.
+fn set_audio_edit_media_time(mp4: &Path, ticks: u32) {
+    let mut bytes = fs::read(mp4).unwrap();
+    let soun = bytes.windows(4).rposition(|w| w == b"soun").unwrap();
+    let elst = bytes[..soun]
+        .windows(4)
+        .rposition(|w| w == b"elst")
+        .unwrap();
+    assert_eq!(bytes[elst + 4], 0, "version 0 edit list");
+    // elst: version+flags (4), count (4), then segment_duration (4) and media_time (4).
+    let at = elst + 4 + 4 + 4 + 4;
+    bytes[at..at + 4].copy_from_slice(&ticks.to_be_bytes());
+    fs::write(mp4, bytes).unwrap();
+}
+
+#[test]
+fn mp4_eac3_with_priming_edit_list_converts_to_seamless_opus_51() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 10);
+    let mp4 = dir.path().join("eac3.mp4");
+    remux_to_mp4(&mkv, &mp4, false);
+    set_audio_edit_media_time(&mp4, 240);
     assert_seamless_opus_51(&mp4, dir.path());
 }
 
