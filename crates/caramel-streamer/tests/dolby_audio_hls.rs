@@ -350,6 +350,15 @@ fn mp4_eac3_converts_to_seamless_opus_51() {
 }
 
 #[test]
+fn diag_ac3_51_converts_to_seamless_opus_51() {
+    // TEMP DIAG (CAR-247)
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("ac3.mkv");
+    generate_dolby_mkv(&mkv, "ac3", "448k", 10);
+    assert_seamless_opus_51(&mkv, dir.path());
+}
+
+#[test]
 fn mp4_passthrough_keeps_every_frame() {
     let dir = tempdir().unwrap();
     let mkv = dir.path().join("ac3.mkv");
@@ -442,6 +451,69 @@ fn assert_seamless_opus_51(source: &Path, dir: &Path) {
         pos += window;
     }
     eprintln!("worst window SNR: {worst:.1} dB");
+    // TEMP DIAG (CAR-247): per channel worst SNR, window time, inverted SNR, lag search.
+    {
+        let v = Command::new("ffmpeg").arg("-version").output().unwrap();
+        eprintln!(
+            "DIAG {}",
+            String::from_utf8_lossy(&v.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+        );
+        eprintln!("DIAG ref_len {ref_len} conv_len {conv_len}");
+        for c in 0..6usize {
+            let mut w = (f64::INFINITY, 0usize, 0f64, 0usize);
+            let mut bad = 0;
+            let mut p = start;
+            while p + window <= end {
+                let (mut sig, mut err, mut inv) = (0f64, 0f64, 0f64);
+                for n in p..p + window {
+                    let a = f64::from(reference[n * ch + c]);
+                    let b = f64::from(converted[n * ch + c]);
+                    sig += a * a;
+                    err += (a - b) * (a - b);
+                    inv += (a + b) * (a + b);
+                }
+                let snr = 10.0 * (sig / err.max(1e-12)).log10();
+                if snr <= 12.0 {
+                    bad += 1;
+                }
+                if snr < w.0 {
+                    w = (snr, p, 10.0 * (sig / inv.max(1e-12)).log10(), 0);
+                }
+                p += window;
+            }
+            // Best lag (in samples) around the worst window, against the source channel.
+            let mut best = (f64::INFINITY, 0i64);
+            for lag in -2000i64..=2000 {
+                let mut err = 0f64;
+                let mut sig = 0f64;
+                for n in w.1..w.1 + window {
+                    let m = n as i64 + lag;
+                    if m < 0 || m as usize >= conv_len {
+                        continue;
+                    }
+                    let a = f64::from(reference[n * ch + c]);
+                    let b = f64::from(converted[m as usize * ch + c]);
+                    sig += a * a;
+                    err += (a - b) * (a - b);
+                }
+                let e = err / sig.max(1e-12);
+                if e < best.0 {
+                    best = (e, lag);
+                }
+            }
+            eprintln!(
+                "DIAG ch{c} worst {:.1} dB at {:.3}s, inverted {:.1} dB, bad windows {bad}, best lag {} (snr {:.1} dB)",
+                w.0,
+                w.1 as f64 / 48000.0,
+                w.2,
+                best.1,
+                -10.0 * best.0.max(1e-12).log10()
+            );
+        }
+    }
     assert!(
         worst > 12.0,
         "a 20 ms window lost the source signal (worst SNR {worst:.1} dB): gap, click or swapped channel"
@@ -574,6 +646,8 @@ fn generate_audio_mkv(
         .arg(channels.to_string())
         .args(["-af"])
         .arg(format!("aformat=channel_layouts={layout}"))
+        // FFmpeg's own Vorbis encoder is flagged experimental.
+        .args(["-strict", "-2"])
         .arg(out);
     run(&mut cmd);
 }
@@ -637,7 +711,8 @@ fn aac_44100_and_symphonia_opus_codecs_produce_valid_night_mode_opus() {
         ("flac_51", "flac", 48_000, 6),
         ("flac_44k", "flac", 44_100, 2),
         ("mp3_44k", "libmp3lame", 44_100, 2),
-        ("vorbis_48k", "libvorbis", 48_000, 2),
+        // FFmpeg's own Vorbis encoder: Homebrew's ffmpeg has no libvorbis (CAR-247).
+        ("vorbis_48k", "vorbis", 48_000, 2),
         ("pcm_44k", "pcm_s16le", 44_100, 2),
         ("opus_48k", "libopus", 48_000, 2),
     ];
