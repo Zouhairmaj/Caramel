@@ -37,6 +37,9 @@ pub enum DvHlsMode {
     StripToHdr10,
     /// Synthesize Dolby Vision 8.1 RPU from HDR10+ ST 2094-40 metadata (`?dv=hdr10plus`).
     Hdr10PlusToDv,
+    /// Replace Dolby Vision (HDR10 base layer) with HDR10+ ST 2094-40 metadata generated
+    /// from its Level 1 statistics, for Samsung TVs (`?dv=dv2hdr10plus`, `CAR-91`).
+    DvToHdr10Plus,
 }
 
 impl DvHlsMode {
@@ -49,6 +52,7 @@ impl DvHlsMode {
                 "cm29" => return Self::Cm29,
                 "p81" => return Self::Profile81,
                 "hdr10plus" => return Self::Hdr10PlusToDv,
+                "dv2hdr10plus" => return Self::DvToHdr10Plus,
                 _ => {}
             }
         }
@@ -70,6 +74,7 @@ impl DvHlsMode {
             Self::Cm29 => Some("dv=cm29"),
             Self::StripToHdr10 => Some("dv=hdr10"),
             Self::Hdr10PlusToDv => Some("dv=hdr10plus"),
+            Self::DvToHdr10Plus => Some("dv=dv2hdr10plus"),
         }
     }
 }
@@ -245,5 +250,22 @@ impl AppState {
     #[must_use]
     pub fn artwork_dir(&self) -> PathBuf {
         self.cache_dir().join("artwork")
+    }
+}
+
+#[cfg(test)]
+mod dv_mode_tests {
+    use super::DvHlsMode;
+
+    #[test]
+    fn dv_to_hdr10plus_mode_round_trips_through_the_query() {
+        let mode = DvHlsMode::from_query(Some("dv2hdr10plus"), false, false);
+        assert_eq!(mode, DvHlsMode::DvToHdr10Plus);
+        assert_eq!(mode.query_param(), Some("dv=dv2hdr10plus"));
+        // The reverse conversion keeps its own name.
+        assert_eq!(
+            DvHlsMode::from_query(Some("HDR10PLUS"), false, false),
+            DvHlsMode::Hdr10PlusToDv
+        );
     }
 }

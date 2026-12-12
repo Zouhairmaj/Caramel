@@ -8,6 +8,7 @@ pub mod av1_vp9;
 pub mod dolby_vision;
 pub mod dts;
 pub mod dv_direct;
+pub mod dv_hdr10plus;
 pub mod fmp4;
 pub mod hdr10plus_dv;
 pub mod hls;

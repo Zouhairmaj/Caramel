@@ -1918,15 +1918,10 @@ async fn dv_hdr10_fallback_routes_hdr10_only_clients_to_clean_hdr10_hls() {
             true,
         ),
         (
-            "HDR10 + HDR10+ allow-list without DV",
-            profile("EqualsAny", "SDR|HDR10|HDR10Plus|HLG"),
-            true,
-        ),
-        (
-            "Android TV rejecting all Dolby Vision (HDR10 supported)",
+            "Android TV rejecting all Dolby Vision and HDR10+ (HDR10 supported)",
             profile(
                 "NotEquals",
-                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10|HDR10Plus",
             ),
             true,
         ),
@@ -2024,6 +2019,170 @@ async fn dv_hdr10_fallback_routes_hdr10_only_clients_to_clean_hdr10_hls() {
     let info: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
     assert!(info["MediaSources"][0].get("TranscodingUrl").is_none());
+}
+
+/// Dolby Vision films with an HDR10 base layer are served as HDR10+ (`&dv=dv2hdr10plus`,
+/// `CAR-91`) to screens that read HDR10+ but not Dolby Vision: a `DeviceProfile` that accepts
+/// HDR10+ and no Dolby Vision, or a Samsung TV (Tizen). The Jellyfin web client on Tizen lists
+/// `DOVIWithHDR10` only because the TV can show the HDR10 base layer (checked in
+/// jellyfin-web `browserDeviceProfile.js`): the same list from another browser (LG webOS
+/// without Dolby Vision) keeps Direct Play.
+#[tokio::test]
+async fn dv_films_become_hdr10plus_for_hdr10plus_screens_without_dolby_vision() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_video = |hdr_format: HdrFormat, dv_profile: Option<i32>| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Video {
+                    t.codec = "hevc".to_owned();
+                    t.hdr_format = Some(hdr_format);
+                    t.dv_profile = dv_profile;
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+    let profile = |condition: &str, value: &str| {
+        json!({
+            "DeviceProfile": {
+                "CodecProfiles": [{
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": condition,
+                        "Property": "VideoRangeType",
+                        "Value": value
+                    }]
+                }]
+            }
+        })
+        .to_string()
+    };
+    // What jellyfin-web sends from a Samsung TV (Tizen 3+) or an LG TV without Dolby Vision.
+    let web_tv_profile = profile(
+        "EqualsAny",
+        "SDR|DOVIWithSDR|HDR10|HDR10Plus|DOVIWithHDR10|DOVIWithHDR10Plus|DOVIWithEL|DOVIWithELHDR10Plus|DOVIInvalid|HLG|DOVIWithHLG",
+    );
+    const TIZEN: &str = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36";
+    const WEBOS: &str = "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.79 Safari/537.36 WebAppManager";
+
+    let playback = |body: String, user_agent: Option<&'static str>| {
+        let app = fx.app.clone();
+        let token = token.clone();
+        let movie = fx.movie;
+        async move {
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{}/PlaybackInfo", jf(movie)))
+                .header("X-Emby-Token", &token)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(ua) = user_agent {
+                req = req.header(header::USER_AGENT, ua);
+            }
+            let (status, bytes) = send(&app, req.body(Body::from(body)).unwrap()).await;
+            assert_eq!(status, StatusCode::OK);
+            let info: Value = serde_json::from_slice(&bytes).unwrap();
+            info["MediaSources"][0].clone()
+        }
+    };
+
+    for dv_profile in [7, 8] {
+        set_video(HdrFormat::DolbyVision, Some(dv_profile)).await;
+        for (client, body, user_agent, expected) in [
+            (
+                "Samsung TV (Tizen)",
+                web_tv_profile.clone(),
+                Some(TIZEN),
+                Some("&dv=dv2hdr10plus"),
+            ),
+            (
+                "LG TV without Dolby Vision",
+                web_tv_profile.clone(),
+                Some(WEBOS),
+                None,
+            ),
+            (
+                "same list, no User-Agent",
+                web_tv_profile.clone(),
+                None,
+                None,
+            ),
+            (
+                "HDR10+ screen without Dolby Vision",
+                profile("EqualsAny", "SDR|HDR10|HDR10Plus|HLG"),
+                None,
+                Some("&dv=dv2hdr10plus"),
+            ),
+            (
+                "Android TV with HDR10+ but no Dolby Vision",
+                profile(
+                    "NotEquals",
+                    "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10",
+                ),
+                None,
+                Some("&dv=dv2hdr10plus"),
+            ),
+            (
+                "HDR10-only screen",
+                profile("EqualsAny", "SDR|HDR10|HLG"),
+                None,
+                Some("&dv=hdr10"),
+            ),
+            (
+                "Tizen without HDR10 at all",
+                profile("EqualsAny", "SDR"),
+                Some(TIZEN),
+                None,
+            ),
+        ] {
+            let src = playback(body, user_agent).await;
+            let url = src["TranscodingUrl"].as_str();
+            match expected {
+                Some(query) => {
+                    assert_eq!(src["SupportsDirectPlay"], false, "P{dv_profile} {client}");
+                    assert_eq!(
+                        src["TranscodingSubProtocol"], "hls",
+                        "P{dv_profile} {client}"
+                    );
+                    let url = url.unwrap_or_default();
+                    assert!(url.ends_with(query), "P{dv_profile} {client}: {url}");
+                }
+                None => {
+                    // No HDR10+; a Profile 7 film still follows the usual P7 rules.
+                    assert!(
+                        !url.unwrap_or_default().contains("dv2hdr10plus"),
+                        "P{dv_profile} {client}: {url:?}"
+                    );
+                    if dv_profile == 8 {
+                        assert_eq!(src["SupportsDirectPlay"], true, "P8 {client}: {url:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    // Profile 5 has no HDR10 picture, and an HDR10+ film needs nothing: Direct Play on Tizen.
+    for (hdr_format, dv_profile) in [
+        (HdrFormat::DolbyVision, Some(5)),
+        (HdrFormat::Hdr10Plus, None),
+        (HdrFormat::Hdr10, None),
+    ] {
+        set_video(hdr_format, dv_profile).await;
+        let src = playback(web_tv_profile.clone(), Some(TIZEN)).await;
+        assert_eq!(
+            src["SupportsDirectPlay"], true,
+            "{hdr_format:?} {dv_profile:?}"
+        );
+        assert!(
+            src.get("TranscodingUrl").is_none(),
+            "{hdr_format:?} {dv_profile:?}"
+        );
+    }
 }
 
 /// DTS-HD MA / DTS:X MKV films automatically route to pure-Rust HLS with `&dts_core=1` (0 % CPU
