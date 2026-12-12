@@ -120,8 +120,16 @@ export async function handleUpdates(
     recordUsage(dataset, "app", { ...fields, daily: false });
     return new Response("Bad Gateway", { status: 502 });
   }
+  // Read the whole answer before counting the daily flag: if reading fails, the app
+  // gets no list and sends `daily=1` again, so it must not be counted twice.
+  let body: string;
+  try {
+    body = await upstream.text();
+  } catch {
+    recordUsage(dataset, "app", { ...fields, daily: false });
+    return new Response("Bad Gateway", { status: 502 });
+  }
   recordUsage(dataset, "app", { ...fields, daily });
-  const body = await upstream.text();
   return new Response(request.method === "HEAD" ? null : body, {
     headers: {
       "content-type": "application/json; charset=utf-8",

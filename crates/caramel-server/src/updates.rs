@@ -496,6 +496,23 @@ pub fn first_check_today() -> bool {
     LAST_DAILY.load(Ordering::Relaxed) != utc_day()
 }
 
+/// Takes the daily flag for `today` if no check has taken it yet, and returns the day
+/// it replaced. A manual check started while an automatic one is waiting for the site
+/// then sees the flag already taken, so `daily=1` goes out at most once a day.
+fn claim_daily(today: u64) -> Option<u64> {
+    LAST_DAILY
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            (last != today).then_some(today)
+        })
+        .ok()
+}
+
+/// Gives the daily flag back when the site did not answer: the next check says
+/// `daily=1` again. Leaves it alone if another check took a newer day meanwhile.
+fn release_daily(today: u64, previous: u64) {
+    let _ = LAST_DAILY.compare_exchange(today, previous, Ordering::AcqRel, Ordering::Acquire);
+}
+
 /// Address of the releases list on `caramel.video` for this app: system, processor and
 /// version, nothing else (no identifier, no setting, no library detail).
 #[must_use]
@@ -541,16 +558,19 @@ pub async fn check(
     betas: bool,
 ) -> Result<Option<Update>, UpdateError> {
     let mut proxy = proxy_url(target, env!("CARGO_PKG_VERSION"));
+    // One reading of the clock for the decision and for what is stored (a check that
+    // straddles midnight UTC must not send `daily=1` for one day and store the other).
     let today = utc_day();
-    if first_check_today() {
+    let claimed = claim_daily(today);
+    if claimed.is_some() {
         proxy.push_str("?daily=1");
     }
     let releases = match fetch_releases(client, &proxy, PROXY_TIMEOUT).await {
-        Ok(releases) => {
-            LAST_DAILY.store(today, Ordering::Relaxed);
-            releases
-        }
+        Ok(releases) => releases,
         Err(err) => {
+            if let Some(previous) = claimed {
+                release_daily(today, previous);
+            }
             warn!(error = %err, "caramel.video did not answer, asking GitHub directly");
             fetch_releases(client, RELEASES_API, Duration::from_secs(30)).await?
         }
@@ -891,6 +911,25 @@ pub async fn install_mac(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daily_flag_is_taken_once_and_given_back_on_failure() {
+        // A day far from today and from other tests' days: tests share LAST_DAILY.
+        let day = 1;
+        let before = LAST_DAILY.load(Ordering::Acquire);
+        if before == day {
+            return;
+        }
+        let previous = claim_daily(day).expect("first claim of the day");
+        assert_eq!(previous, before);
+        assert_eq!(
+            claim_daily(day),
+            None,
+            "a second check must not send daily=1"
+        );
+        release_daily(day, previous);
+        assert_eq!(LAST_DAILY.load(Ordering::Acquire), before, "given back");
+    }
 
     #[test]
     fn proxy_url_names_system_processor_and_version_only() {
