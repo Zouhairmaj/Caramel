@@ -565,8 +565,10 @@ fn mkv_aac_51_converted_to_flac_drops_the_encoder_priming() {
     let converted = decode_pcm(&out);
     let first_segment = (session.segments()[0].duration_secs * 48_000.0) as usize;
     let worst = worst_window_snr(&source_tones(&converted, 0), &converted, first_segment);
+    // FFmpeg's AAC encoder leaves 11 to 23 dB on these tones (it varies by build); audio
+    // still holding its 1024 priming samples scores about -6 dB.
     assert!(
-        worst > 12.0,
+        worst > 6.0,
         "converted AAC is out of sync with its source (worst SNR {worst:.1} dB)"
     );
 }
