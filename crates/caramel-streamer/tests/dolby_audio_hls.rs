@@ -462,6 +462,48 @@ fn assert_seamless_opus_51(source: &Path, dir: &Path) {
                 .unwrap_or("")
         );
         eprintln!("DIAG ref_len {ref_len} conv_len {conv_len}");
+        for f in [source, out.as_path()] {
+            let o = Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", "a:0", "-show_entries",
+                    "stream=codec_name,start_time,start_pts,time_base,duration_ts,initial_padding,sample_rate:stream_side_data:packet=pts,dts,duration,flags,side_data_list",
+                    "-read_intervals", "%+#3", "-of", "compact"])
+                .arg(f)
+                .output()
+                .unwrap();
+            eprintln!(
+                "DIAG probe {}:\n{}",
+                f.display(),
+                String::from_utf8_lossy(&o.stdout)
+            );
+        }
+        // Global lag over all full-range channels together (tones differ, so it is unique).
+        let mut best = (f64::INFINITY, 0i64);
+        for lag in -4000i64..=4000 {
+            let mut err = 0f64;
+            let mut sig = 0f64;
+            let mut n = start;
+            while n < end {
+                let m = n as i64 + lag;
+                if m >= 0 && (m as usize) < conv_len {
+                    for c in [0usize, 1, 2, 4, 5] {
+                        let a = f64::from(reference[n * ch + c]);
+                        let b = f64::from(converted[m as usize * ch + c]);
+                        sig += a * a;
+                        err += (a - b) * (a - b);
+                    }
+                }
+                n += 7;
+            }
+            let e = err / sig.max(1e-12);
+            if e < best.0 {
+                best = (e, lag);
+            }
+        }
+        eprintln!(
+            "DIAG global lag {} samples (converted later by that), snr {:.1} dB",
+            best.1,
+            -10.0 * best.0.max(1e-12).log10()
+        );
         for c in 0..6usize {
             let mut w = (f64::INFINITY, 0usize, 0f64, 0usize);
             let mut bad = 0;
