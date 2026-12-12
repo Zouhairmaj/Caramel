@@ -39,7 +39,7 @@ const TODAY: { term: string; text: string }[] = [
   },
   {
     term: "Sound",
-    text: "Dolby Digital, Dolby Digital Plus, DTS and TrueHD play in the browser, converted to Opus 5.1. Atmos kept. Lossless tracks passed through untouched.",
+    text: "Dolby Digital, Dolby Digital Plus, DTS and TrueHD play in the browser, converted to Opus (7.1 for TrueHD 7.1 and Atmos, 5.1 otherwise). Atmos kept. Lossless tracks passed through untouched.",
   },
   { term: "Subtitles", text: "Embedded SRT, ASS and PGS, external .srt files next to the film, styled subtitles with the film's own fonts." },
   {

@@ -189,7 +189,9 @@ impl Fmp4TrackConfig {
             MkvCodec::Flac => "fLaC".to_string(),
             MkvCodec::Mp3 => "mp4a.40.34".to_string(),
             MkvCodec::Vorbis => "vorbis".to_string(),
-            MkvCodec::PcmIntLe | MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe => "lpcm".to_string(),
+            // Only the LPCM bridge output reaches fMP4 (ISO/IEC 23003-5 `ipcm`).
+            MkvCodec::PcmIntLe => "ipcm".to_string(),
+            MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe => "lpcm".to_string(),
             MkvCodec::Mpeg2 => "mp2v".to_string(),
             MkvCodec::Other(ref s) => s.clone(),
         }
@@ -856,6 +858,16 @@ fn write_stsd_box(
                 });
             });
         }
+        // The LPCM bridge output: `codec_config` is the `pcmC` payload (format flags, bit depth).
+        MkvCodec::PcmIntLe if codec_config.len() == 2 => {
+            let bits = u16::from(codec_config[1]);
+            write_box(&mut entry, *b"ipcm", |buf| {
+                write_audio_sample_entry_header_bits(buf, track.channels, track.sample_rate, bits);
+                write_full_box(buf, *b"pcmC", 0, 0, |b| {
+                    b.extend_from_slice(codec_config);
+                });
+            });
+        }
         MkvCodec::TrueHd
         | MkvCodec::Mp3
         | MkvCodec::Vorbis
@@ -902,11 +914,21 @@ fn write_visual_sample_entry_header(buf: &mut Vec<u8>, width: u16, height: u16) 
 }
 
 fn write_audio_sample_entry_header(buf: &mut Vec<u8>, channels: u16, sample_rate: u32) {
+    write_audio_sample_entry_header_bits(buf, channels, sample_rate, 16);
+}
+
+/// `AudioSampleEntry` fields with an explicit `samplesize` (the PCM bit depth for `ipcm`).
+fn write_audio_sample_entry_header_bits(
+    buf: &mut Vec<u8>,
+    channels: u16,
+    sample_rate: u32,
+    sample_size: u16,
+) {
     buf.extend_from_slice(&[0u8; 6]); // reserved
     buf.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
     buf.extend_from_slice(&[0u8; 8]); // reserved
     buf.extend_from_slice(&channels.to_be_bytes());
-    buf.extend_from_slice(&16u16.to_be_bytes()); // samplesize
+    buf.extend_from_slice(&sample_size.to_be_bytes()); // samplesize
     buf.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
     buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
     let sr_fp = sample_rate.min(u32::from(u16::MAX)) << 16;

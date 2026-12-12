@@ -67,6 +67,8 @@ const MAX_CODEC_DELAY_NS: u64 = 80_000_000;
 const OPUS_COMPLEXITY: i32 = 5;
 /// FLAC compression level for on-the-fly streaming (fast on NAS ARM CPUs, solid lossless ratio).
 const FLAC_COMPRESSION_LEVEL: u32 = 2;
+/// PCM frames per LPCM sample in the fMP4 output: 20 ms at 48 kHz, like an Opus packet.
+pub const LPCM_FRAME_SAMPLES: u64 = 960;
 
 /// Target audio codec for pure-Rust on-the-fly HLS audio transcoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,16 +82,21 @@ pub enum AudioOutputCodec {
     /// Lossless FLAC in ISOBMFF (`fLaC` + `dfLa`, 48 kHz, 4096-sample frames) — lossless bridge
     /// for TrueHD / DTS-HD MA / PCM on Hi-Fi & AVR clients.
     Flac,
+    /// Uncompressed little-endian integer PCM in ISOBMFF (`ipcm` + `pcmC`, ISO/IEC 23003-5,
+    /// 48 kHz, 16 or 24 bits, 960-frame samples): lossless bridge for clients that play PCM but
+    /// not FLAC, at the cost of bandwidth (about 9.2 Mbit/s for 7.1 in 24 bits).
+    Lpcm,
 }
 
 impl AudioOutputCodec {
-    /// Parses `?audio_codec=opus|aac|flac` (case-insensitive).
+    /// Parses `?audio_codec=opus|aac|flac|lpcm` (case-insensitive).
     #[must_use]
     pub fn from_query(value: Option<&str>) -> Option<Self> {
         match value?.trim().to_ascii_lowercase().as_str() {
             "opus" => Some(Self::Opus),
             "aac" | "aac-lc" | "mp4a" => Some(Self::Aac),
             "flac" => Some(Self::Flac),
+            "lpcm" | "pcm" | "ipcm" => Some(Self::Lpcm),
             _ => None,
         }
     }
@@ -101,6 +108,7 @@ impl AudioOutputCodec {
             Self::Opus => None,
             Self::Aac => Some("audio_codec=aac"),
             Self::Flac => Some("audio_codec=flac"),
+            Self::Lpcm => Some("audio_codec=lpcm"),
         }
     }
 
@@ -111,8 +119,29 @@ impl AudioOutputCodec {
             Self::Opus => OPUS_FRAME_SAMPLES,
             Self::Aac => AAC_FRAME_SAMPLES,
             Self::Flac => FLAC_BLOCK_SAMPLES,
+            Self::Lpcm => LPCM_FRAME_SAMPLES,
         }
     }
+
+    /// Whether this output keeps 7.1 as 7.1. AAC-LC stops at 5.1 here: its 8-channel
+    /// configuration is a front-wide layout, not the 7.1 of films.
+    #[must_use]
+    pub const fn keeps_7_1(self) -> bool {
+        !matches!(self, Self::Aac)
+    }
+}
+
+/// Bit depth of the LPCM output: the same 16 or 24 bits as the FLAC bridge.
+#[must_use]
+pub fn lpcm_bits_per_sample(source: &AudioSourceConfig) -> u32 {
+    flac_bits_per_sample(source)
+}
+
+/// Payload of the ISO/IEC 23003-5 `pcmC` box: `format_flags` (bit 0 set: little endian) and
+/// `PCM_sample_size`.
+#[must_use]
+pub fn lpcm_pcmc_payload(bits_per_sample: u32) -> Vec<u8> {
+    vec![1, u8::try_from(bits_per_sample).unwrap_or(24)]
 }
 
 /// Chooses the lossless FLAC bit depth (16 or 24) for a given source audio track.
@@ -159,7 +188,7 @@ fn ticks_to_ns_ceil(ticks: u64, sample_rate: u32) -> u64 {
 /// Output layout chosen for a source channel layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpusLayout {
-    /// Output channels (1, 2, 5 or 6).
+    /// Output channels (1, 2, 5, 6 or 8).
     pub channels: u8,
     /// RFC 7845 channel mapping family (0 for mono/stereo, 1 for surround).
     pub mapping_family: u8,
@@ -181,6 +210,19 @@ impl OpusLayout {
             coupled_count: 1,
             mapping: vec![0, 1],
             bitrate: 160_000,
+        }
+    }
+
+    /// 7.1 Opus layout (RFC 7845 §5.1.1.2, Vorbis order `L C R SL SR BL BR LFE`).
+    #[must_use]
+    pub fn seven_one() -> Self {
+        Self {
+            channels: 8,
+            mapping_family: 1,
+            stream_count: 5,
+            coupled_count: 3,
+            mapping: vec![0, 6, 1, 2, 3, 4, 5, 7],
+            bitrate: 448_000,
         }
     }
 
@@ -236,6 +278,22 @@ fn push_interleaved(
     let src = (src_layout.acmod, src_layout.lfeon, chans.len());
     for i in 0..n {
         match (layout.channels, src) {
+            // WAV L R C LFE BL BR SL SR → Vorbis L C R SL SR BL BR LFE
+            (8, (ACMOD_7_1, true, 8)) => {
+                for idx in [0, 2, 1, 6, 7, 4, 5, 3] {
+                    out.push(chans[idx][i]);
+                }
+            }
+            // 5.1 or 5.0 inside a 7.1 output (a trailer before a 7.1 film): surrounds on the
+            // sides, silent backs (and LFE).
+            (8, (7, true, 6)) => {
+                let s = |idx: usize| chans[idx][i];
+                out.extend_from_slice(&[s(0), s(2), s(1), s(4), s(5), 0.0, 0.0, s(3)]);
+            }
+            (8, (7, false, 5)) => {
+                let s = |idx: usize| chans[idx][i];
+                out.extend_from_slice(&[s(0), s(2), s(1), s(3), s(4), 0.0, 0.0, 0.0]);
+            }
             // WAV L R C LFE Ls Rs → Vorbis L C R Ls Rs LFE
             (6, (7, true, 6)) => {
                 for idx in [0, 2, 1, 4, 5, 3] {
@@ -266,6 +324,7 @@ fn push_interleaved(
                     1 => out.push(0.5 * (l + r)),
                     2 => out.extend_from_slice(&[l, r]),
                     5 => out.extend_from_slice(&[l, 0.0, r, 0.0, 0.0]),
+                    8 => out.extend_from_slice(&[l, 0.0, r, 0.0, 0.0, 0.0, 0.0, 0.0]),
                     _ => out.extend_from_slice(&[l, 0.0, r, 0.0, 0.0, 0.0]),
                 }
             }
@@ -274,8 +333,9 @@ fn push_interleaved(
 }
 
 /// Converts decoded WAV-ordered channels into interleaved samples in standard WAV channel order
-/// (`L R C LFE Ls Rs` for 5.1, `L R C Ls Rs` for 5.0, `L R` for 2.0, `C` for 1.0) — the order
-/// expected by both `rusty_aac::AacEncoder` and `rusty_flac::Encoder`.
+/// (`L R C LFE BL BR SL SR` for 7.1, `L R C LFE Ls Rs` for 5.1, `L R C Ls Rs` for 5.0, `L R` for
+/// 2.0, `C` for 1.0) — the order expected by `rusty_aac::AacEncoder`, `rusty_flac::Encoder` and
+/// LPCM players.
 fn push_interleaved_wav(
     out: &mut Vec<f32>,
     chans: &[Vec<f32>],
@@ -286,6 +346,21 @@ fn push_interleaved_wav(
     let src = (src_layout.acmod, src_layout.lfeon, chans.len());
     for i in 0..n {
         match (target_channels, src) {
+            // WAV L R C LFE BL BR SL SR
+            (8, (ACMOD_7_1, true, 8)) => {
+                for chan in chans.iter().take(8) {
+                    out.push(chan[i]);
+                }
+            }
+            // 5.1 or 5.0 inside a 7.1 output: surrounds on the sides, silent backs (and LFE).
+            (8, (7, true, 6)) => {
+                let s = |idx: usize| chans[idx][i];
+                out.extend_from_slice(&[s(0), s(1), s(2), s(3), 0.0, 0.0, s(4), s(5)]);
+            }
+            (8, (7, false, 5)) => {
+                let s = |idx: usize| chans[idx][i];
+                out.extend_from_slice(&[s(0), s(1), s(2), 0.0, 0.0, 0.0, s(3), s(4)]);
+            }
             // WAV L R C LFE Ls Rs
             (6, (7, true, 6)) => {
                 for chan in chans.iter().take(6) {
@@ -313,6 +388,7 @@ fn push_interleaved_wav(
                     1 => out.push(0.5 * (l + r)),
                     2 => out.extend_from_slice(&[l, r]),
                     5 => out.extend_from_slice(&[l, r, 0.0, 0.0, 0.0]),
+                    8 => out.extend_from_slice(&[l, r, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
                     _ => out.extend_from_slice(&[l, r, 0.0, 0.0, 0.0, 0.0]),
                 }
             }
@@ -354,7 +430,12 @@ fn downmix_stereo(chans: &[Vec<f32>], src: SourceLayout, i: usize) -> (f32, f32)
     )
 }
 
-/// AC-3 audio coding mode of a decoded frame.
+/// `acmod` of a 7.1 source (8 planes in WAV order `L R C LFE BL BR SL SR`). AC-3 itself stops at
+/// 7 (3/2), so 8 is free; a 7.1 layout is folded to 5.1 before any code that reads `acmod`
+/// as AC-3 ([`fit_to_output`]).
+const ACMOD_7_1: u8 = 8;
+
+/// AC-3 audio coding mode of a decoded frame ([`ACMOD_7_1`] for 7.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SourceLayout {
     acmod: u8,
@@ -363,16 +444,44 @@ struct SourceLayout {
 
 impl SourceLayout {
     fn has_center(self) -> bool {
-        matches!(self.acmod, 3 | 5 | 7)
+        matches!(self.acmod, 3 | 5 | 7 | ACMOD_7_1)
     }
 
     fn surrounds(self) -> usize {
         match self.acmod {
             4 | 5 => 1,
             6 | 7 => 2,
+            ACMOD_7_1 => 4,
             _ => 0,
         }
     }
+}
+
+/// Folds a 7.1 source (WAV `L R C LFE BL BR SL SR`) into 5.1 (`L R C LFE Ls Rs`), each side
+/// and back pair summed at -3 dB, unless the output keeps 7.1.
+fn fit_to_output(
+    chans: Vec<Vec<f32>>,
+    layout: SourceLayout,
+    out_channels: u8,
+) -> (Vec<Vec<f32>>, SourceLayout) {
+    if layout.acmod != ACMOD_7_1 || out_channels == 8 || chans.len() != 8 {
+        return (chans, layout);
+    }
+    const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let mut planes = chans.into_iter();
+    let mut next = || planes.next().unwrap_or_default();
+    let (l, r, c, lfe) = (next(), next(), next(), next());
+    let (bl, br, sl, sr) = (next(), next(), next(), next());
+    let fold = |back: Vec<f32>, side: Vec<f32>| -> Vec<f32> {
+        back.iter().zip(&side).map(|(&b, &s)| K * (b + s)).collect()
+    };
+    (
+        vec![l, r, c, lfe, fold(bl, sl), fold(br, sr)],
+        SourceLayout {
+            acmod: 7,
+            lfeon: true,
+        },
+    )
 }
 
 /// Pure-Rust stateful Night Mode / Clear Dialogue DSP (`CAR-89`):
@@ -576,7 +685,7 @@ pub fn source_window_ms_for_codec(
     let warmup_frames = match codec {
         AudioOutputCodec::Opus => WARMUP_PACKETS,
         AudioOutputCodec::Aac => AAC_WARMUP_FRAMES,
-        AudioOutputCodec::Flac => 0,
+        AudioOutputCodec::Flac | AudioOutputCodec::Lpcm => 0,
     };
     let first_packet = (start_ms * 48).div_ceil(frame_samples);
     let warm_start = first_packet.saturating_sub(warmup_frames) * frame_samples / 48;
@@ -869,24 +978,25 @@ fn dts_wav_order(amode: u8, lfe: bool) -> Option<(Vec<usize>, SourceLayout)> {
     Some((order, SourceLayout { acmod, lfeon: lfe }))
 }
 
-/// Dolby TrueHD decoder. A 5.1, 7.1 or Atmos stream also carries a 6-channel presentation:
-/// that one is decoded (it is the cheapest that keeps the 5.1 mix), stereo streams use their
-/// 2-channel presentation. Decoding starts at the first major sync, a few milliseconds into a
-/// segment's warm-up audio.
+/// Dolby TrueHD decoder. A track the container calls 7.1 (or Atmos, which carries a 7.1 bed)
+/// decodes its 8-channel presentation; a stream without one falls back to its highest, the
+/// 6-channel one. Other surround tracks decode the 6-channel presentation, stereo streams their
+/// 2-channel one. Decoding starts at the first major sync, a few milliseconds into a segment's
+/// warm-up audio.
 struct TrueHdBackend {
     decoder: truehd::process::stream::StreamDecoder,
-    presentation: usize,
 }
 
 impl TrueHdBackend {
     fn new(container_channels: u16) -> CaramelResult<Self> {
-        let presentation = if container_channels > 2 { 1 } else { 0 };
+        let presentation = match container_channels {
+            7.. => 2,
+            3..=6 => 1,
+            _ => 0,
+        };
         let decoder = truehd::process::stream::StreamDecoder::for_presentation(presentation)
             .map_err(|err| CaramelError::Internal(format!("TrueHD decoder setup failed: {err}")))?;
-        Ok(Self {
-            decoder,
-            presentation,
-        })
+        Ok(Self { decoder })
     }
 
     fn decode(&mut self, packet: &[u8]) -> Option<(Vec<Vec<f32>>, SourceLayout, u32)> {
@@ -899,9 +1009,13 @@ impl TrueHdBackend {
             }
         };
         let mut planes: Vec<Vec<f32>> = Vec::new();
+        let mut labels = Vec::new();
         let mut sample_rate = 0;
         for frame in &frames {
-            let Some(presentation) = frame.presentations.get(self.presentation) else {
+            // Only one presentation is asked for. A stream that lacks it decodes its highest
+            // one instead, in that one's own slot (a 5.1 stream the container calls 7.1):
+            // take whichever came out, not the slot that was asked for.
+            let Some(presentation) = frame.presentations.iter().last() else {
                 continue;
             };
             let decoded = presentation.decoded;
@@ -910,6 +1024,7 @@ impl TrueHdBackend {
             }
             let channels = decoded.channel_count.min(16);
             if planes.len() != channels {
+                labels.clone_from(&decoded.channel_labels);
                 // First access unit, or a layout change inside this packet: keep the latest.
                 planes = vec![Vec::with_capacity(decoded.sample_length * frames.len()); channels];
             }
@@ -924,11 +1039,41 @@ impl TrueHdBackend {
         if planes.first().is_none_or(Vec::is_empty) {
             return None;
         }
+        if let Some((order, acmod)) = truehd_wav_order(&labels)
+            && order.len() == planes.len()
+        {
+            let chans = order
+                .iter()
+                .map(|&i| std::mem::take(&mut planes[i]))
+                .collect();
+            return Some((chans, SourceLayout { acmod, lfeon: true }, sample_rate));
+        }
         let count = u16::try_from(planes.len()).unwrap_or(2);
         let (chans, layout) =
             normalize_symphonia_channels(&planes, &symphonia_channels_for_count(count));
         Some((chans, layout, sample_rate))
     }
+}
+
+/// For the channel labels of a decoded TrueHD presentation, the planes to take in WAV order and
+/// the layout: 5.1 (`L R C LFE Ls Rs`) and 7.1, where TrueHD's `Ls Rs` are the side pair and
+/// `Lb Rb` the back pair (WAV `L R C LFE BL BR SL SR`). Any other set returns `None` and keeps
+/// the channel-count rules.
+fn truehd_wav_order(labels: &[truehd::structs::channel::ChannelLabel]) -> Option<(Vec<usize>, u8)> {
+    use truehd::structs::channel::ChannelLabel as L;
+    let (wanted, acmod): (&[L], u8) = match labels.len() {
+        6 => (&[L::L, L::R, L::C, L::LFE, L::Ls, L::Rs], 7),
+        8 => (
+            &[L::L, L::R, L::C, L::LFE, L::Lb, L::Rb, L::Ls, L::Rs],
+            ACMOD_7_1,
+        ),
+        _ => return None,
+    };
+    let order = wanted
+        .iter()
+        .map(|w| labels.iter().position(|l| l == w))
+        .collect::<Option<Vec<usize>>>()?;
+    Some((order, acmod))
 }
 
 /// Builds Symphonia [`AudioCodecParameters`] for FLAC, MP3, Vorbis, or PCM.
@@ -1176,34 +1321,14 @@ fn normalize_symphonia_channels(
                 lfeon: true,
             },
         ),
-        8 => {
-            // 7.1 WAVE order: L R C LFE RL RR SL SR → fold back+side surrounds into 5.1 WAV.
-            const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
-            let ls: Vec<f32> = planes[4]
-                .iter()
-                .zip(&planes[6])
-                .map(|(&rl, &sl)| K * (rl + sl))
-                .collect();
-            let rs: Vec<f32> = planes[5]
-                .iter()
-                .zip(&planes[7])
-                .map(|(&rr, &sr)| K * (rr + sr))
-                .collect();
-            (
-                vec![
-                    planes[0].clone(),
-                    planes[1].clone(),
-                    planes[2].clone(),
-                    planes[3].clone(),
-                    ls,
-                    rs,
-                ],
-                SourceLayout {
-                    acmod: 7,
-                    lfeon: true,
-                },
-            )
-        }
+        // 7.1 WAVE order: L R C LFE BL BR SL SR, kept as is ([`fit_to_output`] folds it).
+        8 => (
+            planes[..8].to_vec(),
+            SourceLayout {
+                acmod: ACMOD_7_1,
+                lfeon: true,
+            },
+        ),
         _ => (
             vec![planes[0].clone(), planes[1].clone()],
             SourceLayout {
@@ -1287,34 +1412,17 @@ fn deinterleave_opus_to_wav(interleaved: &[f32], channels: usize) -> (Vec<Vec<f3
                 lfeon: true,
             },
         ),
-        // Vorbis 8ch: L C R Ls Rs Lr Rr LFE → fold surrounds into 5.1 WAV
-        8 => {
-            const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
-            let ls: Vec<f32> = vorbis[3]
+        // Vorbis 8ch: L C R SL SR BL BR LFE → WAV L R C LFE BL BR SL SR
+        8 => (
+            [0, 2, 1, 7, 5, 6, 3, 4]
                 .iter()
-                .zip(&vorbis[5])
-                .map(|(&s, &r)| K * (s + r))
-                .collect();
-            let rs: Vec<f32> = vorbis[4]
-                .iter()
-                .zip(&vorbis[6])
-                .map(|(&s, &r)| K * (s + r))
-                .collect();
-            (
-                vec![
-                    std::mem::take(&mut vorbis[0]),
-                    std::mem::take(&mut vorbis[2]),
-                    std::mem::take(&mut vorbis[1]),
-                    std::mem::take(&mut vorbis[7]),
-                    ls,
-                    rs,
-                ],
-                SourceLayout {
-                    acmod: 7,
-                    lfeon: true,
-                },
-            )
-        }
+                .map(|&i| std::mem::take(&mut vorbis[i]))
+                .collect(),
+            SourceLayout {
+                acmod: ACMOD_7_1,
+                lfeon: true,
+            },
+        ),
         _ => (
             vec![
                 std::mem::take(&mut vorbis[0]),
@@ -1453,7 +1561,7 @@ pub fn transcode_segment_with_codec(
     output_codec: AudioOutputCodec,
 ) -> CaramelResult<Vec<MkvFrame>> {
     let ch = usize::from(layout.channels);
-    let wav_order = matches!(output_codec, AudioOutputCodec::Aac | AudioOutputCodec::Flac);
+    let wav_order = !matches!(output_codec, AudioOutputCodec::Opus);
 
     // 1. Decode into one contiguous buffer at the source sample rate, then resample to 48 kHz
     //    if `src_sr != 48_000` (e.g. 44.1 kHz AAC/MP3/FLAC) so there are no packet-boundary clicks.
@@ -1474,6 +1582,7 @@ pub fn transcode_segment_with_codec(
         let Some((chans, src_layout, frame_sr)) = decoder.decode_packet(&frame.data) else {
             continue;
         };
+        let (chans, src_layout) = fit_to_output(chans, src_layout, layout.channels);
         let frame_samples = chans.first().map_or(0, Vec::len) as u64;
         if frame_samples == 0 {
             continue;
@@ -1606,6 +1715,16 @@ pub fn transcode_segment_with_codec(
             track_number,
             layout.channels,
             flac_bits_per_sample(source),
+            start_ms,
+            end_ms,
+        ),
+        AudioOutputCodec::Lpcm => encode_lpcm_segment(
+            &pcm,
+            pcm_start,
+            pcm_end,
+            track_number,
+            layout.channels,
+            lpcm_bits_per_sample(source),
             start_ms,
             end_ms,
         ),
@@ -1788,26 +1907,15 @@ fn encode_flac_segment(
     }
 
     let total_samples = ((end_frame - first_frame) * FLAC_BLOCK_SAMPLES) as usize;
-    let scale = (1i64 << (bits_per_sample - 1)) as f32;
-    let min_val = -scale;
-    let max_val = scale - 1.0;
-    let mut quantized = vec![0i32; total_samples * ch];
-
-    let start_sample = first_frame * FLAC_BLOCK_SAMPLES;
-    for (n, slot) in quantized.chunks_exact_mut(ch).enumerate() {
-        let s = start_sample + n as u64;
-        if s >= pcm_start && s < pcm_end {
-            let base = (s - pcm_start) as usize * ch;
-            for (dst, &sample) in slot.iter_mut().zip(&pcm[base..base + ch]) {
-                let clamped = if sample.is_finite() {
-                    (sample * scale).round().clamp(min_val, max_val) as i32
-                } else {
-                    0
-                };
-                *dst = clamped;
-            }
-        }
-    }
+    let quantized = quantize_window(
+        pcm,
+        pcm_start,
+        pcm_end,
+        ch,
+        first_frame * FLAC_BLOCK_SAMPLES,
+        total_samples,
+        bits_per_sample,
+    );
 
     let mut encoder =
         rusty_flac::Encoder::new(OPUS_SAMPLE_RATE, u32::from(channels), bits_per_sample)
@@ -1833,6 +1941,99 @@ fn encode_flac_segment(
             data: ef.data,
         });
     }
+    Ok(out)
+}
+
+/// Integer samples of `bits_per_sample` bits for `total_samples` frames from `start_sample` on
+/// the 48 kHz grid; frames outside `pcm_start..pcm_end` are silence. A 16- or 24-bit source
+/// comes back with its exact values (`f32` holds 24 bits without loss).
+fn quantize_window(
+    pcm: &[f32],
+    pcm_start: u64,
+    pcm_end: u64,
+    ch: usize,
+    start_sample: u64,
+    total_samples: usize,
+    bits_per_sample: u32,
+) -> Vec<i32> {
+    let scale = (1i64 << (bits_per_sample - 1)) as f32;
+    let min_val = -scale;
+    let max_val = scale - 1.0;
+    let mut quantized = vec![0i32; total_samples * ch];
+    for (n, slot) in quantized.chunks_exact_mut(ch).enumerate() {
+        let s = start_sample + n as u64;
+        if s >= pcm_start && s < pcm_end {
+            let base = (s - pcm_start) as usize * ch;
+            for (dst, &sample) in slot.iter_mut().zip(&pcm[base..base + ch]) {
+                *dst = if sample.is_finite() {
+                    (sample * scale).round().clamp(min_val, max_val) as i32
+                } else {
+                    0
+                };
+            }
+        }
+    }
+    quantized
+}
+
+/// Cuts the segment into LPCM samples of [`LPCM_FRAME_SAMPLES`] frames on the global 48 kHz
+/// grid: interleaved little-endian integers of 16 or 24 bits, as the `pcmC` box declares.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "segment bounds, track and codec settings are independent inputs of one call"
+)]
+fn encode_lpcm_segment(
+    pcm: &[f32],
+    pcm_start: u64,
+    pcm_end: u64,
+    track_number: u64,
+    channels: u8,
+    bits_per_sample: u32,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Vec<MkvFrame>> {
+    let ch = usize::from(channels);
+    let first_frame = (start_ms * 48).div_ceil(LPCM_FRAME_SAMPLES);
+    let end_sample = if end_ms == u64::MAX {
+        pcm_end
+    } else {
+        end_ms * 48
+    };
+    let end_frame = end_sample.div_ceil(LPCM_FRAME_SAMPLES);
+    if end_frame <= first_frame {
+        return Ok(Vec::new());
+    }
+    let frame_len = LPCM_FRAME_SAMPLES as usize;
+    let quantized = quantize_window(
+        pcm,
+        pcm_start,
+        pcm_end,
+        ch,
+        first_frame * LPCM_FRAME_SAMPLES,
+        (end_frame - first_frame) as usize * frame_len,
+        bits_per_sample,
+    );
+    let bytes = if bits_per_sample > 16 { 3 } else { 2 };
+    let frame_ns = ticks_to_ns_ceil(LPCM_FRAME_SAMPLES, OPUS_SAMPLE_RATE);
+    let out = quantized
+        .chunks_exact(frame_len * ch)
+        .enumerate()
+        .map(|(idx, block)| {
+            let j = first_frame + idx as u64;
+            let mut data = Vec::with_capacity(block.len() * bytes);
+            for &sample in block {
+                data.extend_from_slice(&sample.to_le_bytes()[..bytes]);
+            }
+            MkvFrame {
+                track_number,
+                kind: TrackKind::Audio,
+                pts_ns: ticks_to_ns_ceil(j * LPCM_FRAME_SAMPLES, OPUS_SAMPLE_RATE),
+                duration_ns: Some(frame_ns),
+                is_keyframe: true,
+                data,
+            }
+        })
+        .collect();
     Ok(out)
 }
 
@@ -1909,6 +2110,10 @@ fn decode_ac3_access_unit(
 #[cfg(test)]
 #[path = "audio_transcode_layout_tests.rs"]
 mod layout_tests;
+
+#[cfg(test)]
+#[path = "audio_transcode_71_tests.rs"]
+mod seven_one_tests;
 
 #[cfg(test)]
 mod tests {
