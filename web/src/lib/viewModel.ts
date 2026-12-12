@@ -145,7 +145,7 @@ export function decodeFailureMessage(item: MediaItem, wasConverted: boolean): st
 
 /** Adds `audio=opus` to an HLS URL (keeping any existing query string). */
 export function withOpusAudio(hlsUrl: string): string {
-  return `${hlsUrl}${hlsUrl.includes('?') ? '&' : '?'}audio=opus`;
+  return withQueryParam(hlsUrl, 'audio=opus');
 }
 
 /**
@@ -186,6 +186,51 @@ export function getMediaStreamSource(
   return { url: undefined, isHls: false };
 }
 
+/** Night Mode entries carry `NIGHT_MODE_STREAM_INDEX_OFFSET` + the real track's stream index. */
+const NIGHT_MODE_STREAM_INDEX_OFFSET = 1000;
+
+/** Audio the HLS remuxer copies as it is (AAC, Dolby Digital, Dolby Digital Plus). */
+const COPIED_AUDIO = /^(AAC|AC3|EAC3)\b/i;
+/** Audio the HLS remuxer converts to Opus only when nothing else plays, or when asked. */
+const CONVERTED_AUDIO = /^(TrueHD|DTS)/i;
+
+/**
+ * The audio track the server plays when the stream address names none, as the HLS remuxer picks
+ * it: the default track it copies as it is, else the first one it copies, else the default (or
+ * first) DTS / TrueHD track, which it converts to Opus. `directPlay` cannot tell: the server sets
+ * it for DTS and TrueHD too. Night Mode entries are never picked on their own.
+ */
+export function servedAudioTrackId(item: MediaItem): string | undefined {
+  const tracks = (item.audioTracks ?? []).filter((t) => !t.nightMode);
+  const copied = tracks.filter((t) => COPIED_AUDIO.test(t.codec));
+  const converted = tracks.filter((t) => CONVERTED_AUDIO.test(t.codec));
+  return (
+    copied.find((t) => t.isDefault) ??
+    copied[0] ??
+    converted.find((t) => t.isDefault) ??
+    converted[0]
+  )?.id;
+}
+
+/** Appends `param` to `url`, keeping any existing query string. */
+function withQueryParam(url: string, param: string): string {
+  return `${url}${url.includes('?') ? '&' : '?'}${param}`;
+}
+
+/**
+ * The HLS query that makes the server play `audioTrackId` instead of its own pick, or
+ * `undefined` when the server already plays it (or the item has no such track).
+ */
+function audioTrackQuery(item: MediaItem, audioTrackId: string | undefined): string | undefined {
+  if (!audioTrackId || audioTrackId === servedAudioTrackId(item)) return undefined;
+  const track = item.audioTracks?.find((t) => t.id === audioTrackId);
+  if (track?.streamIndex === undefined) return undefined;
+  if (track.nightMode) {
+    return `audio_track=${track.streamIndex - NIGHT_MODE_STREAM_INDEX_OFFSET}&night=1`;
+  }
+  return `audio_track=${track.streamIndex}`;
+}
+
 /** What the player loads: a stream (maybe converted to H.264 by the server), or why it can't. */
 export interface PlaybackSource {
   url?: string;
@@ -206,19 +251,33 @@ export function getPlaybackSource(
     forceTranscode?: boolean;
     needsOpusAudio?: boolean;
     playsVideoType?: (mime: string) => boolean;
+    /** The audio track the viewer chose; the server plays it instead of its default (CAR-196). */
+    audioTrackId?: string;
   } = {},
 ): PlaybackSource {
   const needsOpusAudio = options.needsOpusAudio ?? browserNeedsOpusAudio();
   const reason = unplayableVideoReason(item, options.playsVideoType ?? browserPlaysVideoType);
   const transcodeUrl = getMediaTranscodeUrl(item);
+  const trackQuery = audioTrackQuery(item, options.audioTrackId);
+  const withTrack = (url: string) => (trackQuery ? withQueryParam(url, trackQuery) : url);
   if ((reason || options.forceTranscode) && transcodeUrl) {
     return {
-      url: needsOpusAudio ? withOpusAudio(transcodeUrl) : transcodeUrl,
+      url: withTrack(needsOpusAudio ? withOpusAudio(transcodeUrl) : transcodeUrl),
       isHls: true,
       transcoding: true,
     };
   }
   if (reason) return { isHls: false, transcoding: false, message: reason };
+  const hlsUrl = getMediaHlsUrl(item);
+  // A file played directly (an MP4) always sounds its first track: another track needs the
+  // server's HLS stream, which only it can pick a track in.
+  if (trackQuery && hlsUrl) {
+    return {
+      url: withTrack(needsOpusAudio ? withOpusAudio(hlsUrl) : hlsUrl),
+      isHls: true,
+      transcoding: false,
+    };
+  }
   return { ...getMediaStreamSource(item, needsOpusAudio), transcoding: false };
 }
 

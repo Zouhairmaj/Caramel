@@ -729,7 +729,7 @@ async fn video_impl(
         ));
     }
     let target = stream_target(state, id, uri).await?;
-    stream_impl(state, target, headers, is_head).await
+    stream_impl(state, target, headers, is_head, false).await
 }
 
 /// Authorize a `/Videos/{id}/stream` request (also its subtitles and HLS files) via a
@@ -1089,7 +1089,7 @@ pub async fn download(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let target = stream_target(&state, &id, &uri).await?;
-    stream_impl(&state, target, &headers, false).await
+    stream_impl(&state, target, &headers, false, true).await
 }
 
 /// `HEAD /Items/{id}/Download`
@@ -1101,7 +1101,7 @@ pub async fn download_head(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let target = stream_target(&state, &id, &uri).await?;
-    stream_impl(&state, target, &headers, true).await
+    stream_impl(&state, target, &headers, true, true).await
 }
 
 /// Duration of a playable item in seconds (catalog runtime, else file duration).

@@ -7,11 +7,12 @@ use axum::http::header::CONTENT_RANGE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use caramel_core::CaramelError;
-use caramel_streamer::stream_media_file_in_library;
+use caramel_core::TrackKind;
+use caramel_streamer::{DirectPlayBytes, stream_media_file_in_library_as};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
-use crate::playback::preferred_playback_file;
+use crate::playback::{is_hls_container, preferred_playback_file};
 use crate::state::AppState;
 
 /// `GET /api/v1/stream/{id}` and `GET /api/stream/{id}`
@@ -20,7 +21,7 @@ pub async fn stream_get(
     AxumPath(id): AxumPath<Uuid>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    stream_impl(&state, id, &headers, false).await
+    stream_impl(&state, id, &headers, false, false).await
 }
 
 /// `HEAD /api/v1/stream/{id}` and `HEAD /api/stream/{id}`
@@ -29,7 +30,7 @@ pub async fn stream_head(
     AxumPath(id): AxumPath<Uuid>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    stream_impl(&state, id, &headers, true).await
+    stream_impl(&state, id, &headers, true, false).await
 }
 
 /// A Direct Play response starts a playback when it sends the file from its first byte:
@@ -47,11 +48,16 @@ fn is_playback_start(response: &Response) -> bool {
     }
 }
 
+/// Serves a file for Direct Play. A Dolby Vision Profile 7 Matroska file is sent as
+/// Profile 8.1 at the same size (`CAR-36`), as the HLS remux does: few players decode the
+/// enhancement layer, and a TV or Apple TV given one can show a purple or green picture.
+/// `original` sends the file exactly as it is on disk (downloads).
 pub(crate) async fn stream_impl(
     state: &AppState,
     id: Uuid,
     headers: &HeaderMap,
     is_head: bool,
+    original: bool,
 ) -> ApiResult<Response> {
     // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
     let file = match state.db.get_media_file(id).await? {
@@ -81,11 +87,26 @@ pub(crate) async fn stream_impl(
         .await?
         .ok_or_else(|| ApiError::not_found("library not found"))?;
 
-    let response = stream_media_file_in_library(
+    let converts_dv_p7 = !original
+        && is_hls_container(&file)
+        && state
+            .db
+            .list_media_tracks(file.id)
+            .await?
+            .iter()
+            .any(|t| t.kind == TrackKind::Video && t.dv_profile == Some(7));
+    let bytes = if converts_dv_p7 {
+        DirectPlayBytes::DolbyVisionP7To81
+    } else {
+        DirectPlayBytes::AsOnDisk
+    };
+
+    let response = stream_media_file_in_library_as(
         Path::new(&library.root_path),
         Path::new(&file.path),
         headers,
         is_head,
+        bytes,
     )
     .await
     .map_err(|err| match err {
@@ -99,6 +120,7 @@ pub(crate) async fn stream_impl(
             title = %item.title,
             file = %file.path,
             mode = "direct",
+            dolby_vision = if converts_dv_p7 { "p7-to-8.1" } else { "as-is" },
             "playback start"
         );
     }

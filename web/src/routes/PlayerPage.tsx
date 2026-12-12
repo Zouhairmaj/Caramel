@@ -43,6 +43,7 @@ import {
   subtitleTrackLabel,
   getMediaTranscodeUrl,
   getPlaybackSource,
+  servedAudioTrackId,
   type PlaybackSource,
 } from '@/lib/viewModel';
 
@@ -199,12 +200,8 @@ export function PlayerPage() {
     initializedKeyRef.current = initKey;
     pickedRef.current = { audio: false, sub: false };
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
-    setSelectedAudioId(
-      search.audio ??
-        playable.audioTracks.find((a) => a.isDefault)?.id ??
-        playable.audioTracks[0]?.id ??
-        '',
-    );
+    // The track the server plays when the address names none, so the tick matches the sound.
+    setSelectedAudioId(search.audio ?? servedAudioTrackId(playable) ?? '');
     setSelectedSubId(
       search.sub ??
         playable.subtitleTracks.find((s) => s.isDefault)?.id ??
@@ -228,6 +225,7 @@ export function PlayerPage() {
           audioId &&
           playable.audioTracks.some((a) => a.id === audioId)
         ) {
+          keepPositionForAudioRef.current(audioId);
           setSelectedAudioId(audioId);
         }
         const subId = prefs.subtitleTrackId;
@@ -257,7 +255,7 @@ export function PlayerPage() {
   const [transcodeFor, setTranscodeFor] = useState<string | undefined>(undefined);
   const forceTranscode = playable !== undefined && transcodeFor === playable.id;
   const resolvedSource: PlaybackSource = playable
-    ? getPlaybackSource(playable, { forceTranscode })
+    ? getPlaybackSource(playable, { forceTranscode, audioTrackId: selectedAudioId })
     : { isHls: false, transcoding: false };
   const unplayableReason = resolvedSource.message;
   const streamUrl = resolvedSource.url;
@@ -270,8 +268,23 @@ export function PlayerPage() {
   const [streamError, setStreamError] = useState<string | undefined>(undefined);
   useEffect(() => setStreamError(undefined), [streamUrl]);
   const playbackMessage = unplayableReason ?? streamError;
-  // Where the converted stream picks up after a decode error (the viewer's current position).
+  // Where the next stream picks up when it replaces the one playing (the viewer's current
+  // position): the converted stream after a decode error, or another audio track (CAR-196).
   const fallbackStartRef = useRef<number | null>(null);
+  const selectedAudioIdRef = useRef(selectedAudioId);
+  selectedAudioIdRef.current = selectedAudioId;
+  /**
+   * Call before switching to `audioId`: when that loads another stream, it starts where this one
+   * is. A pick that keeps the same address (the track already playing) leaves nothing behind,
+   * so the next episode still starts at its own saved position.
+   */
+  const keepPositionForAudioRef = useRef<(audioId: string) => void>(() => undefined);
+  keepPositionForAudioRef.current = (audioId: string) => {
+    const at = videoRef.current?.currentTime ?? 0;
+    if (!playable || !streamUrl || at <= 0 || audioId === selectedAudioIdRef.current) return;
+    const next = getPlaybackSource(playable, { forceTranscode, audioTrackId: audioId }).url;
+    if (next !== streamUrl) fallbackStartRef.current = at;
+  };
   const handleDecodeFailureRef = useRef<() => void>(() => undefined);
   handleDecodeFailureRef.current = () => {
     if (playable && !resolvedSource.transcoding && getMediaTranscodeUrl(playable)) {
@@ -900,6 +913,7 @@ export function PlayerPage() {
                         type="button"
                         onClick={() => {
                           pickedRef.current.audio = true;
+                          keepPositionForAudioRef.current(track.id);
                           setSelectedAudioId(track.id);
                           rememberTracks({ audioTrackId: track.id });
                         }}
