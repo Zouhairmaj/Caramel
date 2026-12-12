@@ -1831,6 +1831,20 @@ fn clamped_start_samples(rounding: &mut [i64], sample_rate: u32) -> Option<u64> 
 /// timestamp. `rounding` holds, for every frame, its timestamp minus its position in the decoded
 /// audio: their median is the first frame's own rounding error, and the corrected start is then
 /// snapped to the grid of `grid`-sample frames that begins at `origin_ns`.
+/// How many samples the first frame of a segment really starts before 0, when every later
+/// frame says the decoded audio sits that much late (`rounding` holds each later frame's
+/// timestamp minus where the decoded audio puts it). Only a first frame at 0 can be clamped,
+/// and Matroska's millisecond rounding (a few samples either way) is not mistaken for it.
+fn clamped_start_samples(rounding: &mut [i64], sample_rate: u32) -> Option<u64> {
+    if rounding.len() < 2 {
+        return None;
+    }
+    rounding.sort_unstable();
+    let median = rounding[rounding.len() / 2];
+    let jitter = i64::from(sample_rate / 500);
+    (median < -jitter).then(|| median.unsigned_abs())
+}
+
 fn grid_start(
     first_at: u64,
     rounding: &mut [i64],
