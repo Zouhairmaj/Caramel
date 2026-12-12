@@ -59,6 +59,7 @@ Options of the server: `-p, --port`, `CARAMEL_LISTEN_ADDR`, `CARAMEL_DATA_DIR` (
 - In a browser: the web app is built in, at the same address.
 - In Infuse, Jellyfin for Android TV or Wholphin (tested), or Swiftfin, Findroid, Streamyfin or Kodi with JellyCon or Jellyfin for Kodi (should work): add a **Jellyfin** server with Caramel's address (with its port) and sign in with a Caramel account.
 - Known not to work today: the Jellyfin app for LG TVs, Emby apps.
+- Not tested yet: the Jellyfin app for Samsung TVs (Tizen).
 
 ## Limits to tell the user
 

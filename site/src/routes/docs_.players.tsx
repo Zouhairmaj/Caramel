@@ -8,7 +8,10 @@ import { ISSUES_URL } from "../lib/site";
 // Statuses: manual tests (Infuse, Jellyfin for
 // Android TV, Wholphin) and tools/jellyfin-compat/client-calls.json (calls read
 // in the code of Swiftfin, Findroid, Streamyfin). LG app: loads /web from the
-// server, which Caramel does not serve. Emby apps: Caramel speaks the Jellyfin API only.
+// server, which Caramel does not serve. Samsung app (jellyfin-tizen): carries
+// its own copy of jellyfin-web (its README build steps), so it does not need
+// /web; nobody has tried it with Caramel. TV cards use Caramel's own TV icon:
+// LG and Samsung logos are their trademarks, not ours to use. Emby apps: Caramel speaks the Jellyfin API only.
 
 const PATH = "/docs/players";
 const page = docPage(PATH);
@@ -22,7 +25,8 @@ const APPS: { name: string; icon: string; text: string; status: PlayerStatus; to
   { name: "Findroid", icon: "findroid", status: "Should work", to: "/docs/players/findroid", text: "A Jellyfin app for Android phones and tablets." },
   { name: "Streamyfin", icon: "streamyfin", status: "Should work", to: "/docs/players/streamyfin", text: "A Jellyfin app for iPhone, iPad and Android." },
   { name: "Kodi", icon: "kodi", status: "Should work", to: "/docs/players/kodi", text: "Fire TV, Android TV and PC, with the JellyCon or Jellyfin for Kodi add-on." },
-  { name: "LG TVs", icon: "jellyfin", status: "Doesn't work", to: "/docs/players/lg", muted: true, text: "The Jellyfin app for LG webOS can't open Caramel yet. What to use instead." },
+  { name: "Samsung TVs", icon: "tv", status: "Not tested", to: "/docs/players/samsung", text: "The Jellyfin app for Samsung Tizen TVs, not tried with Caramel yet." },
+  { name: "LG TVs", icon: "tv", status: "Doesn't work", to: "/docs/players/lg", muted: true, text: "The Jellyfin app for LG webOS can't open Caramel yet. What to use instead." },
 ];
 
 const faq = [
@@ -67,6 +71,7 @@ const toc = [
   { id: "which-apps-work", label: "Which apps work" },
   { id: "connect-an-app", label: "Connect an app" },
   { id: "infuse", label: "Infuse" },
+  { id: "samsung-tvs", label: "Samsung TVs" },
   { id: "lg-tvs", label: "LG TVs" },
   { id: "questions", label: "Questions" },
 ];
@@ -136,6 +141,12 @@ function PlayersPage() {
           Connect Infuse to Caramel
         </DocLink>
         .
+      </P>
+
+      <H2 id="samsung-tvs">Samsung TVs</H2>
+      <P>
+        The Jellyfin app for Samsung TVs carries its own screens, so it doesn't need the Jellyfin web interface that stops the LG app.
+        Nobody has tried it with Caramel yet: see <DocLink to="/docs/players/samsung">Caramel on Samsung TVs</DocLink>.
       </P>
 
       <H2 id="lg-tvs">LG TVs</H2>
