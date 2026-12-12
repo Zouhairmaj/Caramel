@@ -80,8 +80,12 @@ impl TrackSamples {
 pub struct Mp4Index {
     pub file_size: u64,
     pub duration_ms: u64,
-    /// Primary video and audio tracks (`track_number` is the MP4 `track_ID`).
+    /// The primary video track and every audio track (`track_number` is the MP4 `track_ID`).
     pub tracks: Vec<MkvTrack>,
+    /// The stream index the scanner gave each of `tracks` (same order), which the players send
+    /// back to pick an audio track: the scanner counts every `trak` it lists, subtitles
+    /// included, so it is not the place in `tracks`.
+    stream_indices: Vec<u32>,
     /// Video keyframes (or regular audio points without video), in presentation order.
     pub cues: Vec<CueEntry>,
     samples: Vec<TrackSamples>,
@@ -102,6 +106,8 @@ impl Mp4Index {
         let mut movie_timescale = 1000u32;
         let mut movie_duration = 0u64;
         let mut parsed: Vec<(MkvTrack, TrackSamples)> = Vec::new();
+        let mut parsed_indices: Vec<u32> = Vec::new();
+        let mut listed_traks = 0u32;
         let mut fragmented = false;
 
         for (kind, body) in iter_boxes(&moov) {
@@ -114,8 +120,13 @@ impl Mp4Index {
                 }
                 b"mvex" => fragmented = true,
                 b"trak" => {
+                    let stream_index = listed_traks;
+                    if scanner_lists_trak(body) {
+                        listed_traks = listed_traks.saturating_add(1);
+                    }
                     if let Some(t) = parse_trak(body, movie_timescale)? {
                         parsed.push(t);
+                        parsed_indices.push(stream_index);
                     }
                     // A few bytes of `trak` can declare millions of samples, and a file
                     // any number of tracks: what they declare together is bounded too.
@@ -130,7 +141,8 @@ impl Mp4Index {
             }
         }
 
-        // Keep the first fMP4-compatible video and audio track (or the first of each kind).
+        // Keep the first fMP4-compatible video track (or the first one), and every audio track
+        // with samples: a player may ask for any of them.
         let pick = |kind: TrackKind| {
             parsed
                 .iter()
@@ -147,9 +159,13 @@ impl Mp4Index {
         if let Some(i) = pick(TrackKind::Video) {
             chosen.push(i);
         }
-        if let Some(i) = pick(TrackKind::Audio) {
-            chosen.push(i);
-        }
+        chosen.extend(
+            parsed
+                .iter()
+                .enumerate()
+                .filter(|(_, (t, s))| t.kind == TrackKind::Audio && !s.samples.is_empty())
+                .map(|(i, _)| i),
+        );
         if chosen.is_empty() {
             return Err(CaramelError::Validation(if fragmented {
                 "fragmented MP4 is not supported by the HLS remuxer".into()
@@ -160,10 +176,12 @@ impl Mp4Index {
 
         let mut tracks = Vec::new();
         let mut samples = Vec::new();
-        for (i, (t, s)) in parsed.into_iter().enumerate() {
+        let mut stream_indices = Vec::new();
+        for (i, ((t, s), index)) in parsed.into_iter().zip(parsed_indices).enumerate() {
             if chosen.contains(&i) {
                 tracks.push(t);
                 samples.push(s);
+                stream_indices.push(index);
             }
         }
 
@@ -183,9 +201,19 @@ impl Mp4Index {
             file_size,
             duration_ms,
             tracks,
+            stream_indices,
             cues,
             samples,
         })
+    }
+
+    /// The track the scanner listed with `stream_index`, if this index kept it.
+    pub fn track_by_stream_index(&self, stream_index: u32) -> Option<&MkvTrack> {
+        let at = self
+            .stream_indices
+            .iter()
+            .position(|&i| i == stream_index)?;
+        self.tracks.get(at)
     }
 
     /// Returns the primary fMP4-compatible video track, if any.
@@ -212,12 +240,17 @@ impl Mp4Index {
         dts_core_passthrough: bool,
         night_mode: bool,
     ) -> Option<&MkvTrack> {
+        // The first track copied as it is, as when only that one was kept; then the first
+        // one these options can play.
         self.tracks
             .iter()
-            .find(|t| {
-                t.kind == TrackKind::Audio
-                    && (t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
-                        || (night_mode && t.codec.is_night_mode_decodable()))
+            .find(|t| t.kind == TrackKind::Audio && t.codec.is_fmp4_compatible())
+            .or_else(|| {
+                self.tracks.iter().find(|t| {
+                    t.kind == TrackKind::Audio
+                        && (t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough)
+                            || (night_mode && t.codec.is_night_mode_decodable()))
+                })
             })
             // No playable audio left (DTS only): convert it to Opus.
             .or_else(|| {
@@ -520,6 +553,16 @@ fn iter_boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
     })
 }
 
+/// Whether the scanner (`caramel_probe::mp4`) lists this `trak`, and so counts it in its stream
+/// indices: an `hdlr` box with its name field, for video, sound or subtitles.
+fn scanner_lists_trak(trak: &[u8]) -> bool {
+    child(trak, b"mdia")
+        .and_then(|mdia| child(mdia, b"hdlr"))
+        .filter(|hdlr| hdlr.len() >= 24)
+        .and_then(|hdlr| hdlr.get(8..12))
+        .is_some_and(|handler| matches!(handler, b"vide" | b"soun" | b"subt" | b"text" | b"sbtl"))
+}
+
 fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     iter_boxes(data).find(|(k, _)| k == kind).map(|(_, b)| b)
 }
@@ -601,6 +644,7 @@ fn parse_trak(
         header_strip_bytes: Vec::new(),
         zlib_compressed: false,
         dv_config: None,
+        codec_delay_ns: 0,
     };
     parse_sample_entry(&entry.0, entry.1, &mut track);
 

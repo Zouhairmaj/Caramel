@@ -36,6 +36,7 @@ pub(crate) const ID_TRACK_NUMBER: u32 = 0xD7;
 const ID_TRACK_TYPE: u32 = 0x83;
 const ID_FLAG_DEFAULT: u32 = 0x88;
 const ID_DEFAULT_DURATION: u32 = 0x0023_E383;
+const ID_CODEC_DELAY: u32 = 0x56AA;
 const ID_NAME: u32 = 0x536E;
 const ID_LANGUAGE: u32 = 0x0022_B59C;
 const ID_LANGUAGE_BCP47: u32 = 0x0022_B59D;
@@ -260,6 +261,10 @@ pub struct MkvTrack {
     pub zlib_compressed: bool,
     /// Optional raw `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC`) from `BlockAdditionMapping`.
     pub dv_config: Option<Vec<u8>>,
+    /// `CodecDelay`, in nanoseconds: how much decoded audio the encoder put before the real
+    /// start (its priming samples), to drop when decoding. Every frame plays this much earlier
+    /// than its timestamp. 0 when absent (and for MP4, whose edit list says it instead).
+    pub codec_delay_ns: u64,
 }
 
 /// Single seekable keyframe cluster entry from `Cues` (or fallback cluster scan).
@@ -2173,6 +2178,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
     let mut header_strip_bytes: Vec<u8> = Vec::new();
     let mut zlib_compressed = false;
     let mut dv_config: Option<Vec<u8>> = None;
+    let mut codec_delay_ns = 0u64;
 
     for _ in 0..MAX_HEADER_ELEMENTS {
         let pos = reader.stream_position()?;
@@ -2195,6 +2201,9 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
             }
             ID_DEFAULT_DURATION if len <= 8 => {
                 default_duration_ns = Some(read_uint(reader, len)?);
+            }
+            ID_CODEC_DELAY if len <= 8 => {
+                codec_delay_ns = read_uint(reader, len)?;
             }
             ID_CODEC_ID => {
                 codec_id = Some(read_string(reader, len)?);
@@ -2304,6 +2313,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
         header_strip_bytes,
         zlib_compressed,
         dv_config,
+        codec_delay_ns,
     }))
 }
 
@@ -4181,6 +4191,7 @@ mod car254_tests {
             header_strip_bytes: Vec::new(),
             zlib_compressed: false,
             dv_config: None,
+            codec_delay_ns: 0,
         }
     }
 
