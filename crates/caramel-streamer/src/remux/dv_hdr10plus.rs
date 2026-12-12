@@ -44,14 +44,28 @@ const MAX_LUMINANCE_FIELD: u32 = (1 << 17) - 1;
 /// (HLG) are refused: HDR10+ only applies to a PQ picture.
 #[must_use]
 pub fn dv_config_has_hdr10_base(config: &[u8]) -> bool {
+    matches!(dv_profile_and_compatibility(config), Some((7, 6) | (8, 1)))
+}
+
+/// Whether the base layer described by a `DOVIDecoderConfigurationRecord` shows the right
+/// picture without its Dolby Vision data: HDR10, SDR or HLG (a compatibility id other than 0).
+/// Profile 5 (compatibility 0, IPT colours) does not: stripping its RPU leaves wrong colours.
+#[must_use]
+pub fn dv_config_has_displayable_base(config: &[u8]) -> bool {
+    dv_config_has_hdr10_base(config)
+        || matches!(dv_profile_and_compatibility(config), Some((8, 2 | 4)))
+}
+
+/// The profile and base layer compatibility id of a raw or framed configuration record.
+fn dv_profile_and_compatibility(config: &[u8]) -> Option<(u8, u8)> {
     let record = match config.get(4..8) {
         Some(b"dvcC" | b"dvvC") => &config[8..],
         _ => config,
     };
     let (Some(&profile_byte), Some(&compat_byte)) = (record.get(2), record.get(4)) else {
-        return false;
+        return None;
     };
-    matches!((profile_byte >> 1, compat_byte >> 4), (7, 6) | (8, 1))
+    Some((profile_byte >> 1, compat_byte >> 4))
 }
 
 /// 12-bit PQ code → luminance in 0.1 cd/m², clamped to the 17-bit HDR10+ field.
@@ -385,6 +399,17 @@ mod tests {
         framed.extend_from_slice(&record(8, 1));
         assert!(dv_config_has_hdr10_base(&framed));
         assert!(!dv_config_has_hdr10_base(&[1, 0]), "truncated record");
+
+        // Stripping Dolby Vision keeps the right picture for every base but profile 5.
+        assert!(dv_config_has_displayable_base(&record(8, 1)));
+        assert!(dv_config_has_displayable_base(&record(7, 6)));
+        assert!(dv_config_has_displayable_base(&record(8, 2)));
+        assert!(dv_config_has_displayable_base(&record(8, 4)));
+        assert!(
+            !dv_config_has_displayable_base(&record(5, 0)),
+            "profile 5 is IPT"
+        );
+        assert!(!dv_config_has_displayable_base(&[1, 0]), "truncated record");
     }
 
     #[test]

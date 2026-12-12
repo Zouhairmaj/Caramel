@@ -24,7 +24,9 @@ use crate::remux::dolby_vision::{
     parse_hvcc_nal_length_size,
 };
 use crate::remux::dts::{self, DtsConfig};
-use crate::remux::dv_hdr10plus::{DvToHdr10PlusTransform, dv_config_has_hdr10_base};
+use crate::remux::dv_hdr10plus::{
+    DvToHdr10PlusTransform, dv_config_has_displayable_base, dv_config_has_hdr10_base,
+};
 use crate::remux::fmp4::{
     DolbyVisionHlsSignal, Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment,
     build_media_segment, dolby_vision_hls_signal,
@@ -1228,13 +1230,18 @@ fn hdr10plus_to_dv_setup(
 /// Prepares the Dolby Vision → HDR10+ conversion for the primary video track (`CAR-91`).
 ///
 /// `None` (no conversion) unless the track is HEVC with Dolby Vision. A base layer that is not
-/// HDR10 (profile 5, 8.2, 8.4) gets no HDR10+, only the clean strip to its base layer.
+/// HDR10 (8.2, 8.4) gets no HDR10+, only the clean strip to its base layer. Profile 5 is left
+/// as it is: it has no base layer to strip to (IPT colours), and this mode can be asked for a
+/// file whose other video track is Profile 8.1 while the remux plays the Profile 5 one.
 fn dv_to_hdr10plus_setup(index: &SourceIndex) -> Option<Arc<dyn FrameTransform>> {
     let video = index.primary_video_track()?;
     if video.codec != MkvCodec::Hevc {
         return None;
     }
     let dv_config = video.dv_config.as_deref()?;
+    if !dv_config_has_displayable_base(dv_config) {
+        return None;
+    }
     Some(if dv_config_has_hdr10_base(dv_config) {
         Arc::new(DvToHdr10PlusTransform::from_hvcc(&video.codec_private))
     } else {
