@@ -348,12 +348,16 @@ describe('audio track choice (CAR-196)', () => {
 
   it('names the track the server plays when the address names none', () => {
     expect(servedAudioTrackId(film([english, french]))).toBe('en');
-    // A default DTS track the remuxer skips: the server plays the first track it can copy.
-    const dts = track('dts', 1, { isDefault: true, codec: 'DTS-HD MA', directPlay: false });
-    expect(servedAudioTrackId(film([dts, french]))).toBe('fr');
+    // A default DTS track (the server marks it directPlay too) loses to a track the remuxer
+    // copies: the server plays the AC-3 one.
+    const dts = track('dts', 1, { isDefault: true, codec: 'DTS-HD MA 5.1' });
+    const ac3 = track('ac3', 2, { codec: 'AC3 5.1' });
+    expect(servedAudioTrackId(film([dts, ac3]))).toBe('ac3');
     // Only converted tracks (DTS, TrueHD): the default one is converted to Opus.
-    const truehd = track('thd', 2, { codec: 'TrueHD', directPlay: false });
-    expect(servedAudioTrackId(film([truehd, { ...dts, isDefault: false }]))).toBe('thd');
+    const truehd = track('thd', 2, { codec: 'TrueHD 7.1 Atmos' });
+    expect(servedAudioTrackId(film([{ ...dts, isDefault: false }, truehd]))).toBe('dts');
+    const defaultTruehd = { ...truehd, isDefault: true };
+    expect(servedAudioTrackId(film([{ ...dts, isDefault: false }, defaultTruehd]))).toBe('thd');
     expect(
       servedAudioTrackId(film([track('night', 1001, { nightMode: true, isDefault: true }), french])),
     ).toBe('fr');
@@ -406,6 +410,17 @@ describe('audio track choice (CAR-196)', () => {
     expect(
       getPlaybackSource(mp4, { audioTrackId: 'fr', needsOpusAudio: false, playsVideoType: plays }),
     ).toMatchObject({ url: '/api/v1/hls/x/master.m3u8?audio_track=2', isHls: true });
+  });
+
+  it('asks for a default DTS track the server would skip for an AC-3 one', () => {
+    const dts = track('dts', 1, { isDefault: true, codec: 'DTS-HD MA 5.1' });
+    const ac3 = track('ac3', 2, { codec: 'AC3 5.1' });
+    const source = getPlaybackSource(film([dts, ac3]), {
+      audioTrackId: 'dts',
+      needsOpusAudio: true,
+      playsVideoType: plays,
+    });
+    expect(source.url).toBe('/api/v1/hls/x/master.m3u8?audio=opus&audio_track=1');
   });
 
   it('ignores a track id the item does not have', () => {

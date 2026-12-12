@@ -273,13 +273,17 @@ export function PlayerPage() {
   const fallbackStartRef = useRef<number | null>(null);
   const selectedAudioIdRef = useRef(selectedAudioId);
   selectedAudioIdRef.current = selectedAudioId;
-  /** Call before switching to `audioId`: the new stream then starts where this one is. */
+  /**
+   * Call before switching to `audioId`: when that loads another stream, it starts where this one
+   * is. A pick that keeps the same address (the track already playing) leaves nothing behind,
+   * so the next episode still starts at its own saved position.
+   */
   const keepPositionForAudioRef = useRef<(audioId: string) => void>(() => undefined);
   keepPositionForAudioRef.current = (audioId: string) => {
     const at = videoRef.current?.currentTime ?? 0;
-    if (audioId !== selectedAudioIdRef.current && streamUrl && at > 0) {
-      fallbackStartRef.current = at;
-    }
+    if (!playable || !streamUrl || at <= 0 || audioId === selectedAudioIdRef.current) return;
+    const next = getPlaybackSource(playable, { forceTranscode, audioTrackId: audioId }).url;
+    if (next !== streamUrl) fallbackStartRef.current = at;
   };
   const handleDecodeFailureRef = useRef<() => void>(() => undefined);
   handleDecodeFailureRef.current = () => {

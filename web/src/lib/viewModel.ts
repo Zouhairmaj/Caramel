@@ -145,7 +145,7 @@ export function decodeFailureMessage(item: MediaItem, wasConverted: boolean): st
 
 /** Adds `audio=opus` to an HLS URL (keeping any existing query string). */
 export function withOpusAudio(hlsUrl: string): string {
-  return `${hlsUrl}${hlsUrl.includes('?') ? '&' : '?'}audio=opus`;
+  return withQueryParam(hlsUrl, 'audio=opus');
 }
 
 /**
@@ -189,18 +189,26 @@ export function getMediaStreamSource(
 /** Night Mode entries carry `NIGHT_MODE_STREAM_INDEX_OFFSET` + the real track's stream index. */
 const NIGHT_MODE_STREAM_INDEX_OFFSET = 1000;
 
+/** Audio the HLS remuxer copies as it is (AAC, Dolby Digital, Dolby Digital Plus). */
+const COPIED_AUDIO = /^(AAC|AC3|EAC3)\b/i;
+/** Audio the HLS remuxer converts to Opus only when nothing else plays, or when asked. */
+const CONVERTED_AUDIO = /^(TrueHD|DTS)/i;
+
 /**
  * The audio track the server plays when the stream address names none, as the HLS remuxer picks
  * it: the default track it copies as it is, else the first one it copies, else the default (or
- * first) track it converts to Opus. Night Mode entries are never picked on their own.
+ * first) DTS / TrueHD track, which it converts to Opus. `directPlay` cannot tell: the server sets
+ * it for DTS and TrueHD too. Night Mode entries are never picked on their own.
  */
 export function servedAudioTrackId(item: MediaItem): string | undefined {
   const tracks = (item.audioTracks ?? []).filter((t) => !t.nightMode);
+  const copied = tracks.filter((t) => COPIED_AUDIO.test(t.codec));
+  const converted = tracks.filter((t) => CONVERTED_AUDIO.test(t.codec));
   return (
-    tracks.find((t) => t.isDefault && t.directPlay) ??
-    tracks.find((t) => t.directPlay) ??
-    tracks.find((t) => t.isDefault) ??
-    tracks[0]
+    copied.find((t) => t.isDefault) ??
+    copied[0] ??
+    converted.find((t) => t.isDefault) ??
+    converted[0]
   )?.id;
 }
 
