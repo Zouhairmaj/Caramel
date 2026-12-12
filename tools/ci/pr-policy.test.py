@@ -175,6 +175,14 @@ class ReadAsYaml(unittest.TestCase):
         after = BASE + "        with:\n          title: ${{ github.event.pull_request.title }}\n"
         self.assertEqual(check(after), [])
 
+    def test_a_job_named_env_is_not_an_env_mapping(self):
+        after = BASE.replace("  test:\n", "  env:\n").replace(
+            "echo hi", 'echo "${{ github.event.pull_request.title }}"'
+        )
+        self.assertTrue(any("env:" in e for e in check(after)))
+        after = BASE + "        with:\n          env: ${{ github.event.pull_request.title }} more\n"
+        self.assertTrue(check(after))
+
     def test_not_yaml_is_an_error(self):
         self.assertTrue(check("jobs: [unclosed\n"))
 

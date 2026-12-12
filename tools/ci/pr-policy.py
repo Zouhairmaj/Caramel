@@ -158,7 +158,9 @@ def secrets(root: yaml.Node | None) -> set[str]:
 
 def runs_as_code(path: Path, value: str) -> bool:
     """Whether untrusted text in this value could run as shell code."""
-    if "env" in path:  # an environment variable: data for the script, never code
+    # An environment variable (a value right under an `env:` mapping): data for the script,
+    # never code. A job, service or input that happens to be named `env` is not exempt.
+    if len(path) >= 2 and path[-2] == "env":
         return False
     key = path[-1] if path else ""
     if key == "if":  # an expression evaluated by Actions, not by a shell

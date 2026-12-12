@@ -17,7 +17,9 @@
 //! a `Void` element of the same size.
 //!
 //! The bytes served for one offset never depend on where a read started: a range request gets
-//! what a read of the whole file gets at the same place. Every limit on the walk (elements in a
+//! what a read of the whole file gets at the same place. This holds for files whose `Cues`
+//! point at clusters (a cue that does not start with a cluster ID is passed over; one forged to
+//! look like a cluster inside another cluster's data is not detected). Every limit on the walk (elements in a
 //! cluster, clusters since the last `Cues` entry) is counted from the file's structure, not from
 //! the work one read does.
 
@@ -807,7 +809,7 @@ fn read_vint(bytes: &[u8]) -> Option<(u64, usize)> {
     if first == 0 {
         return None;
     }
-    let len = first.leading_zeros() as usize + 1;
+    let len = usize::try_from(first.leading_zeros()).ok()? + 1;
     let mut value = u64::from(first) & (0xFF_u64 >> len);
     for &b in bytes.get(1..len)? {
         value = (value << 8) | u64::from(b);
@@ -848,8 +850,9 @@ impl<R: Read + Seek> Read for DvDirectReader<R> {
         self.apply_patches(pos, &mut buf[..n]);
         if let Span::Crc { start, .. } = span
             && (pos..pos + n as u64).contains(&start)
+            && let Ok(at) = usize::try_from(start - pos)
         {
-            buf[usize::try_from(start - pos).unwrap_or(0)] = VOID_ID_BYTE;
+            buf[at] = VOID_ID_BYTE;
         }
         self.pos += n as u64;
         Ok(n)
