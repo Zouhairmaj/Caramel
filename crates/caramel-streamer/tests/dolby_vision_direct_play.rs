@@ -553,9 +553,14 @@ fn real_film() {
     let started = std::time::Instant::now();
     let mut r = DvDirectReader::new(open(), Arc::clone(&plan));
     r.seek(SeekFrom::Start(far)).unwrap();
-    let mut got = vec![0u8; 8 * 1024 * 1024];
+    let far_len = (8 * 1024 * 1024).min(usize::try_from(plan.file_size() - far).unwrap());
+    let mut got = vec![0u8; far_len];
     r.read_exact(&mut got).unwrap();
-    println!("8 MiB at 3/4 in {:?}: {:?}", started.elapsed(), r.stats());
+    println!(
+        "{far_len} bytes at 3/4 in {:?}: {:?}",
+        started.elapsed(),
+        r.stats()
+    );
 
     if let Ok(out) = std::env::var("CARAMEL_DV_P7_OUT") {
         std::fs::write(out, &head).unwrap();

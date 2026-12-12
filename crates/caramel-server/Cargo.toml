@@ -74,6 +74,7 @@ caramel-macos-menu = { path = "../caramel-macos-menu", optional = true }
 winresource = "0.1.34"
 
 [dev-dependencies]
+dolby_vision.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true
 tower.workspace = true
