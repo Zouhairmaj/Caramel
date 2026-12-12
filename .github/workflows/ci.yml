@@ -298,7 +298,8 @@ jobs:
   # Risky workflow changes and committed binaries (CAR-287): unpinned actions, new
   # pull_request_target/workflow_run triggers, new write permissions or secrets, untrusted
   # event text inside commands, binaries. tools/ci/pr-policy.py is taken from the base when
-  # the base has it, so a PR cannot loosen its own check. Every PR into alpha, whatever its
+  # the base has it, so a PR cannot loosen its rules (this job itself still lives in the
+  # PR's ci.yml: a change to it is for the reviewer to catch). Every PR into alpha, whatever its
   # files; PRs into beta and main carry changes already checked on alpha. The `policy-ok`
   # label accepts a flagged change (only with Zouhair's agreement; re-run the job after).
   policy:

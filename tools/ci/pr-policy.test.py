@@ -94,6 +94,17 @@ class Workflows(unittest.TestCase):
         after = BASE + "        env:\n          TITLE: ${{ github.event.pull_request.title }}\n"
         self.assertEqual(check(after), [])
 
+    def test_untrusted_text_as_the_whole_run_line(self):
+        self.assertTrue(check(BASE.replace("- run: echo hi", "- run: ${{ github.head_ref }}")))
+        self.assertTrue(check(BASE + "        with:\n          script: ${{ github.event.issue.body }}\n"))
+
+    def test_secrets_inherit_is_a_new_secret(self):
+        after = BASE + "  call:\n    uses: ./.github/workflows/other.yml\n    secrets: inherit\n"
+        errors = check(after)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("inherit", errors[0])
+        self.assertEqual(check(after, after), [])
+
     def test_trusted_event_fields_are_fine(self):
         self.assertEqual(check(BASE.replace("echo hi", "echo ${{ github.event.pull_request.number }}")), [])
 

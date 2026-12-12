@@ -4,17 +4,19 @@
 The repository is public and part of its CI runs on the maintainer's own Mac, so a
 pull request must not quietly widen what the CI can do. Run by the `PR policy` CI
 job, which takes this file from the PR's base when the base has it: a PR cannot
-loosen the check that judges it.
+loosen these rules. The job itself lives in the PR's own ci.yml, so editing or
+dropping the job is a workflow change a reviewer must catch.
 
 Blocks a pull request that, compared with its base:
 - uses a GitHub action not pinned to a full commit SHA (docker:// images: sha256
   digest) in a workflow it touches;
 - adds a `pull_request_target` or `workflow_run` trigger;
 - adds a write permission (`<scope>: write`, `write-all`);
-- reads a secret the workflow did not read before;
+- reads a secret the workflow did not read before (`secrets: inherit` counts);
 - writes untrusted event text (PR title or body, branch name, comment, commit
   message…) as `${{ … }}` straight into a line other than a `KEY: value` mapping,
-  where it could run as shell code (pass it through `env:` instead);
+  or onto a `run:`/`script:` line, where it could run as shell code (pass it
+  through `env:` instead);
 - adds a compiled binary (.exe, .dll, .so, .dylib, .o, .a, .obj, .pyc, .class,
   .jar), anything under a `target/` folder, a file over 5 MiB, or a symlink under
   `.github/` or `tools/ci/`.
@@ -55,7 +57,10 @@ UNTRUSTED = re.compile(
     r"head_commit\.(?:message|author)|commits|pages|discussion\.(?:title|body)|workflow_run\.head_branch))"
 )
 # `KEY: ${{ … }}` alone on its line (env:, with:, outputs:): the value is data, not code.
-MAPPING_ONLY = re.compile(r"^\s*-?\s*[A-Za-z_][A-Za-z0-9_.-]*\s*:\s*['\"]?\$\{\{[^}]*\}\}['\"]?\s*$")
+MAPPING_ONLY = re.compile(r"^\s*-?\s*(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)\s*:\s*['\"]?\$\{\{[^}]*\}\}['\"]?\s*$")
+# Keys whose value is run as code, even alone on the line.
+CODE_KEYS = {"run", "shell", "script"}
+INHERIT_SECRETS = re.compile(r"^\s*secrets\s*:\s*inherit\b")
 BINARY_SUFFIXES = {".exe", ".dll", ".so", ".dylib", ".o", ".a", ".obj", ".pyc", ".class", ".jar"}
 MAX_NEW_FILE_BYTES = 5 * 1024 * 1024
 CONTROL_PREFIXES = (".github/", "tools/ci/")
@@ -124,6 +129,8 @@ def check_workflow(path: str, before: str, after: str) -> list[str]:
         for line in lines:
             for m in SECRET.finditer(line):
                 found[m.group(1) or m.group(2)] += 1
+            if INHERIT_SECRETS.match(line):
+                found["(all, through `secrets: inherit`)"] += 1
         return found
 
     new_secrets = sorted(set(secrets(lines_after)) - set(secrets(lines_before)))
@@ -132,7 +139,10 @@ def check_workflow(path: str, before: str, after: str) -> list[str]:
 
     before_set = Counter(line.strip() for line in lines_before)
     for number, line in enumerate(lines_after, 1):
-        if not UNTRUSTED.search(line) or MAPPING_ONLY.match(line):
+        if not UNTRUSTED.search(line):
+            continue
+        mapping = MAPPING_ONLY.match(line)
+        if mapping and mapping.group("key") not in CODE_KEYS:
             continue
         key = line.strip()
         if before_set[key] > 0:  # already in the base: not this PR's doing
