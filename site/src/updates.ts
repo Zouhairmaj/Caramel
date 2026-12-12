@@ -25,7 +25,7 @@ const GITHUB_RELEASES_URL =
 
 const PREFIX = "/api/updates/v1/";
 
-/** Workers Analytics Engine binding (wrangler.jsonc, "analytics_engine_datasets"). */
+/** Workers Analytics Engine binding (cloudflare.config.ts, "USAGE"). */
 export interface UsageDataset {
   writeDataPoint(point: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
 }

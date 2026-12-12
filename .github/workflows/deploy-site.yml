@@ -9,7 +9,7 @@ name: Deploy site
 #
 # Required secret: CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers" template
 # limited to the UXS account, + Zone:Read and DNS:Edit on caramel.video for the
-# custom domains). The account ID is in site/wrangler.jsonc.
+# custom domains). The account ID is in site/cloudflare.config.ts; the deploy runs `cf deploy --prebuilt`.
 #
 # Good to know:
 # - workflow_run and the manual button only work once this file is on main

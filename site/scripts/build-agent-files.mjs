@@ -1,11 +1,11 @@
 // Files for AI agents, written after `vite build` (CAR-217).
 //
 // 1. A Markdown copy of every prerendered page, next to its HTML:
-//    dist/client/index.html -> index.md, changelog.html -> changelog.md…
+//    index.html -> index.md, changelog.html -> changelog.md…
 //    The Worker (src/agents.ts) answers it to `Accept: text/markdown`, and it is
 //    also reachable directly (https://caramel.video/changelog.md).
 //    Only <main> is converted: navigation and footer are the same on every page.
-// 2. dist/client/llms.txt (https://llmstxt.org): what Caramel is and a link to
+// 2. llms.txt (https://llmstxt.org): what Caramel is and a link to
 //    the Markdown copy of each page.
 //
 // The text comes from the built HTML, so the Markdown always says the same
@@ -18,9 +18,9 @@ import TurndownService from "turndown";
 import { INSTALL_TARGETS, SITE_URL } from "../src/lib/site.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const CLIENT = join(ROOT, "dist/client");
+const CLIENT = join(ROOT, ".cloudflare/output/v1/workers/default/assets");
 
-/** Every .html file of the build, as paths relative to dist/client. */
+/** Every .html file of the build, as paths relative to the assets folder of the build. */
 async function htmlFiles(dir = CLIENT) {
   const out = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {

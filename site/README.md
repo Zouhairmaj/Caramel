@@ -19,6 +19,6 @@ Landing page, changelog and one-line installers of Caramel, built with **TanStac
 ```sh
 pnpm install
 pnpm dev        # http://localhost:3000
-pnpm build      # data + prerendered pages in dist/
+pnpm build      # data + prerendered pages in .cloudflare/output/
 pnpm deploy     # needs the maintainer's go-ahead: the site is public
 ```
