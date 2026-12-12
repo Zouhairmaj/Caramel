@@ -248,6 +248,23 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # The rules come from the PR's base, so a PR cannot allow its own new dependency
+      # (CAR-287). A PR that changes deny.toml on purpose needs the `policy-ok` label.
+      - name: Use the base's deny.toml
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'policy-ok')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 "$SERVER/$REPO" "$BASE_SHA"
+          if git cat-file -e "$BASE_SHA:deny.toml" 2>/dev/null; then
+            git show "$BASE_SHA:deny.toml" > deny.toml
+            echo "Using the base's deny.toml"
+          fi
       # cargo-deny runs `cargo metadata`: the manifests need cargo 1.99 or later.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
@@ -278,12 +295,46 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/jellyfin-compat.md" ]; then cat "$RUNNER_TEMP/jellyfin-compat.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
+  # Risky workflow changes and committed binaries (CAR-287): unpinned actions, new
+  # pull_request_target/workflow_run triggers, new write permissions or secrets, untrusted
+  # event text inside commands, binaries. tools/ci/pr-policy.py is taken from the base when
+  # the base has it, so a PR cannot loosen its own check. Every PR into alpha, whatever its
+  # files; PRs into beta and main carry changes already checked on alpha. The `policy-ok`
+  # label accepts a flagged change (only with Zouhair's agreement; re-run the job after).
+  policy:
+    name: PR policy
+    if: github.event_name == 'pull_request' && github.base_ref == 'alpha'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the script
+        run: python3 tools/ci/pr-policy.test.py
+      - name: Check this PR
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          POLICY_OK: ${{ contains(github.event.pull_request.labels.*.name, 'policy-ok') && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          mb=$(git merge-base "$BASE_SHA" HEAD)
+          if git cat-file -e "$mb:tools/ci/pr-policy.py" 2>/dev/null; then
+            git show "$mb:tools/ci/pr-policy.py" > "$RUNNER_TEMP/pr-policy.py"
+            echo "Using the base's tools/ci/pr-policy.py"
+          else
+            cp tools/ci/pr-policy.py "$RUNNER_TEMP/pr-policy.py"
+            echo "The base has no tools/ci/pr-policy.py yet: using the PR's copy"
+          fi
+          python3 "$RUNNER_TEMP/pr-policy.py" --base "$mb" --head HEAD
+
   # Single required check for the alpha ruleset (GitHub auto-merge). Green when every job
   # above passed or was skipped by the `changes` filter; red if one failed or was cancelled.
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, site, web, rust, rust-os, msrv, docs, deny, jellyfin-compat]
+    needs: [changes, site, web, rust, rust-os, msrv, docs, deny, jellyfin-compat, policy]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
