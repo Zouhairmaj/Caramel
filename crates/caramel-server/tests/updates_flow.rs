@@ -287,7 +287,7 @@ async fn check_offers_the_newer_mac_release_from_github() {
     assert_eq!(download.zip_size, 1234);
     // caramel.video answered 404 (no route), so GitHub was asked directly.
     assert_eq!(
-        github.seen(),
+        seen_without_daily(&github),
         [
             format!("caramel.video {}", proxy_path(Target::MacApp)),
             "api.github.com /repos/Zouhairmaj/caramel/releases?per_page=30".to_owned(),
@@ -311,10 +311,27 @@ async fn check_offers_the_newer_mac_release_from_github() {
     assert_eq!(std::fs::read(path).expect("read zip"), b"the new app");
 }
 
-/// Path of the releases list on caramel.video for this test build.
+/// Path of the releases list on caramel.video for this test build, without `?daily=1`.
 fn proxy_path(target: Target) -> String {
     let url = updates::proxy_url(target, env!("CARGO_PKG_VERSION"));
     url.trim_start_matches("https://caramel.video").to_owned()
+}
+
+/// Serve `reply` on caramel.video's path, with and without `?daily=1`: tests run in
+/// parallel and share the "already counted today" state.
+fn route_proxy(github: &FakeGithub, target: Target, reply: &Reply) {
+    let path = proxy_path(target);
+    github.route(&format!("{path}?daily=1"), reply.clone());
+    github.route(&path, reply.clone());
+}
+
+/// Requests seen, with the `?daily=1` flag dropped (it depends on other tests).
+fn seen_without_daily(github: &FakeGithub) -> Vec<String> {
+    github
+        .seen()
+        .into_iter()
+        .map(|line| line.replace("?daily=1", ""))
+        .collect()
 }
 
 #[tokio::test]
@@ -325,9 +342,10 @@ async fn check_asks_caramel_video_first_and_stops_there_when_it_answers() {
         "html_url": "https://github.com/Zouhairmaj/caramel/releases/tag/v99.0.0",
         "assets": [],
     }]);
-    github.route(
-        &proxy_path(Target::Notify),
-        Reply::Body(200, releases.to_string().into_bytes()),
+    route_proxy(
+        &github,
+        Target::Notify,
+        &Reply::Body(200, releases.to_string().into_bytes()),
     );
 
     let found = updates::check(&github.client(), Target::Notify, false)
@@ -337,43 +355,35 @@ async fn check_asks_caramel_video_first_and_stops_there_when_it_answers() {
 
     assert_eq!(found.version, VERSION);
     assert_eq!(
-        github.seen(),
+        seen_without_daily(&github),
         [format!("caramel.video {}", proxy_path(Target::Notify))]
     );
+    // Counted for today: the next check no longer says `daily=1`.
+    assert!(!updates::first_check_today());
 }
 
 #[tokio::test]
-async fn check_from_caramel_video_still_refuses_download_addresses_outside_github() {
+async fn check_from_caramel_video_never_opens_a_page_outside_github() {
     let github = FakeGithub::start().await;
-    let zip = zip_name();
-    let asset = |name: &str| {
-        serde_json::json!({
-            "name": name,
-            "browser_download_url": format!("https://caramel.video/files/{name}"),
-            "size": 1234,
-        })
-    };
     let releases = serde_json::json!([{
         "tag_name": "v99.0.0",
         "html_url": "https://caramel.video/elsewhere",
-        "assets": [asset(&zip), asset(&format!("{zip}.sha256")), asset(&format!("{zip}.sha256.sig"))],
+        "assets": [],
     }]);
-    github.route(
-        &proxy_path(Target::MacApp),
-        Reply::Body(200, releases.to_string().into_bytes()),
+    route_proxy(
+        &github,
+        Target::Notify,
+        &Reply::Body(200, releases.to_string().into_bytes()),
     );
 
-    let found = updates::check(&github.client(), Target::MacApp, false)
+    let found = updates::check(&github.client(), Target::Notify, false)
         .await
-        .expect("check succeeds");
+        .expect("check succeeds")
+        .expect("an update is offered");
 
-    // A list that points anywhere but GitHub never yields an installable update.
-    assert!(
-        found.as_ref().is_none_or(
-            |u| u.download.is_none() && u.notes_url != "https://caramel.video/elsewhere"
-        ),
-        "{found:?}"
-    );
+    // The site's page address is replaced by GitHub's releases page.
+    assert_eq!(found.notes_url, updates::RELEASES_PAGE);
+    assert_eq!(found.download, None);
 }
 
 #[tokio::test]

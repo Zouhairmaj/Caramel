@@ -1,6 +1,6 @@
 import handler from "@tanstack/react-start/server-entry";
-import { handleInstallScript, isInstallPath } from "./install";
-import { handleSynologyFeed, isSynologyFeedPath } from "./synology";
+import { handleInstallScript, isInstallPath, wantsPowerShell } from "./install";
+import { handleSynologyFeed, isSynologyFeedPath, readRequestParams } from "./synology";
 import { handleWellKnown, isWellKnownPath, serveAsset } from "./agents";
 import { handleUpdates, isUpdatesPath, recordUsage, cleanField, type UsageDataset } from "./updates";
 
@@ -22,22 +22,24 @@ export default {
       return handleUpdates(request, url, env.USAGE);
     }
     if (isSynologyFeedPath(url.pathname)) {
-      // DSM sends its processor and channel; nothing else it sends is kept.
-      await recordUsage(env.USAGE, request, "synology", {
-        os: "synology",
-        arch: cleanField(url.searchParams.get("arch")),
-        version: "unknown",
-        channel: cleanField(url.searchParams.get("package_update_channel")),
-      });
+      if (request.method === "GET" || request.method === "POST") {
+        // DSM sends its processor and channel (query or form); nothing else it
+        // sends is kept. A copy is read so the feed still gets the body.
+        const params = await readRequestParams(request.clone(), url);
+        recordUsage(env.USAGE, "synology", {
+          os: "synology",
+          arch: cleanField(params.get("arch")),
+          version: "unknown",
+          channel: cleanField(params.get("package_update_channel")),
+        });
+      }
       return handleSynologyFeed(request, url);
     }
     if (isInstallPath(url.pathname)) {
       if (request.method === "GET") {
-        const windows =
-          url.pathname === "/install.ps1" ||
-          (url.pathname === "/install" && /PowerShell\//i.test(request.headers.get("user-agent") ?? ""));
-        await recordUsage(env.USAGE, request, "install", {
-          os: windows ? "windows" : "unix",
+        // Counts script downloads, browsers and bots included.
+        recordUsage(env.USAGE, "install", {
+          os: wantsPowerShell(request, url.pathname) ? "windows" : "unix",
           arch: "unknown",
           version: "unknown",
         });

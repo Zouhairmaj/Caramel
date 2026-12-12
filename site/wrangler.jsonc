@@ -14,7 +14,7 @@
     "not_found_handling": "none"
   },
   // Counts update checks, Synology feed reads and /install downloads, without
-  // IP addresses or identifiers (src/updates.ts, CAR-282). Created on first write.
+  // IP addresses, hashes of them or identifiers (src/updates.ts, CAR-282). Created on first write.
   "analytics_engine_datasets": [
     {
       "binding": "USAGE",

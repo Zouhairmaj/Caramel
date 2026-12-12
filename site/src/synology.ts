@@ -216,7 +216,7 @@ function formatChangelog(release: GitHubRelease): string {
   return `${plain.slice(0, 317).trimEnd()}...`;
 }
 
-async function readRequestParams(
+export async function readRequestParams(
   request: Request,
   url: URL,
 ): Promise<URLSearchParams> {

@@ -6,8 +6,9 @@
 //!   « Check for Updates… ». The only request is a GET of the public releases list: no
 //!   identifier, no usage data. It goes to `caramel.video` ([`RELEASES_PROXY`]), which
 //!   answers with GitHub's list unchanged; the address names the system, processor and
-//!   version (already in the `User-Agent`), so the project can count how many Caramel apps
-//!   run (CAR-282). If `caramel.video` can't answer, GitHub is asked directly. Download
+//!   version (already in the `User-Agent`) and, on the first check of each UTC day only,
+//!   ends with `?daily=1`, so the project can count how many Caramel apps run each day
+//!   (CAR-282). No identifier: the flag is the same for every app. If `caramel.video` can't answer, GitHub is asked directly. Download
 //!   and release page addresses are still checked against GitHub's own hosts, so the site
 //!   can't send an update from anywhere else. Off when the machine is offline, or with
 //!   `CARAMEL_UPDATE_CHECK_DISABLED=1` / a `.update_check_disabled` file in the data folder
@@ -37,7 +38,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use semver::Version;
@@ -55,8 +56,12 @@ pub const RELEASES_PAGE: &str = "https://github.com/Zouhairmaj/caramel/releases"
 pub const RELEASES_API: &str =
     "https://api.github.com/repos/Zouhairmaj/caramel/releases?per_page=30";
 /// The same list through Caramel's site (`site/src/updates.ts`), asked first. The path
-/// ends with `/<os>/<arch>/<version>`; nothing else is sent.
+/// ends with `/<os>/<arch>/<version>`, plus `?daily=1` on the first check of a UTC day.
 pub const RELEASES_PROXY: &str = "https://caramel.video/api/updates/v1";
+/// The site gets less time than GitHub: if it hangs, GitHub is asked soon enough.
+const PROXY_TIMEOUT: Duration = Duration::from_secs(10);
+/// UTC day (days since 1970) of the last check the site answered; 0 before the first.
+static LAST_DAILY: AtomicU64 = AtomicU64::new(0);
 /// How often the menu bar app looks for a new version (CAR-200: a beta published in the
 /// morning is offered the same day, not the next one). One small GET, far under GitHub's
 /// 60 anonymous requests an hour.
@@ -469,13 +474,26 @@ async fn fetch_small(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, Upd
 }
 
 /// System named in the address asked on `caramel.video`.
-#[must_use]
-pub fn os_label(target: Target) -> &'static str {
+fn os_label(target: Target) -> &'static str {
     match target {
         Target::MacApp => "macos",
         Target::WindowsApp => "windows",
         Target::Notify => std::env::consts::OS,
     }
+}
+
+/// Days since 1970 in UTC, 0 if the clock is before 1970.
+fn utc_day() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() / 86_400)
+}
+
+/// `true` until the site has answered a check today: the next request then says
+/// `daily=1`, so each running app is counted once a day (a restart may count it again).
+#[must_use]
+pub fn first_check_today() -> bool {
+    LAST_DAILY.load(Ordering::Relaxed) != utc_day()
 }
 
 /// Address of the releases list on `caramel.video` for this app: system, processor and
@@ -498,11 +516,15 @@ pub fn proxy_url(target: Target, version: &str) -> String {
 
 /// GET one releases list. The proxy answers 200 itself: any redirect is refused by the
 /// client unless it points to GitHub.
-async fn fetch_releases(client: &reqwest::Client, url: &str) -> Result<Vec<Release>, UpdateError> {
+async fn fetch_releases(
+    client: &reqwest::Client,
+    url: &str,
+    timeout: Duration,
+) -> Result<Vec<Release>, UpdateError> {
     let response = client
         .get(url)
         .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .send()
         .await?;
     if !response.status().is_success() {
@@ -518,12 +540,19 @@ pub async fn check(
     target: Target,
     betas: bool,
 ) -> Result<Option<Update>, UpdateError> {
-    let proxy = proxy_url(target, env!("CARGO_PKG_VERSION"));
-    let releases = match fetch_releases(client, &proxy).await {
-        Ok(releases) => releases,
+    let mut proxy = proxy_url(target, env!("CARGO_PKG_VERSION"));
+    let today = utc_day();
+    if first_check_today() {
+        proxy.push_str("?daily=1");
+    }
+    let releases = match fetch_releases(client, &proxy, PROXY_TIMEOUT).await {
+        Ok(releases) => {
+            LAST_DAILY.store(today, Ordering::Relaxed);
+            releases
+        }
         Err(err) => {
             warn!(error = %err, "caramel.video did not answer, asking GitHub directly");
-            fetch_releases(client, RELEASES_API).await?
+            fetch_releases(client, RELEASES_API, Duration::from_secs(30)).await?
         }
     };
     let found = pick(env!("CARGO_PKG_VERSION"), &releases, target, betas);

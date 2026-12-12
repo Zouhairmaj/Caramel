@@ -9,14 +9,13 @@
 // GitHub's own hosts.
 //
 // Why: counting how many Caramel apps run, without telemetry. The request
-// carries nothing new: the system, processor and version in the path, which
-// the User-Agent already gave. One data point per request goes to Workers
-// Analytics Engine (kept 3 months by Cloudflare). It holds no IP address and
-// no identifier: only the path fields and a 16-bit bucket of a hash of the
-// day and the address. A bucket stands for about 65,000 IPv4 addresses and
-// changes every day, so it can't point at anyone or follow anyone from one day
-// to the next; counting distinct buckets per day still estimates how many
-// different places asked (linear counting, accurate up to tens of thousands).
+// carries the system, processor and version in the path (the version was
+// already in the User-Agent) and, on an app's first check of each UTC day
+// only, `?daily=1`. One data point per request goes to Workers Analytics
+// Engine (kept 3 months by Cloudflare): kind, system, processor, version,
+// channel and that daily flag. No IP address, no hash of it, no identifier:
+// every app sends the same thing. Apps running on a given day = points with
+// the daily flag that day (an app restarted during the day counts again).
 //
 // The Synology feed (synology.ts) and /install (install.ts) record the same
 // kind of point, so the three ways Caramel is reached are counted alike.
@@ -62,35 +61,24 @@ function decodeURIComponentSafe(raw: string): string {
   }
 }
 
-/**
- * 16-bit bucket (4 hex digits) of SHA-256("<UTC day>:<address>"). Not an
- * identifier: about 65,000 IPv4 addresses share each bucket, and the same
- * address lands in another bucket the next day.
- */
-export async function dailyBucket(address: string, now: Date = new Date()): Promise<string> {
-  const day = now.toISOString().slice(0, 10);
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`${day}:${address}`),
-  );
-  const bytes = new Uint8Array(digest);
-  return [bytes[0], bytes[1]].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 /** Records one request. Never throws: counting must not break an answer. */
-export async function recordUsage(
+export function recordUsage(
   dataset: UsageDataset | undefined,
-  request: Request,
   kind: UsageKind,
-  fields: { os: string; arch: string; version: string; channel?: string },
-): Promise<void> {
+  fields: { os: string; arch: string; version: string; channel?: string; daily?: boolean },
+): void {
   if (!dataset) return;
   try {
-    const address = request.headers.get("cf-connecting-ip") ?? "";
-    const bucket = address ? await dailyBucket(address) : "none";
     dataset.writeDataPoint({
-      // blob1..blob6: kind, os, arch, version, channel, daily bucket.
-      blobs: [kind, fields.os, fields.arch, fields.version, fields.channel ?? "", bucket],
+      // blob1..blob6: kind, os, arch, version, channel, "daily" or "".
+      blobs: [
+        kind,
+        fields.os,
+        fields.arch,
+        fields.version,
+        fields.channel ?? "",
+        fields.daily ? "daily" : "",
+      ],
       doubles: [1],
       indexes: [kind],
     });
@@ -111,7 +99,7 @@ export async function handleUpdates(
   if (!fields) {
     return new Response("Not Found", { status: 404 });
   }
-  await recordUsage(dataset, request, "app", fields);
+  recordUsage(dataset, "app", { ...fields, daily: url.searchParams.get("daily") === "1" });
 
   let upstream: Response;
   try {
