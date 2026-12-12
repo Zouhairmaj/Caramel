@@ -658,10 +658,9 @@ async fn subtitle_files_next_to_a_video_become_subtitle_tracks() {
     assert_eq!(subs[0].language.as_deref(), Some("eng"));
     assert!(subs[0].is_forced);
     assert!(
-        subs[0]
-            .external_path
-            .as_deref()
-            .is_some_and(|p| p.ends_with("Subs/English Forced.eng.srt"))
+        subs[0].external_path.as_deref().is_some_and(
+            |p| Path::new(p).ends_with(Path::new("Subs").join("English Forced.eng.srt"))
+        )
     );
 
     // A subtitle added later is picked up although the video did not change.

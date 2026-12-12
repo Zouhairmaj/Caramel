@@ -195,12 +195,21 @@ mod tests {
 
     use super::*;
 
+    /// The URL derived from `data_dir`, with the platform's path separator
+    /// (`\` on Windows).
+    fn derived_url(data_dir: &str) -> String {
+        format!(
+            "sqlite://{}",
+            Path::new(data_dir).join(DEFAULT_DB_FILENAME).display()
+        )
+    }
+
     #[test]
     fn default_config_values() {
         let cfg = CaramelConfig::default();
         assert_eq!(cfg.listen_addr.to_string(), "0.0.0.0:8096");
         assert_eq!(cfg.data_dir, PathBuf::from("./data"));
-        assert_eq!(cfg.database_url, "sqlite://./data/caramel.db");
+        assert_eq!(cfg.database_url, derived_url("./data"));
         assert_eq!(cfg.log_level, "info");
         assert_eq!(cfg.log_file, None);
         assert_eq!(cfg.log_max_size_mb, DEFAULT_LOG_MAX_SIZE_MB);
@@ -215,7 +224,7 @@ mod tests {
         assert_eq!(cfg.data_dir, library);
         assert_eq!(
             cfg.database_url,
-            "sqlite:///Users/a/Library/Application Support/Caramel/caramel.db"
+            derived_url("/Users/a/Library/Application Support/Caramel")
         );
 
         // An explicit `./data` is kept, even though it equals the plain default.
@@ -224,7 +233,7 @@ mod tests {
             CaramelConfig::load_with_base(None, Some(library.clone()), |k| env.get(k).cloned())
                 .expect("load");
         assert_eq!(cfg.data_dir, PathBuf::from("./data"));
-        assert_eq!(cfg.database_url, "sqlite://./data/caramel.db");
+        assert_eq!(cfg.database_url, derived_url("./data"));
 
         // Same for an explicit database URL equal to the plain default.
         let env = HashMap::from([(
@@ -286,7 +295,7 @@ log_level = "debug"
 
         assert_eq!(cfg.listen_addr.to_string(), "0.0.0.0:8080");
         assert_eq!(cfg.data_dir, PathBuf::from("/var/lib/caramel"));
-        assert_eq!(cfg.database_url, "sqlite:///var/lib/caramel/caramel.db");
+        assert_eq!(cfg.database_url, derived_url("/var/lib/caramel"));
         assert_eq!(cfg.log_level, "warn");
     }
 

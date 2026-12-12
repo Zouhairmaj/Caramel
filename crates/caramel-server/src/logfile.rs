@@ -424,27 +424,25 @@ mod tests {
 
     #[test]
     fn failed_restore_stops_rotation_and_keeps_writing() {
-        fn remove_dir_then_fail(path: &Path) -> io::Result<File> {
-            // Make the restoring rename fail: its target directory disappears.
-            let dir = path.parent().expect("parent");
-            let moved = dir.with_extension("moved");
-            std::fs::rename(dir, &moved)?;
+        fn block_live_path_then_fail(path: &Path) -> io::Result<File> {
+            // Make the restoring rename fail: a directory now sits at the live path.
+            // (Renaming the log directory instead does not work on Windows, which
+            // refuses to rename a directory while a file inside it is open.)
+            std::fs::create_dir(path)?;
             Err(io::Error::other("injected reopen failure"))
         }
 
-        let root = tempfile::tempdir().expect("tempdir");
-        let dir = root.path().join("logs");
-        std::fs::create_dir(&dir).expect("mkdir");
-        let path = dir.join("caramel.log");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("caramel.log");
         let mut log = RotatingFile::open(&path, 10, 2).expect("open");
-        log.reopen = remove_dir_then_fail;
+        log.reopen = block_live_path_then_fail;
         log.write_record(b"first 1234\n").expect("write");
         log.write_record(b"second 123\n").expect("write");
         assert!(log.rotation_disabled);
 
         // No more rotation: later records keep going to the same handle (now `.1`).
         log.write_record(b"third 1234\n").expect("write");
-        let handle_file = root.path().join("logs.moved").join("caramel.log.1");
+        let handle_file = dir.path().join("caramel.log.1");
         let content = read(&handle_file);
         assert!(content.starts_with("first 1234\n"), "{content}");
         assert!(

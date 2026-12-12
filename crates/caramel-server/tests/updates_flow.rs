@@ -285,9 +285,13 @@ async fn check_offers_the_newer_mac_release_from_github() {
     let download = found.download.expect("the Mac zip can be installed");
     assert_eq!(download.zip_name, zip);
     assert_eq!(download.zip_size, 1234);
+    // caramel.video answered 404 (no route), so GitHub was asked directly.
     assert_eq!(
-        github.seen(),
-        ["api.github.com /repos/Zouhairmaj/caramel/releases?per_page=30"]
+        seen_without_daily(&github),
+        [
+            format!("caramel.video {}", proxy_path(Target::MacApp)),
+            "api.github.com /repos/Zouhairmaj/caramel/releases?per_page=30".to_owned(),
+        ]
     );
 
     // The next step takes exactly what the check found: the signed zip is downloaded.
@@ -305,6 +309,85 @@ async fn check_offers_the_newer_mac_release_from_github() {
     .await
     .expect("download of the release the check found");
     assert_eq!(std::fs::read(path).expect("read zip"), b"the new app");
+}
+
+/// Path of the releases list on caramel.video for this test build, without `?daily=1`.
+fn proxy_path(target: Target) -> String {
+    let url = updates::proxy_url(target, env!("CARGO_PKG_VERSION"));
+    url.trim_start_matches("https://caramel.video").to_owned()
+}
+
+/// Serve `reply` on caramel.video's path, with and without `?daily=1`: tests run in
+/// parallel and share the "already counted today" state.
+fn route_proxy(github: &FakeGithub, target: Target, reply: &Reply) {
+    let path = proxy_path(target);
+    github.route(&format!("{path}?daily=1"), reply.clone());
+    github.route(&path, reply.clone());
+}
+
+/// Requests seen, with the `?daily=1` flag dropped (it depends on other tests).
+fn seen_without_daily(github: &FakeGithub) -> Vec<String> {
+    github
+        .seen()
+        .into_iter()
+        .map(|line| line.replace("?daily=1", ""))
+        .collect()
+}
+
+#[tokio::test]
+async fn check_asks_caramel_video_first_and_stops_there_when_it_answers() {
+    let github = FakeGithub::start().await;
+    let releases = serde_json::json!([{
+        "tag_name": "v99.0.0",
+        "html_url": "https://github.com/Zouhairmaj/caramel/releases/tag/v99.0.0",
+        "assets": [],
+    }]);
+    route_proxy(
+        &github,
+        Target::Notify,
+        &Reply::Body(200, releases.to_string().into_bytes()),
+    );
+
+    let found = updates::check(&github.client(), Target::Notify, false)
+        .await
+        .expect("check succeeds")
+        .expect("an update is offered");
+
+    assert_eq!(found.version, VERSION);
+    assert_eq!(
+        seen_without_daily(&github),
+        [format!("caramel.video {}", proxy_path(Target::Notify))]
+    );
+    // When this check took the daily flag and the site answered, the flag stays taken: the
+    // next check no longer says `daily=1`. (Tests run in parallel: another one may hold the
+    // flag, and a check only gives back a flag it took itself, so this cannot race.)
+    if github.seen().iter().any(|line| line.ends_with("?daily=1")) {
+        assert!(!updates::first_check_today());
+    }
+}
+
+#[tokio::test]
+async fn check_from_caramel_video_never_opens_a_page_outside_github() {
+    let github = FakeGithub::start().await;
+    let releases = serde_json::json!([{
+        "tag_name": "v99.0.0",
+        "html_url": "https://caramel.video/elsewhere",
+        "assets": [],
+    }]);
+    route_proxy(
+        &github,
+        Target::Notify,
+        &Reply::Body(200, releases.to_string().into_bytes()),
+    );
+
+    let found = updates::check(&github.client(), Target::Notify, false)
+        .await
+        .expect("check succeeds")
+        .expect("an update is offered");
+
+    // The site's page address is replaced by GitHub's releases page.
+    assert_eq!(found.notes_url, updates::RELEASES_PAGE);
+    assert_eq!(found.download, None);
 }
 
 #[tokio::test]

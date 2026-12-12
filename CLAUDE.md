@@ -90,6 +90,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
     | Anything touching accounts, sign-in, passwords, sessions or tokens, file paths, or access from the Internet | `security-audit` (focused review of the change, not a full audit) |
     | Editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill | `writing-for-agents` |
     | Before opening a PR or saying the work is done | `verification-before-completion` |
+    | Before opening a PR that changes Rust code (`.rs` files): review its Rust diff | `rust-review` |
     | Writing a PR body | `pr` |
     | Handling CodeRabbit or review comments | `receiving-code-review` |
     | Before every merge into `alpha` (the local `Relu: <sha>` review) | `spec-standards-review` |
