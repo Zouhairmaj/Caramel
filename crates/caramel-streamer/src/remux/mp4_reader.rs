@@ -644,6 +644,7 @@ fn parse_trak(
         header_strip_bytes: Vec::new(),
         zlib_compressed: false,
         dv_config: None,
+        codec_delay_ns: 0,
     };
     parse_sample_entry(&entry.0, entry.1, &mut track);
 

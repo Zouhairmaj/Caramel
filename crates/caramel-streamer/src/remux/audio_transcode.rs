@@ -59,6 +59,10 @@ const AAC_WARMUP_FRAMES: u64 = 2;
 const OPUS_FRAME_NS: u64 = 20_000_000;
 /// Extra source audio read before the warm-up (decoder overlap + Matroska jitter), in ms.
 pub const READ_MARGIN_MS: u64 = 100;
+/// Longest `CodecDelay` taken from a file (80 ms); real encoders prime with 5 to 45 ms. The
+/// delay moves the audio earlier, so a segment needs that much audio past its end: it must stay
+/// under [`READ_MARGIN_MS`].
+const MAX_CODEC_DELAY_NS: u64 = 80_000_000;
 /// Encoder complexity: 8 to 10 are within noise of each other; 5 saves CPU on small NAS CPUs.
 const OPUS_COMPLEXITY: i32 = 5;
 /// FLAC compression level for on-the-fly streaming (fast on NAS ARM CPUs, solid lossless ratio).
@@ -599,6 +603,11 @@ pub struct AudioSourceConfig {
     /// to half a millisecond off and click against its neighbour. With an origin, each frame's
     /// position is snapped to the exact frame grid that starts there.
     pub timeline_origin_ns: Option<u64>,
+    /// Matroska `CodecDelay` of the track, in nanoseconds: the encoder's priming samples at
+    /// the start of the decoded audio (256 for AC-3 / E-AC-3, 1024 for AAC, Opus's pre-skip).
+    /// Every frame plays this much before its timestamp, and the audio that falls before 0 is
+    /// dropped, or the converted sound would lag the picture by as much (CAR-285).
+    pub codec_delay_ns: u64,
 }
 
 /// Multi-codec pure-Rust audio decoder backend (`CAR-89`).
@@ -1537,6 +1546,20 @@ pub fn transcode_segment_with_codec(
         let drop = (early as usize).saturating_mul(ch).min(raw_pcm.len());
         raw_pcm.drain(..drop);
     }
+    if source.codec_delay_ns > 0 {
+        // The delay comes from the file: real encoders prime with a few thousand samples.
+        let delay_ns = source.codec_delay_ns.min(MAX_CODEC_DELAY_NS);
+        let delay = delay_ns.saturating_mul(u64::from(active_sr)) / 1_000_000_000;
+        if delay > raw_start {
+            // The start of the track: the priming samples play before 0.
+            let drop = usize::try_from(delay - raw_start)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(ch)
+                .min(raw_pcm.len());
+            raw_pcm.drain(..drop);
+        }
+        raw_start = raw_start.saturating_sub(delay);
+    }
     let (mut pcm, pcm_start) = if active_sr == OPUS_SAMPLE_RATE {
         (raw_pcm, raw_start)
     } else {
@@ -2119,6 +2142,7 @@ mod tests {
             channels: 2,
             bit_depth: Some(16),
             timeline_origin_ns: None,
+            codec_delay_ns: 0,
         };
         (frames, source)
     }
@@ -2219,6 +2243,7 @@ mod tests {
             channels: 2,
             bit_depth: Some(16),
             timeline_origin_ns: None,
+            codec_delay_ns: 0,
         };
         let out = transcode_segment(&frames, 2, &source, &OpusLayout::stereo(), 0, 200, true)
             .expect("PCM 44.1 kHz Night Mode transcode must succeed");
@@ -2265,6 +2290,7 @@ mod tests {
             channels: 1,
             bit_depth: Some(16),
             timeline_origin_ns: None,
+            codec_delay_ns: 0,
         };
         let mono_out = transcode_segment(
             &mono_frames,
@@ -2313,6 +2339,7 @@ mod tests {
             channels: 6,
             bit_depth: None,
             timeline_origin_ns: None,
+            codec_delay_ns: 0,
         };
         let out = transcode_segment(&frames, 2, &source, &OpusLayout::stereo(), 0, 160, true)
             .expect("Opus 5.1 Night Mode transcode must succeed");
