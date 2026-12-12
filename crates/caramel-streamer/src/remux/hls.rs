@@ -1021,11 +1021,13 @@ impl HlsSession {
     }
 }
 
+fn cancelled_error() -> CaramelError {
+    CaramelError::Internal(crate::remux::video_transcode::CANCELLED.into())
+}
+
 fn check_cancelled(cancel: &AtomicBool) -> CaramelResult<()> {
     if cancel.load(Ordering::Relaxed) {
-        Err(CaramelError::Internal(
-            crate::remux::video_transcode::CANCELLED.into(),
-        ))
+        Err(cancelled_error())
     } else {
         Ok(())
     }
@@ -1441,11 +1443,7 @@ async fn run_segment_job(
     let turn = if session.transcodes_video() {
         tokio::select! {
             turn = transcode_turn() => Some(turn),
-            () = cancelled.notified() => {
-                return Err(CaramelError::Internal(
-                    crate::remux::video_transcode::CANCELLED.into(),
-                ));
-            }
+            () = cancelled.notified() => return Err(cancelled_error()),
         }
     } else {
         None

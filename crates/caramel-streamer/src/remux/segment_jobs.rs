@@ -8,6 +8,11 @@
 //! [`SegmentJobs`] makes a repeated request join the work already running, keeps the last
 //! finished segments for a short while so a late retry is answered at once, and stops the
 //! work once nobody has waited for it for [`ABANDON_GRACE`].
+//!
+//! Limit: the work checks its stop flag between steps (before the audio conversion, before
+//! the segment is built) and at each picture of a video conversion, not inside the audio
+//! conversion. A request arriving just after a stop starts a new copy while the stopped one
+//! finishes its current step.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -37,6 +42,8 @@ type SharedResult = Result<Bytes, SharedError>;
 enum SharedError {
     NotFound(String),
     Validation(String),
+    Conflict(String),
+    Auth(String),
     Other(String),
 }
 
@@ -45,6 +52,8 @@ impl SharedError {
         match err {
             CaramelError::NotFound(msg) => Self::NotFound(msg.clone()),
             CaramelError::Validation(msg) => Self::Validation(msg.clone()),
+            CaramelError::Conflict(msg) => Self::Conflict(msg.clone()),
+            CaramelError::Auth(msg) => Self::Auth(msg.clone()),
             CaramelError::Internal(msg) => Self::Other(msg.clone()),
             other => Self::Other(other.to_string()),
         }
@@ -54,6 +63,8 @@ impl SharedError {
         match self {
             Self::NotFound(msg) => CaramelError::NotFound(msg),
             Self::Validation(msg) => CaramelError::Validation(msg),
+            Self::Conflict(msg) => CaramelError::Conflict(msg),
+            Self::Auth(msg) => CaramelError::Auth(msg),
             Self::Other(msg) => CaramelError::Internal(msg),
         }
     }
@@ -64,6 +75,9 @@ struct Job {
     id: u64,
     /// Requests waiting for this job right now. Changed only under the [`State`] lock.
     waiters: usize,
+    /// Counts the times `waiters` fell to 0, so that only the check started by the last
+    /// request to leave can stop the job.
+    left: u64,
     /// Read by the blocking work, which stops at its next check once it is set.
     cancel: Arc<AtomicBool>,
     /// Wakes a job still waiting for its turn when it is cancelled.
@@ -154,6 +168,7 @@ impl SegmentJobs {
                     Job {
                         id,
                         waiters: 1,
+                        left: 0,
                         cancel,
                         cancelled,
                         result: receiver,
@@ -241,26 +256,29 @@ impl SegmentJobs {
         if job.waiters > 0 {
             return;
         }
+        job.left += 1;
+        let left = job.left;
         drop(state);
         let jobs = self.clone();
         let check = async move {
             tokio::time::sleep(ABANDON_GRACE).await;
-            jobs.cancel_if_abandoned(index, id);
+            jobs.cancel_if_abandoned(index, id, left);
         };
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(check);
             }
-            Err(_) => self.cancel_if_abandoned(index, id),
+            Err(_) => self.cancel_if_abandoned(index, id, left),
         }
     }
 
-    fn cancel_if_abandoned(&self, index: u32, id: u64) {
+    /// Stops job `id` if nobody joined it since its `left`-th time without waiters.
+    fn cancel_if_abandoned(&self, index: u32, id: u64, left: u64) {
         let mut state = lock(&self.state);
         if state
             .running
             .get(&index)
-            .is_some_and(|job| job.id == id && job.waiters == 0)
+            .is_some_and(|job| job.id == id && job.waiters == 0 && job.left == left)
             && let Some(job) = state.running.remove(&index)
         {
             job.cancel.store(true, Ordering::Relaxed);
@@ -268,8 +286,9 @@ impl SegmentJobs {
         }
     }
 
-    /// Segments being prepared right now (for tests and logs).
-    pub fn running(&self) -> usize {
+    /// Segments being prepared right now.
+    #[cfg(test)]
+    fn running(&self) -> usize {
         lock(&self.state).running.len()
     }
 }
@@ -428,6 +447,39 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(jobs.running(), 0);
         assert!(stopped.load(Ordering::SeqCst), "the work saw its stop flag");
+    }
+
+    /// The grace counts from the last request that left, not the first.
+    #[tokio::test(start_paused = true)]
+    async fn the_grace_restarts_when_a_retry_leaves_too() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let ask = || {
+            let jobs = jobs.clone();
+            let work = slow_work(&runs, &release, &stopped);
+            tokio::spawn(async move { jobs.get(4, work).await })
+        };
+
+        let first = ask();
+        tokio::task::yield_now().await;
+        first.abort();
+        let _ = first.await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let retry = ask();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        retry.abort();
+        let _ = retry.await;
+
+        // 3.5 s after the first left, 1.5 s after the retry left: still running.
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(jobs.running(), 1);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(jobs.running(), 0);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(start_paused = true)]
