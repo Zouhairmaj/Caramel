@@ -241,3 +241,41 @@ fn truehd_71_channels_are_put_in_wav_order() {
     let labels = [L::L, L::R, L::C, L::LFE, L::Ls, L::Rs, L::Tfl, L::Tfr];
     assert_eq!(truehd_wav_order(&labels), None);
 }
+
+#[test]
+fn a_51_truehd_stream_the_container_calls_71_still_plays_its_51() {
+    // Raw TrueHD 5.1 from ffmpeg (test-only tool), decoded as if Matroska said 8 channels:
+    // the stream has no 8-channel presentation, so its 6-channel one must come out, not silence.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let raw = dir.path().join("51.thd");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("sine=frequency=440:sample_rate=48000:duration=1")
+        .args(["-af", "pan=5.1(side)|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0"])
+        .args(["-c:a", "truehd", "-strict", "-2", "-f", "truehd"])
+        .arg(&raw)
+        .status()
+        .expect("ffmpeg must be installed for tests");
+    assert!(status.success());
+    let bytes = std::fs::read(&raw).expect("read raw TrueHD");
+    let mut backend = TrueHdBackend::new(8).expect("decoder");
+    let (mut frames, mut energy) = (0usize, 0.0_f64);
+    for chunk in bytes.chunks(4096) {
+        if let Some((chans, layout, rate)) = backend.decode(chunk) {
+            assert_eq!(chans.len(), 6, "5.1 planes");
+            assert_eq!((layout.acmod, layout.lfeon, rate), (7, true, 48_000));
+            frames += chans[0].len();
+            energy += chans[0].iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
+        }
+    }
+    assert!(frames > 40_000, "decoded {frames} frames of 48,000");
+    assert!(energy > 1.0, "the 5.1 presentation came out silent");
+}

@@ -280,10 +280,15 @@ fn push_interleaved(
                     out.push(chans[idx][i]);
                 }
             }
-            // 5.1 inside a 7.1 output (a 5.1 trailer before a 7.1 film): surrounds on the sides.
+            // 5.1 or 5.0 inside a 7.1 output (a trailer before a 7.1 film): surrounds on the
+            // sides, silent backs (and LFE).
             (8, (7, true, 6)) => {
                 let s = |idx: usize| chans[idx][i];
                 out.extend_from_slice(&[s(0), s(2), s(1), s(4), s(5), 0.0, 0.0, s(3)]);
+            }
+            (8, (7, false, 5)) => {
+                let s = |idx: usize| chans[idx][i];
+                out.extend_from_slice(&[s(0), s(2), s(1), s(3), s(4), 0.0, 0.0, 0.0]);
             }
             // WAV L R C LFE Ls Rs → Vorbis L C R Ls Rs LFE
             (6, (7, true, 6)) => {
@@ -343,10 +348,14 @@ fn push_interleaved_wav(
                     out.push(chan[i]);
                 }
             }
-            // 5.1 inside a 7.1 output: surrounds on the sides, silent backs.
+            // 5.1 or 5.0 inside a 7.1 output: surrounds on the sides, silent backs (and LFE).
             (8, (7, true, 6)) => {
                 let s = |idx: usize| chans[idx][i];
                 out.extend_from_slice(&[s(0), s(1), s(2), s(3), 0.0, 0.0, s(4), s(5)]);
+            }
+            (8, (7, false, 5)) => {
+                let s = |idx: usize| chans[idx][i];
+                out.extend_from_slice(&[s(0), s(1), s(2), 0.0, 0.0, 0.0, s(3), s(4)]);
             }
             // WAV L R C LFE Ls Rs
             (6, (7, true, 6)) => {
@@ -967,7 +976,6 @@ fn dts_wav_order(amode: u8, lfe: bool) -> Option<(Vec<usize>, SourceLayout)> {
 /// warm-up audio.
 struct TrueHdBackend {
     decoder: truehd::process::stream::StreamDecoder,
-    presentation: usize,
 }
 
 impl TrueHdBackend {
@@ -979,10 +987,7 @@ impl TrueHdBackend {
         };
         let decoder = truehd::process::stream::StreamDecoder::for_presentation(presentation)
             .map_err(|err| CaramelError::Internal(format!("TrueHD decoder setup failed: {err}")))?;
-        Ok(Self {
-            decoder,
-            presentation,
-        })
+        Ok(Self { decoder })
     }
 
     fn decode(&mut self, packet: &[u8]) -> Option<(Vec<Vec<f32>>, SourceLayout, u32)> {
@@ -998,7 +1003,10 @@ impl TrueHdBackend {
         let mut labels = Vec::new();
         let mut sample_rate = 0;
         for frame in &frames {
-            let Some(presentation) = frame.presentations.get(self.presentation) else {
+            // Only one presentation is asked for. A stream that lacks it decodes its highest
+            // one instead, in that one's own slot (a 5.1 stream the container calls 7.1):
+            // take whichever came out, not the slot that was asked for.
+            let Some(presentation) = frame.presentations.iter().last() else {
                 continue;
             };
             let decoded = presentation.decoded;
