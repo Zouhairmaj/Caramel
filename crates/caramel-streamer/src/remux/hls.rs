@@ -507,10 +507,12 @@ impl HlsSession {
         }
         let allow_audio_transcode = night_mode || audio_output_codec != AudioOutputCodec::Opus;
         let mut audio_bit_depth: Option<u16> = None;
+        let mut audio_codec_delay_ns = 0u64;
         if let Some(audio) =
             index.audio_track(audio_track, dts_core_passthrough, allow_audio_transcode)
         {
             audio_bit_depth = audio.bit_depth;
+            audio_codec_delay_ns = audio.codec_delay_ns;
             tracks.push(Fmp4TrackConfig::from_mkv_track_with_transcode(
                 audio,
                 next_track_id,
@@ -567,6 +569,7 @@ impl HlsSession {
                         channels: ac3.channels,
                         bit_depth: audio_bit_depth,
                         timeline_origin_ns: None,
+                        codec_delay_ns: audio_codec_delay_ns,
                     };
                     let layout = if night_mode {
                         OpusLayout::stereo()
@@ -609,6 +612,7 @@ impl HlsSession {
                         channels: audio.channels,
                         bit_depth: audio_bit_depth,
                         timeline_origin_ns: probe_first_frame_pts(path, &index, &segments, audio),
+                        codec_delay_ns: audio_codec_delay_ns,
                     };
                     let layout = if night_mode {
                         OpusLayout::stereo()
@@ -647,6 +651,7 @@ impl HlsSession {
                         channels: audio.channels,
                         bit_depth: audio_bit_depth,
                         timeline_origin_ns: None,
+                        codec_delay_ns: audio_codec_delay_ns,
                     };
                     let layout = if night_mode {
                         OpusLayout::stereo()
