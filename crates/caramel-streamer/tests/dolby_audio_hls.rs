@@ -114,9 +114,20 @@ fn assert_decodes_cleanly(path: &Path) {
 }
 
 /// Decodes the first audio stream of `path` to interleaved f32 at 48 kHz, 5.1 (side).
+///
+/// The encoder's priming samples are kept, as FFmpeg 6 does (CAR-247): newer FFmpeg (9.x)
+/// drops them by default (`initial_padding`, 256 samples for AC-3/E-AC-3, and the MP4 edit
+/// list), which would shift the reference by ~5 ms against Caramel's output and make every
+/// window of these sine tones look wrong. Caramel keeping those 5 ms is tracked apart.
 fn decode_pcm(path: &Path) -> Vec<f32> {
     let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        .args(["-v", "error", "-flags2", "+skip_manual"])
+        .args(if path.extension().is_some_and(|e| e == "mp4") {
+            &["-ignore_editlist", "1"][..]
+        } else {
+            &[][..]
+        })
+        .arg("-i")
         .arg(path)
         .args([
             "-map", "0:a:0", "-ac", "6", "-ar", "48000", "-f", "f32le", "-",
@@ -350,8 +361,7 @@ fn mp4_eac3_converts_to_seamless_opus_51() {
 }
 
 #[test]
-fn diag_ac3_51_converts_to_seamless_opus_51() {
-    // TEMP DIAG (CAR-247)
+fn ac3_51_converts_to_seamless_opus_51() {
     let dir = tempdir().unwrap();
     let mkv = dir.path().join("ac3.mkv");
     generate_dolby_mkv(&mkv, "ac3", "448k", 10);
@@ -451,111 +461,6 @@ fn assert_seamless_opus_51(source: &Path, dir: &Path) {
         pos += window;
     }
     eprintln!("worst window SNR: {worst:.1} dB");
-    // TEMP DIAG (CAR-247): per channel worst SNR, window time, inverted SNR, lag search.
-    {
-        let v = Command::new("ffmpeg").arg("-version").output().unwrap();
-        eprintln!(
-            "DIAG {}",
-            String::from_utf8_lossy(&v.stdout)
-                .lines()
-                .next()
-                .unwrap_or("")
-        );
-        eprintln!("DIAG ref_len {ref_len} conv_len {conv_len}");
-        for f in [source, out.as_path()] {
-            let o = Command::new("ffprobe")
-                .args(["-v", "error", "-select_streams", "a:0", "-show_entries",
-                    "stream=codec_name,start_time,start_pts,time_base,duration_ts,initial_padding,sample_rate:stream_side_data:packet=pts,dts,duration,flags,side_data_list",
-                    "-read_intervals", "%+#3", "-of", "compact"])
-                .arg(f)
-                .output()
-                .unwrap();
-            eprintln!(
-                "DIAG probe {}:\n{}",
-                f.display(),
-                String::from_utf8_lossy(&o.stdout)
-            );
-        }
-        // Global lag over all full-range channels together (tones differ, so it is unique).
-        let mut best = (f64::INFINITY, 0i64);
-        for lag in -4000i64..=4000 {
-            let mut err = 0f64;
-            let mut sig = 0f64;
-            let mut n = start;
-            while n < end {
-                let m = n as i64 + lag;
-                if m >= 0 && (m as usize) < conv_len {
-                    for c in [0usize, 1, 2, 4, 5] {
-                        let a = f64::from(reference[n * ch + c]);
-                        let b = f64::from(converted[m as usize * ch + c]);
-                        sig += a * a;
-                        err += (a - b) * (a - b);
-                    }
-                }
-                n += 7;
-            }
-            let e = err / sig.max(1e-12);
-            if e < best.0 {
-                best = (e, lag);
-            }
-        }
-        eprintln!(
-            "DIAG global lag {} samples (converted later by that), snr {:.1} dB",
-            best.1,
-            -10.0 * best.0.max(1e-12).log10()
-        );
-        for c in 0..6usize {
-            let mut w = (f64::INFINITY, 0usize, 0f64, 0usize);
-            let mut bad = 0;
-            let mut p = start;
-            while p + window <= end {
-                let (mut sig, mut err, mut inv) = (0f64, 0f64, 0f64);
-                for n in p..p + window {
-                    let a = f64::from(reference[n * ch + c]);
-                    let b = f64::from(converted[n * ch + c]);
-                    sig += a * a;
-                    err += (a - b) * (a - b);
-                    inv += (a + b) * (a + b);
-                }
-                let snr = 10.0 * (sig / err.max(1e-12)).log10();
-                if snr <= 12.0 {
-                    bad += 1;
-                }
-                if snr < w.0 {
-                    w = (snr, p, 10.0 * (sig / inv.max(1e-12)).log10(), 0);
-                }
-                p += window;
-            }
-            // Best lag (in samples) around the worst window, against the source channel.
-            let mut best = (f64::INFINITY, 0i64);
-            for lag in -2000i64..=2000 {
-                let mut err = 0f64;
-                let mut sig = 0f64;
-                for n in w.1..w.1 + window {
-                    let m = n as i64 + lag;
-                    if m < 0 || m as usize >= conv_len {
-                        continue;
-                    }
-                    let a = f64::from(reference[n * ch + c]);
-                    let b = f64::from(converted[m as usize * ch + c]);
-                    sig += a * a;
-                    err += (a - b) * (a - b);
-                }
-                let e = err / sig.max(1e-12);
-                if e < best.0 {
-                    best = (e, lag);
-                }
-            }
-            eprintln!(
-                "DIAG ch{c} worst {:.1} dB at {:.3}s, inverted {:.1} dB, bad windows {bad}, best lag {} (snr {:.1} dB)",
-                w.0,
-                w.1 as f64 / 48000.0,
-                w.2,
-                best.1,
-                -10.0 * best.0.max(1e-12).log10()
-            );
-        }
-    }
     assert!(
         worst > 12.0,
         "a 20 ms window lost the source signal (worst SNR {worst:.1} dB): gap, click or swapped channel"
