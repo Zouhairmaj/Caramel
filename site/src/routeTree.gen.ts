@@ -34,6 +34,7 @@ import { Route as DocsPlayersFindroidRouteImport } from './routes/docs_.players_
 import { Route as DocsPlayersInfuseRouteImport } from './routes/docs_.players_.infuse'
 import { Route as DocsPlayersKodiRouteImport } from './routes/docs_.players_.kodi'
 import { Route as DocsPlayersLgRouteImport } from './routes/docs_.players_.lg'
+import { Route as DocsPlayersSamsungRouteImport } from './routes/docs_.players_.samsung'
 import { Route as DocsPlayersStreamyfinRouteImport } from './routes/docs_.players_.streamyfin'
 import { Route as DocsPlayersSwiftfinRouteImport } from './routes/docs_.players_.swiftfin'
 import { Route as DocsPlayersWholphinRouteImport } from './routes/docs_.players_.wholphin'
@@ -163,6 +164,11 @@ const DocsPlayersLgRoute = DocsPlayersLgRouteImport.update({
   path: '/docs/players/lg',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsPlayersSamsungRoute = DocsPlayersSamsungRouteImport.update({
+  id: '/docs_/players_/samsung',
+  path: '/docs/players/samsung',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DocsPlayersStreamyfinRoute = DocsPlayersStreamyfinRouteImport.update({
   id: '/docs_/players_/streamyfin',
   path: '/docs/players/streamyfin',
@@ -205,6 +211,7 @@ export interface FileRoutesByFullPath {
   '/docs/players/infuse': typeof DocsPlayersInfuseRoute
   '/docs/players/kodi': typeof DocsPlayersKodiRoute
   '/docs/players/lg': typeof DocsPlayersLgRoute
+  '/docs/players/samsung': typeof DocsPlayersSamsungRoute
   '/docs/players/streamyfin': typeof DocsPlayersStreamyfinRoute
   '/docs/players/swiftfin': typeof DocsPlayersSwiftfinRoute
   '/docs/players/wholphin': typeof DocsPlayersWholphinRoute
@@ -235,6 +242,7 @@ export interface FileRoutesByTo {
   '/docs/players/infuse': typeof DocsPlayersInfuseRoute
   '/docs/players/kodi': typeof DocsPlayersKodiRoute
   '/docs/players/lg': typeof DocsPlayersLgRoute
+  '/docs/players/samsung': typeof DocsPlayersSamsungRoute
   '/docs/players/streamyfin': typeof DocsPlayersStreamyfinRoute
   '/docs/players/swiftfin': typeof DocsPlayersSwiftfinRoute
   '/docs/players/wholphin': typeof DocsPlayersWholphinRoute
@@ -266,6 +274,7 @@ export interface FileRoutesById {
   '/docs_/players_/infuse': typeof DocsPlayersInfuseRoute
   '/docs_/players_/kodi': typeof DocsPlayersKodiRoute
   '/docs_/players_/lg': typeof DocsPlayersLgRoute
+  '/docs_/players_/samsung': typeof DocsPlayersSamsungRoute
   '/docs_/players_/streamyfin': typeof DocsPlayersStreamyfinRoute
   '/docs_/players_/swiftfin': typeof DocsPlayersSwiftfinRoute
   '/docs_/players_/wholphin': typeof DocsPlayersWholphinRoute
@@ -298,6 +307,7 @@ export interface FileRouteTypes {
     | '/docs/players/infuse'
     | '/docs/players/kodi'
     | '/docs/players/lg'
+    | '/docs/players/samsung'
     | '/docs/players/streamyfin'
     | '/docs/players/swiftfin'
     | '/docs/players/wholphin'
@@ -328,6 +338,7 @@ export interface FileRouteTypes {
     | '/docs/players/infuse'
     | '/docs/players/kodi'
     | '/docs/players/lg'
+    | '/docs/players/samsung'
     | '/docs/players/streamyfin'
     | '/docs/players/swiftfin'
     | '/docs/players/wholphin'
@@ -358,6 +369,7 @@ export interface FileRouteTypes {
     | '/docs_/players_/infuse'
     | '/docs_/players_/kodi'
     | '/docs_/players_/lg'
+    | '/docs_/players_/samsung'
     | '/docs_/players_/streamyfin'
     | '/docs_/players_/swiftfin'
     | '/docs_/players_/wholphin'
@@ -389,6 +401,7 @@ export interface RootRouteChildren {
   DocsPlayersInfuseRoute: typeof DocsPlayersInfuseRoute
   DocsPlayersKodiRoute: typeof DocsPlayersKodiRoute
   DocsPlayersLgRoute: typeof DocsPlayersLgRoute
+  DocsPlayersSamsungRoute: typeof DocsPlayersSamsungRoute
   DocsPlayersStreamyfinRoute: typeof DocsPlayersStreamyfinRoute
   DocsPlayersSwiftfinRoute: typeof DocsPlayersSwiftfinRoute
   DocsPlayersWholphinRoute: typeof DocsPlayersWholphinRoute
@@ -571,6 +584,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DocsPlayersLgRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs_/players_/samsung': {
+      id: '/docs_/players_/samsung'
+      path: '/docs/players/samsung'
+      fullPath: '/docs/players/samsung'
+      preLoaderRoute: typeof DocsPlayersSamsungRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/docs_/players_/streamyfin': {
       id: '/docs_/players_/streamyfin'
       path: '/docs/players/streamyfin'
@@ -621,6 +641,7 @@ const rootRouteChildren: RootRouteChildren = {
   DocsPlayersInfuseRoute: DocsPlayersInfuseRoute,
   DocsPlayersKodiRoute: DocsPlayersKodiRoute,
   DocsPlayersLgRoute: DocsPlayersLgRoute,
+  DocsPlayersSamsungRoute: DocsPlayersSamsungRoute,
   DocsPlayersStreamyfinRoute: DocsPlayersStreamyfinRoute,
   DocsPlayersSwiftfinRoute: DocsPlayersSwiftfinRoute,
   DocsPlayersWholphinRoute: DocsPlayersWholphinRoute,

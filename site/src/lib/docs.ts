@@ -210,6 +210,14 @@ export const DOCS: DocSection[] = [
           "Play your Caramel library in Kodi with the Jellyfin for Kodi or JellyCon add-on. Setup steps and what does not work yet.",
       },
       {
+        path: "/docs/players/samsung",
+        parent: "/docs/players",
+        nav: "Samsung TVs",
+        title: "Caramel on Samsung TVs (Tizen): what we know · Caramel docs",
+        description:
+          "The Jellyfin app for Samsung Tizen TVs has not been tried with Caramel yet. What we know, and which tested apps to use on your TV today.",
+      },
+      {
         path: "/docs/players/lg",
         parent: "/docs/players",
         nav: "LG TVs",

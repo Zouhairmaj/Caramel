@@ -17,15 +17,16 @@ import { ISSUES_URL, SITE_URL } from "../../lib/site";
 //   Quick Connect, also in the account menu (routes/quick_connect.rs, CAR-228).
 // - Chapters and trickplay thumbnails are sent in the Jellyfin item
 //   (jellyfin/trickplay.rs, CAR-226), checked against Jellyfin 12.4 in CI.
-//   Not tried in each app on a device.
+//   Not tested in each app on a device.
 // - Ports: 8096 on a Mac, 8098 on a Synology NAS (packaging/synology/build-spk.sh).
 
-export type PlayerStatus = "Tested" | "Built in" | "Should work" | "Doesn't work";
+export type PlayerStatus = "Tested" | "Built in" | "Should work" | "Not tested" | "Doesn't work";
 
 const PILL: Record<PlayerStatus, string> = {
   Tested: "bg-[#e7f3eb] text-ok",
   "Built in": "bg-[#e7f3eb] text-ok",
   "Should work": "bg-pill text-tab",
+  "Not tested": "bg-pill text-tab",
   "Doesn't work": "bg-[#fce6e3] text-[#b3261e]",
 };
 
