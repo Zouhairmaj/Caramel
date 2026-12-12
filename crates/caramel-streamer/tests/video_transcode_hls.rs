@@ -456,10 +456,10 @@ async fn dropped_segment_requests_leave_the_transcode_queue() {
         assert!(request.await.unwrap_err().is_cancelled());
     }
     // The work they shared waits ABANDON_GRACE for a retry, then leaves the queue before the
-    // turn came: nothing of theirs still holds the session. Left: the test, the kept request
-    // and the work of segment 1.
+    // turn came: nothing of theirs still holds the session. Left: the test and the work of
+    // segment 1 (the kept request handed its reference to that work).
     tokio::time::timeout(ABANDON_GRACE * 4, async {
-        while Arc::strong_count(&session) != 3 {
+        while Arc::strong_count(&session) != 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
