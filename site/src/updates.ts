@@ -99,7 +99,7 @@ export async function handleUpdates(
   if (!fields) {
     return new Response("Not Found", { status: 404 });
   }
-  recordUsage(dataset, "app", { ...fields, daily: url.searchParams.get("daily") === "1" });
+  const daily = url.searchParams.get("daily") === "1";
 
   let upstream: Response;
   try {
@@ -111,12 +111,16 @@ export async function handleUpdates(
       cf: { cacheTtl: 300, cacheEverything: true },
     } as RequestInit);
   } catch {
+    recordUsage(dataset, "app", { ...fields, daily: false });
     return new Response("Bad Gateway", { status: 502 });
   }
   if (!upstream.ok) {
-    // The app then asks GitHub itself.
+    // The app then asks GitHub itself and sends `daily=1` again next time: the
+    // request is counted, the daily flag only once an answer goes back.
+    recordUsage(dataset, "app", { ...fields, daily: false });
     return new Response("Bad Gateway", { status: 502 });
   }
+  recordUsage(dataset, "app", { ...fields, daily });
   const body = await upstream.text();
   return new Response(request.method === "HEAD" ? null : body, {
     headers: {
