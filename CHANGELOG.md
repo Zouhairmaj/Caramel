@@ -3,6 +3,29 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 1 — 2026-12-12 — Dolby Vision that plays on more TVs
+
+The first 0.5 beta: dual-layer Dolby Vision films now play directly on TVs and players that only understand single-layer Dolby Vision, Samsung TVs get HDR10+ from Dolby Vision films, and the audio menu of the web player switches the sound for real.
+
+### New
+
+- Dolby Vision Profile 7 films (dual-layer UHD Blu-ray remuxes, MKV) are now served as Profile 8.1 in Direct Play, at exactly the same size. Seeking, every audio track and every subtitle keep working, and the picture is the same. Players that cannot decode the enhancement layer used to show a purple or green picture, or fall back to SDR. Downloading the film still gives the original file. (#279)
+- Samsung TVs: Dolby Vision films (Profile 7 and 8.1) are converted on the fly to HDR10+, which Samsung TVs read, instead of showing only the plain HDR10 picture. The brightness of each frame comes from the film's Dolby Vision data. (#278)
+
+### Fixed
+
+- Web player: picking another audio track in the Audio menu now switches the sound, from the current position. Before, only the tick moved. The audio language remembered per series now applies in the browser too. (#277)
+
+### Security
+
+- The sign-in limit can no longer grow past its bound when an attempt's own entry has just expired, and when it is full, the wait it announces is long enough for the retry to succeed. (#276)
+- `SECURITY.md` now lists exactly which routes answer before sign-in, and what a signed stream link gives access to. (#276)
+
+### Good to know
+
+- Neither conversion has been tried on a real TV yet: both were checked frame by frame against FFmpeg. Feedback from a Samsung TV or an LG TV with a dual-layer film is welcome.
+- Dolby Vision in MP4 files stays as it is, and a Profile 8.2 or 8.4 film on a Samsung TV only loses its Dolby Vision layer.
+
 ## 0.4.0 — 2026-12-12 — Caramel 0.4: Windows, Linux and Docker, a phone layout, and Jellyfin apps that find Caramel by themselves
 
 The fourth stable version of Caramel. It gathers everything tested in the eight 0.4 betas: Caramel now installs on Windows, Linux and Docker as well as Mac and Synology, the web app has a real phone layout, Jellyfin apps find the server and sign TVs in with a code, and a security pass covers the whole server.
