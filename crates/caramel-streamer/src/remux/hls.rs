@@ -24,6 +24,7 @@ use crate::remux::dolby_vision::{
     parse_hvcc_nal_length_size,
 };
 use crate::remux::dts::{self, DtsConfig};
+use crate::remux::dv_hdr10plus::{DvToHdr10PlusTransform, dv_config_has_hdr10_base};
 use crate::remux::fmp4::{
     DolbyVisionHlsSignal, Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment,
     build_media_segment, dolby_vision_hls_signal,
@@ -256,6 +257,12 @@ pub struct HlsOptions {
     /// cannot read HDR10+). The picture itself is never re-encoded. Ignored for a track that
     /// already carries Dolby Vision or is not HEVC.
     pub hdr10plus_to_dv81: bool,
+    /// When `true`, a Dolby Vision HEVC track whose base layer is HDR10 (profile 7 or 8.1)
+    /// loses its Dolby Vision layer and gets an HDR10+ SEI generated from the Dolby Vision
+    /// Level 1 statistics of every frame (`CAR-91`, Samsung TVs read HDR10+ but not Dolby
+    /// Vision). The picture itself is never re-encoded. Any other Dolby Vision profile is
+    /// only stripped to its base layer; a track without Dolby Vision is left alone.
+    pub dv_to_hdr10plus: bool,
     /// When `true`, allows muxing a DTS / DTS-HD MA / DTS:X track into CMAF/fMP4 (`dtsc`) by
     /// stripping the `EXSS` extension substream on the fly (0 % CPU) to produce standard DTS 5.1
     /// Core frames (`CAR-88`). Defaults to `false` because web browsers cannot decode `dtsc`.
@@ -277,6 +284,7 @@ impl Default for HlsOptions {
             night_mode: false,
             audio_track: None,
             hdr10plus_to_dv81: false,
+            dv_to_hdr10plus: false,
             dts_core_passthrough: false,
             video_transcode: None,
         }
@@ -364,6 +372,10 @@ impl HlsSession {
         let transform: Arc<dyn FrameTransform> = if options.video_transcode.is_some() {
             // A transcoded picture is plain H.264: no Dolby Vision metadata to rewrite.
             Arc::new(IdentityTransform)
+        } else if options.dv_to_hdr10plus
+            && let Some(dv_transform) = dv_to_hdr10plus_setup(&index)
+        {
+            dv_transform
         } else if let Some(cfg) = dv_sanitize {
             let dv_transform = index
                 .primary_video_track()
@@ -1211,6 +1223,26 @@ fn hdr10plus_to_dv_setup(
     let height = u16::try_from(video.height.unwrap_or(0)).unwrap_or(u16::MAX);
     let record = dv_profile_81_config_record(width, height, frames_per_second);
     Some((transform, record))
+}
+
+/// Prepares the Dolby Vision → HDR10+ conversion for the primary video track (`CAR-91`).
+///
+/// `None` (no conversion) unless the track is HEVC with Dolby Vision. A base layer that is not
+/// HDR10 (profile 5, 8.2, 8.4) gets no HDR10+, only the clean strip to its base layer.
+fn dv_to_hdr10plus_setup(index: &SourceIndex) -> Option<Arc<dyn FrameTransform>> {
+    let video = index.primary_video_track()?;
+    if video.codec != MkvCodec::Hevc {
+        return None;
+    }
+    let dv_config = video.dv_config.as_deref()?;
+    Some(if dv_config_has_hdr10_base(dv_config) {
+        Arc::new(DvToHdr10PlusTransform::from_hvcc(&video.codec_private))
+    } else {
+        Arc::new(DvSanitizeTransform::from_hvcc(
+            &video.codec_private,
+            DvSanitizeConfig::strip_to_hdr10(),
+        ))
+    })
 }
 
 /// Builds a keyframe-aligned segment table from MKV Cues (or fallback Cluster index).

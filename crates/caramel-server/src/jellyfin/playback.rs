@@ -155,6 +155,10 @@ pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
 /// Query added to the HLS `TranscodingUrl` of an HDR10+ film served as Dolby Vision 8.1.
 const HDR10PLUS_TO_DV_QUERY: &str = "&dv=hdr10plus";
 
+/// Query added to the HLS `TranscodingUrl` of a Dolby Vision film (P7 or P8.1) served as
+/// HDR10+ to a screen that reads HDR10+ but not Dolby Vision (`CAR-91`, Samsung TVs).
+const DV_TO_HDR10PLUS_QUERY: &str = "&dv=dv2hdr10plus";
+
 /// Query added to the HLS `TranscodingUrl` of a Dolby Vision film (P7 or P8.1) stripped to
 /// clean HDR10 for clients that support HDR10 but not Dolby Vision (`CAR-87`).
 const HDR10_FALLBACK_QUERY: &str = "&dv=hdr10";
@@ -364,6 +368,44 @@ pub(crate) fn device_profile_wants_hdr10plus_as_dv(body: &Value) -> bool {
     wanted
 }
 
+/// Whether every HEVC `VideoRangeType` condition of the client's `DeviceProfile` lets `range`
+/// through (listed by `EqualsAny` / `Equals`, absent from `NotEquals`). `false` without any
+/// such condition: a client that says nothing is not assumed to read HDR10+.
+fn device_profile_accepts_range(conditions: &[(String, Vec<String>)], range: &str) -> bool {
+    !conditions.is_empty()
+        && conditions.iter().all(|(op, tokens)| {
+            let listed = tokens.iter().any(|t| t == range);
+            match op.as_str() {
+                "notequals" => !listed,
+                "equalsany" | "equals" => listed,
+                _ => true,
+            }
+        })
+}
+
+/// Whether the request comes from a Samsung TV (Tizen): its Jellyfin client (jellyfin-web)
+/// lists `DOVIWithHDR10` and the other Dolby Vision ranges although Tizen has no Dolby Vision,
+/// because the TV shows their HDR10 base layer (`browserDeviceProfile.js`, "Tizen TV does not
+/// support Dolby Vision at all"). Only the `User-Agent` tells it from an LG TV, which sends the
+/// same list.
+fn is_tizen_user_agent(user_agent: Option<&str>) -> bool {
+    user_agent.is_some_and(|ua| ua.to_ascii_lowercase().contains("tizen"))
+}
+
+/// Whether a Dolby Vision film with an HDR10 base layer should reach this client as HDR10+
+/// (`CAR-91`): its screen reads HDR10 and HDR10+ but not Dolby Vision. That is a Samsung TV
+/// (Tizen), or any client whose `DeviceProfile` accepts `HDR10Plus` and would otherwise get
+/// the plain HDR10 fallback ([`device_profile_wants_hdr10_fallback`]).
+pub(crate) fn device_profile_wants_dv_as_hdr10plus(body: &Value, user_agent: Option<&str>) -> bool {
+    let conditions = hevc_video_range_conditions(body);
+    if !device_profile_accepts_range(&conditions, "hdr10plus")
+        || !device_profile_accepts_range(&conditions, "hdr10")
+    {
+        return false;
+    }
+    is_tizen_user_agent(user_agent) || device_profile_wants_hdr10_fallback(body)
+}
+
 /// Whether the client's `DeviceProfile` explicitly declares HEVC `VideoRangeType` support for
 /// `HDR10` while rejecting/omitting all `DOVI*` ranges (`CAR-87`).
 ///
@@ -411,6 +453,7 @@ pub async fn playback_info(
     }: JellyfinSession,
     AxumPath(id): AxumPath<String>,
     uri: Uri,
+    headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let item_id = parse_id(&id)?;
@@ -441,6 +484,10 @@ pub async fn playback_info(
     let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
     let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);
     let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    let wants_dv_as_hdr10plus = device_profile_wants_dv_as_hdr10plus(&body, user_agent);
     let wants_dts_core = device_profile_wants_dts_core(&body);
     let prefers_aac_audio = device_profile_prefers_aac_over_opus(&body);
     let requested_audio_index: Option<i32> = query_value(&uri, "AudioStreamIndex")
@@ -562,10 +609,13 @@ pub async fn playback_info(
                     && t.dv_profile.is_none()
                     && matches!(t.codec.to_ascii_lowercase().as_str(), "hevc" | "h265")
             });
-            let strip_to_hdr10 = wants_hdr10_fallback && has_dv_hdr10_base;
-            let convert_p7 = !strip_to_hdr10 && rejects_dv_p7 && is_dv_p7;
+            // A screen that reads HDR10+ gets the Dolby Vision brightness as HDR10+ (`CAR-91`)
+            // rather than the plain HDR10 base layer.
+            let dv_to_hdr10plus = wants_dv_as_hdr10plus && has_dv_hdr10_base;
+            let strip_to_hdr10 = !dv_to_hdr10plus && wants_hdr10_fallback && has_dv_hdr10_base;
+            let convert_p7 = !strip_to_hdr10 && !dv_to_hdr10plus && rejects_dv_p7 && is_dv_p7;
             let convert_hdr10plus = wants_hdr10plus_as_dv && is_hdr10plus;
-            let needs_dv_remux = (strip_to_hdr10 || convert_p7 || convert_hdr10plus)
+            let needs_dv_remux = (dv_to_hdr10plus || strip_to_hdr10 || convert_p7 || convert_hdr10plus)
                 && is_mkv
                 && (remux_audio.is_some() || !has_audio);
             let needs_dts_remux =
@@ -573,7 +623,7 @@ pub async fn playback_info(
             let needs_night_remux = night_mode_real_track.is_some() && is_remux_container;
             if needs_dv_remux || needs_dts_remux || needs_night_remux {
                 // Serve our zero-video-transcode pure-Rust CMAF/HLS remux (clean HDR10 RPU strip,
-                // DV P7 -> 8.1 + L5 sanitize, HDR10+ -> DV 8.1, DTS Core EXSS strip, and/or Night
+                // DV P7 -> 8.1 + L5 sanitize, HDR10+ -> DV 8.1, DV -> HDR10+, DTS Core EXSS strip, and/or Night
                 // Mode Opus 2.0 DSP) instead of raw Direct Play.
                 //
                 // Announced exactly as Jellyfin 10.11 announces an HLS stream
@@ -583,7 +633,9 @@ pub async fn playback_info(
                 // play that pair: it treats the stream as a file, fails to find the audio
                 // track it wants among the HLS tracks and restarts playback, forever.
                 let dv_query = if needs_dv_remux {
-                    if strip_to_hdr10 {
+                    if dv_to_hdr10plus {
+                        DV_TO_HDR10PLUS_QUERY
+                    } else if strip_to_hdr10 {
                         HDR10_FALLBACK_QUERY
                     } else if convert_hdr10plus {
                         HDR10PLUS_TO_DV_QUERY
@@ -751,7 +803,7 @@ pub async fn video_hls(
     let raw_query = carried_hls_query(&uri)?;
     authorize_video_stream(&state, &id, &uri, &headers).await?;
     let target = stream_target(&state, &id, &uri).await?;
-    // `dv=p81|cm29|hdr10|hdr10plus`, `dv_fix_l5=1`, `dv_cm29=1`, `night=1`, and `audio_track=N`
+    // `dv=p81|cm29|hdr10|hdr10plus|dv2hdr10plus`, `dv_fix_l5=1`, `dv_cm29=1`, `night=1`, and `audio_track=N`
     // come from the `TranscodingUrl` of `PlaybackInfo` or an explicit request and are carried by
     // every playlist line below, so the whole playback stays in the same mode.
     let dv_param = query_value(&uri, "dv");
