@@ -1,32 +1,33 @@
 // Files for AI agents, written after `vite build` (CAR-217).
 //
 // 1. A Markdown copy of every prerendered page, next to its HTML:
-//    dist/client/index.html -> index.md, changelog.html -> changelog.md…
+//    index.html -> index.md, changelog.html -> changelog.md…
 //    The Worker (src/agents.ts) answers it to `Accept: text/markdown`, and it is
 //    also reachable directly (https://caramel.video/changelog.md).
 //    Only <main> is converted: navigation and footer are the same on every page.
-// 2. dist/client/llms.txt (https://llmstxt.org): what Caramel is and a link to
+// 2. llms.txt (https://llmstxt.org): what Caramel is and a link to
 //    the Markdown copy of each page.
 //
 // The text comes from the built HTML, so the Markdown always says the same
 // thing as the page. Tabs (the Install page of the docs) are all in the HTML,
 // so every system is in the Markdown.
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { access, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import TurndownService from "turndown";
 import { INSTALL_TARGETS, SITE_URL } from "../src/lib/site.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const CLIENT = join(ROOT, "dist/client");
+// Static assets of the Worker in the Build Output written by @cloudflare/vite-plugin 2.
+const ASSETS_DIR = join(ROOT, ".cloudflare/output/v1/workers/default/assets");
 
-/** Every .html file of the build, as paths relative to dist/client. */
-async function htmlFiles(dir = CLIENT) {
+/** Every .html file of the build, as paths relative to the assets folder of the build. */
+async function htmlFiles(dir = ASSETS_DIR) {
   const out = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) out.push(...(await htmlFiles(full)));
-    else if (entry.name.endsWith(".html")) out.push(relative(CLIENT, full));
+    else if (entry.name.endsWith(".html")) out.push(relative(ASSETS_DIR, full));
   }
   return out.sort();
 }
@@ -199,14 +200,19 @@ ${installList()}
 }
 
 async function main() {
+  try {
+    await access(ASSETS_DIR);
+  } catch {
+    throw new Error(`No build output in ${ASSETS_DIR}: run vite build first, or update this path if the Cloudflare Vite plugin moved it.`);
+  }
   const pages = [];
   for (const file of await htmlFiles()) {
-    const html = await readFile(join(CLIENT, file), "utf8");
+    const html = await readFile(join(ASSETS_DIR, file), "utf8");
     if (/<meta name="robots" content="noindex/.test(html)) continue;
     const path = pagePath(file);
     const mdFile = file.replace(/\.html$/, ".md");
     const markdown = toMarkdown(html, path);
-    await writeFile(join(CLIENT, mdFile), markdown);
+    await writeFile(join(ASSETS_DIR, mdFile), markdown);
     pages.push({
       path,
       mdPath: `/${mdFile}`,
@@ -215,7 +221,7 @@ async function main() {
     });
     console.log(`[agents] ${path} -> ${mdFile} (${markdown.length} bytes)`);
   }
-  await writeFile(join(CLIENT, "llms.txt"), llmsTxt(pages));
+  await writeFile(join(ASSETS_DIR, "llms.txt"), llmsTxt(pages));
   console.log(`[agents] llms.txt (${pages.length} pages)`);
 }
 
