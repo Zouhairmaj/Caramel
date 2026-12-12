@@ -15,6 +15,7 @@ pub mod hls;
 pub mod mkv_reader;
 pub mod mp4_reader;
 pub mod segment_jobs;
+pub mod tone_map;
 pub mod video_transcode;
 
 pub use audio_transcode::AudioOutputCodec;

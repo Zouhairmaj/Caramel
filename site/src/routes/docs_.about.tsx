@@ -55,7 +55,7 @@ const TODAY: { term: string; text: string }[] = [
 
 const NOT_YET = [
   "Films and series only: no music, no photos, no live TV.",
-  "No video conversion with a graphics chip, no HDR to SDR for converted films, no conversion for the Jellyfin apps yet.",
+  "No video conversion with a graphics chip, no conversion for the Jellyfin apps yet.",
   "Linux, Docker and Windows builds are in the betas, not in a stable release yet. The Windows installer is not signed with a Microsoft certificate.",
   "Remote access is not built in: use a reverse proxy or Tailscale.",
   "No subtitle download, no Trakt, no import from Plex or Jellyfin.",

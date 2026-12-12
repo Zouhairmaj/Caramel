@@ -56,14 +56,18 @@ export const FORMAT_GROUPS: FormatGroup[] = [
     ],
     box: {
       title: "Limits of video conversion",
-      text: "Up to 720p on a Mac or PC and 480p on an ARM NAS. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films are not tone-mapped to SDR yet.",
+      text: "Up to 720p on a Mac or PC and 480p on an ARM NAS. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR, with their colours kept.",
     },
   },
   {
     id: "hdr",
     title: "HDR and Dolby Vision",
     rows: [
-      { name: "HDR10, HLG", web: works("When the browser and screen handle HDR."), apps: works() },
+      {
+        name: "HDR10, HLG",
+        web: works("When the browser and screen handle HDR. When the video has to be converted, it comes out in SDR with its colours kept."),
+        apps: works(),
+      },
       {
         name: "HDR10+",
         web: works("Plays as HDR10."),
