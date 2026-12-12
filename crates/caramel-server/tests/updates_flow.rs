@@ -358,8 +358,12 @@ async fn check_asks_caramel_video_first_and_stops_there_when_it_answers() {
         seen_without_daily(&github),
         [format!("caramel.video {}", proxy_path(Target::Notify))]
     );
-    // Counted for today: the next check no longer says `daily=1`.
-    assert!(!updates::first_check_today());
+    // When this check took the daily flag and the site answered, the flag stays taken: the
+    // next check no longer says `daily=1`. (Tests run in parallel: another one may hold the
+    // flag, and a check only gives back a flag it took itself, so this cannot race.)
+    if github.seen().iter().any(|line| line.ends_with("?daily=1")) {
+        assert!(!updates::first_check_today());
+    }
 }
 
 #[tokio::test]
