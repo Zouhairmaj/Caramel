@@ -3,6 +3,23 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.4.0 Beta 8 — 2026-12-12 — Smoother sound in MP4 films, and Samsung TVs in the players guide
+
+The eighth and last 0.4 beta: converted sound no longer jumps at the start of some MP4 films, the update check now goes through caramel.video, and the players guide covers Samsung TVs.
+
+### Improved
+
+- The Mac and Windows apps now ask caramel.video for the list of releases, which hands back GitHub's list unchanged. The site counts these requests to know roughly how many apps run each day. It keeps only the system, the processor, the version, the update channel and a once-a-day flag: no identifier, no IP address and no crash report. If the site does not answer, the app asks GitHub directly, as before. `CARAMEL_UPDATE_CHECK_DISABLED=1` still turns the check off. (#262, #265)
+- Players guide on caramel.video: a page for Samsung TVs. Nobody has tried the Jellyfin app for Samsung TVs with Caramel yet, and the page says so. LG and Samsung cards now use a plain TV icon. (#264)
+
+### Fixed
+
+- MP4 films whose sound is converted (Dolby Digital Plus to Opus): the first few seconds no longer play about 5 ms late before jumping back into place. This happened with MP4 files that tell the player to skip the encoder's first samples. (#266)
+
+### Good to know
+
+- The server's tests now run, and must pass, on macOS and Windows as well as Linux. (#266)
+
 ## 0.4.0 Beta 7 — 2026-12-12 — A real phone layout, and a security pass
 
 The seventh 0.4 beta: the web app is now laid out for phones, a security review of the whole server is closed, and when a video cannot play the player says why.
