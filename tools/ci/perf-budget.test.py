@@ -66,6 +66,14 @@ class Budget(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("start-up", failures[0])
 
+    def test_the_limit_itself_fails(self):
+        failures = pb.budget_failures([sample(startup=pb.BUDGET_STARTUP_MS)] * 7)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("start-up", failures[0])
+        failures = pb.budget_failures([sample(idle=pb.BUDGET_IDLE_RSS_KIB)] * 7)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("idle RAM", failures[0])
+
     def test_heavy_at_rest(self):
         failures = pb.budget_failures([sample(idle=31 * 1024)] * 3)
         self.assertEqual(len(failures), 1)

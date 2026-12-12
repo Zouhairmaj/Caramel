@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackedReader};
@@ -14,9 +14,10 @@ use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackedReader};
 use crate::path::resolve_safe_media_path;
 use crate::remux::ac3::{Ac3Config, parse_access_unit};
 use crate::remux::audio_transcode::{
-    AAC_FRAME_SAMPLES, AudioOutputCodec, AudioSourceConfig, FLAC_BLOCK_SAMPLES, OPUS_FRAME_SAMPLES,
-    OPUS_SAMPLE_RATE, OpusLayout, aac_lc_config_bytes, flac_bits_per_sample, flac_dfla_payload,
-    source_window_ms_for_codec, transcode_segment_with_codec,
+    AAC_FRAME_SAMPLES, AudioOutputCodec, AudioSourceConfig, FLAC_BLOCK_SAMPLES, LPCM_FRAME_SAMPLES,
+    OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, aac_lc_config_bytes, flac_bits_per_sample,
+    flac_dfla_payload, lpcm_bits_per_sample, lpcm_pcmc_payload, source_window_ms_for_codec,
+    transcode_segment_with_codec,
 };
 use crate::remux::av1_vp9::{is_valid_vpcc, parse_vp9_keyframe, vp9_vpcc};
 use crate::remux::dolby_vision::{
@@ -24,7 +25,9 @@ use crate::remux::dolby_vision::{
     parse_hvcc_nal_length_size,
 };
 use crate::remux::dts::{self, DtsConfig};
-use crate::remux::dv_hdr10plus::{DvToHdr10PlusTransform, dv_config_has_hdr10_base};
+use crate::remux::dv_hdr10plus::{
+    DvToHdr10PlusTransform, dv_config_has_displayable_base, dv_config_has_hdr10_base,
+};
 use crate::remux::fmp4::{
     DolbyVisionHlsSignal, Fmp4TrackConfig, FrameTransform, IdentityTransform, build_init_segment,
     build_media_segment, dolby_vision_hls_signal,
@@ -35,6 +38,7 @@ use crate::remux::hdr10plus_dv::{
 };
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
 use crate::remux::mp4_reader::{Mp4Index, looks_like_mp4};
+use crate::remux::segment_jobs::{JobControl, SegmentJobs};
 use crate::remux::video_transcode::{
     VideoTranscodeTarget, VideoTranscoder, decoder_codec, transcode_turn,
 };
@@ -105,11 +109,13 @@ impl SourceIndex {
         night_mode: bool,
     ) -> Option<&MkvTrack> {
         if let Some(idx) = stream_index {
-            let tracks = match self {
-                Self::Mkv(i) => i.tracks.as_slice(),
-                Self::Mp4(i) => i.tracks.as_slice(),
+            // Matroska keeps every track in file order, the scanner's index; an MP4 keeps some
+            // of its tracks and the index the scanner gave each.
+            let track = match self {
+                Self::Mkv(i) => i.tracks.get(idx as usize),
+                Self::Mp4(i) => i.track_by_stream_index(idx),
             };
-            if let Some(track) = tracks.get(idx as usize)
+            if let Some(track) = track
                 && track.kind == caramel_core::TrackKind::Audio
                 && (track.codec.is_fmp4_compatible()
                     || track.codec.needs_opus_conversion()
@@ -335,6 +341,8 @@ pub struct HlsSession {
     supports_night_mode: bool,
     /// Set when the video is transcoded to H.264 on the fly.
     video_transcoder: Option<VideoTranscoder>,
+    /// Segment work shared by repeated requests, and the last finished segments.
+    segment_jobs: SegmentJobs,
 }
 
 impl HlsSession {
@@ -507,10 +515,12 @@ impl HlsSession {
         }
         let allow_audio_transcode = night_mode || audio_output_codec != AudioOutputCodec::Opus;
         let mut audio_bit_depth: Option<u16> = None;
+        let mut audio_codec_delay_ns = 0u64;
         if let Some(audio) =
             index.audio_track(audio_track, dts_core_passthrough, allow_audio_transcode)
         {
             audio_bit_depth = audio.bit_depth;
+            audio_codec_delay_ns = audio.codec_delay_ns;
             tracks.push(Fmp4TrackConfig::from_mkv_track_with_transcode(
                 audio,
                 next_track_id,
@@ -567,6 +577,7 @@ impl HlsSession {
                         channels: ac3.channels,
                         bit_depth: audio_bit_depth,
                         timeline_origin_ns: None,
+                        codec_delay_ns: audio_codec_delay_ns,
                     };
                     let layout = if night_mode {
                         OpusLayout::stereo()
@@ -609,11 +620,12 @@ impl HlsSession {
                         channels: audio.channels,
                         bit_depth: audio_bit_depth,
                         timeline_origin_ns: probe_first_frame_pts(path, &index, &segments, audio),
+                        codec_delay_ns: audio_codec_delay_ns,
                     };
                     let layout = if night_mode {
                         OpusLayout::stereo()
                     } else {
-                        layout_for_channel_count(channels)
+                        layout_for_channel_count(channels, audio_output_codec)
                     };
                     configure_transcoded_audio_track(audio, &source, &layout, audio_output_codec);
                     opus_audio = Some(OpusAudioState {
@@ -636,22 +648,38 @@ impl HlsSession {
                         AudioOutputCodec::Opus => false,
                         // Don't re-encode AAC → AAC unless Night Mode is active.
                         AudioOutputCodec::Aac => audio.codec != MkvCodec::Aac,
-                        AudioOutputCodec::Flac => true,
+                        AudioOutputCodec::Flac | AudioOutputCodec::Lpcm => true,
                     }
                 };
                 if should_transcode {
+                    // Lossless sources: Matroska rounds their block timestamps to the
+                    // millisecond, so a segment would start a few samples off and the lossless
+                    // bridge would no longer hand back the source samples. Snap to their grid.
+                    let lossless = matches!(
+                        audio.codec,
+                        MkvCodec::Flac
+                            | MkvCodec::PcmIntLe
+                            | MkvCodec::PcmIntBe
+                            | MkvCodec::PcmFloatLe
+                    );
+                    let timeline_origin_ns = if lossless {
+                        probe_first_frame_pts(path, &index, &segments, audio)
+                    } else {
+                        None
+                    };
                     let source = AudioSourceConfig {
                         codec: audio.codec.clone(),
                         codec_private: audio.codec_private.clone(),
                         sample_rate: audio.sample_rate,
                         channels: audio.channels,
                         bit_depth: audio_bit_depth,
-                        timeline_origin_ns: None,
+                        timeline_origin_ns,
+                        codec_delay_ns: audio_codec_delay_ns,
                     };
                     let layout = if night_mode {
                         OpusLayout::stereo()
                     } else {
-                        layout_for_channel_count(audio.channels)
+                        layout_for_channel_count(audio.channels, audio_output_codec)
                     };
                     configure_transcoded_audio_track(audio, &source, &layout, audio_output_codec);
                     opus_audio = Some(OpusAudioState {
@@ -687,6 +715,7 @@ impl HlsSession {
             dts_core_track,
             supports_night_mode,
             video_transcoder,
+            segment_jobs: SegmentJobs::default(),
         })
     }
 
@@ -817,7 +846,7 @@ impl HlsSession {
         self.opus_audio.is_some()
     }
 
-    /// Returns the active on-the-fly audio output codec (`Opus`, `Aac`, or `Flac`), if any.
+    /// Returns the active on-the-fly audio output codec (`Opus`, `Aac`, `Flac` or `Lpcm`), if any.
     #[must_use]
     pub fn output_audio_codec(&self) -> Option<AudioOutputCodec> {
         self.opus_audio.as_ref().map(|a| a.output_codec)
@@ -848,11 +877,13 @@ impl HlsSession {
                 AudioOutputCodec::Opus => "night=1",
                 AudioOutputCodec::Aac => "night=1&audio_codec=aac",
                 AudioOutputCodec::Flac => "night=1&audio_codec=flac",
+                AudioOutputCodec::Lpcm => "night=1&audio_codec=lpcm",
             },
             Some(audio) => match audio.output_codec {
                 AudioOutputCodec::Opus => "audio=opus",
                 AudioOutputCodec::Aac => "audio_codec=aac",
                 AudioOutputCodec::Flac => "audio_codec=flac",
+                AudioOutputCodec::Lpcm => "audio_codec=lpcm",
             },
             None if self.dts_core_track.is_some() => "dts_core=1",
             None => "",
@@ -915,11 +946,7 @@ impl HlsSession {
         segment_index: u32,
         cancel: &AtomicBool,
     ) -> CaramelResult<Vec<u8>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(CaramelError::Internal(
-                crate::remux::video_transcode::CANCELLED.into(),
-            ));
-        }
+        check_cancelled(cancel)?;
         let seg = self.segments.get(segment_index as usize).ok_or_else(|| {
             CaramelError::NotFound(format!("HLS segment index {segment_index} out of range"))
         })?;
@@ -976,6 +1003,8 @@ impl HlsSession {
         }
 
         if let Some(opus) = &self.opus_audio {
+            // The audio conversion is the slow part on a NAS: skip it for nobody.
+            check_cancelled(cancel)?;
             // Decode a little audio before the segment too, to warm the encoder up.
             let (src_start, src_end) =
                 source_window_ms_for_codec(seg.start_ms, read_end_ms, opus.output_codec);
@@ -1014,13 +1043,28 @@ impl HlsSession {
             }
         }
 
+        check_cancelled(cancel)?;
         build_media_segment(&self.tracks, frames, segment_index, self.transform.as_ref())
     }
 }
 
-/// Picks the output surround/stereo layout for a decoded channel count.
-fn layout_for_channel_count(channels: u16) -> OpusLayout {
+fn cancelled_error() -> CaramelError {
+    CaramelError::Internal(crate::remux::video_transcode::CANCELLED.into())
+}
+
+fn check_cancelled(cancel: &AtomicBool) -> CaramelResult<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(cancelled_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Picks the output surround/stereo layout for a decoded channel count: 7.1 stays 7.1 unless
+/// the output codec stops at 5.1 (AAC-LC).
+fn layout_for_channel_count(channels: u16, output_codec: AudioOutputCodec) -> OpusLayout {
     match channels {
+        8.. if output_codec.keeps_7_1() => OpusLayout::seven_one(),
         6.. => OpusLayout::for_source(7, true),
         5 => OpusLayout::for_source(7, false),
         1 => OpusLayout::for_source(1, false),
@@ -1029,7 +1073,7 @@ fn layout_for_channel_count(channels: u16) -> OpusLayout {
 }
 
 /// Rewrites an [`Fmp4TrackConfig`] to describe the pure-Rust transcoded output stream
-/// (`Opus` + `dOps`, `mp4a` + `esds`, or lossless `fLaC` + `dfLa`).
+/// (`Opus` + `dOps`, `mp4a` + `esds`, lossless `fLaC` + `dfLa`, or lossless `ipcm` + `pcmC`).
 fn configure_transcoded_audio_track(
     audio: &mut Fmp4TrackConfig,
     source: &AudioSourceConfig,
@@ -1056,6 +1100,11 @@ fn configure_transcoded_audio_track(
             audio.codec_private =
                 flac_dfla_payload(OPUS_SAMPLE_RATE, channels, flac_bits_per_sample(source));
             audio.default_duration_ticks = FLAC_BLOCK_SAMPLES as u32;
+        }
+        AudioOutputCodec::Lpcm => {
+            audio.codec = MkvCodec::PcmIntLe;
+            audio.codec_private = lpcm_pcmc_payload(lpcm_bits_per_sample(source));
+            audio.default_duration_ticks = LPCM_FRAME_SAMPLES as u32;
         }
     }
 }
@@ -1228,13 +1277,18 @@ fn hdr10plus_to_dv_setup(
 /// Prepares the Dolby Vision → HDR10+ conversion for the primary video track (`CAR-91`).
 ///
 /// `None` (no conversion) unless the track is HEVC with Dolby Vision. A base layer that is not
-/// HDR10 (profile 5, 8.2, 8.4) gets no HDR10+, only the clean strip to its base layer.
+/// HDR10 (8.2, 8.4) gets no HDR10+, only the clean strip to its base layer. Profile 5 is left
+/// as it is: it has no base layer to strip to (IPT colours), and this mode can be asked for a
+/// file whose other video track is Profile 8.1 while the remux plays the Profile 5 one.
 fn dv_to_hdr10plus_setup(index: &SourceIndex) -> Option<Arc<dyn FrameTransform>> {
     let video = index.primary_video_track()?;
     if video.codec != MkvCodec::Hevc {
         return None;
     }
     let dv_config = video.dv_config.as_deref()?;
+    if !dv_config_has_displayable_base(dv_config) {
+        return None;
+    }
     Some(if dv_config_has_hdr10_base(dv_config) {
         Arc::new(DvToHdr10PlusTransform::from_hvcc(&video.codec_private))
     } else {
@@ -1392,45 +1446,53 @@ pub async fn serve_hls_init_session(session: Arc<HlsSession>) -> CaramelResult<R
     ))
 }
 
-/// Raises its flag when dropped, so blocking work started for a request stops with it.
-struct CancelOnDrop(Arc<AtomicBool>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Axum helper: serves `seg_{segment_index}.m4s` from an already-opened [`HlsSession`].
+///
+/// A segment is prepared once however many times it is asked for: a player that gave up
+/// waiting and asks again joins the work already running, and a segment finished in the
+/// last seconds is sent again at once (see [`SegmentJobs`]).
 pub async fn serve_hls_segment_session(
     session: Arc<HlsSession>,
     segment_index: u32,
 ) -> CaramelResult<Response> {
     // A film is being watched: background work slows down (CAR-224).
     caramel_core::load_guard::note_playback();
-    let bytes = if session.transcodes_video() {
-        // One conversion at a time. Waiting here, not on a blocking thread, means a request
-        // dropped meanwhile (seek, player closed) leaves the queue without opening the file.
-        let turn = transcode_turn().await;
-        // Set when this future is dropped: a conversion already running stops at its next
-        // picture instead of working 6 to 15 s on a NAS for nobody.
-        let cancel = CancelOnDrop(Arc::new(AtomicBool::new(false)));
-        let flag = Arc::clone(&cancel.0);
-        tokio::task::spawn_blocking(move || {
-            let _turn = turn;
-            session.generate_media_segment_cancellable(segment_index, &flag)
+    let jobs = session.segment_jobs.clone();
+    let bytes = jobs
+        .get(segment_index, move |control| {
+            run_segment_job(session, segment_index, control)
         })
-        .await
-    } else {
-        tokio::task::spawn_blocking(move || session.generate_media_segment(segment_index)).await
-    }
-    .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))??;
-
+        .await?;
     Ok(build_bytes_response(
         bytes,
         MIME_FMP4_SEGMENT,
         "public, max-age=3600",
     ))
+}
+
+/// The work behind one segment, run once for every request that asks for it.
+async fn run_segment_job(
+    session: Arc<HlsSession>,
+    segment_index: u32,
+    control: JobControl,
+) -> CaramelResult<Vec<u8>> {
+    let JobControl { cancel, cancelled } = control;
+    // One video conversion at a time. Work given up while it waits (seek, player closed)
+    // leaves the queue without opening the file.
+    let turn = if session.transcodes_video() {
+        tokio::select! {
+            turn = transcode_turn() => Some(turn),
+            () = cancelled.notified() => return Err(cancelled_error()),
+        }
+    } else {
+        None
+    };
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        session.generate_media_segment_cancellable(segment_index, &cancel)
+    })
+    .await
+    .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))?
 }
 
 /// Axum helper: serves `master.m3u8` for a media file safely resolved inside `library_root`.
@@ -1505,10 +1567,11 @@ pub async fn serve_hls_segment_with_options(
 }
 
 fn build_bytes_response(
-    bytes: Vec<u8>,
+    bytes: impl Into<Bytes>,
     content_type: &'static str,
     cache_control: &'static str,
 ) -> Response {
+    let bytes: Bytes = bytes.into();
     let len = bytes.len();
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = StatusCode::OK;

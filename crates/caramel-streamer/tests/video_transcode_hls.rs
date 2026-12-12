@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use caramel_streamer::remux::hls::{HlsOptions, HlsSession, serve_hls_segment_session};
+use caramel_streamer::remux::segment_jobs::ABANDON_GRACE;
 use caramel_streamer::remux::video_transcode::{VideoTranscodeTarget, transcode_turn};
 use tempfile::tempdir;
 
@@ -451,15 +452,19 @@ async fn dropped_segment_requests_leave_the_transcode_queue() {
         assert!(!request.is_finished(), "requests wait for the turn");
         request.abort();
     }
-    // They left the queue before the turn came: nothing of theirs still holds the session.
     for request in abandoned {
         assert!(request.await.unwrap_err().is_cancelled());
     }
-    assert_eq!(
-        Arc::strong_count(&session),
-        2,
-        "only the test and the kept request"
-    );
+    // The work they shared waits ABANDON_GRACE for a retry, then leaves the queue before the
+    // turn came: nothing of theirs still holds the session. Left: the test and the work of
+    // segment 1 (the kept request handed its reference to that work).
+    tokio::time::timeout(ABANDON_GRACE * 4, async {
+        while Arc::strong_count(&session) != 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the abandoned work of segment 0 lets the session go");
     drop(turn);
 
     let response = tokio::time::timeout(Duration::from_secs(60), kept)
@@ -472,4 +477,238 @@ async fn dropped_segment_requests_leave_the_transcode_queue() {
     tokio::time::timeout(Duration::from_secs(60), transcode_turn())
         .await
         .expect("the transcode turn is free again");
+}
+
+/// PSNR (dB) of the Y, Cb and Cr planes of `encoded` against `reference`, frame `n` against
+/// frame `n`, both shrunk to `w`×`h` `yuv420p` by area averaging: colours are compared, not
+/// the sharp edges that 4:2:0 and the H.264 encoder blur.
+fn yuv_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> [f64; 3] {
+    let raw = |path: &Path| {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-vf", &format!("scale={w}:{h}:flags=area")])
+            .args(["-fps_mode", "passthrough"])
+            .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let (reference, encoded) = (raw(reference), raw(encoded));
+    assert_eq!(
+        reference.len(),
+        encoded.len(),
+        "as many frames on both sides"
+    );
+    let (luma, chroma) = ((w * h) as usize, (w / 2 * (h / 2)) as usize);
+    let frame = luma + 2 * chroma;
+    let planes = [(0, luma), (luma, chroma), (luma + chroma, chroma)];
+    planes.map(|(offset, len)| {
+        let (mut sum, mut count) = (0u64, 0u64);
+        for (r, e) in reference.chunks(frame).zip(encoded.chunks(frame)) {
+            sum += r[offset..offset + len]
+                .iter()
+                .zip(&e[offset..offset + len])
+                .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+                .sum::<u64>();
+            count += len as u64;
+        }
+        10.0 * (255.0 * 255.0 / (sum as f64 / count as f64).max(1e-10)).log10()
+    })
+}
+
+/// Half brightness: the picture peaks near 40 cd/m², under the knee of the BT.2390 curve for a
+/// 1000 cd/m² film, so it must come back exactly, as a film's shadows and mid-tones do.
+const DIM: &str = "colorlevels=romax=0.5:gomax=0.5:bomax=0.5,";
+
+/// Makes `sdr` (an SDR `testsrc2` clip, after the RGB filters `rgb_filters`, each ending in a
+/// comma) and `hdr`, the same picture lifted to HDR by ffmpeg's `zscale` (`transfer`:
+/// `smpte2084` or `arib-std-b67`, SDR white at the 203 cd/m² reference white) and encoded with
+/// `video` (codec options). `false` when this ffmpeg cannot (no `zscale`, no encoder).
+fn make_hdr_pair(
+    sdr: &Path,
+    hdr: &Path,
+    transfer: &str,
+    rgb_filters: &str,
+    video: &[&str],
+) -> bool {
+    let ok = |cmd: &mut Command| {
+        let out = cmd.output().unwrap();
+        if !out.status.success() {
+            eprintln!("skipping: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        out.status.success()
+    };
+    ok(Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24", "-t", "2"])
+        // zscale, not the default scaler (which writes BT.601 Y'CbCr from RGB).
+        .args([
+            "-vf",
+            &format!("format=gbrp,{rgb_filters}zscale=m=709:r=tv,format=yuv420p"),
+        ])
+        .args(["-c:v", "libx264", "-qp", "0"])
+        .arg(sdr))
+        && ok(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(sdr)
+            .args([
+                "-vf",
+                &format!(
+                    "zscale=tin=709:pin=709:min=709:rin=tv:t={transfer}:p=2020:m=2020_ncl:r=tv:npl=203,format=yuv420p10le"
+                ),
+            ])
+            .args(video)
+            .arg(hdr))
+}
+
+/// Converts `hdr` to H.264 HLS at 720p, checks the output is tagged BT.709 SDR, and returns
+/// its PSNR (Y, Cb, Cr) against `sdr`.
+fn transcode_hdr(sdr: &Path, hdr: &Path) -> [f64; 3] {
+    let session = HlsSession::open_with_options(
+        hdr,
+        HlsOptions {
+            target_segment_duration_secs: 1.0,
+            video_transcode: Some(VideoTranscodeTarget { max_height: 720 }),
+            ..HlsOptions::default()
+        },
+    )
+    .expect("HlsSession must open the HDR clip for transcoding");
+    let mut whole = session.generate_init_segment().expect("init.mp4");
+    for i in 0..u32::try_from(session.segments().len()).unwrap() {
+        whole.extend_from_slice(&session.generate_media_segment(i).expect("segment"));
+    }
+    let out = hdr.with_file_name("out.mp4");
+    fs::write(&out, &whole).unwrap();
+
+    let video = probe_video(&out);
+    assert_eq!(video["pix_fmt"], "yuv420p");
+    assert_eq!(
+        video["color_transfer"],
+        "bt709",
+        "SDR tags: {}",
+        stream_colour(&out)
+    );
+    assert_eq!(video["color_primaries"], "bt709");
+    assert_eq!(video["color_space"], "bt709");
+    let psnr = yuv_psnr(sdr, &out, 320, 180);
+    eprintln!(
+        "{}: PSNR vs the SDR picture: Y {:.1} dB, Cb {:.1} dB, Cr {:.1} dB",
+        hdr.display(),
+        psnr[0],
+        psnr[1],
+        psnr[2]
+    );
+    psnr
+}
+
+/// An HDR10 film is tone-mapped to BT.709 SDR (`CAR-172`). The source is an SDR picture
+/// lifted to PQ / BT.2020 with SDR white at the HDR reference white (203 cd/m²) and tagged
+/// `MaxCLL` 203: nothing needs compressing, so the conversion must give back the SDR picture,
+/// colours included. Without tone mapping the PQ samples would be shown as BT.709 (washed out).
+#[test]
+fn hdr10_transcodes_to_the_sdr_picture_it_stands_for() {
+    let dir = tempdir().unwrap();
+    let (sdr, hdr) = (dir.path().join("sdr.mkv"), dir.path().join("hdr10.mp4"));
+    if !make_hdr_pair(
+        &sdr,
+        &hdr,
+        "smpte2084",
+        "",
+        &[
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-x265-params",
+            "log-level=error:lossless=1:keyint=24:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=203,50:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
+            "-tag:v",
+            "hvc1",
+        ],
+    ) {
+        return;
+    }
+    let [y, u, v] = transcode_hdr(&sdr, &hdr);
+    // Measured Y 37.3, Cb 39.5, Cr 33.6 dB with ffmpeg 6.1 (ffmpeg's own zscale round trip
+    // has the same worst block). The PQ samples shown as BT.709, as before `CAR-172`, give
+    // 14.6, 12.7 and 11.0 dB.
+    assert!(
+        y > 34.0 && u > 34.0 && v > 30.0,
+        "Y {y:.1} Cb {u:.1} Cr {v:.1}"
+    );
+}
+
+/// 10-bit H.264 is decoded by `rust_h264`, whose pictures carry no colour description: the
+/// HDR tags are read from the SPS. No HDR10 metadata here: the 1000 cd/m² default peak
+/// applies, and the dim picture stays under its knee.
+#[test]
+fn ten_bit_h264_hdr10_is_tone_mapped_too() {
+    let dir = tempdir().unwrap();
+    let (sdr, hdr) = (dir.path().join("sdr.mkv"), dir.path().join("hdr10.mkv"));
+    if !make_hdr_pair(
+        &sdr,
+        &hdr,
+        "smpte2084",
+        DIM,
+        &[
+            "-c:v",
+            "libx264",
+            // Not 0: lossless H.264 (transform bypass) is not decoded by `rust_h264`.
+            "-qp",
+            "2",
+            "-g",
+            "24",
+            "-color_primaries",
+            "bt2020",
+            "-color_trc",
+            "smpte2084",
+            "-colorspace",
+            "bt2020nc",
+        ],
+    ) {
+        return;
+    }
+    let [y, u, v] = transcode_hdr(&sdr, &hdr);
+    assert!(
+        y > 25.0 && u > 25.0 && v > 25.0,
+        "Y {y:.1} Cb {u:.1} Cr {v:.1}"
+    );
+}
+
+/// HLG (broadcast HDR, Dolby Vision 8.4) goes through the BT.2100 OOTF for a 1000 cd/m²
+/// display before the same tone mapping.
+#[test]
+fn hlg_transcodes_to_sdr() {
+    let dir = tempdir().unwrap();
+    let (sdr, hdr) = (dir.path().join("sdr.mkv"), dir.path().join("hlg.mp4"));
+    if !make_hdr_pair(
+        &sdr,
+        &hdr,
+        "arib-std-b67",
+        // Greys only: zscale applies the HLG OOTF to each channel, where BT.2100 (and Caramel)
+        // applies it to the luminance. Both agree on greys.
+        &format!("hue=s=0,{DIM}"),
+        &[
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-x265-params",
+            "log-level=error:lossless=1:keyint=24:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+            "-tag:v",
+            "hvc1",
+        ],
+    ) {
+        return;
+    }
+    let [y, u, v] = transcode_hdr(&sdr, &hdr);
+    assert!(
+        y > 25.0 && u > 25.0 && v > 25.0,
+        "Y {y:.1} Cb {u:.1} Cr {v:.1}"
+    );
 }

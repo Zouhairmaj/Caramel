@@ -39,7 +39,7 @@ const TODAY: { term: string; text: string }[] = [
   },
   {
     term: "Sound",
-    text: "Dolby Digital, Dolby Digital Plus, DTS and TrueHD play in the browser, converted to Opus 5.1. Atmos kept. Lossless tracks passed through untouched.",
+    text: "Dolby Digital, Dolby Digital Plus, DTS and TrueHD play in the browser, converted to Opus (7.1 for TrueHD 7.1 and Atmos, 5.1 otherwise). Atmos kept. Lossless tracks passed through untouched.",
   },
   { term: "Subtitles", text: "Embedded SRT, ASS and PGS, external .srt files next to the film, styled subtitles with the film's own fonts." },
   {
@@ -55,7 +55,7 @@ const TODAY: { term: string; text: string }[] = [
 
 const NOT_YET = [
   "Films and series only: no music, no photos, no live TV.",
-  "No video conversion with a graphics chip, no HDR to SDR for converted films, no conversion for the Jellyfin apps yet.",
+  "No video conversion with a graphics chip, no conversion for the Jellyfin apps yet.",
   "Linux, Docker and Windows builds are in the betas, not in a stable release yet. The Windows installer is not signed with a Microsoft certificate.",
   "Remote access is not built in: use a reverse proxy or Tailscale.",
   "No subtitle download, no Trakt, no import from Plex or Jellyfin.",

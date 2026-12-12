@@ -5,8 +5,14 @@ on:
     branches: [alpha, beta, main]
   push:
     branches: [alpha, beta, main]
-  # By hand from the Actions tab: runs everything.
+  # By hand from the Actions tab: runs everything. The performance budget then compares the
+  # branch with `perf_base`.
   workflow_dispatch:
+    inputs:
+      perf_base:
+        description: Branch the performance budget compares with
+        required: false
+        default: alpha
 
 # Read-only token for every job: CI only reads the code.
 permissions:
@@ -251,14 +257,34 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Reads the PR's labels (`Read the PR's labels`).
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      # The labels as they are now, not as the run's event saw them: a label added after the
+      # run started counts when the job is re-run.
+      - name: Read the PR's labels
+        id: labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          names=$(gh api "repos/$REPO/issues/$PR_NUMBER/labels" --jq '.[].name')
+          for label in policy-ok perf-ok; do
+            if printf '%s\n' "$names" | grep -qxF "$label"; then on=1; else on=0; fi
+            echo "${label%-ok}=$on" >> "$GITHUB_OUTPUT"
+          done
       # The rules come from the PR's base, so a PR cannot allow its own new dependency
       # (CAR-287). A PR that changes deny.toml on purpose needs the `policy-ok` label.
       - name: Use the base's deny.toml
-        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'policy-ok')
+        if: github.event_name == 'pull_request' && steps.labels.outputs.policy != '1'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SERVER: ${{ github.server_url }}
@@ -309,9 +335,13 @@ jobs:
   perf:
     name: Performance budget
     needs: changes
-    if: needs.changes.outputs.perf == 'true' && github.event_name == 'pull_request'
+    if: needs.changes.outputs.perf == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Reads the PR's labels (`Read the PR's labels`).
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       # Same code as a release build, without the slow link-time optimisation: both
       # binaries are built alike, so the comparison stays fair and the job stays short.
@@ -326,12 +356,31 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: perf
+      # The labels as they are now, not as the run's event saw them: a label added after the
+      # run started counts when the job is re-run.
+      - name: Read the PR's labels
+        id: labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          names=$(gh api "repos/$REPO/issues/$PR_NUMBER/labels" --jq '.[].name')
+          for label in policy-ok perf-ok; do
+            if printf '%s\n' "$names" | grep -qxF "$label"; then on=1; else on=0; fi
+            echo "${label%-ok}=$on" >> "$GITHUB_OUTPUT"
+          done
       - name: Build the base's server
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PERF_BASE: ${{ inputs.perf_base }}
         run: |
           set -euo pipefail
-          mb=$(git merge-base "$BASE_SHA" HEAD)
+          # A run by hand compares with the branch it names (alpha by default).
+          base="${BASE_SHA:-origin/${PERF_BASE:-alpha}}"
+          mb=$(git merge-base "$base" HEAD)
           echo "MERGE_BASE=$mb" >> "$GITHUB_ENV"
           git worktree add --detach "$RUNNER_TEMP/base" "$mb"
           # Same target folder: the dependencies compiled for the base are reused for the PR.
@@ -350,7 +399,7 @@ jobs:
         run: python3 tools/ci/perf-budget.test.py
       - name: Measure base vs PR
         env:
-          PERF_OK: ${{ contains(github.event.pull_request.labels.*.name, 'perf-ok') && '1' || '0' }}
+          PERF_OK: ${{ steps.labels.outputs.perf == '1' && '1' || '0' }}
         run: |
           set -euo pipefail
           if git cat-file -e "$MERGE_BASE:tools/ci/perf-budget.py" 2>/dev/null; then
@@ -369,23 +418,47 @@ jobs:
   # the base has it, so a PR cannot loosen its rules (this job itself still lives in the
   # PR's ci.yml: a change to it is for the reviewer to catch). Every PR into alpha, whatever its
   # files; PRs into beta and main carry changes already checked on alpha. The `policy-ok`
-  # label accepts a flagged change (only with Zouhair's agreement; re-run the job after).
+  # label accepts a flagged change (only with Zouhair's agreement; re-run the job after: it
+  # reads the labels as they are then).
   policy:
     name: PR policy
     if: github.event_name == 'pull_request' && github.base_ref == 'alpha'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Reads the PR's labels (`Read the PR's labels`).
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
+      # The labels as they are now, not as the run's event saw them: a label added after the
+      # run started counts when the job is re-run.
+      - name: Read the PR's labels
+        id: labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          names=$(gh api "repos/$REPO/issues/$PR_NUMBER/labels" --jq '.[].name')
+          for label in policy-ok perf-ok; do
+            if printf '%s\n' "$names" | grep -qxF "$label"; then on=1; else on=0; fi
+            echo "${label%-ok}=$on" >> "$GITHUB_OUTPUT"
+          done
+      # The script reads workflows as YAML (PyYAML, from Ubuntu's signed packages).
+      - name: Install PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml; }
       - name: Test the script
         run: python3 tools/ci/pr-policy.test.py
       - name: Check this PR
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          POLICY_OK: ${{ contains(github.event.pull_request.labels.*.name, 'policy-ok') && '1' || '0' }}
+          POLICY_OK: ${{ steps.labels.outputs.policy == '1' && '1' || '0' }}
         run: |
           set -euo pipefail
           mb=$(git merge-base "$BASE_SHA" HEAD)
