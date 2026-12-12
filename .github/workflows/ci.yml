@@ -339,6 +339,11 @@ jobs:
           install -m 0755 target/release/caramel "$RUNNER_TEMP/caramel-base"
       - name: Build this PR's server
         run: |
+          set -euo pipefail
+          # The base worktree was checked out after this one, so its sources are newer and
+          # Cargo would take the base's workspace crates as up to date for the PR (same
+          # target folder, same crate names). Touch the PR's sources so they are rebuilt.
+          git ls-files -z -- crates vendor | xargs -0 touch
           cargo build -p caramel-server --release
           install -m 0755 target/release/caramel "$RUNNER_TEMP/caramel-pr"
       - name: Test the script

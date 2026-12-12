@@ -11,8 +11,8 @@ use std::path::Path;
 use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackKind, TrackedReader};
 
 // Top-level & Segment EBML IDs
-const ID_EBML: u32 = 0x1A45_DFA3;
-const ID_SEGMENT: u32 = 0x1853_8067;
+pub(crate) const ID_EBML: u32 = 0x1A45_DFA3;
+pub(crate) const ID_SEGMENT: u32 = 0x1853_8067;
 const ID_SEEK_HEAD: u32 = 0x114D_9B74;
 const ID_SEEK: u32 = 0x4DBB;
 const ID_SEEK_ID: u32 = 0x53AB;
@@ -21,18 +21,18 @@ const ID_INFO: u32 = 0x1549_A966;
 const ID_TIMESTAMP_SCALE: u32 = 0x002A_D7B1;
 const ID_DURATION: u32 = 0x4489;
 const ID_MUXING_APP: u32 = 0x4D80;
-const ID_TRACKS: u32 = 0x1654_AE6B;
+pub(crate) const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_CUES: u32 = 0x1C53_BB6B;
 const ID_ATTACHMENTS: u32 = 0x1941_A469;
 const ID_ATTACHED_FILE: u32 = 0x61A7;
 const ID_FILE_NAME: u32 = 0x466E;
 const ID_FILE_MIME_TYPE: u32 = 0x4660;
 const ID_FILE_DATA: u32 = 0x465C;
-const ID_CLUSTER: u32 = 0x1F43_B675;
+pub(crate) const ID_CLUSTER: u32 = 0x1F43_B675;
 
 // TrackEntry & children IDs
-const ID_TRACK_ENTRY: u32 = 0xAE;
-const ID_TRACK_NUMBER: u32 = 0xD7;
+pub(crate) const ID_TRACK_ENTRY: u32 = 0xAE;
+pub(crate) const ID_TRACK_NUMBER: u32 = 0xD7;
 const ID_TRACK_TYPE: u32 = 0x83;
 const ID_FLAG_DEFAULT: u32 = 0x88;
 const ID_DEFAULT_DURATION: u32 = 0x0023_E383;
@@ -54,13 +54,13 @@ const ID_CONTENT_ENCODING: u32 = 0x6240;
 const ID_CONTENT_COMPRESSION: u32 = 0x5034;
 const ID_CONTENT_COMP_ALGO: u32 = 0x4254;
 const ID_CONTENT_COMP_SETTINGS: u32 = 0x4255;
-const ID_BLOCK_ADDITION_MAPPING: u32 = 0x41E4;
-const ID_BLOCK_ADD_ID_TYPE: u32 = 0x41E7;
-const ID_BLOCK_ADD_ID_EXTRA_DATA: u32 = 0x41ED;
+pub(crate) const ID_BLOCK_ADDITION_MAPPING: u32 = 0x41E4;
+pub(crate) const ID_BLOCK_ADD_ID_TYPE: u32 = 0x41E7;
+pub(crate) const ID_BLOCK_ADD_ID_EXTRA_DATA: u32 = 0x41ED;
 
 // Dolby Vision BlockAddIDType fourccs
-const DV_BLOCK_ADD_DVCC: u64 = 0x6476_6343; // "dvcC"
-const DV_BLOCK_ADD_DVVC: u64 = 0x6476_7643; // "dvvC"
+pub(crate) const DV_BLOCK_ADD_DVCC: u64 = 0x6476_6343; // "dvcC"
+pub(crate) const DV_BLOCK_ADD_DVVC: u64 = 0x6476_7643; // "dvvC"
 
 // Cues & children IDs
 const ID_CUE_POINT: u32 = 0xBB;
@@ -75,14 +75,14 @@ const ID_CUE_CODEC_STATE: u32 = 0xEA;
 const ID_CUE_REFERENCE: u32 = 0xDB;
 
 // Elements allowed anywhere
-const ID_VOID: u32 = 0xEC;
-const ID_CRC32: u32 = 0xBF;
+pub(crate) const ID_VOID: u32 = 0xEC;
+pub(crate) const ID_CRC32: u32 = 0xBF;
 
 // Cluster & Block IDs
-const ID_CLUSTER_TIMESTAMP: u32 = 0xE7;
-const ID_SIMPLE_BLOCK: u32 = 0xA3;
-const ID_BLOCK_GROUP: u32 = 0xA0;
-const ID_BLOCK: u32 = 0xA1;
+pub(crate) const ID_CLUSTER_TIMESTAMP: u32 = 0xE7;
+pub(crate) const ID_SIMPLE_BLOCK: u32 = 0xA3;
+pub(crate) const ID_BLOCK_GROUP: u32 = 0xA0;
+pub(crate) const ID_BLOCK: u32 = 0xA1;
 const ID_BLOCK_DURATION: u32 = 0x9B;
 const ID_REFERENCE_BLOCK: u32 = 0xFB;
 
@@ -91,13 +91,13 @@ const MAX_LEAF_BYTES: u64 = 64 * 1024;
 /// Maximum bytes for `CodecPrivate` (e.g., `avcC`, `hvcC`, `AudioSpecificConfig`).
 const MAX_CODEC_PRIVATE_BYTES: u64 = 1024 * 1024;
 /// Maximum bytes for a single compressed video/audio block payload (32 MiB).
-const MAX_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum sibling elements scanned in header containers.
-const MAX_HEADER_ELEMENTS: usize = 8192;
+pub(crate) const MAX_HEADER_ELEMENTS: usize = 8192;
 /// Maximum cue points parsed from `Cues`.
 const MAX_CUE_POINTS: usize = 200_000;
 /// Maximum clusters scanned when reading a segment range or building fallback index.
-const MAX_CLUSTERS_SCAN: usize = 200_000;
+pub(crate) const MAX_CLUSTERS_SCAN: usize = 200_000;
 /// Maximum number of `AttachedFile` entries parsed from `Attachments`.
 const MAX_ATTACHMENTS: usize = 512;
 /// Maximum bytes for a single embedded attachment (64 MiB).
@@ -2040,14 +2040,14 @@ fn read_slice_vint(buf: &[u8]) -> CaramelResult<(u64, usize)> {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct EbmlHeader {
-    id: u32,
-    size: Option<u64>,
-    data_start: u64,
+pub(crate) struct EbmlHeader {
+    pub(crate) id: u32,
+    pub(crate) size: Option<u64>,
+    pub(crate) data_start: u64,
 }
 
 impl EbmlHeader {
-    fn data_end(self, parent_end: u64) -> Option<u64> {
+    pub(crate) fn data_end(self, parent_end: u64) -> Option<u64> {
         self.size
             .map(|sz| self.data_start.saturating_add(sz).min(parent_end))
     }
@@ -3086,7 +3086,7 @@ fn peek_cluster_timestamp_ticks<R: Read + Seek>(
 /// An absolute `seek` on a `BufReader` always throws its buffer away, so skipping over each
 /// small EBML element that way reads 64 KiB again per element. A relative seek keeps the
 /// buffer whenever the target is still inside it.
-fn seek_to<R: Read + Seek>(reader: &mut R, target: u64) -> std::io::Result<()> {
+pub(crate) fn seek_to<R: Read + Seek>(reader: &mut R, target: u64) -> std::io::Result<()> {
     let pos = reader.stream_position()?;
     if target == pos {
         return Ok(());
@@ -3102,7 +3102,10 @@ fn seek_to<R: Read + Seek>(reader: &mut R, target: u64) -> std::io::Result<()> {
     }
 }
 
-fn read_element_header<R: Read + Seek>(reader: &mut R, limit: u64) -> CaramelResult<EbmlHeader> {
+pub(crate) fn read_element_header<R: Read + Seek>(
+    reader: &mut R,
+    limit: u64,
+) -> CaramelResult<EbmlHeader> {
     let id = read_element_id(reader, limit)?;
     let size = read_vint_size(reader, limit)?;
     let data_start = reader.stream_position()?;
@@ -3190,7 +3193,7 @@ fn read_vint_size<R: Read + Seek>(reader: &mut R, limit: u64) -> CaramelResult<O
     }
 }
 
-fn read_uint<R: Read>(reader: &mut R, len: u64) -> CaramelResult<u64> {
+pub(crate) fn read_uint<R: Read>(reader: &mut R, len: u64) -> CaramelResult<u64> {
     if len > 8 {
         return Err(CaramelError::Validation(
             "EBML unsigned integer exceeds 8 bytes".into(),

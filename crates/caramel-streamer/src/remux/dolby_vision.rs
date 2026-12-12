@@ -770,6 +770,115 @@ fn rewrite_checked_rpu_nalu(
     Ok(Some(converted))
 }
 
+/// HEVC NAL unit type `38` (`FD_NUT`): filler data, which every decoder discards.
+const HEVC_NAL_FD_NUT: u8 = 38;
+
+/// What [`convert_p7_sample_same_size`] did to one video sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameSizeOutcome {
+    /// No Dolby Vision NAL unit, or not length-prefixed HEVC: the sample is left as it is.
+    NoDolbyVision,
+    /// The enhancement layer was dropped and the RPU rewritten to Profile 8.1, at the same size.
+    Converted,
+    /// The sample carries Dolby Vision data that could not be converted at the same size (a
+    /// damaged RPU, a converted RPU larger than the old RPU and layer together, too little room
+    /// for a filler NAL unit): the sample is left as it is.
+    Kept,
+}
+
+/// Converts one length-prefixed HEVC sample from Dolby Vision Profile 7 to Profile 8.1 in place,
+/// keeping its exact size (`CAR-36`, Direct Play).
+///
+/// A file served byte for byte (HTTP ranges, seeking) cannot grow or shrink, so the sample keeps
+/// its length: the enhancement layer (`UNSPEC63`) is dropped, the RPU (`UNSPEC62`) is rewritten
+/// as in the HLS remux ([`DvSanitizeConfig::p7_to_81`]), and the bytes freed are given to one
+/// filler data NAL unit (`FD_NUT`, type 38) placed just before the RPU, so the RPU stays the
+/// last Dolby Vision unit of the access unit. A Profile 7 sample always carries enhancement
+/// layer units, which leaves room for the filler; when it does not, the sample is kept.
+#[must_use]
+pub fn convert_p7_sample_same_size(sample: &mut [u8], nal_length_size: usize) -> SameSizeOutcome {
+    if !matches!(nal_length_size, 1 | 2 | 4) || sample.len() < nal_length_size + 2 {
+        return SameSizeOutcome::NoDolbyVision;
+    }
+    if scan_for_dv_nalus(sample, nal_length_size) != Some(true) {
+        return SameSizeOutcome::NoDolbyVision;
+    }
+
+    // The framing was checked by the scan: every length below stays inside the sample.
+    let mut before_rpu = Vec::with_capacity(sample.len());
+    let mut after_rpu = Vec::new();
+    let mut rpu: Option<&[u8]> = None;
+    let mut temporal_id_plus1: Option<u8> = None;
+    let mut pos = 0usize;
+    while pos < sample.len() {
+        let nal_start = pos + nal_length_size;
+        let nal_end = nal_start + read_nal_length(&sample[pos..], nal_length_size);
+        let nalu = &sample[nal_start..nal_end];
+        let nal_type = hevc_nal_unit_type(nalu);
+        // A filler unit takes the temporal id of its access unit: that of its first slice.
+        if nal_type < 32 && temporal_id_plus1.is_none() {
+            temporal_id_plus1 = Some(nalu[1] & 0x07);
+        }
+        match nal_type {
+            HEVC_NAL_UNSPEC63 => {}
+            // The filler goes just before the RPU, and a filler unit may not come before the
+            // first slice of its access unit: an RPU ahead of the slices is not converted.
+            HEVC_NAL_UNSPEC62 if rpu.is_none() && temporal_id_plus1.is_none() => {
+                return SameSizeOutcome::Kept;
+            }
+            HEVC_NAL_UNSPEC62 if rpu.is_none() => rpu = Some(nalu),
+            // Two RPUs in one access unit: not a stream this conversion knows.
+            HEVC_NAL_UNSPEC62 => return SameSizeOutcome::Kept,
+            _ if rpu.is_none() => before_rpu.extend_from_slice(&sample[pos..nal_end]),
+            _ => after_rpu.extend_from_slice(&sample[pos..nal_end]),
+        }
+        pos = nal_end;
+    }
+
+    let new_rpu = match rpu {
+        None => None,
+        Some(old) => match sanitize_rpu_nalu(old, DvSanitizeConfig::p7_to_81()) {
+            Ok(Some(converted)) => Some(converted),
+            Ok(None) => Some(old.to_vec()),
+            Err(_) => return SameSizeOutcome::Kept,
+        },
+    };
+    let rpu_bytes = new_rpu.as_ref().map_or(0, |r| nal_length_size + r.len());
+    let used = before_rpu.len() + after_rpu.len() + rpu_bytes;
+    let Some(slack) = sample.len().checked_sub(used) else {
+        return SameSizeOutcome::Kept;
+    };
+    // The smallest filler unit: its length, its 2-byte header and the stop byte.
+    if slack != 0 && slack < nal_length_size + 3 {
+        return SameSizeOutcome::Kept;
+    }
+
+    let mut out = before_rpu;
+    if slack > 0 {
+        let filler_len = slack - nal_length_size;
+        if write_nal_length(&mut out, filler_len, nal_length_size).is_err() {
+            return SameSizeOutcome::Kept;
+        }
+        out.push(HEVC_NAL_FD_NUT << 1);
+        out.push(temporal_id_plus1.filter(|&t| t != 0).unwrap_or(1));
+        out.resize(out.len() + filler_len - 3, 0xFF);
+        out.push(0x80);
+    }
+    if let Some(rpu) = new_rpu {
+        if write_nal_length(&mut out, rpu.len(), nal_length_size).is_err() {
+            return SameSizeOutcome::Kept;
+        }
+        out.extend_from_slice(&rpu);
+    }
+    out.extend_from_slice(&after_rpu);
+
+    if out.len() != sample.len() {
+        return SameSizeOutcome::Kept;
+    }
+    sample.copy_from_slice(&out);
+    SameSizeOutcome::Converted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

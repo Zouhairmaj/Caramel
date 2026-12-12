@@ -583,6 +583,7 @@ dependencies = [
  "caramel-scanner",
  "caramel-streamer",
  "chrono",
+ "dolby_vision",
  "flate2",
  "getrandom 0.4.3",
  "hmac",
