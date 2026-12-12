@@ -107,11 +107,13 @@ impl SourceIndex {
         night_mode: bool,
     ) -> Option<&MkvTrack> {
         if let Some(idx) = stream_index {
-            let tracks = match self {
-                Self::Mkv(i) => i.tracks.as_slice(),
-                Self::Mp4(i) => i.tracks.as_slice(),
+            // Matroska keeps every track in file order, the scanner's index; an MP4 keeps some
+            // of its tracks and the index the scanner gave each.
+            let track = match self {
+                Self::Mkv(i) => i.tracks.get(idx as usize),
+                Self::Mp4(i) => i.track_by_stream_index(idx),
             };
-            if let Some(track) = tracks.get(idx as usize)
+            if let Some(track) = track
                 && track.kind == caramel_core::TrackKind::Audio
                 && (track.codec.is_fmp4_compatible()
                     || track.codec.needs_opus_conversion()

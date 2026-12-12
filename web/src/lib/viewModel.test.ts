@@ -8,6 +8,7 @@ import {
   getOrderedCast,
   getPlaybackItem,
   getPlaybackSource,
+  positionToKeep,
   servedAudioTrackId,
   withOpusAudio,
   isTextSubtitle,
@@ -412,6 +413,45 @@ describe('audio track choice (CAR-196)', () => {
     ).toMatchObject({ url: '/api/v1/hls/x/master.m3u8?audio_track=2', isHls: true });
   });
 
+  it('takes the first track of an MP4 as the one it plays, whatever the default flag says', () => {
+    // English AC-3 first (not default), French AC-3 second (default): the browser plays the
+    // file's first track, and the MP4 remuxer copies its first copiable track.
+    const en = track('en', 1, { codec: 'AC3 5.1' });
+    const fr = track('fr', 2, { codec: 'AC3 5.1', isDefault: true, languageCode: 'fr' });
+    const mp4 = film([en, fr], 'MP4', '/api/v1/hls/x/master.m3u8');
+    expect(servedAudioTrackId(mp4)).toBe('en');
+    // Where Dolby sound needs converting, the HLS stream names the chosen track, either one.
+    const opus = { needsOpusAudio: true, playsVideoType: plays };
+    expect(getPlaybackSource(mp4, { ...opus, audioTrackId: 'fr' }).url).toBe(
+      '/api/v1/hls/x/master.m3u8?audio=opus&audio_track=2',
+    );
+    expect(getPlaybackSource(mp4, { ...opus, audioTrackId: 'en' }).url).toBe(
+      '/api/v1/hls/x/master.m3u8?audio=opus&audio_track=1',
+    );
+    // Where the browser plays it, the first track stays a direct play.
+    expect(
+      getPlaybackSource(mp4, { audioTrackId: 'en', needsOpusAudio: false, playsVideoType: plays })
+        .url,
+    ).toBe('/api/v1/stream/x');
+  });
+
+  it('lets the viewer pick another AAC track of an MP4 through HLS', () => {
+    // An MP4 with two AAC tracks: the server offers HLS for the choice of track only.
+    const en = track('en', 1, { isDefault: true });
+    const fr = track('fr', 2, { languageCode: 'fr' });
+    const mp4 = film([en, fr], 'MP4', '/api/v1/hls/x/master.m3u8');
+    // AAC plays everywhere: no server work for the first track, even in Chrome.
+    for (const needsOpusAudio of [true, false]) {
+      expect(
+        getPlaybackSource(mp4, { audioTrackId: 'en', needsOpusAudio, playsVideoType: plays }),
+      ).toMatchObject({ url: '/api/v1/stream/x', isHls: false });
+      expect(getMediaStreamSource(mp4, needsOpusAudio).url).toBe('/api/v1/stream/x');
+    }
+    expect(
+      getPlaybackSource(mp4, { audioTrackId: 'fr', needsOpusAudio: false, playsVideoType: plays }),
+    ).toMatchObject({ url: '/api/v1/hls/x/master.m3u8?audio_track=2', isHls: true });
+  });
+
   it('asks for a default DTS track the server would skip for an AC-3 one', () => {
     const dts = track('dts', 1, { isDefault: true, codec: 'DTS-HD MA 5.1' });
     const ac3 = track('ac3', 2, { codec: 'AC3 5.1' });
@@ -430,5 +470,19 @@ describe('audio track choice (CAR-196)', () => {
       playsVideoType: plays,
     });
     expect(source.url).toBe('/api/v1/hls/x/master.m3u8');
+  });
+});
+
+describe('positionToKeep', () => {
+  it('keeps the place of a stream still loading when another track is picked', () => {
+    // A track picked at 600 s, then another before the new stream reached 600 s.
+    expect(positionToKeep(0, 600)).toBe(600);
+    expect(positionToKeep(0.4, 600)).toBe(600);
+  });
+
+  it('takes the live position once playback has started', () => {
+    expect(positionToKeep(612, 600)).toBe(612);
+    expect(positionToKeep(42, null)).toBe(42);
+    expect(positionToKeep(0, null)).toBe(0);
   });
 });

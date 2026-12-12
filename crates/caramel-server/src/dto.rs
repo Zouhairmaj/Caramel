@@ -691,15 +691,17 @@ pub fn build_media_summary_with_options(
 
     // Matroska always goes through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3 /
     // DTS / TrueHD sound needs the HLS remux (with Opus conversion) in browsers that can't decode
-    // it: the web player picks HLS for those only.
+    // it, and that a browser only plays its first audio track: another track needs the HLS
+    // remux, which plays the track the player names. The web player picks HLS for those only.
     let is_mkv = primary_file.is_some_and(crate::playback::is_hls_container);
     let mp4_needs_hls_audio = primary_file.is_some_and(crate::playback::is_mp4_container)
         && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
-        && audio_track.is_some_and(|t| {
-            crate::playback::is_dolby_audio_codec(&t.codec)
-                || crate::playback::is_dts_audio_codec(&t.codec)
-                || crate::playback::is_truehd_audio_codec(&t.codec)
-        });
+        && (audio_tracks_iter().count() > 1
+            || audio_track.is_some_and(|t| {
+                crate::playback::is_dolby_audio_codec(&t.codec)
+                    || crate::playback::is_dts_audio_codec(&t.codec)
+                    || crate::playback::is_truehd_audio_codec(&t.codec)
+            }));
     let hls_url =
         (is_mkv || mp4_needs_hls_audio).then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
     // The streamer transcodes the default decodable video track of a Matroska, WebM or MP4 file
@@ -1099,6 +1101,16 @@ mod tests {
         ];
         let summary = build_media_summary(&item, &[aac], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_none());
+
+        // Two AAC tracks: the browser plays only the first one, HLS plays the other.
+        let two = file(&item, "/m/two.mp4");
+        let tracks = vec![
+            track(&two, TrackKind::Video, "h264", true),
+            track(&two, TrackKind::Audio, "aac", true),
+            track(&two, TrackKind::Audio, "aac", false),
+        ];
+        let summary = build_media_summary(&item, &[two], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_some(), "a second audio track needs HLS");
     }
 
     #[test]

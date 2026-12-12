@@ -43,6 +43,7 @@ import {
   subtitleTrackLabel,
   getMediaTranscodeUrl,
   getPlaybackSource,
+  positionToKeep,
   servedAudioTrackId,
   type PlaybackSource,
 } from '@/lib/viewModel';
@@ -271,6 +272,9 @@ export function PlayerPage() {
   // Where the next stream picks up when it replaces the one playing (the viewer's current
   // position): the converted stream after a decode error, or another audio track (CAR-196).
   const fallbackStartRef = useRef<number | null>(null);
+  // Where the stream attached last is to start, until playback gets there: a track picked while
+  // that stream loads (its position still 0) keeps this place, not the saved progress.
+  const pendingStartRef = useRef<number | null>(null);
   const selectedAudioIdRef = useRef(selectedAudioId);
   selectedAudioIdRef.current = selectedAudioId;
   /**
@@ -280,7 +284,7 @@ export function PlayerPage() {
    */
   const keepPositionForAudioRef = useRef<(audioId: string) => void>(() => undefined);
   keepPositionForAudioRef.current = (audioId: string) => {
-    const at = videoRef.current?.currentTime ?? 0;
+    const at = positionToKeep(videoRef.current?.currentTime ?? 0, pendingStartRef.current);
     if (!playable || !streamUrl || at <= 0 || audioId === selectedAudioIdRef.current) return;
     const next = getPlaybackSource(playable, { forceTranscode, audioTrackId: audioId }).url;
     if (next !== streamUrl) fallbackStartRef.current = at;
@@ -322,9 +326,17 @@ export function PlayerPage() {
           ? saved - 2
           : 0;
     lastSavedRef.current = Math.floor(saved);
+    pendingStartRef.current = startAt > 0 ? startAt : null;
     const seekToStart = () => {
       if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
     };
+    // Playback has reached its start: from now on the live position is the one to keep.
+    const startReached = () => {
+      if (video.currentTime < 1) return;
+      pendingStartRef.current = null;
+      video.removeEventListener('timeupdate', startReached);
+    };
+    video.addEventListener('timeupdate', startReached);
 
     let cancelled = false;
     let hls: Hls | null = null;
@@ -353,6 +365,7 @@ export function PlayerPage() {
     return () => {
       cancelled = true;
       video.removeEventListener('loadedmetadata', seekToStart);
+      video.removeEventListener('timeupdate', startReached);
       if (hls) {
         hls.destroy();
       }
