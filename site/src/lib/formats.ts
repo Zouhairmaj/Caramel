@@ -102,7 +102,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       },
       {
         name: "Dolby TrueHD, TrueHD Atmos",
-        web: converted("To Opus 5.1. Checked with test files, not a full Blu-ray yet."),
+        web: converted("To Opus 7.1, or 5.1 for a 5.1 track. Checked with test files, not a full Blu-ray yet."),
         apps: works("Sent bit for bit to the app and your amplifier."),
       },
       {
@@ -110,7 +110,11 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         web: converted("The DTS 5.1 core, to Opus 5.1."),
         apps: works("As is. A TV or soundbar that reads DTS but not DTS-HD gets the DTS 5.1 core."),
       },
-      { name: "7.1 in the browser", web: notYet("Converted sound is 5.1 at most."), apps: works() },
+      {
+        name: "7.1 in the browser",
+        web: converted("TrueHD and Atmos stay 7.1, in Opus 7.1. DTS-HD MA 7.1 and Dolby Digital Plus 7.1 still become 5.1."),
+        apps: works(),
+      },
     ],
     box: {
       title: "Night mode",

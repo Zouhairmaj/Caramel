@@ -14,9 +14,10 @@ use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackedReader};
 use crate::path::resolve_safe_media_path;
 use crate::remux::ac3::{Ac3Config, parse_access_unit};
 use crate::remux::audio_transcode::{
-    AAC_FRAME_SAMPLES, AudioOutputCodec, AudioSourceConfig, FLAC_BLOCK_SAMPLES, OPUS_FRAME_SAMPLES,
-    OPUS_SAMPLE_RATE, OpusLayout, aac_lc_config_bytes, flac_bits_per_sample, flac_dfla_payload,
-    source_window_ms_for_codec, transcode_segment_with_codec,
+    AAC_FRAME_SAMPLES, AudioOutputCodec, AudioSourceConfig, FLAC_BLOCK_SAMPLES, LPCM_FRAME_SAMPLES,
+    OPUS_FRAME_SAMPLES, OPUS_SAMPLE_RATE, OpusLayout, aac_lc_config_bytes, flac_bits_per_sample,
+    flac_dfla_payload, lpcm_bits_per_sample, lpcm_pcmc_payload, source_window_ms_for_codec,
+    transcode_segment_with_codec,
 };
 use crate::remux::av1_vp9::{is_valid_vpcc, parse_vp9_keyframe, vp9_vpcc};
 use crate::remux::dolby_vision::{
@@ -613,7 +614,7 @@ impl HlsSession {
                     let layout = if night_mode {
                         OpusLayout::stereo()
                     } else {
-                        layout_for_channel_count(channels)
+                        layout_for_channel_count(channels, audio_output_codec)
                     };
                     configure_transcoded_audio_track(audio, &source, &layout, audio_output_codec);
                     opus_audio = Some(OpusAudioState {
@@ -636,22 +637,37 @@ impl HlsSession {
                         AudioOutputCodec::Opus => false,
                         // Don't re-encode AAC → AAC unless Night Mode is active.
                         AudioOutputCodec::Aac => audio.codec != MkvCodec::Aac,
-                        AudioOutputCodec::Flac => true,
+                        AudioOutputCodec::Flac | AudioOutputCodec::Lpcm => true,
                     }
                 };
                 if should_transcode {
+                    // Lossless sources: Matroska rounds their block timestamps to the
+                    // millisecond, so a segment would start a few samples off and the lossless
+                    // bridge would no longer hand back the source samples. Snap to their grid.
+                    let lossless = matches!(
+                        audio.codec,
+                        MkvCodec::Flac
+                            | MkvCodec::PcmIntLe
+                            | MkvCodec::PcmIntBe
+                            | MkvCodec::PcmFloatLe
+                    );
+                    let timeline_origin_ns = if lossless {
+                        probe_first_frame_pts(path, &index, &segments, audio)
+                    } else {
+                        None
+                    };
                     let source = AudioSourceConfig {
                         codec: audio.codec.clone(),
                         codec_private: audio.codec_private.clone(),
                         sample_rate: audio.sample_rate,
                         channels: audio.channels,
                         bit_depth: audio_bit_depth,
-                        timeline_origin_ns: None,
+                        timeline_origin_ns,
                     };
                     let layout = if night_mode {
                         OpusLayout::stereo()
                     } else {
-                        layout_for_channel_count(audio.channels)
+                        layout_for_channel_count(audio.channels, audio_output_codec)
                     };
                     configure_transcoded_audio_track(audio, &source, &layout, audio_output_codec);
                     opus_audio = Some(OpusAudioState {
@@ -817,7 +833,7 @@ impl HlsSession {
         self.opus_audio.is_some()
     }
 
-    /// Returns the active on-the-fly audio output codec (`Opus`, `Aac`, or `Flac`), if any.
+    /// Returns the active on-the-fly audio output codec (`Opus`, `Aac`, `Flac` or `Lpcm`), if any.
     #[must_use]
     pub fn output_audio_codec(&self) -> Option<AudioOutputCodec> {
         self.opus_audio.as_ref().map(|a| a.output_codec)
@@ -848,11 +864,13 @@ impl HlsSession {
                 AudioOutputCodec::Opus => "night=1",
                 AudioOutputCodec::Aac => "night=1&audio_codec=aac",
                 AudioOutputCodec::Flac => "night=1&audio_codec=flac",
+                AudioOutputCodec::Lpcm => "night=1&audio_codec=lpcm",
             },
             Some(audio) => match audio.output_codec {
                 AudioOutputCodec::Opus => "audio=opus",
                 AudioOutputCodec::Aac => "audio_codec=aac",
                 AudioOutputCodec::Flac => "audio_codec=flac",
+                AudioOutputCodec::Lpcm => "audio_codec=lpcm",
             },
             None if self.dts_core_track.is_some() => "dts_core=1",
             None => "",
@@ -1018,9 +1036,11 @@ impl HlsSession {
     }
 }
 
-/// Picks the output surround/stereo layout for a decoded channel count.
-fn layout_for_channel_count(channels: u16) -> OpusLayout {
+/// Picks the output surround/stereo layout for a decoded channel count: 7.1 stays 7.1 unless
+/// the output codec stops at 5.1 (AAC-LC).
+fn layout_for_channel_count(channels: u16, output_codec: AudioOutputCodec) -> OpusLayout {
     match channels {
+        8.. if output_codec.keeps_7_1() => OpusLayout::seven_one(),
         6.. => OpusLayout::for_source(7, true),
         5 => OpusLayout::for_source(7, false),
         1 => OpusLayout::for_source(1, false),
@@ -1029,7 +1049,7 @@ fn layout_for_channel_count(channels: u16) -> OpusLayout {
 }
 
 /// Rewrites an [`Fmp4TrackConfig`] to describe the pure-Rust transcoded output stream
-/// (`Opus` + `dOps`, `mp4a` + `esds`, or lossless `fLaC` + `dfLa`).
+/// (`Opus` + `dOps`, `mp4a` + `esds`, lossless `fLaC` + `dfLa`, or lossless `ipcm` + `pcmC`).
 fn configure_transcoded_audio_track(
     audio: &mut Fmp4TrackConfig,
     source: &AudioSourceConfig,
@@ -1056,6 +1076,11 @@ fn configure_transcoded_audio_track(
             audio.codec_private =
                 flac_dfla_payload(OPUS_SAMPLE_RATE, channels, flac_bits_per_sample(source));
             audio.default_duration_ticks = FLAC_BLOCK_SAMPLES as u32;
+        }
+        AudioOutputCodec::Lpcm => {
+            audio.codec = MkvCodec::PcmIntLe;
+            audio.codec_private = lpcm_pcmc_payload(lpcm_bits_per_sample(source));
+            audio.default_duration_ticks = LPCM_FRAME_SAMPLES as u32;
         }
     }
 }

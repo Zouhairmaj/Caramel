@@ -42,8 +42,9 @@ pub struct HlsQuery {
     #[serde(default)]
     audio: Option<String>,
     /// Target audio output codec for pure-Rust HLS transcoding: `opus` (default), `aac`
-    /// (universal AAC-LC `mp4a.40.2` for Apple TV / Safari / Tizen / webOS), or `flac`
-    /// (lossless `fLaC` + `dfLa` bridge for Hi-Fi / AVR clients).
+    /// (universal AAC-LC `mp4a.40.2` for Apple TV / Safari / Tizen / webOS), `flac`
+    /// (lossless `fLaC` + `dfLa` bridge for Hi-Fi / AVR clients), or `lpcm` (uncompressed
+    /// `ipcm` + `pcmC` bridge for clients that play PCM but not FLAC).
     #[serde(default)]
     audio_codec: Option<String>,
     /// `1` / `true`: enable Night Mode / Clear Dialogue DSP (`CAR-89`) — center-boosted 2.0
