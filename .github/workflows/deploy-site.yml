@@ -9,7 +9,8 @@ name: Deploy site
 #
 # Required secret: CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers" template
 # limited to the UXS account, + Zone:Read and DNS:Edit on caramel.video for the
-# custom domains). The account ID is in site/cloudflare.config.ts; the deploy runs `cf deploy --prebuilt`.
+# custom domains). The account ID is in site/cloudflare.config.ts.
+# `pnpm run deploy` builds, then runs `cf deploy --prebuilt` (the cf CLI).
 #
 # Good to know:
 # - workflow_run and the manual button only work once this file is on main
@@ -73,5 +74,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           # Read by scripts/build-data.mjs: Changelog page built from the releases.
           GITHUB_TOKEN: ${{ github.token }}
+          # Also read by the cf CLI: no usage metrics from CI.
           WRANGLER_SEND_METRICS: "false"
         run: pnpm run deploy

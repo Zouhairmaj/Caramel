@@ -1,5 +1,5 @@
-// Cloudflare Worker of caramel.video, read by @cloudflare/vite-plugin 2 and by
-// `cf deploy` (it replaces wrangler.jsonc, which the plugin no longer reads).
+// Cloudflare Worker of caramel.video, read by @cloudflare/vite-plugin and by
+// `cf deploy --prebuilt`.
 import { bindings, defineConfig } from "cf/config";
 
 export default defineConfig({
