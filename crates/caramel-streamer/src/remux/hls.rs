@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackedReader};
@@ -35,6 +35,7 @@ use crate::remux::hdr10plus_dv::{
 };
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
 use crate::remux::mp4_reader::{Mp4Index, looks_like_mp4};
+use crate::remux::segment_jobs::{JobControl, SegmentJobs};
 use crate::remux::video_transcode::{
     VideoTranscodeTarget, VideoTranscoder, decoder_codec, transcode_turn,
 };
@@ -335,6 +336,8 @@ pub struct HlsSession {
     supports_night_mode: bool,
     /// Set when the video is transcoded to H.264 on the fly.
     video_transcoder: Option<VideoTranscoder>,
+    /// Segment work shared by repeated requests, and the last finished segments.
+    segment_jobs: SegmentJobs,
 }
 
 impl HlsSession {
@@ -687,6 +690,7 @@ impl HlsSession {
             dts_core_track,
             supports_night_mode,
             video_transcoder,
+            segment_jobs: SegmentJobs::default(),
         })
     }
 
@@ -915,11 +919,7 @@ impl HlsSession {
         segment_index: u32,
         cancel: &AtomicBool,
     ) -> CaramelResult<Vec<u8>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(CaramelError::Internal(
-                crate::remux::video_transcode::CANCELLED.into(),
-            ));
-        }
+        check_cancelled(cancel)?;
         let seg = self.segments.get(segment_index as usize).ok_or_else(|| {
             CaramelError::NotFound(format!("HLS segment index {segment_index} out of range"))
         })?;
@@ -976,6 +976,8 @@ impl HlsSession {
         }
 
         if let Some(opus) = &self.opus_audio {
+            // The audio conversion is the slow part on a NAS: skip it for nobody.
+            check_cancelled(cancel)?;
             // Decode a little audio before the segment too, to warm the encoder up.
             let (src_start, src_end) =
                 source_window_ms_for_codec(seg.start_ms, read_end_ms, opus.output_codec);
@@ -1014,7 +1016,18 @@ impl HlsSession {
             }
         }
 
+        check_cancelled(cancel)?;
         build_media_segment(&self.tracks, frames, segment_index, self.transform.as_ref())
+    }
+}
+
+fn check_cancelled(cancel: &AtomicBool) -> CaramelResult<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(CaramelError::Internal(
+            crate::remux::video_transcode::CANCELLED.into(),
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -1392,45 +1405,57 @@ pub async fn serve_hls_init_session(session: Arc<HlsSession>) -> CaramelResult<R
     ))
 }
 
-/// Raises its flag when dropped, so blocking work started for a request stops with it.
-struct CancelOnDrop(Arc<AtomicBool>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Axum helper: serves `seg_{segment_index}.m4s` from an already-opened [`HlsSession`].
+///
+/// A segment is prepared once however many times it is asked for: a player that gave up
+/// waiting and asks again joins the work already running, and a segment finished in the
+/// last seconds is sent again at once (see [`SegmentJobs`]).
 pub async fn serve_hls_segment_session(
     session: Arc<HlsSession>,
     segment_index: u32,
 ) -> CaramelResult<Response> {
     // A film is being watched: background work slows down (CAR-224).
     caramel_core::load_guard::note_playback();
-    let bytes = if session.transcodes_video() {
-        // One conversion at a time. Waiting here, not on a blocking thread, means a request
-        // dropped meanwhile (seek, player closed) leaves the queue without opening the file.
-        let turn = transcode_turn().await;
-        // Set when this future is dropped: a conversion already running stops at its next
-        // picture instead of working 6 to 15 s on a NAS for nobody.
-        let cancel = CancelOnDrop(Arc::new(AtomicBool::new(false)));
-        let flag = Arc::clone(&cancel.0);
-        tokio::task::spawn_blocking(move || {
-            let _turn = turn;
-            session.generate_media_segment_cancellable(segment_index, &flag)
+    let jobs = session.segment_jobs.clone();
+    let bytes = jobs
+        .get(segment_index, move |control| {
+            run_segment_job(session, segment_index, control)
         })
-        .await
-    } else {
-        tokio::task::spawn_blocking(move || session.generate_media_segment(segment_index)).await
-    }
-    .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))??;
-
+        .await?;
     Ok(build_bytes_response(
         bytes,
         MIME_FMP4_SEGMENT,
         "public, max-age=3600",
     ))
+}
+
+/// The work behind one segment, run once for every request that asks for it.
+async fn run_segment_job(
+    session: Arc<HlsSession>,
+    segment_index: u32,
+    control: JobControl,
+) -> CaramelResult<Vec<u8>> {
+    let JobControl { cancel, cancelled } = control;
+    // One video conversion at a time. Work given up while it waits (seek, player closed)
+    // leaves the queue without opening the file.
+    let turn = if session.transcodes_video() {
+        tokio::select! {
+            turn = transcode_turn() => Some(turn),
+            () = cancelled.notified() => {
+                return Err(CaramelError::Internal(
+                    crate::remux::video_transcode::CANCELLED.into(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        session.generate_media_segment_cancellable(segment_index, &cancel)
+    })
+    .await
+    .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))?
 }
 
 /// Axum helper: serves `master.m3u8` for a media file safely resolved inside `library_root`.
@@ -1505,10 +1530,11 @@ pub async fn serve_hls_segment_with_options(
 }
 
 fn build_bytes_response(
-    bytes: Vec<u8>,
+    bytes: impl Into<Bytes>,
     content_type: &'static str,
     cache_control: &'static str,
 ) -> Response {
+    let bytes: Bytes = bytes.into();
     let len = bytes.len();
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = StatusCode::OK;

@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use caramel_streamer::remux::hls::{HlsOptions, HlsSession, serve_hls_segment_session};
+use caramel_streamer::remux::segment_jobs::ABANDON_GRACE;
 use caramel_streamer::remux::video_transcode::{VideoTranscodeTarget, transcode_turn};
 use tempfile::tempdir;
 
@@ -451,15 +452,19 @@ async fn dropped_segment_requests_leave_the_transcode_queue() {
         assert!(!request.is_finished(), "requests wait for the turn");
         request.abort();
     }
-    // They left the queue before the turn came: nothing of theirs still holds the session.
     for request in abandoned {
         assert!(request.await.unwrap_err().is_cancelled());
     }
-    assert_eq!(
-        Arc::strong_count(&session),
-        2,
-        "only the test and the kept request"
-    );
+    // The work they shared waits ABANDON_GRACE for a retry, then leaves the queue before the
+    // turn came: nothing of theirs still holds the session. Left: the test, the kept request
+    // and the work of segment 1.
+    tokio::time::timeout(ABANDON_GRACE * 4, async {
+        while Arc::strong_count(&session) != 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the abandoned work of segment 0 lets the session go");
     drop(turn);
 
     let response = tokio::time::timeout(Duration::from_secs(60), kept)

@@ -1,0 +1,448 @@
+//! One preparation per HLS segment, shared by every request that asks for it.
+//!
+//! On a slow NAS a segment can take longer to prepare than a player is willing to wait
+//! (Wholphin gives up after about 8 s). The player then asks for the same segment again,
+//! and before this module each request started its own copy of the work: two to five
+//! copies of the same segment slowed each other down, so every retry was slower still.
+//!
+//! [`SegmentJobs`] makes a repeated request join the work already running, keeps the last
+//! finished segments for a short while so a late retry is answered at once, and stops the
+//! work once nobody has waited for it for [`ABANDON_GRACE`].
+
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use caramel_core::{CaramelError, CaramelResult};
+use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
+
+/// How long work with no request left waiting goes on, so a player that gave up and
+/// asks again right away joins it instead of starting from zero.
+pub const ABANDON_GRACE: Duration = Duration::from_secs(3);
+
+/// How long a finished segment stays ready for a repeated request.
+pub const READY_TTL: Duration = Duration::from_secs(30);
+
+/// Finished segments kept per session. A 4K segment is about 40 MB, so this stays small.
+pub const READY_MAX: usize = 2;
+
+type SharedResult = Result<Bytes, SharedError>;
+
+/// A copy of a [`CaramelError`] that every waiter of the same job can turn back into one.
+#[derive(Clone, Debug)]
+enum SharedError {
+    NotFound(String),
+    Validation(String),
+    Other(String),
+}
+
+impl SharedError {
+    fn from_error(err: &CaramelError) -> Self {
+        match err {
+            CaramelError::NotFound(msg) => Self::NotFound(msg.clone()),
+            CaramelError::Validation(msg) => Self::Validation(msg.clone()),
+            CaramelError::Internal(msg) => Self::Other(msg.clone()),
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    fn into_error(self) -> CaramelError {
+        match self {
+            Self::NotFound(msg) => CaramelError::NotFound(msg),
+            Self::Validation(msg) => CaramelError::Validation(msg),
+            Self::Other(msg) => CaramelError::Internal(msg),
+        }
+    }
+}
+
+/// One segment being prepared.
+struct Job {
+    id: u64,
+    /// Requests waiting for this job right now. Changed only under the [`State`] lock.
+    waiters: usize,
+    /// Read by the blocking work, which stops at its next check once it is set.
+    cancel: Arc<AtomicBool>,
+    /// Wakes a job still waiting for its turn when it is cancelled.
+    cancelled: Arc<Notify>,
+    result: watch::Receiver<Option<SharedResult>>,
+}
+
+struct Ready {
+    index: u32,
+    bytes: Bytes,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct State {
+    running: HashMap<u32, Job>,
+    ready: VecDeque<Ready>,
+    next_id: u64,
+}
+
+impl State {
+    fn drop_stale(&mut self, now: Instant) {
+        self.ready
+            .retain(|r| now.checked_duration_since(r.at).unwrap_or_default() < READY_TTL);
+    }
+
+    fn ready(&self, index: u32) -> Option<Bytes> {
+        self.ready
+            .iter()
+            .find(|r| r.index == index)
+            .map(|r| r.bytes.clone())
+    }
+}
+
+/// The segment work of one HLS session: see the module documentation.
+#[derive(Clone, Default)]
+pub struct SegmentJobs {
+    state: Arc<Mutex<State>>,
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    // The lock only guards short bookkeeping: a panic there leaves nothing half-written
+    // that matters more than serving the next segment.
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What the work of a segment receives: its stop flag, and a signal raised at the same time
+/// for work that is still waiting (for the transcode turn) rather than running.
+pub struct JobControl {
+    pub cancel: Arc<AtomicBool>,
+    pub cancelled: Arc<Notify>,
+}
+
+impl SegmentJobs {
+    /// Returns segment `index`: from the segments just finished, by joining the work
+    /// already running for it, or by starting `work` on the runtime.
+    ///
+    /// `work` runs as its own task, so a request that goes away does not stop it at once:
+    /// it stops when no request has waited for it for [`ABANDON_GRACE`].
+    pub async fn get<W, F>(&self, index: u32, work: W) -> CaramelResult<Bytes>
+    where
+        W: FnOnce(JobControl) -> F,
+        F: Future<Output = CaramelResult<Vec<u8>>> + Send + 'static,
+    {
+        let (mut result, _waiter) = {
+            let mut state = lock(&self.state);
+            state.drop_stale(Instant::now());
+            if let Some(bytes) = state.ready(index) {
+                return Ok(bytes);
+            }
+            let id = if let Some(job) = state.running.get_mut(&index) {
+                job.waiters += 1;
+                job.id
+            } else {
+                let id = state.next_id;
+                state.next_id += 1;
+                let (sender, receiver) = watch::channel(None);
+                let cancel = Arc::new(AtomicBool::new(false));
+                let cancelled = Arc::new(Notify::new());
+                let future = work(JobControl {
+                    cancel: Arc::clone(&cancel),
+                    cancelled: Arc::clone(&cancelled),
+                });
+                state.running.insert(
+                    index,
+                    Job {
+                        id,
+                        waiters: 1,
+                        cancel,
+                        cancelled,
+                        result: receiver,
+                    },
+                );
+                let jobs = self.clone();
+                tokio::spawn(async move {
+                    let outcome = future.await;
+                    jobs.finish(index, id, outcome, &sender);
+                });
+                id
+            };
+            let receiver = state
+                .running
+                .get(&index)
+                .map(|job| job.result.clone())
+                .ok_or_else(|| CaramelError::Internal("HLS segment job vanished".into()))?;
+            (
+                receiver,
+                Waiter {
+                    jobs: self.clone(),
+                    index,
+                    id,
+                },
+            )
+        };
+        let outcome = result
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| CaramelError::Internal("HLS segment task stopped".into()))?
+            .clone();
+        match outcome {
+            Some(Ok(bytes)) => Ok(bytes),
+            Some(Err(err)) => Err(err.into_error()),
+            None => Err(CaramelError::Internal("HLS segment task stopped".into())),
+        }
+    }
+
+    fn finish(
+        &self,
+        index: u32,
+        id: u64,
+        outcome: CaramelResult<Vec<u8>>,
+        sender: &watch::Sender<Option<SharedResult>>,
+    ) {
+        let shared = outcome
+            .map(Bytes::from)
+            .map_err(|err| SharedError::from_error(&err));
+        {
+            let mut state = lock(&self.state);
+            if state.running.get(&index).is_some_and(|job| job.id == id) {
+                state.running.remove(&index);
+            }
+            if let Ok(bytes) = &shared {
+                let now = Instant::now();
+                state.drop_stale(now);
+                state.ready.retain(|r| r.index != index);
+                state.ready.push_back(Ready {
+                    index,
+                    bytes: bytes.clone(),
+                    at: now,
+                });
+                while state.ready.len() > READY_MAX {
+                    state.ready.pop_front();
+                }
+                // Hand the memory back once nobody can use it, even if no request comes.
+                let jobs = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(READY_TTL).await;
+                    lock(&jobs.state).drop_stale(Instant::now());
+                });
+            }
+        }
+        // Nobody may be waiting any more: that is fine, the result is kept above.
+        let _ = sender.send(Some(shared));
+    }
+
+    /// A request stopped waiting for job `id` of segment `index`.
+    fn leave(&self, index: u32, id: u64) {
+        let mut state = lock(&self.state);
+        let Some(job) = state.running.get_mut(&index).filter(|job| job.id == id) else {
+            return;
+        };
+        job.waiters = job.waiters.saturating_sub(1);
+        if job.waiters > 0 {
+            return;
+        }
+        drop(state);
+        let jobs = self.clone();
+        let check = async move {
+            tokio::time::sleep(ABANDON_GRACE).await;
+            jobs.cancel_if_abandoned(index, id);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(check);
+            }
+            Err(_) => self.cancel_if_abandoned(index, id),
+        }
+    }
+
+    fn cancel_if_abandoned(&self, index: u32, id: u64) {
+        let mut state = lock(&self.state);
+        if state
+            .running
+            .get(&index)
+            .is_some_and(|job| job.id == id && job.waiters == 0)
+            && let Some(job) = state.running.remove(&index)
+        {
+            job.cancel.store(true, Ordering::Relaxed);
+            job.cancelled.notify_one();
+        }
+    }
+
+    /// Segments being prepared right now (for tests and logs).
+    pub fn running(&self) -> usize {
+        lock(&self.state).running.len()
+    }
+}
+
+/// Counts one request waiting for a job, and stops counting it when the request goes away.
+struct Waiter {
+    jobs: SegmentJobs,
+    index: u32,
+    id: u64,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.jobs.leave(self.index, self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    type BoxedWork = std::pin::Pin<Box<dyn Future<Output = CaramelResult<Vec<u8>>> + Send>>;
+
+    /// Work that counts its runs and finishes when `release` is notified.
+    fn slow_work(
+        runs: &Arc<AtomicUsize>,
+        release: &Arc<Notify>,
+        stopped: &Arc<AtomicBool>,
+    ) -> impl FnOnce(JobControl) -> BoxedWork + use<> {
+        let runs = Arc::clone(runs);
+        let release = Arc::clone(release);
+        let stopped = Arc::clone(stopped);
+        move |control: JobControl| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                tokio::select! {
+                    () = release.notified() => Ok(vec![7; 4]),
+                    () = control.cancelled.notified() => {
+                        stopped.store(control.cancel.load(Ordering::SeqCst), Ordering::SeqCst);
+                        Err(CaramelError::Internal("cancelled".into()))
+                    }
+                }
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeated_request_joins_the_running_work() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+
+        let first = tokio::spawn({
+            let jobs = jobs.clone();
+            let work = slow_work(&runs, &release, &stopped);
+            async move { jobs.get(10, work).await }
+        });
+        tokio::task::yield_now().await;
+        let second = tokio::spawn({
+            let jobs = jobs.clone();
+            let work = slow_work(&runs, &release, &stopped);
+            async move { jobs.get(10, work).await }
+        });
+        tokio::task::yield_now().await;
+        release.notify_one();
+
+        assert_eq!(first.await.unwrap().unwrap().as_ref(), &[7; 4]);
+        assert_eq!(second.await.unwrap().unwrap().as_ref(), &[7; 4]);
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 10 prepared once");
+    }
+
+    /// What Wholphin does: give up after 8 s, then ask again at once. The retry joins the
+    /// work instead of starting a second copy.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_after_giving_up_joins_the_running_work() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+
+        let gave_up = tokio::spawn({
+            let jobs = jobs.clone();
+            let work = slow_work(&runs, &release, &stopped);
+            async move { jobs.get(10, work).await }
+        });
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        gave_up.abort();
+        let _ = gave_up.await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let retry = tokio::spawn({
+            let jobs = jobs.clone();
+            let work = slow_work(&runs, &release, &stopped);
+            async move { jobs.get(10, work).await }
+        });
+        tokio::time::sleep(ABANDON_GRACE).await;
+        release.notify_one();
+        assert_eq!(retry.await.unwrap().unwrap().as_ref(), &[7; 4]);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(!stopped.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_finished_segment_is_served_again_without_work() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        release.notify_one();
+        jobs.get(3, slow_work(&runs, &release, &stopped))
+            .await
+            .unwrap();
+        jobs.get(3, slow_work(&runs, &release, &stopped))
+            .await
+            .unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // Gone after READY_TTL, so the memory goes back.
+        tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
+        assert!(lock(&jobs.state).ready.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_last_segments_are_kept() {
+        let jobs = SegmentJobs::default();
+        for index in 0..5 {
+            jobs.get(index, |_| async move { Ok(vec![1; 8]) })
+                .await
+                .unwrap();
+        }
+        let kept: Vec<u32> = lock(&jobs.state).ready.iter().map(|r| r.index).collect();
+        assert_eq!(kept, vec![3, 4]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn abandoned_work_stops_after_the_grace() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+
+        let request = tokio::spawn({
+            let jobs = jobs.clone();
+            let work = slow_work(&runs, &release, &stopped);
+            async move { jobs.get(4, work).await }
+        });
+        tokio::task::yield_now().await;
+        request.abort();
+        let _ = request.await;
+        assert_eq!(jobs.running(), 1, "still running during the grace");
+
+        tokio::time::sleep(ABANDON_GRACE + Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(jobs.running(), 0);
+        assert!(stopped.load(Ordering::SeqCst), "the work saw its stop flag");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_reaches_every_waiter_and_is_not_kept() {
+        let jobs = SegmentJobs::default();
+        let err = jobs
+            .get(99, |_| async move {
+                Err(CaramelError::NotFound(
+                    "HLS segment index 99 out of range".into(),
+                ))
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CaramelError::NotFound(_)), "{err}");
+        assert!(lock(&jobs.state).ready.is_empty());
+        assert_eq!(jobs.running(), 0);
+    }
+}
