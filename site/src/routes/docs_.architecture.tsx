@@ -172,7 +172,7 @@ function ArchitecturePage() {
           8.1, when the player asks for it.
         </Step>
         <Step n={3} title="Converted (web app only)">
-          The browser can't decode the video at all, like an MPEG-2 DVD. Caramel converts it to H.264 in Rust, up to 720p, or 480p on a NAS.
+          The browser can't decode the video at all, like an MPEG-2 DVD. Caramel converts it to H.264 in Rust, up to 720p, or 480p on a NAS. An HDR film comes out in SDR, with its colours kept.
         </Step>
       </Steps>
       <P>

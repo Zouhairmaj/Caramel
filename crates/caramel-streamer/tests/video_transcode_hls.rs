@@ -473,3 +473,134 @@ async fn dropped_segment_requests_leave_the_transcode_queue() {
         .await
         .expect("the transcode turn is free again");
 }
+
+/// PSNR (dB) of the Y, Cb and Cr planes of `encoded` against `reference`, frame `n` against
+/// frame `n`, both shrunk to `w`×`h` `yuv420p` by area averaging: colours are compared, not
+/// the sharp edges that 4:2:0 and the H.264 encoder blur.
+fn yuv_psnr(reference: &Path, encoded: &Path, w: u32, h: u32) -> [f64; 3] {
+    let raw = |path: &Path| {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-vf", &format!("scale={w}:{h}:flags=area")])
+            .args(["-fps_mode", "passthrough"])
+            .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let (reference, encoded) = (raw(reference), raw(encoded));
+    assert_eq!(
+        reference.len(),
+        encoded.len(),
+        "as many frames on both sides"
+    );
+    let (luma, chroma) = ((w * h) as usize, (w / 2 * (h / 2)) as usize);
+    let frame = luma + 2 * chroma;
+    let planes = [(0, luma), (luma, chroma), (luma + chroma, chroma)];
+    planes.map(|(offset, len)| {
+        let (mut sum, mut count) = (0u64, 0u64);
+        for (r, e) in reference.chunks(frame).zip(encoded.chunks(frame)) {
+            sum += r[offset..offset + len]
+                .iter()
+                .zip(&e[offset..offset + len])
+                .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+                .sum::<u64>();
+            count += len as u64;
+        }
+        10.0 * (255.0 * 255.0 / (sum as f64 / count as f64).max(1e-10)).log10()
+    })
+}
+
+/// An HDR10 film is tone-mapped to BT.709 SDR (`CAR-172`). The source is an SDR picture
+/// lifted to PQ / BT.2020 with SDR white at the HDR reference white (203 cd/m²) and tagged
+/// `MaxCLL` 203: nothing needs compressing, so the conversion must give back the SDR picture,
+/// colours included. Without tone mapping the PQ samples would be shown as BT.709 (washed out).
+#[test]
+fn hdr10_transcodes_to_the_sdr_picture_it_stands_for() {
+    let dir = tempdir().unwrap();
+    let (sdr, hdr) = (dir.path().join("sdr.mkv"), dir.path().join("hdr10.mp4"));
+    let source = [
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1280x720:rate=24",
+        "-t",
+        "2",
+    ];
+    let made = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(source)
+        // zscale, not the default scaler (which writes BT.601 Y'CbCr from RGB).
+        .args(["-vf", "format=gbrp,zscale=m=709:r=tv,format=yuv420p"])
+        .args(["-c:v", "libx264", "-qp", "0"])
+        .arg(&sdr)
+        .status()
+        .unwrap()
+        .success()
+        && Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(&sdr)
+            .args([
+                "-vf",
+                "zscale=tin=709:pin=709:min=709:rin=tv:t=smpte2084:p=2020:m=2020_ncl:r=tv:npl=203,format=yuv420p10le",
+                "-c:v",
+                "libx265",
+                "-preset",
+                "ultrafast",
+                "-x265-params",
+                "log-level=error:lossless=1:keyint=24:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=203,50:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
+                "-tag:v",
+                "hvc1",
+            ])
+            .arg(&hdr)
+            .status()
+            .unwrap()
+            .success();
+    if !made {
+        eprintln!("skipping: this ffmpeg cannot make the HDR10 clip (zscale or libx265 missing)");
+        return;
+    }
+
+    let session = HlsSession::open_with_options(
+        &hdr,
+        HlsOptions {
+            target_segment_duration_secs: 1.0,
+            video_transcode: Some(VideoTranscodeTarget { max_height: 720 }),
+            ..HlsOptions::default()
+        },
+    )
+    .expect("HlsSession must open the HDR10 clip for transcoding");
+    let mut whole = session.generate_init_segment().expect("init.mp4");
+    for i in 0..u32::try_from(session.segments().len()).unwrap() {
+        whole.extend_from_slice(&session.generate_media_segment(i).expect("segment"));
+    }
+    let out = dir.path().join("out.mp4");
+    fs::write(&out, &whole).unwrap();
+
+    let video = probe_video(&out);
+    assert_eq!(video["pix_fmt"], "yuv420p");
+    assert_eq!(
+        video["color_transfer"],
+        "bt709",
+        "SDR tags: {}",
+        stream_colour(&out)
+    );
+    assert_eq!(video["color_primaries"], "bt709");
+    assert_eq!(video["color_space"], "bt709");
+
+    let [y, u, v] = yuv_psnr(&sdr, &out, 320, 180);
+    eprintln!("PSNR vs the SDR picture: Y {y:.1} dB, Cb {u:.1} dB, Cr {v:.1} dB");
+    // Measured Y 37.3, Cb 39.5, Cr 33.6 dB with ffmpeg 6.1 (ffmpeg's own zscale round trip
+    // has the same worst block). The PQ samples shown as BT.709, as before `CAR-172`, give
+    // 14.6, 12.7 and 11.0 dB.
+    assert!(
+        y > 34.0 && u > 34.0 && v > 30.0,
+        "Y {y:.1} Cb {u:.1} Cr {v:.1}"
+    );
+}

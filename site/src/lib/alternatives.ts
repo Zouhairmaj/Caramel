@@ -107,7 +107,7 @@ export const COMPETITORS: Competitor[] = [
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No. Asked for on the Plex forum since 2024." },
           { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
           { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, with Plex Pass." },
-          { label: "HDR to SDR", caramel: "Not yet.", other: "Yes, with Plex Pass." },
+          { label: "HDR to SDR", caramel: "Yes, when the web app converts a film, in software.", other: "Yes, with Plex Pass." },
         ],
       },
       {
@@ -237,7 +237,7 @@ export const COMPETITORS: Competitor[] = [
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No profile conversion." },
           { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
           { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, free: Intel, NVIDIA, AMD, Apple and Rockchip." },
-          { label: "HDR to SDR", caramel: "Not yet.", other: "Yes, free." },
+          { label: "HDR to SDR", caramel: "Yes, when the web app converts a film, in software.", other: "Yes, free." },
         ],
       },
       {
@@ -481,7 +481,7 @@ export const HUB = {
   notYet: [
     ["Music, photos, books", "Caramel is for films and shows only."],
     ["Live TV and recording", "No tuner support."],
-    ["Hardware transcoding", "Conversion is done in software, to H.264, up to 720p. HDR to SDR isn't there yet."],
+    ["Hardware transcoding", "Conversion is done in software, to H.264, up to 720p. HDR films come out in SDR."],
     ["Watching away from home", "Not built in. It works through a reverse proxy or Tailscale Funnel."],
     ["Offline downloads", "Not in the web app yet."],
     ["Watch history import", "History from Plex, Jellyfin or Emby isn't copied over."],

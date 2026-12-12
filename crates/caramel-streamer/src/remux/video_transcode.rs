@@ -9,9 +9,14 @@
 //! at the same time. All encoders share one configuration, so their SPS/PPS (the `avcC` of the
 //! init segment) are identical.
 //!
+//! An HDR source (PQ or HLG) is tone-mapped to BT.709 SDR on the scaled planes (`CAR-172`,
+//! see [`crate::remux::tone_map`]): 8-bit H.264 cannot carry HDR, and HDR tags on it would make
+//! every player show washed-out colours.
+//!
 //! The pipeline streams picture by picture (decode → scale → encode) to keep memory flat on a
 //! 1 GB NAS: only the scaled pictures waiting in the encoder's lookahead are held.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
@@ -24,7 +29,9 @@ use craft_video::h264::{
 use fast_image_resize::images::Image;
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 
+use crate::remux::hdr10plus_dv::access_unit_static_metadata;
 use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvTrack};
+use crate::remux::tone_map::{HdrTransfer, ToneMapper, content_peak_nits};
 
 /// Default output height when nothing else is configured: 720p on a desktop-class CPU,
 /// 480p on ARM boards and NAS (measured on a DS223j: 24 fps at 480p, 9 fps at 720p).
@@ -181,6 +188,8 @@ pub struct VideoTranscoder {
     avcc: Vec<u8>,
     /// H.264 above 8 bits: decoded by `rust_h264`.
     deep_h264: bool,
+    /// Set for an HDR source: its pictures are converted to SDR.
+    tone_map: Option<Arc<ToneMapper>>,
 }
 
 impl VideoTranscoder {
@@ -235,7 +244,19 @@ impl VideoTranscoder {
             .filter(|ns| *ns >= 1_000_000)
             .unwrap_or(41_708_333); // 23.976 fps
         let (fps_num, fps_den) = frame_rate(frame_duration_ns);
-        let color = output_color(&first);
+        let tone_map = HdrTransfer::from_tags(first.color).map(|transfer| {
+            let peak = if params.codec == CodecId::Hevc {
+                hevc_peak_nits(&track.codec_private, first_packets)
+            } else {
+                content_peak_nits(0, 0)
+            };
+            Arc::new(ToneMapper::new(transfer, peak))
+        });
+        let color = if tone_map.is_some() {
+            BT709
+        } else {
+            output_color(&first)
+        };
 
         let encoder = Encoder::new(encoder_config(
             out_width, out_height, fps_num, fps_den, color,
@@ -255,6 +276,7 @@ impl VideoTranscoder {
             color,
             avcc,
             deep_h264,
+            tone_map,
         })
     }
 
@@ -274,6 +296,12 @@ impl VideoTranscoder {
     #[must_use]
     pub fn source(&self) -> SourcePicture {
         self.source
+    }
+
+    /// The tone mapping applied to an HDR source, `None` for SDR.
+    #[must_use]
+    pub fn tone_map(&self) -> Option<&ToneMapper> {
+        self.tone_map.as_deref()
     }
 
     /// Duration of one output frame, in nanoseconds.
@@ -320,7 +348,11 @@ impl VideoTranscoder {
             self.color,
         ))
         .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))?;
-        let mut scaler = Scaler::new(self.out_width, self.out_height);
+        let mut scaler = Scaler::new(
+            self.out_width,
+            self.out_height,
+            self.tone_map.as_ref().map(Arc::clone),
+        );
 
         // Presentation time (ns) of each picture handed to the encoder, by input index.
         let mut pts_by_index: Vec<u64> = Vec::new();
@@ -405,6 +437,29 @@ impl VideoTranscoder {
         }
         Ok(out)
     }
+}
+
+/// BT.709 colour tags, limited range: what a tone-mapped picture is.
+const BT709: ColorConfig = ColorConfig {
+    primaries: 1,
+    transfer: 1,
+    matrix: 1,
+    full_range: false,
+};
+
+/// The peak light level of an HEVC film, read from the static HDR10 metadata (mastering
+/// display, content light level) its first access units repeat; 1000 cd/m² when absent.
+fn hevc_peak_nits(hvcc: &[u8], packets: &[MkvFrame]) -> f64 {
+    // `lengthSizeMinusOne` is the low two bits of byte 21 of the `hvcC` record.
+    let length_size = hvcc.get(21).map_or(4, |b| usize::from(b & 3) + 1);
+    packets
+        .iter()
+        .take(PROBE_PACKETS)
+        .find_map(|p| access_unit_static_metadata(&p.data, length_size))
+        .map_or_else(
+            || content_peak_nits(0, 0),
+            |meta| content_peak_nits(meta.max_cll, meta.max_display_luminance),
+        )
 }
 
 /// Whether a `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC` payload) announces Profile 5:
@@ -616,7 +671,7 @@ fn frame_rate(frame_duration_ns: u64) -> (u32, u32) {
 }
 
 /// Colour description of the output: the source's, with SD sources defaulting to BT.601 and HD
-/// to BT.709 when the stream says nothing. HDR sources keep their tags until tone mapping lands.
+/// to BT.709 when the stream says nothing. HDR sources are tone-mapped and tagged [`BT709`].
 fn output_color(frame: &VideoFrame) -> ColorConfig {
     let tags = frame.color;
     let unspecified = |v: u8| v == 2 || v == 0;
@@ -678,19 +733,22 @@ impl Picture {
     }
 }
 
-/// Converts decoded pictures (any bit depth or chroma layout) to the output size, 8-bit 4:2:0.
+/// Converts decoded pictures (any bit depth or chroma layout) to the output size, 8-bit 4:2:0,
+/// tone-mapping HDR pictures to SDR.
 struct Scaler {
     out_width: u32,
     out_height: u32,
     resizer: Resizer,
+    tone_map: Option<Arc<ToneMapper>>,
 }
 
 impl Scaler {
-    fn new(out_width: u32, out_height: u32) -> Self {
+    fn new(out_width: u32, out_height: u32, tone_map: Option<Arc<ToneMapper>>) -> Self {
         Self {
             out_width,
             out_height,
             resizer: Resizer::new(),
+            tone_map,
         }
     }
 
@@ -703,6 +761,35 @@ impl Scaler {
         };
         let interlaced = frame.field_order != FieldOrder::Progressive;
         let (cw, ch) = (self.out_width / 2, self.out_height / 2);
+        if let Some(tone_map) = self.tone_map.as_ref().map(Arc::clone) {
+            // Scaled at full precision: tone mapping 8-bit samples would band the shadows.
+            let bit_depth = luma.bit_depth();
+            let y = self.scale_plane_u16(luma, self.out_width, self.out_height, interlaced)?;
+            let (u, v) = if planes.len() >= 3 {
+                (
+                    self.scale_plane_u16(&planes[1], cw, ch, interlaced)?,
+                    self.scale_plane_u16(&planes[2], cw, ch, interlaced)?,
+                )
+            } else {
+                let mid = vec![1u16 << (bit_depth.clamp(8, 16) - 1); (cw * ch) as usize];
+                (mid.clone(), mid)
+            };
+            let (y, u, v) = tone_map.convert_420(
+                &y,
+                &u,
+                &v,
+                self.out_width as usize,
+                self.out_height as usize,
+                bit_depth,
+                frame.color.full_range,
+            );
+            return Ok(Picture {
+                width: self.out_width as usize,
+                y,
+                u,
+                v,
+            });
+        }
         let y = self.scale_plane(luma, self.out_width, self.out_height, interlaced)?;
         let (u, v) = if planes.len() >= 3 {
             (
@@ -720,6 +807,39 @@ impl Scaler {
             u,
             v,
         })
+    }
+
+    /// [`Self::scale_plane`] keeping the source's samples (any bit depth, in `u16`).
+    fn scale_plane_u16(
+        &mut self,
+        plane: &Plane,
+        width: u32,
+        height: u32,
+        interlaced: bool,
+    ) -> CaramelResult<Vec<u16>> {
+        let mut packed = plane_to_u16(plane);
+        let (pw, ph) = (plane.width(), plane.height());
+        if interlaced {
+            blend_fields(&mut packed, pw as usize, ph as usize);
+        }
+        if pw == width && ph == height {
+            return Ok(packed);
+        }
+        let bytes = packed.iter().flat_map(|s| s.to_ne_bytes()).collect();
+        let src = Image::from_vec_u8(pw, ph, bytes, PixelType::U16)
+            .map_err(|e| CaramelError::Internal(format!("invalid decoded plane: {e}")))?;
+        let mut dst = Image::new(width, height, PixelType::U16);
+        let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+        self.resizer
+            .resize(&src, &mut dst, &options)
+            .map_err(|e| CaramelError::Internal(format!("video scaling failed: {e}")))?;
+        Ok(dst
+            .into_vec()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_ne_bytes(*b))
+            .collect())
     }
 
     fn scale_plane(
@@ -779,21 +899,45 @@ fn plane_to_u8(plane: &Plane) -> Vec<u8> {
     out
 }
 
+/// Copies a plane into a tightly packed `u16` buffer, keeping its bit depth.
+fn plane_to_u16(plane: &Plane) -> Vec<u16> {
+    let (w, h, stride) = (
+        plane.width() as usize,
+        plane.height() as usize,
+        plane.stride(),
+    );
+    let mut out = Vec::with_capacity(w * h);
+    for row in 0..h {
+        let start = row * stride;
+        match plane.samples() {
+            Samples::U8(samples) => {
+                out.extend(samples[start..start + w].iter().map(|&s| u16::from(s)));
+            }
+            Samples::U16(samples) => out.extend_from_slice(&samples[start..start + w]),
+        }
+    }
+    out
+}
+
 /// Cheap deinterlacing: a vertical `[1 2 1] / 4` blend that merges the two fields, removing the
 /// combing of moving edges at the cost of a little vertical softness (hidden by the downscale).
-fn blend_fields(buf: &mut [u8], width: usize, height: usize) {
+fn blend_fields<T>(buf: &mut [T], width: usize, height: usize)
+where
+    T: Copy + Default + Into<u32> + TryFrom<u32>,
+{
     if height < 3 || width == 0 {
         return;
     }
     let mut prev = buf[..width].to_vec();
-    let mut saved = vec![0u8; width];
+    let mut saved = vec![T::default(); width];
     for row in 1..height - 1 {
         let start = row * width;
         saved.copy_from_slice(&buf[start..start + width]);
         for x in 0..width {
-            let below = buf[start + width + x];
-            let sum = u16::from(prev[x]) + 2 * u16::from(saved[x]) + u16::from(below);
-            buf[start + x] = ((sum + 2) / 4) as u8;
+            let below: u32 = buf[start + width + x].into();
+            let sum = prev[x].into() + 2 * saved[x].into() + below;
+            // The mean of samples of type `T` always fits in `T`.
+            buf[start + x] = T::try_from((sum + 2) / 4).unwrap_or(saved[x]);
         }
         std::mem::swap(&mut prev, &mut saved);
     }
