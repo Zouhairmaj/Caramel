@@ -343,6 +343,24 @@ pub struct HlsSession {
     video_transcoder: Option<VideoTranscoder>,
     /// Segment work shared by repeated requests, and the last finished segments.
     segment_jobs: SegmentJobs,
+    /// How long the last segments took to prepare, for the Active Streams page (`CAR-114`).
+    preparations: std::sync::Mutex<std::collections::VecDeque<SegmentPreparation>>,
+}
+
+/// Most segment preparation times an [`HlsSession`] remembers.
+const MAX_PREPARATIONS: usize = 16;
+
+/// How long one segment took to prepare (remux, audio or video conversion).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SegmentPreparation {
+    /// 0-based segment index.
+    pub index: u32,
+    /// Seconds of film in the segment.
+    pub media_secs: f64,
+    /// Seconds spent preparing it (without the wait for a video conversion turn).
+    pub prep_secs: f64,
+    /// When the preparation finished.
+    pub finished_at: std::time::Instant,
 }
 
 impl HlsSession {
@@ -716,7 +734,38 @@ impl HlsSession {
             supports_night_mode,
             video_transcoder,
             segment_jobs: SegmentJobs::default(),
+            preparations: std::sync::Mutex::default(),
         })
+    }
+
+    /// The last segment preparation times, oldest first (at most 16).
+    #[must_use]
+    pub fn recent_preparations(&self) -> Vec<SegmentPreparation> {
+        self.preparations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    fn note_preparation(&self, index: u32, prep_secs: f64) {
+        let Some(seg) = self.segments.get(index as usize) else {
+            return;
+        };
+        let mut log = self
+            .preparations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if log.len() >= MAX_PREPARATIONS {
+            log.pop_front();
+        }
+        log.push_back(SegmentPreparation {
+            index,
+            media_secs: seg.duration_secs,
+            prep_secs,
+            finished_at: std::time::Instant::now(),
+        });
     }
 
     /// Returns the underlying parsed [`MkvIndex`] (`None` for an MP4 source).
@@ -1521,7 +1570,10 @@ async fn run_segment_job(
     };
     tokio::task::spawn_blocking(move || {
         let _turn = turn;
-        session.generate_media_segment_cancellable(segment_index, &cancel)
+        let started = std::time::Instant::now();
+        let bytes = session.generate_media_segment_cancellable(segment_index, &cancel)?;
+        session.note_preparation(segment_index, started.elapsed().as_secs_f64());
+        Ok(bytes)
     })
     .await
     .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))?

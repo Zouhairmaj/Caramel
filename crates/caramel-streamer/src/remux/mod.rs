@@ -32,9 +32,9 @@ pub use fmp4::{
 };
 pub use hls::{
     DEFAULT_TARGET_SEGMENT_DURATION_SECS, DTS_CORE_QUERY, HlsConfig, HlsOptions, HlsSegmentInfo,
-    HlsSession, MIME_FMP4_SEGMENT, MIME_HLS_PLAYLIST, OPUS_AUDIO_QUERY, open_hls_session,
-    serve_hls_init, serve_hls_init_session, serve_hls_init_with_options, serve_hls_master,
-    serve_hls_master_session, serve_hls_master_with_options, serve_hls_media,
+    HlsSession, MIME_FMP4_SEGMENT, MIME_HLS_PLAYLIST, OPUS_AUDIO_QUERY, SegmentPreparation,
+    open_hls_session, serve_hls_init, serve_hls_init_session, serve_hls_init_with_options,
+    serve_hls_master, serve_hls_master_session, serve_hls_master_with_options, serve_hls_media,
     serve_hls_media_session, serve_hls_media_with_options, serve_hls_segment,
     serve_hls_segment_session, serve_hls_segment_with_options,
 };

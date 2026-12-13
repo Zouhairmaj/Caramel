@@ -388,3 +388,90 @@ export interface ScanJobStatus {
   libraries: LibraryScanStatus[];
   recent: { id: string; title: string; posterUrl: string | null }[];
 }
+
+/** Settings › Active Streams (`/api/v1/streams`, `CAR-114`). */
+export type StreamNetwork = 'this_computer' | 'local' | 'tailscale' | 'internet';
+export type StreamEventLevel = 'info' | 'warning' | 'problem';
+
+export interface ActiveStream {
+  id: string;
+  userId: string;
+  userName: string;
+  avatarColor: string;
+  itemId: string;
+  title: string;
+  /** `S1 · E3 · Episode title` for an episode. */
+  subtitle: string | null;
+  posterUrl: string | null;
+  durationSecs: number | null;
+  startedAt: string;
+  client: {
+    app: string;
+    version: string | null;
+    device: string | null;
+    os: string | null;
+    /** `browser`: read from the browser; `detected`: guessed from the app. */
+    osSource: 'browser' | 'detected' | null;
+  };
+  network: StreamNetwork;
+  address: string;
+  delivery: {
+    mode: 'direct' | 'remux' | 'conversion' | null;
+    videoConvertedTo: string | null;
+    dolbyVision: string | null;
+    audioConvertedTo: string | null;
+    nightMode: boolean;
+    dtsCore: boolean;
+    audioTrack: number | null;
+  };
+  source: { video: string | null; audio: string | null; subtitleTracks: number };
+  positionSecs: number | null;
+  paused: boolean;
+  bufferAheadSecs: number | null;
+  /** `player`: the web player says it; `server`: worked out from what was sent. */
+  bufferSource: 'player' | 'server' | null;
+  preparationSpeed: number | null;
+  bitrateMbps: number;
+  fallingBehind: boolean;
+  problems: number;
+}
+
+export interface ActiveStreams {
+  streams: ActiveStream[];
+  streamsPerAccount: number;
+}
+
+export interface StreamEvent {
+  at: string;
+  level: StreamEventLevel;
+  text: string;
+  detail?: string;
+}
+
+export interface StreamSample {
+  at: string;
+  positionSecs: number | null;
+  bufferAheadSecs: number | null;
+  preparationSpeed: number | null;
+  bitrateMbps: number;
+  segment: number | null;
+}
+
+export interface StreamLogs {
+  stream: ActiveStream;
+  events: StreamEvent[];
+}
+
+export interface StreamGraph {
+  stream: ActiveStream;
+  samples: StreamSample[];
+  events: StreamEvent[];
+}
+
+export interface StreamHeartbeat {
+  mediaId: string;
+  positionSeconds: number;
+  bufferedAheadSeconds: number | null;
+  paused: boolean;
+  ended: boolean;
+}
