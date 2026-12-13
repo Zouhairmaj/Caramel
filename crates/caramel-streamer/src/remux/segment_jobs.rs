@@ -16,6 +16,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::ops::Range;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -103,6 +105,18 @@ struct State {
     running: HashMap<u32, Job>,
     ready: VecDeque<Ready>,
     next_id: u64,
+    /// The segments to prepare ahead of the player, and how.
+    ahead: Option<Ahead>,
+}
+
+type BoxedSegmentWork = Pin<Box<dyn Future<Output = CaramelResult<Vec<u8>>> + Send>>;
+
+/// The work of any segment, kept by [`SegmentJobs::prefetch`] for the segments after.
+type SegmentWork = Arc<dyn Fn(u32, JobControl) -> BoxedSegmentWork + Send + Sync>;
+
+struct Ahead {
+    wanted: Range<u32>,
+    work: SegmentWork,
 }
 
 impl State {
@@ -191,16 +205,17 @@ impl SegmentJobs {
         }
     }
 
-    /// Starts preparing the segments `first..first + PREFETCH_AHEAD` before anyone asks for
-    /// them, so the player finds them ready: they are prepared while the player downloads
-    /// the current one. `work(index)` gives the work of one segment.
+    /// Prepares the segments `first..first + PREFETCH_AHEAD` before anyone asks for them,
+    /// so the player finds them ready: they are prepared while the player downloads the
+    /// current one. `work(index, control)` gives the work of one segment.
     ///
-    /// Segments ready or already being prepared are left alone. Any other prefetch nobody
-    /// waits for stops (the player seeked elsewhere). A prefetch is not stopped by
-    /// [`ABANDON_GRACE`]: nobody waits for it yet.
-    pub fn prefetch<W, F>(&self, first: u32, segment_count: u32, mut work: W)
+    /// One at a time, in order: on a small NAS, two in parallel would share the CPU and
+    /// make the next segment late. Segments ready or being prepared are left alone. Any
+    /// prefetch outside the window that nobody waits for stops (the player seeked
+    /// elsewhere). A prefetch is not stopped by [`ABANDON_GRACE`]: nobody waits for it yet.
+    pub fn prefetch<W, F>(&self, first: u32, segment_count: u32, work: W)
     where
-        W: FnMut(u32, JobControl) -> F,
+        W: Fn(u32, JobControl) -> F + Send + Sync + 'static,
         F: Future<Output = CaramelResult<Vec<u8>>> + Send + 'static,
     {
         let wanted = first..first.saturating_add(PREFETCH_AHEAD).min(segment_count);
@@ -218,11 +233,27 @@ impl SegmentJobs {
                 job.cancelled.notify_one();
             }
         }
-        for index in wanted {
-            if state.ready(index).is_none() && !state.running.contains_key(&index) {
-                self.start(&mut state, index, |control| work(index, control), true);
-            }
+        let work: SegmentWork =
+            Arc::new(move |index, control| -> BoxedSegmentWork { Box::pin(work(index, control)) });
+        state.ahead = Some(Ahead { wanted, work });
+        self.advance(&mut state);
+    }
+
+    /// Starts the next segment of the prefetch window, unless one of them is already
+    /// being prepared.
+    fn advance(&self, state: &mut State) {
+        let Some(ahead) = &state.ahead else {
+            return;
+        };
+        let wanted = ahead.wanted.clone();
+        if state.running.keys().any(|i| wanted.contains(i)) {
+            return;
         }
+        let Some(index) = wanted.into_iter().find(|i| state.ready(*i).is_none()) else {
+            return;
+        };
+        let work = Arc::clone(&ahead.work);
+        self.start(state, index, move |control| work(index, control), true);
     }
 
     /// Registers and spawns the work of segment `index`; returns the job id.
@@ -293,6 +324,8 @@ impl SegmentJobs {
                     tokio::time::sleep(READY_TTL).await;
                     lock(&jobs.state).drop_stale(Instant::now());
                 });
+                // The next segment ahead of the player, if any.
+                self.advance(&mut state);
             }
         }
         // Nobody may be waiting any more: that is fine, the result is kept above.
@@ -502,6 +535,16 @@ mod tests {
         assert!(stopped.load(Ordering::SeqCst), "the work saw its stop flag");
     }
 
+    /// [`slow_work`] for any segment, as `prefetch` takes it.
+    fn factory(
+        runs: &Arc<AtomicUsize>,
+        release: &Arc<Notify>,
+        stopped: &Arc<AtomicBool>,
+    ) -> impl Fn(u32, JobControl) -> BoxedWork + Send + Sync + 'static {
+        let (runs, release, stopped) = (Arc::clone(runs), Arc::clone(release), Arc::clone(stopped));
+        move |_, control| slow_work(&runs, &release, &stopped)(control)
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_prefetched_segment_is_served_without_new_work() {
         let jobs = SegmentJobs::default();
@@ -510,9 +553,7 @@ mod tests {
         let stopped = Arc::new(AtomicBool::new(false));
 
         // The last segment of the film: nothing to prepare past it.
-        jobs.prefetch(5, 6, |_, control| {
-            slow_work(&runs, &release, &stopped)(control)
-        });
+        jobs.prefetch(5, 6, factory(&runs, &release, &stopped));
         // Nobody waits for it, yet it is not stopped after the grace.
         tokio::time::sleep(ABANDON_GRACE * 2).await;
         assert_eq!(jobs.running(), 1);
@@ -529,9 +570,7 @@ mod tests {
         jobs.get(5, slow_work(&runs, &release, &stopped))
             .await
             .unwrap();
-        jobs.prefetch(5, 6, |_, control| {
-            slow_work(&runs, &release, &stopped)(control)
-        });
+        jobs.prefetch(5, 6, factory(&runs, &release, &stopped));
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert!(!stopped.load(Ordering::SeqCst));
     }
@@ -545,18 +584,49 @@ mod tests {
         let old_stopped = Arc::new(AtomicBool::new(false));
         let new_stopped = Arc::new(AtomicBool::new(false));
 
-        jobs.prefetch(5, 100, |_, control| {
-            slow_work(&runs, &release, &old_stopped)(control)
-        });
+        jobs.prefetch(5, 100, factory(&runs, &release, &old_stopped));
         tokio::task::yield_now().await;
-        assert_eq!(jobs.running(), 2, "segments 5 and 6");
-        jobs.prefetch(40, 100, |_, control| {
-            slow_work(&runs, &release, &new_stopped)(control)
-        });
+        assert_eq!(jobs.running(), 1, "segment 5 first, 6 after it");
+        jobs.prefetch(40, 100, factory(&runs, &release, &new_stopped));
         tokio::task::yield_now().await;
         assert!(old_stopped.load(Ordering::SeqCst));
         assert!(!new_stopped.load(Ordering::SeqCst));
-        assert_eq!(jobs.running(), 2, "segments 40 and 41");
+        assert_eq!(jobs.running(), 1, "segment 40");
+    }
+
+    /// Ahead of the player one segment at a time, in order: n + 1, then n + 2.
+    #[tokio::test(start_paused = true)]
+    async fn segments_ahead_are_prepared_one_after_the_other() {
+        let jobs = SegmentJobs::default();
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let release = Arc::new(Notify::new());
+        let work = {
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            move |index: u32, _control: JobControl| {
+                started.lock().unwrap().push(index);
+                let release = Arc::clone(&release);
+                async move {
+                    release.notified().await;
+                    Ok(vec![1; 4])
+                }
+            }
+        };
+        jobs.prefetch(8, 100, work);
+        tokio::task::yield_now().await;
+        assert_eq!(*started.lock().unwrap(), vec![8]);
+        release.notify_one();
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(*started.lock().unwrap(), vec![8, 9]);
+        release.notify_one();
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        // Window full: nothing past 9 until the player moves on.
+        assert_eq!(*started.lock().unwrap(), vec![8, 9]);
+        assert_eq!(jobs.running(), 0);
     }
 
     /// Playing on: the window moves by one, only the new segment starts.
@@ -566,17 +636,14 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let release = Arc::new(Notify::new());
         let stopped = Arc::new(AtomicBool::new(false));
-        jobs.prefetch(1, 100, |_, control| {
-            slow_work(&runs, &release, &stopped)(control)
-        });
-        jobs.prefetch(2, 100, |_, control| {
-            slow_work(&runs, &release, &stopped)(control)
-        });
+        jobs.prefetch(1, 100, factory(&runs, &release, &stopped));
         tokio::task::yield_now().await;
-        // 1 was not asked for yet and is out of the window now: it stops; 2 keeps going.
+        jobs.prefetch(2, 100, factory(&runs, &release, &stopped));
+        tokio::task::yield_now().await;
+        // 1 was not asked for and is out of the window now: it stops, and 2 starts.
         assert!(stopped.load(Ordering::SeqCst));
-        assert_eq!(runs.load(Ordering::SeqCst), 3, "1, 2, then 3");
-        assert_eq!(jobs.running(), 2);
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "1, then 2");
+        assert_eq!(jobs.running(), 1);
     }
 
     /// The grace counts from the last request that left, not the first.
