@@ -45,6 +45,8 @@ import { AlertCard } from '@/components/AlertCard';
 import { CaramelIcon } from '@/components/BrandMarks';
 import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPanel';
+import { HardwareCard } from '@/components/HardwareCard';
+import { ToggleSwitch } from '@/components/ToggleSwitch';
 
 type SettingsTab =
   | 'library'
@@ -56,35 +58,6 @@ type SettingsTab =
   | 'users'
   | 'account'
   | 'about';
-
-function ToggleSwitch({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[26px] w-[46px] shrink-0 items-center rounded-full transition-colors ${
-        checked ? 'bg-[#E25B13]' : 'bg-white/[0.16]'
-      }`}
-    >
-      <span
-        className={`inline-block h-[20px] w-[20px] rounded-full bg-white shadow-sm transition-transform ${
-          checked ? 'translate-x-[23px]' : 'translate-x-[3px]'
-        }`}
-      />
-    </button>
-  );
-}
 
 /** Languages offered for titles and descriptions (TMDB language codes). */
 const METADATA_LANGUAGES: { code: string; label: string }[] = [
@@ -813,6 +786,8 @@ export function SettingsPage() {
                     Direct Play priority, HLS streaming, and chapter skipping.
                   </p>
                 </div>
+
+                {isAdmin && <HardwareCard />}
 
                 <div className="kite-settings-card divide-y divide-white/[0.07]">
                   <div className="flex items-center justify-between gap-4 px-5 py-4">

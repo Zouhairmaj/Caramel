@@ -20,7 +20,7 @@ Experimental: on a Windows PC, converted video can be encoded by the NVIDIA, Int
 
 ## What it does
 
-Off by default. With the user environment variable `CARAMEL_TRANSCODE_HW=1` (`setx CARAMEL_TRANSCODE_HW 1`, then Quit and reopen Caramel), the first conversion looks for the hardware H.264 encoder the graphics driver installed in Windows and uses it; films up to 1080p then stay in 1080p, as on the Mac. When no encoder opens, Caramel converts with the processor as before, and its log (Show Logs in the panel) says why. Nothing to install besides the graphics driver.
+Off by default. Once turned on in Settings › Playback (the *This server* card, see [Hardware found, in Settings](../web-app/hardware-card.md)), or with the user environment variable `CARAMEL_TRANSCODE_HW=1` (`setx CARAMEL_TRANSCODE_HW 1`, then Quit and reopen Caramel), the first conversion looks for the hardware H.264 encoder the graphics driver installed in Windows and uses it; films up to 1080p then stay in 1080p, as on the Mac. When no encoder opens, Caramel converts with the processor as before, and its log (Show Logs in the panel) says why. Nothing to install besides the graphics driver.
 
 ## How it works
 
@@ -31,7 +31,7 @@ One backend in `caramel-hwcodec`, built for Windows only: Media Foundation, the 
 - **Colour tags written by Caramel.** Media Foundation takes the colour description as a request a driver may ignore, so Caramel writes the tags into the SPS that goes in the `avcC` record (`sps.rs`), copying every other bit. PAL DVD and BT.2020 SDR films therefore keep the chip.
 - **Rate control.** asked, not required: 0.1 bit per pixel on average with twice that as the peak where the encoder has peak-constrained VBR, a constant bitrate otherwise; a quantizer floor of 24 where the encoder takes one. No B pictures are asked for, and a stream that has one is refused.
 
-`CARAMEL_TRANSCODE_HW`: `0` software only; `1` any chip that opens; unset, only backends seen working on real hardware (`Backend::proven`, VideoToolbox today), so Media Foundation stays off and is not even loaded.
+`CARAMEL_TRANSCODE_HW`, which wins over the Settings switch: `0` software only; `1` any chip that opens; unset, only backends seen working on real hardware (`Backend::proven`, VideoToolbox today), so Media Foundation stays off and is not even loaded.
 
 ## Where in the code
 

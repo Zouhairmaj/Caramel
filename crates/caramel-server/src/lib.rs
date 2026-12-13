@@ -10,6 +10,7 @@ pub mod csrf;
 pub mod discovery;
 pub mod dto;
 pub mod error;
+pub mod hardware;
 pub mod jellyfin;
 pub mod logfile;
 pub mod login_limit;
@@ -100,6 +101,11 @@ pub fn build_router(state: AppState) -> Router {
             "/settings/metadata",
             get(routes::settings::get_metadata_settings)
                 .put(routes::settings::update_metadata_settings),
+        )
+        .route(
+            "/settings/hardware",
+            get(routes::settings::get_hardware_settings)
+                .put(routes::settings::update_hardware_settings),
         )
         .route(
             "/settings/updates",

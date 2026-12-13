@@ -108,14 +108,14 @@ function WindowsPage() {
       <P>
         Caramel only converts a video when the player cannot read it (see <DocLink to="/docs/formats">Formats</DocLink>). With the
         setting on, the encoding is done by the hardware encoder your graphics driver installs in Windows (Media Foundation), so keep
-        that driver up to date. Nothing else to install. Run this line in PowerShell:
+        that driver up to date. Nothing else to install. To turn it on, open <B>Settings › Playback</B>: the <B>This server</B> card
+        shows the chip Caramel found. Turn on <B>Convert video with the chip</B>; it applies from the next converted film.
       </P>
-      <Command command="setx CARAMEL_TRANSCODE_HW 1" prompt=">" />
       <P>
-        Then choose <B>Quit</B> in the Caramel panel and open Caramel again from the Start menu (Restart in the panel keeps the old
-        setting). After the next converted film, <B>Show Logs</B> has a line that says{" "}
-        <Code>video transcodes use the video chip (Media Foundation)</Code>, or why no chip was usable. To turn it off again, run{" "}
-        <Code>setx CARAMEL_TRANSCODE_HW 0</Code> and reopen Caramel the same way.
+        After the next converted film, <B>Show Logs</B> has a line that says{" "}
+        <Code>video transcodes use the video chip (Media Foundation)</Code>, or why no chip was usable. To turn it off again, use the
+        same switch. The <Code>CARAMEL_TRANSCODE_HW</Code> variable (<Code>setx CARAMEL_TRANSCODE_HW 1</Code> or <Code>0</Code>,
+        then Quit and reopen Caramel) still works and wins over the switch, which Settings then shows locked.
       </P>
       <P>
         If it works for you, or does not, please <ExtLink href={`${GITHUB_URL}/issues`}>tell us on GitHub</ExtLink> with that line

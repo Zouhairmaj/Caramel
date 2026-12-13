@@ -281,13 +281,16 @@ pub async fn hls_master(
             "playback start"
         );
         if session.transcodes_video() {
-            // Once: what a video chip turned on by hand (CARAMEL_TRANSCODE_HW=1) gave.
-            static CHIP_NOTICE: std::sync::Once = std::sync::Once::new();
-            CHIP_NOTICE.call_once(|| {
-                if let Some(notice) = caramel_streamer::remux::video_transcode::hardware_notice() {
-                    tracing::info!("{notice}");
-                }
-            });
+            // Once, the first time the video chip is on by hand (CARAMEL_TRANSCODE_HW=1 or
+            // the Settings switch): what it gave.
+            static CHIP_NOTICE_LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !CHIP_NOTICE_LOGGED.load(std::sync::atomic::Ordering::Relaxed)
+                && let Some(notice) = caramel_streamer::remux::video_transcode::hardware_notice()
+                && !CHIP_NOTICE_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                tracing::info!("{notice}");
+            }
         }
     }
     let show_night_mode = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);

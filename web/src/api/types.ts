@@ -248,6 +248,36 @@ export interface MetadataSettings {
   metadataLanguage?: string;
 }
 
+/** Why the video chip is not used, when the server can tell (CAR-320). */
+export type ChipProblem = 'containerWithoutDevice' | 'noChip' | 'notInThisBuild' | 'driverFailed';
+
+/** What the server found on its machine and whether it uses it (CAR-320). */
+export interface HardwareInfo {
+  videoChip: {
+    /** `VideoToolbox`, `NVENC`, `VA-API`, `Media Foundation`, when an encoder opened. */
+    backend: string | null;
+    /** `Apple M2 Pro`, `Intel`, `AMD`, `NVIDIA`, when the server can tell. */
+    name: string | null;
+    inUse: boolean;
+    onByDefault: boolean;
+    /** Position of the switch. */
+    enabled: boolean;
+    /** `CARAMEL_TRANSCODE_HW` decides: the switch is locked. */
+    setByEnvironment: boolean;
+    /** The switch applies when Caramel starts again (Synology Intel). */
+    appliesAfterRestart: boolean;
+    problem: ChipProblem | null;
+    failures: string[];
+  };
+  processor: { model: string | null; threads: number };
+  memory: {
+    totalBytes: number | null;
+    availableBytes: number | null;
+    caramelBytes: number | null;
+    guarded: boolean;
+  };
+}
+
 /** Update channel of the desktop app (CAR-209). */
 export interface UpdateSettings {
   /** `true` only when this server is the Mac/Windows app, which updates itself. */
