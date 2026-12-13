@@ -21,6 +21,7 @@ skill comes with its row in that table.
 | [`break-ui`](#break-ui) | Emil Kowalski, [emilkowalski/skills](https://github.com/emilkowalski/skills) | Any visible change |
 | [`review-animations`](#review-animations) | Emil Kowalski, [emilkowalski/skills](https://github.com/emilkowalski/skills) | Adding or changing an animation or transition |
 | [`security-audit`](#security-audit) | Cloudflare, [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) | Touching accounts, sign-in, tokens, file paths or Internet access |
+| [`feature-catalog`](#feature-catalog) | Zouhair Majzoub, Zouhairmaj/skills (private), adapted for Caramel | A PR that adds, changes or removes a feature of the app, or reviewing one |
 
 The exact commit and license of each copy are in [Origin](#origin).
 
@@ -106,6 +107,20 @@ with a short **Caramel note** that points back to `CLAUDE.md`.
 - **Required:** when editing `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` or a skill.
 - **Extra file:** `SKILL-MECHANICS.md` (skill header, how a skill is invoked).
 
+### Feature catalog
+
+#### `feature-catalog`
+
+- **Source:** Zouhairmaj/skills (private repository of the owner, MIT), commit `89af936`.
+- **What it does:** how to keep one catalog of every feature of the app, user-facing and internal: `docs/FEATURES.md`
+  (one line per feature by category) and one page per feature (what it does, how it works, where it lives in the code,
+  limits, how it was verified, links to other features). Covers writing the catalog for the first time and keeping it
+  true in each PR, with `broken` for features that do not work as shown.
+- **Why Caramel keeps it:** agents ship many features a day. Without it, nobody can say in one place what Caramel
+  does, which parts were tried on a real device, and which buttons do nothing; the site, the docs and new agents
+  read the catalog instead of digging through commits.
+- **Required:** a PR that adds, changes or removes a feature of the app, and the review of such a PR.
+
 ### Rust
 
 #### `rust-review`
@@ -176,10 +191,11 @@ Each skill is **pinned to an exact commit** of its repository (latest version on
 | `writing-for-agents` (+ `SKILL-MECHANICS.md`) | [mattpocock/skills](https://github.com/mattpocock/skills) (`skills/productivity/`) | `4ae2317` | October 31, 2026 | MIT: [LICENSE-mattpocock](LICENSE-mattpocock) |
 | `rust-review` (`SKILL.md` only) | [morganlinton/BeautifulRust](https://github.com/morganlinton/BeautifulRust) (`skills/rust-review/`) | `3557764` | December 10, 2026 | MIT: [LICENSE-beautifulrust](LICENSE-beautifulrust) |
 | `security-audit` (+ per-domain sheets, schema and validators) | [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) (`skills/security-audit/`) | `c1c8a8c` | September 14, 2026 | MIT: [LICENSE-cloudflare](LICENSE-cloudflare) |
+| `feature-catalog` (`SKILL.md` only) | Zouhairmaj/skills (private) | `89af936` | December 13, 2026 | MIT: [LICENSE-zouhairmaj-skills](LICENSE-zouhairmaj-skills) |
 
 Full commits: `715c1807e08c497cfd1dc4feb450a2a3300ef2a9`, `22f0b463e7a5e579904dd6211a520321035526f7`,
 `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d`, `c1c8a8c1471069fb0e188eeaff69b8e8db6564a8`,
-`355776404b0a115df476401f86e3cbe2bc9cd15d`.
+`355776404b0a115df476401f86e3cbe2bc9cd15d`, `89af9366ede0b6fe978dc5f6238b5e4b5e44fbd6`.
 
 ## Changes made to the copies
 
@@ -214,6 +230,11 @@ Caramel, December 12, 2026 (CAR-279):
 - `rust-review` added from BeautifulRust, `SKILL.md` only (the `evals/` folder is the author's test material); its
   Caramel note makes it the author's review of their own Rust diff, sets the application rules, points the tools to
   `./tools/agent-build.sh`, and skips the "Offer the lints" step since the lints are already in `CLAUDE.md` §5.
+
+Caramel, December 13, 2026 (CAR-310):
+- `feature-catalog` added from Zouhairmaj/skills, `SKILL.md` only; its Caramel note sets the catalog's path
+  (`docs/`), the Caramel fields (`platforms`, *Compared to Plex / Jellyfin*), what a device check means here, and
+  where `broken` tickets go.
 
 The rest is the exact copy of the commit, reference files included.
 

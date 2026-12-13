@@ -56,7 +56,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
     ],
     box: {
       title: "Limits of video conversion",
-      text: "Up to 720p on a PC and 480p on an ARM NAS. On a Mac, the video chip encodes: films up to 1080p stay in 1080p, 4K films come out in 720p. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR, with their colours kept. Apps only get a conversion when they say what they can't decode; one that says nothing gets the original file.",
+      text: "Up to 720p on a PC and 480p on an ARM NAS. On a Mac, the video chip encodes: films up to 1080p stay in 1080p, 4K films come out in 720p. The same goes for an NVIDIA, Intel or AMD chip on a Linux or Windows PC, for an NVIDIA or Intel chip in the x86-64 Docker image and for the Intel chip of a Synology NAS, once you turn it on (experimental, see the Linux, Windows, Docker and Synology install pages). On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR, with their colours kept. Apps only get a conversion when they say what they can't decode; one that says nothing gets the original file.",
     },
   },
   {
@@ -116,7 +116,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       },
       {
         name: "7.1 in the browser",
-        web: converted("TrueHD and Atmos stay 7.1, in Opus 7.1. DTS-HD MA 7.1 and Dolby Digital Plus 7.1 still become 5.1."),
+        web: converted("TrueHD and Atmos stay 7.1, in Opus 7.1. DTS-HD MA 7.1 and Dolby Digital Plus 7.1 still become 5.1. A 6.1 track keeps its back centre channel, in 7.1 or folded into 5.1 and stereo."),
         apps: works(),
       },
     ],

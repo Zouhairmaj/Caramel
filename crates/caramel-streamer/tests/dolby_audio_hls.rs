@@ -541,14 +541,61 @@ fn worst_window_snr(reference: &[f32], converted: &[f32], len: usize) -> f64 {
 
 /// The AAC encoder starts with 1024 priming samples (21 ms), which Matroska announces in the
 /// track's `CodecDelay`: converted audio drops them, or it would play that late against the
-/// picture (CAR-285). Lossless FLAC output shows the offset without codec noise.
+/// picture (CAR-285). AAC frames last 1024 samples, not a whole number of milliseconds, so
+/// every segment after the first must also start on the frame grid rather than on Matroska's
+/// rounded timestamps, or the joins move by up to half a millisecond (CAR-293). Lossless FLAC
+/// output shows any offset without codec noise.
 #[test]
-fn mkv_aac_51_converted_to_flac_drops_the_encoder_priming() {
+fn mkv_aac_51_converted_to_flac_stays_in_sync_across_every_join() {
     let dir = tempdir().unwrap();
     let mkv = dir.path().join("aac.mkv");
-    generate_dolby_mkv(&mkv, "aac", "384k", 6);
+    generate_dolby_mkv(&mkv, "aac", "384k", 10);
     let session = HlsSession::open_with_options(
         &mkv,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            audio_output_codec: AudioOutputCodec::Flac,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(session.segments().len() >= 4, "need several joins to test");
+    let out = dir.path().join("joined.mp4");
+    write_joined_stream(&session, &out);
+    assert_eq!(audio_stream(&out)["codec_name"], "flac");
+
+    let ref_len = decode_pcm(&mkv).len() / 6;
+    let converted = decode_pcm(&out);
+    let len = converted.len() / 6;
+    // FLAC fills its last 4096-sample block with silence.
+    assert!(
+        ref_len.abs_diff(len) <= 4096,
+        "audio length differs: source {ref_len} vs converted {len} samples"
+    );
+    let len = len.min(ref_len);
+    let worst = worst_window_snr(&source_tones(&converted, 0), &converted, len);
+    eprintln!("worst window SNR: {worst:.1} dB");
+    // FFmpeg's AAC encoder leaves 11 to 23 dB on these tones (it varies by build); audio
+    // still holding its 1024 priming samples scores about -6 dB, and a segment 15 samples
+    // off its neighbour about 0 dB.
+    assert!(
+        worst > 6.0,
+        "converted AAC is out of sync with its source (worst SNR {worst:.1} dB)"
+    );
+}
+
+/// An MP4 AAC track whose edit list skips the encoder's 1024 priming samples, converted to
+/// FLAC: the frame grid must not keep the priming the edit list drops (CAR-293, CAR-247).
+#[test]
+fn mp4_aac_with_priming_edit_list_converted_to_flac_stays_in_sync() {
+    let dir = tempdir().unwrap();
+    // Encoded straight to MP4: exact sample timestamps (a copy from Matroska would keep its
+    // millisecond-rounded ones), and the edit list FFmpeg writes for AAC's priming.
+    let mp4 = dir.path().join("aac.mp4");
+    generate_dolby_mkv(&mp4, "aac", "384k", 10);
+    set_audio_edit_media_time(&mp4, 1024);
+    let session = HlsSession::open_with_options(
+        &mp4,
         HlsOptions {
             target_segment_duration_secs: 2.0,
             audio_output_codec: AudioOutputCodec::Flac,
@@ -559,18 +606,71 @@ fn mkv_aac_51_converted_to_flac_drops_the_encoder_priming() {
     let out = dir.path().join("joined.mp4");
     write_joined_stream(&session, &out);
     assert_eq!(audio_stream(&out)["codec_name"], "flac");
-
-    // The first segment only: that is where the priming samples are. (Later AAC segments start
-    // on millisecond-rounded timestamps, a few samples off: CAR-293.)
     let converted = decode_pcm(&out);
-    let first_segment = (session.segments()[0].duration_secs * 48_000.0) as usize;
-    let worst = worst_window_snr(&source_tones(&converted, 0), &converted, first_segment);
-    // FFmpeg's AAC encoder leaves 11 to 23 dB on these tones (it varies by build); audio
-    // still holding its 1024 priming samples scores about -6 dB.
+    let len = converted.len() / 6;
+    let worst = worst_window_snr(&source_tones(&converted, 0), &converted, len);
+    eprintln!("worst window SNR: {worst:.1} dB");
     assert!(
         worst > 6.0,
-        "converted AAC is out of sync with its source (worst SNR {worst:.1} dB)"
+        "converted MP4 AAC is out of sync with its source (worst SNR {worst:.1} dB)"
     );
+}
+
+/// AC-3, E-AC-3 and AAC sent as is keep the encoder's priming samples (256, 256 and 1024) in
+/// front of the sound. The init segment's edit list skips them, as Matroska's `CodecDelay`
+/// asks, or the sound would play 5 ms (21 ms for AAC) late against the picture (CAR-293).
+#[test]
+fn mkv_audio_sent_as_is_skips_the_encoder_priming_with_an_edit_list() {
+    for (codec, bitrate, priming) in [
+        ("eac3", "640k", 256),
+        ("ac3", "640k", 256),
+        ("aac", "384k", 1024),
+    ] {
+        let dir = tempdir().unwrap();
+        let mkv = dir.path().join(format!("{codec}.mkv"));
+        generate_dolby_mkv(&mkv, codec, bitrate, 4);
+        let session = HlsSession::open_with_options(
+            &mkv,
+            HlsOptions {
+                target_segment_duration_secs: 2.0,
+                ..HlsOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!session.converts_audio_to_opus(), "{codec}");
+        let init = session.generate_init_segment().unwrap();
+        let elst = init
+            .windows(4)
+            .position(|w| w == b"elst")
+            .unwrap_or_else(|| panic!("{codec}: the init segment has no edit list"));
+        // version + flags, entry_count, segment_duration, then media_time.
+        let media_time = &init[elst + 16..elst + 20];
+        assert_eq!(
+            i32::from_be_bytes(media_time.try_into().unwrap()),
+            priming,
+            "{codec}"
+        );
+
+        // FFmpeg reads the edit list. For Dolby the stream starts the priming before 0, so
+        // the first sample of real sound plays at 0, in step with the picture. For AAC it
+        // treats the edit as gapless priming, drops it while decoding and starts at 0, as for
+        // its own MKV → MP4 remux. (Its command-line decode of Dolby keeps the priming
+        // samples whatever the container says, so a decode cannot show it.)
+        let out = dir.path().join("joined.mp4");
+        write_joined_stream(&session, &out);
+        let stream = audio_stream(&out);
+        assert_eq!(stream["codec_name"], codec);
+        let start: f64 = stream["start_time"].as_str().unwrap().parse().unwrap();
+        let expected = if codec == "aac" {
+            0.0
+        } else {
+            -f64::from(priming) / 48_000.0
+        };
+        assert!(
+            (start - expected).abs() < 1e-5,
+            "the {codec} stream starts at {start} s"
+        );
+    }
 }
 
 #[test]

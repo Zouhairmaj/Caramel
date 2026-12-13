@@ -763,7 +763,12 @@ pub fn build_media_summary_with_options(
         poster_url,
         backdrop_url,
         logo_url,
-        stream_url: format!("/api/v1/stream/{}", item.id),
+        // The version the player gets, by its file id: Direct Play then reads it in one query
+        // at the start and at each seek (`CAR-309`). The item id still works (older links).
+        stream_url: format!(
+            "/api/v1/stream/{}",
+            primary_file.map_or(item.id, |file| file.id)
+        ),
         hls_url,
         transcode_url,
         transcode_refusal,

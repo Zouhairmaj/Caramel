@@ -16,6 +16,8 @@ OPTIONS:
     --tray                  Run with macOS menu bar / system tray icon (desktop builds)
     -p, --port <PORT>       Override HTTP listen port (default: 8096)
     -c, --config <PATH>     Path to TOML configuration file (or set CARAMEL_CONFIG)
+    --video-chip            Look for a video chip that can encode H.264 (NVIDIA, Intel, AMD,
+                            Apple), print what was found and exit
     -V, --version           Print version information and exit
     -h, --help              Print help information and exit
 ";
@@ -47,6 +49,8 @@ pub struct CliArgs {
     pub config: Option<PathBuf>,
     /// Print version string and exit cleanly.
     pub show_version: bool,
+    /// Look for a hardware H.264 encoder, print the result and exit.
+    pub video_chip: bool,
     /// Print usage text and exit cleanly.
     pub show_help: bool,
 }
@@ -73,6 +77,7 @@ impl CliArgs {
                 // Older macOS versions pass a process serial number to apps opened from the Finder.
                 psn if psn.starts_with("-psn_") => {}
                 "--version" | "-V" => parsed.show_version = true,
+                "--video-chip" => parsed.video_chip = true,
                 "--help" | "-h" => parsed.show_help = true,
                 "--config" | "-c" => {
                     let value = iter.next().ok_or(CliError::MissingValue("--config"))?;
@@ -117,6 +122,31 @@ impl CliArgs {
     }
 }
 
+/// The text `--video-chip` prints for `report`.
+#[must_use]
+pub fn format_video_chip(
+    report: &caramel_streamer::remux::video_transcode::VideoChipReport,
+) -> String {
+    let mut text = match report.backend {
+        Some(backend) if report.in_use => {
+            format!("Video chip found: {backend}. Video conversions use it.\n")
+        }
+        Some(backend) if report.on_by_default => format!(
+            "Video chip found: {backend}. CARAMEL_TRANSCODE_HW turns it off: video conversions run on the processor.\n"
+        ),
+        Some(backend) => format!(
+            "Video chip found: {backend}. This backend is experimental: set CARAMEL_TRANSCODE_HW=1 to convert video with it.\n"
+        ),
+        None => "No usable video chip: video conversions run on the processor.\n".to_owned(),
+    };
+    for failure in &report.failures {
+        text.push_str("  not usable - ");
+        text.push_str(failure);
+        text.push('\n');
+    }
+    text
+}
+
 /// Format the version banner printed by `--version`.
 #[must_use]
 pub fn format_version() -> String {
@@ -136,6 +166,62 @@ fn parse_port(raw: &str) -> Result<u16, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_chip_flag_is_parsed() {
+        let args = CliArgs::parse_from(["--video-chip"], None).expect("parse");
+        assert!(args.video_chip);
+        assert!(USAGE.contains("--video-chip"));
+    }
+
+    #[test]
+    fn video_chip_report_says_what_was_found_and_what_to_do() {
+        use caramel_streamer::remux::video_transcode::VideoChipReport;
+        let proven = format_video_chip(&VideoChipReport {
+            backend: Some("VideoToolbox"),
+            on_by_default: true,
+            in_use: true,
+            failures: Vec::new(),
+        });
+        let turned_off = format_video_chip(&VideoChipReport {
+            backend: Some("VideoToolbox"),
+            on_by_default: true,
+            in_use: false,
+            failures: Vec::new(),
+        });
+        assert!(turned_off.contains("CARAMEL_TRANSCODE_HW turns it off"));
+        let turned_on = format_video_chip(&VideoChipReport {
+            backend: Some("NVENC"),
+            on_by_default: false,
+            in_use: true,
+            failures: Vec::new(),
+        });
+        assert_eq!(
+            turned_on,
+            "Video chip found: NVENC. Video conversions use it.\n"
+        );
+        assert_eq!(
+            proven,
+            "Video chip found: VideoToolbox. Video conversions use it.\n"
+        );
+        let experimental = format_video_chip(&VideoChipReport {
+            backend: Some("VA-API"),
+            on_by_default: false,
+            in_use: false,
+            failures: vec!["NVENC: driver missing".to_owned()],
+        });
+        assert!(experimental.starts_with("Video chip found: VA-API. This backend is experimental"));
+        assert!(experimental.contains("CARAMEL_TRANSCODE_HW=1"));
+        assert!(experimental.ends_with("  not usable - NVENC: driver missing\n"));
+        let none = format_video_chip(&VideoChipReport {
+            backend: None,
+            on_by_default: false,
+            in_use: false,
+            failures: vec!["VA-API: no render node".to_owned()],
+        });
+        assert!(none.starts_with("No usable video chip"));
+        assert!(none.ends_with("  not usable - VA-API: no render node\n"));
+    }
 
     #[test]
     fn ignores_finder_process_serial_number() {

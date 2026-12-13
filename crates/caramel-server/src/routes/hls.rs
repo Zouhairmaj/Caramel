@@ -26,13 +26,41 @@ use caramel_streamer::resolve_safe_media_path;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::auth::OptionalAuthUser;
+use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     is_mp4_container, night_mode_display_title, preferred_playback_file, transcode_video_track,
     video_transcode_refusal,
 };
 use crate::state::{AppState, DvHlsMode, HlsSessionKey};
+use crate::streams::{HlsOptionsNote, StreamNote, dv_label, hls_request};
+
+/// Tags an HLS answer (or its error) for Settings › Active Streams.
+fn noted(
+    result: ApiResult<Response>,
+    viewer: &caramel_core::User,
+    file_id: Uuid,
+    session: &Arc<HlsSession>,
+    query: &HlsQuery,
+    segment: Option<u32>,
+) -> ApiResult<Response> {
+    let mut response = result.unwrap_or_else(IntoResponse::into_response);
+    response.extensions_mut().insert(StreamNote::Media {
+        user_id: viewer.id,
+        user_name: viewer.username.clone(),
+        item_id: None,
+        file_id,
+        kind: hls_request(
+            session,
+            HlsOptionsNote {
+                dv: dv_label(query.dv_mode()),
+                audio_track: query.audio_track,
+            },
+            segment,
+        ),
+    });
+    Ok(response)
+}
 
 /// Query parameters shared by every HLS endpoint.
 #[derive(Debug, Default, Deserialize)]
@@ -252,6 +280,15 @@ pub async fn hls_master(
             video_encoder = session.video_encoder().unwrap_or("none"),
             "playback start"
         );
+        if session.transcodes_video() {
+            // Once: what a video chip turned on by hand (CARAMEL_TRANSCODE_HW=1) gave.
+            static CHIP_NOTICE: std::sync::Once = std::sync::Once::new();
+            CHIP_NOTICE.call_once(|| {
+                if let Some(notice) = caramel_streamer::remux::video_transcode::hardware_notice() {
+                    tracing::info!("{notice}");
+                }
+            });
+        }
     }
     let show_night_mode = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let night_lang = session
@@ -286,18 +323,29 @@ pub async fn hls_master(
     if query.video_transcode() {
         playlist = append_playlist_query_param(playlist, VIDEO_TRANSCODE_QUERY);
     }
-    Ok(playlist_response(playlist))
+    match user.as_ref() {
+        Some(viewer) => noted(
+            Ok(playlist_response(playlist)),
+            viewer,
+            file_id,
+            &session,
+            &query,
+            None,
+        ),
+        None => Ok(playlist_response(playlist)),
+    }
 }
 
 /// `GET /api/v1/hls/{id}/media.m3u8`
 pub async fn hls_media(
     State(state): State<AppState>,
+    AuthUser(viewer): AuthUser,
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let dv_mode = query.dv_mode();
     let audio_output_codec = query.audio_output_codec();
-    let session = resolve_or_open_session(
+    let (session, file_id) = resolve_or_open_session_with_file(
         &state,
         id,
         query.audio_to_opus(),
@@ -313,7 +361,7 @@ pub async fn hls_media(
     let extra_dv = dv_mode.query_param();
     let extra_audio_codec = audio_output_codec.query_param();
     let extra_video = query.video_transcode().then_some(VIDEO_TRANSCODE_QUERY);
-    if extra_track.is_some()
+    let response = if extra_track.is_some()
         || extra_dv.is_some()
         || extra_audio_codec.is_some()
         || extra_video.is_some()
@@ -331,19 +379,21 @@ pub async fn hls_media(
         if let Some(param) = extra_video {
             playlist = append_playlist_query_param(playlist, param);
         }
-        Ok(playlist_response(playlist))
+        playlist_response(playlist)
     } else {
-        Ok(serve_hls_media_session(&session))
-    }
+        serve_hls_media_session(&session)
+    };
+    noted(Ok(response), &viewer, file_id, &session, &query, None)
 }
 
 /// `GET /api/v1/hls/{id}/init.mp4`
 pub async fn hls_init(
     State(state): State<AppState>,
+    AuthUser(viewer): AuthUser,
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(
+    let (session, file_id) = resolve_or_open_session_with_file(
         &state,
         id,
         query.audio_to_opus(),
@@ -355,17 +405,21 @@ pub async fn hls_init(
         query.video_transcode(),
     )
     .await?;
-    serve_hls_init_session(session).await.map_err(map_hls_error)
+    let result = serve_hls_init_session(Arc::clone(&session))
+        .await
+        .map_err(map_hls_error);
+    noted(result, &viewer, file_id, &session, &query, None)
 }
 
 /// `GET /api/v1/hls/{id}/{segment}` — Serves `seg_0.m4s`, `seg_1.m4s`, etc.
 pub async fn hls_segment(
     State(state): State<AppState>,
+    AuthUser(viewer): AuthUser,
     AxumPath((id, segment)): AxumPath<(Uuid, String)>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let segment_index = parse_segment_index(&segment)?;
-    let session = resolve_or_open_session(
+    let (session, file_id) = resolve_or_open_session_with_file(
         &state,
         id,
         query.audio_to_opus(),
@@ -377,9 +431,17 @@ pub async fn hls_segment(
         query.video_transcode(),
     )
     .await?;
-    serve_hls_segment_session(session, segment_index)
+    let result = serve_hls_segment_session(Arc::clone(&session), segment_index)
         .await
-        .map_err(map_hls_error)
+        .map_err(map_hls_error);
+    noted(
+        result,
+        &viewer,
+        file_id,
+        &session,
+        &query,
+        Some(segment_index),
+    )
 }
 
 pub(crate) fn parse_segment_index(segment: &str) -> ApiResult<u32> {
@@ -394,41 +456,11 @@ pub(crate) fn parse_segment_index(segment: &str) -> ApiResult<u32> {
         .map_err(|_| ApiError::bad_request(format!("invalid HLS segment index '{segment}'")))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared by the HLS and Jellyfin routes, each passing its own request options"
-)]
-pub(crate) async fn resolve_or_open_session(
-    state: &AppState,
-    id: Uuid,
-    audio_to_opus: bool,
-    audio_output_codec: AudioOutputCodec,
-    night_mode: bool,
-    audio_track: Option<u32>,
-    dv_mode: DvHlsMode,
-    dts_core: bool,
-    video_transcode: bool,
-) -> ApiResult<Arc<HlsSession>> {
-    resolve_or_open_session_with_file(
-        state,
-        id,
-        audio_to_opus,
-        audio_output_codec,
-        night_mode,
-        audio_track,
-        dv_mode,
-        dts_core,
-        video_transcode,
-    )
-    .await
-    .map(|(session, _)| session)
-}
-
-/// Like [`resolve_or_open_session`], with the id of the media file the session plays
+/// Finds or opens the HLS session of a request, with the id of the media file it plays
 /// (`id` itself when it already names a file).
 #[expect(
     clippy::too_many_arguments,
-    reason = "same request options as resolve_or_open_session"
+    reason = "shared by the HLS and Jellyfin routes, each passing its own request options"
 )]
 pub(crate) async fn resolve_or_open_session_with_file(
     state: &AppState,

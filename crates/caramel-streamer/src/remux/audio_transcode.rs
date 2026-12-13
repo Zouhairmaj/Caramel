@@ -62,7 +62,7 @@ pub const READ_MARGIN_MS: u64 = 100;
 /// Longest `CodecDelay` taken from a file (80 ms); real encoders prime with 5 to 45 ms. The
 /// delay moves the audio earlier, so a segment needs that much audio past its end: it must stay
 /// under [`READ_MARGIN_MS`].
-const MAX_CODEC_DELAY_NS: u64 = 80_000_000;
+pub(crate) const MAX_CODEC_DELAY_NS: u64 = 80_000_000;
 /// Encoder complexity: 8 to 10 are within noise of each other; 5 saves CPU on small NAS CPUs.
 const OPUS_COMPLEXITY: i32 = 5;
 /// FLAC compression level for on-the-fly streaming (fast on NAS ARM CPUs, solid lossless ratio).
@@ -707,10 +707,11 @@ pub struct AudioSourceConfig {
     pub channels: u16,
     pub bit_depth: Option<u16>,
     /// Timestamp of the track's first frame, for codecs whose frames do not last a whole number
-    /// of milliseconds (DTS: 512 samples, TrueHD: 1/1200 s). Matroska rounds their timestamps
-    /// to the millisecond, so a segment anchored on its first frame's timestamp could start up
-    /// to half a millisecond off and click against its neighbour. With an origin, each frame's
-    /// position is snapped to the exact frame grid that starts there.
+    /// of milliseconds (DTS: 512 samples, TrueHD: 1/1200 s, AAC: 1024 samples) and lossless
+    /// sources. Matroska rounds their timestamps to the millisecond, so a segment anchored on
+    /// its first frame's timestamp could start up to half a millisecond off and click against
+    /// its neighbour. With an origin, each frame's position is snapped to the exact frame grid
+    /// that starts there.
     pub timeline_origin_ns: Option<u64>,
     /// Matroska `CodecDelay` of the track, in nanoseconds: the encoder's priming samples at
     /// the start of the decoded audio (256 for AC-3 / E-AC-3, 1024 for AAC, Opus's pre-skip).
@@ -840,6 +841,7 @@ impl AudioDecoderBackend {
                         plane.push(sample);
                     }
                 }
+                aac_61_to_wav_order(&mut planes);
                 let (chans, layout) = normalize_symphonia_channels(
                     &planes,
                     &symphonia_channels_for_count(decoded.channels),
@@ -1042,10 +1044,14 @@ impl TrueHdBackend {
         if let Some((order, acmod)) = truehd_wav_order(&labels)
             && order.len() == planes.len()
         {
-            let chans = order
+            let chans: Vec<Vec<f32>> = order
                 .iter()
                 .map(|&i| std::mem::take(&mut planes[i]))
                 .collect();
+            if chans.len() == 7 {
+                let (chans, layout) = upmix_6_1(chans);
+                return Some((chans, layout, sample_rate));
+            }
             return Some((chans, SourceLayout { acmod, lfeon: true }, sample_rate));
         }
         let count = u16::try_from(planes.len()).unwrap_or(2);
@@ -1056,13 +1062,15 @@ impl TrueHdBackend {
 }
 
 /// For the channel labels of a decoded TrueHD presentation, the planes to take in WAV order and
-/// the layout: 5.1 (`L R C LFE Ls Rs`) and 7.1, where TrueHD's `Ls Rs` are the side pair and
-/// `Lb Rb` the back pair (WAV `L R C LFE BL BR SL SR`). Any other set returns `None` and keeps
-/// the channel-count rules.
+/// the layout: 5.1 (`L R C LFE Ls Rs`), 6.1 (`L R C LFE BC SL SR`, its back centre `Cb`,
+/// spread to 7.1 by the caller) and 7.1, where TrueHD's `Ls Rs` are the side pair and `Lb Rb`
+/// the back pair (WAV `L R C LFE BL BR SL SR`). Any other set returns `None` and keeps the
+/// channel-count rules.
 fn truehd_wav_order(labels: &[truehd::structs::channel::ChannelLabel]) -> Option<(Vec<usize>, u8)> {
     use truehd::structs::channel::ChannelLabel as L;
     let (wanted, acmod): (&[L], u8) = match labels.len() {
         6 => (&[L::L, L::R, L::C, L::LFE, L::Ls, L::Rs], 7),
+        7 => (&[L::L, L::R, L::C, L::LFE, L::Cb, L::Ls, L::Rs], ACMOD_7_1),
         8 => (
             &[L::L, L::R, L::C, L::LFE, L::Lb, L::Rb, L::Ls, L::Rs],
             ACMOD_7_1,
@@ -1321,6 +1329,8 @@ fn normalize_symphonia_channels(
                 lfeon: true,
             },
         ),
+        // 6.1 WAVE order: L R C LFE BC SL SR, spread to 7.1 (CAR-278).
+        7 => upmix_6_1(planes.to_vec()),
         // 7.1 WAVE order: L R C LFE BL BR SL SR, kept as is ([`fit_to_output`] folds it).
         8 => (
             planes[..8].to_vec(),
@@ -1337,6 +1347,34 @@ fn normalize_symphonia_channels(
             },
         ),
     }
+}
+
+/// `rusty_aac`, like FFmpeg, gives AAC 6.1 (`channelConfiguration` 11, and the usual 6.1
+/// program config) as `L R C LFE BL BR BC`, its surround pair on the back positions. Moves the
+/// back centre ahead of that pair, into the WAV 6.1 order `L R C LFE BC SL SR` that
+/// [`upmix_6_1`] reads. Any other channel count is left as is.
+fn aac_61_to_wav_order(planes: &mut [Vec<f32>]) {
+    if planes.len() == 7 {
+        planes[4..].rotate_right(1);
+    }
+}
+
+/// Spreads a 6.1 source (WAV `L R C LFE BC SL SR`) to 7.1 (`L R C LFE BL BR SL SR`): the back
+/// centre goes to both back channels at -3 dB, so its power is kept and it stays centred. Every
+/// later step (7.1 output, the fold to 5.1, the stereo mix) then treats it like any 7.1 source.
+fn upmix_6_1(chans: Vec<Vec<f32>>) -> (Vec<Vec<f32>>, SourceLayout) {
+    const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let mut planes = chans.into_iter();
+    let mut next = || planes.next().unwrap_or_default();
+    let (l, r, c, lfe, bc, sl, sr) = (next(), next(), next(), next(), next(), next(), next());
+    let back: Vec<f32> = bc.iter().map(|&s| K * s).collect();
+    (
+        vec![l, r, c, lfe, back.clone(), back, sl, sr],
+        SourceLayout {
+            acmod: ACMOD_7_1,
+            lfeon: true,
+        },
+    )
 }
 
 /// De-interleaves Opus multistream output (Vorbis channel order) into WAV-ordered planar channels.
@@ -1411,6 +1449,13 @@ fn deinterleave_opus_to_wav(interleaved: &[f32], channels: usize) -> (Vec<Vec<f3
                 acmod: 7,
                 lfeon: true,
             },
+        ),
+        // Vorbis 7ch: L C R SL SR BC LFE → WAV L R C LFE BC SL SR, spread to 7.1 (CAR-278)
+        7 => upmix_6_1(
+            [0, 2, 1, 6, 5, 3, 4]
+                .iter()
+                .map(|&i| std::mem::take(&mut vorbis[i]))
+                .collect(),
         ),
         // Vorbis 8ch: L C R SL SR BL BR LFE → WAV L R C LFE BL BR SL SR
         8 => (
@@ -1643,17 +1688,19 @@ pub fn transcode_segment_with_codec(
     let Some(mut raw_start) = raw_start_sample else {
         return Ok(Vec::new());
     };
-    if let Some(origin_ns) = source.timeline_origin_ns {
-        raw_start = grid_start(raw_start, &mut rounding, origin_ns, active_sr, grid_unit);
-    } else if raw_start == 0
+    if raw_start == 0
         && let Some(early) = clamped_start_samples(&mut rounding, active_sr)
     {
         // The first frame starts before 0 (an MP4 edit list that skips the encoder's
         // priming samples): its timestamp was clamped to 0, so the audio would sit that
         // much late in this segment only and jump back at the next one. Drop the samples
-        // that come before 0, as the edit list asks (CAR-247).
+        // that come before 0, as the edit list asks (CAR-247). Done before the grid snap,
+        // whose origin is then 0 too and would keep them.
         let drop = (early as usize).saturating_mul(ch).min(raw_pcm.len());
         raw_pcm.drain(..drop);
+    }
+    if let Some(origin_ns) = source.timeline_origin_ns {
+        raw_start = grid_start(raw_start, &mut rounding, origin_ns, active_sr, grid_unit);
     }
     if source.codec_delay_ns > 0 {
         // The delay comes from the file: real encoders prime with a few thousand samples.

@@ -215,6 +215,25 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace --no-fail-fast
+      # Media Foundation is missing on the "N" editions of Windows: a caramel.exe that imports
+      # mfplat.dll would not start there. The video chip backend loads it at run time instead
+      # (crates/caramel-hwcodec/src/mediafoundation.rs, CAR-318); this keeps it that way.
+      - name: caramel.exe does not import Media Foundation
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build -p caramel-server --bin caramel
+          tool="$(command -v llvm-objdump || command -v objdump)"
+          imports="$("$tool" -p target/debug/caramel.exe | grep -i 'DLL Name' | sort -u)"
+          echo "$imports"
+          if ! echo "$imports" | grep -qi 'kernel32'; then
+            echo "::error::could not read the import table of caramel.exe"
+            exit 1
+          fi
+          if echo "$imports" | grep -qiE 'DLL Name: *(mf|mfplat|mfreadwrite)\.dll'; then
+            echo "::error::caramel.exe imports Media Foundation: it would not start on Windows N"
+            exit 1
+          fi
 
   # Minimum supported Rust version: rust-version in Cargo.toml must stay true.
   msrv:

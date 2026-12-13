@@ -222,7 +222,8 @@ pub struct VideoTranscoder {
 pub enum EncoderBackend {
     /// `craft-video`'s pure Rust encoder, on the CPU.
     Software,
-    /// The machine's video chip (`caramel-hwcodec`: VideoToolbox on a Mac).
+    /// The machine's video chip (`caramel-hwcodec`: VideoToolbox on a Mac, NVENC or VA-API on
+    /// a Linux PC, Media Foundation on Windows).
     Hardware,
 }
 
@@ -237,26 +238,120 @@ impl EncoderBackend {
     }
 }
 
-/// `true` unless `CARAMEL_TRANSCODE_HW` turns the video chip off (`0`, `off`, `false`, `no`).
-fn hardware_allowed() -> bool {
-    hardware_allowed_by(std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref())
+/// What `CARAMEL_TRANSCODE_HW` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HardwareSetting {
+    /// `0`, `off`, `false`, `no`: always the software encoder.
+    Off,
+    /// `1`, `on`, `true`, `yes`: the video chip whenever an encoder opens on it, including
+    /// through a backend Caramel has not been tested with on a real chip yet (NVENC, VA-API, Media Foundation).
+    On,
+    /// Unset or anything else: the video chip only through a backend proven on real hardware
+    /// (VideoToolbox on a Mac).
+    Auto,
 }
 
-fn hardware_allowed_by(setting: Option<&str>) -> bool {
-    setting.is_none_or(|v| {
-        let v = v.trim();
-        !(v == "0"
-            || v.eq_ignore_ascii_case("off")
-            || v.eq_ignore_ascii_case("false")
-            || v.eq_ignore_ascii_case("no"))
+fn hardware_setting(value: Option<&str>) -> HardwareSetting {
+    let Some(value) = value.map(str::trim) else {
+        return HardwareSetting::Auto;
+    };
+    let is = |words: &[&str]| words.iter().any(|w| value.eq_ignore_ascii_case(w));
+    if is(&["0", "off", "false", "no"]) {
+        HardwareSetting::Off
+    } else if is(&["1", "on", "true", "yes"]) {
+        HardwareSetting::On
+    } else {
+        HardwareSetting::Auto
+    }
+}
+
+fn hardware_setting_now() -> HardwareSetting {
+    hardware_setting(std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref())
+}
+
+/// `true` when transcodes use the video chip: allowed by `CARAMEL_TRANSCODE_HW`, and an
+/// encoder opens on this machine (checked once, on the first transcode, not at start-up).
+#[must_use]
+pub fn hardware_encoder_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| match hardware_setting_now() {
+        HardwareSetting::Off => false,
+        HardwareSetting::On => caramel_hwcodec::h264_available(),
+        // Without a proven backend in this build, the drivers are not even loaded.
+        HardwareSetting::Auto => {
+            caramel_hwcodec::candidates().iter().any(|b| b.proven())
+                && caramel_hwcodec::backend().is_some_and(caramel_hwcodec::Backend::proven)
+        }
     })
 }
 
-/// `true` when transcodes use the video chip: allowed, and an encoder opens on this machine
-/// (checked once, on the first transcode, not at start-up).
+/// For the log, when `CARAMEL_TRANSCODE_HW` turns the video chip on by hand: which backend
+/// video transcodes use, or why each one tried did not open. `None` when the setting is not
+/// on. Looks for the chip like [`hardware_encoder_available`] does.
 #[must_use]
-pub fn hardware_encoder_available() -> bool {
-    hardware_allowed() && caramel_hwcodec::h264_available()
+pub fn hardware_notice() -> Option<&'static str> {
+    static NOTICE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NOTICE
+        .get_or_init(|| {
+            (hardware_setting_now() == HardwareSetting::On).then(|| {
+                let report = video_chip_report();
+                hardware_notice_text(report.backend, &report.failures)
+            })
+        })
+        .as_deref()
+}
+
+/// What looking for a video chip finds on this machine, whatever `CARAMEL_TRANSCODE_HW` says
+/// (`caramel --video-chip`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoChipReport {
+    /// The backend an encoder opened on (`VideoToolbox`, `NVENC`, `VA-API`, `Media Foundation`).
+    pub backend: Option<&'static str>,
+    /// That backend is used without asking; the others wait for `CARAMEL_TRANSCODE_HW=1`.
+    pub on_by_default: bool,
+    /// Video transcodes use that backend with the current `CARAMEL_TRANSCODE_HW`.
+    pub in_use: bool,
+    /// `backend: reason` for each backend that did not open.
+    pub failures: Vec<String>,
+}
+
+/// Looks for a video chip encoder now (opens a small real session on each backend).
+#[must_use]
+pub fn video_chip_report() -> VideoChipReport {
+    let backend = caramel_hwcodec::backend();
+    let on_by_default = backend.is_some_and(caramel_hwcodec::Backend::proven);
+    VideoChipReport {
+        backend: backend.map(caramel_hwcodec::Backend::name),
+        on_by_default,
+        in_use: match hardware_setting_now() {
+            HardwareSetting::Off => false,
+            HardwareSetting::On => backend.is_some(),
+            HardwareSetting::Auto => on_by_default,
+        },
+        failures: caramel_hwcodec::detection_failures()
+            .iter()
+            .map(|(backend, why)| {
+                // The backends start their own messages with their name.
+                if why.starts_with(backend.name()) {
+                    why.clone()
+                } else {
+                    format!("{}: {why}", backend.name())
+                }
+            })
+            .collect(),
+    }
+}
+
+fn hardware_notice_text(backend: Option<&str>, failures: &[String]) -> String {
+    let mut text = match backend {
+        Some(backend) => format!("video transcodes use the video chip ({backend})"),
+        None => "CARAMEL_TRANSCODE_HW is on but no video chip encoder opened: video transcodes stay on the processor".to_owned(),
+    };
+    if !failures.is_empty() {
+        text.push_str("; not usable: ");
+        text.push_str(&failures.join("; "));
+    }
+    text
 }
 
 impl VideoTranscoder {
@@ -1350,14 +1445,32 @@ mod tests {
     }
 
     #[test]
-    fn the_video_chip_can_be_turned_off() {
-        assert!(hardware_allowed_by(None));
-        assert!(hardware_allowed_by(Some("1")));
-        assert!(hardware_allowed_by(Some("auto")));
+    fn the_video_chip_can_be_turned_off_and_on() {
+        assert_eq!(hardware_setting(None), HardwareSetting::Auto);
+        assert_eq!(hardware_setting(Some("auto")), HardwareSetting::Auto);
+        assert_eq!(hardware_setting(Some("")), HardwareSetting::Auto);
         for off in ["0", "off", "OFF", " false ", "no"] {
-            assert!(!hardware_allowed_by(Some(off)), "{off}");
+            assert_eq!(hardware_setting(Some(off)), HardwareSetting::Off, "{off}");
+        }
+        for on in ["1", "on", "ON", " true ", "yes"] {
+            assert_eq!(hardware_setting(Some(on)), HardwareSetting::On, "{on}");
         }
         assert_eq!(EncoderBackend::Software.name(), "software");
+    }
+
+    #[test]
+    fn the_notice_names_the_chip_or_says_why_there_is_none() {
+        assert_eq!(
+            hardware_notice_text(Some("VA-API"), &["NVENC: driver missing".to_owned()]),
+            "video transcodes use the video chip (VA-API); not usable: NVENC: driver missing"
+        );
+        let none = hardware_notice_text(None, &["NVENC: a".to_owned(), "VA-API: b".to_owned()]);
+        assert!(none.starts_with("CARAMEL_TRANSCODE_HW is on but no video chip"));
+        assert!(none.ends_with("; not usable: NVENC: a; VA-API: b"));
+        assert_eq!(
+            hardware_notice_text(Some("VideoToolbox"), &[]),
+            "video transcodes use the video chip (VideoToolbox)"
+        );
     }
 
     #[test]

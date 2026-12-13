@@ -194,7 +194,7 @@ ${installList()}
 
 - [Source code and README](https://github.com/Zouhairmaj/caramel): build from source, options, what is not there yet
 - [Releases](https://github.com/Zouhairmaj/caramel/releases): downloads and full release notes
-- [Feature list with the source file behind each line](https://github.com/Zouhairmaj/caramel/blob/alpha/docs/FEATURES.md)
+- [Feature list, with a page per feature that says where it lives in the code](https://github.com/Zouhairmaj/caramel/blob/alpha/docs/FEATURES.md)
 - [Agent skill: install Caramel and connect a player](${SITE_URL}/.well-known/agent-skills/install-caramel/SKILL.md)
 `;
 }

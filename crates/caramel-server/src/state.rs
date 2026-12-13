@@ -161,6 +161,8 @@ pub struct AppState {
     pub jellyfin_chapters: Arc<crate::jellyfin::trickplay::ChapterCache>,
     /// Pending Quick Connect codes of the Jellyfin API.
     pub quick_connect: Arc<crate::jellyfin::quick_connect::QuickConnect>,
+    /// Films being watched right now, for Settings › Active Streams (`CAR-114`).
+    pub streams: Arc<crate::streams::ActiveStreams>,
 }
 
 impl AppState {
@@ -172,6 +174,7 @@ impl AppState {
         data_dir: PathBuf,
         watcher: Option<Arc<Mutex<LibraryWatcher>>>,
     ) -> Self {
+        let streams = Arc::new(crate::streams::ActiveStreams::load(&data_dir));
         Self {
             db,
             secret: Arc::new(secret),
@@ -195,6 +198,7 @@ impl AppState {
             play_sessions: Arc::default(),
             jellyfin_chapters: Arc::default(),
             quick_connect: Arc::default(),
+            streams,
         }
     }
 
