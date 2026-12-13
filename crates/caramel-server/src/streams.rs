@@ -723,10 +723,17 @@ impl Stream {
             } else {
                 EventLevel::Info
             };
+            let mut detail = format!("{:.1} s of film", prep.media_secs);
+            if let Some(audio) = prep.audio_secs {
+                detail.push_str(&format!(" · audio {audio:.1} s"));
+            }
+            if let Some(video) = prep.video_secs {
+                detail.push_str(&format!(" · video {video:.1} s"));
+            }
             self.log(
                 level,
                 format!("Segment {} prepared in {:.1} s", prep.index, prep.prep_secs),
-                Some(format!("{:.1} s of film", prep.media_secs)),
+                Some(detail),
             );
         }
     }

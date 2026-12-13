@@ -479,6 +479,15 @@ async fn dropped_segment_requests_leave_the_transcode_queue() {
         .unwrap()
         .expect("segment");
     assert_eq!(response.status(), 200);
+    // Settings › Active Streams: the video conversion time of segment 1 is kept apart.
+    let prep = session
+        .recent_preparations()
+        .into_iter()
+        .find(|p| p.index == 1)
+        .expect("segment 1 preparation noted");
+    let video = prep.video_secs.expect("video conversion timed");
+    assert!(video > 0.0 && video <= prep.prep_secs, "{prep:?}");
+    assert!(prep.audio_secs.is_none());
     // Nothing abandoned is still holding the turn.
     tokio::time::timeout(Duration::from_secs(60), transcode_turn())
         .await
