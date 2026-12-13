@@ -77,8 +77,6 @@ export interface Metric {
   values: Record<Server, number>;
   /** How a value is written in a chart, e.g. 3.5 → "3.5 s". */
   format: (v: number) => string;
-  /** Words added after the value in the table and in sentences, e.g. " of one core". */
-  suffix?: string;
 }
 
 const mb = (v: number) => `${v} MB`;
@@ -132,10 +130,10 @@ function metric(key: Metric["key"]): Metric {
   return m;
 }
 
-/** One measured value as written in a sentence, e.g. bench("scan", "plex") → "326 s". */
+/** One measured value as written in a sentence, e.g. bench("scan", "plex") → "304 s". */
 export function bench(key: Metric["key"], server: Server): string {
   const m = metric(key);
-  return m.format(m.values[server]) + (m.suffix ?? "");
+  return m.format(m.values[server]);
 }
 
 export const COMPETITORS: Competitor[] = [
@@ -275,7 +273,7 @@ export const COMPETITORS: Competitor[] = [
       {
         question: "Is Caramel faster than Plex?",
         answer:
-          `At scanning and starting, yes: on the same iMac, Caramel scanned 3,000 titles in ${bench("scan", "caramel")} where Plex took ${bench("scan", "plex")}, and started in ${bench("startup", "caramel")} against ${bench("startup", "plex")}. Playing a film, they are level: both showed the first image of a 90 Mb/s remux in ${bench("open", "caramel")}, and jumping one hour ahead took ${bench("jump", "caramel")} for Caramel against ${bench("jump", "plex")} for Plex.`,
+          `At scanning and starting, yes: on the same iMac, Caramel scanned 3,000 titles in ${bench("scan", "caramel")} where Plex took ${bench("scan", "plex")}, and started in ${bench("startup", "caramel")} against ${bench("startup", "plex")}. Playing a film, they are close: both showed the first image of a 90 Mb/s remux in ${bench("open", "caramel")}, and Plex jumped one hour ahead in ${bench("jump", "plex")} against ${bench("jump", "caramel")}.`,
       },
     ],
   },

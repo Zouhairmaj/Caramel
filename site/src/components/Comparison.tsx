@@ -178,7 +178,6 @@ function MeasuredRows({ c }: { c: Competitor }) {
         const mine = m.values.caramel;
         const theirs = m.values[c.slug];
         const best = Math.min(mine, theirs);
-        const unit = m.suffix ?? "";
         return (
           <tr key={m.title} className="grid grid-cols-2 gap-x-4 gap-y-1.5 border-t border-line px-5 py-4 align-top sm:table-row sm:px-0">
             <th scope="row" className="col-span-2 font-semibold sm:w-[280px] sm:py-[15px] sm:pr-6 sm:pl-8 sm:align-top">
@@ -186,11 +185,9 @@ function MeasuredRows({ c }: { c: Competitor }) {
             </th>
             <td className={`sm:py-[15px] sm:pr-6 sm:align-top ${mine === best ? "font-bold" : ""}`}>
               {m.format(mine)}
-              {unit}
             </td>
             <td className={`text-body sm:py-[15px] sm:pr-8 sm:align-top ${theirs === best ? "font-bold text-ink" : ""}`}>
               {m.format(theirs)}
-              {unit}
             </td>
           </tr>
         );
