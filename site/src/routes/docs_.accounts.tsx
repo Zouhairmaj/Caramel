@@ -33,6 +33,7 @@ export const Route = createFileRoute("/docs_/accounts")({
 const toc = [
   { id: "add-someone", label: "Add someone" },
   { id: "reset-or-remove", label: "Reset or remove" },
+  { id: "active-streams", label: "Who is watching" },
 ];
 
 function AccountsPage() {
@@ -74,6 +75,25 @@ function AccountsPage() {
       <Callout title="Security">
         Passwords are hashed with Argon2, and repeated failed sign-ins are blocked for a while. Every page, API call and stream needs a
         signed-in user.
+      </Callout>
+
+      <H2 id="active-streams">See who is watching, and stop a stream</H2>
+      <P>
+        <B>Settings › Active Streams</B> (admins only) lists every film playing right now, in the web app or in a Jellyfin app, refreshed every 2
+        seconds. Each one shows who watches, on which device and player, over which network, how it is sent (<B>Direct play</B>, <B>Remux</B> or{" "}
+        <B>Conversion</B>, with any converted audio or video), and whether the server keeps up: the seconds of film ready ahead and the
+        preparation speed, which must stay above 1×.
+      </P>
+      <P>
+        <B>Logs</B> shows what happened to that stream only (segments prepared, asked again, buffer running low…). <B>Graph</B> draws the whole
+        session, and its <B>Copy</B> button copies the numbers as plain text, ready to paste into a spreadsheet or an AI chat. <B>Stop</B> ends
+        the stream for 10 minutes, with an optional message.
+      </P>
+      <Callout title="What Caramel cannot know">
+        Apps do not say whether they use Wi-Fi or Ethernet, nor their operating system: the page shows the network kind (local, Tailscale,
+        Internet) and guesses the system from the app or the browser, marked <B>detected</B>. The stop message shows in the Caramel web app;
+        Jellyfin apps such as Infuse or Wholphin show a playback error instead. These details stay in the server&apos;s memory and are never
+        sent anywhere.
       </Callout>
     </DocsLayout>
   );

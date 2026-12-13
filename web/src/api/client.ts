@@ -2,6 +2,7 @@ import type { EmbeddedFont, PgsCue } from '@/lib/subtitleRender';
 import { pickDiscoverItems } from '@/lib/discover';
 import { pickPreviewHeroItems } from '@/lib/heroSelection';
 import type {
+  ActiveStreams,
   Collection,
   HeroItem,
   CreateLibraryPayload,
@@ -18,6 +19,9 @@ import type {
   ServerStatus,
   SessionUser,
   SkipSegment,
+  StreamGraph,
+  StreamHeartbeat,
+  StreamLogs,
   SubtitleCue,
   UpdateSettings,
   VideoCount,
@@ -909,6 +913,54 @@ export const caramelApi = {
         // Ignore storage errors in private browsing.
       }
       return { tmdbConfigured: trimmed.length > 0 };
+    }
+  },
+
+  /** Films being watched right now (admin only, `CAR-114`). */
+  async listStreams(): Promise<ActiveStreams> {
+    return fetchJson<ActiveStreams>('/streams');
+  },
+
+  async streamLogs(id: string): Promise<StreamLogs> {
+    return fetchJson<StreamLogs>(`/streams/${encodeURIComponent(id)}/logs`);
+  },
+
+  async streamGraph(id: string): Promise<StreamGraph> {
+    return fetchJson<StreamGraph>(`/streams/${encodeURIComponent(id)}/graph`);
+  },
+
+  /** Stops a stream for 10 minutes; the message shows in the Caramel web player. */
+  async stopStream(id: string, message: string): Promise<void> {
+    await fetchJson<void>(`/streams/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+      body: JSON.stringify({ message: message.trim() || null }),
+    });
+  },
+
+  async setStreamsPerAccount(streamsPerAccount: number): Promise<void> {
+    await fetchJson<void>('/settings/streams', {
+      method: 'PUT',
+      body: JSON.stringify({ streamsPerAccount }),
+    });
+  },
+
+  /**
+   * The web player says where it is. Resolves to the admin's message when the stream
+   * was stopped (`403 stream_stopped`), else `null`.
+   */
+  async sendHeartbeat(beat: StreamHeartbeat): Promise<string | null> {
+    try {
+      await fetchJson<void>('/streams/heartbeat', {
+        method: 'POST',
+        body: JSON.stringify(beat),
+      });
+      return null;
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 403) {
+        return apiErrorMessage(err, "The server's owner stopped this stream.");
+      }
+      // Offline preview, older server or a network hiccup: nothing to say.
+      return null;
     }
   },
 };

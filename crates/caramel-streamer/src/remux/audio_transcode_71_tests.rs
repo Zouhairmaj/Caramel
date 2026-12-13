@@ -119,6 +119,60 @@ fn each_71_channel_keeps_its_own_opus_channel() {
 }
 
 #[test]
+fn a_61_source_keeps_every_channel_in_a_71_output() {
+    // WAV 6.1 L R C LFE BC SL SR (CAR-278) → 7.1 L R C LFE BL BR SL SR, the back centre
+    // spread to both backs at -3 dB.
+    let hz = [440.0, 554.0, 659.0, 80.0, 880.0, 988.0, 1175.0];
+    let frames = pcm_s24_frames(7, |ch, n| tone_s24(hz[ch], n));
+    let out = transcode_segment_with_codec(
+        &frames,
+        2,
+        &pcm_source(7, 24),
+        &OpusLayout::seven_one(),
+        0,
+        300,
+        false,
+        AudioOutputCodec::Lpcm,
+    )
+    .expect("transcode");
+    let output: Vec<u8> = out.iter().flat_map(|f| f.data.clone()).collect();
+    assert_eq!(output.len(), 15 * 960 * 8 * 3, "8 channels out");
+    let sample = |n: usize, ch: usize| {
+        let at = (n * 8 + ch) * 3;
+        i32::from_le_bytes([0, output[at], output[at + 1], output[at + 2]]) >> 8
+    };
+    let back = |n: usize| f64::from(tone_s24(880.0, n)) * std::f64::consts::FRAC_1_SQRT_2;
+    for n in (0..15 * 960).step_by(37) {
+        for (out_ch, src_ch) in [(0, 0), (1, 1), (2, 2), (3, 3), (6, 5), (7, 6)] {
+            assert!(
+                (sample(n, out_ch) - tone_s24(hz[src_ch], n)).abs() <= 1,
+                "sample {n}, channel {out_ch}"
+            );
+        }
+        for out_ch in [4, 5] {
+            assert!(
+                (f64::from(sample(n, out_ch)) - back(n)).abs() <= 2.0,
+                "sample {n}, back channel {out_ch}"
+            );
+        }
+    }
+}
+
+#[test]
+fn aac_61_surrounds_land_on_the_71_sides_and_its_back_centre_on_both_backs() {
+    // rusty_aac order for AAC 6.1: L R C LFE BL BR BC (CAR-278).
+    let mut planes: Vec<Vec<f32>> = (0..7).map(|c| vec![c as f32]).collect();
+    aac_61_to_wav_order(&mut planes);
+    let (chans, layout) = normalize_symphonia_channels(&planes, &Channels::Discrete(7));
+    assert_eq!(layout.acmod, ACMOD_7_1);
+    let back = 6.0 * std::f32::consts::FRAC_1_SQRT_2;
+    // 7.1 out: L R C LFE BL BR SL SR.
+    let expected = [0.0, 1.0, 2.0, 3.0, back, back, 4.0, 5.0];
+    let got: Vec<f32> = chans.iter().map(|c| c[0]).collect();
+    assert_eq!(got, expected);
+}
+
+#[test]
 fn a_71_source_still_folds_to_51_for_a_51_output() {
     // A side surround (SL, WAV 6) lands on the 5.1 left surround (Vorbis 3).
     let frames = pcm_s24_frames(8, |ch, n| if ch == 6 { tone_s24(440.0, n) } else { 0 });
@@ -238,6 +292,12 @@ fn truehd_71_channels_are_put_in_wav_order() {
     // 5.1 keeps its order.
     let labels = [L::L, L::R, L::C, L::LFE, L::Ls, L::Rs];
     assert_eq!(truehd_wav_order(&labels), Some((vec![0, 1, 2, 3, 4, 5], 7)));
+    // 6.1: the back centre Cb after the LFE, then the side pair (CAR-278).
+    let labels = [L::L, L::R, L::C, L::LFE, L::Ls, L::Rs, L::Cb];
+    assert_eq!(
+        truehd_wav_order(&labels),
+        Some((vec![0, 1, 2, 3, 6, 4, 5], ACMOD_7_1))
+    );
     // A layout Caramel does not place falls back to the channel-count rules.
     let labels = [L::L, L::R, L::C, L::LFE, L::Ls, L::Rs, L::Tfl, L::Tfr];
     assert_eq!(truehd_wav_order(&labels), None);

@@ -173,16 +173,17 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
 /// A file and its 3 tracks. With `dir`, the file is written there (4 KiB), so that Direct Play
 /// can send it; otherwise the path does not exist and no measured route reads the disk.
 async fn add_file(db: &Database, item: &MediaItem, dir: Option<&std::path::Path>) -> Uuid {
+    let id = Uuid::new_v4();
     let path = match dir {
         Some(dir) => {
-            let path = dir.join(format!("{}.mkv", item.id));
+            let path = dir.join(format!("{id}.mkv"));
             std::fs::write(&path, [0u8; 4096]).expect("film file");
             path.to_string_lossy().into_owned()
         }
         None => format!("/nonexistent/{}.mkv", item.id),
     };
     let file = MediaFile {
-        id: Uuid::new_v4(),
+        id,
         media_item_id: item.id,
         path,
         size_bytes: 4096,
@@ -252,8 +253,10 @@ struct Library {
     admin: User,
     movie: Uuid,
     /// The film Direct Play sends, and its file.
-    played: Uuid,
-    played_file: Uuid,
+    direct_play_item: Uuid,
+    direct_play_file: Uuid,
+    /// A film with two versions on disk.
+    two_versions: Uuid,
     series: Uuid,
     season: Uuid,
     /// Holds the films' files on disk.
@@ -264,8 +267,10 @@ struct Library {
 struct Fixture {
     jf_user: String,
     movie: Uuid,
-    played: Uuid,
-    played_file: Uuid,
+    direct_play_item: Uuid,
+    direct_play_file: Uuid,
+    /// A film with two versions on disk.
+    two_versions: Uuid,
     series: Uuid,
     season: Uuid,
 }
@@ -348,14 +353,22 @@ async fn library(n: usize) -> Library {
     // not exist, so that their pages read nothing from the disk.
     let played = item(films, None, MediaKind::Movie, "Direct Play", 0);
     db.upsert_media_item(&played).await.expect("played film");
-    let played_file = add_file(&db, &played, Some(films_dir.path())).await;
+    let direct_play_file = add_file(&db, &played, Some(films_dir.path())).await;
+    // And one with two versions: by title id, Direct Play ranks them by their tracks.
+    let two_versions = item(films, None, MediaKind::Movie, "Two Versions", 0);
+    db.upsert_media_item(&two_versions)
+        .await
+        .expect("two-version film");
+    add_file(&db, &two_versions, Some(films_dir.path())).await;
+    add_file(&db, &two_versions, Some(films_dir.path())).await;
 
     Library {
         db,
         admin,
         movie: first_movie.expect("at least one film"),
-        played: played.id,
-        played_file,
+        direct_play_item: played.id,
+        direct_play_file,
+        two_versions: two_versions.id,
         series: first_series.expect("at least one series"),
         season: first_season.expect("at least one season"),
         _films_dir: films_dir,
@@ -434,13 +447,15 @@ fn routes() -> Vec<Route> {
         // `MediaSourceId`): 3 queries, 4 when the title has several versions (was 6 + 1 per
         // version until 2026-12-13).
         Route { name: "web direct play, file id", api: Api::Web, budget: 1,
-            uri: |f| format!("/api/v1/stream/{}", f.played_file) },
+            uri: |f| format!("/api/v1/stream/{}", f.direct_play_file) },
         Route { name: "web direct play, title id", api: Api::Web, budget: 4,
-            uri: |f| format!("/api/v1/stream/{}", f.played) },
+            uri: |f| format!("/api/v1/stream/{}", f.direct_play_item) },
+        Route { name: "web direct play, 2 versions", api: Api::Web, budget: 4,
+            uri: |f| format!("/api/v1/stream/{}", f.two_versions) },
         Route { name: "jellyfin direct play, source", api: Api::Jellyfin, budget: 1,
-            uri: |f| format!("/Videos/{}/stream?static=true&MediaSourceId={}", jf(f.played), f.played_file) },
+            uri: |f| format!("/Videos/{}/stream?static=true&MediaSourceId={}", jf(f.direct_play_item), f.direct_play_file) },
         Route { name: "jellyfin direct play, title", api: Api::Jellyfin, budget: 4,
-            uri: |f| format!("/Videos/{}/stream?static=true", jf(f.played)) },
+            uri: |f| format!("/Videos/{}/stream?static=true", jf(f.direct_play_item)) },
     ]
 }
 
@@ -455,8 +470,9 @@ async fn measure(route: &Route, lib: &Library) -> Vec<String> {
     let fx = Fixture {
         jf_user: jf(lib.admin.id),
         movie: lib.movie,
-        played: lib.played,
-        played_file: lib.played_file,
+        direct_play_item: lib.direct_play_item,
+        direct_play_file: lib.direct_play_file,
+        two_versions: lib.two_versions,
         series: lib.series,
         season: lib.season,
     };

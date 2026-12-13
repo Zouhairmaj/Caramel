@@ -58,6 +58,19 @@ const DEFAULT_VOLUME = 0.85;
 const SUBTITLE_WINDOW_MS = 120_000;
 /** First position save after playback starts, so the play shows up as « Now playing » quickly. */
 const FIRST_SAVE_DELAY_MS = 3_000;
+/** How often the player tells the server where it is (Settings › Active Streams). */
+const HEARTBEAT_MS = 5_000;
+
+/** Seconds of film the browser holds past the playhead, or `null` when it holds none. */
+function bufferedAhead(video: HTMLVideoElement): number | null {
+  const at = video.currentTime;
+  for (let i = 0; i < video.buffered.length; i += 1) {
+    if (video.buffered.start(i) <= at + 0.25 && at <= video.buffered.end(i)) {
+      return Math.max(0, video.buffered.end(i) - at);
+    }
+  }
+  return video.buffered.length > 0 ? 0 : null;
+}
 
 export function PlayerPage() {
   const { id } = useParams({ strict: false }) as { id: string };
@@ -432,6 +445,47 @@ export function PlayerPage() {
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('pause', save);
       save();
+    };
+  }, [streamSource.url]);
+
+  // Settings › Active Streams (CAR-114): say where the player is every 5 s, with how much
+  // film the browser already holds. A stream the server's owner stopped answers with the
+  // owner's message: playback stops and the message shows.
+  const [stoppedMessage, setStoppedMessage] = useState<string | null>(null);
+  const heartbeatIdRef = useRef<string | undefined>(undefined);
+  heartbeatIdRef.current = playable?.id;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamSource.url) return;
+    let cancelled = false;
+    const beat = (ended = false) => {
+      const mediaId = heartbeatIdRef.current;
+      if (!mediaId) return;
+      const at = video.currentTime;
+      void caramelApi
+        .sendHeartbeat({
+          mediaId,
+          positionSeconds: Number.isFinite(at) ? at : 0,
+          bufferedAheadSeconds: bufferedAhead(video),
+          paused: video.paused,
+          ended,
+        })
+        .then((message) => {
+          if (cancelled || message === null || ended) return;
+          video.pause();
+          setStoppedMessage(message);
+        });
+    };
+    const timer = window.setInterval(() => beat(), HEARTBEAT_MS);
+    const onPlaying = () => beat();
+    video.addEventListener('playing', onPlaying);
+    video.addEventListener('pause', onPlaying);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('pause', onPlaying);
+      beat(true);
     };
   }, [streamSource.url]);
 
@@ -850,7 +904,14 @@ export function PlayerPage() {
           )}
           {/* Why the video cannot play: the shared alert card, on a dark glass so it reads over the picture.
               The glass sits on its own wrapper: the card's tinted background would win over it. */}
-          {playbackMessage && (
+          {stoppedMessage && (
+            <div className="w-full max-w-[420px] rounded-[12px] bg-[#141110]/80 backdrop-blur-[8px]">
+              <AlertCard icon={CircleAlert} title="Playback stopped" className="w-full">
+                {stoppedMessage}
+              </AlertCard>
+            </div>
+          )}
+          {playbackMessage && !stoppedMessage && (
             <div className="w-full max-w-[420px] rounded-[12px] bg-[#141110]/80 backdrop-blur-[8px]">
               <AlertCard icon={CircleAlert} title="Can’t play this video" className="w-full">
                 {playbackMessage}

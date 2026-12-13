@@ -335,3 +335,116 @@ async fn file_id_and_title_id_stream_the_same_bytes() {
         assert_eq!(headers[header::ETAG].to_str().unwrap(), seen[0].0);
     }
 }
+
+/// Another version of `movie`, dated `age_s` seconds before now,
+/// whose one video track is `codec`.
+async fn add_version(
+    db: &Database,
+    movie: &MediaItem,
+    path: &std::path::Path,
+    bytes: &[u8],
+    codec: &str,
+    age_s: i64,
+) -> MediaFile {
+    std::fs::write(path, bytes).unwrap();
+    let at = Utc::now() - chrono::Duration::seconds(age_s);
+    let file = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: movie.id,
+        path: path.to_string_lossy().into_owned(),
+        size_bytes: bytes.len() as i64,
+        container: "mkv".to_owned(),
+        duration_seconds: Some(1.0),
+        bitrate_bps: None,
+        modified_at: at,
+        created_at: at,
+    };
+    db.upsert_media_file(&file).await.unwrap();
+    db.replace_media_tracks(
+        file.id,
+        &[MediaTrack {
+            id: Uuid::new_v4(),
+            media_file_id: file.id,
+            stream_index: 0,
+            kind: TrackKind::Video,
+            codec: codec.to_owned(),
+            language: None,
+            title: None,
+            is_default: true,
+            is_forced: false,
+            width: Some(1920),
+            height: Some(1080),
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+            atmos: false,
+            external_path: None,
+        }],
+    )
+    .await
+    .unwrap();
+    file
+}
+
+/// `CAR-309`: a title with two versions, streamed by its title id (older links, Jellyfin apps
+/// without `MediaSourceId`), sends the version the media DTO names in `streamUrl`: here the
+/// newer HEVC file, which outranks the older VP9 one (`preferred_playback_file`).
+#[tokio::test]
+async fn title_id_streams_the_version_the_dto_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::connect_in_memory().await.unwrap();
+    let owner = db
+        .create_user("owner", "Owner", "admin-password-1", UserRole::Admin)
+        .await
+        .unwrap();
+    let library = db
+        .create_library("Films", LibraryKind::Movies, tmp.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let newer_bytes = vec![1u8; 4096];
+    let (movie, newer) =
+        add_movie(&db, library.id, tmp.path(), "Two Cuts", &newer_bytes, None).await;
+    // Added a minute before the HEVC file, so scan order alone would pick it, but in VP9,
+    // which fewer players decode.
+    let older_bytes = vec![2u8; 4096];
+    let older = add_version(
+        &db,
+        &movie,
+        &tmp.path().join("Two Cuts (VP9).mkv"),
+        &older_bytes,
+        "vp9",
+        60,
+    )
+    .await;
+    let state = AppState::for_tests(db);
+    let token = caramel_server::auth::issue_session_token(&state, &owner)
+        .await
+        .unwrap();
+    let app = build_router(state);
+    let get = |uri: String| {
+        Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let (status, _, detail) = send(&app, get(format!("/api/v1/media/{}", movie.id))).await;
+    assert_eq!(status, StatusCode::OK);
+    let detail: Value = serde_json::from_slice(&detail).unwrap();
+    assert_eq!(detail["streamUrl"], format!("/api/v1/stream/{}", newer.id));
+
+    for uri in [
+        format!("/api/v1/stream/{}", movie.id),
+        format!("/api/v1/stream/{}", newer.id),
+    ] {
+        let (status, _, body) = send(&app, get(uri.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(body, newer_bytes, "{uri}");
+    }
+    // The other version stays reachable by its own file id.
+    let (status, _, body) = send(&app, get(format!("/api/v1/stream/{}", older.id))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, older_bytes);
+}

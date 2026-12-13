@@ -9,7 +9,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, WatchProgress};
+use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, User, WatchProgress};
 use caramel_db::MediaPlaybackTarget;
 use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::hls::{
@@ -844,34 +844,44 @@ fn output_bound(
     (width, height)
 }
 
+/// The version `MediaSourceId` names when it belongs to the item `item_id` (or is that id),
+/// read in one query with what Direct Play needs (`CAR-309`). `None` otherwise: Caramel then
+/// picks its preferred file for the item.
+async fn requested_version(
+    state: &AppState,
+    item_id: Uuid,
+    uri: &Uri,
+) -> ApiResult<Option<MediaPlaybackTarget>> {
+    if let Some(source) = query_value(uri, "MediaSourceId").and_then(|r| Uuid::parse_str(&r).ok())
+        && let Some(target) = state.db.get_playback_target(source).await?
+        && (target.file.media_item_id == item_id || target.file.id == item_id)
+    {
+        return Ok(Some(target));
+    }
+    Ok(None)
+}
+
 /// Resolve the id handed to the HLS remuxer: the requested version when it belongs to the
 /// item, otherwise the item itself (Caramel then picks its preferred file).
 async fn stream_target(state: &AppState, id: &str, uri: &Uri) -> ApiResult<Uuid> {
     let item_id = parse_id(id)?;
-    if let Some(source) = query_value(uri, "MediaSourceId").and_then(|r| Uuid::parse_str(&r).ok())
-        && let Some(file) = state.db.get_media_file(source).await?
-        && (file.media_item_id == item_id || file.id == item_id)
-    {
-        return Ok(file.id);
-    }
-    Ok(item_id)
+    Ok(requested_version(state, item_id, uri)
+        .await?
+        .map_or(item_id, |target| target.file.id))
 }
 
-/// [`stream_target`] for Direct Play, with what serving the file needs (`CAR-309`): the
-/// requested version costs one query, which every range request (start, seek) pays.
+/// [`stream_target`] for Direct Play, with what serving the file needs: the requested version
+/// costs one query, which every range request (start, seek) pays.
 async fn direct_play_target(
     state: &AppState,
     id: &str,
     uri: &Uri,
 ) -> ApiResult<MediaPlaybackTarget> {
     let item_id = parse_id(id)?;
-    if let Some(source) = query_value(uri, "MediaSourceId").and_then(|r| Uuid::parse_str(&r).ok())
-        && let Some(target) = state.db.get_playback_target(source).await?
-        && (target.file.media_item_id == item_id || target.file.id == item_id)
-    {
-        return Ok(target);
+    match requested_version(state, item_id, uri).await? {
+        Some(target) => Ok(target),
+        None => resolve_playback_target(state, item_id).await,
     }
-    resolve_playback_target(state, item_id).await
 }
 
 async fn video_impl(
@@ -881,6 +891,7 @@ async fn video_impl(
     uri: &Uri,
     headers: &HeaderMap,
     is_head: bool,
+    viewer: &User,
 ) -> ApiResult<Response> {
     // `stream`, `stream.mkv`, `stream.mp4`… are all the same static file.
     if !file.starts_with("stream") {
@@ -889,7 +900,7 @@ async fn video_impl(
         ));
     }
     let target = direct_play_target(state, id, uri).await?;
-    serve_playback_target(target, headers, is_head, false).await
+    serve_playback_target(target, headers, is_head, false, Some(viewer)).await
 }
 
 /// Authorize a `/Videos/{id}/stream` request (also its subtitles and HLS files) via a
@@ -902,16 +913,14 @@ async fn authorize_video_stream(
     id: &str,
     uri: &Uri,
     headers: &HeaderMap,
-) -> ApiResult<()> {
+) -> ApiResult<User> {
     if let Some(token) = extract_jellyfin_token(headers, uri.query()) {
-        resolve_session_user(state, &token).await?;
-        return Ok(());
+        return resolve_session_user(state, &token).await;
     }
 
     if let Some(tag) = query_value(uri, "tag") {
         let item_id = parse_id(id)?;
-        verify_stream_ticket(state, &tag, item_id).await?;
-        return Ok(());
+        return verify_stream_ticket(state, &tag, item_id).await;
     }
 
     // JellyCon (Kodi) sends only the `PlaySessionId` from `PlaybackInfo` (Jellyfin serves
@@ -922,8 +931,7 @@ async fn authorize_video_stream(
         && let Ok(requested) = parse_id(id)
         && let Some((item_id, ticket)) = state.play_sessions.ticket_for(session, requested)
     {
-        verify_stream_ticket(state, &ticket, item_id).await?;
-        return Ok(());
+        return verify_stream_ticket(state, &ticket, item_id).await;
     }
 
     Err(ApiError::unauthorized("authentication required"))
@@ -936,8 +944,8 @@ pub async fn video_stream(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    authorize_video_stream(&state, &id, &uri, &headers).await?;
-    video_impl(&state, &id, &file, &uri, &headers, false).await
+    let viewer = authorize_video_stream(&state, &id, &uri, &headers).await?;
+    video_impl(&state, &id, &file, &uri, &headers, false, &viewer).await
 }
 
 /// `HEAD /Videos/{id}/stream[.{container}]`
@@ -947,8 +955,8 @@ pub async fn video_stream_head(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    authorize_video_stream(&state, &id, &uri, &headers).await?;
-    video_impl(&state, &id, &file, &uri, &headers, true).await
+    let viewer = authorize_video_stream(&state, &id, &uri, &headers).await?;
+    video_impl(&state, &id, &file, &uri, &headers, true, &viewer).await
 }
 
 /// `GET|HEAD /Videos/{id}/hls/{file}` — pure-Rust CMAF/HLS remux (used for DV Profile 7 → 8.1
@@ -961,7 +969,7 @@ pub async fn video_hls(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let raw_query = carried_hls_query(&uri)?;
-    authorize_video_stream(&state, &id, &uri, &headers).await?;
+    let viewer = authorize_video_stream(&state, &id, &uri, &headers).await?;
     let target = stream_target(&state, &id, &uri).await?;
     // `dv=p81|cm29|hdr10|hdr10plus|dv2hdr10plus`, `dv_fix_l5=1`, `dv_cm29=1`, `night=1`, and `audio_track=N`
     // come from the `TranscodingUrl` of `PlaybackInfo` or an explicit request and are carried by
@@ -979,7 +987,7 @@ pub async fn video_hls(
     let audio_track = query_value(&uri, "audio_track").and_then(|s| s.parse::<u32>().ok());
     let video_transcode =
         query_value(&uri, "video").is_some_and(|v| v.eq_ignore_ascii_case("h264"));
-    let session = crate::routes::hls::resolve_or_open_session(
+    let (session, file_id) = crate::routes::hls::resolve_or_open_session_with_file(
         &state,
         target,
         audio_to_opus,
@@ -992,8 +1000,22 @@ pub async fn video_hls(
     )
     .await?;
     let suffix = raw_query.map(|q| format!("?{q}")).unwrap_or_default();
+    let note = crate::streams::StreamNote::Media {
+        user_id: viewer.id,
+        user_name: viewer.username.clone(),
+        item_id: None,
+        file_id,
+        kind: crate::streams::hls_request(
+            &session,
+            crate::streams::HlsOptionsNote {
+                dv: crate::streams::dv_label(dv_mode),
+                audio_track,
+            },
+            crate::routes::hls::parse_segment_index(&file).ok(),
+        ),
+    };
 
-    match file.as_str() {
+    let mut response = match file.as_str() {
         "master.m3u8" => {
             let playlist = session.build_master_playlist(&format!("media.m3u8{suffix}"));
             Ok(hls_playlist_response(playlist))
@@ -1029,7 +1051,9 @@ pub async fn video_hls(
                 .await
                 .map_err(crate::routes::hls::map_hls_error)
         }
-    }
+    }?;
+    response.extensions_mut().insert(note);
+    Ok(response)
 }
 
 /// Longest query string an HLS request may carry. The media playlist repeats the query on
@@ -1308,7 +1332,7 @@ pub async fn download(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let target = direct_play_target(&state, &id, &uri).await?;
-    serve_playback_target(target, &headers, false, true).await
+    serve_playback_target(target, &headers, false, true, None).await
 }
 
 /// `HEAD /Items/{id}/Download`
@@ -1320,7 +1344,7 @@ pub async fn download_head(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let target = direct_play_target(&state, &id, &uri).await?;
-    serve_playback_target(target, &headers, true, true).await
+    serve_playback_target(target, &headers, true, true, None).await
 }
 
 /// Duration of a playable item in seconds (catalog runtime, else file duration).
@@ -1520,18 +1544,51 @@ async fn remember_tracks(state: &AppState, user_id: Uuid, body: &Value) -> ApiRe
     crate::track_prefs::remember(state, user_id, &item, audio, subtitle).await
 }
 
+/// A `204 No Content` answer to a playback report, telling Settings › Active Streams where
+/// the player is (`CAR-114`).
+fn reported(user: &User, body: &Value, ended: bool) -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let item_id = body_field(body, "ItemId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    if let Some(item_id) = item_id {
+        let ticks = body_field(body, "PositionTicks")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a film position in ticks fits an f64"
+        )]
+        let position_secs = ticks.max(0) as f64 / 10_000_000.0;
+        response
+            .extensions_mut()
+            .insert(crate::streams::StreamNote::Position {
+                user_id: user.id,
+                user_name: user.username.clone(),
+                item_id,
+                position_secs,
+                paused: body_field(body, "IsPaused")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                buffered_ahead_secs: None,
+                ended,
+            });
+    }
+    response
+}
+
 /// `POST /Sessions/Playing` — a playback starts.
 pub async fn playing_started(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     body: Bytes,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     save_position(&state, user.id, &body, Report::Start).await?;
     if let Err(err) = remember_tracks(&state, user.id, &body).await {
         tracing::debug!(error = ?err, "could not remember the tracks of a playback");
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(reported(&user, &body, false))
 }
 
 /// Shortest time between two saved progress reports of one person for one title.
@@ -1566,7 +1623,7 @@ pub async fn playing(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     body: Bytes,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let item_id = body_field(&body, "ItemId")
         .and_then(Value::as_str)
@@ -1574,7 +1631,7 @@ pub async fn playing(
     if item_id.is_none_or(|item| progress_save_due(user.id, item, Instant::now())) {
         save_position(&state, user.id, &body, Report::Progress).await?;
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(reported(&user, &body, false))
 }
 
 /// `POST /Sessions/Playing/Stopped` — saves the position and writes what was done with
@@ -1583,7 +1640,7 @@ pub async fn playing_stopped(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     body: Bytes,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let saved = save_position(&state, user.id, &body, Report::Progress).await?;
     if let Err(err) = remember_tracks(&state, user.id, &body).await {
@@ -1595,7 +1652,7 @@ pub async fn playing_stopped(
         .and_then(|raw| Uuid::parse_str(raw).ok())
         .map_or_else(|| "invalid".to_owned(), jf_id);
     tracing::info!(%item, user = %jf_id(user.id), result = ?saved, "playback stopped");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(reported(&user, &body, true))
 }
 
 /// Mark an item (or every episode of a series / season) played or unplayed.

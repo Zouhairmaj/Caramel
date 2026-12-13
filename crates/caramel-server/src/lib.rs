@@ -23,6 +23,7 @@ pub mod scan_job;
 pub mod showcase;
 pub mod skip_segments;
 pub mod state;
+pub mod streams;
 pub mod track_prefs;
 pub mod tray;
 #[cfg(all(feature = "tray", any(target_os = "macos", target_os = "windows")))]
@@ -84,6 +85,16 @@ pub fn build_router(state: AppState) -> Router {
     // anonymously. Admin-only handlers additionally check the role (`AdminUser`).
     let private_v1 = Router::new()
         .route("/system/logs", get(routes::system::logs))
+        // Active Streams (CAR-114): admin views, plus the web player's heartbeat.
+        .route("/streams", get(routes::streams::list))
+        .route("/streams/heartbeat", post(routes::streams::heartbeat))
+        .route("/streams/{id}/logs", get(routes::streams::logs))
+        .route("/streams/{id}/graph", get(routes::streams::graph))
+        .route("/streams/{id}/stop", post(routes::streams::stop))
+        .route(
+            "/settings/streams",
+            get(routes::streams::get_settings).put(routes::streams::put_settings),
+        )
         // Settings
         .route(
             "/settings/metadata",
@@ -203,12 +214,14 @@ pub fn build_router(state: AppState) -> Router {
         // Its writes never use the web session cookie on behalf of another website.
         .merge(jellyfin::router().layer(from_fn(csrf::drop_cookies_on_forged_browser_writes)))
         .fallback(routes::spa::serve_spa)
-        .with_state(state);
+        .with_state(state.clone());
 
     // Jellyfin paths are case-insensitive: lowercase them *before* routing, which a
     // layer on `app` itself could not do (router layers run after route matching).
     Router::new()
         .fallback_service(app)
+        // Settings › Active Streams: sees every film answer (Caramel and Jellyfin routes).
+        .layer(from_fn_with_state(state, streams::observe))
         .layer(map_request(jellyfin_path_layer))
         .layer(CompressionLayer::new().compress_when(CaramelCompressionPredicate::default()))
         .layer(CorsLayer::permissive())

@@ -116,7 +116,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       },
       {
         name: "7.1 in the browser",
-        web: converted("TrueHD and Atmos stay 7.1, in Opus 7.1. DTS-HD MA 7.1 and Dolby Digital Plus 7.1 still become 5.1."),
+        web: converted("TrueHD and Atmos stay 7.1, in Opus 7.1. DTS-HD MA 7.1 and Dolby Digital Plus 7.1 still become 5.1. A 6.1 track keeps its back centre channel, in 7.1 or folded into 5.1 and stereo."),
         apps: works(),
       },
     ],

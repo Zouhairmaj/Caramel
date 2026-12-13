@@ -275,6 +275,7 @@ fn integrates_end_to_end_with_fmp4_init_and_media_segment_generation() {
         height: 2160,
         sample_rate: 0,
         channels: 0,
+        priming_ticks: 0,
     };
 
     // 1. Init segment: must contain `dvvC` rewritten to Profile 8.1

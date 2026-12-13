@@ -7,30 +7,35 @@ use axum::http::header::CONTENT_RANGE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use caramel_core::CaramelError;
+use caramel_core::User;
 use caramel_db::MediaPlaybackTarget;
 use caramel_streamer::{DirectPlayBytes, stream_media_file_in_library_as};
 use uuid::Uuid;
 
+use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{is_hls_container, preferred_playback_file};
 use crate::state::AppState;
+use crate::streams::{MediaRequest, StreamNote};
 
 /// `GET /api/v1/stream/{id}` and `GET /api/stream/{id}`
 pub async fn stream_get(
     State(state): State<AppState>,
+    AuthUser(viewer): AuthUser,
     AxumPath(id): AxumPath<Uuid>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    stream_impl(&state, id, &headers, false, false).await
+    stream_impl(&state, id, &headers, false, false, Some(&viewer)).await
 }
 
 /// `HEAD /api/v1/stream/{id}` and `HEAD /api/stream/{id}`
 pub async fn stream_head(
     State(state): State<AppState>,
+    AuthUser(viewer): AuthUser,
     AxumPath(id): AxumPath<Uuid>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    stream_impl(&state, id, &headers, true, false).await
+    stream_impl(&state, id, &headers, true, false, Some(&viewer)).await
 }
 
 /// A Direct Play response starts a playback when it sends the file from its first byte:
@@ -89,16 +94,18 @@ pub(crate) async fn resolve_playback_target(
 /// Serves a file for Direct Play. A Dolby Vision Profile 7 Matroska file is sent as
 /// Profile 8.1 at the same size (`CAR-36`), as the HLS remux does: few players decode the
 /// enhancement layer, and a TV or Apple TV given one can show a purple or green picture.
-/// `original` sends the file exactly as it is on disk (downloads).
+/// `original` sends the file exactly as it is on disk (downloads). A `viewer` makes the
+/// response count as a stream in Settings › Active Streams.
 async fn stream_impl(
     state: &AppState,
     id: Uuid,
     headers: &HeaderMap,
     is_head: bool,
     original: bool,
+    viewer: Option<&User>,
 ) -> ApiResult<Response> {
     let target = resolve_playback_target(state, id).await?;
-    serve_playback_target(target, headers, is_head, original).await
+    serve_playback_target(target, headers, is_head, original, viewer).await
 }
 
 /// [`stream_impl`] once the file is known.
@@ -107,6 +114,7 @@ pub(crate) async fn serve_playback_target(
     headers: &HeaderMap,
     is_head: bool,
     original: bool,
+    viewer: Option<&User>,
 ) -> ApiResult<Response> {
     let MediaPlaybackTarget {
         file,
@@ -122,7 +130,7 @@ pub(crate) async fn serve_playback_target(
         DirectPlayBytes::AsOnDisk
     };
 
-    let response = stream_media_file_in_library_as(
+    let mut response = stream_media_file_in_library_as(
         Path::new(&library_root_path),
         Path::new(&file.path),
         headers,
@@ -144,6 +152,17 @@ pub(crate) async fn serve_playback_target(
             dolby_vision = if converts_dv_p7 { "p7-to-8.1" } else { "as-is" },
             "playback start"
         );
+    }
+    if let Some(viewer) = viewer.filter(|_| !original) {
+        response.extensions_mut().insert(StreamNote::Media {
+            user_id: viewer.id,
+            user_name: viewer.username.clone(),
+            item_id: Some(file.media_item_id),
+            file_id: file.id,
+            kind: MediaRequest::Direct {
+                dv_p7_to_81: converts_dv_p7,
+            },
+        });
     }
     Ok(response)
 }

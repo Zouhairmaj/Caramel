@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Folder,
+  Activity,
   Info,
   KeyRound,
   Library,
@@ -43,6 +44,7 @@ import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
 import { AlertCard } from '@/components/AlertCard';
 import { CaramelIcon } from '@/components/BrandMarks';
 import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
+import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPanel';
 
 type SettingsTab =
   | 'library'
@@ -50,6 +52,7 @@ type SettingsTab =
   | 'playback'
   | 'subtitles'
   | 'appearance'
+  | 'streams'
   | 'users'
   | 'account'
   | 'about';
@@ -133,7 +136,7 @@ export function SettingsPage() {
   useEffect(() => {
     if (search.tab === 'account') setSelectedTab('account');
   }, [search.tab, linkedCode, quickConnectAt]);
-  const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
+  const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'streams', 'users'];
   // `null` while the session loads: show no pane rather than one the user may not be allowed.
   const activeTab: SettingsTab | null = sessionPending
     ? null
@@ -256,6 +259,8 @@ export function SettingsPage() {
 
   const accountName = session?.display_name || session?.username || status?.account.username || '';
 
+  const streamCount = useStreamCount(isAdmin, activeTab === 'streams');
+
   const movieCount = media.filter((m) => m.type === 'movie').length;
   const showCount = media.filter((m) => m.type === 'show').length;
 
@@ -266,6 +271,7 @@ export function SettingsPage() {
       { id: 'playback', label: 'Playback', icon: PlayCircle },
       { id: 'subtitles', label: 'Subtitles & Audio', icon: Subtitles },
       { id: 'appearance', label: 'Appearance', icon: Paintbrush },
+      { id: 'streams', label: 'Active Streams', icon: Activity },
     ] as { id: SettingsTab; label: string; icon: typeof Library }[]
   ).filter((tab) => isAdmin || !adminOnlyTabs.includes(tab.id));
 
@@ -306,6 +312,14 @@ export function SettingsPage() {
                     strokeWidth={1.9}
                   />
                   <span>{tab.label}</span>
+                  {tab.id === 'streams' && streamCount > 0 && (
+                    <span
+                      aria-label={`${streamCount} playing`}
+                      className="ml-auto flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#E25B13] px-1.5 text-[11px] font-semibold tabular-nums text-white"
+                    >
+                      {streamCount > 99 ? '99+' : streamCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -930,6 +944,8 @@ export function SettingsPage() {
             )}
 
             {/* 8.1 USERS & FAMILY (admin) */}
+            {activeTab === 'streams' && <ActiveStreamsPanel />}
+
             {activeTab === 'users' && <UsersPanel currentUserId={session?.id} />}
 
             {/* 5.6 ACCOUNT */}

@@ -1,0 +1,296 @@
+/**
+ * Plain helpers of Settings › Active Streams (`CAR-114`): the words and numbers each card,
+ * the log and the graph show, and the text « Copy » puts on the clipboard.
+ */
+import type { ActiveStream, StreamEvent, StreamNetwork, StreamSample, StreamServer } from '@/api/types';
+
+/** Buffer below this many seconds is shown in red: the player is about to stop. */
+export const LOW_BUFFER_SECS = 10;
+/** Buffer below this many seconds is shown in amber. */
+export const SHORT_BUFFER_SECS = 30;
+
+/** `1:02:10` or `4:05`. */
+export function clock(totalSeconds: number): string {
+  const total = Math.max(0, Math.round(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+  return h > 0 ? `${h}:${mm}:${String(s).padStart(2, '0')}` : `${mm}:${String(s).padStart(2, '0')}`;
+}
+
+/** `14:05` in the viewer's time zone. */
+export function timeOfDay(iso: string, withSeconds = false): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  if (!withSeconds) return `${hh}:${mm}`;
+  return `${hh}:${mm}:${String(date.getSeconds()).padStart(2, '0')}`;
+}
+
+/** `6 s`, `48 s`, `2 min 10 s`, `1 h 4 min`. */
+export function duration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) {
+    const rest = s % 60;
+    return rest === 0 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 60)} min ${rest} s`;
+  }
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
+export function networkLabel(network: StreamNetwork): string {
+  switch (network) {
+    case 'this_computer':
+      return 'This computer';
+    case 'local':
+      return 'Local network';
+    case 'tailscale':
+      return 'Remote · Tailscale';
+    case 'internet':
+      return 'Remote · Internet';
+  }
+}
+
+/** `Wholphin 1.1.2`. */
+export function playerLabel(stream: ActiveStream): string {
+  const { app, version } = stream.client;
+  if (!version) return app;
+  // `Caramel web · Chrome 143`, but `Wholphin 1.1.2`.
+  return /^[0-9v]/i.test(version) && !/\s/.test(version) ? `${app} ${version}` : `${app} · ${version}`;
+}
+
+/** `Android TV · detected`, `macOS · from the browser`, or `null` when unknown. */
+export function osLabel(stream: ActiveStream): string | null {
+  const { os, osSource } = stream.client;
+  if (!os) return null;
+  if (osSource === 'browser') return `${os} · from the browser`;
+  return `${os} · detected`;
+}
+
+/** The device name the app gave, else the app. */
+export function deviceName(stream: ActiveStream): string {
+  return stream.client.device?.trim() || stream.client.app;
+}
+
+export interface DeliveryText {
+  title: string;
+  explanation: string;
+}
+
+export function deliveryText(stream: ActiveStream): DeliveryText {
+  switch (stream.delivery.mode) {
+    case 'direct':
+      return { title: 'Direct play', explanation: 'The file is sent as it is' };
+    case 'remux':
+      return {
+        title: 'Remux',
+        explanation: 'Repackaged for the player, video untouched',
+      };
+    case 'conversion':
+      return { title: 'Conversion', explanation: 'The video is converted by the server' };
+    default:
+      return { title: 'Starting', explanation: 'Waiting for the first request' };
+  }
+}
+
+/** Video line: label (`copied`, `converted`…) and value. */
+export function videoLine(stream: ActiveStream): { label: string; value: string } {
+  const source = stream.source.video ?? 'Unknown video';
+  const { videoConvertedTo, dolbyVision, mode } = stream.delivery;
+  if (videoConvertedTo) return { label: 'converted', value: `${source} → ${videoConvertedTo}` };
+  if (dolbyVision === 'p7-to-8.1') return { label: 'copied', value: `${source} → 8.1` };
+  if (dolbyVision) return { label: 'copied', value: `${source} → ${dolbyVision}` };
+  return { label: mode === 'direct' ? 'original' : 'copied', value: source };
+}
+
+/** Audio line: label and value. */
+export function audioLine(stream: ActiveStream): { label: string; value: string; converted: boolean } {
+  const source = stream.source.audio ?? 'Unknown audio';
+  const { audioConvertedTo, nightMode, dtsCore } = stream.delivery;
+  if (nightMode) return { label: 'converted', value: `${source} → Night mode stereo`, converted: true };
+  if (audioConvertedTo) return { label: 'converted', value: `${source} → ${audioConvertedTo}`, converted: true };
+  if (dtsCore) return { label: 'copied', value: `${source} → DTS core`, converted: false };
+  return {
+    label: stream.delivery.mode === 'direct' ? 'original' : 'copied',
+    value: source,
+    converted: false,
+  };
+}
+
+export function subtitlesLine(stream: ActiveStream): string {
+  const count = stream.source.subtitleTracks;
+  if (count === 0) return 'None in the file';
+  return `Chosen in the player · ${count} in the file`;
+}
+
+/** Colour state of a buffer: red when about to stop, amber when short, green otherwise. */
+export function bufferState(seconds: number): 'low' | 'short' | 'ok' {
+  if (seconds < LOW_BUFFER_SECS) return 'low';
+  if (seconds < SHORT_BUFFER_SECS) return 'short';
+  return 'ok';
+}
+
+/** `0.8×` / `3.2×`. */
+export function speedLabel(speed: number): string {
+  return `${speed >= 10 ? Math.round(speed) : speed.toFixed(1)}×`;
+}
+
+/** `42.1 Mb/s`. */
+export function bitrateLabel(mbps: number): string {
+  return `${mbps >= 100 ? Math.round(mbps) : mbps.toFixed(1)} Mb/s`;
+}
+
+/**
+ * Plain advice for a stream that falls behind, or `null`. Says when the buffer runs out
+ * when both the buffer and the preparation speed are known.
+ */
+export function advice(stream: ActiveStream): string | null {
+  if (!stream.fallingBehind) return null;
+  const speed = stream.preparationSpeed;
+  const buffer = stream.bufferAheadSecs;
+  let when = '';
+  if (speed !== null && speed < 1 && buffer !== null && buffer > 0) {
+    when = ` in about ${duration(buffer / (1 - speed))}`;
+  }
+  if (stream.delivery.nightMode || stream.delivery.audioConvertedTo) {
+    return `Audio conversion is slower than the movie, so the player will stop to buffer${when}. Choosing the original audio track in the player avoids it.`;
+  }
+  if (stream.delivery.videoConvertedTo) {
+    return `Video conversion is slower than the movie, so the player will stop to buffer${when}. A player that plays the original video avoids it.`;
+  }
+  if (buffer !== null && buffer < LOW_BUFFER_SECS) {
+    return `The player has almost nothing left to play${when}. The server or the network does not send fast enough.`;
+  }
+  return `The server prepares the movie slower than it plays, so the player will stop to buffer${when}.`;
+}
+
+export interface GraphSummary {
+  lowestBuffer: number | null;
+  secondsBelowOne: number;
+  stopsToBuffer: number;
+  points: number;
+}
+
+/** Seconds between two points of the graph (the server takes one every 5 s at most). */
+const SAMPLE_SECONDS = 5;
+
+export function graphSummary(samples: StreamSample[]): GraphSummary {
+  let lowest: number | null = null;
+  let below = 0;
+  let stops = 0;
+  let empty = false;
+  samples.forEach((sample, i) => {
+    const buffer = sample.bufferAheadSecs;
+    if (buffer !== null) {
+      lowest = lowest === null ? buffer : Math.min(lowest, buffer);
+      // A stop: the buffer reaches zero after having something.
+      const nowEmpty = buffer <= 0.5;
+      if (nowEmpty && !empty && i > 0) stops += 1;
+      empty = nowEmpty;
+    }
+    if (sample.preparationSpeed !== null && sample.preparationSpeed < 1) {
+      const next = samples[i + 1];
+      const step = next
+        ? (new Date(next.at).getTime() - new Date(sample.at).getTime()) / 1000
+        : SAMPLE_SECONDS;
+      below += Number.isFinite(step) && step > 0 ? Math.min(step, 60) : SAMPLE_SECONDS;
+    }
+  });
+  return { lowestBuffer: lowest, secondsBelowOne: below, stopsToBuffer: stops, points: samples.length };
+}
+
+/** The events that happened up to each sample (after the previous one), joined by `; `. */
+export function eventsBySample(samples: StreamSample[], events: StreamEvent[]): string[] {
+  const sorted = [...events].sort((a, b) => a.at.localeCompare(b.at));
+  let next = 0;
+  return samples.map((sample, i) => {
+    const until = new Date(sample.at).getTime();
+    const out: string[] = [];
+    while (next < sorted.length) {
+      const at = new Date(sorted[next].at).getTime();
+      const isLast = i === samples.length - 1;
+      if (at > until && !isLast) break;
+      out.push(sorted[next].text);
+      next += 1;
+    }
+    return out.join('; ');
+  });
+}
+
+function csvCell(value: string): string {
+  return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+function num(value: number | null, digits: number): string {
+  return value === null || !Number.isFinite(value) ? '' : value.toFixed(digits).replace(/\.?0+$/, '') || '0';
+}
+
+/** The table of the graph: one row per point, ready for a spreadsheet. */
+export function graphCsv(samples: StreamSample[], events: StreamEvent[]): string {
+  const notes = eventsBySample(samples, events);
+  const rows = samples.map((s, i) =>
+    [
+      timeOfDay(s.at, true),
+      num(s.bufferAheadSecs, 1),
+      num(s.preparationSpeed, 2),
+      num(s.bitrateMbps, 1),
+      s.segment === null ? '' : String(s.segment),
+      csvCell(notes[i]),
+    ].join(','),
+  );
+  return ['time,buffer_ahead_s,prep_speed_x,bitrate_mbps,segment,event', ...rows].join('\n');
+}
+
+/** What « Copy » puts on the clipboard: a short header for an AI chat, then the table. */
+export function graphReport(
+  stream: ActiveStream,
+  samples: StreamSample[],
+  events: StreamEvent[],
+  server?: StreamServer,
+): string {
+  const delivery = deliveryText(stream);
+  const video = videoLine(stream);
+  const audio = audioLine(stream);
+  const os = stream.client.os ? ` (${stream.client.os}, ${stream.client.osSource === 'browser' ? 'from the browser' : 'detected'})` : '';
+  const first = samples[0]?.at ?? stream.startedAt;
+  const last = samples[samples.length - 1]?.at ?? stream.startedAt;
+  const summary = graphSummary(samples);
+  const lines = [
+    `Caramel stream report: ${stream.title}${stream.subtitle ? ` ${stream.subtitle}` : ''}`,
+    `Viewer: ${stream.userName}, ${deviceName(stream)}, ${playerLabel(stream)}${os}, ${networkLabel(stream.network)}`,
+    `Delivery: ${delivery.title}, video ${video.value} (${video.label}), audio ${audio.value} (${audio.label})`,
+    ...(server
+      ? [
+          `Server: Caramel ${server.version} on ${server.os} ${server.arch}, ${server.otherStreams} other stream${server.otherStreams === 1 ? '' : 's'} playing now`,
+        ]
+      : []),
+    `Session ${timeOfDay(first, true)} → ${timeOfDay(last, true)}, one row every ${SAMPLE_SECONDS} s at most, ${summary.points} rows`,
+    'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback)',
+    graphCsv(samples, events),
+  ];
+  return lines.join('\n');
+}
+
+/** The log as plain text (Copy / Download of the Logs panel). */
+export function logText(stream: ActiveStream, events: StreamEvent[]): string {
+  const header = `Caramel stream log: ${stream.title}${stream.subtitle ? ` ${stream.subtitle}` : ''} · ${stream.userName} · ${deviceName(stream)} · ${playerLabel(stream)}`;
+  const lines = events.map((e) => {
+    const level = e.level === 'info' ? '' : ` [${e.level}]`;
+    return `${timeOfDay(e.at, true)}${level} ${e.text}${e.detail ? ` · ${e.detail}` : ''}`;
+  });
+  return [header, ...lines].join('\n');
+}
+
+/** A file name safe on every system: `caramel-stream-project-hail-mary.csv`. */
+export function fileName(title: string, extension: string): string {
+  const slug = title
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return `caramel-stream-${slug || 'log'}.${extension}`;
+}
