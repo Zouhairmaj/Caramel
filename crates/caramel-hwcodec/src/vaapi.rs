@@ -32,14 +32,7 @@ pub(crate) struct VaapiEncoder {
 
 impl VaapiEncoder {
     pub(crate) fn new(config: EncoderConfig) -> Result<Self, HwError> {
-        // `kodecs-vaapi` can only write a BT.601 or a BT.709 colour description. SDR video in
-        // BT.2020 would be tagged BT.709 and shown with wrong colours: the caller's software
-        // encoder, which writes the right tags, takes it instead.
-        if matches!(config.color.matrix, 9 | 10) {
-            return Err(HwError::InvalidConfig(
-                "VA-API cannot tag BT.2020 video".to_owned(),
-            ));
-        }
+        let color = vui_color(&config)?;
         let encoder = Encoder::new(Config {
             codec: Codec::H264,
             width: config.width,
@@ -49,7 +42,7 @@ impl VaapiEncoder {
             gop: GOP,
             qp: DEFAULT_MIN_QP..=MAX_QP,
             device: None,
-            color: color(&config),
+            color,
         })
         .map_err(|e| HwError::Encoder(format!("VA-API: {e:#}")))?;
         Ok(Self {
@@ -107,13 +100,21 @@ impl VaapiEncoder {
     }
 }
 
-/// `kodecs-vaapi` writes a BT.601 or a BT.709 colour description; a BT.601 matrix (H.273
-/// code points 5 and 6) keeps the first, everything else is SDR HD video.
-fn color(config: &EncoderConfig) -> Color {
-    if matches!(config.color.matrix, 5 | 6) {
-        Color::BT601
-    } else {
-        Color::BT709
+/// `kodecs-vaapi` writes one of two colour descriptions: BT.601 (primaries 6, matrix 6) or
+/// BT.709 (1, 1), both with the BT.709 transfer curve. Video with other tags (PAL primaries,
+/// BT.2020, SMPTE 240M…) would be labelled as one of those and shown with wrong colours: the
+/// caller's software encoder, which writes any tag, takes that film instead.
+fn vui_color(config: &EncoderConfig) -> Result<Color, HwError> {
+    let tags = config.color;
+    // Code points 1 and 6 are the same curve; 5 and 6 are the same matrix.
+    let sdr_curve = matches!(tags.transfer, 1 | 6);
+    match (tags.primaries, tags.matrix) {
+        (6, 5 | 6) if sdr_curve => Ok(Color::BT601),
+        (1, 1) if sdr_curve => Ok(Color::BT709),
+        _ => Err(HwError::InvalidConfig(format!(
+            "VA-API cannot tag colour primaries {}, transfer {}, matrix {}",
+            tags.primaries, tags.transfer, tags.matrix
+        ))),
     }
 }
 
@@ -122,35 +123,49 @@ mod tests {
     use super::*;
     use crate::ColorTags;
 
-    fn config(matrix: u8) -> EncoderConfig {
+    fn config(primaries: u8, transfer: u8, matrix: u8) -> EncoderConfig {
         EncoderConfig {
             width: 1280,
             height: 720,
             fps_num: 25,
             fps_den: 1,
             color: ColorTags {
-                primaries: matrix,
-                transfer: 1,
+                primaries,
+                transfer,
                 matrix,
             },
         }
     }
 
     #[test]
-    fn dvd_matrices_stay_bt601_and_the_rest_is_bt709() {
-        assert_eq!(color(&config(5)), Color::BT601);
-        assert_eq!(color(&config(6)), Color::BT601);
-        assert_eq!(color(&config(1)), Color::BT709);
-        assert_eq!(color(&config(2)), Color::BT709);
+    fn ntsc_dvds_are_bt601_and_hd_is_bt709() {
+        assert_eq!(vui_color(&config(6, 6, 6)).ok(), Some(Color::BT601));
+        assert_eq!(vui_color(&config(6, 1, 5)).ok(), Some(Color::BT601));
+        assert_eq!(vui_color(&config(1, 1, 1)).ok(), Some(Color::BT709));
+        assert_eq!(vui_color(&config(1, 6, 1)).ok(), Some(Color::BT709));
     }
 
+    /// PAL primaries, BT.2020, unspecified or mixed tags: nothing `kodecs-vaapi` writes says
+    /// the same thing, so the encoder refuses before it looks for a chip.
     #[test]
-    fn bt2020_video_is_left_to_the_software_encoder() {
-        for matrix in [9, 10] {
-            assert!(matches!(
-                VaapiEncoder::new(config(matrix)),
-                Err(HwError::InvalidConfig(_))
-            ));
+    fn other_tags_are_left_to_the_software_encoder() {
+        for (primaries, transfer, matrix) in [
+            (5, 5, 5),
+            (5, 1, 5),
+            (9, 14, 9),
+            (9, 1, 1),
+            (1, 13, 1),
+            (1, 1, 7),
+            (1, 1, 6),
+            (2, 2, 2),
+        ] {
+            assert!(
+                matches!(
+                    VaapiEncoder::new(config(primaries, transfer, matrix)),
+                    Err(HwError::InvalidConfig(_))
+                ),
+                "{primaries}/{transfer}/{matrix}"
+            );
         }
     }
 
@@ -161,7 +176,7 @@ mod tests {
         let config = EncoderConfig {
             width: 640,
             height: 360,
-            ..config(1)
+            ..config(1, 1, 1)
         };
         let mut encoder = match VaapiEncoder::new(config) {
             Ok(encoder) => encoder,
