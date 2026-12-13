@@ -31,6 +31,15 @@ pub struct ActivePlayback {
     pub duration_seconds: i64,
 }
 
+/// The database metadata needed to serve a media file directly to a player.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaPlaybackTarget {
+    pub file: MediaFile,
+    pub item_title: String,
+    pub library_root_path: String,
+    pub has_dv_profile_7: bool,
+}
+
 /// One row of the skippable segments cache (CAR-26).
 /// One episode of a series, summarised for list pages (see `list_series_episode_stats`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2923,6 +2932,51 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         row.as_ref().map(row_to_media_file).transpose()
+    }
+
+    /// Fetch the file and the small amount of parent metadata needed to start playback in one
+    /// SQLite round trip. `has_dv_profile_7` replaces a separate track-list query on the stream
+    /// hot path.
+    pub async fn get_playback_target(
+        &self,
+        file_id: Uuid,
+    ) -> CaramelResult<Option<MediaPlaybackTarget>> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                f.id, f.media_item_id, f.path, f.size_bytes, f.container,
+                f.duration_seconds, f.bitrate_bps, f.modified_at, f.created_at,
+                i.title AS playback_item_title,
+                l.root_path AS playback_library_root,
+                EXISTS (
+                    SELECT 1 FROM media_tracks t
+                    WHERE t.media_file_id = f.id
+                      AND t.kind = 'video'
+                      AND t.dv_profile = 7
+                ) AS playback_has_dv_profile_7
+            FROM media_files f
+            JOIN media_items i ON i.id = f.media_item_id
+            JOIN libraries l ON l.id = i.library_id
+            WHERE f.id = ?1
+            "#,
+        )
+        .bind(file_id.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+
+        row.map(|row| {
+            Ok(MediaPlaybackTarget {
+                file: row_to_media_file(&row)?,
+                item_title: row.try_get("playback_item_title").map_err(map_sqlx_err)?,
+                library_root_path: row.try_get("playback_library_root").map_err(map_sqlx_err)?,
+                has_dv_profile_7: row
+                    .try_get::<i64, _>("playback_has_dv_profile_7")
+                    .map_err(map_sqlx_err)?
+                    != 0,
+            })
+        })
+        .transpose()
     }
 
     /// List all physical media files associated with a specific media item.

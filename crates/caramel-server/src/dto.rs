@@ -763,7 +763,12 @@ pub fn build_media_summary_with_options(
         poster_url,
         backdrop_url,
         logo_url,
-        stream_url: format!("/api/v1/stream/{}", item.id),
+        // Point direct playback at the selected physical file. The stream endpoint then resolves
+        // its item, library root and Dolby Vision flag in one SQLite query on every open or seek.
+        stream_url: format!(
+            "/api/v1/stream/{}",
+            primary_file.map_or(item.id, |file| file.id)
+        ),
         hls_url,
         transcode_url,
         transcode_refusal,
@@ -1037,9 +1042,11 @@ mod tests {
             track(&mp4, TrackKind::Video, "h264", true),
             track(&mp4, TrackKind::Audio, "aac", true),
         ];
-        let summary = build_media_summary(&item, &[mkv, mp4], &tracks, &[], Vec::new(), None);
+        let summary =
+            build_media_summary(&item, &[mkv, mp4.clone()], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_none());
         assert_eq!(summary.specs.video_codec, "H.264");
+        assert_eq!(summary.stream_url, format!("/api/v1/stream/{}", mp4.id));
     }
 
     #[test]

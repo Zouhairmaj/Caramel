@@ -214,6 +214,16 @@ async fn media_items_files_tracks_and_credits_director_first() {
         .await
         .expect("replace tracks");
 
+    let target = db
+        .get_playback_target(file.id)
+        .await
+        .expect("get playback target")
+        .expect("playback target exists");
+    assert_eq!(target.file, file);
+    assert_eq!(target.item_title, "Dune: Part Two");
+    assert_eq!(target.library_root_path, "/media/movies");
+    assert!(target.has_dv_profile_7);
+
     let listed_tracks = db.list_media_tracks(file.id).await.expect("list tracks");
     assert_eq!(listed_tracks.len(), 2);
     assert_eq!(listed_tracks[0].hdr_format, Some(HdrFormat::DolbyVision));

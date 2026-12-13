@@ -171,7 +171,7 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
 }
 
 /// A file and its 3 tracks. The path does not exist: no measured route reads the disk.
-async fn add_file(db: &Database, item: &MediaItem) {
+async fn add_file(db: &Database, item: &MediaItem) -> Uuid {
     let file = MediaFile {
         id: Uuid::new_v4(),
         media_item_id: item.id,
@@ -194,6 +194,7 @@ async fn add_file(db: &Database, item: &MediaItem) {
     )
     .await
     .expect("tracks");
+    file.id
 }
 
 async fn add_details(db: &Database, item: &MediaItem) {
@@ -241,6 +242,7 @@ struct Library {
     db: Database,
     admin: User,
     movie: Uuid,
+    movie_file: Uuid,
     series: Uuid,
     season: Uuid,
 }
@@ -278,7 +280,7 @@ async fn library(n: usize) -> Library {
     for i in 0..n {
         let movie = item(films, None, MediaKind::Movie, &format!("Film {i}"), 0);
         db.upsert_media_item(&movie).await.expect("film");
-        add_file(&db, &movie).await;
+        let file_id = add_file(&db, &movie).await;
         add_details(&db, &movie).await;
         let collection = db
             .upsert_collection(&format!("Saga {i}"), None, None)
@@ -288,7 +290,7 @@ async fn library(n: usize) -> Library {
             .await
             .expect("in the collection");
         progress(&db, admin.id, movie.id, i % 2 == 0).await;
-        first_movie.get_or_insert(movie.id);
+        first_movie.get_or_insert((movie.id, file_id));
     }
 
     let mut first_series = None;
@@ -322,10 +324,12 @@ async fn library(n: usize) -> Library {
         }
     }
 
+    let (movie, movie_file) = first_movie.expect("at least one film");
     Library {
         db,
         admin,
-        movie: first_movie.expect("at least one film"),
+        movie,
+        movie_file,
         series: first_series.expect("at least one series"),
         season: first_season.expect("at least one season"),
     }
@@ -435,6 +439,29 @@ async fn measure(route: &Route, lib: &Library) -> Vec<String> {
     std::mem::take(&mut *SEEN.lock().unwrap())
 }
 
+/// Measures the compatibility item-id path and the optimized file-id path for Direct Play.
+/// The test files are intentionally absent, so both responses stop after the database work.
+async fn measure_stream_target(lib: &Library, id: Uuid) -> (StatusCode, Vec<String>) {
+    let state = AppState::for_tests(lib.db.clone());
+    let token = issue_session_token(&state, &lib.admin)
+        .await
+        .expect("session token");
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/stream/{id}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+
+    SEEN.lock().unwrap().clear();
+    ARMED.store(true, Ordering::SeqCst);
+    let response = build_router(state).oneshot(request).await.unwrap();
+    let status = response.status();
+    let _ = response.into_body().collect().await.unwrap();
+    ARMED.store(false, Ordering::SeqCst);
+    (status, std::mem::take(&mut *SEEN.lock().unwrap()))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn main_routes_keep_a_fixed_number_of_sql_queries() {
     install_recorder();
@@ -476,6 +503,36 @@ async fn main_routes_keep_a_fixed_number_of_sql_queries() {
             }
             failures.push(detail);
         }
+    }
+
+    for lib in [&small_library, &large_library] {
+        let (legacy_status, legacy_queries) = measure_stream_target(lib, lib.movie).await;
+        let (direct_status, direct_queries) = measure_stream_target(lib, lib.movie_file).await;
+        assert_eq!(legacy_status, StatusCode::NOT_FOUND);
+        assert_eq!(direct_status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            direct_queries.len(),
+            1,
+            "file-id Direct Play should use one joined metadata query: {direct_queries:#?}"
+        );
+        assert!(direct_queries[0].contains("playback_item_title"));
+        assert!(
+            direct_queries.len() < legacy_queries.len(),
+            "optimized file-id path ran {} SQL queries; compatibility item-id path ran {}",
+            direct_queries.len(),
+            legacy_queries.len()
+        );
+        let _ = writeln!(
+            report,
+            "Direct Play lookup ({}) {:>2} queries by item id → {:>2} by file id",
+            if lib.movie == small_library.movie {
+                "small"
+            } else {
+                "large"
+            },
+            legacy_queries.len(),
+            direct_queries.len()
+        );
     }
     println!("{report}");
     assert!(

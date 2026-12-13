@@ -7,7 +7,6 @@ use axum::http::header::CONTENT_RANGE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use caramel_core::CaramelError;
-use caramel_core::TrackKind;
 use caramel_streamer::{DirectPlayBytes, stream_media_file_in_library_as};
 use uuid::Uuid;
 
@@ -59,42 +58,58 @@ pub(crate) async fn stream_impl(
     is_head: bool,
     original: bool,
 ) -> ApiResult<Response> {
-    // Allow `{id}` to refer either to a specific `media_files.id` or to a `media_items.id`.
-    let file = match state.db.get_media_file(id).await? {
-        Some(f) => f,
-        None => {
-            // Serve the same version the HLS endpoint and the media DTO pick.
-            let files = state.db.list_media_files_for_item(id).await?;
-            let mut tracks = Vec::new();
-            for f in &files {
-                tracks.extend(state.db.list_media_tracks(f.id).await?);
+    // New web URLs carry the selected file id, so a playback request needs one joined query.
+    // Keep accepting media item ids for older clients and callers; that compatibility path uses
+    // the same version-selection rules as before.
+    let (file, item_id, item_title, library_root, converts_dv_p7) = if let Some(target) =
+        state.db.get_playback_target(id).await?
+    {
+        let converts_dv_p7 = !original && is_hls_container(&target.file) && target.has_dv_profile_7;
+        let item_id = target.file.media_item_id;
+        (
+            target.file,
+            item_id,
+            target.item_title,
+            target.library_root_path,
+            converts_dv_p7,
+        )
+    } else {
+        let file = match state.db.get_media_file(id).await? {
+            Some(file) => file,
+            None => {
+                // Serve the same version the HLS endpoint and the media DTO pick.
+                let files = state.db.list_media_files_for_item(id).await?;
+                let mut tracks = Vec::new();
+                for file in &files {
+                    tracks.extend(state.db.list_media_tracks(file.id).await?);
+                }
+                preferred_playback_file(&files, &tracks)
+                    .cloned()
+                    .ok_or_else(|| ApiError::not_found("media file not found"))?
             }
-            preferred_playback_file(&files, &tracks)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("media file not found"))?
-        }
-    };
-
-    let item = state
-        .db
-        .get_media_item(file.media_item_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("media item not found"))?;
-
-    let library = state
-        .db
-        .get_library(item.library_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("library not found"))?;
-
-    let converts_dv_p7 = !original
-        && is_hls_container(&file)
-        && state
+        };
+        let item = state
             .db
-            .list_media_tracks(file.id)
+            .get_media_item(file.media_item_id)
             .await?
-            .iter()
-            .any(|t| t.kind == TrackKind::Video && t.dv_profile == Some(7));
+            .ok_or_else(|| ApiError::not_found("media item not found"))?;
+        let library = state
+            .db
+            .get_library(item.library_id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("library not found"))?;
+        let converts_dv_p7 = !original
+            && is_hls_container(&file)
+            && state
+                .db
+                .list_media_tracks(file.id)
+                .await?
+                .iter()
+                .any(|track| {
+                    track.kind == caramel_core::TrackKind::Video && track.dv_profile == Some(7)
+                });
+        (file, item.id, item.title, library.root_path, converts_dv_p7)
+    };
     let bytes = if converts_dv_p7 {
         DirectPlayBytes::DolbyVisionP7To81
     } else {
@@ -102,7 +117,7 @@ pub(crate) async fn stream_impl(
     };
 
     let response = stream_media_file_in_library_as(
-        Path::new(&library.root_path),
+        Path::new(&library_root),
         Path::new(&file.path),
         headers,
         is_head,
@@ -116,8 +131,8 @@ pub(crate) async fn stream_impl(
 
     if !is_head && is_playback_start(&response) {
         tracing::info!(
-            media_id = %item.id,
-            title = %item.title,
+            media_id = %item_id,
+            title = %item_title,
             file = %file.path,
             mode = "direct",
             dolby_vision = if converts_dv_p7 { "p7-to-8.1" } else { "as-is" },
