@@ -81,10 +81,12 @@ const demo: ActiveStreams = {
       address: '100.101.12.4',
       delivery: { mode: 'remux', videoConvertedTo: null, dolbyVision: null, audioConvertedTo: 'Opus', nightMode: false, dtsCore: false, audioTrack: 1 },
       source: { video: 'HEVC · 4K · HDR10', audio: 'TrueHD · 7.1 · Atmos · eng', subtitleTracks: 4 },
-      bufferAheadSecs: 130,
+      // Paused: a short buffer is no worry and nothing is being converted.
+      paused: true,
+      bufferAheadSecs: 14,
       bufferSource: 'player',
-      preparationSpeed: 3.2,
-      bitrateMbps: 18.2,
+      preparationSpeed: 3.7,
+      bitrateMbps: 0,
       fallingBehind: false,
       problems: 0,
     }),
@@ -172,8 +174,21 @@ export function demoEvents(kind: StreamsDemo): StreamEvent[] {
   }));
 }
 
-export function demoSamples(kind: StreamsDemo): StreamSample[] {
+/** Direct play: no buffer, no preparation, only what was sent (bursts, as Infuse reads). */
+function demoSentSamples(count: number, worst: boolean): StreamSample[] {
+  return Array.from({ length: count }, (_, i) => ({
+    at: ago((count - i) * 5),
+    positionSecs: i * 5,
+    bufferAheadSecs: null,
+    preparationSpeed: null,
+    bitrateMbps: i === 0 ? 0 : worst && i % 40 < 6 ? 0 : 118 + 30 * Math.sin(i / 2) + (worst ? 600 * Number(i % 97 === 3) : 0),
+    segment: null,
+  }));
+}
+
+export function demoSamples(kind: StreamsDemo, of?: ActiveStream): StreamSample[] {
   const count = kind === 'worst' ? 8640 : kind === 'empty' ? 0 : 508;
+  if (of?.delivery.mode === 'direct') return demoSentSamples(count, kind === 'worst');
   return Array.from({ length: count }, (_, i) => {
     const t = i / Math.max(1, count - 1);
     return {

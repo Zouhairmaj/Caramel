@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-114]
+tickets: [CAR-114, CAR-331]
 docs: https://caramel.video/docs/accounts#active-streams
 depends_on: [jellyfin-api-layer, rest-api]
 related: []
@@ -20,7 +20,7 @@ Admins see every film playing right now, how it is sent and whether the server k
 
 ## What it does
 
-Settings › Active Streams (admins only) lists every film playing in the web app or a Jellyfin app, refreshed every 2 seconds: who watches, on which device and player, over which network (local, Tailscale, Internet), and how it is sent (Direct play, Remux or Conversion). It shows the seconds of film ready ahead and the preparation speed, which must stay above 1×. Logs shows what happened to that stream only, Graph draws the whole session with a Copy button, and Stop ends the stream for 10 minutes with an optional message.
+Settings › Active Streams (admins only) lists every film playing in the web app or a Jellyfin app, refreshed every 2 seconds: who watches, on which device and player, over which network (local, Tailscale, Internet), and how it is sent (Direct play, Remux or Conversion). It shows the seconds of film ready ahead and the preparation speed, which must stay above 1×. Logs shows what happened to that stream only, Graph draws the whole session with a Copy button (buffer and preparation speed, or the megabits per second sent in Direct play, where the player keeps its own buffer), and Stop ends the stream for 10 minutes with an optional message.
 
 ## How it works
 
@@ -41,11 +41,11 @@ Plex and Jellyfin also show current sessions in their dashboard. Caramel adds th
 
 ## Limits
 
-Apps do not say whether they use Wi-Fi or Ethernet, nor their system: the page shows the network kind and guesses the system from the app or browser. Jellyfin apps show a playback error instead of the stop message. Everything is in memory only (2,000 log lines and up to 12 h of graph per stream, 64 streams) and is gone 90 s after the last request. Not tried on a real TV or NAS yet.
+Apps do not say whether they use Wi-Fi or Ethernet, nor their system: the page shows the network kind and guesses the system from the app or browser. Jellyfin apps show a playback error instead of the stop message. Everything is in memory only (2,000 log lines and up to 12 h of graph per stream, 64 streams) and is gone 90 s after the last request. A paused stream counts as converting nothing and its buffer is not coloured. The lowest buffer of the graph turns red only after a stop to buffer.
 
 ## Verified
 
-Automated tests only: `crates/caramel-server/tests/active_streams.rs`; unit tests: `crates/caramel-server/src/streams.rs`, `crates/caramel-server/src/routes/streams.rs`, `web/src/lib/activeStreams.test.ts`. Not tried on a real device as part of this catalog.
+Seen working on ZouNAS (0.5.0-beta.5) with Infuse on Apple TV (Direct play) and Chrome (Remux) on 2026-12-13. Automated tests: `crates/caramel-server/tests/active_streams.rs`; unit tests: `crates/caramel-server/src/streams.rs`, `crates/caramel-server/src/routes/streams.rs`, `web/src/lib/activeStreams.test.ts`. Not tried on a real device as part of this catalog.
 
 ## Links
 

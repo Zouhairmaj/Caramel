@@ -125,6 +125,13 @@ export function subtitlesLine(stream: ActiveStream): string {
   return `Chosen in the player · ${count} in the file`;
 }
 
+/** Streams converting right now: a paused one prepares nothing. */
+export function convertingNow(streams: ActiveStream[]): number {
+  return streams.filter(
+    (s) => !s.paused && Boolean(s.delivery.audioConvertedTo || s.delivery.videoConvertedTo || s.delivery.nightMode),
+  ).length;
+}
+
 /** Colour state of a buffer: red when about to stop, amber when short, green otherwise. */
 export function bufferState(seconds: number): 'low' | 'short' | 'ok' {
   if (seconds < LOW_BUFFER_SECS) return 'low';
@@ -171,6 +178,8 @@ export interface GraphSummary {
   secondsBelowOne: number;
   stopsToBuffer: number;
   points: number;
+  /** The player stopped to buffer: only then is the lowest buffer worth a red. */
+  alarming: boolean;
 }
 
 /** Seconds between two points of the graph (the server takes one every 5 s at most). */
@@ -198,7 +207,43 @@ export function graphSummary(samples: StreamSample[]): GraphSummary {
       below += Number.isFinite(step) && step > 0 ? Math.min(step, 60) : SAMPLE_SECONDS;
     }
   });
-  return { lowestBuffer: lowest, secondsBelowOne: below, stopsToBuffer: stops, points: samples.length };
+  return {
+    lowestBuffer: lowest,
+    secondsBelowOne: below,
+    stopsToBuffer: stops,
+    points: samples.length,
+    alarming: stops > 0,
+  };
+}
+
+export interface SendSummary {
+  averageMbps: number | null;
+  peakMbps: number | null;
+  lowestMbps: number | null;
+  points: number;
+}
+
+/**
+ * What was sent, for direct play where the player keeps its own buffer and nothing is
+ * prepared. The points before the first byte (start of the session) are left out.
+ */
+export function sendSummary(samples: StreamSample[]): SendSummary {
+  const first = samples.findIndex((s) => s.bitrateMbps > 0);
+  const sending = first === -1 ? [] : samples.slice(first).map((s) => s.bitrateMbps);
+  if (sending.length === 0) {
+    return { averageMbps: null, peakMbps: null, lowestMbps: null, points: samples.length };
+  }
+  return {
+    averageMbps: sending.reduce((sum, v) => sum + v, 0) / sending.length,
+    peakMbps: Math.max(...sending),
+    lowestMbps: Math.min(...sending),
+    points: samples.length,
+  };
+}
+
+/** The player reads the file itself: no buffer to measure, nothing to prepare. */
+export function sendsFileAsIs(stream: ActiveStream): boolean {
+  return stream.delivery.mode === 'direct';
 }
 
 /** The events that happened up to each sample (after the previous one), joined by `; `. */
@@ -267,7 +312,9 @@ export function graphReport(
         ]
       : []),
     `Session ${timeOfDay(first, true)} → ${timeOfDay(last, true)}, one row every ${SAMPLE_SECONDS} s at most, ${summary.points} rows`,
-    'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback)',
+    sendsFileAsIs(stream)
+      ? `Direct play: ${stream.client.app} reads the file and keeps its own buffer, so buffer_ahead_s and prep_speed_x stay empty; bitrate_mbps: megabits per second sent, over the last 20 s`
+      : 'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback); bitrate_mbps: megabits per second sent, over the last 20 s',
     graphCsv(samples, events),
   ];
   return lines.join('\n');
