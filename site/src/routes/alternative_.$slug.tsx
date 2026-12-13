@@ -1,5 +1,5 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
-import { AltHero, AlsoCompared, BenchSection, CompareTable, Fit, Steps, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
+import { AltHero, AlsoCompared, CompareTable, CompetitorBench, Fit, Steps, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
 import { FaqSection, FinalCall, Players } from "../components/Sections";
 import { COMPARED_ON, COMPETITORS, type Competitor } from "../lib/alternatives";
 import { seo } from "../lib/seo";
@@ -57,7 +57,7 @@ function ComparisonPage() {
           {c.intro} <strong className="font-bold text-ink">Under 30 MB of RAM at rest.</strong>
         </AltHero>
         <Fit c={c} />
-        <BenchSection c={c} />
+        <CompetitorBench c={c} />
         {c.showPlayers && <Players />}
         <CompareTable c={c} />
         <Steps
