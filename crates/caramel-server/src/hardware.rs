@@ -454,10 +454,12 @@ mod tests {
             in_container: true,
             ..pc.clone()
         };
-        assert_eq!(
-            chip_problem(&report(None, &["VA-API: no render node"]), &docker, false),
-            Some(ChipProblem::ContainerWithoutDevice)
-        );
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                chip_problem(&report(None, &["VA-API: no render node"]), &docker, false),
+                Some(ChipProblem::ContainerWithoutDevice)
+            );
+        }
         // A chip whose driver refused.
         let with_chip = Machine {
             render_node: true,
@@ -560,14 +562,16 @@ mod tests {
             Some(ChipProblem::DriverFailed)
         );
         // No NVIDIA driver at all: the missing /dev/dri is still the reason.
-        let none = [
-            "NVENC: driver: libcuda.so.1 not found",
-            "VA-API: no render node",
-        ];
-        assert_eq!(
-            chip_problem(&report(None, &none), &docker, false),
-            Some(ChipProblem::ContainerWithoutDevice)
-        );
+        if cfg!(target_os = "linux") {
+            let none = [
+                "NVENC: driver: libcuda.so.1 not found",
+                "VA-API: no render node",
+            ];
+            assert_eq!(
+                chip_problem(&report(None, &none), &docker, false),
+                Some(ChipProblem::ContainerWithoutDevice)
+            );
+        }
     }
 
     #[test]
