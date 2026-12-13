@@ -10,6 +10,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, User, WatchProgress};
+use caramel_db::MediaPlaybackTarget;
 use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::hls::{
     MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
@@ -32,7 +33,7 @@ use crate::playback::{
     video_transcode_refusal,
 };
 use crate::routes::hls::is_truthy_query;
-use crate::routes::stream::stream_impl;
+use crate::routes::stream::{resolve_playback_target, serve_playback_target};
 use crate::state::{AppState, DvHlsMode};
 use caramel_streamer::remux::video_transcode::max_source_height;
 
@@ -843,17 +844,44 @@ fn output_bound(
     (width, height)
 }
 
-/// Resolve the id handed to the Direct Play streamer: the requested version when it
-/// belongs to the item, otherwise the item itself (Caramel then picks its preferred file).
+/// The version `MediaSourceId` names when it belongs to the item `item_id` (or is that id),
+/// read in one query with what Direct Play needs (`CAR-309`). `None` otherwise: Caramel then
+/// picks its preferred file for the item.
+async fn requested_version(
+    state: &AppState,
+    item_id: Uuid,
+    uri: &Uri,
+) -> ApiResult<Option<MediaPlaybackTarget>> {
+    if let Some(source) = query_value(uri, "MediaSourceId").and_then(|r| Uuid::parse_str(&r).ok())
+        && let Some(target) = state.db.get_playback_target(source).await?
+        && (target.file.media_item_id == item_id || target.file.id == item_id)
+    {
+        return Ok(Some(target));
+    }
+    Ok(None)
+}
+
+/// Resolve the id handed to the HLS remuxer: the requested version when it belongs to the
+/// item, otherwise the item itself (Caramel then picks its preferred file).
 async fn stream_target(state: &AppState, id: &str, uri: &Uri) -> ApiResult<Uuid> {
     let item_id = parse_id(id)?;
-    if let Some(source) = query_value(uri, "MediaSourceId").and_then(|r| Uuid::parse_str(&r).ok())
-        && let Some(file) = state.db.get_media_file(source).await?
-        && (file.media_item_id == item_id || file.id == item_id)
-    {
-        return Ok(file.id);
+    Ok(requested_version(state, item_id, uri)
+        .await?
+        .map_or(item_id, |target| target.file.id))
+}
+
+/// [`stream_target`] for Direct Play, with what serving the file needs: the requested version
+/// costs one query, which every range request (start, seek) pays.
+async fn direct_play_target(
+    state: &AppState,
+    id: &str,
+    uri: &Uri,
+) -> ApiResult<MediaPlaybackTarget> {
+    let item_id = parse_id(id)?;
+    match requested_version(state, item_id, uri).await? {
+        Some(target) => Ok(target),
+        None => resolve_playback_target(state, item_id).await,
     }
-    Ok(item_id)
 }
 
 async fn video_impl(
@@ -871,8 +899,8 @@ async fn video_impl(
             "only static Direct Play streams are available",
         ));
     }
-    let target = stream_target(state, id, uri).await?;
-    stream_impl(state, target, headers, is_head, false, Some(viewer)).await
+    let target = direct_play_target(state, id, uri).await?;
+    serve_playback_target(target, headers, is_head, false, Some(viewer)).await
 }
 
 /// Authorize a `/Videos/{id}/stream` request (also its subtitles and HLS files) via a
@@ -1303,8 +1331,8 @@ pub async fn download(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let target = stream_target(&state, &id, &uri).await?;
-    stream_impl(&state, target, &headers, false, true, None).await
+    let target = direct_play_target(&state, &id, &uri).await?;
+    serve_playback_target(target, &headers, false, true, None).await
 }
 
 /// `HEAD /Items/{id}/Download`
@@ -1315,8 +1343,8 @@ pub async fn download_head(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let target = stream_target(&state, &id, &uri).await?;
-    stream_impl(&state, target, &headers, true, true, None).await
+    let target = direct_play_target(&state, &id, &uri).await?;
+    serve_playback_target(target, &headers, true, true, None).await
 }
 
 /// Duration of a playable item in seconds (catalog runtime, else file duration).
