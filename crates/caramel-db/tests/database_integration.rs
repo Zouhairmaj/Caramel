@@ -302,6 +302,112 @@ async fn media_items_files_tracks_and_credits_director_first() {
     );
 }
 
+fn playback_file(item: &MediaItem, path: &str) -> MediaFile {
+    let now = Utc::now();
+    MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: item.id,
+        path: path.to_owned(),
+        size_bytes: 1_000,
+        container: "mkv".to_owned(),
+        duration_seconds: Some(60.0),
+        bitrate_bps: None,
+        modified_at: now,
+        created_at: now,
+    }
+}
+
+fn playback_track(file: &MediaFile, kind: TrackKind, dv_profile: Option<i32>) -> MediaTrack {
+    MediaTrack {
+        id: Uuid::new_v4(),
+        media_file_id: file.id,
+        stream_index: if kind == TrackKind::Video { 0 } else { 1 },
+        kind,
+        codec: if kind == TrackKind::Video {
+            "hevc"
+        } else {
+            "truehd"
+        }
+        .to_owned(),
+        language: None,
+        title: None,
+        is_default: true,
+        is_forced: false,
+        width: None,
+        height: None,
+        hdr_format: dv_profile.map(|_| HdrFormat::DolbyVision),
+        dv_profile,
+        channels: None,
+        bitrate_bps: None,
+        atmos: false,
+        external_path: None,
+    }
+}
+
+/// `CAR-309`: one query gives Direct Play the file, its title's name, its library and the
+/// Dolby Vision Profile 7 flag, which only a video track sets.
+#[tokio::test]
+async fn playback_target_reads_file_title_library_and_dv_profile_7() {
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let lib = db
+        .create_library("Movies", LibraryKind::Movies, "/media/movies")
+        .await
+        .expect("create library");
+    let movie = sample_movie(lib.id, "Hail Mary", 2026, "");
+    db.upsert_media_item(&movie).await.expect("movie");
+
+    let p7 = playback_file(&movie, "/media/movies/p7.mkv");
+    let p8 = playback_file(&movie, "/media/movies/p8.mkv");
+    let odd = playback_file(&movie, "/media/movies/odd.mkv");
+    for (file, track) in [
+        (&p7, playback_track(&p7, TrackKind::Video, Some(7))),
+        (&p8, playback_track(&p8, TrackKind::Video, Some(8))),
+        // A Profile 7 number on a sound track (bad probe data) does not count.
+        (&odd, playback_track(&odd, TrackKind::Audio, Some(7))),
+    ] {
+        db.upsert_media_file(file).await.expect("file");
+        db.replace_media_tracks(file.id, &[track])
+            .await
+            .expect("tracks");
+    }
+
+    let target = db
+        .get_playback_target(p7.id)
+        .await
+        .expect("query")
+        .expect("p7 target");
+    // Same row as the plain file lookup (timestamps come back at the stored precision).
+    let stored = db.get_media_file(p7.id).await.expect("query").expect("p7");
+    assert_eq!(target.file, stored);
+    assert_eq!(target.item_title, "Hail Mary");
+    assert_eq!(target.library_id, lib.id);
+    assert_eq!(target.library_root_path, "/media/movies");
+    assert!(target.has_dv_profile_7);
+
+    for file in [&p8, &odd] {
+        let target = db
+            .get_playback_target(file.id)
+            .await
+            .expect("query")
+            .expect("target");
+        assert!(!target.has_dv_profile_7, "{}", file.path);
+    }
+
+    // A title id, or an unknown id, is not a file.
+    assert!(
+        db.get_playback_target(movie.id)
+            .await
+            .expect("query")
+            .is_none()
+    );
+    assert!(
+        db.get_playback_target(Uuid::new_v4())
+            .await
+            .expect("query")
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn fts5_search_indexes_inserts_and_updates() {
     let db = Database::connect_in_memory().await.expect("in-memory db");

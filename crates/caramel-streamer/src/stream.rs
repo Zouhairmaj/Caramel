@@ -188,7 +188,13 @@ pub async fn stream_media_file_in_library_as(
     is_head: bool,
     bytes: DirectPlayBytes,
 ) -> CaramelResult<Response> {
-    let safe_path = resolve_safe_media_path(library_root, path)?;
+    // `canonicalize` and `metadata` are blocking calls, made at every range request (start and
+    // each seek): on a NAS whose disk is waking up they can take long, so not on the async
+    // worker that serves the other requests (`CAR-309`).
+    let (root, candidate) = (library_root.to_path_buf(), path.to_path_buf());
+    let safe_path = tokio::task::spawn_blocking(move || resolve_safe_media_path(&root, &candidate))
+        .await
+        .map_err(|err| CaramelError::Internal(format!("path check task failed: {err}")))??;
     Ok(stream_media_file_as(&safe_path, headers, is_head, bytes).await)
 }
 

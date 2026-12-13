@@ -170,12 +170,21 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
     }
 }
 
-/// A file and its 3 tracks. The path does not exist: no measured route reads the disk.
-async fn add_file(db: &Database, item: &MediaItem) {
+/// A file and its 3 tracks. With `dir`, the file is written there (4 KiB), so that Direct Play
+/// can send it; otherwise the path does not exist and no measured route reads the disk.
+async fn add_file(db: &Database, item: &MediaItem, dir: Option<&std::path::Path>) -> Uuid {
+    let path = match dir {
+        Some(dir) => {
+            let path = dir.join(format!("{}.mkv", item.id));
+            std::fs::write(&path, [0u8; 4096]).expect("film file");
+            path.to_string_lossy().into_owned()
+        }
+        None => format!("/nonexistent/{}.mkv", item.id),
+    };
     let file = MediaFile {
         id: Uuid::new_v4(),
         media_item_id: item.id,
-        path: format!("/nonexistent/{}.mkv", item.id),
+        path,
         size_bytes: 4096,
         container: "mkv".to_owned(),
         duration_seconds: Some(3_000.0),
@@ -194,6 +203,7 @@ async fn add_file(db: &Database, item: &MediaItem) {
     )
     .await
     .expect("tracks");
+    file.id
 }
 
 async fn add_details(db: &Database, item: &MediaItem) {
@@ -241,14 +251,21 @@ struct Library {
     db: Database,
     admin: User,
     movie: Uuid,
+    /// The film Direct Play sends, and its file.
+    played: Uuid,
+    played_file: Uuid,
     series: Uuid,
     season: Uuid,
+    /// Holds the films' files on disk.
+    _films_dir: tempfile::TempDir,
 }
 
 /// What a route needs to know to build its address.
 struct Fixture {
     jf_user: String,
     movie: Uuid,
+    played: Uuid,
+    played_file: Uuid,
     series: Uuid,
     season: Uuid,
 }
@@ -264,8 +281,13 @@ async fn library(n: usize) -> Library {
         .create_user("owner", "Owner", PASSWORD, UserRole::Admin)
         .await
         .expect("admin");
+    let films_dir = tempfile::tempdir().expect("films folder");
     let films = db
-        .create_library("Films", LibraryKind::Movies, "/nonexistent/films")
+        .create_library(
+            "Films",
+            LibraryKind::Movies,
+            films_dir.path().to_str().expect("UTF-8 temp path"),
+        )
         .await
         .expect("films library")
         .id;
@@ -278,7 +300,7 @@ async fn library(n: usize) -> Library {
     for i in 0..n {
         let movie = item(films, None, MediaKind::Movie, &format!("Film {i}"), 0);
         db.upsert_media_item(&movie).await.expect("film");
-        add_file(&db, &movie).await;
+        add_file(&db, &movie, None).await;
         add_details(&db, &movie).await;
         let collection = db
             .upsert_collection(&format!("Saga {i}"), None, None)
@@ -314,7 +336,7 @@ async fn library(n: usize) -> Library {
                 );
                 episode.season_number = Some(s);
                 db.upsert_media_item(&episode).await.expect("episode");
-                add_file(&db, &episode).await;
+                add_file(&db, &episode, None).await;
                 if s == 1 && e <= 2 {
                     progress(&db, admin.id, episode.id, e == 1).await;
                 }
@@ -322,12 +344,21 @@ async fn library(n: usize) -> Library {
         }
     }
 
+    // One more film, whose file is on disk: Direct Play sends it. The other films' files do
+    // not exist, so that their pages read nothing from the disk.
+    let played = item(films, None, MediaKind::Movie, "Direct Play", 0);
+    db.upsert_media_item(&played).await.expect("played film");
+    let played_file = add_file(&db, &played, Some(films_dir.path())).await;
+
     Library {
         db,
         admin,
         movie: first_movie.expect("at least one film"),
+        played: played.id,
+        played_file,
         series: first_series.expect("at least one series"),
         season: first_season.expect("at least one season"),
+        _films_dir: films_dir,
     }
 }
 
@@ -397,6 +428,19 @@ fn routes() -> Vec<Route> {
             uri: |f| format!("/Shows/{}/Episodes?UserId={}&SeasonId={}&Fields=MediaSources", jf(f.series), f.jf_user, jf(f.season)) },
         Route { name: "jellyfin next up", api: Api::Jellyfin, budget: 5,
             uri: |f| format!("/Shows/NextUp?UserId={}&Limit=50", f.jf_user) },
+        // Direct Play runs at the start and at every seek (`CAR-309`). By file id (the web
+        // `streamUrl`, a Jellyfin `MediaSourceId`) it is one query, kept with no margin: a
+        // second one would be a regression. By title id (older links, apps without
+        // `MediaSourceId`): 3 queries, 4 when the title has several versions (was 6 + 1 per
+        // version until 2026-12-13).
+        Route { name: "web direct play, file id", api: Api::Web, budget: 1,
+            uri: |f| format!("/api/v1/stream/{}", f.played_file) },
+        Route { name: "web direct play, title id", api: Api::Web, budget: 4,
+            uri: |f| format!("/api/v1/stream/{}", f.played) },
+        Route { name: "jellyfin direct play, source", api: Api::Jellyfin, budget: 1,
+            uri: |f| format!("/Videos/{}/stream?static=true&MediaSourceId={}", jf(f.played), f.played_file) },
+        Route { name: "jellyfin direct play, title", api: Api::Jellyfin, budget: 4,
+            uri: |f| format!("/Videos/{}/stream?static=true", jf(f.played)) },
     ]
 }
 
@@ -411,6 +455,8 @@ async fn measure(route: &Route, lib: &Library) -> Vec<String> {
     let fx = Fixture {
         jf_user: jf(lib.admin.id),
         movie: lib.movie,
+        played: lib.played,
+        played_file: lib.played_file,
         series: lib.series,
         season: lib.season,
     };
