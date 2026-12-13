@@ -32,14 +32,7 @@ pub(crate) struct VaapiEncoder {
 
 impl VaapiEncoder {
     pub(crate) fn new(config: EncoderConfig) -> Result<Self, HwError> {
-        // `kodecs-vaapi` can only write a BT.601 or a BT.709 colour description. SDR video in
-        // BT.2020 would be tagged BT.709 and shown with wrong colours: the caller's software
-        // encoder, which writes the right tags, takes it instead.
-        if matches!(config.color.matrix, 9 | 10) {
-            return Err(HwError::InvalidConfig(
-                "VA-API cannot tag BT.2020 video".to_owned(),
-            ));
-        }
+        let color = color(&config)?;
         let encoder = Encoder::new(Config {
             codec: Codec::H264,
             width: config.width,
@@ -49,7 +42,7 @@ impl VaapiEncoder {
             gop: GOP,
             qp: DEFAULT_MIN_QP..=MAX_QP,
             device: None,
-            color: color(&config),
+            color,
         })
         .map_err(|e| HwError::Encoder(format!("VA-API: {e:#}")))?;
         Ok(Self {
@@ -107,13 +100,17 @@ impl VaapiEncoder {
     }
 }
 
-/// `kodecs-vaapi` writes a BT.601 or a BT.709 colour description; a BT.601 matrix (H.273
-/// code points 5 and 6) keeps the first, everything else is SDR HD video.
-fn color(config: &EncoderConfig) -> Color {
-    if matches!(config.color.matrix, 5 | 6) {
-        Color::BT601
-    } else {
-        Color::BT709
+/// `kodecs-vaapi` can only write a BT.601 or a BT.709 colour description. Video with any
+/// other matrix (BT.2020, SMPTE 240M…) would be tagged BT.709 and shown with wrong colours:
+/// the caller's software encoder, which writes any tag, takes that film instead.
+fn color(config: &EncoderConfig) -> Result<Color, HwError> {
+    match config.color.matrix {
+        5 | 6 => Ok(Color::BT601),
+        // 2 = unspecified: the caller resolves it before the encoder; HD video is BT.709.
+        1 | 2 => Ok(Color::BT709),
+        other => Err(HwError::InvalidConfig(format!(
+            "VA-API cannot tag colour matrix {other}"
+        ))),
     }
 }
 
@@ -137,16 +134,16 @@ mod tests {
     }
 
     #[test]
-    fn dvd_matrices_stay_bt601_and_the_rest_is_bt709() {
-        assert_eq!(color(&config(5)), Color::BT601);
-        assert_eq!(color(&config(6)), Color::BT601);
-        assert_eq!(color(&config(1)), Color::BT709);
-        assert_eq!(color(&config(2)), Color::BT709);
+    fn dvd_matrices_stay_bt601_and_hd_is_bt709() {
+        assert_eq!(color(&config(5)).ok(), Some(Color::BT601));
+        assert_eq!(color(&config(6)).ok(), Some(Color::BT601));
+        assert_eq!(color(&config(1)).ok(), Some(Color::BT709));
+        assert_eq!(color(&config(2)).ok(), Some(Color::BT709));
     }
 
     #[test]
-    fn bt2020_video_is_left_to_the_software_encoder() {
-        for matrix in [9, 10] {
+    fn other_matrices_are_left_to_the_software_encoder() {
+        for matrix in [0, 4, 7, 8, 9, 10, 14] {
             assert!(matches!(
                 VaapiEncoder::new(config(matrix)),
                 Err(HwError::InvalidConfig(_))

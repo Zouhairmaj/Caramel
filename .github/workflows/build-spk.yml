@@ -1,7 +1,9 @@
 name: Build Linux packages (Synology, Linux, Docker)
 
 # Three binaries, shipped three ways:
-#   - Synology DSM 7 .spk (armv8, x86_64): static musl binaries
+#   - Synology DSM 7 .spk (armv8, x86_64): static musl binaries; the x86_64 package also
+#     holds a glibc build and the Intel VA-API libraries, started on Intel models with
+#     DSM 7.2 or newer so the video chip can be used (CAR-317)
 #   - Linux download caramel-<version>-linux-<arm64|x86_64>.tar.gz, used by the one-line
 #     installer caramel.video/install (CAR-176): static musl on arm64, glibc (2.28 or newer)
 #     on x86_64, where the binary loads the video chip drivers of the system at run time
@@ -79,16 +81,19 @@ jobs:
         include:
           # `arch`: the Synology package to build ('' = none). `linux`: the Linux download
           # to build ('' = none). `zig_target`: what cargo-zigbuild compiles for.
+          # `chip_target`: a second, glibc build put in the package beside the static one,
+          # with the Intel video chip libraries ('' = none, CAR-317).
           - name: SPK + Linux (armv8, static)
             arch: armv8
             linux: arm64
             target: aarch64-unknown-linux-musl
             zig_target: aarch64-unknown-linux-musl
-          - name: SPK (x86_64, static)
+          - name: SPK (x86_64, static + video chip build)
             arch: x86_64
             linux: ""
             target: x86_64-unknown-linux-musl
             zig_target: x86_64-unknown-linux-musl
+            chip_target: x86_64-unknown-linux-gnu
           # glibc build for PCs: it can load the video chip drivers (CAR-295). The suffix
           # is the oldest glibc it runs on (Debian 10, RHEL 8, Ubuntu 18.10).
           - name: Linux (x86_64, glibc)
@@ -165,6 +170,21 @@ jobs:
           done
           "$BIN" --version
 
+      # The x86_64 Synology package also carries a glibc build, the only kind that can load
+      # a video chip driver, and the Intel VA-API libraries from Debian 12 (the glibc of
+      # DSM 7.2). The package starts it on Intel models only (CAR-317).
+      - name: Cross-compile the video chip build for the package (glibc 2.28)
+        if: matrix.chip_target
+        env:
+          CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+        run: |
+          rustup target add ${{ matrix.chip_target }}
+          cargo zigbuild --release --target ${{ matrix.chip_target }}.2.28 -p caramel-server
+
+      - name: Collect the Intel video chip libraries (Debian 12)
+        if: matrix.chip_target
+        run: bash packaging/synology/fetch-video-drivers.sh dist/chip-libs
+
       - name: Version
         id: version
         run: |
@@ -183,6 +203,8 @@ jobs:
         if: matrix.arch != ''
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          CARAMEL_SPK_CHIP_BINARY: ${{ matrix.chip_target && format('target/{0}/release/caramel', matrix.chip_target) || '' }}
+          CARAMEL_SPK_CHIP_LIBS: ${{ matrix.chip_target && 'dist/chip-libs' || '' }}
         run: |
           bash packaging/synology/build-spk.sh \
             "${{ matrix.arch }}" \
@@ -194,6 +216,52 @@ jobs:
           ls -lh "$SPK_FILE" "${SPK_FILE}.md5"
           echo "spk_file=$SPK_FILE" >> "$GITHUB_OUTPUT"
           echo "md5_file=${SPK_FILE}.md5" >> "$GITHUB_OUTPUT"
+
+      # No Intel Synology in the CI: this proves what can be proven without one. In a bare
+      # Debian 12 (the glibc of DSM 7.2, no video library installed) the package's own
+      # libraries must be complete, libva must load from them, and the start script must
+      # pick the chip build only when the machine has a video chip.
+      - name: Test the package's video chip build (Debian 12, no chip)
+        if: matrix.chip_target
+        env:
+          SPK_FILE: ${{ steps.spk.outputs.spk_file }}
+        run: |
+          mkdir -p spk-test/target
+          tar -xf "$SPK_FILE" -C spk-test
+          tar -xzf spk-test/package.tgz -C spk-test/target
+          grep -q '"video-driver"' spk-test/conf/resource
+          du -sh spk-test/target/bin spk-test/target/chip/caramel spk-test/target/chip/lib
+          docker run --rm --platform linux/amd64 -v "$PWD/spk-test:/spk" debian:12-slim sh -euc '
+            cd /spk/target/chip
+            export LD_LIBRARY_PATH="$PWD/lib" LIBVA_DRIVERS_PATH="$PWD/lib/dri"
+
+            echo "--- every shipped library finds what it needs"
+            for lib in lib/*.so* lib/dri/*.so; do
+              if ldd "$lib" | grep "not found"; then
+                echo "::error::$lib misses a library"; exit 1
+              fi
+            done
+
+            echo "--- libva loads from the package (no chip here: the reason must be the device)"
+            OUT="$(CARAMEL_TRANSCODE_HW=1 ./caramel --video-chip || true)"
+            echo "$OUT"
+            echo "$OUT" | grep -q "VA-API: "
+            if echo "$OUT" | grep -q "could not be loaded"; then
+              echo "::error::libva did not load from the package"; exit 1
+            fi
+
+            echo "--- start script: static build without a chip, chip build with one"
+            export SYNOPKG_PKGDEST=/spk/target SYNOPKG_PKGVAR=/tmp/var
+            started() {
+              sh /spk/scripts/start-stop-status start
+              EXE="$(readlink "/proc/$(cat /tmp/var/caramel.pid)/exe")"
+              sh /spk/scripts/start-stop-status stop
+              echo "started: $EXE"
+            }
+            started; [ "$EXE" = /spk/target/bin/caramel ]
+            mkdir -p /dev/dri && : > /dev/dri/renderD128
+            started; [ "$EXE" = /spk/target/chip/caramel ]
+          '
 
       # Linux download (CAR-176): the bare binary and the license, plus its checksum.
       - name: Package Linux download

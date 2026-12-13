@@ -23,7 +23,8 @@ use kodecs_nvenc::sys::nvEncodeAPI::{
 use kodecs_nvenc::{Bitstream, Buffer, EncodePictureParams, Encoder, EncoderInitParams, Session};
 
 use crate::{
-    EncoderConfig, HwError, Packet, Yuv420, annexb, avcc_record, average_bitrate, check_planes,
+    ColorTags, EncoderConfig, HwError, Packet, Yuv420, annexb, avcc_record, average_bitrate,
+    check_planes,
 };
 
 /// Pictures between two IDRs. A segment opens its own encoder, whose first picture is an IDR,
@@ -64,6 +65,7 @@ impl NvencEncoder {
                 config.width, config.height
             )));
         }
+        let (colour_primaries, transfer_characteristics, colour_matrix) = vui_color(config.color)?;
         Encoder::load().map_err(|e| failed("driver", e))?;
         // cudarc panics when libcuda is missing: look for it first.
         if !cuda_driver_present() {
@@ -102,9 +104,9 @@ impl NvencEncoder {
             vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT::NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
             vui.videoFullRangeFlag = 0;
             vui.colourDescriptionPresentFlag = 1;
-            vui.colourPrimaries = primaries(config.color.primaries);
-            vui.transferCharacteristics = transfer(config.color.transfer);
-            vui.colourMatrix = matrix(config.color.matrix);
+            vui.colourPrimaries = colour_primaries;
+            vui.transferCharacteristics = transfer_characteristics;
+            vui.colourMatrix = colour_matrix;
         }
 
         let mut init = EncoderInitParams::new(NV_ENC_CODEC_H264_GUID, config.width, config.height);
@@ -234,57 +236,103 @@ fn cuda_driver_present() -> bool {
     })
 }
 
+/// The colour description to write, or why NVENC cannot write it. A tag with no NVENC value
+/// would have to be written as another one, and the film shown with wrong colours: the
+/// caller's software encoder, which writes any tag, takes that film instead.
+fn vui_color(
+    color: ColorTags,
+) -> Result<
+    (
+        NV_ENC_VUI_COLOR_PRIMARIES,
+        NV_ENC_VUI_TRANSFER_CHARACTERISTIC,
+        NV_ENC_VUI_MATRIX_COEFFS,
+    ),
+    HwError,
+> {
+    let unknown =
+        |what: &str, code: u8| HwError::InvalidConfig(format!("NVENC cannot tag {what} {code}"));
+    Ok((
+        primaries(color.primaries).ok_or_else(|| unknown("colour primaries", color.primaries))?,
+        transfer(color.transfer).ok_or_else(|| unknown("transfer", color.transfer))?,
+        matrix(color.matrix).ok_or_else(|| unknown("colour matrix", color.matrix))?,
+    ))
+}
+
 /// H.273 colour primaries → NVENC's VUI value (the same numbers, as an enum).
-fn primaries(code: u8) -> NV_ENC_VUI_COLOR_PRIMARIES {
-    match code {
+fn primaries(code: u8) -> Option<NV_ENC_VUI_COLOR_PRIMARIES> {
+    Some(match code {
+        1 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT709,
+        2 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_UNSPECIFIED,
         5 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT470BG,
         6 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_SMPTE170M,
         9 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT2020,
-        _ => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT709,
-    }
+        _ => return None,
+    })
 }
 
 /// H.273 transfer characteristics → NVENC's VUI value. The pictures are SDR (HDR is tone
-/// mapped before the encoder): the SDR curves keep their tag, anything else is BT.709.
-fn transfer(code: u8) -> NV_ENC_VUI_TRANSFER_CHARACTERISTIC {
-    match code {
+/// mapped before the encoder), so only the SDR curves are known here.
+fn transfer(code: u8) -> Option<NV_ENC_VUI_TRANSFER_CHARACTERISTIC> {
+    Some(match code {
+        1 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709,
+        2 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_UNSPECIFIED,
         6 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE170M,
         14 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT2020_10,
         15 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT2020_12,
-        _ => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709,
-    }
+        _ => return None,
+    })
 }
 
 /// H.273 matrix coefficients → NVENC's VUI value.
-fn matrix(code: u8) -> NV_ENC_VUI_MATRIX_COEFFS {
-    match code {
+fn matrix(code: u8) -> Option<NV_ENC_VUI_MATRIX_COEFFS> {
+    Some(match code {
+        1 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT709,
+        2 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_UNSPECIFIED,
         5 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT470BG,
         6 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_SMPTE170M,
         9 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL,
-        _ => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT709,
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ColorTags;
 
     #[test]
     fn colour_tags_keep_their_h273_meaning() {
-        assert_eq!(primaries(1) as u32, 1);
-        assert_eq!(primaries(5) as u32, 5);
-        assert_eq!(primaries(6) as u32, 6);
-        assert_eq!(primaries(2) as u32, 1, "unspecified is written as BT.709");
-        assert_eq!(matrix(1) as u32, 1);
-        assert_eq!(matrix(5) as u32, 5);
-        assert_eq!(matrix(6) as u32, 6);
-        // SDR video in BT.2020 keeps its tags: the samples are not converted.
-        assert_eq!(primaries(9) as u32, 9);
-        assert_eq!(matrix(9) as u32, 9);
-        assert_eq!(transfer(14) as u32, 14);
-        assert_eq!(transfer(1) as u32, 1);
-        assert_eq!(transfer(16) as u32, 1, "HDR curves never reach the encoder");
+        for code in [1, 2, 5, 6, 9] {
+            assert_eq!(primaries(code).map(|v| v as u32), Some(u32::from(code)));
+            assert_eq!(matrix(code).map(|v| v as u32), Some(u32::from(code)));
+        }
+        for code in [1, 2, 6, 14, 15] {
+            assert_eq!(transfer(code).map(|v| v as u32), Some(u32::from(code)));
+        }
+    }
+
+    /// A tag NVENC has no value for is refused, so the software encoder takes the film.
+    #[test]
+    fn unknown_colour_tags_are_left_to_the_software_encoder() {
+        let tags = |primaries, transfer, matrix| ColorTags {
+            primaries,
+            transfer,
+            matrix,
+        };
+        assert!(vui_color(tags(1, 1, 1)).is_ok());
+        for refused in [tags(7, 1, 1), tags(1, 13, 1), tags(1, 16, 1), tags(1, 1, 7)] {
+            assert!(matches!(vui_color(refused), Err(HwError::InvalidConfig(_))));
+            let config = EncoderConfig {
+                width: 640,
+                height: 360,
+                fps_num: 25,
+                fps_den: 1,
+                color: refused,
+            };
+            assert!(matches!(
+                NvencEncoder::new(config),
+                Err(HwError::InvalidConfig(_))
+            ));
+        }
     }
 
     /// On a machine with an NVIDIA chip and its driver this encodes for real; anywhere else
