@@ -320,9 +320,11 @@ impl VtEncoder {
 
 impl Drop for VtEncoder {
     fn drop(&mut self) {
-        // SAFETY: after `invalidate` the session calls no more callbacks, so the refcon's
-        // strong count can be taken back.
+        // SAFETY: `complete_frames` returns once every pending picture has gone through the
+        // callback, and after `invalidate` the session calls no more callbacks, so the
+        // refcon's strong count can be taken back.
         unsafe {
+            let _ = self.session.complete_frames(kCMTimeInvalid);
             self.session.invalidate();
             drop(Arc::from_raw(self.shared_ptr));
         }
