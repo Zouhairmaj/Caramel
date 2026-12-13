@@ -131,7 +131,13 @@ describe('graph', () => {
     expect(csv[0]).toBe('time,buffer_ahead_s,prep_speed_x,bitrate_mbps,segment,event');
     expect(csv).toHaveLength(5);
     expect(csv[3].endsWith(',2,"Segment 2 asked again, ""slow"""')).toBe(true);
-    const report = graphReport(stream(), samples, events);
+    const report = graphReport(stream(), samples, events, {
+      version: '0.5.0-beta.5',
+      os: 'linux',
+      arch: 'aarch64',
+      otherStreams: 1,
+    });
+    expect(report).toContain('Server: Caramel 0.5.0-beta.5 on linux aarch64, 1 other stream playing now');
     expect(report.split('\n')[0]).toBe('Caramel stream report: Project Hail Mary');
     expect(report).toContain('Wholphin 1.1.2 (Android TV, detected), Local network');
     expect(report).toContain('time,buffer_ahead_s');

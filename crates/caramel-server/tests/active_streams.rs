@@ -213,7 +213,7 @@ async fn admin_sees_a_jellyfin_stream_reads_its_log_and_stops_it() {
         .map(|e| e["text"].as_str().unwrap())
         .collect();
     assert!(texts.iter().any(|t| t.contains("Wholphin")), "{texts:?}");
-    let (status, _) = send(
+    let (status, body) = send(
         &app,
         api(
             Method::GET,
@@ -224,6 +224,9 @@ async fn admin_sees_a_jellyfin_stream_reads_its_log_and_stops_it() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    let graph: Value = serde_json::from_slice(&body).unwrap();
+    assert!(!graph["samples"].as_array().unwrap().is_empty(), "{graph}");
+    assert_eq!(graph["server"]["otherStreams"], 0);
 
     // Only an admin can stop it.
     let stop = |token: &str| {

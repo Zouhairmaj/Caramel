@@ -58,6 +58,9 @@ const BITRATE_WINDOW: Duration = Duration::from_secs(20);
 /// Under this many seconds ahead, the player is about to stop and buffer.
 const LOW_BUFFER_SECS: f64 = 10.0;
 
+/// Longest stop message kept, in characters.
+pub const MAX_STOP_MESSAGE_CHARS: usize = 280;
+
 /// File holding the « streams at once, per account » limit (0 = no limit).
 const LIMIT_FILENAME: &str = "stream_limit";
 
@@ -515,7 +518,7 @@ struct Stream {
     /// `(time, total bytes)` points for the bitrate.
     byte_marks: VecDeque<(Instant, u64)>,
     events: VecDeque<StreamEvent>,
-    samples: Vec<StreamSample>,
+    samples: VecDeque<StreamSample>,
     last_sample: Option<Instant>,
     low_buffer: bool,
     slow_preparation: bool,
@@ -553,7 +556,7 @@ impl Stream {
             bytes: Arc::new(AtomicU64::new(0)),
             byte_marks: VecDeque::new(),
             events: VecDeque::new(),
-            samples: Vec::new(),
+            samples: VecDeque::new(),
             last_sample: None,
             low_buffer: false,
             slow_preparation: false,
@@ -657,9 +660,9 @@ impl Stream {
         let buffer = self.buffer_ahead(now).map(|(secs, _)| secs);
         let speed = self.preparation_speed(now);
         if self.samples.len() >= MAX_SAMPLES {
-            self.samples.remove(0);
+            self.samples.pop_front();
         }
-        self.samples.push(StreamSample {
+        self.samples.push_back(StreamSample {
             at: Utc::now(),
             position_secs: self.position_now(now),
             buffer_ahead_secs: buffer,
@@ -948,7 +951,7 @@ impl ActiveStreams {
         };
         let stream = inner.streams.remove(i);
         let message = message
-            .map(|m| clip(m.trim(), 300))
+            .map(|m| clip(m.trim(), MAX_STOP_MESSAGE_CHARS))
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| "The server's owner stopped this stream.".to_owned());
         inner.blocked.push(Blocked {
@@ -996,7 +999,10 @@ impl ActiveStreams {
         Self::prune(&mut inner, now);
         let stream = inner.streams.iter_mut().find(|s| s.id == stream_id)?;
         stream.tick(now);
-        Some((StreamSnapshot::of(stream, now), stream.samples.clone()))
+        Some((
+            StreamSnapshot::of(stream, now),
+            stream.samples.iter().copied().collect(),
+        ))
     }
 
     /// A refusal waiting for this viewer, if their stream was stopped.

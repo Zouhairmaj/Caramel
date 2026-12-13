@@ -17,9 +17,6 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::streams::{StreamEvent, StreamNote, StreamSample, StreamSnapshot};
 
-/// Longest stop message kept, in characters.
-const MAX_STOP_MESSAGE: usize = 280;
-
 /// A stream with what the page shows about its film.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +96,18 @@ pub struct GraphDto {
     pub samples: Vec<StreamSample>,
     /// Events, so a copied table can say what happened at each point.
     pub events: Vec<StreamEvent>,
+    pub server: ServerDto,
+}
+
+/// The server line of the copied report.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerDto {
+    pub version: &'static str,
+    pub os: &'static str,
+    pub arch: &'static str,
+    /// Other films playing now.
+    pub other_streams: usize,
 }
 
 /// `GET /api/v1/streams/{id}/graph` (admin): the measures of the whole session.
@@ -109,10 +118,17 @@ pub async fn graph(
 ) -> ApiResult<Json<GraphDto>> {
     let (snapshot, samples) = state.streams.samples(id).ok_or_else(gone)?;
     let events = state.streams.events(id).unwrap_or_default();
+    let server = ServerDto {
+        version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        other_streams: state.streams.snapshot().len().saturating_sub(1),
+    };
     Ok(Json(GraphDto {
         stream: describe(&state, snapshot).await?,
         samples,
         events,
+        server,
     }))
 }
 
@@ -131,10 +147,8 @@ pub async fn stop(
     Path(id): Path<Uuid>,
     body: Option<Json<StopRequest>>,
 ) -> ApiResult<StatusCode> {
-    let message = body
-        .and_then(|Json(b)| b.message)
-        .map(|m| m.trim().chars().take(MAX_STOP_MESSAGE).collect::<String>())
-        .filter(|m| !m.is_empty());
+    // Trimmed and cut to `MAX_STOP_MESSAGE_CHARS` by `ActiveStreams::stop`.
+    let message = body.and_then(|Json(b)| b.message);
     if !state.streams.stop(id, message) {
         return Err(gone());
     }

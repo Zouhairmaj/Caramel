@@ -462,10 +462,19 @@ export interface StreamLogs {
   events: StreamEvent[];
 }
 
+export interface StreamServer {
+  version: string;
+  os: string;
+  arch: string;
+  /** Other films playing now. */
+  otherStreams: number;
+}
+
 export interface StreamGraph {
   stream: ActiveStream;
   samples: StreamSample[];
   events: StreamEvent[];
+  server: StreamServer;
 }
 
 export interface StreamHeartbeat {

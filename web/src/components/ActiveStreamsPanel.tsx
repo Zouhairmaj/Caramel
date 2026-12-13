@@ -855,7 +855,13 @@ function GraphModal({
     () => (demo ? demo.data.demoEvents(demo.kind) : (query.data?.events ?? [])),
     [demo, query.data],
   );
-  const report = useMemo(() => graphReport(shown, samples, events), [shown, samples, events]);
+  const server = demo
+    ? { version: '0.5.0-beta.5', os: 'linux', arch: 'aarch64', otherStreams: 2 }
+    : query.data?.server;
+  const report = useMemo(
+    () => graphReport(shown, samples, events, server),
+    [shown, samples, events, server],
+  );
   const summary = graphSummary(samples);
   const [copied, copy] = useCopied();
   const lines = report.split('\n');

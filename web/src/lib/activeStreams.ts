@@ -2,7 +2,7 @@
  * Plain helpers of Settings › Active Streams (`CAR-114`): the words and numbers each card,
  * the log and the graph show, and the text « Copy » puts on the clipboard.
  */
-import type { ActiveStream, StreamEvent, StreamNetwork, StreamSample } from '@/api/types';
+import type { ActiveStream, StreamEvent, StreamNetwork, StreamSample, StreamServer } from '@/api/types';
 
 /** Buffer below this many seconds is shown in red: the player is about to stop. */
 export const LOW_BUFFER_SECS = 10;
@@ -244,7 +244,12 @@ export function graphCsv(samples: StreamSample[], events: StreamEvent[]): string
 }
 
 /** What « Copy » puts on the clipboard: a short header for an AI chat, then the table. */
-export function graphReport(stream: ActiveStream, samples: StreamSample[], events: StreamEvent[]): string {
+export function graphReport(
+  stream: ActiveStream,
+  samples: StreamSample[],
+  events: StreamEvent[],
+  server?: StreamServer,
+): string {
   const delivery = deliveryText(stream);
   const video = videoLine(stream);
   const audio = audioLine(stream);
@@ -256,6 +261,11 @@ export function graphReport(stream: ActiveStream, samples: StreamSample[], event
     `Caramel stream report: ${stream.title}${stream.subtitle ? ` ${stream.subtitle}` : ''}`,
     `Viewer: ${stream.userName}, ${deviceName(stream)}, ${playerLabel(stream)}${os}, ${networkLabel(stream.network)}`,
     `Delivery: ${delivery.title}, video ${video.value} (${video.label}), audio ${audio.value} (${audio.label})`,
+    ...(server
+      ? [
+          `Server: Caramel ${server.version} on ${server.os} ${server.arch}, ${server.otherStreams} other stream${server.otherStreams === 1 ? '' : 's'} playing now`,
+        ]
+      : []),
     `Session ${timeOfDay(first, true)} → ${timeOfDay(last, true)}, one row every ${SAMPLE_SECONDS} s at most, ${summary.points} rows`,
     'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback)',
     graphCsv(samples, events),
