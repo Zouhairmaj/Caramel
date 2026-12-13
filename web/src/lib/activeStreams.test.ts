@@ -4,6 +4,7 @@ import {
   advice,
   audioLine,
   bufferState,
+  convertingNow,
   clock,
   duration,
   eventsBySample,
@@ -11,6 +12,7 @@ import {
   graphCsv,
   graphReport,
   graphSummary,
+  sendSummary,
   osLabel,
   videoLine,
 } from './activeStreams';
@@ -93,6 +95,14 @@ describe('active streams text', () => {
     expect(bufferState(130)).toBe('ok');
   });
 
+  it('counts a paused stream as converting nothing', () => {
+    const converting = stream();
+    expect(convertingNow([converting, stream({ paused: true })])).toBe(1);
+    expect(
+      convertingNow([stream({ delivery: { ...converting.delivery, audioConvertedTo: null, nightMode: false } })]),
+    ).toBe(0);
+  });
+
   it('gives advice only to a stream that falls behind, with when the buffer runs out', () => {
     expect(advice(stream())).toContain('Audio conversion is slower than the movie');
     expect(advice(stream())).toContain('in about 30 s');
@@ -118,8 +128,11 @@ describe('graph', () => {
   ];
 
   it('sums the time below 1× and counts the stops', () => {
-    expect(graphSummary(samples)).toEqual({ lowestBuffer: 0, secondsBelowOne: 10, stopsToBuffer: 2, points: 4 });
-    expect(graphSummary([])).toEqual({ lowestBuffer: null, secondsBelowOne: 0, stopsToBuffer: 0, points: 0 });
+    expect(graphSummary(samples)).toMatchObject({ lowestBuffer: 0, secondsBelowOne: 10, stopsToBuffer: 2, points: 4 });
+    // 8 s at the lowest without a stop is a normal web player start, not a problem.
+    expect(graphSummary(samples).alarming).toBe(true);
+    expect(graphSummary([sample('2026-12-13T19:09:05Z', 12.7, 4.5), sample('2026-12-13T19:09:10Z', 8, 4.6)]).alarming).toBe(false);
+    expect(graphSummary([])).toEqual({ lowestBuffer: null, secondsBelowOne: 0, stopsToBuffer: 0, points: 0, alarming: false });
   });
 
   it('puts each event on the next point', () => {
@@ -143,3 +156,45 @@ describe('graph', () => {
     expect(report).toContain('time,buffer_ahead_s');
   });
 });
+
+describe('graph in direct play', () => {
+  const direct = stream({
+    client: { app: 'Infuse-Direct', version: '8.5.12', device: 'Apple TV', os: 'tvOS', osSource: 'detected' },
+    delivery: { mode: 'direct', videoConvertedTo: null, dolbyVision: 'Dolby Vision 8.1', audioConvertedTo: null, nightMode: false, dtsCore: false, audioTrack: null },
+    bufferAheadSecs: null,
+    bufferSource: null,
+    preparationSpeed: null,
+    bitrateMbps: 125,
+    fallingBehind: false,
+    problems: 0,
+  });
+  const sent = (at: string, mbps: number): StreamSample => ({
+    at,
+    positionSecs: null,
+    bufferAheadSecs: null,
+    preparationSpeed: null,
+    bitrateMbps: mbps,
+    segment: null,
+  });
+  const samples = [
+    sent('2026-12-13T19:04:58Z', 0),
+    sent('2026-12-13T19:05:03Z', 148.1),
+    sent('2026-12-13T19:05:08Z', 100),
+    sent('2026-12-13T19:05:13Z', 20),
+    // Paused, or Infuse waiting with enough read ahead: nothing sent, not a slow link.
+    sent('2026-12-13T19:05:18Z', 0),
+  ];
+
+  it('sums up what was sent, leaving out the points that sent nothing', () => {
+    expect(sendSummary(samples)).toEqual({ averageMbps: 268.1 / 3, peakMbps: 148.1, lowestMbps: 20 });
+    expect(sendSummary([sent('2026-12-13T19:04:58Z', 0)])).toEqual({ averageMbps: null, peakMbps: null, lowestMbps: null });
+  });
+
+  it('tells an AI why buffer and speed are empty', () => {
+    const report = graphReport(direct, samples, []);
+    expect(report).toContain('Direct play: Infuse-Direct reads the file and keeps its own buffer');
+    expect(report).toContain('bitrate_mbps: megabits per second sent, over the last 20 s');
+    expect(report).not.toContain('prep_speed_x: film seconds prepared per second');
+  });
+});
+

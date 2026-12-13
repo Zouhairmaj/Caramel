@@ -213,7 +213,10 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then brew install ffmpeg; else choco install ffmpeg -y --no-progress; fi
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Normally 10-12 min with the build. A test that hangs (a video chip that never answers, CAR-323)
+      # fails here instead of holding the job for an hour.
       - name: Test
+        timeout-minutes: 30
         run: cargo test --workspace --no-fail-fast
       # Media Foundation is missing on the "N" editions of Windows: a caramel.exe that imports
       # mfplat.dll would not start there. The video chip backend loads it at run time instead
