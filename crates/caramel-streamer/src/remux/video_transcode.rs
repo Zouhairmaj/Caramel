@@ -1594,7 +1594,9 @@ mod tests {
         let stuck = caramel_hwcodec::HwError::NoAnswer(std::time::Duration::from_secs(15));
         assert!(is_video_chip_error(&video_chip_error(&stuck)));
         assert!(!is_video_chip_error(&encode_error("bad picture")));
-        assert!(!is_video_chip_error(&CaramelError::Internal(CANCELLED.into())));
+        assert!(!is_video_chip_error(&CaramelError::Internal(
+            CANCELLED.into()
+        )));
     }
 
     #[test]
