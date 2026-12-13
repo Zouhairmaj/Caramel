@@ -5,6 +5,19 @@ name: CodeQL
 on:
   pull_request:
     branches: [alpha]
+    # A PR that only changes documentation (Markdown anywhere, docs/, release notes,
+    # licenses, images) has nothing to scan: the workflow does not start at all. Any
+    # other file in the PR (code, workflow, config) runs the full scan. CodeQL is not a
+    # required check, so a skipped run does not hold the PR. Pushes to alpha, the
+    # weekly run and manual runs still scan everything.
+    paths-ignore:
+      - "**/*.md"
+      - "**/LICENSE*"
+      - "docs/**"
+      - "release-notes/**"
+      - "**/*.png"
+      - "**/*.jpg"
+      - "**/*.webp"
   push:
     branches: [alpha]
   schedule:
