@@ -146,7 +146,7 @@ The installer is also attached to each [GitHub release](https://github.com/Zouha
 
 ### 🐳 Docker (beta)
 
-`ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. The image holds only the static `caramel` binary, a CA bundle and an empty `/tmp` (no base distribution). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
+`ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. On arm64 the image holds only the static `caramel` binary, a CA bundle and an empty `/tmp` (no base distribution); on x86-64 it adds a small Debian with the Intel video chip drivers (53 MB to download). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
 
 ```bash
 docker run -d --name caramel --restart unless-stopped \

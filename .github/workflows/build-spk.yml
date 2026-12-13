@@ -312,7 +312,7 @@ jobs:
             "$(ls "$RUNNER_TEMP"/linux/caramel-*-linux-arm64/caramel)"
       - name: Buildx builder (multi-platform)
         run: docker buildx create --use --name caramel --driver docker-container
-      - name: Test the amd64 image (starts, answers, can load the video chip libraries)
+      - name: Test the amd64 image (starts, answers, holds the video chip libraries)
         run: |
           docker buildx build --load --platform linux/amd64 -t caramel:test "$RUNNER_TEMP/docker"
           docker image ls caramel:test

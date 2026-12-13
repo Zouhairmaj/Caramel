@@ -150,7 +150,7 @@ function DockerPage() {
           "      - CARAMEL_TRANSCODE_HW=1",
           "    devices:                      # Intel",
           "      - /dev/dri/renderD128:/dev/dri/renderD128",
-          "    gpus: all                     # NVIDIA, instead of devices",
+          "    gpus: all                     # NVIDIA, instead of devices (Compose 2.30 or newer)",
         ]}
       />
       <CodeBlock label="Check what Caramel found" lines={["docker exec caramel caramel --video-chip"]} />
