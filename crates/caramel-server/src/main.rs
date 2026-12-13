@@ -45,6 +45,13 @@ fn main() {
         return;
     }
 
+    if cli.video_chip {
+        let report = caramel_streamer::remux::video_transcode::video_chip_report();
+        print!("{}", caramel_server::cli::format_video_chip(&report));
+        // 0 when a chip was found, 3 when not: scripts can tell without reading the text.
+        std::process::exit(if report.backend.is_some() { 0 } else { 3 });
+    }
+
     // Opened as Caramel.app (Finder, login item) or as the installed Windows app (Start
     // menu, sign-in): menu bar / notification area mode, per-user folders.
     let app_bundle = current_app_bundle_defaults().or_else(current_windows_app_defaults);

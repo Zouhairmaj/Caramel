@@ -3,7 +3,7 @@
 #
 # macOS: installs Caramel.app (Apple Silicon + Intel) into /Applications (or
 # ~/Applications without write access) and starts it in the menu bar.
-# Linux (x86_64, arm64): installs the static `caramel` binary and a systemd service:
+# Linux (x86_64 with glibc 2.28+, arm64): installs the `caramel` binary and a systemd service:
 #   as root (sudo): /usr/local/bin/caramel, data in /var/lib/caramel, system service run
 #                   by the user who called sudo (else a `caramel` system user)
 #   as a user:      ~/.local/bin/caramel, data in ~/.local/share/caramel, user service
@@ -155,6 +155,30 @@ write_unit() {
   } >"$1"
 }
 
+# The x86_64 build is linked to glibc (2.28 or newer) so that it can load the system's video
+# chip drivers; the arm64 build is static and runs anywhere. Stops with what to do instead on
+# a system the binary cannot start on; a system that does not say what it has is let through.
+require_glibc() {
+  GLIBC="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')"
+  if [ -z "$GLIBC" ]; then
+    for loader in /lib/ld-musl-*.so.1; do
+      if [ -e "$loader" ]; then
+        fail "This system uses musl (Alpine?), and Caramel for x86_64 Linux needs glibc. Use the Docker image: https://caramel.video/docs/install/docker"
+      fi
+    done
+    return 0
+  fi
+  MAJOR="${GLIBC%%.*}"
+  MINOR="${GLIBC#*.}"
+  MINOR="${MINOR%%.*}"
+  case "$MAJOR$MINOR" in
+    *[!0-9]* | "") return 0 ;;
+  esac
+  if [ "$MAJOR" -lt 2 ] || { [ "$MAJOR" -eq 2 ] && [ "$MINOR" -lt 28 ]; }; then
+    fail "Caramel for x86_64 Linux needs glibc 2.28 or newer (this system has $GLIBC). Use the Docker image: https://caramel.video/docs/install/docker"
+  fi
+}
+
 install_linux() {
   command -v curl >/dev/null 2>&1 || fail "curl is required."
   command -v tar >/dev/null 2>&1 || fail "tar is required."
@@ -163,6 +187,9 @@ install_linux() {
     aarch64 | arm64) ARCH="arm64" ;;
     *) fail "Caramel for Linux runs on x86_64 and 64-bit ARM (arm64), not on $(uname -m)." ;;
   esac
+  if [ "$ARCH" = "x86_64" ]; then
+    require_glibc
+  fi
   SUFFIX="-linux-$ARCH.tar.gz"
 
   TMP="$(mktemp -d "${TMPDIR:-/tmp}/caramel-install.XXXXXX")"

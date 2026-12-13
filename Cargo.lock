@@ -515,6 +515,10 @@ dependencies = [
 name = "caramel-hwcodec"
 version = "0.5.0-beta.4"
 dependencies = [
+ "cudarc",
+ "kodecs-nvenc",
+ "kodecs-vaapi",
+ "libloading",
  "objc2-core-foundation",
  "objc2-core-media",
  "objc2-core-video",
@@ -1089,6 +1093,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f"
 dependencies = [
  "cmov",
+]
+
+[[package]]
+name = "cudarc"
+version = "0.19.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7359bf1de037ddada72729c3acec9b040f3468400c6e9e740b01ba0cd2e89562"
+dependencies = [
+ "libloading",
 ]
 
 [[package]]
@@ -2403,6 +2416,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "kodecs-h264"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "098cd0f919a65a073879b04c37cb7393fdc7f226e4799a3e43ffdbfc3f42a64c"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kodecs-h265"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f3eb8447e26b6207ad94bc2afac2f093297a3cd8dfeeab5406f091b8076f7da"
+dependencies = [
+ "kodecs-h264",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kodecs-nvenc"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b14140df1c7f0cac976e66997e7314f29e528b2b5fba64deb511776f1bf508dd"
+dependencies = [
+ "cudarc",
+ "libloading",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kodecs-vaapi"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61c547b8be4e624cce265d824b501ecb597c9504c4147d2d24146a26d490a909"
+dependencies = [
+ "anyhow",
+ "bitflags",
+ "kodecs-h264",
+ "kodecs-h265",
+ "libloading",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2442,6 +2500,16 @@ checksum = "a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2"
 dependencies = [
  "arbitrary",
  "cc",
+]
+
+[[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link",
 ]
 
 [[package]]

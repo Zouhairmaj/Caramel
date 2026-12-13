@@ -164,7 +164,7 @@ export const FAQ: { question: string; answer: string }[] = [
   {
     question: "Does Caramel transcode video?",
     answer:
-      "Only when it has to. When a browser or a Jellyfin app can't read the video, Caramel converts it to H.264: up to 720p on a PC and 480p on an ARM NAS, in software. On a Mac the video chip encodes, and films up to 1080p stay in 1080p.",
+      "Only when it has to. When a browser or a Jellyfin app can't read the video, Caramel converts it to H.264: up to 720p on a PC and 480p on an ARM NAS, in software. On a Mac the video chip encodes, and films up to 1080p stay in 1080p. On Linux and Docker, an NVIDIA, Intel or AMD chip can do the same as an experiment you turn on.",
   },
   {
     question: "Can I watch away from home?",
