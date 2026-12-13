@@ -12,6 +12,7 @@
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use std::fmt::Write as _;
 
+use crate::remux::audio_transcode::MAX_CODEC_DELAY_NS;
 use crate::remux::av1_vp9::{av1_codec_string, is_valid_av1c, is_valid_vpcc, vp9_codec_string};
 use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvTrack};
 
@@ -85,10 +86,6 @@ pub struct Fmp4TrackConfig {
     /// Opus, whose `dOps` pre-skip says it instead.
     pub priming_ticks: u32,
 }
-
-/// Longest encoder priming taken from a file (80 ms, as for converted audio); real encoders
-/// prime with 5 to 45 ms.
-const MAX_PRIMING_NS: u64 = 80_000_000;
 
 impl Fmp4TrackConfig {
     /// Builds an [`Fmp4TrackConfig`] from a parsed [`MkvTrack`].
@@ -643,7 +640,7 @@ fn priming_ticks(track: &MkvTrack, timescale: u32) -> u32 {
         return 0;
     }
     // Rounded to the nearest tick: Matroska stores 256 samples at 48 kHz as 5,333,333 ns.
-    let ns = u128::from(track.codec_delay_ns.min(MAX_PRIMING_NS));
+    let ns = u128::from(track.codec_delay_ns.min(MAX_CODEC_DELAY_NS));
     let ticks = (ns * u128::from(timescale) + 500_000_000) / 1_000_000_000;
     u32::try_from(ticks).unwrap_or(0)
 }
@@ -688,7 +685,7 @@ fn write_trak_box(
         buf.extend_from_slice(&h_fp.to_be_bytes());
     });
 
-    if track.kind == TrackKind::Audio && track.priming_ticks > 0 {
+    if track.priming_ticks > 0 {
         // One edit that starts after the priming samples. A duration of 0 in a fragmented
         // file means "every fragment" (ISO/IEC 14496-12, 8.6.6.3).
         write_box(&mut trak_body, *b"edts", |buf| {

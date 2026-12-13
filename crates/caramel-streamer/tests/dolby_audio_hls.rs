@@ -584,44 +584,61 @@ fn mkv_aac_51_converted_to_flac_stays_in_sync_across_every_join() {
     );
 }
 
-/// E-AC-3 sent as is keeps the encoder's 256 priming samples in front of the sound. The init
-/// segment's edit list skips them, as Matroska's `CodecDelay` asks, or the sound would play
-/// 5 ms late against the picture (CAR-293).
+/// AC-3, E-AC-3 and AAC sent as is keep the encoder's priming samples (256, 256 and 1024) in
+/// front of the sound. The init segment's edit list skips them, as Matroska's `CodecDelay`
+/// asks, or the sound would play 5 ms (21 ms for AAC) late against the picture (CAR-293).
 #[test]
-fn mkv_eac3_sent_as_is_skips_the_encoder_priming_with_an_edit_list() {
-    let dir = tempdir().unwrap();
-    let mkv = dir.path().join("eac3.mkv");
-    generate_dolby_mkv(&mkv, "eac3", "640k", 6);
-    let session = HlsSession::open_with_options(
-        &mkv,
-        HlsOptions {
-            target_segment_duration_secs: 2.0,
-            ..HlsOptions::default()
-        },
-    )
-    .unwrap();
-    assert!(!session.converts_audio_to_opus());
-    let init = session.generate_init_segment().unwrap();
-    let elst = init
-        .windows(4)
-        .position(|w| w == b"elst")
-        .expect("the init segment has an edit list");
-    // version + flags, entry_count, segment_duration, then media_time.
-    let media_time = &init[elst + 16..elst + 20];
-    assert_eq!(i32::from_be_bytes(media_time.try_into().unwrap()), 256);
+fn mkv_audio_sent_as_is_skips_the_encoder_priming_with_an_edit_list() {
+    for (codec, bitrate, priming) in [
+        ("eac3", "640k", 256),
+        ("ac3", "640k", 256),
+        ("aac", "384k", 1024),
+    ] {
+        let dir = tempdir().unwrap();
+        let mkv = dir.path().join(format!("{codec}.mkv"));
+        generate_dolby_mkv(&mkv, codec, bitrate, 4);
+        let session = HlsSession::open_with_options(
+            &mkv,
+            HlsOptions {
+                target_segment_duration_secs: 2.0,
+                ..HlsOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!session.converts_audio_to_opus(), "{codec}");
+        let init = session.generate_init_segment().unwrap();
+        let elst = init
+            .windows(4)
+            .position(|w| w == b"elst")
+            .unwrap_or_else(|| panic!("{codec}: the init segment has no edit list"));
+        // version + flags, entry_count, segment_duration, then media_time.
+        let media_time = &init[elst + 16..elst + 20];
+        assert_eq!(
+            i32::from_be_bytes(media_time.try_into().unwrap()),
+            priming,
+            "{codec}"
+        );
 
-    // FFmpeg reads the edit list: the stream starts 256 samples before 0, so the first
-    // sample of real sound plays at 0, in step with the picture. (Its command-line decode
-    // keeps the priming samples whatever the container says, so a decode cannot show it.)
-    let out = dir.path().join("joined.mp4");
-    write_joined_stream(&session, &out);
-    let stream = audio_stream(&out);
-    assert_eq!(stream["codec_name"], "eac3");
-    let start: f64 = stream["start_time"].as_str().unwrap().parse().unwrap();
-    assert!(
-        (start + 256.0 / 48_000.0).abs() < 1e-5,
-        "the E-AC-3 stream starts at {start} s"
-    );
+        // FFmpeg reads the edit list. For Dolby the stream starts the priming before 0, so
+        // the first sample of real sound plays at 0, in step with the picture. For AAC it
+        // treats the edit as gapless priming, drops it while decoding and starts at 0, as for
+        // its own MKV → MP4 remux. (Its command-line decode of Dolby keeps the priming
+        // samples whatever the container says, so a decode cannot show it.)
+        let out = dir.path().join("joined.mp4");
+        write_joined_stream(&session, &out);
+        let stream = audio_stream(&out);
+        assert_eq!(stream["codec_name"], codec);
+        let start: f64 = stream["start_time"].as_str().unwrap().parse().unwrap();
+        let expected = if codec == "aac" {
+            0.0
+        } else {
+            -f64::from(priming) / 48_000.0
+        };
+        assert!(
+            (start - expected).abs() < 1e-5,
+            "the {codec} stream starts at {start} s"
+        );
+    }
 }
 
 #[test]

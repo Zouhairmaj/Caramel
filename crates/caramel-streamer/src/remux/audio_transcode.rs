@@ -62,7 +62,7 @@ pub const READ_MARGIN_MS: u64 = 100;
 /// Longest `CodecDelay` taken from a file (80 ms); real encoders prime with 5 to 45 ms. The
 /// delay moves the audio earlier, so a segment needs that much audio past its end: it must stay
 /// under [`READ_MARGIN_MS`].
-const MAX_CODEC_DELAY_NS: u64 = 80_000_000;
+pub(crate) const MAX_CODEC_DELAY_NS: u64 = 80_000_000;
 /// Encoder complexity: 8 to 10 are within noise of each other; 5 saves CPU on small NAS CPUs.
 const OPUS_COMPLEXITY: i32 = 5;
 /// FLAC compression level for on-the-fly streaming (fast on NAS ARM CPUs, solid lossless ratio).
