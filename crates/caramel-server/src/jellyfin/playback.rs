@@ -770,19 +770,37 @@ pub async fn playback_info(
 
 /// The largest picture the fallback conversion can make of `track` (`?video=h264`), with the
 /// server's size budget (`routes::hls::video_transcode_target`): as tall as the source, at most
-/// the budget, and as wide as the budget's 16:9 box. Caramel does not store the sample aspect
-/// ratio the encoder uses (a DVD's 720 pixels come out 1024 wide), so the width is the bound,
-/// not a guess: an app limited below it keeps the original file.
+/// the budget, and as wide as the budget's 16:9 box. The budget is the video chip's taller box
+/// (`CAR-171`) when the chip encodes and the source is 1080p or less. Caramel does not store the
+/// sample aspect ratio the encoder uses (a DVD's 720 pixels come out 1024 wide), so the width is
+/// the bound, not a guess: an app limited below it keeps the original file.
 fn h264_output_size(track: &caramel_core::MediaTrack) -> (u32, u32) {
-    let max_height = crate::routes::hls::video_transcode_target().max_height;
+    let source_height = track.height.and_then(|h| u32::try_from(h).ok());
+    let target = crate::routes::hls::video_transcode_target();
+    // Only asked when the chip box applies: the first call opens a test session on the chip.
+    let hardware_box = target
+        .hardware_max_height
+        .filter(|_| source_height.is_none_or(|h| h <= HARDWARE_FULL_SIZE_SOURCE))
+        .filter(|_| caramel_streamer::remux::video_transcode::hardware_encoder_available());
+    output_bound(source_height, target.max_height, hardware_box)
+}
+
+/// Tallest source (coded height, so 1080p counts as 1088) that gets the chip's box, as in
+/// `video_transcode::box_height`.
+const HARDWARE_FULL_SIZE_SOURCE: u32 = 1088;
+
+/// [`h264_output_size`] once the encoder is known: `hardware_box` is the chip's box height when
+/// it encodes this source. An unknown source height takes the whole box.
+fn output_bound(
+    source_height: Option<u32>,
+    max_height: u32,
+    hardware_box: Option<u32>,
+) -> (u32, u32) {
+    let box_height = hardware_box.map_or(max_height, |h| h.max(max_height));
     // Rounded up to even sizes, so the bound is never below what the encoder makes.
     let even_up = |v: u32| v.div_ceil(2).max(1) * 2;
-    let source_height = track
-        .height
-        .and_then(|h| u32::try_from(h).ok())
-        .unwrap_or(max_height);
-    let height = even_up(source_height.min(max_height));
-    let width = even_up(max_height.saturating_mul(16).div_ceil(9));
+    let height = even_up(source_height.unwrap_or(box_height).min(box_height));
+    let width = even_up(box_height.saturating_mul(16).div_ceil(9));
     (width, height)
 }
 
@@ -1013,6 +1031,27 @@ mod hls_query_tests {
         );
         assert!(width >= real_width, "{width} < {real_width}");
         assert_eq!(height, real_height);
+    }
+
+    #[test]
+    fn the_h264_output_bound_follows_the_video_chip_box() {
+        use caramel_streamer::remux::video_transcode::{SourcePicture, output_size};
+        let hevc_1080 = SourcePicture {
+            width: 1920,
+            height: 1080,
+            bit_depth: 10,
+            sar: (1, 1),
+            interlaced: false,
+        };
+        // The chip encodes a 1080p source in its 1080 box: the bound must cover it.
+        assert_eq!(output_bound(Some(1080), 720, Some(1080)), (1920, 1080));
+        assert_eq!(output_size(&hevc_1080, 1080), (1920, 1080));
+        // Software encoding keeps the 720p budget.
+        assert_eq!(output_bound(Some(1080), 720, None), (1280, 720));
+        assert_eq!(output_size(&hevc_1080, 720), (1280, 720));
+        // A box set below the budget never shrinks it, and an unknown height takes the box.
+        assert_eq!(output_bound(Some(1080), 720, Some(480)), (1280, 720));
+        assert_eq!(output_bound(None, 480, None), (854, 480));
     }
 
     #[test]
