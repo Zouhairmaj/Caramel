@@ -220,24 +220,20 @@ export interface SendSummary {
   averageMbps: number | null;
   peakMbps: number | null;
   lowestMbps: number | null;
-  points: number;
 }
 
 /**
  * What was sent, for direct play where the player keeps its own buffer and nothing is
- * prepared. The points before the first byte (start of the session) are left out.
+ * prepared. Only the points where something was sent count: a pause, or a player that has
+ * read far enough ahead and waits, sends nothing and says nothing about the link.
  */
 export function sendSummary(samples: StreamSample[]): SendSummary {
-  const first = samples.findIndex((s) => s.bitrateMbps > 0);
-  const sending = first === -1 ? [] : samples.slice(first).map((s) => s.bitrateMbps);
-  if (sending.length === 0) {
-    return { averageMbps: null, peakMbps: null, lowestMbps: null, points: samples.length };
-  }
+  const sending = samples.map((s) => s.bitrateMbps).filter((v) => v > 0);
+  if (sending.length === 0) return { averageMbps: null, peakMbps: null, lowestMbps: null };
   return {
     averageMbps: sending.reduce((sum, v) => sum + v, 0) / sending.length,
     peakMbps: Math.max(...sending),
     lowestMbps: Math.min(...sending),
-    points: samples.length,
   };
 }
 
@@ -312,9 +308,11 @@ export function graphReport(
         ]
       : []),
     `Session ${timeOfDay(first, true)} → ${timeOfDay(last, true)}, one row every ${SAMPLE_SECONDS} s at most, ${summary.points} rows`,
-    sendsFileAsIs(stream)
-      ? `Direct play: ${stream.client.app} reads the file and keeps its own buffer, so buffer_ahead_s and prep_speed_x stay empty; bitrate_mbps: megabits per second sent, over the last 20 s`
-      : 'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback); bitrate_mbps: megabits per second sent, over the last 20 s',
+    `${
+      sendsFileAsIs(stream)
+        ? `Direct play: ${stream.client.app} reads the file and keeps its own buffer, so buffer_ahead_s and prep_speed_x stay empty`
+        : 'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback)'
+    }; bitrate_mbps: megabits per second sent, over the last 20 s`,
     graphCsv(samples, events),
   ];
   return lines.join('\n');

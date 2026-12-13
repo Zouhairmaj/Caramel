@@ -181,11 +181,13 @@ describe('graph in direct play', () => {
     sent('2026-12-13T19:05:03Z', 148.1),
     sent('2026-12-13T19:05:08Z', 100),
     sent('2026-12-13T19:05:13Z', 20),
+    // Paused, or Infuse waiting with enough read ahead: nothing sent, not a slow link.
+    sent('2026-12-13T19:05:18Z', 0),
   ];
 
-  it('sums up what was sent, leaving out the start before the first byte', () => {
-    expect(sendSummary(samples)).toEqual({ averageMbps: 268.1 / 3, peakMbps: 148.1, lowestMbps: 20, points: 4 });
-    expect(sendSummary([])).toEqual({ averageMbps: null, peakMbps: null, lowestMbps: null, points: 0 });
+  it('sums up what was sent, leaving out the points that sent nothing', () => {
+    expect(sendSummary(samples)).toEqual({ averageMbps: 268.1 / 3, peakMbps: 148.1, lowestMbps: 20 });
+    expect(sendSummary([sent('2026-12-13T19:04:58Z', 0)])).toEqual({ averageMbps: null, peakMbps: null, lowestMbps: null });
   });
 
   it('tells an AI why buffer and speed are empty', () => {

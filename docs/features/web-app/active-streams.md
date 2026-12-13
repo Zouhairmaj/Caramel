@@ -45,7 +45,7 @@ Apps do not say whether they use Wi-Fi or Ethernet, nor their system: the page s
 
 ## Verified
 
-Seen working on ZouNAS (0.5.0-beta.5) with Infuse on Apple TV (Direct play) and Chrome (Remux) on 2026-12-13. Automated tests: `crates/caramel-server/tests/active_streams.rs`; unit tests: `crates/caramel-server/src/streams.rs`, `crates/caramel-server/src/routes/streams.rs`, `web/src/lib/activeStreams.test.ts`. Not tried on a real device as part of this catalog.
+Automated tests only: `crates/caramel-server/tests/active_streams.rs`; unit tests: `crates/caramel-server/src/streams.rs`, `crates/caramel-server/src/routes/streams.rs`, `web/src/lib/activeStreams.test.ts`. Not tried on a real device as part of this catalog.
 
 ## Links
 

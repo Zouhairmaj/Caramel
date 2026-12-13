@@ -3,6 +3,7 @@
  * screen without a film playing. Never used in a production build.
  */
 import type { ActiveStream, ActiveStreams, StreamEvent, StreamSample } from '@/api/types';
+import { sendsFileAsIs } from '@/lib/activeStreams';
 
 const now = Date.now();
 const ago = (seconds: number) => new Date(now - seconds * 1000).toISOString();
@@ -141,7 +142,18 @@ const worst: ActiveStreams = {
       problems: 0,
     }),
     ...Array.from({ length: 10 }, (_, i) =>
-      stream({ userName: `guest${i + 1}`, title: `Episode ${i + 1}`, fallingBehind: i % 3 === 0, preparationSpeed: 12.5 + i }),
+      // Every other guest in direct play, to see the « sent » graph with a long evening.
+      i % 2 === 1
+        ? stream({
+            userName: `guest${i + 1}`,
+            title: `Episode ${i + 1}`,
+            delivery: { mode: 'direct', videoConvertedTo: null, dolbyVision: null, audioConvertedTo: null, nightMode: false, dtsCore: false, audioTrack: null },
+            bufferAheadSecs: null,
+            bufferSource: null,
+            preparationSpeed: null,
+            fallingBehind: false,
+          })
+        : stream({ userName: `guest${i + 1}`, title: `Episode ${i + 1}`, fallingBehind: i % 3 === 0, preparationSpeed: 12.5 + i }),
     ),
   ],
 };
@@ -188,7 +200,7 @@ function demoSentSamples(count: number, worst: boolean): StreamSample[] {
 
 export function demoSamples(kind: StreamsDemo, of?: ActiveStream): StreamSample[] {
   const count = kind === 'worst' ? 8640 : kind === 'empty' ? 0 : 508;
-  if (of?.delivery.mode === 'direct') return demoSentSamples(count, kind === 'worst');
+  if (of && sendsFileAsIs(of)) return demoSentSamples(count, kind === 'worst');
   return Array.from({ length: count }, (_, i) => {
     const t = i / Math.max(1, count - 1);
     return {

@@ -65,6 +65,8 @@ const RED = '#FF6B5E';
 const AMBER = '#F2B84B';
 const GREEN = '#4CC38A';
 const ORANGE = '#F0854C';
+/** A value that needs no colour (a paused stream's buffer). */
+const NEUTRAL = 'rgba(255,255,255,0.85)';
 
 /** `?streams=demo|worst|empty` in a dev build shows made-up streams (never in production). */
 function devDemoKind(): StreamsDemo | null {
@@ -246,13 +248,13 @@ function Gauge({
 function Health({ stream }: { stream: ActiveStream }) {
   const buffer = stream.bufferAheadSecs;
   const speed = stream.preparationSpeed;
-  const direct = stream.delivery.mode === 'direct';
+  const direct = sendsFileAsIs(stream);
   // Paused, the buffer cannot run out: no colour, nothing to worry about.
   const bufferColor =
     buffer === null
       ? ''
       : stream.paused
-        ? 'rgba(255,255,255,0.85)'
+        ? NEUTRAL
         : { low: RED, short: AMBER, ok: GREEN }[bufferState(buffer)];
   return (
     <>
@@ -733,7 +735,10 @@ function LogsPanel({
   );
 }
 
-/** Lowest buffer and speed (average bitrate) per bucket, so a stall survives the drawing of a long evening. */
+/**
+ * One point per bucket for a long evening: the lowest buffer and speed, so a stall survives,
+ * and the highest bitrate, so the line reaches the Peak tile and the axis fits it.
+ */
 function bucketed(samples: StreamSample[], max: number): StreamSample[] {
   if (samples.length <= max) return samples;
   const size = Math.ceil(samples.length / max);
@@ -744,7 +749,7 @@ function bucketed(samples: StreamSample[], max: number): StreamSample[] {
       const values = bucket.map((s) => s[key]).filter((v): v is number => v !== null);
       return values.length ? Math.min(...values) : null;
     };
-    const sent = bucket.reduce((sum, s) => sum + s.bitrateMbps, 0) / bucket.length;
+    const sent = Math.max(...bucket.map((s) => s.bitrateMbps));
     out.push({
       ...bucket[bucket.length - 1],
       bufferAheadSecs: pick('bufferAheadSecs'),
@@ -904,7 +909,7 @@ function SendChart({ samples, average }: { samples: StreamSample[]; average: num
 }
 
 /** `125` / `8.4`, `–` when nothing was sent yet. */
-function mbps(value: number | null): string {
+function formatMbps(value: number | null): string {
   if (value === null) return '–';
   return value >= 100 ? String(Math.round(value)) : value.toFixed(1);
 }
@@ -997,9 +1002,9 @@ function GraphModal({
               </div>
               <SendChart samples={samples} average={sent.averageMbps} />
               <div className="grid grid-cols-2 divide-white/[0.07] rounded-[12px] border border-white/[0.08] md:grid-cols-4 md:divide-x">
-                <Tile label="Average sent" value={mbps(sent.averageMbps)} unit={sent.averageMbps === null ? undefined : 'Mb/s'} />
-                <Tile label="Peak" value={mbps(sent.peakMbps)} unit={sent.peakMbps === null ? undefined : 'Mb/s'} />
-                <Tile label="Lowest" value={mbps(sent.lowestMbps)} unit={sent.lowestMbps === null ? undefined : 'Mb/s'} />
+                <Tile label="Average sent" value={formatMbps(sent.averageMbps)} unit={sent.averageMbps === null ? undefined : 'Mb/s'} />
+                <Tile label="Peak" value={formatMbps(sent.peakMbps)} unit={sent.peakMbps === null ? undefined : 'Mb/s'} />
+                <Tile label="Lowest" value={formatMbps(sent.lowestMbps)} unit={sent.lowestMbps === null ? undefined : 'Mb/s'} />
                 <Tile label="Points" value={summary.points.toLocaleString('en-US')} />
               </div>
             </>
