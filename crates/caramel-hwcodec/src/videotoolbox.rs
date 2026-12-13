@@ -3,7 +3,12 @@
 //! Each picture is copied into an NV12 `CVPixelBuffer` and handed to the session. The session
 //! calls [`output_callback`] on its own thread when a picture is done; the callback copies the
 //! length-prefixed NAL units out of the `CMSampleBuffer` into a shared queue that
-//! [`VtEncoder::encode`] and [`VtEncoder::flush`] drain.
+//! [`VtSession::encode`] and [`VtSession::flush`] drain.
+//!
+//! VideoToolbox has no time limit of its own: on a chip that stops answering,
+//! `VTCompressionSessionCompleteFrames` waits forever (GitHub's macOS virtual machine,
+//! `CAR-323`). So the session runs behind a [`Watched`] thread and every call gives up after
+//! [`ANSWER_TIMEOUT`]; the transcode then falls back to software (see `caramel-streamer`).
 #![expect(
     unsafe_code,
     reason = "FFI calls into VideoToolbox, CoreMedia and CoreVideo; every unsafe block has a SAFETY comment"
@@ -12,6 +17,7 @@
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::{
@@ -39,7 +45,46 @@ use objc2_video_toolbox::{
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
+use crate::watchdog::{Session, Watched};
 use crate::{EncoderConfig, HwError, Packet, Yuv420, avcc_record, check_planes};
+
+/// How long Caramel waits for the chip to answer one call (open, one picture, flush). It
+/// encodes a picture in a few milliseconds; past this it is taken for stuck, the call fails
+/// and the session's thread is left behind. Same limit as Media Foundation.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Opens a VideoToolbox session for `config` on its own thread (see [`Watched`]).
+pub(crate) fn open(config: EncoderConfig) -> Result<Watched, HwError> {
+    Watched::open("caramel-vt-encoder", ANSWER_TIMEOUT, move || {
+        VtSession::new(config)
+    })
+}
+
+/// What looking for a chip does (once per process): opens a session for `config`, encodes one
+/// grey picture and waits for it. A chip that opens a session and then never finishes a
+/// picture is reported here, in at most [`ANSWER_TIMEOUT`] per call, instead of stalling the
+/// first transcode of every film.
+pub(crate) fn probe(config: EncoderConfig) -> Result<(), HwError> {
+    let mut encoder = open(config)?;
+    let (luma, chroma) = (
+        config.width as usize * config.height as usize,
+        (config.width as usize / 2) * (config.height as usize / 2),
+    );
+    let (y, c) = (vec![128_u8; luma], vec![128_u8; chroma]);
+    let picture = Yuv420 {
+        y: &y,
+        u: &c,
+        v: &c,
+    };
+    let mut packets = encoder.encode(picture, 0)?;
+    packets.extend(encoder.flush()?);
+    if packets.is_empty() || encoder.avcc().is_none() {
+        return Err(HwError::Encoder(
+            "VideoToolbox: the test picture gave no picture or no SPS and PPS".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// Average bits per pixel per frame of the output (about 2.2 Mb/s for 720p24, 5 Mb/s for
 /// 1080p24): close to what the software encoder's CRF 23 gives on film.
@@ -56,7 +101,8 @@ struct Shared {
     avcc: Option<Vec<u8>>,
 }
 
-pub(crate) struct VtEncoder {
+/// One `VTCompressionSession`, used from the thread of its [`Watched`] only.
+struct VtSession {
     session: CFRetained<VTCompressionSession>,
     /// Owned by this struct; the session holds a raw pointer to it (its `refcon`) until
     /// [`Drop`] has invalidated the session.
@@ -66,12 +112,8 @@ pub(crate) struct VtEncoder {
     first: bool,
 }
 
-// SAFETY: a VTCompressionSession may be used from any thread (one caller at a time, which
-// `&mut self` guarantees); `shared_ptr` points into `shared`, which is `Send + Sync`.
-unsafe impl Send for VtEncoder {}
-
-impl VtEncoder {
-    pub(crate) fn new(config: EncoderConfig) -> Result<Self, HwError> {
+impl VtSession {
+    fn new(config: EncoderConfig) -> Result<Self, HwError> {
         let shared = Arc::new(Mutex::new(Shared::default()));
         // One strong count is lent to the session as its refcon; it is taken back in `Drop`.
         let shared_ptr = Arc::into_raw(Arc::clone(&shared));
@@ -192,70 +234,6 @@ impl VtEncoder {
         Ok(())
     }
 
-    pub(crate) fn encode(
-        &mut self,
-        picture: Yuv420<'_>,
-        index: i64,
-    ) -> Result<Vec<Packet>, HwError> {
-        check_planes(&picture, self.config.width, self.config.height)?;
-        let buffer = self.pixel_buffer(picture)?;
-        let timescale = self.timescale()?;
-        // SAFETY: plain constructors of a value type.
-        let pts = unsafe {
-            CMTime::new(
-                index.saturating_mul(i64::from(self.config.fps_den)),
-                timescale,
-            )
-        };
-        // SAFETY: plain constructor of a value type.
-        let duration = unsafe { CMTime::new(i64::from(self.config.fps_den), timescale) };
-
-        let force_key;
-        let options = if self.first {
-            // SAFETY: CFString constant exported by VideoToolbox.
-            let keys: [&CFString; 1] = [unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame }];
-            let values: [&CFBoolean; 1] = [CFBoolean::new(true)];
-            force_key = CFDictionary::from_slices(&keys, &values);
-            Some(force_key.as_opaque())
-        } else {
-            None
-        };
-        self.first = false;
-
-        let mut flags = VTEncodeInfoFlags(0);
-        // SAFETY: the session and pixel buffer are alive for the call; the frame refcon is
-        // the picture index smuggled in a pointer, never dereferenced.
-        let status = unsafe {
-            self.session.encode_frame(
-                &buffer,
-                pts,
-                duration,
-                options,
-                index as usize as *mut c_void,
-                &mut flags,
-            )
-        };
-        if status != 0 {
-            return Err(HwError::Encoder(format!("encode_frame returned {status}")));
-        }
-        self.drain()
-    }
-
-    pub(crate) fn flush(&mut self) -> Result<Vec<Packet>, HwError> {
-        // SAFETY: the session is alive; `kCMTimeInvalid` means "every pending frame".
-        let status = unsafe { self.session.complete_frames(kCMTimeInvalid) };
-        if status != 0 {
-            return Err(HwError::Encoder(format!(
-                "complete_frames returned {status}"
-            )));
-        }
-        self.drain()
-    }
-
-    pub(crate) fn avcc(&self) -> Option<Vec<u8>> {
-        lock(&self.shared).avcc.clone()
-    }
-
     fn timescale(&self) -> Result<i32, HwError> {
         i32::try_from(self.config.fps_num).map_err(|_| HwError::InvalidConfig("frame rate".into()))
     }
@@ -335,7 +313,69 @@ impl VtEncoder {
     }
 }
 
-impl Drop for VtEncoder {
+impl Session for VtSession {
+    fn encode(&mut self, picture: Yuv420<'_>, index: i64) -> Result<Vec<Packet>, HwError> {
+        check_planes(&picture, self.config.width, self.config.height)?;
+        let buffer = self.pixel_buffer(picture)?;
+        let timescale = self.timescale()?;
+        // SAFETY: plain constructors of a value type.
+        let pts = unsafe {
+            CMTime::new(
+                index.saturating_mul(i64::from(self.config.fps_den)),
+                timescale,
+            )
+        };
+        // SAFETY: plain constructor of a value type.
+        let duration = unsafe { CMTime::new(i64::from(self.config.fps_den), timescale) };
+
+        let force_key;
+        let options = if self.first {
+            // SAFETY: CFString constant exported by VideoToolbox.
+            let keys: [&CFString; 1] = [unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame }];
+            let values: [&CFBoolean; 1] = [CFBoolean::new(true)];
+            force_key = CFDictionary::from_slices(&keys, &values);
+            Some(force_key.as_opaque())
+        } else {
+            None
+        };
+        self.first = false;
+
+        let mut flags = VTEncodeInfoFlags(0);
+        // SAFETY: the session and pixel buffer are alive for the call; the frame refcon is
+        // the picture index smuggled in a pointer, never dereferenced.
+        let status = unsafe {
+            self.session.encode_frame(
+                &buffer,
+                pts,
+                duration,
+                options,
+                index as usize as *mut c_void,
+                &mut flags,
+            )
+        };
+        if status != 0 {
+            return Err(HwError::Encoder(format!("encode_frame returned {status}")));
+        }
+        self.drain()
+    }
+
+    fn flush(&mut self) -> Result<Vec<Packet>, HwError> {
+        // SAFETY: the session is alive; `kCMTimeInvalid` means "every pending frame".
+        let status = unsafe { self.session.complete_frames(kCMTimeInvalid) };
+        if status != 0 {
+            return Err(HwError::Encoder(format!(
+                "complete_frames returned {status}"
+            )));
+        }
+        self.drain()
+    }
+
+    fn avcc(&self) -> Option<Vec<u8>> {
+        lock(&self.shared).avcc.clone()
+    }
+}
+
+impl Drop for VtSession {
     fn drop(&mut self) {
         // SAFETY: `complete_frames` returns once every pending picture has gone through the
         // callback, and after `invalidate` the session calls no more callbacks, so the
@@ -591,35 +631,40 @@ mod tests {
         (y, vec![128; c], vec![(100 + i % 50) as u8; c])
     }
 
-    /// Runs on any Mac with a video chip (every Apple silicon Mac). Skips, printing why,
-    /// where VideoToolbox has no hardware encoder (a CI virtual machine).
+    /// What the tests do where the chip cannot be used: say why and skip. GitHub's macOS
+    /// virtual machine has no encoder (`Unsupported`) or one that never answers (`NoAnswer`,
+    /// after [`ANSWER_TIMEOUT`]: the test can no longer hang, `CAR-323`).
+    fn skipped(error: &HwError) -> bool {
+        let skip = matches!(error, HwError::Unsupported | HwError::NoAnswer(_));
+        if skip {
+            eprintln!("no working hardware H.264 encoder here ({error}): skipped");
+        }
+        skip
+    }
+
+    /// Runs on any Mac with a video chip (every Apple silicon Mac).
     #[test]
     fn encodes_an_idr_then_p_pictures_with_an_avcc() {
-        let mut encoder = match VtEncoder::new(config()) {
-            Ok(e) => e,
-            Err(HwError::Unsupported) => {
-                eprintln!("no hardware H.264 encoder here: skipped");
-                return;
+        let run = || -> Result<(Vec<Packet>, Option<Vec<u8>>), HwError> {
+            let mut encoder = open(config())?;
+            let mut packets = Vec::new();
+            for i in 0..30 {
+                let (y, u, v) = picture(i, 320, 240);
+                let picture = Yuv420 {
+                    y: &y,
+                    u: &u,
+                    v: &v,
+                };
+                packets.extend(encoder.encode(picture, i as i64)?);
             }
+            packets.extend(encoder.flush()?);
+            Ok((packets, encoder.avcc()))
+        };
+        let (packets, avcc) = match run() {
+            Ok(out) => out,
+            Err(e) if skipped(&e) => return,
             Err(e) => panic!("{e}"),
         };
-        let mut packets = Vec::new();
-        for i in 0..30 {
-            let (y, u, v) = picture(i, 320, 240);
-            packets.extend(
-                encoder
-                    .encode(
-                        Yuv420 {
-                            y: &y,
-                            u: &u,
-                            v: &v,
-                        },
-                        i as i64,
-                    )
-                    .unwrap(),
-            );
-        }
-        packets.extend(encoder.flush().unwrap());
         assert_eq!(packets.len(), 30);
         let indexes: Vec<i64> = packets.iter().map(|p| p.index).collect();
         assert_eq!(indexes, (0..30).collect::<Vec<i64>>(), "no reordering");
@@ -632,33 +677,40 @@ mod tests {
         let first = &packets[0].data;
         let len = u32::from_be_bytes([first[0], first[1], first[2], first[3]]) as usize;
         assert!(len + 4 <= first.len());
-        let avcc = encoder.avcc().expect("avcC known after the first picture");
+        let avcc = avcc.expect("avcC known after the first picture");
         assert_eq!(avcc[0], 1);
         assert_eq!(avcc[1], 100, "High profile");
     }
 
     #[test]
     fn two_encoders_with_one_configuration_write_the_same_avcc() {
-        let run = || -> Option<Vec<u8>> {
-            let mut encoder = VtEncoder::new(config()).ok()?;
+        let run = || -> Result<Option<Vec<u8>>, HwError> {
+            let mut encoder = open(config())?;
             let (y, u, v) = picture(0, 320, 240);
-            encoder
-                .encode(
-                    Yuv420 {
-                        y: &y,
-                        u: &u,
-                        v: &v,
-                    },
-                    0,
-                )
-                .ok()?;
-            encoder.flush().ok()?;
-            encoder.avcc()
+            let picture = Yuv420 {
+                y: &y,
+                u: &u,
+                v: &v,
+            };
+            encoder.encode(picture, 0)?;
+            encoder.flush()?;
+            Ok(encoder.avcc())
         };
-        let (Some(a), Some(b)) = (run(), run()) else {
-            eprintln!("no hardware H.264 encoder here: skipped");
-            return;
+        let (a, b) = match (run(), run()) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) if skipped(&e) => return,
+            (Err(e), _) | (_, Err(e)) => panic!("{e}"),
         };
+        assert!(a.is_some(), "avcC known after the first picture");
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn detection_encodes_a_test_picture() {
+        match probe(config()) {
+            Ok(()) => {}
+            Err(e) if skipped(&e) => {}
+            Err(e) => panic!("{e}"),
+        }
     }
 }

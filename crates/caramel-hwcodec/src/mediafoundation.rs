@@ -1092,10 +1092,7 @@ pub(crate) fn probe(config: EncoderConfig) -> Result<(), HwError> {
 }
 
 fn no_answer() -> HwError {
-    failed(
-        "encoder",
-        format!("no answer in {} s", ANSWER_TIMEOUT.as_secs()),
-    )
+    HwError::NoAnswer(ANSWER_TIMEOUT)
 }
 
 #[cfg(test)]

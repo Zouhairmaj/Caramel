@@ -518,8 +518,37 @@ impl VideoTranscoder {
     ///
     /// `cancel` is read before every packet: once set (the request was dropped), the work
     /// stops with an error instead of converting a segment nobody will read.
+    ///
+    /// When the video chip fails (it stopped answering, or is gone), the segment is written
+    /// again by the software encoder at the same size: its own SPS and PPS go in-band, so the
+    /// player keeps going (`CAR-323`). Once the chip has left a call unanswered, later
+    /// segments skip it at once (`caramel_hwcodec` remembers it until Caramel restarts).
     pub fn transcode_segment(
         &self,
+        packets: &[MkvFrame],
+        start_ns: u64,
+        end_ns: u64,
+        cancel: &AtomicBool,
+    ) -> CaramelResult<Vec<MkvFrame>> {
+        match self.transcode_segment_with(self.backend, packets, start_ns, end_ns, cancel) {
+            Err(error)
+                if self.backend == EncoderBackend::Hardware && is_video_chip_error(&error) =>
+            {
+                self.transcode_segment_with(
+                    EncoderBackend::Software,
+                    packets,
+                    start_ns,
+                    end_ns,
+                    cancel,
+                )
+            }
+            result => result,
+        }
+    }
+
+    fn transcode_segment_with(
+        &self,
+        backend: EncoderBackend,
         packets: &[MkvFrame],
         start_ns: u64,
         end_ns: u64,
@@ -538,7 +567,7 @@ impl VideoTranscoder {
             .map_or(0, |i| i + 1);
         let mut decoder = SourceDecoder::new(&self.params, self.deep_h264)?;
         let mut encoder = SegmentEncoder::open(
-            self.backend,
+            backend,
             self.out_width,
             self.out_height,
             self.fps_num,
@@ -974,11 +1003,25 @@ fn encode_error(e: impl std::fmt::Display) -> CaramelError {
     CaramelError::Internal(format!("H.264 encode failed: {e}"))
 }
 
+/// Start of the message of every error that comes from the video chip: what
+/// [`is_video_chip_error`] looks for to send a segment to software (the test
+/// `only_errors_of_the_video_chip_send_a_segment_to_software` keeps the two together).
+const VIDEO_CHIP_FAILED: &str = "video chip H.264 encoder failed";
+
+fn video_chip_error(e: &caramel_hwcodec::HwError) -> CaramelError {
+    CaramelError::Internal(format!("{VIDEO_CHIP_FAILED}: {e}"))
+}
+
+/// An error of the video chip (open, encode or flush): the software encoder can do the work.
+fn is_video_chip_error(error: &CaramelError) -> bool {
+    matches!(error, CaramelError::Internal(why) if why.starts_with(VIDEO_CHIP_FAILED))
+}
+
 /// The encoder of one segment: software or the video chip.
 ///
 /// The choice is made once, in [`VideoTranscoder::new`]: the init segment fixes the `avcC` and
-/// the picture size, so a chip that fails later fails its segment (the player asks again)
-/// instead of switching to software halfway through a film.
+/// the picture size. A segment whose chip fails later is written again in software at that
+/// same size, its own SPS and PPS in-band ([`VideoTranscoder::transcode_segment`]).
 enum SegmentEncoder {
     Software(Box<Encoder>),
     Hardware(caramel_hwcodec::H264Encoder),
@@ -1012,7 +1055,7 @@ impl SegmentEncoder {
                     },
                 })
                 .map(Self::Hardware)
-                .map_err(setup_error)
+                .map_err(|e| video_chip_error(&e))
             }
         }
     }
@@ -1033,7 +1076,7 @@ impl SegmentEncoder {
                     index,
                 )
                 .map(|packets| packets.into_iter().map(from_hw).collect())
-                .map_err(encode_error),
+                .map_err(|e| video_chip_error(&e)),
         }
     }
 
@@ -1043,7 +1086,7 @@ impl SegmentEncoder {
             Self::Hardware(encoder) => encoder
                 .flush()
                 .map(|packets| packets.into_iter().map(from_hw).collect())
-                .map_err(encode_error),
+                .map_err(|e| video_chip_error(&e)),
         }
     }
 
@@ -1471,6 +1514,91 @@ mod tests {
             hardware_notice_text(Some("VideoToolbox"), &[]),
             "video transcodes use the video chip (VideoToolbox)"
         );
+    }
+
+    /// Ten pictures of a 64×48 H.264 film (a moving gradient), as an MKV track and its packets.
+    fn small_h264_film() -> (MkvTrack, Vec<MkvFrame>) {
+        let (w, h) = (64_u32, 48_u32);
+        let mut encoder = Encoder::new(encoder_config(w, h, 25, 1, BT709)).unwrap();
+        let mut packets = Vec::new();
+        for i in 0..10_usize {
+            let y: Vec<u8> = (0..(w * h) as usize)
+                .map(|p| ((p % 64 + p / 64 + i * 6) % 200 + 16) as u8)
+                .collect();
+            let c = vec![128_u8; (w as usize / 2) * (h as usize / 2)];
+            let frame = YuvFrame {
+                y: &y,
+                u: &c,
+                v: &c,
+                y_stride: w as usize,
+                uv_stride: w as usize / 2,
+            };
+            packets.extend(encoder.encode(&frame, i as i64).unwrap());
+        }
+        packets.extend(encoder.flush());
+        let frames = packets
+            .into_iter()
+            .map(|p| MkvFrame {
+                track_number: 1,
+                kind: TrackKind::Video,
+                pts_ns: u64::try_from(p.pts).unwrap() * 40_000_000,
+                duration_ns: Some(40_000_000),
+                is_keyframe: p.keyframe,
+                data: p.data,
+            })
+            .collect();
+        let track = MkvTrack {
+            track_number: 1,
+            kind: TrackKind::Video,
+            codec: MkvCodec::H264,
+            codec_id: "V_MPEG4/ISO/AVC".into(),
+            codec_private: encoder.avcc(),
+            default_duration_ns: Some(40_000_000),
+            is_default: true,
+            language: None,
+            name: None,
+            width: Some(w),
+            height: Some(h),
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            header_strip_bytes: Vec::new(),
+            zlib_compressed: false,
+            dv_config: None,
+            codec_delay_ns: 0,
+        };
+        (track, frames)
+    }
+
+    /// A film whose transcode picked the video chip, which then stopped working (it hangs:
+    /// `CAR-323`; here, it is simply missing): its segments are still written, in software.
+    #[test]
+    fn a_segment_falls_back_to_software_when_the_video_chip_fails() {
+        let (track, frames) = small_h264_film();
+        let target = VideoTranscodeTarget {
+            max_height: 720,
+            hardware_max_height: Some(1080),
+        };
+        let mut transcoder = VideoTranscoder::new(&track, &frames, target).unwrap();
+        transcoder.backend = EncoderBackend::Hardware;
+        let cancel = AtomicBool::new(false);
+        let out = transcoder
+            .transcode_segment(&frames, 0, 400_000_000, &cancel)
+            .unwrap();
+        assert_eq!(out.len(), 10);
+        assert!(out[0].is_keyframe);
+        let pts: Vec<u64> = out.iter().map(|f| f.pts_ns).collect();
+        assert_eq!(pts, (0..10).map(|i| i * 40_000_000).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn only_errors_of_the_video_chip_send_a_segment_to_software() {
+        let stuck = caramel_hwcodec::HwError::NoAnswer(std::time::Duration::from_secs(15));
+        assert!(is_video_chip_error(&video_chip_error(&stuck)));
+        assert!(!is_video_chip_error(&encode_error("bad picture")));
+        assert!(!is_video_chip_error(&CaramelError::Internal(
+            CANCELLED.into()
+        )));
     }
 
     #[test]
