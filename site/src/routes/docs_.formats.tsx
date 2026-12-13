@@ -11,7 +11,7 @@ const faq = [
   {
     question: "Does Caramel play Dolby Vision Profile 7 from UHD Blu-ray remuxes?",
     answer:
-      "Yes. Infuse gets the file as is. Players that can't read Profile 7, such as Android TV apps, get Profile 8.1, without re-encoding the picture.",
+      "Yes. Caramel turns Profile 7 into Profile 8.1 on the fly, without re-encoding the picture. Infuse and Jellyfin apps that take the file as is, such as Wholphin, play it straight from the disk. The others get the same picture in a stream the server repackages.",
   },
   {
     question: "Does Caramel keep Dolby Atmos?",

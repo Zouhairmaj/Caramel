@@ -39,6 +39,8 @@ export interface Competitor {
   pickCaramel: string[];
   stay: string[];
   tableLead: string;
+  /** Last sentence of the lead of the measured section. */
+  benchLead: string;
   groups: { title: string; rows: Row[] }[];
   sources: Source[];
   sourcesNote: string;
@@ -58,6 +60,79 @@ const INSTALL_STEP = {
 
 const NOT_YET_HISTORY = "Not yet. Caramel starts with a fresh history.";
 
+// Side-by-side measurements (CAR-263, CAR-297), drawn in Kite (page "Site caramel.video",
+// section 7). One server ran at a time on the same iMac. When the benchmark is run
+// again, change the numbers, versions and dates here only: the charts, the table rows,
+// the conditions and the sentences that quote a number (through bench()) read BENCH.
+
+export type Server = "caramel" | "plex" | "jellyfin" | "emby";
+
+export interface Metric {
+  key: "memRest" | "memPlay" | "scan" | "startup" | "size" | "open" | "jump" | "cpu";
+  title: string;
+  /** Title of the table row, when it differs from the chart's. */
+  rowLabel?: string;
+  unit: string;
+  values: Record<Server, number>;
+  /** How a value is written in a chart, e.g. 4 → "4.0 s". */
+  format: (v: number) => string;
+  /** Words added after the value in the table and in sentences, e.g. " of one core". */
+  suffix?: string;
+  /** Second run with the file cached, for the servers that had one. */
+  rerun?: Partial<Record<Server, number>>;
+}
+
+const mb = (v: number) => `${v} MB`;
+const ms = (v: number) => `${v} ms`;
+
+export const BENCH = {
+  measuredOn: "2026-12-12",
+  measuredLabel: "11 and 12 December 2026",
+  machine: "an iMac M1 with 16 GB of memory (macOS 27.0.1)",
+  versions: { caramel: "Caramel 0.4.0-beta.6", plex: "Plex Media Server 1.43.6", jellyfin: "Jellyfin 12.4", emby: "Emby Server 4.10.3" } satisfies Record<Server, string>,
+  method:
+    "One server running at a time, online metadata and thumbnails turned off. Scan: median of 3 runs. Start-up, opening and jumping: median of 5. Memory and processor include helper processes such as FFmpeg.",
+  metrics: [
+    { key: "memRest", title: "Memory at rest", unit: "MB", values: { caramel: 51, plex: 142, jellyfin: 337, emby: 294 }, format: mb },
+    { key: "memPlay", title: "Memory while playing 4K", rowLabel: "Memory while playing a 4K film", unit: "MB", values: { caramel: 85, plex: 141, jellyfin: 351, emby: 307 }, format: mb },
+    { key: "scan", title: "Scanning 3,000 titles", unit: "s", values: { caramel: 4.0, plex: 326, jellyfin: 189, emby: 181 }, format: (v: number) => `${v < 10 ? v.toFixed(1) : v} s` },
+    { key: "startup", title: "Start-up", unit: "s", values: { caramel: 0.15, plex: 0.35, jellyfin: 6.06, emby: 1.98 }, format: (v: number) => `${v.toFixed(2)} s` },
+    { key: "size", title: "Installed size", unit: "MB", values: { caramel: 26, plex: 312, jellyfin: 355, emby: 312 }, format: mb },
+    {
+      key: "open",
+      title: "Opening a 4K remux",
+      unit: "ms",
+      values: { caramel: 53, plex: 43, jellyfin: 126, emby: 137 },
+      format: ms,
+      rerun: { caramel: 42, plex: 42 },
+    },
+    { key: "jump", title: "Jumping one hour ahead", unit: "ms", values: { caramel: 68, plex: 66, jellyfin: 226, emby: 231 }, format: ms },
+    { key: "cpu", title: "Processor while playing 4K", unit: "% of one core", values: { caramel: 0.7, plex: 0.2, jellyfin: 6.6, emby: 3.6 }, format: (v: number) => `${v}%`, suffix: " of one core" },
+  ] satisfies Metric[] as Metric[],
+};
+
+export const SERVER_NAMES: Record<Server, string> = { caramel: "Caramel", plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
+
+function metric(key: Metric["key"]): Metric {
+  const m: Metric | undefined = BENCH.metrics.find((x) => x.key === key);
+  if (!m) throw new Error(`unknown benchmark metric ${key}`);
+  return m;
+}
+
+/** One measured value as written in a sentence, e.g. bench("scan", "plex") → "326 s". */
+export function bench(key: Metric["key"], server: Server): string {
+  const m = metric(key);
+  return m.format(m.values[server]) + (m.suffix ?? "");
+}
+
+/** The second, cached run of a metric, e.g. benchRerun("open", "plex") → "42 ms". */
+export function benchRerun(key: Metric["key"], server: Server): string {
+  const m = metric(key);
+  const v = m.rerun?.[server];
+  if (v === undefined) throw new Error(`no second run for ${key} on ${server}`);
+  return m.format(v);
+}
+
 export const COMPETITORS: Competitor[] = [
   {
     slug: "plex",
@@ -76,7 +151,7 @@ export const COMPETITORS: Competitor[] = [
     pickCaramel: [
       "You watch films and shows, and care most about picture and sound.",
       "You don't want a cloud account, a subscription or usage data leaving your server.",
-      "Your server is a small NAS or an old computer.",
+      `Your server is a small NAS or an old computer. On the same iMac, Caramel scanned 3,000 titles in ${bench("scan", "caramel")}, Plex in ${bench("scan", "plex")}.`,
       "Your TV shows Dolby Vision but stumbles on Blu-ray profile 7 or HDR10+ files.",
     ],
     stay: [
@@ -85,7 +160,8 @@ export const COMPETITORS: Competitor[] = [
       "You want watching away from home set up for you, and accept paying for it.",
       "Your family watches on a TV where Caramel has no working app yet, such as an LG TV.",
     ],
-    tableLead: "Checked against Plex's own support pages in December 2026. Where Plex is ahead, it says so.",
+    tableLead: "Checked against Plex's own support pages, then measured side by side on one Mac, in December 2026. Where Plex is ahead, it says so.",
+    benchLead: "Where Plex is ahead, the chart shows it.",
     groups: [
       {
         title: "Price and account",
@@ -189,7 +265,12 @@ export const COMPETITORS: Competitor[] = [
       },
       {
         question: "Why does Caramel use so little memory?",
-        answer: "It is one program written in Rust. It reads video files itself instead of calling FFmpeg, and keeps no background services running.",
+        answer: `It is one program written in Rust. It reads video files itself instead of calling FFmpeg, and keeps no background services running. On the same iMac it used ${bench("memRest", "caramel")} at rest against ${bench("memRest", "plex")} for Plex, and ${bench("memPlay", "caramel")} against ${bench("memPlay", "plex")} while playing a 4K film.`,
+      },
+      {
+        question: "Is Caramel faster than Plex?",
+        answer:
+          `Not at everything. On the same iMac, Caramel scanned 3,000 titles in ${bench("scan", "caramel")} where Plex took ${bench("scan", "plex")}, and started in ${bench("startup", "caramel")} against ${bench("startup", "plex")}. Plex opened a 4K film first (${bench("open", "plex")} against ${bench("open", "caramel")}; run again, Plex took ${benchRerun("open", "plex")} and Caramel ${benchRerun("open", "caramel")}) and used less processor while playing it (${bench("cpu", "plex")} against ${bench("cpu", "caramel")}).`,
       },
     ],
   },
@@ -208,7 +289,7 @@ export const COMPETITORS: Competitor[] = [
     },
     fitLead: "Jellyfin does far more than Caramel. Caramel does less, on smaller machines, with more care for the picture.",
     pickCaramel: [
-      "Your server is a small NAS where Jellyfin feels slow.",
+      `Your server is a small NAS where Jellyfin feels slow. On the same iMac, Caramel started in ${bench("startup", "caramel")}, Jellyfin in ${bench("startup", "jellyfin")}.`,
       "You want a Synology package, not a Docker container.",
       "Your TV shows Dolby Vision but stumbles on Blu-ray profile 7 or HDR10+ files.",
       "You want intro skipping built in, without installing a plugin.",
@@ -219,7 +300,8 @@ export const COMPETITORS: Competitor[] = [
       "You rely on plugins, or on SyncPlay to watch together.",
       "You watch on an LG TV: the Jellyfin app there doesn't work with Caramel yet.",
     ],
-    tableLead: "Checked against Jellyfin's documentation in December 2026. Where Jellyfin is ahead, it says so.",
+    tableLead: "Checked against Jellyfin's documentation, then measured side by side on one Mac, in December 2026. Where Jellyfin is ahead, it says so.",
+    benchLead: "Transcoding, where Jellyfin can use the graphics chip, was not measured.",
     groups: [
       {
         title: "The project",
@@ -314,6 +396,11 @@ export const COMPETITORS: Competitor[] = [
       },
       { question: "Is my watch history copied from Jellyfin?", answer: NOT_YET_HISTORY },
       { question: "Does Caramel support Jellyfin plugins?", answer: "No. What plugins often add, like skipping intros, is built in." },
+      {
+        question: "How much lighter than Jellyfin is it?",
+        answer:
+          `On the same iMac, Caramel used ${bench("memRest", "caramel")} of memory at rest against ${bench("memRest", "jellyfin")} for Jellyfin, scanned 3,000 titles in ${bench("scan", "caramel")} against ${bench("scan", "jellyfin")} and started in ${bench("startup", "caramel")} against ${bench("startup", "jellyfin")}. Transcoding, where Jellyfin can use the graphics chip, was not measured.`,
+      },
     ],
     showPlayers: true,
   },
@@ -335,7 +422,7 @@ export const COMPETITORS: Competitor[] = [
       "You want everything included, with nothing to unlock.",
       "You want a server whose code you can read.",
       "Your TV shows Dolby Vision but stumbles on Blu-ray profile 7 or HDR10+ files.",
-      "You already watch in Infuse, or your server is a small NAS.",
+      `You already watch in Infuse, or your server is a small NAS. On the same iMac, Caramel used ${bench("memRest", "caramel")} of memory at rest, Emby ${bench("memRest", "emby")}.`,
     ],
     stay: [
       "You also keep music, photos or live TV recordings in it.",
@@ -343,7 +430,8 @@ export const COMPETITORS: Competitor[] = [
       "Your family uses the Emby apps. They don't connect to Caramel.",
       "You already paid for Emby Premiere Lifetime.",
     ],
-    tableLead: "Checked against Emby's own pages in December 2026. Where Emby is ahead, it says so.",
+    tableLead: "Checked against Emby's own pages, then measured side by side on one Mac, in December 2026. Where Emby is ahead, it says so.",
+    benchLead: "Transcoding, which Emby does with the graphics chip under Premiere, was not measured.",
     groups: [
       {
         title: "Price and project",
@@ -423,6 +511,11 @@ export const COMPETITORS: Competitor[] = [
       },
       { question: "Is my watch history copied from Emby?", answer: NOT_YET_HISTORY },
       { question: "Does Caramel record live TV?", answer: "No. Caramel is for films and shows you already have." },
+      {
+        question: "How much lighter than Emby is it?",
+        answer:
+          `On the same iMac, Caramel used ${bench("memRest", "caramel")} of memory at rest against ${bench("memRest", "emby")} for Emby, scanned 3,000 titles in ${bench("scan", "caramel")} against ${bench("scan", "emby")} and started in ${bench("startup", "caramel")} against ${bench("startup", "emby")}. Transcoding, which Emby does with the graphics chip under Premiere, was not measured.`,
+      },
     ],
   },
 ];
@@ -531,3 +624,4 @@ export function competitor(slug: Competitor["slug"]): Competitor {
   if (!c) throw new Error(`unknown competitor ${slug}`);
   return c;
 }
+

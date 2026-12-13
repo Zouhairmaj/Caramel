@@ -1650,6 +1650,134 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     assert!(src.get("TranscodingUrl").is_none());
 }
 
+/// Wholphin's `DeviceProfile` (1.1.2, `DeviceProfileUtils.kt`) on a TV that decodes Dolby Vision
+/// Profile 8 but not 7: it plays the MKV straight from the disk, as the Profile 8.1 file Direct
+/// Play makes of it (`CAR-298`), instead of the HLS remux whose segments a small NAS cannot
+/// prepare in time.
+fn wholphin_profile(audio_codecs: &str) -> Value {
+    json!({
+        "DeviceProfile": {
+            "DirectPlayProfiles": [
+                {
+                    "Type": "Video",
+                    "Container": "asf,hls,m4v,mkv,mov,mp4,ts,webm",
+                    "VideoCodec": "av1,h264,hevc,mpeg2video,vp9",
+                    "AudioCodec": audio_codecs
+                },
+                { "Type": "Audio", "AudioCodec": audio_codecs }
+            ],
+            "CodecProfiles": [
+                {
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": "NotEquals",
+                        "Property": "VideoRangeType",
+                        "Value": "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"
+                    }],
+                    "ApplyConditions": [{
+                        "Condition": "EqualsAny",
+                        "Property": "VideoRangeType",
+                        "Value": "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"
+                    }]
+                }
+            ]
+        }
+    })
+}
+
+#[tokio::test]
+async fn dv_profile_7_mkv_plays_directly_as_profile_8_1_when_the_app_takes_the_file() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Project Hail Mary: Dolby Vision Profile 7, TrueHD 7.1 by default, then AC-3 5.1.
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Video {
+            t.hdr_format = Some(HdrFormat::DolbyVision);
+            t.dv_profile = Some(7);
+        }
+        if t.kind == TrackKind::Audio {
+            t.codec = "truehd".to_owned();
+            t.is_default = true;
+        }
+        if t.kind == TrackKind::Subtitle {
+            t.stream_index = 3;
+        }
+    }
+    let mut ac3 = track(fx.movie_file, 2, TrackKind::Audio, "ac3");
+    ac3.is_default = false;
+    tracks.push(ac3);
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+
+    let playback_info = |profile: Value, audio_index: Option<i32>| {
+        let mut body = profile;
+        if let Some(index) = audio_index {
+            body["AudioStreamIndex"] = json!(index);
+        }
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    // 1. The app takes MKV, HEVC and TrueHD: Direct Play, the video shown as Profile 8.1.
+    let (status, body) = send(
+        &fx.app,
+        playback_info(wholphin_profile("aac,ac3,eac3,dts,truehd,opus,flac"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], true, "{src}");
+    assert_eq!(src["SupportsTranscoding"], false);
+    assert!(src.get("TranscodingUrl").is_none());
+    assert_eq!(src["MediaStreams"][0]["VideoRangeType"], "DOVIWithHDR10");
+    assert_eq!(src["MediaStreams"][0]["DvProfile"], 8);
+
+    // 2. An app that does not take TrueHD (the default sound) keeps the HLS remux.
+    let (status, body) = send(
+        &fx.app,
+        playback_info(wholphin_profile("aac,ac3,eac3,opus"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["MediaStreams"][0]["VideoRangeType"], "DOVIWithEL");
+
+    // 3. ...unless it picks the AC-3 track itself, which it does take.
+    let (status, body) = send(
+        &fx.app,
+        playback_info(wholphin_profile("aac,ac3,eac3,opus"), Some(2)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
+
+    // 4. A screen that refuses Profile 8.1 too keeps the HLS remux.
+    let mut no_dv = wholphin_profile("aac,ac3,eac3,dts,truehd,opus,flac");
+    no_dv["DeviceProfile"]["CodecProfiles"][0]["Conditions"][0]["Value"] =
+        json!("DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10");
+    no_dv["DeviceProfile"]["CodecProfiles"][0]["ApplyConditions"][0]["Value"] =
+        json!("DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10");
+    let (status, body) = send(&fx.app, playback_info(no_dv, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], false);
+}
+
 #[tokio::test]
 async fn genres_are_listed_filtered_and_shown_on_items() {
     let fx = fixture().await;

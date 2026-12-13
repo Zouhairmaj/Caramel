@@ -275,6 +275,79 @@ pub(crate) fn h264_output_refusal(body: &Value, width: u32, height: u32) -> Opti
     )
 }
 
+/// The Jellyfin name of an audio codec, with the other spellings clients and probes use.
+fn canonical_audio_codec(codec: &str) -> String {
+    let c = codec.trim().to_ascii_lowercase();
+    match c.as_str() {
+        "ec3" | "ec-3" => "eac3".to_owned(),
+        "ac-3" => "ac3".to_owned(),
+        "dca" => "dts".to_owned(),
+        "true-hd" | "true_hd" => "truehd".to_owned(),
+        _ => c,
+    }
+}
+
+/// Why the client of a `PlaybackInfo` body would not play, as is, a Dolby Vision Profile 7
+/// file that Direct Play rewrites on the fly to Profile 8.1 (`CAR-36`): `track` is its video,
+/// stored in `container`, and `audio_codec` the sound the app will play. The video is checked
+/// as `DOVIWithHDR10` (what the stream carries), and a video `DirectPlayProfiles` entry must
+/// take the container, the video and the sound together. `None` when the app takes the file.
+/// Stricter than [`video_refusal`]: an app that lists no video `DirectPlayProfiles` keeps the
+/// HLS stream it played before, since nothing says it plays a file as is.
+pub(crate) fn dv81_direct_play_refusal(
+    body: &Value,
+    track: &MediaTrack,
+    container: &str,
+    audio_codec: Option<&str>,
+) -> Option<&'static str> {
+    let Some(profile) = field(body, "DeviceProfile") else {
+        return Some("ContainerNotSupported");
+    };
+    // Dolby Vision is 10-bit HDR: `Main 10` in HEVC, as in `VideoFacts::candidates`.
+    let codec_name = canonical_codec(&track.codec);
+    let facts = VideoFacts {
+        profile: (codec_name == "hevc").then_some("main10"),
+        codec: codec_name,
+        width: track.width.map(i64::from),
+        height: track.height.map(i64::from),
+        bit_depth: Some(10),
+        range: Some("doviwithhdr10"),
+    };
+    if let Some(reason) = refusal(profile, &facts, container, &["DirectPlayProfiles"]) {
+        return Some(reason);
+    }
+    let entries: Vec<&Value> = array_field(profile, "DirectPlayProfiles")
+        .iter()
+        .filter(|e| is_video_entry(e))
+        .collect();
+    let containers = container_names(container);
+    let codec = [facts.codec.as_str()];
+    let audio = audio_codec.map(canonical_audio_codec);
+    let takes_file = |entry: &&Value| {
+        (containers.is_empty()
+            || list_allows(str_field(entry, "Container"), containers, |c| {
+                c.to_ascii_lowercase()
+            }))
+            && list_allows(str_field(entry, "VideoCodec"), &codec, canonical_codec)
+            && audio.as_deref().is_none_or(|a| {
+                list_allows(str_field(entry, "AudioCodec"), &[a], canonical_audio_codec)
+            })
+    };
+    if entries.iter().any(takes_file) {
+        None
+    } else if audio.is_some()
+        && entries.iter().any(|e| {
+            list_allows(str_field(e, "Container"), containers, |c| {
+                c.to_ascii_lowercase()
+            }) && list_allows(str_field(e, "VideoCodec"), &codec, canonical_codec)
+        })
+    {
+        Some("AudioCodecNotSupported")
+    } else {
+        Some("ContainerNotSupported")
+    }
+}
+
 /// The first rule of `profile` that `facts` breaks: its codec in none of the video entries of
 /// `codec_lists` (when there are any), or a condition of an applying `CodecProfiles` entry.
 fn refusal(
@@ -618,5 +691,53 @@ mod tests {
             h264_output_refusal(&no_h264, 1280, 720),
             Some("VideoCodecNotSupported")
         );
+    }
+
+    #[test]
+    fn a_profile_7_file_played_directly_needs_the_container_video_and_sound() {
+        let dv = video("hevc", 2160, Some(HdrFormat::DolbyVision));
+        let profile = |container: &str, audio: &str| {
+            json!({ "DeviceProfile": {
+                "DirectPlayProfiles": [{
+                    "Type": "Video", "Container": container,
+                    "VideoCodec": "h264,hevc", "AudioCodec": audio
+                }],
+                "CodecProfiles": [{
+                    "Type": "Video", "Codec": "hevc",
+                    "Conditions": [{ "Condition": "NotEquals", "Property": "VideoRangeType",
+                        "Value": "DOVIWithEL|DOVIWithELHDR10Plus" }]
+                }]
+            }})
+        };
+        let ok = profile("mkv,mp4", "ac3,truehd");
+        assert_eq!(
+            dv81_direct_play_refusal(&ok, &dv, "mkv", Some("truehd")),
+            None
+        );
+        // Another spelling of the same codec.
+        assert_eq!(
+            dv81_direct_play_refusal(&profile("mkv", "eac3"), &dv, "mkv", Some("ec3")),
+            None
+        );
+        assert_eq!(
+            dv81_direct_play_refusal(&profile("mkv", "ac3"), &dv, "mkv", Some("truehd")),
+            Some("AudioCodecNotSupported")
+        );
+        assert_eq!(
+            dv81_direct_play_refusal(&profile("mp4", "truehd"), &dv, "mkv", Some("truehd")),
+            Some("ContainerNotSupported")
+        );
+        // Profile 8.1 refused as well.
+        let mut no_dv = ok;
+        no_dv["DeviceProfile"]["CodecProfiles"][0]["Conditions"][0]["Value"] =
+            json!("DOVIWithEL|DOVIWithHDR10");
+        assert_eq!(
+            dv81_direct_play_refusal(&no_dv, &dv, "mkv", Some("truehd")),
+            Some("VideoRangeTypeNotSupported")
+        );
+        // Nothing says the app plays a file as is: it keeps the HLS stream.
+        let no_list = json!({ "DeviceProfile": { "CodecProfiles": [] } });
+        assert!(dv81_direct_play_refusal(&no_list, &dv, "mkv", Some("truehd")).is_some());
+        assert!(dv81_direct_play_refusal(&json!({}), &dv, "mkv", Some("truehd")).is_some());
     }
 }

@@ -674,6 +674,41 @@ pub async fn playback_info(
             let dv_to_hdr10plus = wants_dv_as_hdr10plus && has_dv_hdr10_base;
             let strip_to_hdr10 = !dv_to_hdr10plus && wants_hdr10_fallback && has_dv_hdr10_base;
             let convert_p7 = !strip_to_hdr10 && !dv_to_hdr10plus && rejects_dv_p7 && is_dv_p7;
+            // Direct Play already rewrites a Profile 7 MKV to Profile 8.1 on the fly, at the
+            // same size (`CAR-36`, `routes::stream`). An app that takes that file plays it
+            // straight from the disk: no segments for the server to prepare, and the player
+            // keeps its own buffer ahead (`CAR-298`). Only when nothing else needs the remux.
+            let played_audio = requested_audio_index
+                .filter(|&idx| idx < NIGHT_MODE_STREAM_INDEX_OFFSET)
+                .or(dto.default_audio_stream_index)
+                .and_then(|idx| {
+                    file_tracks().find(|t| t.kind == TrackKind::Audio && t.stream_index == idx)
+                })
+                .or(primary_audio);
+            let p7_direct_play = convert_p7
+                && is_mkv
+                && video_refusal.is_none()
+                && night_mode_real_track.is_none()
+                && !extract_dts_core
+                && played_video.is_some_and(|v| {
+                    super::video_profile::dv81_direct_play_refusal(
+                        &body,
+                        v,
+                        &f.container,
+                        played_audio.map(|t| t.codec.as_str()),
+                    )
+                    .is_none()
+                });
+            let convert_p7 = convert_p7 && !p7_direct_play;
+            if p7_direct_play {
+                // What the app receives: Profile 8.1 on an HDR10 base layer.
+                for stream in &mut dto.media_streams {
+                    if stream.kind == "Video" && stream.dv_profile == Some(7) {
+                        stream.video_range_type = "DOVIWithHDR10";
+                        stream.dv_profile = Some(8);
+                    }
+                }
+            }
             let convert_hdr10plus = wants_hdr10plus_as_dv && is_hdr10plus;
             let needs_dv_remux = !transcode_video
                 && (dv_to_hdr10plus || strip_to_hdr10 || convert_p7 || convert_hdr10plus)
