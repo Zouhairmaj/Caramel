@@ -780,14 +780,14 @@ fn h264_output_size(track: &caramel_core::MediaTrack) -> (u32, u32) {
     // Only asked when the chip box applies: the first call opens a test session on the chip.
     let hardware_box = target
         .hardware_max_height
-        .filter(|_| source_height.is_none_or(|h| h <= HARDWARE_FULL_SIZE_SOURCE))
+        .filter(|_| {
+            source_height.is_none_or(|h| {
+                h <= caramel_streamer::remux::video_transcode::HARDWARE_FULL_SIZE_SOURCE
+            })
+        })
         .filter(|_| caramel_streamer::remux::video_transcode::hardware_encoder_available());
     output_bound(source_height, target.max_height, hardware_box)
 }
-
-/// Tallest source (coded height, so 1080p counts as 1088) that gets the chip's box, as in
-/// `video_transcode::box_height`.
-const HARDWARE_FULL_SIZE_SOURCE: u32 = 1088;
 
 /// [`h264_output_size`] once the encoder is known: `hardware_box` is the chip's box height when
 /// it encodes this source. An unknown source height takes the whole box.

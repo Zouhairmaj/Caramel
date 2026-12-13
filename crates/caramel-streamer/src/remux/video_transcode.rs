@@ -161,7 +161,7 @@ impl Default for VideoTranscodeTarget {
 pub const HARDWARE_MAX_HEIGHT: u32 = 1080;
 
 /// Tallest source (coded height, so 1080p counts as 1088) that gets [`HARDWARE_MAX_HEIGHT`].
-const HARDWARE_FULL_SIZE_SOURCE: u32 = 1088;
+pub const HARDWARE_FULL_SIZE_SOURCE: u32 = 1088;
 
 /// The box height for `source_height` lines: the hardware one when the chip encodes a source
 /// of 1080p or less, else `max_height`.
