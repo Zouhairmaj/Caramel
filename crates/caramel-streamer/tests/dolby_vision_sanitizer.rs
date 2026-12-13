@@ -277,6 +277,7 @@ fn hls_hdr10_fallback_strips_rpu_el_and_omits_dvcc_box() {
         height: 2160,
         sample_rate: 0,
         channels: 0,
+        priming_ticks: 0,
     };
     let strip_transform = DvSanitizeTransform::from_hvcc(&hvcc, DvSanitizeConfig::strip_to_hdr10());
     let init_mp4 = build_init_segment(std::slice::from_ref(&track), 2_000, &strip_transform)
