@@ -36,7 +36,7 @@ Pure Rust AAC-LC encoder (`rusty_aac`, `AudioOutputCodec::Aac`, `?audio_codec=aa
 
 ## Compared to Plex / Jellyfin
 
-Safari, Apple TV, Samsung Tizen, LG webOS and Roku get an AAC-LC HLS stream (normal 5.1 or Night Mode 2.0) without Opus-in-HLS and without ever starting FFmpeg
+Not compared yet.
 
 ## Limits
 

@@ -39,7 +39,7 @@ Deduplicated 4 KB HDD pre-wake on film/episode details pages only (`crates/caram
 
 ## Compared to Plex / Jellyfin
 
-The NAS disks stay asleep while browsing, wake up as soon as a details page opens, and 4K HLS start/seek avoids any seek to the end of an 80 GB file
+Not compared yet.
 
 ## Limits
 

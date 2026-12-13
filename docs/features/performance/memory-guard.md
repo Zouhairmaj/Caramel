@@ -34,7 +34,7 @@ Before each batch of analysed files, each preview thumbnail made in advance and 
 
 ## Compared to Plex / Jellyfin
 
-On a 1 GB NAS, a background task that makes the machine swap makes the running film stutter; Caramel holds it back while memory is short
+Not compared yet.
 
 ## Limits
 

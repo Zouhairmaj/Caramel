@@ -36,7 +36,7 @@ A 24-bit 7.1 film comes back bit for bit.
 
 ## Compared to Plex / Jellyfin
 
-For clients that play PCM but not FLAC in fMP4: the sound arrives untouched, at the cost of bandwidth (about 9.2 Mbit/s for 7.1 in 24 bits)
+Not compared yet.
 
 ## Limits
 

@@ -32,7 +32,7 @@ Opening a title in an app starts preparing its thumbnails.
 
 ## Compared to Plex / Jellyfin
 
-Jellyfin apps used to get an empty chapter list and no thumbnails although Caramel already has them
+Not compared yet.
 
 ## Limits
 
