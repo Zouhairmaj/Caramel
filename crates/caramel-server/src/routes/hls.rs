@@ -244,6 +244,7 @@ pub async fn hls_master(
             dv_mode = ?dv_mode,
             dts_core,
             video_h264 = query.video_transcode(),
+            video_encoder = session.video_encoder().unwrap_or("none"),
             "playback start"
         );
     }

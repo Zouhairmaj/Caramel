@@ -192,6 +192,50 @@ pub struct VideoTranscoder {
     deep_h264: bool,
     /// Set for an HDR source: its pictures are converted to SDR.
     tone_map: Option<Arc<ToneMapper>>,
+    /// Which H.264 encoder writes the segments (the same for all of them).
+    backend: EncoderBackend,
+}
+
+/// The H.264 encoder behind a transcode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderBackend {
+    /// `craft-video`'s pure Rust encoder, on the CPU.
+    Software,
+    /// The machine's video chip (`caramel-hwcodec`: VideoToolbox on a Mac).
+    Hardware,
+}
+
+impl EncoderBackend {
+    /// Short name for logs: `software`, or the hardware backend (`VideoToolbox`).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Software => "software",
+            Self::Hardware => caramel_hwcodec::backend_name().unwrap_or("hardware"),
+        }
+    }
+}
+
+/// `true` unless `CARAMEL_TRANSCODE_HW` turns the video chip off (`0`, `off`, `false`, `no`).
+fn hardware_allowed() -> bool {
+    hardware_allowed_by(std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref())
+}
+
+fn hardware_allowed_by(setting: Option<&str>) -> bool {
+    setting.is_none_or(|v| {
+        let v = v.trim();
+        !(v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no"))
+    })
+}
+
+/// `true` when transcodes use the video chip: allowed, and an encoder opens on this machine
+/// (checked once, on the first transcode, not at start-up).
+#[must_use]
+pub fn hardware_encoder_available() -> bool {
+    hardware_allowed() && caramel_hwcodec::h264_available()
 }
 
 impl VideoTranscoder {
@@ -260,11 +304,37 @@ impl VideoTranscoder {
             output_color(&first)
         };
 
-        let encoder = Encoder::new(encoder_config(
-            out_width, out_height, fps_num, fps_den, color,
-        ))
-        .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))?;
-        let avcc = encoder.avcc();
+        // The video chip when there is one; its `avcC` is only known once a picture is out,
+        // so the first picture is encoded once here. Any failure keeps the software encoder.
+        let hardware_avcc = hardware_encoder_available()
+            .then(|| {
+                let mut scaler =
+                    Scaler::new(out_width, out_height, tone_map.as_ref().map(Arc::clone));
+                let picture = scaler.scale(&first).ok()?;
+                let mut encoder = SegmentEncoder::open(
+                    EncoderBackend::Hardware,
+                    out_width,
+                    out_height,
+                    fps_num,
+                    fps_den,
+                    color,
+                )
+                .ok()?;
+                encoder.encode(&picture, 0).ok()?;
+                encoder.flush().ok()?;
+                encoder.avcc()
+            })
+            .flatten();
+        let (backend, avcc) = match hardware_avcc {
+            Some(avcc) => (EncoderBackend::Hardware, avcc),
+            None => {
+                let encoder = Encoder::new(encoder_config(
+                    out_width, out_height, fps_num, fps_den, color,
+                ))
+                .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))?;
+                (EncoderBackend::Software, encoder.avcc())
+            }
+        };
 
         Ok(Self {
             params,
@@ -279,7 +349,14 @@ impl VideoTranscoder {
             avcc,
             deep_h264,
             tone_map,
+            backend,
         })
+    }
+
+    /// The H.264 encoder this transcoder uses.
+    #[must_use]
+    pub fn backend(&self) -> EncoderBackend {
+        self.backend
     }
 
     /// The `avcC` record of every segment this transcoder writes.
@@ -336,14 +413,14 @@ impl VideoTranscoder {
             .rposition(|p| p.pts_ns < end_ns)
             .map_or(0, |i| i + 1);
         let mut decoder = SourceDecoder::new(&self.params, self.deep_h264)?;
-        let mut encoder = Encoder::new(encoder_config(
+        let mut encoder = SegmentEncoder::open(
+            self.backend,
             self.out_width,
             self.out_height,
             self.fps_num,
             self.fps_den,
             self.color,
-        ))
-        .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))?;
+        )?;
         let mut scaler = Scaler::new(
             self.out_width,
             self.out_height,
@@ -356,10 +433,10 @@ impl VideoTranscoder {
         let mut last_pts: Option<u64> = None;
 
         let mut feed = |frame: VideoFrame,
-                        encoder: &mut Encoder,
+                        encoder: &mut SegmentEncoder,
                         scaler: &mut Scaler,
                         pts_by_index: &mut Vec<u64>,
-                        encoded: &mut Vec<craft_video::h264::Packet>|
+                        encoded: &mut Vec<EncodedPicture>|
          -> CaramelResult<()> {
             let Some(pts) = frame.pts.and_then(|p| u64::try_from(p).ok()) else {
                 return Ok(());
@@ -375,12 +452,7 @@ impl VideoTranscoder {
             let picture = scaler.scale(&frame)?;
             let index = i64::try_from(pts_by_index.len()).unwrap_or(i64::MAX);
             pts_by_index.push(pts);
-            let yuv = picture.yuv_frame();
-            encoded.extend(
-                encoder
-                    .encode(&yuv, index)
-                    .map_err(|e| CaramelError::Internal(format!("H.264 encode failed: {e}")))?,
-            );
+            encoded.extend(encoder.encode(&picture, index)?);
             Ok(())
         };
 
@@ -408,11 +480,21 @@ impl VideoTranscoder {
                 &mut encoded,
             )?;
         }
-        encoded.extend(encoder.flush());
+        encoded.extend(encoder.flush()?);
+        // A hardware encoder writes the same parameter sets for one configuration (checked by
+        // a test on the Mac). Should one ever differ from the init segment's `avcC`, they are
+        // sent in-band ahead of the segment's IDR, so the player still decodes it.
+        if let Some(first) = encoded.first_mut()
+            && let Some(avcc) = encoder.avcc().filter(|a| *a != self.avcc)
+        {
+            let mut data = in_band_parameter_sets(&avcc);
+            data.append(&mut first.data);
+            first.data = data;
+        }
 
         let mut out = Vec::with_capacity(encoded.len());
         for (i, packet) in encoded.into_iter().enumerate() {
-            let index = usize::try_from(packet.pts).unwrap_or(usize::MAX);
+            let index = usize::try_from(packet.index).unwrap_or(usize::MAX);
             let Some(&pts_ns) = pts_by_index.get(index) else {
                 continue;
             };
@@ -739,6 +821,137 @@ fn encoder_config(
     cfg
 }
 
+/// One encoded picture, whichever encoder wrote it.
+struct EncodedPicture {
+    /// Input index of the picture (display order).
+    index: i64,
+    keyframe: bool,
+    /// Length-prefixed NAL units.
+    data: Vec<u8>,
+}
+
+/// The encoder of one segment: software or the video chip.
+enum SegmentEncoder {
+    Software(Box<Encoder>),
+    Hardware(caramel_hwcodec::H264Encoder),
+}
+
+impl SegmentEncoder {
+    fn open(
+        backend: EncoderBackend,
+        width: u32,
+        height: u32,
+        fps_num: u32,
+        fps_den: u32,
+        color: ColorConfig,
+    ) -> CaramelResult<Self> {
+        match backend {
+            EncoderBackend::Software => {
+                Encoder::new(encoder_config(width, height, fps_num, fps_den, color))
+                    .map(|e| Self::Software(Box::new(e)))
+                    .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))
+            }
+            EncoderBackend::Hardware => {
+                caramel_hwcodec::H264Encoder::new(caramel_hwcodec::EncoderConfig {
+                    width,
+                    height,
+                    fps_num,
+                    fps_den,
+                    color: caramel_hwcodec::ColorTags {
+                        primaries: color.primaries,
+                        transfer: color.transfer,
+                        matrix: color.matrix,
+                    },
+                })
+                .map(Self::Hardware)
+                .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))
+            }
+        }
+    }
+
+    fn encode(&mut self, picture: &Picture, index: i64) -> CaramelResult<Vec<EncodedPicture>> {
+        match self {
+            Self::Software(encoder) => encoder
+                .encode(&picture.yuv_frame(), index)
+                .map(|packets| packets.into_iter().map(from_craft).collect())
+                .map_err(|e| CaramelError::Internal(format!("H.264 encode failed: {e}"))),
+            Self::Hardware(encoder) => encoder
+                .encode(
+                    caramel_hwcodec::Yuv420 {
+                        y: &picture.y,
+                        u: &picture.u,
+                        v: &picture.v,
+                    },
+                    index,
+                )
+                .map(|packets| packets.into_iter().map(from_hw).collect())
+                .map_err(|e| CaramelError::Internal(format!("H.264 encode failed: {e}"))),
+        }
+    }
+
+    fn flush(&mut self) -> CaramelResult<Vec<EncodedPicture>> {
+        match self {
+            Self::Software(encoder) => Ok(encoder.flush().into_iter().map(from_craft).collect()),
+            Self::Hardware(encoder) => encoder
+                .flush()
+                .map(|packets| packets.into_iter().map(from_hw).collect())
+                .map_err(|e| CaramelError::Internal(format!("H.264 encode failed: {e}"))),
+        }
+    }
+
+    /// The `avcC` this encoder wrote (software: known from the start).
+    fn avcc(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Software(encoder) => Some(encoder.avcc()),
+            Self::Hardware(encoder) => encoder.avcc(),
+        }
+    }
+}
+
+fn from_craft(packet: craft_video::h264::Packet) -> EncodedPicture {
+    EncodedPicture {
+        index: packet.pts,
+        keyframe: packet.keyframe,
+        data: packet.data,
+    }
+}
+
+fn from_hw(packet: caramel_hwcodec::Packet) -> EncodedPicture {
+    EncodedPicture {
+        index: packet.index,
+        keyframe: packet.keyframe,
+        data: packet.data,
+    }
+}
+
+/// The SPS and PPS of an `avcC` record as 4-byte length-prefixed NAL units.
+fn in_band_parameter_sets(avcc: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pos = 5;
+    for count_mask in [0x1F_u8, 0xFF] {
+        let Some(&count) = avcc.get(pos) else {
+            return out;
+        };
+        pos += 1;
+        for _ in 0..(count & count_mask) {
+            let Some(len) = avcc
+                .get(pos..pos + 2)
+                .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+            else {
+                return out;
+            };
+            pos += 2;
+            let Some(nal) = avcc.get(pos..pos + len) else {
+                return out;
+            };
+            pos += len;
+            out.extend_from_slice(&u32::try_from(len).unwrap_or(0).to_be_bytes());
+            out.extend_from_slice(nal);
+        }
+    }
+    out
+}
+
 /// An 8-bit 4:2:0 picture of the output size, planes tightly packed.
 struct Picture {
     width: usize,
@@ -1045,6 +1258,31 @@ mod tests {
                 assert!((v as i32 - 100).abs() <= 1, "row {row}: {v}");
             }
         }
+    }
+
+    #[test]
+    fn in_band_parameter_sets_are_length_prefixed_sps_then_pps() {
+        // avcC: version, profile 100, compat, level 31, 4-byte lengths, 1 SPS, 1 PPS.
+        let avcc = [
+            1, 100, 0, 31, 0xFF, 0xE1, 0, 3, 0x67, 100, 0, 1, 0, 2, 0x68, 0xEE, 0xFD, 0xF8, 0xF8, 0,
+        ];
+        assert_eq!(
+            in_band_parameter_sets(&avcc),
+            vec![0, 0, 0, 3, 0x67, 100, 0, 0, 0, 0, 2, 0x68, 0xEE]
+        );
+        // A truncated record gives what could be read, never a panic.
+        assert_eq!(in_band_parameter_sets(&avcc[..9]), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn the_video_chip_can_be_turned_off() {
+        assert!(hardware_allowed_by(None));
+        assert!(hardware_allowed_by(Some("1")));
+        assert!(hardware_allowed_by(Some("auto")));
+        for off in ["0", "off", "OFF", " false ", "no"] {
+            assert!(!hardware_allowed_by(Some(off)), "{off}");
+        }
+        assert_eq!(EncoderBackend::Software.name(), "software");
     }
 
     #[test]
