@@ -841,6 +841,7 @@ impl AudioDecoderBackend {
                         plane.push(sample);
                     }
                 }
+                aac_61_to_wav_order(&mut planes);
                 let (chans, layout) = normalize_symphonia_channels(
                     &planes,
                     &symphonia_channels_for_count(decoded.channels),
@@ -1348,6 +1349,16 @@ fn normalize_symphonia_channels(
     }
 }
 
+/// `rusty_aac`, like FFmpeg, gives AAC 6.1 (`channelConfiguration` 11, and the usual 6.1
+/// program config) as `L R C LFE BL BR BC`, its surround pair on the back positions. Moves the
+/// back centre ahead of that pair, into the WAV 6.1 order `L R C LFE BC SL SR` that
+/// [`upmix_6_1`] reads. Any other channel count is left as is.
+fn aac_61_to_wav_order(planes: &mut [Vec<f32>]) {
+    if planes.len() == 7 {
+        planes[4..].rotate_right(1);
+    }
+}
+
 /// Spreads a 6.1 source (WAV `L R C LFE BC SL SR`) to 7.1 (`L R C LFE BL BR SL SR`): the back
 /// centre goes to both back channels at -3 dB, so its power is kept and it stays centred. Every
 /// later step (7.1 output, the fold to 5.1, the stereo mix) then treats it like any 7.1 source.
@@ -1677,17 +1688,19 @@ pub fn transcode_segment_with_codec(
     let Some(mut raw_start) = raw_start_sample else {
         return Ok(Vec::new());
     };
-    if let Some(origin_ns) = source.timeline_origin_ns {
-        raw_start = grid_start(raw_start, &mut rounding, origin_ns, active_sr, grid_unit);
-    } else if raw_start == 0
+    if raw_start == 0
         && let Some(early) = clamped_start_samples(&mut rounding, active_sr)
     {
         // The first frame starts before 0 (an MP4 edit list that skips the encoder's
         // priming samples): its timestamp was clamped to 0, so the audio would sit that
         // much late in this segment only and jump back at the next one. Drop the samples
-        // that come before 0, as the edit list asks (CAR-247).
+        // that come before 0, as the edit list asks (CAR-247). Done before the grid snap,
+        // whose origin is then 0 too and would keep them.
         let drop = (early as usize).saturating_mul(ch).min(raw_pcm.len());
         raw_pcm.drain(..drop);
+    }
+    if let Some(origin_ns) = source.timeline_origin_ns {
+        raw_start = grid_start(raw_start, &mut rounding, origin_ns, active_sr, grid_unit);
     }
     if source.codec_delay_ns > 0 {
         // The delay comes from the file: real encoders prime with a few thousand samples.

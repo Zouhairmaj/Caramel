@@ -584,6 +584,38 @@ fn mkv_aac_51_converted_to_flac_stays_in_sync_across_every_join() {
     );
 }
 
+/// An MP4 AAC track whose edit list skips the encoder's 1024 priming samples, converted to
+/// FLAC: the frame grid must not keep the priming the edit list drops (CAR-293, CAR-247).
+#[test]
+fn mp4_aac_with_priming_edit_list_converted_to_flac_stays_in_sync() {
+    let dir = tempdir().unwrap();
+    // Encoded straight to MP4: exact sample timestamps (a copy from Matroska would keep its
+    // millisecond-rounded ones), and the edit list FFmpeg writes for AAC's priming.
+    let mp4 = dir.path().join("aac.mp4");
+    generate_dolby_mkv(&mp4, "aac", "384k", 10);
+    set_audio_edit_media_time(&mp4, 1024);
+    let session = HlsSession::open_with_options(
+        &mp4,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            audio_output_codec: AudioOutputCodec::Flac,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    let out = dir.path().join("joined.mp4");
+    write_joined_stream(&session, &out);
+    assert_eq!(audio_stream(&out)["codec_name"], "flac");
+    let converted = decode_pcm(&out);
+    let len = converted.len() / 6;
+    let worst = worst_window_snr(&source_tones(&converted, 0), &converted, len);
+    eprintln!("worst window SNR: {worst:.1} dB");
+    assert!(
+        worst > 6.0,
+        "converted MP4 AAC is out of sync with its source (worst SNR {worst:.1} dB)"
+    );
+}
+
 /// AC-3, E-AC-3 and AAC sent as is keep the encoder's priming samples (256, 256 and 1024) in
 /// front of the sound. The init segment's edit list skips them, as Matroska's `CodecDelay`
 /// asks, or the sound would play 5 ms (21 ms for AAC) late against the picture (CAR-293).
