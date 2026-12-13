@@ -3,6 +3,31 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 5 — 2026-12-13 — See who is watching, and let a PC or NAS video chip convert films
+
+The fifth 0.5 beta: a new Active Streams page shows every film playing right now and whether the server keeps up, the video conversion can use the video chip of a PC or an Intel NAS (experimental, off by default), and 6.1 sound keeps all its channels.
+
+### New
+
+- Settings › Active Streams, for the server's admin: who is watching what, on which app and device, how each film is sent (direct or converted), and whether the server keeps up. Each stream has a Stop button with an optional message, its log and a graph of the player's buffer and the server's speed. A per-account limit on films at once can be set. The stop message shows in the Caramel web player; Jellyfin apps get a playback error. (#308)
+- The video conversion (H.264 fallback) can use a video chip, experimental and off by default: NVIDIA, Intel and AMD on Linux, Intel and NVIDIA in the amd64 Docker image, Intel in the x86_64 Synology package, and NVIDIA, Intel and AMD on Windows through Media Foundation. Turn it on with `CARAMEL_TRANSCODE_HW=1`; `caramel --video-chip` says which chip was found, or why none is usable. When no chip opens, the processor converts as before. (#307, #315, #316)
+
+### Improved
+
+- Direct Play finds the file in one database query instead of six, at the start and at every jump. (#311)
+- The comparison pages on caramel.video show the benchmark rerun on Caramel 0.4.0 stable. (#305)
+
+### Fixed
+
+- 6.1 sound (AAC, FLAC, TrueHD…) kept only its left and right channels when converted. All seven now reach the output, the back centre spread over both back speakers. (#306, #309)
+- Converted AAC sound joined segments a few samples off, and Dolby or AAC sound sent as is played 5 ms late. Both now line up with the picture. (#306, #309)
+
+### Good to know
+
+- The video chip support was not tried on a real NVIDIA, Intel or AMD chip: none was available. It only runs with `CARAMEL_TRANSCODE_HW=1`.
+- The Linux x86_64 download now needs glibc 2.28 or newer (Debian 10, Ubuntu 18.10, RHEL 8); `install.sh` points older or musl systems to Docker. The amd64 Docker image grows from 16 MB to 53 MB to carry the Intel drivers. arm64 builds and the ARM Synology package are unchanged.
+- Active Streams was not tried yet on a real TV, Infuse or a NAS.
+
 ## 0.5.0 Beta 4 — 2026-12-13 — Dolby Vision Profile 7 films play directly in Android TV apps
 
 The fourth 0.5 beta: a Dolby Vision Profile 7 film (a UHD Blu-ray remux) now plays straight from the file in Android TV apps such as Wholphin, converted to Profile 8.1 on the fly, instead of going through HLS.
