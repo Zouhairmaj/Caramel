@@ -309,6 +309,8 @@ pub struct VideoChipReport {
     pub backend: Option<&'static str>,
     /// That backend is used without asking; the others wait for `CARAMEL_TRANSCODE_HW=1`.
     pub on_by_default: bool,
+    /// Video transcodes use that backend with the current `CARAMEL_TRANSCODE_HW`.
+    pub in_use: bool,
     /// `backend: reason` for each backend that did not open.
     pub failures: Vec<String>,
 }
@@ -317,9 +319,15 @@ pub struct VideoChipReport {
 #[must_use]
 pub fn video_chip_report() -> VideoChipReport {
     let backend = caramel_hwcodec::backend();
+    let on_by_default = backend.is_some_and(caramel_hwcodec::Backend::proven);
     VideoChipReport {
         backend: backend.map(caramel_hwcodec::Backend::name),
-        on_by_default: backend.is_some_and(caramel_hwcodec::Backend::proven),
+        on_by_default,
+        in_use: match hardware_setting_now() {
+            HardwareSetting::Off => false,
+            HardwareSetting::On => backend.is_some(),
+            HardwareSetting::Auto => on_by_default,
+        },
         failures: caramel_hwcodec::detection_failures()
             .iter()
             .map(|(backend, why)| {

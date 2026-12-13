@@ -34,8 +34,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/log/apt /var/log/dpkg.log
 # With `--gpus all`, have the NVIDIA Container Toolkit mount the encode (NVENC) and CUDA
 # libraries, not only the default ones. Without an NVIDIA runtime these do nothing.
-ENV NVIDIA_VISIBLE_DEVICES=all \
-    NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
 
 FROM base-${TARGETARCH}
 ARG TARGETARCH

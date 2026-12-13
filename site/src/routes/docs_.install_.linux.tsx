@@ -158,6 +158,9 @@ function LinuxPage() {
         ]}
       />
       <P>
+        For the user service (installed without sudo), the same with <Code>systemctl --user</Code> and no <Code>sudo</Code>.
+      </P>
+      <P>
         The user Caramel runs as must be allowed to open the chip (on most systems: be in the <Code>render</Code> or{" "}
         <Code>video</Code> group). If it works for you, or does not, please <ExtLink href={ISSUES_URL}>tell us on GitHub</ExtLink> with
         the output of <Code>caramel --video-chip</Code>.

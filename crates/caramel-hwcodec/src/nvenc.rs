@@ -57,6 +57,13 @@ pub(crate) struct NvencEncoder {
 
 impl NvencEncoder {
     pub(crate) fn new(config: EncoderConfig) -> Result<Self, HwError> {
+        // The row copy in `encode` counts on whole chroma rows.
+        if !config.width.is_multiple_of(2) || !config.height.is_multiple_of(2) {
+            return Err(HwError::InvalidConfig(format!(
+                "odd picture size {}x{}",
+                config.width, config.height
+            )));
+        }
         Encoder::load().map_err(|e| failed("driver", e))?;
         // cudarc panics when libcuda is missing: look for it first.
         if !cuda_driver_present() {
@@ -163,6 +170,7 @@ impl NvencEncoder {
             // SAFETY: an NV12 input buffer holds `pitch * h * 3 / 2` bytes: `h` luma rows, then
             // `h / 2` rows of interleaved chroma, all `pitch` apart. Each source plane holds
             // exactly `rows * w` bytes (`annexb::nv12`), and `w <= pitch` was checked above.
+            // `w` and `h` are even: `new` refuses any other size.
             unsafe {
                 lock.write_rows(0, pitch, luma, w, h);
                 lock.write_rows(pitch * h, pitch, chroma, w, h / 2);

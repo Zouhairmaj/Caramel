@@ -128,9 +128,12 @@ pub fn format_video_chip(
     report: &caramel_streamer::remux::video_transcode::VideoChipReport,
 ) -> String {
     let mut text = match report.backend {
-        Some(backend) if report.on_by_default => {
+        Some(backend) if report.in_use => {
             format!("Video chip found: {backend}. Video conversions use it.\n")
         }
+        Some(backend) if report.on_by_default => format!(
+            "Video chip found: {backend}. CARAMEL_TRANSCODE_HW turns it off: video conversions run on the processor.\n"
+        ),
         Some(backend) => format!(
             "Video chip found: {backend}. This backend is experimental: set CARAMEL_TRANSCODE_HW=1 to convert video with it.\n"
         ),
@@ -177,8 +180,26 @@ mod tests {
         let proven = format_video_chip(&VideoChipReport {
             backend: Some("VideoToolbox"),
             on_by_default: true,
+            in_use: true,
             failures: Vec::new(),
         });
+        let turned_off = format_video_chip(&VideoChipReport {
+            backend: Some("VideoToolbox"),
+            on_by_default: true,
+            in_use: false,
+            failures: Vec::new(),
+        });
+        assert!(turned_off.contains("CARAMEL_TRANSCODE_HW turns it off"));
+        let turned_on = format_video_chip(&VideoChipReport {
+            backend: Some("NVENC"),
+            on_by_default: false,
+            in_use: true,
+            failures: Vec::new(),
+        });
+        assert_eq!(
+            turned_on,
+            "Video chip found: NVENC. Video conversions use it.\n"
+        );
         assert_eq!(
             proven,
             "Video chip found: VideoToolbox. Video conversions use it.\n"
@@ -186,6 +207,7 @@ mod tests {
         let experimental = format_video_chip(&VideoChipReport {
             backend: Some("VA-API"),
             on_by_default: false,
+            in_use: false,
             failures: vec!["NVENC: driver missing".to_owned()],
         });
         assert!(experimental.starts_with("Video chip found: VA-API. This backend is experimental"));
@@ -194,6 +216,7 @@ mod tests {
         let none = format_video_chip(&VideoChipReport {
             backend: None,
             on_by_default: false,
+            in_use: false,
             failures: vec!["VA-API: no render node".to_owned()],
         });
         assert!(none.starts_with("No usable video chip"));

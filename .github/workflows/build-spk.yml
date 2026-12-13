@@ -327,12 +327,19 @@ jobs:
           # /tmp must be writable by any user (`--user` runs): sticky, mode 1777.
           docker export caramel-test | tar -tvf - | grep -E ' tmp/?$' | tee /dev/stderr | grep -q '^drwxrwxrwt'
           echo "/tmp is drwxrwxrwt"
-          # No video chip on the runner, so no encoder opens (exit 3). What is checked: VA-API
-          # itself loaded and went looking for a chip, so its libraries are in the image.
+          # No video chip on the runner, so no encoder opens (exit 3) and VA-API stops before
+          # it loads libva: the report only shows the diagnostic runs in the image.
           REPORT="$(docker run --rm --entrypoint /usr/local/bin/caramel caramel:test --video-chip || [ $? -eq 3 ])"
           echo "$REPORT"
-          echo "$REPORT" | grep -q 'VA-API: .*no DRM render node'
-          echo "libva loads in the image"
+          echo "$REPORT" | grep -q 'VA-API: '
+          # The libraries VA-API loads at run time and the drivers they load in turn.
+          docker run --rm --entrypoint /bin/sh caramel:test -ec '
+            ldconfig -p | grep -q "libva\.so\.2 "
+            ldconfig -p | grep -q "libva-drm\.so\.2 "
+            for driver in iHD i965 radeonsi; do
+              ls /usr/lib/x86_64-linux-gnu/dri/${driver}_drv_video.so
+            done'
+          docker image ls caramel:test --format 'amd64 image size: {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
       # The tag-picking script from this workflow's own commit: an older release tag
       # rebuilt by hand may predate it.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
