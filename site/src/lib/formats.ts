@@ -44,19 +44,19 @@ export const FORMAT_GROUPS: FormatGroup[] = [
     title: "Video",
     rows: [
       { name: "H.264", detail: "AVC, 8 bit", web: works(), apps: works() },
-      { name: "HEVC", detail: "H.265, 8 and 10 bit", web: works("When the browser plays HEVC. Otherwise converted to H.264."), apps: works() },
+      { name: "HEVC", detail: "H.265, 8 and 10 bit", web: works("When the browser plays HEVC. Otherwise converted to H.264."), apps: works("Sent as is. An app that says it can't decode it gets it converted to H.264.") },
       {
         name: "AV1, VP9",
         web: works("Copied as is when the browser plays it. Otherwise converted to H.264, or a clear message instead of a black screen."),
-        apps: works(),
+        apps: works("Sent as is. An app that says it can't decode it gets it converted to H.264."),
       },
       { name: "H.264 10 bit", web: converted("To H.264 8 bit. Browsers don't play 10 bit H.264."), apps: works("If the app decodes it.") },
-      { name: "MPEG-2", detail: "DVD rips in MKV", web: converted("To H.264, interlacing and wide pixels fixed."), apps: works("If the app decodes it.") },
+      { name: "MPEG-2", detail: "DVD rips in MKV", web: converted("To H.264, interlacing and wide pixels fixed."), apps: works("Sent as is. An app that says it can't decode it gets it converted to H.264.") },
       { name: "VC-1, Xvid, DivX", detail: "inside an MKV", web: notYet(), apps: { verdict: "Not tested", note: "Sent as is." } },
     ],
     box: {
       title: "Limits of video conversion",
-      text: "Up to 720p on a Mac or PC and 480p on an ARM NAS. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR, with their colours kept.",
+      text: "Up to 720p on a PC and 480p on an ARM NAS. On a Mac, the video chip encodes: films up to 1080p stay in 1080p, 4K films come out in 720p. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR, with their colours kept. Apps only get a conversion when they say what they can't decode; one that says nothing gets the original file.",
     },
   },
   {

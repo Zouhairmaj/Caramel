@@ -217,7 +217,10 @@ fn check_transcode(src: &Path, max_height: u32, size: (u32, u32), frames: usize)
         src,
         HlsOptions {
             target_segment_duration_secs: 2.0,
-            video_transcode: Some(VideoTranscodeTarget { max_height }),
+            video_transcode: Some(VideoTranscodeTarget {
+                max_height,
+                hardware_max_height: None,
+            }),
             ..HlsOptions::default()
         },
     )
@@ -408,7 +411,10 @@ fn open_dvd_clip(dir: &Path) -> Option<Arc<HlsSession>> {
         &src,
         HlsOptions {
             target_segment_duration_secs: 2.0,
-            video_transcode: Some(VideoTranscodeTarget { max_height: 480 }),
+            video_transcode: Some(VideoTranscodeTarget {
+                max_height: 480,
+                hardware_max_height: None,
+            }),
             ..HlsOptions::default()
         },
     )
@@ -574,7 +580,10 @@ fn transcode_hdr(sdr: &Path, hdr: &Path) -> [f64; 3] {
         hdr,
         HlsOptions {
             target_segment_duration_secs: 1.0,
-            video_transcode: Some(VideoTranscodeTarget { max_height: 720 }),
+            video_transcode: Some(VideoTranscodeTarget {
+                max_height: 720,
+                hardware_max_height: None,
+            }),
             ..HlsOptions::default()
         },
     )

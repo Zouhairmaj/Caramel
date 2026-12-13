@@ -44,6 +44,13 @@ jobs:
         if: github.ref_name == 'main'
         run: bash tools/release/untested.sh warn
 
+      # semantic-release 26 needs Node.js >= 26.13 (tools/release/package.json): use
+      # a pinned Node here instead of whatever version the Mac runner has installed.
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 26
+
       - name: Install semantic-release dependencies
         run: npm ci --prefix tools/release --no-audit --no-fund
 

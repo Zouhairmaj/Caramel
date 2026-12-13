@@ -2987,3 +2987,158 @@ async fn search_counts_and_pages_past_200_matches() {
     let all = get_json(&fx.app, "/Search/Hints?searchTerm=Zebra", &token).await;
     assert_eq!(all["SearchHints"].as_array().unwrap().len(), 230);
 }
+
+/// A video the app cannot decode, by its `DeviceProfile`, reaches it as the H.264 conversion
+/// (`&video=h264` on the HLS `TranscodingUrl`), instead of a file it would fail on; an app that
+/// decodes it, or sends no profile (Infuse), keeps Direct Play (`CAR-173`).
+#[tokio::test]
+async fn playback_info_offers_h264_conversion_to_apps_that_cannot_decode_the_video() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_video = |codec: &str, hdr_format: Option<HdrFormat>, dv_profile: Option<i32>| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        let codec = codec.to_owned();
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Video {
+                    t.codec.clone_from(&codec);
+                    t.hdr_format = hdr_format;
+                    t.dv_profile = dv_profile;
+                    t.width = Some(1920);
+                    t.height = Some(1080);
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+    let playback = |body: Value| {
+        let app = fx.app.clone();
+        let token = token.clone();
+        let movie = fx.movie;
+        async move {
+            let (status, bytes) = send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/Items/{}/PlaybackInfo", jf(movie)))
+                    .header("X-Emby-Token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let info: Value = serde_json::from_slice(&bytes).unwrap();
+            info["MediaSources"][0].clone()
+        }
+    };
+    let h264_only = json!({ "DeviceProfile": {
+        "DirectPlayProfiles": [{ "Type": "Video", "Container": "mkv,mp4", "VideoCodec": "h264" }]
+    }});
+    // Jellyfin for Android TV on a device without HEVC: every codec listed, HEVC refused by
+    // `VideoProfile equals none`; HDR10 refused in its range list.
+    let android_tv_without_hevc = json!({ "DeviceProfile": {
+        "DirectPlayProfiles": [{ "Type": "Video", "Container": "mkv,mp4",
+                                 "VideoCodec": "av1,h264,hevc,vp9" }],
+        "CodecProfiles": [
+            { "Type": "Video", "Codec": "hevc", "Conditions": [
+                { "Condition": "Equals", "Property": "VideoProfile", "Value": "none" }] },
+            { "Type": "Video", "Codec": "hevc", "Conditions": [
+                { "Condition": "NotEquals", "Property": "VideoRangeType",
+                  "Value": "DOVIWithEL|DOVI|DOVIWithHDR10|HDR10Plus|HDR10" }],
+              "ApplyConditions": [
+                { "Condition": "EqualsAny", "Property": "VideoRangeType",
+                  "Value": "DOVIWithEL|DOVI|DOVIWithHDR10|HDR10Plus|HDR10" }] }
+        ]
+    }});
+    let converted = |src: &Value, case: &str| {
+        assert_eq!(src["SupportsDirectPlay"], false, "{case}");
+        assert_eq!(src["SupportsDirectStream"], false, "{case}");
+        assert_eq!(src["SupportsTranscoding"], true, "{case}");
+        assert_eq!(src["TranscodingSubProtocol"], "hls", "{case}");
+        let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+        assert!(
+            url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                && url.contains("&video=h264")
+                && !url.contains("&dv="),
+            "{case}: {url}"
+        );
+        url.to_owned()
+    };
+    let direct = |src: &Value, case: &str| {
+        assert_eq!(src["SupportsDirectPlay"], true, "{case}");
+        assert!(src.get("TranscodingUrl").is_none(), "{case}");
+    };
+
+    set_video("hevc", None, None).await;
+    converted(&playback(h264_only.clone()).await, "HEVC, H.264-only app");
+    converted(
+        &playback(android_tv_without_hevc.clone()).await,
+        "HEVC, Android TV without HEVC",
+    );
+    direct(
+        &playback(json!({})).await,
+        "HEVC, no DeviceProfile (Infuse)",
+    );
+
+    set_video("h264", None, None).await;
+    direct(&playback(h264_only.clone()).await, "H.264, H.264-only app");
+    direct(
+        &playback(android_tv_without_hevc.clone()).await,
+        "H.264, Android TV",
+    );
+
+    // The conversion wins over the Dolby Vision remux: an app without HEVC gets H.264 (SDR),
+    // not Profile 8.1, which it could not decode either.
+    set_video("hevc", Some(HdrFormat::DolbyVision), Some(7)).await;
+    converted(
+        &playback(android_tv_without_hevc.clone()).await,
+        "DV P7, Android TV without HEVC",
+    );
+
+    // Dolby Vision Profile 5 cannot be converted (wrong colours): the file is sent as before.
+    set_video("hevc", Some(HdrFormat::DolbyVision), Some(5)).await;
+    direct(
+        &playback(android_tv_without_hevc.clone()).await,
+        "DV P5, Android TV without HEVC",
+    );
+
+    // The sound must survive the conversion: TrueHD alone is converted with the picture (the
+    // streamer turns it into Opus), a track HLS cannot carry at all keeps Direct Play rather
+    // than a silent film.
+    let set_audio = |codec: &str| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        let codec = codec.to_owned();
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Audio {
+                    t.codec.clone_from(&codec);
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+    set_video("hevc", None, None).await;
+    set_audio("truehd").await;
+    let truehd = playback(h264_only.clone()).await;
+    converted(&truehd, "HEVC + TrueHD only, H.264-only app");
+    assert_eq!(
+        truehd["DefaultAudioStreamIndex"], 1,
+        "the converted track is named"
+    );
+    set_audio("vorbis").await;
+    direct(
+        &playback(h264_only.clone()).await,
+        "HEVC + Vorbis only, H.264-only app",
+    );
+    set_audio("eac3").await;
+
+    // The stream itself is checked end to end in `video_transcode_e2e.rs`.
+    set_video("hevc", None, None).await;
+    converted(&playback(h264_only).await, "HEVC, H.264-only app");
+}

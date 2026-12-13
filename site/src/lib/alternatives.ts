@@ -106,8 +106,8 @@ export const COMPETITORS: Competitor[] = [
           { label: "Video sent untouched", caramel: "Yes. Rewrapped for your device in Rust, without FFmpeg.", other: "Yes. Direct Play and Direct Stream." },
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No. Asked for on the Plex forum since 2024." },
           { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
-          { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, with Plex Pass." },
-          { label: "HDR to SDR", caramel: "Yes, when the web app converts a film, in software.", other: "Yes, with Plex Pass." },
+          { label: "Hardware transcoding", caramel: "On a Mac (Apple video chip). Elsewhere, software conversion to H.264, up to 720p.", other: "Yes, with Plex Pass." },
+          { label: "HDR to SDR", caramel: "Yes, when Caramel converts a film for the web app or a Jellyfin app, in software.", other: "Yes, with Plex Pass." },
         ],
       },
       {
@@ -236,8 +236,8 @@ export const COMPETITORS: Competitor[] = [
           { label: "Video sent untouched", caramel: "Yes. Rewrapped for your device in Rust.", other: "Yes. FFmpeg rewraps it when needed." },
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No profile conversion." },
           { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
-          { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, free: Intel, NVIDIA, AMD, Apple and Rockchip." },
-          { label: "HDR to SDR", caramel: "Yes, when the web app converts a film, in software.", other: "Yes, free." },
+          { label: "Hardware transcoding", caramel: "On a Mac (Apple video chip). Elsewhere, software conversion to H.264, up to 720p.", other: "Yes, free: Intel, NVIDIA, AMD, Apple and Rockchip." },
+          { label: "HDR to SDR", caramel: "Yes, when Caramel converts a film for the web app or a Jellyfin app, in software.", other: "Yes, free." },
         ],
       },
       {
@@ -358,7 +358,7 @@ export const COMPETITORS: Competitor[] = [
         rows: [
           { label: "Video sent untouched", caramel: "Yes. Rewrapped for your device in Rust.", other: "Yes. Direct Play and Direct Stream." },
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "Not described in Emby's documentation." },
-          { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, with Premiere." },
+          { label: "Hardware transcoding", caramel: "On a Mac (Apple video chip). Elsewhere, software conversion to H.264, up to 720p.", other: "Yes, with Premiere." },
           { label: "Dolby, DTS and TrueHD in a browser", caramel: "Yes. Converted to Opus 5.1 in Rust, picture untouched.", other: "Yes. The server transcodes the audio." },
           { label: "Night mode, clearer voices", caramel: "Yes, free. Pick the Night mode audio track and Caramel converts the sound.", other: "Not compared." },
         ],
@@ -471,7 +471,7 @@ export const HUB = {
       ["Open source", "Yes, MIT", "No", "Yes, GPL-2.0", "No, since 2018"],
       ["Memory, per its makers", "Under 30 MB at rest", "4 GB is typically enough", "8 GB recommended", "2 GB to transcode HD"],
       ["Dolby Vision profile 7 to 8.1", "Yes, on the fly", "No", "No", "Not documented"],
-      ["Hardware transcoding", "Not yet", "With Plex Pass", "Yes, free", "With Premiere"],
+      ["Hardware transcoding", "Mac only, free", "With Plex Pass", "Yes, free", "With Premiere"],
       ["Music and photos", "No", "Yes", "Yes", "Yes"],
       ["Live TV recording", "No", "With Plex Pass", "Yes, free", "With Premiere"],
       ["Synology package", "Yes", "Yes", "Docker", "Yes"],
@@ -481,7 +481,7 @@ export const HUB = {
   notYet: [
     ["Music, photos, books", "Caramel is for films and shows only."],
     ["Live TV and recording", "No tuner support."],
-    ["Hardware transcoding", "Conversion is done in software, to H.264, up to 720p. HDR films come out in SDR."],
+    ["Hardware transcoding", "On a Mac, the video chip encodes. Elsewhere conversion is done in software, to H.264, up to 720p. HDR films come out in SDR."],
     ["Watching away from home", "Not built in. It works through a reverse proxy or Tailscale Funnel."],
     ["Offline downloads", "Not in the web app yet."],
     ["Watch history import", "History from Plex, Jellyfin or Emby isn't copied over."],
@@ -515,7 +515,7 @@ export const HUB = {
     {
       question: "Will my 4K HDR files play without transcoding?",
       answer:
-        "When your device can read the video, yes: Caramel sends it as it is, or rewraps it, without re-encoding the picture. When a browser can't read it, Caramel converts it to H.264 in software, up to 720p on a computer and 480p on an ARM NAS.",
+        "When your device can read the video, yes: Caramel sends it as it is, or rewraps it, without re-encoding the picture. When a browser or a Jellyfin app can't read it, Caramel converts it to H.264 in software, up to 720p on a computer and 480p on an ARM NAS.",
     },
   ] as FaqItem[],
   sources: [

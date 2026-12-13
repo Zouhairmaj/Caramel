@@ -15,6 +15,7 @@ dist/
 .nitro/
 .vinxi/
 .wrangler/
+.cloudflare/
 
 # Env & Local Data
 .env

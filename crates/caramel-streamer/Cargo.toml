@@ -4,12 +4,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 publish = false
 
 [dependencies]
 axum.workspace = true
 base64.workspace = true
 caramel-core = { path = "../caramel-core" }
+caramel-hwcodec = { path = "../caramel-hwcodec" }
 caramel-probe = { path = "../caramel-probe" }
 craft-media.workspace = true
 craft-video.workspace = true
