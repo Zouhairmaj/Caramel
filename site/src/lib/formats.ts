@@ -78,7 +78,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         name: "Dolby Vision Profile 7",
         detail: "UHD Blu-ray remux",
         web: works("When the browser plays HEVC."),
-        apps: works("As is in Infuse. Players that can't read Profile 7 get Profile 8.1, without re-encoding."),
+        apps: works("Sent as Profile 8.1, without re-encoding. Infuse and apps such as Wholphin play the file directly; the others through a repackaged stream."),
       },
       { name: "Dolby Vision Profile 5", web: notYet(), apps: works("If the app and TV do Dolby Vision.") },
     ],
