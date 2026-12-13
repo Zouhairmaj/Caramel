@@ -25,7 +25,7 @@ const faq = [
   {
     question: "Does Caramel do hardware transcoding or HDR to SDR tone mapping?",
     answer:
-      "HDR to SDR, yes: when the web app needs a film converted, HDR10, HDR10+, HLG and Dolby Vision 7 and 8 come out in SDR with their colours kept. Hardware transcoding, on a Mac: the video chip encodes the converted video, so films up to 1080p stay in 1080p. On a PC or NAS it is still done in software, up to 720p on a PC and 480p on an ARM NAS. NVIDIA, Intel and AMD chips come later.",
+      "HDR to SDR, yes: when the web app or a Jellyfin app needs a film converted, HDR10, HDR10+, HLG and Dolby Vision 7 and 8 come out in SDR with their colours kept. Hardware transcoding, on a Mac: the video chip encodes the converted video, so films up to 1080p stay in 1080p. On a PC or NAS it is still done in software, up to 720p on a PC and 480p on an ARM NAS. NVIDIA, Intel and AMD chips come later.",
   },
 ];
 
@@ -102,7 +102,8 @@ function FormatsPage() {
       <P>
         Two columns, because it depends on where you watch. <B>Web app</B> is Caramel in a browser. <B>Apps</B> are Infuse, the Jellyfin
         apps and Kodi (see <DocLink to="/docs/players">Players</DocLink>): Caramel sends them the original file and the app decodes it, so
-        what they show also depends on the app and the TV.
+        what they show also depends on the app and the TV. When a Jellyfin app says it can't decode the video, Caramel converts it to
+        H.264 instead.
       </P>
       <aside className="mt-[22px] flex flex-col gap-2 rounded-[14px] border border-line-2 bg-soft px-5 py-[18px]">
         <p className="text-sm font-bold text-ink">How to read the badges</p>

@@ -719,15 +719,10 @@ pub fn build_media_summary_with_options(
             caramel_streamer::remux::video_transcode::max_source_height(),
         )
     });
-    let transcode_url = (transcode_track.is_some()
-        && transcode_refusal.is_none()
-        && primary_file.is_some_and(|f| {
-            let mkv = crate::playback::is_hls_container(f)
-                || f.container.trim().eq_ignore_ascii_case("webm");
-            let mpeg2 =
-                transcode_track.is_some_and(|t| !crate::playback::is_hls_video_codec(&t.codec));
-            mkv || (crate::playback::is_mp4_container(f) && !mpeg2)
-        }))
+    let transcode_url = (transcode_refusal.is_none()
+        && primary_file
+            .zip(transcode_track)
+            .is_some_and(|(f, t)| crate::playback::transcode_container_supports(f, t)))
     .then(|| format!("/api/v1/hls/{}/master.m3u8?video=h264", item.id));
     let poster_url = item
         .poster_path
