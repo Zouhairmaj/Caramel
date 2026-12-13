@@ -1458,11 +1458,21 @@ pub async fn serve_hls_segment_session(
     // A film is being watched: background work slows down (CAR-224).
     caramel_core::load_guard::note_playback();
     let jobs = session.segment_jobs.clone();
+    // Prepare the next segments while the player downloads this one: on a NAS, preparing
+    // and downloading one after the other takes longer than the segment plays. Not for a
+    // video conversion, which already takes its turn and the whole CPU.
+    let next = (!session.transcodes_video()).then(|| Arc::clone(&session));
     let bytes = jobs
         .get(segment_index, move |control| {
             run_segment_job(session, segment_index, control)
         })
         .await?;
+    if let Some(next) = next {
+        let count = u32::try_from(next.segments.len()).unwrap_or(u32::MAX);
+        jobs.prefetch(segment_index.saturating_add(1), count, |index, control| {
+            run_segment_job(Arc::clone(&next), index, control)
+        });
+    }
     Ok(build_bytes_response(
         bytes,
         MIME_FMP4_SEGMENT,
