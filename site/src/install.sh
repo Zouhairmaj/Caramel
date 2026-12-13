@@ -266,8 +266,13 @@ install_linux() {
   # until it restarts, and a failed copy leaves the installed version untouched.
   cp "$NEW_BIN" "$BIN_DIR/.caramel.new" || fail "cannot write to $BIN_DIR (no write access?)."
   chmod 0755 "$BIN_DIR/.caramel.new"
+  # Tried before it replaces anything: a build this machine cannot run (C library too old)
+  # must not take the place of a version that works.
+  if ! "$BIN_DIR/.caramel.new" --version >/dev/null 2>&1; then
+    rm -f "$BIN_DIR/.caramel.new"
+    fail "this build of Caramel does not run on this machine; nothing was changed. With Docker it does: https://caramel.video/docs/install/docker"
+  fi
   mv -f "$BIN_DIR/.caramel.new" "$BIN" || fail "cannot replace $BIN."
-  "$BIN" --version >/dev/null 2>&1 || fail "the installed $BIN does not run on this machine."
   say "Caramel $VERSION installed in $BIN"
 
   STARTED=0

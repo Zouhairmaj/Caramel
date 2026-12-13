@@ -32,6 +32,14 @@ pub(crate) struct VaapiEncoder {
 
 impl VaapiEncoder {
     pub(crate) fn new(config: EncoderConfig) -> Result<Self, HwError> {
+        // `kodecs-vaapi` can only write a BT.601 or a BT.709 colour description. SDR video in
+        // BT.2020 would be tagged BT.709 and shown with wrong colours: the caller's software
+        // encoder, which writes the right tags, takes it instead.
+        if matches!(config.color.matrix, 9 | 10) {
+            return Err(HwError::InvalidConfig(
+                "VA-API cannot tag BT.2020 video".to_owned(),
+            ));
+        }
         let encoder = Encoder::new(Config {
             codec: Codec::H264,
             width: config.width,
@@ -134,6 +142,16 @@ mod tests {
         assert_eq!(color(&config(6)), Color::BT601);
         assert_eq!(color(&config(1)), Color::BT709);
         assert_eq!(color(&config(2)), Color::BT709);
+    }
+
+    #[test]
+    fn bt2020_video_is_left_to_the_software_encoder() {
+        for matrix in [9, 10] {
+            assert!(matches!(
+                VaapiEncoder::new(config(matrix)),
+                Err(HwError::InvalidConfig(_))
+            ));
+        }
     }
 
     /// On a machine with an Intel or AMD chip and its VA-API driver this encodes for real;

@@ -103,8 +103,7 @@ impl NvencEncoder {
             vui.videoFullRangeFlag = 0;
             vui.colourDescriptionPresentFlag = 1;
             vui.colourPrimaries = primaries(config.color.primaries);
-            vui.transferCharacteristics =
-                NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
+            vui.transferCharacteristics = transfer(config.color.transfer);
             vui.colourMatrix = matrix(config.color.matrix);
         }
 
@@ -240,7 +239,19 @@ fn primaries(code: u8) -> NV_ENC_VUI_COLOR_PRIMARIES {
     match code {
         5 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT470BG,
         6 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_SMPTE170M,
+        9 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT2020,
         _ => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT709,
+    }
+}
+
+/// H.273 transfer characteristics → NVENC's VUI value. The pictures are SDR (HDR is tone
+/// mapped before the encoder): the SDR curves keep their tag, anything else is BT.709.
+fn transfer(code: u8) -> NV_ENC_VUI_TRANSFER_CHARACTERISTIC {
+    match code {
+        6 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE170M,
+        14 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT2020_10,
+        15 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT2020_12,
+        _ => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709,
     }
 }
 
@@ -249,6 +260,7 @@ fn matrix(code: u8) -> NV_ENC_VUI_MATRIX_COEFFS {
     match code {
         5 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT470BG,
         6 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_SMPTE170M,
+        9 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL,
         _ => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT709,
     }
 }
@@ -267,6 +279,12 @@ mod tests {
         assert_eq!(matrix(1) as u32, 1);
         assert_eq!(matrix(5) as u32, 5);
         assert_eq!(matrix(6) as u32, 6);
+        // SDR video in BT.2020 keeps its tags: the samples are not converted.
+        assert_eq!(primaries(9) as u32, 9);
+        assert_eq!(matrix(9) as u32, 9);
+        assert_eq!(transfer(14) as u32, 14);
+        assert_eq!(transfer(1) as u32, 1);
+        assert_eq!(transfer(16) as u32, 1, "HDR curves never reach the encoder");
     }
 
     /// On a machine with an NVIDIA chip and its driver this encodes for real; anywhere else
