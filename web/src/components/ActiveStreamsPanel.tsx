@@ -41,6 +41,8 @@ import {
   graphSummary,
   sendSummary,
   sendsFileAsIs,
+  sizeLabel,
+  timeAxis,
   logText,
   networkLabel,
   osLabel,
@@ -192,6 +194,16 @@ function Group({ icon, title, children }: { icon: ReactNode; title: string; chil
   );
 }
 
+/** A label and a number on one line (bitrate, size). */
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2">
+      <span className="text-[11.5px] text-white/42">{label}</span>
+      <span className="text-[13px] tabular-nums text-white/90">{children}</span>
+    </div>
+  );
+}
+
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
     <div className="min-w-0">
@@ -271,8 +283,8 @@ function Health({ stream }: { stream: ActiveStream }) {
           fill={buffer / 120}
         />
       )}
-      {speed === null ? (
-        <Field label="Preparation speed">{direct ? 'Nothing to prepare' : 'Waiting for a segment'}</Field>
+      {direct ? null : speed === null ? (
+        <Field label="Preparation speed">Waiting for a segment</Field>
       ) : (
         <Gauge
           label="Preparation speed"
@@ -283,10 +295,12 @@ function Health({ stream }: { stream: ActiveStream }) {
           tick={0.5}
         />
       )}
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11.5px] text-white/42">Bitrate</span>
-        <span className="text-[13px] tabular-nums text-white/90">{bitrateLabel(stream.bitrateMbps)}</span>
-      </div>
+      {/* Direct play: nothing is prepared, so what the server sees is what it sends. */}
+      {direct && stream.source.fileBitrateMbps !== null && (
+        <Row label="Film average">{bitrateLabel(stream.source.fileBitrateMbps)}</Row>
+      )}
+      <Row label={direct ? 'Sending now' : 'Bitrate'}>{bitrateLabel(stream.bitrateMbps)}</Row>
+      <Row label="Sent so far">{sizeLabel(stream.sentBytes)}</Row>
     </>
   );
 }
@@ -803,7 +817,7 @@ function Chart({ samples }: { samples: StreamSample[] }) {
   const slow = points
     .map((p, i) => ({ p, next: points[i + 1] }))
     .filter(({ p, next }) => next && p.preparationSpeed !== null && p.preparationSpeed < 1);
-  const ticks = [0, 1 / 3, 2 / 3].map((f) => new Date(t0 + f * span).toISOString());
+  const axis = timeAxis(points[0].at, points[points.length - 1].at);
   const lastBuffer = [...points].reverse().find((p) => p.bufferAheadSecs !== null);
   const lastSpeed = [...points].reverse().find((p) => p.preparationSpeed !== null);
   return (
@@ -838,13 +852,13 @@ function Chart({ samples }: { samples: StreamSample[] }) {
       {lastSpeed?.preparationSpeed != null && (
         <circle cx={x(lastSpeed.at)} cy={yS(lastSpeed.preparationSpeed)} r="3" fill={ORANGE} />
       )}
-      {ticks.map((at) => (
-        <text key={at} x={x(at)} y={H - 6} textAnchor="middle" fontSize="10" fill="rgba(255,255,255,0.4)">
-          {timeOfDay(at)}
+      {axis.ticks.map((tick) => (
+        <text key={tick.at} x={x(tick.at)} y={H - 6} textAnchor="middle" fontSize="10" fill="rgba(255,255,255,0.4)">
+          {tick.label}
         </text>
       ))}
       <text x={W - pad.right} y={H - 6} textAnchor="end" fontSize="10" fill="rgba(255,255,255,0.75)">
-        now {timeOfDay(points[points.length - 1].at)}
+        now {axis.now}
       </text>
     </svg>
   );
@@ -877,7 +891,7 @@ function SendChart({ samples, average }: { samples: StreamSample[]; average: num
   const y = (v: number) => pad.top + (1 - Math.min(Math.max(v, 0), max) / max) * (H - pad.top - pad.bottom);
   const line = points.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.bitrateMbps).toFixed(1)}`).join('');
   const area = `${line}L${x(points[points.length - 1].at).toFixed(1)},${y(0)}L${x(points[0].at).toFixed(1)},${y(0)}Z`;
-  const ticks = [0, 1 / 3, 2 / 3].map((f) => new Date(t0 + f * span).toISOString());
+  const axis = timeAxis(points[0].at, points[points.length - 1].at);
   const last = points[points.length - 1];
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Megabits per second sent over the session">
@@ -896,13 +910,13 @@ function SendChart({ samples, average }: { samples: StreamSample[]; average: num
       <path d={area} fill="rgba(255,255,255,0.05)" />
       <path d={line} fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="1.6" strokeLinejoin="round" />
       <circle cx={x(last.at)} cy={y(last.bitrateMbps)} r="3" fill="white" />
-      {ticks.map((at) => (
-        <text key={at} x={x(at)} y={H - 6} textAnchor="middle" fontSize="10" fill="rgba(255,255,255,0.4)">
-          {timeOfDay(at)}
+      {axis.ticks.map((tick) => (
+        <text key={tick.at} x={x(tick.at)} y={H - 6} textAnchor="middle" fontSize="10" fill="rgba(255,255,255,0.4)">
+          {tick.label}
         </text>
       ))}
       <text x={W - pad.right} y={H - 6} textAnchor="end" fontSize="10" fill="rgba(255,255,255,0.75)">
-        now {timeOfDay(last.at)}
+        now {axis.now}
       </text>
     </svg>
   );

@@ -454,7 +454,15 @@ export interface ActiveStream {
     dtsCore: boolean;
     audioTrack: number | null;
   };
-  source: { video: string | null; audio: string | null; subtitleTracks: number };
+  source: {
+    video: string | null;
+    audio: string | null;
+    subtitleTracks: number;
+    /** Subtitle track the player says it shows (`Off` for none); `null` when it never said. */
+    subtitle: string | null;
+    /** Average bitrate of the file. */
+    fileBitrateMbps: number | null;
+  };
   positionSecs: number | null;
   paused: boolean;
   bufferAheadSecs: number | null;
@@ -462,6 +470,8 @@ export interface ActiveStream {
   bufferSource: 'player' | 'server' | null;
   preparationSpeed: number | null;
   bitrateMbps: number;
+  /** Bytes of film sent since the start. */
+  sentBytes: number;
   fallingBehind: boolean;
   problems: number;
 }
@@ -512,5 +522,7 @@ export interface StreamHeartbeat {
   positionSeconds: number;
   bufferedAheadSeconds: number | null;
   paused: boolean;
+  /** Subtitle track shown: its id, `''` for none. */
+  subtitleTrackId?: string;
   ended: boolean;
 }

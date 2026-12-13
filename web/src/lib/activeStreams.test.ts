@@ -4,6 +4,10 @@ import {
   advice,
   audioLine,
   bufferState,
+  deliveryText,
+  sizeLabel,
+  subtitlesLine,
+  timeAxis,
   convertingNow,
   clock,
   duration,
@@ -41,13 +45,14 @@ function stream(overrides: Partial<ActiveStream> = {}): ActiveStream {
       dtsCore: false,
       audioTrack: null,
     },
-    source: { video: 'HEVC · 4K · Dolby Vision 7', audio: 'E-AC-3 · 5.1', subtitleTracks: 2 },
+    source: { video: 'HEVC · 4K · Dolby Vision 7', audio: 'E-AC-3 · 5.1', subtitleTracks: 2, subtitle: null, fileBitrateMbps: null },
     positionSecs: 2538,
     paused: false,
     bufferAheadSecs: 6,
     bufferSource: 'server',
     preparationSpeed: 0.8,
     bitrateMbps: 42.1,
+    sentBytes: 0,
     fallingBehind: true,
     problems: 3,
     ...overrides,
@@ -87,6 +92,28 @@ describe('active streams text', () => {
     const direct = stream({ delivery: { ...stream().delivery, mode: 'direct', audioConvertedTo: null, dolbyVision: null } });
     expect(audioLine(direct).label).toBe('original');
     expect(videoLine(direct).label).toBe('original');
+  });
+
+  it('says when direct play still rewrites Dolby Vision', () => {
+    const direct = stream({ delivery: { ...stream().delivery, mode: 'direct', audioConvertedTo: null, dolbyVision: null } });
+    expect(deliveryText(direct).explanation).toBe('The file is sent as it is');
+    const p7 = stream({ delivery: { ...direct.delivery, dolbyVision: 'p7-to-8.1' } });
+    expect(deliveryText(p7)).toEqual({ title: 'Direct play', explanation: 'Sent directly, Dolby Vision 7 converted to 8.1 on the fly' });
+  });
+
+  it('names the subtitle track the player shows', () => {
+    const source = stream().source;
+    expect(subtitlesLine(stream())).toBe('Chosen in the player · 2 in the file');
+    expect(subtitlesLine(stream({ source: { ...source, subtitle: 'eng · PGS' } }))).toBe('eng · PGS · 2 in the file');
+    expect(subtitlesLine(stream({ source: { ...source, subtitle: 'Off' } }))).toBe('Off · 2 in the file');
+    expect(subtitlesLine(stream({ source: { ...source, subtitleTracks: 0 } }))).toBe('None in the file');
+  });
+
+  it('writes sizes like a file manager', () => {
+    expect(sizeLabel(0)).toBe('0 MB');
+    expect(sizeLabel(512_000_000)).toBe('512 MB');
+    expect(sizeLabel(18_400_000_000)).toBe('18.4 GB');
+    expect(sizeLabel(1_250_000_000_000)).toBe('1.25 TB');
   });
 
   it('colours the buffer by state only', () => {
@@ -154,13 +181,26 @@ describe('graph', () => {
     expect(report.split('\n')[0]).toBe('Caramel stream report: Project Hail Mary');
     expect(report).toContain('Wholphin 1.1.2 (Android TV, detected), Local network');
     expect(report).toContain('time,buffer_ahead_s');
+    expect(report).toContain('Summary: Remux, video sent as Dolby Vision 8.1, audio converted to Opus, buffer 0 to 6 s, preparation 0.8× to 1.4×, 2 stops to buffer\ntime,');
+  });
+});
+
+describe('graph time axis', () => {
+  it('shows seconds on a short session and never the same label twice', () => {
+    // Hail Mary, 13/12: 19:04:58 → 19:07:13 drew 19:04, 19:05, 19:05.
+    const labels = (a: string, b: string) => timeAxis(a, b).ticks.map((t) => t.label);
+    expect(labels('2026-12-13T19:04:58', '2026-12-13T19:07:13')).toEqual(['19:04:58', '19:05:43', '19:06:28']);
+    expect(timeAxis('2026-12-13T19:04:58', '2026-12-13T19:07:13').now).toBe('19:07:13');
+    expect(labels('2026-12-13T07:00:00', '2026-12-13T19:00:00')).toEqual(['07:00', '11:00', '15:00']);
+    // Under a few seconds the ticks would repeat, and match « now »: keep what differs.
+    expect(labels('2026-12-13T19:00:00', '2026-12-13T19:00:01')).toEqual(['19:00:00']);
   });
 });
 
 describe('graph in direct play', () => {
   const direct = stream({
     client: { app: 'Infuse-Direct', version: '8.5.12', device: 'Apple TV', os: 'tvOS', osSource: 'detected' },
-    delivery: { mode: 'direct', videoConvertedTo: null, dolbyVision: 'Dolby Vision 8.1', audioConvertedTo: null, nightMode: false, dtsCore: false, audioTrack: null },
+    delivery: { mode: 'direct', videoConvertedTo: null, dolbyVision: 'p7-to-8.1', audioConvertedTo: null, nightMode: false, dtsCore: false, audioTrack: null },
     bufferAheadSecs: null,
     bufferSource: null,
     preparationSpeed: null,
@@ -195,6 +235,7 @@ describe('graph in direct play', () => {
     expect(report).toContain('Direct play: Infuse-Direct reads the file and keeps its own buffer');
     expect(report).toContain('bitrate_mbps: megabits per second sent, over the last 20 s');
     expect(report).not.toContain('prep_speed_x: film seconds prepared per second');
+    expect(report).toContain('Summary: Direct play, Dolby Vision 7 converted to 8.1 on the fly, nothing else converted, sent 20 to 148 Mb/s (89 on average), stops to buffer not visible to the server');
   });
 });
 

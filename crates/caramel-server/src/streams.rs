@@ -86,6 +86,8 @@ pub enum StreamNote {
         paused: bool,
         /// Seconds the player already holds past the position (web player only).
         buffered_ahead_secs: Option<f64>,
+        /// Subtitle track the player shows, `None` when the report does not say.
+        subtitle: Option<SubtitleShown>,
         /// The player said it stopped.
         ended: bool,
     },
@@ -479,6 +481,29 @@ pub enum EventLevel {
     Problem,
 }
 
+/// The subtitle track a player says it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtitleShown {
+    /// No subtitles on screen.
+    Off,
+    /// The track's `stream_index` (Jellyfin apps: `SubtitleStreamIndex`).
+    Index(i32),
+    /// The track's id (Caramel web player).
+    Track(Uuid),
+}
+
+impl SubtitleShown {
+    /// A Jellyfin `SubtitleStreamIndex`: `-1` (or any negative) means none.
+    #[must_use]
+    pub fn from_jellyfin_index(index: i32) -> Self {
+        if index < 0 {
+            Self::Off
+        } else {
+            Self::Index(index)
+        }
+    }
+}
+
 /// One point of the « Graph » window.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -509,6 +534,8 @@ struct Stream {
     paused: bool,
     /// What the web player says it holds past the position, and when.
     player_buffer: Option<(f64, Instant)>,
+    /// Subtitle track the player last said it shows.
+    subtitle: Option<SubtitleShown>,
     /// End (seconds of film) of the furthest HLS segment sent.
     served_until: Option<f64>,
     last_segment: Option<u32>,
@@ -550,6 +577,7 @@ impl Stream {
             position: None,
             paused: false,
             player_buffer: None,
+            subtitle: None,
             served_until: None,
             last_segment: None,
             recent_segments: VecDeque::new(),
@@ -939,9 +967,13 @@ impl ActiveStreams {
                 position_secs,
                 paused,
                 buffered_ahead_secs,
+                subtitle,
                 ..
             } => {
                 record_position(stream, position_secs, paused, buffered_ahead_secs, now);
+                if subtitle.is_some() {
+                    stream.subtitle = subtitle;
+                }
                 None
             }
         };
@@ -1232,6 +1264,12 @@ pub struct StreamSnapshot {
     pub buffer_source: Option<&'static str>,
     pub preparation_speed: Option<f64>,
     pub bitrate_mbps: f64,
+    /// Bytes of film sent since the start.
+    pub sent_bytes: u64,
+    /// Subtitle track the player says it shows, `None` when it never said (named by the
+    /// route, which knows the file's tracks).
+    #[serde(skip)]
+    pub subtitle: Option<SubtitleShown>,
     pub falling_behind: bool,
     pub problems: usize,
 }
@@ -1295,6 +1333,8 @@ impl StreamSnapshot {
             buffer_source: buffer.map(|(_, src)| src),
             preparation_speed: speed,
             bitrate_mbps: s.bitrate_mbps(now),
+            sent_bytes: s.bytes.load(Ordering::Relaxed),
+            subtitle: s.subtitle,
             falling_behind,
             problems: s
                 .events
@@ -1408,6 +1448,7 @@ mod tests {
             position_secs: secs,
             paused: false,
             buffered_ahead_secs: Some(42.0),
+            subtitle: None,
             ended: false,
         }
     }
@@ -1610,11 +1651,38 @@ mod tests {
             position_secs: 20.0,
             paused: false,
             buffered_ahead_secs: None,
+            subtitle: None,
             ended: true,
         };
         assert_eq!(streams.snapshot().len(), 1);
         streams.record(ended, item, ClientHints::default(), lan(), None, false, now);
         assert!(streams.snapshot().is_empty());
+    }
+
+    #[test]
+    fn keeps_the_subtitle_track_the_player_names() {
+        let streams = ActiveStreams::default();
+        let (user, item) = (Uuid::new_v4(), Uuid::new_v4());
+        let now = Instant::now();
+        play(&streams, user, item, now);
+        assert_eq!(streams.snapshot()[0].subtitle, None);
+        let report = |shown: Option<SubtitleShown>| {
+            let mut note = position(user, item, 10.0);
+            if let StreamNote::Position { subtitle, .. } = &mut note {
+                *subtitle = shown;
+            }
+            streams.record(note, item, ClientHints::default(), lan(), None, false, now);
+        };
+        report(Some(SubtitleShown::from_jellyfin_index(3)));
+        assert_eq!(
+            streams.snapshot()[0].subtitle,
+            Some(SubtitleShown::Index(3))
+        );
+        report(Some(SubtitleShown::from_jellyfin_index(-1)));
+        assert_eq!(streams.snapshot()[0].subtitle, Some(SubtitleShown::Off));
+        // A report that does not say keeps what the player said last.
+        report(None);
+        assert_eq!(streams.snapshot()[0].subtitle, Some(SubtitleShown::Off));
     }
 
     #[test]
