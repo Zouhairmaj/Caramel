@@ -365,7 +365,6 @@ export function MediaDetailPage() {
                       <FileText className="h-4 w-4 text-white/70" />
                       <span>File Info</span>
                     </button>
-
                   </div>
                 )}
               </div>
@@ -477,7 +476,7 @@ export function MediaDetailPage() {
                           }
                           const rect = e.currentTarget.getBoundingClientRect();
                           const menuWidth = 264;
-                          const menuHeight = 168; // 4 rows of 36 px, 1 divider, padding
+                          const menuHeight = 131; // 3 rows of 36 px, 1 divider (9), padding (12), border (2)
                           const margin = 12;
                           const left = Math.max(
                             margin,

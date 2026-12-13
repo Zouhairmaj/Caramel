@@ -39,7 +39,7 @@ Not compared yet.
 
 ## Limits
 
-The ••• menu only has "Mark as Watched", "Mark as Unwatched" and "File Info" for now: the other entries are planned (see [Title and episode menus](../web-app/title-menu-actions.md)). "Shuffle" on a series starts the middle episode of the season, not a random one.
+The title ••• menu only has "Mark as Watched" ("Mark Series as Watched" on a series), "Mark as Unwatched" and "File Info" for now, and the episode menu "Play from Beginning", "Mark as Watched" and "File Info": the other entries are planned (see [Title and episode menus](../web-app/title-menu-actions.md)). "Shuffle" on a series starts the middle episode of the season, not a random one.
 
 ## Verified
 
