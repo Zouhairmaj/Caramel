@@ -1,6 +1,6 @@
 [package]
 name = "caramel-hwcodec"
-description = "Hardware video encoding for Caramel's fallback transcode (VideoToolbox, NVENC, VA-API)"
+description = "Hardware video encoding for Caramel's fallback transcode (VideoToolbox, NVENC, VA-API, Media Foundation)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -31,6 +31,15 @@ kodecs-nvenc = "0.4.1"
 # The CUDA context NVENC encodes on: the version and features kodecs-nvenc itself uses.
 cudarc = { version = "0.19.10", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
 # Looks for libcuda before cudarc does: cudarc panics when the library is missing.
+libloading = "0.9.1"
+
+# Windows video chips (`CAR-318`): the hardware H.264 encoder the NVIDIA, Intel or AMD driver
+# registers with Media Foundation. `windows` gives the COM interfaces and constants (0.62: the
+# version `wry` and `tao` already compile); the few functions of mfplat.dll are looked up at run
+# time with `libloading`, because that DLL is missing on the "N" editions of Windows and a
+# program that imports it does not start there.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }
 libloading = "0.9.1"
 
 # Same rules as [workspace.lints] (CLAUDE.md § 5), except `unsafe_code`: "deny" rather than

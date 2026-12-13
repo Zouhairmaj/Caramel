@@ -57,12 +57,15 @@ docker run --rm --platform linux/amd64 -v "$OUT:/out" -e HOST_OWNER="$(id -u):$(
     return 1
   }
   : > /out/licenses/VERSIONS
+  seen=""
   for file in $ROOTS $LIBS; do
     case "$(basename "$file")" in
       libc.so.* | libm.so.* | libdl.so.* | libpthread.so.* | librt.so.* | ld-linux*) continue ;;
     esac
     pkg="$(owner "$file")"
-    [ -f "/out/licenses/$pkg.txt" ] && continue
+    # Once per package in this run, whatever an earlier run left in the folder.
+    case " $seen " in *" $pkg "*) continue ;; esac
+    seen="$seen $pkg"
     cp "/usr/share/doc/$pkg/copyright" "/out/licenses/$pkg.txt"
     dpkg-query -W -f "\${Package} \${Version} (Debian 12)\n" "$pkg" >> /out/licenses/VERSIONS
   done

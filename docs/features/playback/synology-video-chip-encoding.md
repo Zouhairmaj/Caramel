@@ -8,7 +8,7 @@ since: 0.5.0-beta.5
 tickets: [CAR-317, CAR-295]
 docs: https://caramel.video/docs/install/synology
 depends_on: [video-conversion-pipeline, linux-video-chip-encoding, synology-package]
-related: [mac-video-chip-encoding, gpu-conversion, fallback-video-conversion]
+related: [mac-video-chip-encoding, windows-video-chip-encoding, gpu-conversion, fallback-video-conversion]
 platforms: [Synology]
 ---
 
@@ -42,7 +42,7 @@ Plex's Synology package uses the Intel chip with Plex Pass; Jellyfin does throug
 
 ## Limits
 
-Never run on an Intel Synology: none was available (the test NAS is an ARM DS223j), which is why it is off by default. Not checked on a real NAS: that DSM grants the `video-driver` resource to this package, that the Intel drivers from Debian 12 work with DSM's kernel, and which Intel generations the free `iHD` build encodes on. DSM 7.0 and 7.1 keep the static build, so no chip there. Turning it on needs SSH until the settings page has a switch (`CAR-320`). Decoding stays in software, and no one has measured whether a Celeron decodes a 1080p film fast enough to keep it in 1080p. A chip that opens and then fails mid-film fails that segment instead of switching to software. If the chip build crashes after its first second, the package stays stopped until the line is removed from `caramel.env`. A film whose colour tags VA-API cannot write (PAL DVD primaries, BT.2020) is left to the software encoder. The x86_64 package grows from 16 MB to 38 MB because of the second build and the drivers.
+Never run on an Intel Synology: none was available (the test NAS is an ARM DS223j), which is why it is off by default. Not checked on a real NAS: that DSM grants the `video-driver` resource to this package, that the Intel drivers from Debian 12 work with DSM's kernel, and which Intel generations the free `iHD` build encodes on. DSM 7.0 and 7.1 keep the static build, so no chip there. Turning it on needs SSH until the settings page has a switch (`CAR-320`). Decoding stays in software, and no one has measured whether a Celeron decodes a 1080p film fast enough to keep it in 1080p. A chip that opens and then fails mid-film fails that segment instead of switching to software. If the chip build crashes after its first second, the package stays stopped: remove the line from `caramel.env`, then start Caramel again in Package Center. A film whose colour tags VA-API cannot write (PAL DVD primaries, BT.2020) is left to the software encoder. The x86_64 package grows from 16 MB to 38 MB because of the second build and the drivers.
 
 ## Verified
 
@@ -51,4 +51,4 @@ Automated tests only. In CI, in a bare Debian 12 container (the glibc of DSM 7.2
 ## Links
 
 - Depends on: [Video conversion pipeline](../engine/video-conversion-pipeline.md), [Conversion on NVIDIA, Intel and AMD video chips (Linux, Docker)](../playback/linux-video-chip-encoding.md), [Synology package](../install-updates/synology-package.md)
-- Related: [Conversion on the Mac's video chip](../playback/mac-video-chip-encoding.md), [Conversion on PC and NAS video chips](../playback/gpu-conversion.md), [Fallback video conversion to H.264, without FFmpeg](../playback/fallback-video-conversion.md)
+- Related: [Conversion on the Mac's video chip](../playback/mac-video-chip-encoding.md), [Conversion on NVIDIA, Intel and AMD video chips (Windows)](../playback/windows-video-chip-encoding.md), [Conversion on PC and NAS video chips](../playback/gpu-conversion.md), [Fallback video conversion to H.264, without FFmpeg](../playback/fallback-video-conversion.md)

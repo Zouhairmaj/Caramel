@@ -40,7 +40,7 @@ Plex (Plex Pass) and Jellyfin call FFmpeg with VideoToolbox; Caramel talks to Vi
 
 ## Limits
 
-Decoding is still software, so 4K stays at 720p and is limited by HEVC decoding. `CARAMEL_TRANSCODE_HW=0` turns it off. Linux, Docker and Intel Synology models have their own experimental chip encoding (see the related pages); Windows keeps the software encoder.
+Decoding is still software, so 4K stays at 720p and is limited by HEVC decoding. `CARAMEL_TRANSCODE_HW=0` turns it off. Linux, Windows, Docker and Intel Synology models have their own experimental chip encoding (see the related pages and [Windows](windows-video-chip-encoding.md)).
 
 ## Verified
 

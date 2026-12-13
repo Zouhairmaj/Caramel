@@ -8,7 +8,7 @@ since: 0.4.0-beta.4
 tickets: [CAR-175]
 docs: https://caramel.video/docs/install/windows
 depends_on: [windows-panel, launch-at-login]
-related: [mac-app, app-updates, linux-docker, synology-package]
+related: [mac-app, app-updates, linux-docker, synology-package, windows-video-chip-encoding]
 platforms: [Windows]
 ---
 

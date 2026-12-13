@@ -25,7 +25,7 @@ const faq = [
   {
     question: "Does Caramel do hardware transcoding or HDR to SDR tone mapping?",
     answer:
-      "HDR to SDR, yes: when the web app or a Jellyfin app needs a film converted, HDR10, HDR10+, HLG and Dolby Vision 7 and 8 come out in SDR with their colours kept. Hardware transcoding, on a Mac: the video chip encodes the converted video, so films up to 1080p stay in 1080p. On a PC or NAS it is done in software, up to 720p on a PC and 480p on an ARM NAS. On a Linux PC an NVIDIA, Intel or AMD chip can encode too (in the x86-64 Docker image, NVIDIA or Intel; in the Synology package, Intel), but this is experimental: off until you set CARAMEL_TRANSCODE_HW=1, and not tried on a real chip yet. Not on Windows yet.",
+      "HDR to SDR, yes: when the web app or a Jellyfin app needs a film converted, HDR10, HDR10+, HLG and Dolby Vision 7 and 8 come out in SDR with their colours kept. Hardware transcoding, on a Mac: the video chip encodes the converted video, so films up to 1080p stay in 1080p. On a PC or NAS it is done in software, up to 720p on a PC and 480p on an ARM NAS. On a Linux or Windows PC an NVIDIA, Intel or AMD chip can encode too (in the x86-64 Docker image, NVIDIA or Intel; in the Synology package, Intel), but this is experimental: off until you set CARAMEL_TRANSCODE_HW=1, and not tried on a real chip yet.",
   },
 ];
 
