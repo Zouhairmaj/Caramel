@@ -339,7 +339,14 @@ jobs:
             for driver in iHD i965 radeonsi; do
               ls /usr/lib/x86_64-linux-gnu/dri/${driver}_drv_video.so
             done'
-          docker image ls caramel:test --format 'amd64 image size: {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+          docker image inspect caramel:test --format 'amd64 image, unpacked: {{.Size}} bytes' | tee -a "$GITHUB_STEP_SUMMARY"
+          # What a `docker pull` downloads: the image with gzip layers, as a registry stores it.
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" \
+              --output "type=oci,dest=$RUNNER_TEMP/$arch.tar,compression=gzip" "$RUNNER_TEMP/docker"
+            echo "$arch image, compressed: $(wc -c < "$RUNNER_TEMP/$arch.tar") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -f "$RUNNER_TEMP/$arch.tar"
+          done
       # The tag-picking script from this workflow's own commit: an older release tag
       # rebuilt by hand may predate it.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
