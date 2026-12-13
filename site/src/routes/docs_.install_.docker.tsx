@@ -6,7 +6,7 @@ import { seo } from "../lib/seo";
 import { ISSUES_URL, SITE_URL } from "../lib/site";
 
 // Checked against packaging/docker/Dockerfile (arm64: FROM scratch; amd64: Debian with VA-API
-// and its Intel and AMD drivers, CAR-295; /config volume, ports 8096/tcp and 7359/udp,
+// and its Intel drivers, CAR-295; /config volume, ports 8096/tcp and 7359/udp,
 // CARAMEL_DATA_DIR=/config) and packaging/docker/README.md (CAR-174), and the
 // tags pushed by .github/workflows/build-spk.yml: <version> and `beta` for a beta, plus
 // `latest` for a stable release. The first image is 0.4.0-beta.5, so `latest` does not
@@ -51,7 +51,7 @@ function DockerPage() {
       <H1>Run Caramel with Docker</H1>
       <Lead>
         One image for linux/amd64 and linux/arm64. On ARM it holds only the Caramel program and the certificates it needs for HTTPS: no
-        shell, no base distribution. On x86-64 it adds a small Debian with the drivers that reach an Intel, AMD or NVIDIA video chip.
+        shell, no base distribution. On x86-64 it adds a small Debian with the drivers that reach an Intel or NVIDIA video chip.
       </Lead>
       <Callout title="Beta" warn>
         The image exists since 0.4.0-beta.5 and is not in a stable release yet. Use the <Code>beta</Code> tag; <Code>latest</Code> will
@@ -120,7 +120,7 @@ function DockerPage() {
 
       <H2 id="video-chip">Video chip (experimental)</H2>
       <Callout title="Not tested on a real chip yet" warn>
-        Converting video with an Intel, AMD or NVIDIA chip is new in 0.5.0-beta.5, on x86-64 only. It could not be tried on a real chip
+        Converting video with an Intel or NVIDIA chip is new in 0.5.0-beta.5, on x86-64 only. It could not be tried on a real chip
         before release, so it stays off until you turn it on with <Code>CARAMEL_TRANSCODE_HW=1</Code>. When no chip answers, Caramel
         converts with the processor as before.
       </Callout>
@@ -128,9 +128,9 @@ function DockerPage() {
         Caramel only converts a video when the player cannot read it (see <DocLink to="/docs/formats">Formats</DocLink>). To let a chip
         do that work, give it to the container and turn the setting on.
       </P>
-      <P>With an Intel or AMD chip:</P>
+      <P>With an Intel chip:</P>
       <CodeBlock
-        label="Intel or AMD (VA-API)"
+        label="Intel (VA-API)"
         lines={["  --device /dev/dri/renderD128 \\", "  -e CARAMEL_TRANSCODE_HW=1 \\"]}
       />
       <P>With an NVIDIA chip:</P>
@@ -139,8 +139,20 @@ function DockerPage() {
         Add these lines to the <Code>docker run</Code> command above. NVIDIA needs the NVIDIA Container Toolkit on the machine. With{" "}
         <Code>--user</Code>, the user must also be allowed to open the chip: add{" "}
         <Code>--group-add "$(stat -c %g /dev/dri/renderD128)"</Code>. The image holds the Intel driver Debian ships, which may not
-        encode on every Intel generation.
+        encode on every Intel generation. It holds no AMD driver: with an AMD chip, use the{" "}
+        <DocLink to="/docs/install/linux">Linux install</DocLink>.
       </P>
+      <P>With Docker Compose, the same settings go in the service:</P>
+      <CodeBlock
+        label="Docker Compose, video chip"
+        lines={[
+          "    environment:",
+          "      - CARAMEL_TRANSCODE_HW=1",
+          "    devices:                      # Intel",
+          "      - /dev/dri/renderD128:/dev/dri/renderD128",
+          "    gpus: all                     # NVIDIA, instead of devices",
+        ]}
+      />
       <CodeBlock label="Check what Caramel found" lines={["docker exec caramel caramel --video-chip"]} />
       <P>
         It prints the chip Caramel can encode with, or why none was usable. If it works for you, or does not, please{" "}

@@ -4,7 +4,7 @@
 #                base distribution. The ARM boards Caramel runs on have no video chip it
 #                could encode with.
 #   linux/amd64  the glibc binary of the Linux download on a small Debian, with the libraries
-#                that reach a video chip: VA-API and its Intel and AMD drivers. NVIDIA's
+#                that reach a video chip: VA-API and its Intel drivers. NVIDIA's
 #                libraries come from the host through the NVIDIA Container Toolkit
 #                (`--gpus all`). A static binary cannot load any of them.
 #
@@ -27,10 +27,11 @@ ADD rootfs.tar /
 FROM debian:13-slim AS base-amd64
 # libva2 + libva-drm2: VA-API itself. intel-media-va-driver: Intel processors from 2014
 # (Broadwell) on, the build Debian ships in `main` (no non-free shaders). i965-va-driver:
-# older Intel. mesa-va-drivers: AMD.
-ARG VA_DRIVERS="intel-media-va-driver i965-va-driver mesa-va-drivers"
+# older Intel. No AMD driver (`mesa-va-drivers`): it alone would more than double the download
+# (123 MB instead of 53 MB, measured 2026-12-13).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libva2 libva-drm2 ${VA_DRIVERS} \
+ && apt-get install -y --no-install-recommends \
+      libva2 libva-drm2 intel-media-va-driver i965-va-driver \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/log/apt /var/log/dpkg.log
 # With `--gpus all`, have the NVIDIA Container Toolkit mount the encode (NVENC) and CUDA
 # libraries, not only the default ones. Without an NVIDIA runtime these do nothing.

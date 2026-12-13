@@ -336,39 +336,9 @@ jobs:
           docker run --rm --entrypoint /bin/sh caramel:test -ec '
             ldconfig -p | grep -q "libva\.so\.2 "
             ldconfig -p | grep -q "libva-drm\.so\.2 "
-            for driver in iHD i965 radeonsi; do
+            for driver in iHD i965; do
               ls /usr/lib/x86_64-linux-gnu/dri/${driver}_drv_video.so
             done'
-      # Temporary (CAR-295): one table, one tool, to choose what the amd64 image carries.
-      - name: Compare image sizes
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP"
-          row() { python3 "$GITHUB_WORKSPACE/packaging/docker/measure-images.py" "$1" "$2" | tee -a "$GITHUB_STEP_SUMMARY"; rm -rf "$2"; }
-          { echo "| Image | Downloaded | Unpacked |"; echo "| :--- | ---: | ---: |"; } | tee -a "$GITHUB_STEP_SUMMARY"
-          build() { # label, platform, extra build arguments
-            label="$1"; platform="$2"; shift 2
-            docker buildx build --platform "linux/$platform" "$@" \
-              --output "type=oci,dest=built.tar,compression=gzip" "$RUNNER_TEMP/docker" >/dev/null 2>&1
-            mkdir built && tar -xf built.tar -C built && rm built.tar
-            row "$label" built
-          }
-          pulled() { # label, platform, image
-            if skopeo copy --quiet --override-os linux --override-arch "$2" "docker://$3" "oci:pulled:x"; then
-              row "$1" pulled
-            else
-              rm -rf pulled; echo "| $1 | no image | no image |" | tee -a "$GITHUB_STEP_SUMMARY"
-            fi
-          }
-          build "Caramel, this PR, amd64 (Intel + AMD drivers)" amd64
-          build "Caramel, this PR, amd64 (Intel drivers only)" amd64 --build-arg "VA_DRIVERS=intel-media-va-driver i965-va-driver"
-          build "Caramel, this PR, arm64" arm64
-          for arch in amd64 arm64; do
-            pulled "Caramel latest (0.4.0), $arch" "$arch" ghcr.io/zouhairmaj/caramel:latest
-            pulled "Plex latest, $arch" "$arch" docker.io/plexinc/pms-docker:latest
-            pulled "Jellyfin latest, $arch" "$arch" docker.io/jellyfin/jellyfin:latest
-            pulled "Emby latest, $arch" "$arch" docker.io/emby/embyserver:latest
-          done
       # The tag-picking script from this workflow's own commit: an older release tag
       # rebuilt by hand may predate it.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

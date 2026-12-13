@@ -7,8 +7,8 @@ One image name, two contents (CAR-295):
 - `linux/arm64`: the static binary of the Linux download, a CA bundle and an empty `/tmp`.
   No shell, no package manager, no base distribution.
 - `linux/amd64`: the glibc binary of the Linux download on Debian 13 slim, with VA-API
-  (`libva2`, `libva-drm2`) and its Intel and AMD drivers (`intel-media-va-driver`,
-  `i965-va-driver`, `mesa-va-drivers`), so that Caramel can convert video with a video chip.
+  (`libva2`, `libva-drm2`) and its Intel drivers (`intel-media-va-driver`,
+  `i965-va-driver`; no AMD driver, which would more than double the download), so that Caramel can convert video with a video chip.
   A static binary cannot load a driver, hence the base distribution.
 
 It is built and started by `.github/workflows/build-spk.yml` for every pull request that
@@ -64,7 +64,7 @@ Not tried on a real chip yet, so it is off until `CARAMEL_TRANSCODE_HW=1` is set
 usable chip Caramel converts with the processor.
 
 ```sh
-# Intel or AMD (VA-API)
+# Intel (VA-API)
 docker run … --device /dev/dri/renderD128 -e CARAMEL_TRANSCODE_HW=1 ghcr.io/zouhairmaj/caramel:beta
 # NVIDIA (NVENC), with the NVIDIA Container Toolkit on the host
 docker run … --gpus all -e CARAMEL_TRANSCODE_HW=1 ghcr.io/zouhairmaj/caramel:beta
