@@ -162,7 +162,8 @@ struct Detection {
     failures: Vec<(Backend, String)>,
 }
 
-/// Opens a small real session on each candidate, in order, until one works. Done once and
+/// Opens a small real session on each candidate, in order, until one works (on Windows, it
+/// also encodes one picture: see [`Inner::probe`]). Done once and
 /// remembered for the life of the process: every encoder of a transcode must come from the
 /// same backend (the init segment fixes the `avcC`).
 fn detection() -> &'static Detection {
@@ -181,8 +182,8 @@ fn detection() -> &'static Detection {
         };
         let mut failures = Vec::new();
         for &backend in CANDIDATES {
-            match Inner::open(backend, probe) {
-                Ok(_) => {
+            match Inner::probe(backend, probe) {
+                Ok(()) => {
                     return Detection {
                         backend: Some(backend),
                         failures,
@@ -240,6 +241,17 @@ enum Inner {
 }
 
 impl Inner {
+    /// What detection asks of a backend. Media Foundation hands out whatever encoder the
+    /// driver registered, which may open and then refuse Caramel's pictures: there, one
+    /// picture is encoded. The other backends open a session, which already talks to the chip.
+    fn probe(backend: Backend, config: EncoderConfig) -> Result<(), HwError> {
+        match backend {
+            #[cfg(target_os = "windows")]
+            Backend::MediaFoundation => mediafoundation::probe(config),
+            _ => Self::open(backend, config).map(drop),
+        }
+    }
+
     fn open(backend: Backend, config: EncoderConfig) -> Result<Self, HwError> {
         match backend {
             #[cfg(target_os = "macos")]

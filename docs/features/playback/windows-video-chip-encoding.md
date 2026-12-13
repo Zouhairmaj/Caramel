@@ -24,18 +24,18 @@ Off by default. With the user environment variable `CARAMEL_TRANSCODE_HW=1` (`se
 
 ## How it works
 
-One backend in `caramel-hwcodec`, built for Windows only: Media Foundation, the Windows API every vendor's driver registers its encoder with, so one code path covers NVIDIA, Intel and AMD. Caramel lists the hardware H.264 encoders (`MFTEnumEx`, hardware only, best first), opens the first that accepts the size and bitrate, feeds it NV12 pictures from memory and takes Annex B access units back (asynchronous transform: it asks for each picture and announces each output). Decoding, scaling and HDR → SDR stay in pure Rust.
+One backend in `caramel-hwcodec`, built for Windows only: Media Foundation, the Windows API every vendor's driver registers its encoder with, so one code path covers NVIDIA, Intel and AMD. Looking for a chip, once per run, opens an encoder and encodes one test picture, so an encoder that opens but refuses Caramel's pictures is reported as not usable. Caramel lists the hardware H.264 encoders (`MFTEnumEx`, hardware only, best first), opens the first that accepts the size, feeds it NV12 pictures from memory and takes Annex B access units back (asynchronous transform: it asks for each picture and announces each output). Decoding, scaling and HDR → SDR stay in pure Rust.
 
 - **Loaded at run time.** `mfplat.dll` is looked up in the system folder when the first encoder opens (`libloading`). Windows "N" editions without the Media Feature Pack do not have it: Caramel still starts there, and reports it like a missing chip.
-- **One thread per encoder.** The COM objects stay on the thread that made them. A driver that does not answer within 15 s fails that call instead of hanging the conversion.
+- **One thread per encoder.** The COM objects stay on the thread that made them. A driver that does not answer within 15 s fails that call instead of hanging the conversion, and the encoder is shut down when its segment ends.
 - **Colour tags written by Caramel.** Media Foundation takes the colour description as a request a driver may ignore, so Caramel writes the tags into the SPS that goes in the `avcC` record (`sps.rs`), copying every other bit. PAL DVD and BT.2020 SDR films therefore keep the chip.
-- **Rate control.** 0.1 bit per pixel on average with twice that as the peak where the encoder has peak-constrained VBR, a constant bitrate otherwise; a quantizer floor of 24 where the encoder takes one. No B pictures are asked for, and a stream that has one is refused.
+- **Rate control.** asked, not required: 0.1 bit per pixel on average with twice that as the peak where the encoder has peak-constrained VBR, a constant bitrate otherwise; a quantizer floor of 24 where the encoder takes one. No B pictures are asked for, and a stream that has one is refused.
 
 `CARAMEL_TRANSCODE_HW`: `0` software only; `1` any chip that opens; unset, only backends seen working on real hardware (`Backend::proven`, VideoToolbox today), so Media Foundation stays off and is not even loaded.
 
 ## Where in the code
 
-- `crates/caramel-hwcodec/src/mediafoundation.rs` (`MfEncoder`, `Session`, `MfPlat`, `hardware_encoders`, `configure`)
+- `crates/caramel-hwcodec/src/mediafoundation.rs` (`MfEncoder`, `Session`, `MfPlat`, `hardware_encoders`, `configure`, `probe`)
 - `crates/caramel-hwcodec/src/sps.rs` (`with_color`, `is_b_slice`), `annexb.rs`, `lib.rs` (`Backend::MediaFoundation`)
 - `crates/caramel-streamer/src/remux/video_transcode.rs` (`hardware_setting`, `hardware_encoder_available`, `hardware_notice`)
 - Tests: `sps.rs` (a rewritten SPS compared byte for byte with what x264 writes for the same tags), `mediafoundation.rs` (`opens_on_a_real_chip_or_says_why_not` encodes for real where a chip exists)
@@ -48,7 +48,7 @@ Plex (with Plex Pass) and Jellyfin (free) call FFmpeg for NVENC, Quick Sync and 
 
 ## Limits
 
-Never run on a real NVIDIA, Intel or AMD chip: no Windows PC with one was available, which is why it is off by default. Not checked on real hardware: that each vendor's encoder takes pictures from memory without a Direct3D device, and the rate control modes each one accepts. Decoding stays in software. The setting is an environment variable until the settings page has a switch (`CAR-320`), and the panel's Restart does not pick it up (Quit and reopen). `caramel.exe --video-chip` prints nothing in a terminal, because the installed app has no console: the log line after the first conversion is the way to see what was found. A chip that opens and then fails mid-film fails that segment instead of switching to software. Films with HDR or unspecified colour tags are never sent here (the converter resolves them first); tags Media Foundation has no word for are left to the software encoder.
+Never run on a real NVIDIA, Intel or AMD chip: no Windows PC with one was available, which is why it is off by default. Not checked on real hardware: that each vendor's encoder takes pictures from memory without a Direct3D device, and the rate control modes each one accepts. Decoding stays in software. The setting is an environment variable until the settings page has a switch (`CAR-320`), and the panel's Restart does not pick it up (Quit and reopen). `caramel.exe --video-chip` prints nothing in a terminal, because the installed app has no console: the log line after the first conversion is the way to see what was found. A chip that opens and then fails mid-film fails that segment instead of switching to software; a driver that stops answering makes that call wait 15 s first, and leaves its thread behind. Films with HDR or unspecified colour tags are never sent here (the converter resolves them first); tags Media Foundation has no word for are left to the software encoder.
 
 ## Verified
 

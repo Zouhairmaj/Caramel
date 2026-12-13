@@ -34,22 +34,23 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
     CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoMinQP, CODECAPI_AVLowLatencyMode, ICodecAPI,
     IMFActivate, IMFMediaBuffer, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType, IMFSample,
-    IMFTransform, METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
-    MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-    MF_EVENT_FLAG_NO_WAIT, MF_EVENT_FLAG_NONE, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
-    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
-    MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_FULL, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_BT470_2_SysM, MFVideoPrimaries_BT709,
-    MFVideoPrimaries_BT2020, MFVideoPrimaries_SMPTE170M, MFVideoPrimaries_SMPTE240M,
-    MFVideoTransFunc_22, MFVideoTransFunc_28, MFVideoTransFunc_240M, MFVideoTransFunc_709,
-    MFVideoTransFunc_2020, MFVideoTransFunc_sRGB, MFVideoTransferMatrix_BT601,
-    MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10, MFVideoTransferMatrix_SMPTE240M,
+    IMFShutdown, IMFTransform, METransformDrainComplete, METransformHaveOutput,
+    METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_EVENT_FLAG_NONE, MF_MT_AVG_BITRATE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+    MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC_UNLOCK,
+    MF_VERSION, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_FULL,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264,
+    MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT470_2_SysBG,
+    MFVideoPrimaries_BT470_2_SysM, MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020,
+    MFVideoPrimaries_SMPTE170M, MFVideoPrimaries_SMPTE240M, MFVideoTransFunc_22,
+    MFVideoTransFunc_28, MFVideoTransFunc_240M, MFVideoTransFunc_709, MFVideoTransFunc_2020,
+    MFVideoTransFunc_sRGB, MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
+    MFVideoTransferMatrix_BT2020_10, MFVideoTransferMatrix_SMPTE240M,
     eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
     eAVEncH264VProfile_High,
 };
@@ -719,9 +720,9 @@ impl Session {
                 .ok_or_else(|| failed("output", "unreadable SPS"))?;
             self.avcc = avcc_record(&tagged, pps);
         }
-        let index = self.index_of(time);
-        if let Some(index) = index
-            && !unit.data.is_empty()
+        // A sample without a picture (parameter sets sent apart) uses up no index.
+        if !unit.data.is_empty()
+            && let Some(index) = self.index_of(time)
         {
             self.ready.push(Packet {
                 index,
@@ -746,6 +747,17 @@ impl Session {
         Finished {
             packets: std::mem::take(&mut self.ready),
             avcc: self.avcc.clone(),
+        }
+    }
+}
+
+impl Drop for Session {
+    /// An asynchronous encoder and its event queue keep each other alive until the encoder is
+    /// shut down: without this, every segment would leave one driver session behind.
+    fn drop(&mut self) {
+        if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
+            // SAFETY: plain COM call on a live object of this thread, before its release.
+            let _ = unsafe { shutdown.Shutdown() };
         }
     }
 }
@@ -830,7 +842,7 @@ fn configure(
         // SAFETY: plain COM call; both pointers are valid for it.
         unsafe { codec.SetValue(setting, &raw const value) }
     };
-    // Advisory: the stream is still right if the encoder ignores one of these. B pictures
+    // All advisory: the stream is still right if the encoder ignores one of these. B pictures
     // are checked for in the output.
     let _ = set(&CODECAPI_AVLowLatencyMode, variant_true());
     let _ = set(&CODECAPI_AVEncMPVDefaultBPictureCount, variant_u32(0));
@@ -847,14 +859,14 @@ fn configure(
     )
     .is_ok();
     if !capped {
-        set(
+        let _ = set(
             &CODECAPI_AVEncCommonRateControlMode,
             variant_u32(eAVEncCommonRateControlMode_CBR.0.unsigned_abs()),
-        )
-        .map_err(|e| failed("rate control mode", e))?;
+        );
     }
-    set(&CODECAPI_AVEncCommonMeanBitRate, variant_u32(bitrate))
-        .map_err(|e| failed("bitrate", e))?;
+    // The output type carries the bitrate too: an encoder that takes it only there still
+    // encodes at the right size.
+    let _ = set(&CODECAPI_AVEncCommonMeanBitRate, variant_u32(bitrate));
     if capped {
         let _ = set(
             &CODECAPI_AVEncCommonMaxBitRate,
@@ -1051,6 +1063,32 @@ impl MfEncoder {
     pub(crate) fn avcc(&self) -> Option<Vec<u8>> {
         self.avcc.clone()
     }
+}
+
+/// What looking for a chip does (once per process): opens an encoder for `config`, encodes one
+/// grey picture and waits for it. An encoder that opens but refuses pictures from memory, or
+/// writes something Caramel cannot use, is reported here instead of failing every film.
+pub(crate) fn probe(config: EncoderConfig) -> Result<(), HwError> {
+    let mut encoder = MfEncoder::new(config)?;
+    let (luma, chroma) = (
+        config.width as usize * config.height as usize,
+        (config.width as usize / 2) * (config.height as usize / 2),
+    );
+    let (y, c) = (vec![128_u8; luma], vec![128_u8; chroma]);
+    let picture = Yuv420 {
+        y: &y,
+        u: &c,
+        v: &c,
+    };
+    let mut packets = encoder.encode(picture, 0)?;
+    packets.extend(encoder.flush()?);
+    if packets.is_empty() || encoder.avcc().is_none() {
+        return Err(failed(
+            "test picture",
+            "the encoder gave no picture or no SPS and PPS",
+        ));
+    }
+    Ok(())
 }
 
 fn no_answer() -> HwError {
