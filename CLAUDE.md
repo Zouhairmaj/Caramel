@@ -79,7 +79,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
 7. **Zero telemetry in the Caramel server**: no user data or crash report is sent outside from the server binary.
 8. **Kite before code**: every new UI screen is validated in Kite (`DRAFT` page) before it is implemented.
 9. **In Review ≠ rework**: if an agent picks a PR up again after review, the task goes back to `In Progress` in Linear until the new push.
-10. **Product matrix (`docs/FEATURES.md`)**: with every new Audio, Video, Subtitles or Performance feature shipped, update `docs/FEATURES.md` in the same PR (move it from the Roadmap section to the Shipped section with the technical proof).
+10. **Feature catalog (`docs/FEATURES.md` + `docs/features/`)**: it lists every feature of the app, user-facing and internal (engine, APIs, data, security, the desktop app shell), not the tooling or CI. A PR that adds, changes or removes one updates its row and its page in the same PR (status, verified level, *Where in the code*, limits, links), following the `feature-catalog` skill. Caramel's project fields: `platforms` in the front matter of every page (where it runs or where you see it: web app, Jellyfin apps, Mac, Windows, Linux, Docker, Synology, server, all), and a *Compared to Plex / Jellyfin* section on user-facing pages (only verified facts, otherwise "Not compared yet."). `verified: device` means tried on ZouNAS, the owner's Mac, or a real TV or phone app.
 11. **Mandatory skills (`.claude/skills/`)**: each skill below is required at the moment shown, and only then. Load it (read its `SKILL.md`) before doing that step, and list the skills you used in the PR body (`Skills:` line). This table is the full list: a new skill joins `.claude/skills/` together with its row here.
 
     | Moment | Skill |
@@ -94,6 +94,7 @@ task PR ──squash──▶ alpha ──(1 PR per wave, merge commit)──▶
     | Before opening a PR that changes Rust code (`.rs` files): review its Rust diff | `rust-review` |
     | Writing a PR body | `pr` |
     | Handling CodeRabbit or review comments | `receiving-code-review` |
+    | A PR that adds, changes or removes a feature of the app (rule 10), or reviewing one | `feature-catalog` |
     | Before every merge into `alpha` (the local `Relu: <sha>` review) | `spec-standards-review` |
 
 ## 4. Non-negotiable architecture & principles

@@ -1,0 +1,52 @@
+---
+name: Active Streams (who is watching now)
+category: web-app
+audience: user
+status: beta
+verified: tests
+since: 0.5.0-beta.5
+tickets: [CAR-114]
+docs: https://caramel.video/docs/accounts#active-streams
+depends_on: [jellyfin-api-layer, rest-api]
+related: []
+platforms: [web app]
+---
+
+# Active Streams (who is watching now)
+
+## In one line
+
+Admins see every film playing right now, how it is sent and whether the server keeps up, with Stop, a log and a graph per stream.
+
+## What it does
+
+Settings › Active Streams (admins only) lists every film playing in the web app or a Jellyfin app, refreshed every 2 seconds: who watches, on which device and player, over which network (local, Tailscale, Internet), and how it is sent (Direct play, Remux or Conversion). It shows the seconds of film ready ahead and the preparation speed, which must stay above 1×. Logs shows what happened to that stream only, Graph draws the whole session with a Copy button, and Stop ends the stream for 10 minutes with an optional message.
+
+## How it works
+
+One axum middleware in `crates/caramel-server/src/streams.rs` reads a note that each film answer carries (Direct Play, HLS playlist, init and segments of the Caramel and Jellyfin routes, Jellyfin progress reports, the web player's 5 s heartbeat) and counts the bytes sent; the streamer measures how long each HLS segment takes to prepare (`recent_preparations`). No timer runs at rest. Admin routes in `crates/caramel-server/src/routes/streams.rs`; the panel is `web/src/components/ActiveStreamsPanel.tsx` with `web/src/lib/activeStreams.ts`. End-to-end test `crates/caramel-server/tests/active_streams.rs`.
+
+## Where in the code
+
+- `crates/caramel-server/src/streams.rs`
+- `crates/caramel-server/src/routes/streams.rs`
+- `web/src/components/ActiveStreamsPanel.tsx`
+- `web/src/lib/activeStreams.ts`
+- Entry points: `recent_preparations`
+- Tests: `crates/caramel-server/tests/active_streams.rs`
+
+## Compared to Plex / Jellyfin
+
+Plex and Jellyfin show a dashboard of current sessions; Caramel adds the film ready ahead, the preparation speed against 1× and a copyable session graph.
+
+## Limits
+
+Apps do not say whether they use Wi-Fi or Ethernet, nor their system: the page shows the network kind and guesses the system from the app or browser. Jellyfin apps show a playback error instead of the stop message. Everything is in memory only (2,000 log lines and up to 12 h of graph per stream, 64 streams) and is gone 90 s after the last request. Not tried on a real TV or NAS yet.
+
+## Verified
+
+Automated tests only: `crates/caramel-server/tests/active_streams.rs`; unit tests: `crates/caramel-server/src/streams.rs`, `crates/caramel-server/src/routes/streams.rs`, `web/src/lib/activeStreams.test.ts`. Not tried on a real device as part of this catalog.
+
+## Links
+
+- Depends on: [Jellyfin-compatible API layer](../apis/jellyfin-api-layer.md), [Caramel REST API](../apis/rest-api.md)

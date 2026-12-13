@@ -1,0 +1,46 @@
+---
+name: Zero telemetry
+category: accounts-security
+audience: user
+status: stable
+verified: none
+since: 0.1.0-beta.1
+tickets: []
+docs: 
+depends_on: []
+related: []
+platforms: [all]
+---
+
+# Zero telemetry
+
+## In one line
+
+The server sends nothing about you or your library anywhere.
+
+## What it does
+
+The only outgoing calls are TMDB (can be turned off), TheIntroDB (off by default) and, in the Mac and Windows apps, the release check.
+
+## How it works
+
+No crash report and no personal or library data sent, no mandatory cloud account, no ads or third-party content pushed. The only outgoing calls: TMDB for posters and details (built-in Caramel key, on by default, including the poster wall of the first launch), which can be turned off entirely with the "Get posters and details from TMDB" switch in Settings or with `CARAMEL_TMDB_DISABLED=1` from the first launch (`crates/caramel-server/src/metadata.rs`: only local `.nfo` files and images are then used), TheIntroDB, off by default, and in the Mac/Windows app only, reading the public list of GitHub releases to offer updates (at start-up then every 4 hours, through `caramel.video/api/updates/v1/<os>/<arch>/<version>` (plus `?daily=1` on the first check of each day, the same for every app), which returns GitHub's list unchanged. **That request is counted anonymously**: the site keeps the system, processor, version, channel and the daily flag, with no identifier, no IP address and no crash report, so the project knows about how many apps run each day; GitHub directly if the site is down; skipped when offline or with `CARAMEL_UPDATE_CHECK_DISABLED=1`, `crates/caramel-server/src/updates.rs`, `site/src/updates.ts`)
+
+## Where in the code
+
+- `crates/caramel-server/src/metadata.rs`
+- `crates/caramel-server/src/updates.rs`
+- `site/src/updates.ts`
+- Environment: `CARAMEL_TMDB_DISABLED`, `CARAMEL_UPDATE_CHECK_DISABLED`
+
+## Compared to Plex / Jellyfin
+
+Plex requires a cloud account, collects telemetry and pushes its own ad-funded content
+
+## Limits
+
+The release check is counted anonymously by caramel.video (system, processor, version, channel, daily flag; no identifier, no IP kept).
+
+## Verified
+
+No test checks that the server sends nothing else. To check: watch the server's outgoing connections on a device.

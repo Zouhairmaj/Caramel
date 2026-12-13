@@ -1,0 +1,51 @@
+---
+name: Film and series pages
+category: web-app
+audience: user
+status: stable
+verified: none
+since: 0.1.0-beta.1
+tickets: [CAR-107]
+docs: 
+depends_on: [rest-api]
+related: [title-menu-actions, trailer-button]
+platforms: [web app]
+---
+
+# Film and series pages
+
+## In one line
+
+Each title has a page with its backdrop, logo, rating, cast, seasons and episodes, and the real quality, sound and size of its files.
+
+## What it does
+
+File Info shows the container, video and audio details. Series pages show real values from their episodes since 0.3.0.
+
+## How it works
+
+`web/src/routes/MediaDetailPage.tsx`, `CastRail.tsx`, `TechBadge.tsx`, `FormatLogos.tsx`.
+
+## Where in the code
+
+- `web/src/routes/MediaDetailPage.tsx`
+- `web/src/components/CastRail.tsx`
+- `web/src/components/TechBadge.tsx`
+- `web/src/components/FormatLogos.tsx`
+
+## Compared to Plex / Jellyfin
+
+Not compared yet.
+
+## Limits
+
+Several entries of the ••• menu do nothing yet (see Planned). "Shuffle" on a series starts the middle episode of the season, not a random one.
+
+## Verified
+
+Not checked by a test or on a device. To check: try it on a real device, or add a test.
+
+## Links
+
+- Depends on: [Caramel REST API](../apis/rest-api.md)
+- Related: [Title menu: My List, collections, playlists, edit, share, delete](../web-app/title-menu-actions.md), [Trailer button](../web-app/trailer-button.md)
