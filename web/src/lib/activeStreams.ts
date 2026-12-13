@@ -82,7 +82,13 @@ export interface DeliveryText {
 export function deliveryText(stream: ActiveStream): DeliveryText {
   switch (stream.delivery.mode) {
     case 'direct':
-      return { title: 'Direct play', explanation: 'The file is sent as it is' };
+      return {
+        title: 'Direct play',
+        explanation:
+          stream.delivery.dolbyVision === 'p7-to-8.1'
+            ? 'Sent directly, Dolby Vision 7 converted to 8.1 on the fly'
+            : 'The file is sent as it is',
+      };
     case 'remux':
       return {
         title: 'Remux',
@@ -122,7 +128,8 @@ export function audioLine(stream: ActiveStream): { label: string; value: string;
 export function subtitlesLine(stream: ActiveStream): string {
   const count = stream.source.subtitleTracks;
   if (count === 0) return 'None in the file';
-  return `Chosen in the player · ${count} in the file`;
+  // The track the player says it shows; apps that never say keep « chosen in the player ».
+  return `${stream.source.subtitle ?? 'Chosen in the player'} · ${count} in the file`;
 }
 
 /** Streams converting right now: a paused one prepares nothing. */
@@ -142,6 +149,39 @@ export function bufferState(seconds: number): 'low' | 'short' | 'ok' {
 /** `0.8×` / `3.2×`. */
 export function speedLabel(speed: number): string {
   return `${speed >= 10 ? Math.round(speed) : speed.toFixed(1)}×`;
+}
+
+/** `512 MB` / `18.4 GB` / `1.25 TB` (decimal units, like a file manager). */
+export function sizeLabel(bytes: number): string {
+  if (bytes >= 1e12) return `${Number((bytes / 1e12).toPrecision(3))} TB`;
+  if (bytes >= 1e9) return `${Number((bytes / 1e9).toPrecision(3))} GB`;
+  return `${Math.round(bytes / 1e6)} MB`;
+}
+
+export interface TimeTick {
+  at: string;
+  label: string;
+}
+
+/**
+ * Time labels for the graph axis (start, a third, two thirds, and the end, « now »), with
+ * seconds when the session is under 10 minutes, and never the same label twice.
+ */
+export function timeAxis(startIso: string, endIso: string): { ticks: TimeTick[]; now: string } {
+  const t0 = new Date(startIso).getTime();
+  const span = Math.max(0, new Date(endIso).getTime() - t0);
+  const withSeconds = span < 10 * 60 * 1000;
+  const now = timeOfDay(endIso, withSeconds);
+  const seen = new Set([now]);
+  const ticks: TimeTick[] = [];
+  for (const f of [0, 1 / 3, 2 / 3]) {
+    const at = new Date(t0 + f * span).toISOString();
+    const label = timeOfDay(at, withSeconds);
+    if (seen.has(label)) continue;
+    seen.add(label);
+    ticks.push({ at, label });
+  }
+  return { ticks, now };
 }
 
 /** `42.1 Mb/s`. */
@@ -237,6 +277,59 @@ export function sendSummary(samples: StreamSample[]): SendSummary {
   };
 }
 
+/** What the server converts for this stream, in words: `audio converted to Opus`. */
+function conversions(stream: ActiveStream): string[] {
+  const { videoConvertedTo, audioConvertedTo, nightMode, dolbyVision, mode } = stream.delivery;
+  const out: string[] = [];
+  if (mode === 'direct' && dolbyVision === 'p7-to-8.1') out.push('Dolby Vision 7 converted to 8.1 on the fly');
+  if (videoConvertedTo) out.push(`video converted to ${videoConvertedTo}`);
+  if (nightMode) out.push('audio converted to Night mode stereo');
+  else if (audioConvertedTo) out.push(`audio converted to ${audioConvertedTo}`);
+  return out;
+}
+
+function range(values: number[], format: (v: number) => string): string | null {
+  if (values.length === 0) return null;
+  const lo = format(Math.min(...values));
+  const hi = format(Math.max(...values));
+  return lo === hi ? lo : `${lo} to ${hi}`;
+}
+
+/** One line before the table, so a reader (or an AI) gets the session at a glance. */
+export function reportSummary(stream: ActiveStream, samples: StreamSample[]): string {
+  const parts = [deliveryText(stream).title];
+  const converted = conversions(stream);
+  if (converted.length === 0) parts.push('nothing converted');
+  else parts.push(...converted, ...(sendsFileAsIs(stream) ? ['nothing else converted'] : []));
+  if (sendsFileAsIs(stream)) {
+    const sent = sendSummary(samples);
+    const rate = range(
+      samples.map((s) => s.bitrateMbps).filter((v) => v > 0),
+      (v) => String(Math.round(v)),
+    );
+    parts.push(
+      rate && sent.averageMbps !== null
+        ? `sent ${rate} Mb/s (${Math.round(sent.averageMbps)} on average)`
+        : 'nothing sent yet',
+      'stops to buffer not visible to the server',
+    );
+  } else {
+    const buffer = range(
+      samples.map((s) => s.bufferAheadSecs).filter((v): v is number => v !== null),
+      (v) => String(Math.round(v)),
+    );
+    const speed = range(
+      samples.map((s) => s.preparationSpeed).filter((v): v is number => v !== null),
+      speedLabel,
+    );
+    if (buffer) parts.push(`buffer ${buffer} s`);
+    if (speed) parts.push(`preparation ${speed}`);
+    const stops = graphSummary(samples).stopsToBuffer;
+    parts.push(stops === 0 ? 'no stops to buffer' : `${stops} stop${stops === 1 ? '' : 's'} to buffer`);
+  }
+  return `Summary: ${parts.join(', ')}`;
+}
+
 /** The player reads the file itself: no buffer to measure, nothing to prepare. */
 export function sendsFileAsIs(stream: ActiveStream): boolean {
   return stream.delivery.mode === 'direct';
@@ -313,6 +406,7 @@ export function graphReport(
         ? `Direct play: ${stream.client.app} reads the file and keeps its own buffer, so buffer_ahead_s and prep_speed_x stay empty`
         : 'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback)'
     }; bitrate_mbps: megabits per second sent, over the last 20 s`,
+    reportSummary(stream, samples),
     graphCsv(samples, events),
   ];
   return lines.join('\n');

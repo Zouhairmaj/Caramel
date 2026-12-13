@@ -454,6 +454,9 @@ export function PlayerPage() {
   const [stoppedMessage, setStoppedMessage] = useState<string | null>(null);
   const heartbeatIdRef = useRef<string | undefined>(undefined);
   heartbeatIdRef.current = playable?.id;
+  // The subtitle track shown, so Active Streams can name it ('' = none).
+  const heartbeatSubRef = useRef('');
+  heartbeatSubRef.current = selectedSubId;
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamSource.url) return;
@@ -468,6 +471,7 @@ export function PlayerPage() {
           positionSeconds: Number.isFinite(at) ? at : 0,
           bufferedAheadSeconds: bufferedAhead(video),
           paused: video.paused,
+          subtitleTrackId: heartbeatSubRef.current,
           ended,
         })
         .then((message) => {

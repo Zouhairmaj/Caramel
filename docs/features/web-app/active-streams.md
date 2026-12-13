@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-114, CAR-331]
+tickets: [CAR-114, CAR-331, CAR-332]
 docs: https://caramel.video/docs/accounts#active-streams
 depends_on: [jellyfin-api-layer, rest-api]
 related: []
@@ -20,7 +20,7 @@ Admins see every film playing right now, how it is sent and whether the server k
 
 ## What it does
 
-Settings › Active Streams (admins only) lists every film playing in the web app or a Jellyfin app, refreshed every 2 seconds: who watches, on which device and player, over which network (local, Tailscale, Internet), and how it is sent (Direct play, Remux or Conversion). It shows the seconds of film ready ahead and the preparation speed, which must stay above 1×. Logs shows what happened to that stream only, Graph draws the whole session with a Copy button (buffer and preparation speed, or the megabits per second sent in Direct play, where the player keeps its own buffer), and Stop ends the stream for 10 minutes with an optional message.
+Settings › Active Streams (admins only) lists every film playing in the web app or a Jellyfin app, refreshed every 2 seconds: who watches, on which device and player, over which network (local, Tailscale, Internet), and how it is sent (Direct play, Remux or Conversion). It shows the subtitle track shown when the player says it (Jellyfin apps' playback reports, the web player's heartbeat), the seconds of film ready ahead and the preparation speed, which must stay above 1×; in Direct play, the film's average bitrate, what is sent now and how much was sent so far. Copy starts with a one-line summary of the session. Logs shows what happened to that stream only, Graph draws the whole session with a Copy button (buffer and preparation speed, or the megabits per second sent in Direct play, where the player keeps its own buffer), and Stop ends the stream for 10 minutes with an optional message.
 
 ## How it works
 

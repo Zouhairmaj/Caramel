@@ -8,14 +8,14 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use caramel_core::{HdrFormat, MediaItem, MediaKind, MediaTrack, TrackKind};
+use caramel_core::{HdrFormat, MediaFile, MediaItem, MediaKind, MediaTrack, TrackKind};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-use crate::streams::{StreamEvent, StreamNote, StreamSample, StreamSnapshot};
+use crate::streams::{StreamEvent, StreamNote, StreamSample, StreamSnapshot, SubtitleShown};
 
 /// A stream with what the page shows about its film.
 #[derive(Debug, Serialize)]
@@ -42,6 +42,11 @@ pub struct SourceDto {
     pub audio: Option<String>,
     /// Number of subtitle tracks in the file (which one shows is up to the player).
     pub subtitle_tracks: usize,
+    /// The subtitle track the player says it shows (`Off` for none), `None` when it
+    /// never said.
+    pub subtitle: Option<String>,
+    /// Average bitrate of the file, in megabits per second.
+    pub file_bitrate_mbps: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -165,6 +170,9 @@ pub struct HeartbeatRequest {
     pub buffered_ahead_seconds: Option<f64>,
     #[serde(default)]
     pub paused: bool,
+    /// Subtitle track shown: its id, or an empty string for none. Absent: not said.
+    #[serde(default)]
+    pub subtitle_track_id: Option<String>,
     #[serde(default)]
     pub ended: bool,
 }
@@ -182,6 +190,13 @@ pub async fn heartbeat(AuthUser(user): AuthUser, Json(body): Json<HeartbeatReque
         position_secs: finite(body.position_seconds).unwrap_or(0.0),
         paused: body.paused,
         buffered_ahead_secs: body.buffered_ahead_seconds.and_then(finite),
+        subtitle: body
+            .subtitle_track_id
+            .as_deref()
+            .and_then(|id| match id.trim() {
+                "" => Some(SubtitleShown::Off),
+                id => Uuid::parse_str(id).ok().map(SubtitleShown::Track),
+            }),
         ended: body.ended,
     });
     response
@@ -249,12 +264,10 @@ async fn describe(state: &AppState, stream: StreamSnapshot) -> ApiResult<StreamD
     let (source, file_duration) = match file_id {
         Some(id) => {
             let tracks = state.db.list_media_tracks(id).await?;
-            let duration = state
-                .db
-                .get_media_file(id)
-                .await?
-                .and_then(|f| f.duration_seconds);
-            (source_of(&tracks, stream.delivery.audio_track), duration)
+            let file = state.db.get_media_file(id).await?;
+            let mut source = source_of(&tracks, stream.delivery.audio_track, stream.subtitle);
+            source.file_bitrate_mbps = file.as_ref().and_then(file_bitrate_mbps);
+            (source, file.and_then(|f| f.duration_seconds))
         }
         None => (SourceDto::default(), None),
     };
@@ -322,7 +335,73 @@ async fn titles(
 }
 
 /// `HEVC · 4K · Dolby Vision 7` and `TrueHD 7.1 · Atmos · English`.
-fn source_of(tracks: &[MediaTrack], audio_track: Option<u32>) -> SourceDto {
+/// Average bitrate of a file: the one the scan read, else its size over its length.
+fn file_bitrate_mbps(file: &MediaFile) -> Option<f64> {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a file size or bitrate fits an f64 well enough for a rate shown to one decimal"
+    )]
+    let bits_per_sec = file
+        .bitrate_bps
+        .filter(|b| *b > 0)
+        .map(|b| b as f64)
+        .or_else(|| {
+            let secs = file.duration_seconds.filter(|d| *d > 0.0)?;
+            (file.size_bytes > 0).then(|| file.size_bytes as f64 * 8.0 / secs)
+        })?;
+    Some(bits_per_sec / 1_000_000.0)
+}
+
+/// `English · SRT · forced · Director's commentary`, or `Off`.
+fn subtitle_label(tracks: &[MediaTrack], shown: SubtitleShown) -> Option<String> {
+    let track = tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle)
+        .find(|t| match shown {
+            SubtitleShown::Off => false,
+            SubtitleShown::Index(index) => t.stream_index == index,
+            SubtitleShown::Track(id) => t.id == id,
+        });
+    if shown == SubtitleShown::Off {
+        return Some("Off".to_owned());
+    }
+    let track = track?;
+    let mut parts = Vec::new();
+    if let Some(lang) = track.language.as_deref().filter(|l| !l.is_empty()) {
+        parts.push(lang.to_owned());
+    }
+    parts.push(subtitle_codec_name(&track.codec));
+    if track.is_forced {
+        parts.push("forced".to_owned());
+    }
+    if let Some(title) = track
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        parts.push(title.to_owned());
+    }
+    Some(parts.join(" · "))
+}
+
+fn subtitle_codec_name(codec: &str) -> String {
+    match codec.to_ascii_lowercase().as_str() {
+        "subrip" | "srt" => "SRT".to_owned(),
+        "ass" | "ssa" => "ASS".to_owned(),
+        "hdmv_pgs_subtitle" | "pgs" | "pgssub" => "PGS".to_owned(),
+        "dvd_subtitle" | "vobsub" => "VobSub".to_owned(),
+        "webvtt" | "vtt" => "WebVTT".to_owned(),
+        "mov_text" | "tx3g" => "Timed text".to_owned(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+fn source_of(
+    tracks: &[MediaTrack],
+    audio_track: Option<u32>,
+    subtitle: Option<SubtitleShown>,
+) -> SourceDto {
     let video = tracks.iter().find(|t| t.kind == TrackKind::Video).map(|t| {
         let mut parts = vec![codec_name(&t.codec)];
         if let Some(height) = t.height {
@@ -369,6 +448,8 @@ fn source_of(tracks: &[MediaTrack], audio_track: Option<u32>) -> SourceDto {
             .iter()
             .filter(|t| t.kind == TrackKind::Subtitle)
             .count(),
+        subtitle: subtitle.and_then(|shown| subtitle_label(tracks, shown)),
+        file_bitrate_mbps: None,
     }
 }
 
@@ -449,12 +530,56 @@ mod tests {
         let sub = track(TrackKind::Subtitle, "subrip", 3);
         let tracks = vec![video, truehd, ac3, sub];
 
-        let source = source_of(&tracks, None);
+        let source = source_of(&tracks, None, None);
         assert_eq!(source.video.as_deref(), Some("HEVC · 4K · Dolby Vision 7"));
         assert_eq!(source.audio.as_deref(), Some("TrueHD · 7.1 · Atmos · eng"));
         assert_eq!(source.subtitle_tracks, 1);
 
-        let chosen = source_of(&tracks, Some(2));
+        let chosen = source_of(&tracks, Some(2), None);
         assert_eq!(chosen.audio.as_deref(), Some("AC-3 · 5.1"));
+        assert_eq!(chosen.subtitle, None);
+    }
+
+    #[test]
+    fn names_the_subtitle_track_the_player_shows() {
+        let mut french = track(TrackKind::Subtitle, "hdmv_pgs_subtitle", 4);
+        french.language = Some("fre".to_owned());
+        french.is_forced = true;
+        french.title = Some(" Forced ".to_owned());
+        let french_id = french.id;
+        let tracks = vec![track(TrackKind::Subtitle, "subrip", 3), french];
+        let shown = |s| source_of(&tracks, None, Some(s)).subtitle;
+        assert_eq!(shown(SubtitleShown::Index(3)).as_deref(), Some("SRT"));
+        assert_eq!(
+            shown(SubtitleShown::Index(4)).as_deref(),
+            Some("fre · PGS · forced · Forced")
+        );
+        assert_eq!(
+            shown(SubtitleShown::Track(french_id)).as_deref(),
+            Some("fre · PGS · forced · Forced")
+        );
+        assert_eq!(shown(SubtitleShown::Off).as_deref(), Some("Off"));
+        // An index the file does not have (an app counting its own way): say nothing.
+        assert_eq!(shown(SubtitleShown::Index(9)), None);
+    }
+
+    #[test]
+    fn file_bitrate_comes_from_the_scan_or_the_size() {
+        let mut file = MediaFile {
+            id: Uuid::nil(),
+            media_item_id: Uuid::nil(),
+            path: "/films/hail-mary.mkv".to_owned(),
+            size_bytes: 75_000_000_000,
+            container: "matroska".to_owned(),
+            duration_seconds: Some(10_000.0),
+            bitrate_bps: Some(62_400_000),
+            modified_at: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+        };
+        assert_eq!(file_bitrate_mbps(&file), Some(62.4));
+        file.bitrate_bps = None;
+        assert_eq!(file_bitrate_mbps(&file), Some(60.0));
+        file.duration_seconds = None;
+        assert_eq!(file_bitrate_mbps(&file), None);
     }
 }
