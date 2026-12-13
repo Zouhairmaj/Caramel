@@ -229,8 +229,12 @@ fn video_chip_info(
     processor_model: Option<&str>,
 ) -> VideoChipInfo {
     let set_by_environment = video_chip_set_by_environment();
-    let applies_after_restart =
-        report.backend.is_none() && machine.chip_build_beside && machine.render_node;
+    // Only the build without a chip way (Synology `bin/caramel`) waits for the other one:
+    // when the chip build itself runs and finds nothing, that is a problem to show.
+    let applies_after_restart = report.backend.is_none()
+        && !machine.has_candidates
+        && machine.chip_build_beside
+        && machine.render_node;
     let enabled = if applies_after_restart && !set_by_environment {
         // The other build starts only when the switch says so.
         video_chip_preference(data_dir) == Some(true)
@@ -280,6 +284,10 @@ fn chip_problem(
             ChipProblem::NoChip
         });
     }
+    // An NVIDIA card is reached without /dev/dri (`--gpus all`): its own failure says more.
+    if nvidia_failed(&report.failures) {
+        return Some(ChipProblem::DriverFailed);
+    }
     // Linux builds reach Intel and AMD through /dev/dri; a container must be handed it.
     if cfg!(target_os = "linux") && !machine.render_node {
         return Some(if machine.in_container {
@@ -293,6 +301,13 @@ fn chip_problem(
     } else {
         ChipProblem::DriverFailed
     })
+}
+
+/// NVENC found the NVIDIA driver (`libcuda`) and still failed.
+fn nvidia_failed(failures: &[String]) -> bool {
+    failures
+        .iter()
+        .any(|why| why.starts_with("NVENC") && !why.contains("libcuda.so.1 not found"))
 }
 
 fn processor_model() -> Option<&'static str> {
@@ -506,6 +521,53 @@ mod tests {
         std::fs::write(dir.path().join(CHIP_ON_FILENAME), b"").unwrap();
         let info = video_chip_info(&report(None, &[]), dir.path(), &synology, None);
         assert!(info.enabled);
+    }
+
+    #[test]
+    fn the_synology_chip_build_shows_its_own_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        // `<pkg>/chip/caramel` itself runs: the "chip build beside" is this very file.
+        let chip_build = Machine {
+            render_node: true,
+            render_vendor: Some("0x8086".to_owned()),
+            chip_build_beside: true,
+            has_candidates: true,
+            ..Machine::default()
+        };
+        let info = video_chip_info(
+            &report(None, &["VA-API: driver refused"]),
+            dir.path(),
+            &chip_build,
+            None,
+        );
+        assert!(!info.applies_after_restart);
+        assert_eq!(info.problem, Some(ChipProblem::DriverFailed));
+    }
+
+    #[test]
+    fn an_nvidia_failure_is_not_hidden_behind_dev_dri() {
+        let docker = Machine {
+            in_container: true,
+            has_candidates: true,
+            ..Machine::default()
+        };
+        let nvidia = [
+            "NVENC: open session: unsupported device",
+            "VA-API: no render node",
+        ];
+        assert_eq!(
+            chip_problem(&report(None, &nvidia), &docker, false),
+            Some(ChipProblem::DriverFailed)
+        );
+        // No NVIDIA driver at all: the missing /dev/dri is still the reason.
+        let none = [
+            "NVENC: driver: libcuda.so.1 not found",
+            "VA-API: no render node",
+        ];
+        assert_eq!(
+            chip_problem(&report(None, &none), &docker, false),
+            Some(ChipProblem::ContainerWithoutDevice)
+        );
     }
 
     #[test]

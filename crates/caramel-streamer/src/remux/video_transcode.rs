@@ -328,20 +328,16 @@ pub fn hardware_encoder_available() -> bool {
     }
 }
 
-/// For the log, when `CARAMEL_TRANSCODE_HW` turns the video chip on by hand: which backend
-/// video transcodes use, or why each one tried did not open. `None` when the setting is not
-/// on. Looks for the chip like [`hardware_encoder_available`] does.
+/// For the log, when the video chip is turned on by hand (`CARAMEL_TRANSCODE_HW=1` or the
+/// Settings switch): which backend video transcodes use, or why each one tried did not open.
+/// `None` when the setting is not on. Looks for the chip like [`hardware_encoder_available`]
+/// does; read again on each call, since the switch can change while Caramel runs.
 #[must_use]
-pub fn hardware_notice() -> Option<&'static str> {
-    static NOTICE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NOTICE
-        .get_or_init(|| {
-            (hardware_setting_now() == HardwareSetting::On).then(|| {
-                let report = video_chip_report();
-                hardware_notice_text(report.backend, &report.failures)
-            })
-        })
-        .as_deref()
+pub fn hardware_notice() -> Option<String> {
+    (hardware_setting_now() == HardwareSetting::On).then(|| {
+        let report = video_chip_report();
+        hardware_notice_text(report.backend, &report.failures)
+    })
 }
 
 /// What looking for a video chip finds on this machine, whatever `CARAMEL_TRANSCODE_HW` or
@@ -920,18 +916,6 @@ fn deep_frame(
     out.pts = Some(pts);
     out.color = color;
     Some(out)
-}
-
-/// The size a transcode of `source` comes out at on this machine: the hardware box when the
-/// video chip will encode it, the software one otherwise. For callers that must know it
-/// before opening the film (Jellyfin `PlaybackInfo`). Opens a test session on the chip the
-/// first time it is called.
-#[must_use]
-pub fn expected_output_size(source: &SourcePicture, target: VideoTranscodeTarget) -> (u32, u32) {
-    output_size(
-        source,
-        box_height(target, source.height, hardware_encoder_available()),
-    )
 }
 
 /// Output size: square pixels, inside a 16:9 box `max_height` tall, never larger than the
