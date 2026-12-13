@@ -1465,11 +1465,36 @@ pub async fn serve_hls_segment_session(
     // A film is being watched: background work slows down (CAR-224).
     caramel_core::load_guard::note_playback();
     let jobs = session.segment_jobs.clone();
+    // Prepare the next segments while the player downloads this one: on a NAS, preparing
+    // and downloading one after the other takes longer than the segment plays. Not for a
+    // video conversion, which already takes its turn and the whole CPU.
+    // Weak: the session keeps this work for the segments after, so a strong reference
+    // would keep the session alive forever once the cache drops it.
+    let next = (!session.transcodes_video()).then(|| Arc::downgrade(&session));
     let bytes = jobs
         .get(segment_index, move |control| {
             run_segment_job(session, segment_index, control)
         })
         .await?;
+    if let Some(next) = next
+        && let Some(count) = next
+            .upgrade()
+            .map(|s| u32::try_from(s.segments.len()).unwrap_or(u32::MAX))
+    {
+        jobs.prefetch(
+            segment_index.saturating_add(1),
+            count,
+            move |index, control| {
+                let session = next.upgrade();
+                async move {
+                    match session {
+                        Some(session) => run_segment_job(session, index, control).await,
+                        None => Err(CaramelError::Internal("HLS session closed".into())),
+                    }
+                }
+            },
+        );
+    }
     Ok(build_bytes_response(
         bytes,
         MIME_FMP4_SEGMENT,

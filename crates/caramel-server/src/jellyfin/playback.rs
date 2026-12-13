@@ -1,5 +1,9 @@
 //! Jellyfin playback: `PlaybackInfo`, Direct Play streams and progress reporting.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
@@ -1315,6 +1319,33 @@ pub async fn playing_started(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Shortest time between two saved progress reports of one person for one title.
+///
+/// Jellyfin apps report every 10 s or so, but Wholphin was seen sending up to 16 reports a
+/// second while buffering: each one was a database write, which on a small NAS slowed the
+/// film down and ended in "database is locked". Start and stop are always saved.
+const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Last saved progress report per (person, title), to apply [`PROGRESS_SAVE_INTERVAL`].
+fn progress_save_due(user_id: Uuid, item_id: Uuid, now: Instant) -> bool {
+    static LAST: OnceLock<Mutex<HashMap<(Uuid, Uuid), Instant>>> = OnceLock::new();
+    let mut last = LAST
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let due = last.get(&(user_id, item_id)).is_none_or(|at| {
+        now.checked_duration_since(*at).unwrap_or_default() >= PROGRESS_SAVE_INTERVAL
+    });
+    if due {
+        // Forget titles nobody reported on for a while, so the map stays small.
+        last.retain(|_, at| {
+            now.checked_duration_since(*at).unwrap_or_default() < PROGRESS_SAVE_INTERVAL * 12
+        });
+        last.insert((user_id, item_id), now);
+    }
+    due
+}
+
 /// `POST /Sessions/Playing/Progress`
 pub async fn playing(
     State(state): State<AppState>,
@@ -1322,7 +1353,12 @@ pub async fn playing(
     body: Bytes,
 ) -> ApiResult<StatusCode> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    save_position(&state, user.id, &body, Report::Progress).await?;
+    let item_id = body_field(&body, "ItemId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    if item_id.is_none_or(|item| progress_save_due(user.id, item, Instant::now())) {
+        save_position(&state, user.id, &body, Report::Progress).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1446,4 +1482,36 @@ pub async fn user_mark_unplayed(
     AxumPath((_user_id, id)): AxumPath<(String, String)>,
 ) -> ApiResult<Json<UserItemDataDto>> {
     set_played(&state, user.id, &id, false).await
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn progress_is_saved_at_most_every_interval_per_title() {
+        let (user, film, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let t0 = Instant::now();
+        assert!(progress_save_due(user, film, t0));
+        // A burst of reports while buffering: only the first is written.
+        for ms in [50, 250, 1_000, 4_900] {
+            assert!(!progress_save_due(
+                user,
+                film,
+                t0 + Duration::from_millis(ms)
+            ));
+        }
+        // Another title, or another person, is not held back.
+        assert!(progress_save_due(
+            user,
+            other,
+            t0 + Duration::from_millis(60)
+        ));
+        assert!(progress_save_due(
+            Uuid::new_v4(),
+            film,
+            t0 + Duration::from_millis(70)
+        ));
+        assert!(progress_save_due(user, film, t0 + PROGRESS_SAVE_INTERVAL));
+    }
 }
