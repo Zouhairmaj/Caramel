@@ -279,7 +279,7 @@ fn primaries(code: u8) -> Option<NV_ENC_VUI_COLOR_PRIMARIES> {
 }
 
 /// H.273 transfer characteristics → NVENC's VUI value. The pictures are SDR (HDR is tone
-/// mapped before the encoder), so the HDR curves (PQ, HLG) are refused with the unknown ones.
+/// mapped before the encoder), so the HDR and cinema curves (PQ, SMPTE 428, HLG) are refused with the unknown ones.
 fn transfer(code: u8) -> Option<NV_ENC_VUI_TRANSFER_CHARACTERISTIC> {
     Some(match code {
         1 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709,
@@ -301,7 +301,7 @@ fn transfer(code: u8) -> Option<NV_ENC_VUI_TRANSFER_CHARACTERISTIC> {
 }
 
 /// H.273 matrix coefficients → NVENC's VUI value. Only the Y'CbCr matrices the pictures can
-/// be in: not RGB (0), not constant luminance or ICtCp.
+/// be in: not RGB (0), YCgCo, constant luminance or ICtCp.
 fn matrix(code: u8) -> Option<NV_ENC_VUI_MATRIX_COEFFS> {
     Some(match code {
         1 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT709,
@@ -341,7 +341,8 @@ mod tests {
         }
     }
 
-    /// A tag NVENC has no value for is refused, so the software encoder takes the film.
+    /// A tag NVENC has no value for, or that SDR Y'CbCr pictures cannot be in, is refused, so
+    /// the software encoder takes the film.
     #[test]
     fn unknown_colour_tags_are_left_to_the_software_encoder() {
         let tags = |primaries, transfer, matrix| ColorTags {

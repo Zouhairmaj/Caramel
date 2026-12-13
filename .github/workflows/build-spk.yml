@@ -255,6 +255,8 @@ jobs:
             fi
 
             echo "--- start script: the chip build only when turned on, on a machine with a chip"
+            # The script must set the library paths itself.
+            unset LD_LIBRARY_PATH LIBVA_DRIVERS_PATH
             export SYNOPKG_PKGDEST=/spk/target SYNOPKG_PKGVAR=/tmp/var
             mkdir -p /tmp/var
             started() {
