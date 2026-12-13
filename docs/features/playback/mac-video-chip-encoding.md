@@ -41,7 +41,7 @@ Plex (Plex Pass) and Jellyfin call FFmpeg with VideoToolbox; Caramel talks to Vi
 
 ## Limits
 
-Decoding is still software, so 4K stays at 720p and is limited by HEVC decoding. A chip that stops answering costs 15 s once, then the film goes on in software at the chip's size (slower: a 1080p segment in software may not keep up on a small Mac); Caramel uses the chip again only after a restart. The playback log still names the chip for that film. `CARAMEL_TRANSCODE_HW=0` turns it off. Linux, Windows, Docker and Intel Synology models have their own experimental chip encoding (see the related pages and [Windows](windows-video-chip-encoding.md)).
+Decoding is still software, so 4K stays at 720p and is limited by HEVC decoding. A chip that stops answering costs 15 s to each segment already waiting on it, then the film goes on in software at the chip's size (slower: a 1080p segment in software may not keep up on a small Mac); Caramel uses the chip again only after a restart. The playback log still names the chip for that film. `CARAMEL_TRANSCODE_HW=0` turns it off. Linux, Windows, Docker and Intel Synology models have their own experimental chip encoding (see the related pages and [Windows](windows-video-chip-encoding.md)).
 
 ## Verified
 

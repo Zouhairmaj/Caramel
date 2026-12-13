@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-295]
+tickets: [CAR-295, CAR-323]
 docs: https://caramel.video/docs/install/docker
 depends_on: [video-conversion-pipeline]
 related: [mac-video-chip-encoding, synology-video-chip-encoding, windows-video-chip-encoding, gpu-conversion, fallback-video-conversion, conversion-for-jellyfin-apps, hdr-to-sdr, linux-docker]

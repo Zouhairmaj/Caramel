@@ -1003,7 +1003,9 @@ fn encode_error(e: impl std::fmt::Display) -> CaramelError {
     CaramelError::Internal(format!("H.264 encode failed: {e}"))
 }
 
-/// Start of the message of every error that comes from the video chip.
+/// Start of the message of every error that comes from the video chip: what
+/// [`is_video_chip_error`] looks for to send a segment to software (the test
+/// `only_errors_of_the_video_chip_send_a_segment_to_software` keeps the two together).
 const VIDEO_CHIP_FAILED: &str = "video chip H.264 encoder failed";
 
 fn video_chip_error(e: &caramel_hwcodec::HwError) -> CaramelError {
@@ -1018,8 +1020,8 @@ fn is_video_chip_error(error: &CaramelError) -> bool {
 /// The encoder of one segment: software or the video chip.
 ///
 /// The choice is made once, in [`VideoTranscoder::new`]: the init segment fixes the `avcC` and
-/// the picture size, so a chip that fails later fails its segment (the player asks again)
-/// instead of switching to software halfway through a film.
+/// the picture size. A segment whose chip fails later is written again in software at that
+/// same size, its own SPS and PPS in-band ([`VideoTranscoder::transcode_segment`]).
 enum SegmentEncoder {
     Software(Box<Encoder>),
     Hardware(caramel_hwcodec::H264Encoder),
