@@ -3,6 +3,29 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 6 — 2026-12-13 — See the hardware Caramel uses, and an Active Streams page that tells the whole story
+
+The sixth 0.5 beta: Settings shows the video chip, processor and memory Caramel found and lets you turn the video chip on, Active Streams says exactly what a direct play stream gets, and a video chip that stops answering no longer freezes a film.
+
+### New
+
+- Settings › Playback › This server, for the server's admin: the video chip, processor and memory Caramel found, and whether it uses them. When a chip is not used, one sentence says why and how to fix it. A "Convert video with the chip" switch turns the chip on without editing `CARAMEL_TRANSCODE_HW`; when that variable is set, it still wins and the switch is shown locked. (#321)
+
+### Improved
+
+- Active Streams, for direct play: the card says when Dolby Vision 7 is converted to 8.1 on the fly, shows the film's average bitrate, what is being sent now and what has been sent so far, and names the subtitle track the player shows when the app reports it. The Graph draws the bitrate sent, its time axis no longer repeats the same minute, and Copy starts with a one-line summary. (#323, #324)
+- Active Streams: the lowest buffer turns red only after a real stop to buffer, and a paused stream no longer counts as converting. (#323)
+- The ••• menus of a title and of an episode only show entries that work. (#319)
+
+### Fixed
+
+- A video chip that stops answering no longer freezes the film: each call to the chip waits at most 15 seconds, the segment is then converted by the processor, and Caramel stops using that chip until it restarts. On a Mac, the chip must encode a test picture before Caramel uses it. (#322)
+
+### Good to know
+
+- The Active Streams changes and the hardware card were not tried yet on a real TV or on a NAS with a video chip.
+- In direct play the server cannot see when the player stops to buffer; the summary says so.
+
 ## 0.5.0 Beta 5 — 2026-12-13 — See who is watching, and let a PC or NAS video chip convert films
 
 The fifth 0.5 beta: a new Active Streams page shows every film playing right now and whether the server keeps up, the video conversion can use the video chip of a PC or an Intel NAS (experimental, off by default), and 6.1 sound keeps all its channels.
