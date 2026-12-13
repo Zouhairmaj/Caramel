@@ -20,11 +20,11 @@ platforms: [Linux, Docker]
 
 ## What it does
 
-The download is checked against its SHA-256. The Docker image holds only the static binary and a CA bundle.
+The download is checked against its SHA-256. On arm64 the Docker image holds only the static binary and a CA bundle; on x86-64 it adds a small Debian with the Intel video chip drivers (53 MB to download).
 
 ## How it works
 
-Linux: `curl -fsSL https://caramel.video/install | sudo sh` downloads `caramel-<version>-linux-<x86_64|arm64>.tar.gz` from the GitHub release, checks its SHA-256, installs the static binary in `/usr/local/bin` with data in `/var/lib/caramel` and a systemd service run by the calling user (else a `caramel` system user); without `sudo`, `~/.local/bin` + a systemd user service (`site/src/install.sh`; the user install on x86_64 is tested end to end in CI by `packaging/linux/test-install.sh`, the `sudo` path and arm64 are not). Docker: `ghcr.io/zouhairmaj/caramel` (`FROM scratch`: the same static binary + a CA bundle, `/config` volume, ports 8096/tcp and 7359/udp), built for both architectures and started (amd64) in CI for every release (`packaging/docker/Dockerfile`, `.github/workflows/build-spk.yml`); tags `beta`, `<version>`, and `latest` once a stable release has it
+Linux: `curl -fsSL https://caramel.video/install | sudo sh` downloads `caramel-<version>-linux-<x86_64|arm64>.tar.gz` from the GitHub release, checks its SHA-256, installs the binary (static on arm64, glibc 2.28+ on x86_64 since `CAR-295`) in `/usr/local/bin` with data in `/var/lib/caramel` and a systemd service run by the calling user (else a `caramel` system user); without `sudo`, `~/.local/bin` + a systemd user service (`site/src/install.sh`; the user install on x86_64 is tested end to end in CI by `packaging/linux/test-install.sh`, the `sudo` path and arm64 are not). Docker: `ghcr.io/zouhairmaj/caramel` (`FROM scratch`: the same static binary + a CA bundle, `/config` volume, ports 8096/tcp and 7359/udp), built for both architectures and started (amd64) in CI for every release (`packaging/docker/Dockerfile`, `.github/workflows/build-spk.yml`); tags `beta`, `<version>`, and `latest` once a stable release has it
 
 ## Where in the code
 

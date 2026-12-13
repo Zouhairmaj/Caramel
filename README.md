@@ -35,7 +35,7 @@ Everything in this section exists in the code of the current release. The full l
 
 - **Direct Play** of the original file over HTTP range requests, with signed stream links.
 - **MKV/MP4 → HLS remux in pure Rust** (HEVC, H.264, AV1) for browsers and TVs that can't open the file as is. The video is never re-encoded and no FFmpeg process is started.
-- **Fallback video conversion in pure Rust**: when a browser or a Jellyfin app can't play a film's video (DVD MPEG-2, 10-bit H.264, HEVC in Firefox or on a TV without HEVC, AV1/VP9 on older devices), Caramel converts it to H.264 on the fly (for the Jellyfin apps, not tried on a real app yet), capped at 720p (480p on ARM boards and NAS), still without FFmpeg. On a Mac the video chip does the encoding (VideoToolbox), so films up to 1080p stay in 1080p. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR with their colours kept (BT.2390 tone mapping).
+- **Fallback video conversion in pure Rust**: when a browser or a Jellyfin app can't play a film's video (DVD MPEG-2, 10-bit H.264, HEVC in Firefox or on a TV without HEVC, AV1/VP9 on older devices), Caramel converts it to H.264 on the fly (for the Jellyfin apps, not tried on a real app yet), capped at 720p (480p on ARM boards and NAS), still without FFmpeg. On a Mac the video chip does the encoding (VideoToolbox), so films up to 1080p stay in 1080p. On a Linux PC an NVIDIA, Intel or AMD chip can do it too (NVENC, VA-API), and in the x86-64 Docker image an NVIDIA or Intel one: experimental, off until you set `CARAMEL_TRANSCODE_HW=1`, not tried on a real chip yet. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR with their colours kept (BT.2390 tone mapping).
 - **Dolby Vision Profile 7 → 8.1** converted on the fly, so UHD Blu-ray rips play in Dolby Vision on Android TV boxes instead of showing green/purple images. Caramel switches to it automatically when the player says it can't do Profile 7.
 - **HDR10+ → Dolby Vision 8.1** on the fly, for Dolby Vision TVs that don't support HDR10+.
 - **Dolby Vision clean-up** for older or HDR10-only TVs (L5 crop reset, CM v4.0 → v2.9, clean HDR10 fallback).
@@ -96,7 +96,7 @@ Everything in this section exists in the code of the current release. The full l
 
 These are planned but **not** in Caramel today:
 
-- **Faster video conversion on PCs and NAS** with NVIDIA, Intel or AMD video chips (the Mac's chip is already used).
+- **Faster video conversion on Windows** with NVIDIA, Intel or AMD video chips (the Mac's chip is used; Linux and Docker have it as an experiment, see above).
 - **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
 - **Stable Linux, Docker and Windows builds**: they are in the betas, not in a stable release yet. Linux has not been tried on a Raspberry Pi. The Windows installer is not signed with a Microsoft certificate, and the Windows app does not install its updates by itself yet (it opens the release page).
 - **Choosing another audio track in the web player**: it plays the film's default track for now (Jellyfin apps can switch).
@@ -146,7 +146,7 @@ The installer is also attached to each [GitHub release](https://github.com/Zouha
 
 ### 🐳 Docker (beta)
 
-`ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. The image holds only the static `caramel` binary, a CA bundle and an empty `/tmp` (no base distribution). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
+`ghcr.io/zouhairmaj/caramel`, for `linux/amd64` and `linux/arm64`. On arm64 the image holds only the static `caramel` binary, a CA bundle and an empty `/tmp` (no base distribution); on x86-64 it adds a small Debian with the Intel video chip drivers (53 MB to download). Use the `beta` tag until a stable release includes Docker; `latest` will follow the first one.
 
 ```bash
 docker run -d --name caramel --restart unless-stopped \

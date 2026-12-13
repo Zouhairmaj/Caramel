@@ -8,7 +8,7 @@ since: 0.5.0-beta.3
 tickets: [CAR-171]
 docs: 
 depends_on: [video-conversion-pipeline]
-related: [fallback-video-conversion, conversion-for-jellyfin-apps, hdr-to-sdr, gpu-conversion, unplayable-reason]
+related: [fallback-video-conversion, conversion-for-jellyfin-apps, hdr-to-sdr, gpu-conversion, linux-video-chip-encoding, unplayable-reason]
 platforms: [Mac]
 ---
 
@@ -40,7 +40,7 @@ Plex (Plex Pass) and Jellyfin call FFmpeg with VideoToolbox; Caramel talks to Vi
 
 ## Limits
 
-Decoding is still software, so 4K stays at 720p and is limited by HEVC decoding. `CARAMEL_TRANSCODE_HW=0` turns it off. PCs, NAS and Docker keep the software encoder.
+Decoding is still software, so 4K stays at 720p and is limited by HEVC decoding. `CARAMEL_TRANSCODE_HW=0` turns it off. Linux and Docker have their own experimental chip encoding (see the related page); Windows and the Synology package keep the software encoder.
 
 ## Verified
 
@@ -49,4 +49,4 @@ Automated tests only: `crates/caramel-streamer/tests/video_transcode_hls.rs`; un
 ## Links
 
 - Depends on: [Video conversion pipeline](../engine/video-conversion-pipeline.md)
-- Related: [Fallback video conversion to H.264, without FFmpeg](../playback/fallback-video-conversion.md), [Video conversion for Jellyfin apps](../playback/conversion-for-jellyfin-apps.md), [HDR → SDR with true colours](../picture-hdr/hdr-to-sdr.md), [Conversion on PC and NAS video chips](../playback/gpu-conversion.md), [A clear reason when a film cannot play](../playback/unplayable-reason.md)
+- Related: [Fallback video conversion to H.264, without FFmpeg](../playback/fallback-video-conversion.md), [Video conversion for Jellyfin apps](../playback/conversion-for-jellyfin-apps.md), [HDR → SDR with true colours](../picture-hdr/hdr-to-sdr.md), [Conversion on PC and NAS video chips](../playback/gpu-conversion.md), [Conversion on NVIDIA, Intel and AMD video chips (Linux, Docker)](../playback/linux-video-chip-encoding.md), [A clear reason when a film cannot play](../playback/unplayable-reason.md)

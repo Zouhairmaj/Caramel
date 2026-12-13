@@ -55,7 +55,7 @@ const TODAY: { term: string; text: string }[] = [
 
 const NOT_YET = [
   "Films and series only: no music, no photos, no live TV.",
-  "No video conversion with an NVIDIA, Intel or AMD chip yet: on a PC or NAS it is done in software (on a Mac the video chip encodes).",
+  "Video conversion with an NVIDIA, Intel or AMD chip is experimental: Linux PCs and the x86-64 Docker image only (no AMD driver in the image), off until you turn it on, and not tried on a real chip yet. Not on Windows or in the Synology package, where it is done in software (on a Mac the video chip encodes).",
   "Linux, Docker and Windows builds are in the betas, not in a stable release yet. The Windows installer is not signed with a Microsoft certificate.",
   "Remote access is not built in: use a reverse proxy or Tailscale.",
   "No subtitle download, no Trakt, no import from Plex or Jellyfin.",

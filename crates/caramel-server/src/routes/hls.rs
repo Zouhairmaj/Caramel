@@ -280,6 +280,15 @@ pub async fn hls_master(
             video_encoder = session.video_encoder().unwrap_or("none"),
             "playback start"
         );
+        if session.transcodes_video() {
+            // Once: what a video chip turned on by hand (CARAMEL_TRANSCODE_HW=1) gave.
+            static CHIP_NOTICE: std::sync::Once = std::sync::Once::new();
+            CHIP_NOTICE.call_once(|| {
+                if let Some(notice) = caramel_streamer::remux::video_transcode::hardware_notice() {
+                    tracing::info!("{notice}");
+                }
+            });
+        }
     }
     let show_night_mode = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let night_lang = session

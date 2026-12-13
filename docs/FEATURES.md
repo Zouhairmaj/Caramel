@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-122 features (77 for users, 45 inside the app): 105 stable, 12 beta, 3 broken, 2 planned; verified on a device 3, by tests 109, not checked 10. Last checked against the code: 2026-12-13 (`alpha`@d4f2ecc).
+123 features (78 for users, 45 inside the app): 105 stable, 13 beta, 3 broken, 2 planned; verified on a device 3, by tests 110, not checked 10. Last checked against the code: 2026-12-13 (`alpha`@d4f2ecc).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -45,7 +45,8 @@ How Caramel gets a film from the disk to a screen: the original file when the de
 | [A clear reason when a film cannot play](features/playback/unplayable-reason.md) | When a device cannot play a video and the server cannot convert it, the player says why, with the codec and the resolution. | stable | tests | 0.4.0-beta.7 | web app |
 | [Conversion on the Mac's video chip](features/playback/mac-video-chip-encoding.md) | On a Mac, converted video is encoded by the video chip: about twice as fast, far less CPU, and 1080p stays 1080p. | beta | tests | 0.5.0-beta.3 | Mac |
 | [Video conversion for Jellyfin apps](features/playback/conversion-for-jellyfin-apps.md) | Jellyfin apps that say they cannot decode a film's video get it converted to H.264, like the web player. | beta | tests | 0.5.0-beta.3 | Jellyfin apps |
-| [Conversion on PC and NAS video chips](features/playback/gpu-conversion.md) | Planned. Faster conversion with NVIDIA, Intel or AMD video chips, and hardware decoding on the Mac. | planned | none | — | Windows, Linux, Docker, Mac |
+| [Conversion on NVIDIA, Intel and AMD video chips (Linux, Docker)](features/playback/linux-video-chip-encoding.md) | Experimental: on a Linux PC or in the x86-64 Docker image, converted video can be encoded by an NVIDIA, Intel or AMD video chip, once you turn it on. | beta | tests | 0.5.0-beta.5 | Linux, Docker |
+| [Conversion on PC and NAS video chips](features/playback/gpu-conversion.md) | Planned. Video chips on Windows and in the Synology package, and hardware decoding. | planned | none | — | Windows, Synology, Mac |
 
 ## Picture & HDR
 

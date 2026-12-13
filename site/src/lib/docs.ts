@@ -82,7 +82,7 @@ export const DOCS: DocSection[] = [
         nav: "Linux",
         title: "Install Caramel on Linux (x86_64, arm64, systemd) · Caramel docs",
         description:
-          "Install the Caramel media server on Linux in one line: a static binary, a systemd service, SHA-256 checked. x86_64 and arm64, beta for now.",
+          "Install the Caramel media server on Linux in one line: one binary, a systemd service, SHA-256 checked. x86_64 and arm64, beta for now.",
       },
       {
         path: "/docs/install/docker",
