@@ -28,9 +28,9 @@ FROM debian:13-slim AS base-amd64
 # libva2 + libva-drm2: VA-API itself. intel-media-va-driver: Intel processors from 2014
 # (Broadwell) on, the build Debian ships in `main` (no non-free shaders). i965-va-driver:
 # older Intel. mesa-va-drivers: AMD.
+ARG VA_DRIVERS="intel-media-va-driver i965-va-driver mesa-va-drivers"
 RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      libva2 libva-drm2 intel-media-va-driver i965-va-driver mesa-va-drivers \
+ && apt-get install -y --no-install-recommends libva2 libva-drm2 ${VA_DRIVERS} \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/log/apt /var/log/dpkg.log
 # With `--gpus all`, have the NVIDIA Container Toolkit mount the encode (NVENC) and CUDA
 # libraries, not only the default ones. Without an NVIDIA runtime these do nothing.
