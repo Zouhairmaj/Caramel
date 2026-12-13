@@ -77,7 +77,8 @@ pub struct HlsQuery {
 pub(crate) const VIDEO_TRANSCODE_QUERY: &str = "video=h264";
 
 /// Size budget of fallback video transcoding: `CARAMEL_TRANSCODE_MAX_HEIGHT` (240 to 2160),
-/// else 720p on a desktop-class CPU and 480p on ARM boards and NAS.
+/// else 720p on a desktop-class CPU and 480p on ARM boards and NAS, raised to 1080p when the
+/// video chip encodes a source of 1080p or less (`CAR-171`).
 pub(crate) fn video_transcode_target() -> VideoTranscodeTarget {
     static TARGET: std::sync::OnceLock<VideoTranscodeTarget> = std::sync::OnceLock::new();
     *TARGET.get_or_init(|| {
@@ -86,7 +87,11 @@ pub(crate) fn video_transcode_target() -> VideoTranscodeTarget {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .filter(|h| (240..=2160).contains(h))
             .map_or_else(VideoTranscodeTarget::default, |max_height| {
-                VideoTranscodeTarget { max_height }
+                // Set by hand: the same size whichever encoder runs.
+                VideoTranscodeTarget {
+                    max_height,
+                    hardware_max_height: None,
+                }
             })
     })
 }

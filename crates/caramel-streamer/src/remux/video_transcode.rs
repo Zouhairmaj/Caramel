@@ -141,13 +141,34 @@ const PROBE_PACKETS: usize = 120;
 pub struct VideoTranscodeTarget {
     /// The picture fits in a 16:9 box this tall (720 → 1280×720). Never upscaled.
     pub max_height: u32,
+    /// Taller box used instead when the video chip encodes and the source is at most 1080p
+    /// (`None`: always `max_height`). The chip encodes 1080p as fast as 720p; what limits a
+    /// 4K source is its software decoding, so a 4K film keeps `max_height`.
+    pub hardware_max_height: Option<u32>,
 }
 
 impl Default for VideoTranscodeTarget {
     fn default() -> Self {
         Self {
             max_height: default_max_height(),
+            hardware_max_height: Some(HARDWARE_MAX_HEIGHT),
         }
+    }
+}
+
+/// Output height when the video chip encodes a source of 1080p or less. Measured on an M1
+/// iMac (2026-12-13): 1080p HEVC → 1080p at 7.6x real time with the chip, 2.5x in software.
+pub const HARDWARE_MAX_HEIGHT: u32 = 1080;
+
+/// Tallest source (coded height, so 1080p counts as 1088) that gets [`HARDWARE_MAX_HEIGHT`].
+const HARDWARE_FULL_SIZE_SOURCE: u32 = 1088;
+
+/// The box height for `source_height` lines: the hardware one when the chip encodes a source
+/// of 1080p or less, else `max_height`.
+fn box_height(target: VideoTranscodeTarget, source_height: u32, hardware: bool) -> u32 {
+    match target.hardware_max_height {
+        Some(h) if hardware && source_height <= HARDWARE_FULL_SIZE_SOURCE => h,
+        _ => target.max_height,
     }
 }
 
@@ -283,7 +304,9 @@ impl VideoTranscoder {
                 .unwrap_or((1, 1)),
             interlaced: first.field_order != FieldOrder::Progressive,
         };
-        let (out_width, out_height) = output_size(&source, target.max_height);
+        let try_hardware = hardware_encoder_available();
+        let (out_width, out_height) =
+            output_size(&source, box_height(target, source.height, try_hardware));
 
         let frame_duration_ns = track
             .default_duration_ns
@@ -306,7 +329,7 @@ impl VideoTranscoder {
 
         // The video chip when there is one; its `avcC` is only known once a picture is out,
         // so the first picture is encoded once here. Any failure keeps the software encoder.
-        let hardware_avcc = hardware_encoder_available()
+        let hardware_avcc = try_hardware
             .then(|| {
                 let mut scaler =
                     Scaler::new(out_width, out_height, tone_map.as_ref().map(Arc::clone));
@@ -325,14 +348,21 @@ impl VideoTranscoder {
                 encoder.avcc()
             })
             .flatten();
-        let (backend, avcc) = match hardware_avcc {
-            Some(avcc) => (EncoderBackend::Hardware, avcc),
+        let (backend, avcc, out_width, out_height) = match hardware_avcc {
+            Some(avcc) => (EncoderBackend::Hardware, avcc, out_width, out_height),
             None => {
+                // The software encoder gets the software size budget.
+                let (out_width, out_height) = output_size(&source, target.max_height);
                 let encoder = Encoder::new(encoder_config(
                     out_width, out_height, fps_num, fps_den, color,
                 ))
                 .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))?;
-                (EncoderBackend::Software, encoder.avcc())
+                (
+                    EncoderBackend::Software,
+                    encoder.avcc(),
+                    out_width,
+                    out_height,
+                )
             }
         };
 
@@ -1272,6 +1302,28 @@ mod tests {
         );
         // A truncated record gives what could be read, never a panic.
         assert_eq!(in_band_parameter_sets(&avcc[..9]), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn the_chip_keeps_1080p_sources_full_size_but_not_4k() {
+        let target = VideoTranscodeTarget {
+            max_height: 720,
+            hardware_max_height: Some(1080),
+        };
+        assert_eq!(box_height(target, 1080, true), 1080);
+        assert_eq!(box_height(target, 1088, true), 1080);
+        assert_eq!(
+            box_height(target, 2160, true),
+            720,
+            "4K: decoding is the limit"
+        );
+        assert_eq!(box_height(target, 1080, false), 720, "software budget");
+        // A size set by hand (CARAMEL_TRANSCODE_MAX_HEIGHT) wins.
+        let fixed = VideoTranscodeTarget {
+            max_height: 480,
+            hardware_max_height: None,
+        };
+        assert_eq!(box_height(fixed, 1080, true), 480);
     }
 
     #[test]

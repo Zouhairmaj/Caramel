@@ -16,7 +16,10 @@ fn main() {
     let session = HlsSession::open_with_options(
         std::path::Path::new(&path),
         HlsOptions {
-            video_transcode: Some(VideoTranscodeTarget { max_height }),
+            video_transcode: Some(VideoTranscodeTarget {
+                max_height,
+                ..VideoTranscodeTarget::default()
+            }),
             ..HlsOptions::default()
         },
     )

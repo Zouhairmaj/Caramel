@@ -300,7 +300,7 @@ impl VtEncoder {
                     &picture.u[row * cw..(row + 1) * cw],
                     &picture.v[row * cw..(row + 1) * cw],
                 );
-                for (pair, (cb, cr)) in dst.chunks_exact_mut(2).zip(u.iter().zip(v)) {
+                for (pair, (cb, cr)) in dst.as_chunks_mut::<2>().0.iter_mut().zip(u.iter().zip(v)) {
                     pair[0] = *cb;
                     pair[1] = *cr;
                 }
@@ -363,7 +363,11 @@ unsafe extern "C-unwind" fn output_callback(
     let index = frame_refcon as usize as i64;
     // SAFETY: `sample` is a valid CMSampleBuffer.
     match unsafe { copy_sample(sample) } {
-        Ok((data, keyframe, avcc)) => {
+        Ok(CopiedSample {
+            data,
+            keyframe,
+            avcc,
+        }) => {
             if shared.avcc.is_none() {
                 shared.avcc = avcc;
             }
@@ -377,13 +381,22 @@ unsafe extern "C-unwind" fn output_callback(
     }
 }
 
-/// The NAL units of `sample` (4-byte lengths, as VideoToolbox writes them), whether it is a
-/// sync sample, and the `avcC` record of its format.
+/// One finished picture copied out of its `CMSampleBuffer`.
+struct CopiedSample {
+    /// NAL units with 4-byte lengths, as VideoToolbox writes them.
+    data: Vec<u8>,
+    /// A sync (IDR) sample.
+    keyframe: bool,
+    /// The `avcC` record of the sample's format.
+    avcc: Option<Vec<u8>>,
+}
+
+/// Copies the encoded picture, its sync flag and its format out of `sample`.
 ///
 /// # Safety
 ///
 /// `sample` must be a valid, ready `CMSampleBuffer`.
-unsafe fn copy_sample(sample: &CMSampleBuffer) -> Result<(Vec<u8>, bool, Option<Vec<u8>>), String> {
+unsafe fn copy_sample(sample: &CMSampleBuffer) -> Result<CopiedSample, String> {
     // SAFETY: valid sample buffer (caller).
     let block = unsafe { sample.data_buffer() }.ok_or("sample has no data")?;
     // SAFETY: valid block buffer.
@@ -406,21 +419,21 @@ unsafe fn copy_sample(sample: &CMSampleBuffer) -> Result<(Vec<u8>, bool, Option<
     // A sample is a sync sample unless its attachments say `NotSync = true`.
     let mut keyframe = true;
     // SAFETY: valid sample buffer; the array holds one CFDictionary per sample.
-    if let Some(attachments) = unsafe { sample.sample_attachments_array(false) } {
-        if attachments.count() > 0 {
-            // SAFETY: index 0 exists; the element is a CFDictionary owned by the array.
-            let dict = unsafe { attachments.value_at_index(0) }.cast::<CFDictionary>();
-            // SAFETY: `dict` is a valid CFDictionary while `attachments` lives.
-            if let Some(dict) = unsafe { dict.as_ref() } {
-                // SAFETY: CFString constant exported by CoreMedia; `value` returns a borrowed
-                // CFBoolean or null.
-                let not_sync = unsafe {
-                    dict.value((kCMSampleAttachmentKey_NotSync as *const CFString).cast::<c_void>())
-                };
-                // SAFETY: the value of `NotSync` is a CFBoolean.
-                if let Some(value) = unsafe { not_sync.cast::<CFBoolean>().as_ref() } {
-                    keyframe = !value.value();
-                }
+    if let Some(attachments) = unsafe { sample.sample_attachments_array(false) }
+        && attachments.count() > 0
+    {
+        // SAFETY: index 0 exists; the element is a CFDictionary owned by the array.
+        let dict = unsafe { attachments.value_at_index(0) }.cast::<CFDictionary>();
+        // SAFETY: `dict` is a valid CFDictionary while `attachments` lives.
+        if let Some(dict) = unsafe { dict.as_ref() } {
+            // SAFETY: CFString constant exported by CoreMedia; `value` returns a borrowed
+            // CFBoolean or null.
+            let not_sync = unsafe {
+                dict.value((kCMSampleAttachmentKey_NotSync as *const CFString).cast::<c_void>())
+            };
+            // SAFETY: the value of `NotSync` is a CFBoolean.
+            if let Some(value) = unsafe { not_sync.cast::<CFBoolean>().as_ref() } {
+                keyframe = !value.value();
             }
         }
     }
@@ -430,7 +443,11 @@ unsafe fn copy_sample(sample: &CMSampleBuffer) -> Result<(Vec<u8>, bool, Option<
         // SAFETY: `desc` is a retained H.264 video format description.
         unsafe { parameter_sets(&desc) }
     });
-    Ok((data, keyframe, avcc))
+    Ok(CopiedSample {
+        data,
+        keyframe,
+        avcc,
+    })
 }
 
 /// The `avcC` record built from the SPS and PPS of an H.264 format description.
