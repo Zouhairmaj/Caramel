@@ -2,8 +2,8 @@ name: Build Linux packages (Synology, Linux, Docker)
 
 # Three binaries, shipped three ways:
 #   - Synology DSM 7 .spk (armv8, x86_64): static musl binaries; the x86_64 package also
-#     holds a glibc build and the Intel VA-API libraries, started on Intel models with
-#     DSM 7.2 or newer so the video chip can be used (CAR-317)
+#     holds a glibc build and the Intel VA-API libraries, started only when the video chip
+#     is turned on, on Intel models with DSM 7.2 or newer (CAR-317)
 #   - Linux download caramel-<version>-linux-<arm64|x86_64>.tar.gz, used by the one-line
 #     installer caramel.video/install (CAR-176): static musl on arm64, glibc (2.28 or newer)
 #     on x86_64, where the binary loads the video chip drivers of the system at run time
@@ -172,7 +172,7 @@ jobs:
 
       # The x86_64 Synology package also carries a glibc build, the only kind that can load
       # a video chip driver, and the Intel VA-API libraries from Debian 12 (the glibc of
-      # DSM 7.2). The package starts it on Intel models only (CAR-317).
+      # DSM 7.2). The package starts it only when the chip is turned on (CAR-317).
       - name: Cross-compile the video chip build for the package (glibc 2.28)
         if: matrix.chip_target
         env:
@@ -180,6 +180,10 @@ jobs:
         run: |
           rustup target add ${{ matrix.chip_target }}
           cargo zigbuild --release --target ${{ matrix.chip_target }}.2.28 -p caramel-server
+          NEWEST="$(objdump -T "target/${{ matrix.chip_target }}/release/caramel" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
+          echo "newest glibc symbol: $NEWEST"
+          [ "$(printf '%s\n' GLIBC_2.28 "$NEWEST" | sort -V | tail -n 1)" = "GLIBC_2.28" ] \
+            || { echo "::error::the chip build needs $NEWEST, newer than glibc 2.28"; exit 1; }
 
       - name: Collect the Intel video chip libraries (Debian 12)
         if: matrix.chip_target
@@ -220,7 +224,7 @@ jobs:
       # No Intel Synology in the CI: this proves what can be proven without one. In a bare
       # Debian 12 (the glibc of DSM 7.2, no video library installed) the package's own
       # libraries must be complete, libva must load from them, and the start script must
-      # pick the chip build only when the machine has a video chip.
+      # pick the chip build only when the chip is turned on and the machine has one.
       - name: Test the package's video chip build (Debian 12, no chip)
         if: matrix.chip_target
         env:
@@ -250,17 +254,23 @@ jobs:
               echo "::error::libva did not load from the package"; exit 1
             fi
 
-            echo "--- start script: static build without a chip, chip build with one"
+            echo "--- start script: the chip build only when turned on, on a machine with a chip"
             export SYNOPKG_PKGDEST=/spk/target SYNOPKG_PKGVAR=/tmp/var
+            mkdir -p /tmp/var
             started() {
               sh /spk/scripts/start-stop-status start
               EXE="$(readlink "/proc/$(cat /tmp/var/caramel.pid)/exe")"
               sh /spk/scripts/start-stop-status stop
-              echo "started: $EXE"
+              echo "started ($1): $EXE"
+              [ "$EXE" = "$2" ]
             }
-            started; [ "$EXE" = /spk/target/bin/caramel ]
+            started "default, no chip" /spk/target/bin/caramel
+            echo CARAMEL_TRANSCODE_HW=1 > /tmp/var/caramel.env
+            started "turned on, no chip" /spk/target/bin/caramel
             mkdir -p /dev/dri && : > /dev/dri/renderD128
-            started; [ "$EXE" = /spk/target/chip/caramel ]
+            started "turned on, chip" /spk/target/chip/caramel
+            rm /tmp/var/caramel.env
+            started "default, chip" /spk/target/bin/caramel
           '
 
       # Linux download (CAR-176): the bare binary and the license, plus its checksum.

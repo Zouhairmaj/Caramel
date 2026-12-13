@@ -6,8 +6,9 @@
 #
 # Video chip on Intel models (x86_64 only, CAR-317): with both variables below set, the
 # package also holds a glibc build of Caramel, which can load drivers, and the Intel
-# VA-API libraries. The start script uses that build only on a NAS that has a video chip
-# and where it runs (DSM 7.2 or newer); everywhere else the static binary starts as before.
+# VA-API libraries. The start script uses that build only when the video chip is turned on
+# (caramel.env), on a NAS that has one and where the build runs (DSM 7.2 or newer);
+# everywhere else, and by default, the static binary starts as before.
 #   CARAMEL_SPK_CHIP_BINARY  glibc build of caramel (x86_64-unknown-linux-gnu)
 #   CARAMEL_SPK_CHIP_LIBS    output directory of fetch-video-drivers.sh (lib/, licenses/)
 set -euo pipefail
@@ -191,12 +192,20 @@ is_running() {
   return 1
 }
 
-# True on a NAS with a video chip where the chip build runs (it needs the glibc of DSM 7.2
-# or newer). Anywhere else the static build starts, as it always did.
+# True when the video chip is turned on (HW=1), the NAS has one, and the chip build runs
+# here (it needs the glibc of DSM 7.2 or newer). In every other case, the default one
+# included, the static build starts, as it always did.
 use_chip_build() {
+  [ "${HW}" = "1" ] || return 1
   [ -x "${CHIP_BIN}" ] || return 1
   ls /dev/dri/renderD* >/dev/null 2>&1 || return 1
   LD_LIBRARY_PATH="${CHIP_DIR}/lib" "${CHIP_BIN}" --version >/dev/null 2>&1
+}
+
+start_static() {
+  nohup "${BIN}" >> "${CONSOLE_FILE}" 2>&1 &
+  echo "$!" > "${PID_FILE}"
+  sleep 1
 }
 
 start_daemon() {
@@ -223,11 +232,15 @@ start_daemon() {
     # The library paths go to Caramel only, not to the tools this script runs.
     LD_LIBRARY_PATH="${CHIP_DIR}/lib" LIBVA_DRIVERS_PATH="${CHIP_DIR}/lib/dri" \
       nohup "${CHIP_BIN}" >> "${CONSOLE_FILE}" 2>&1 &
+    echo "$!" > "${PID_FILE}"
+    sleep 1
+    if ! is_running; then
+      echo "start-stop-status: the video chip build stopped at start, starting the static build" >> "${CONSOLE_FILE}"
+      start_static
+    fi
   else
-    nohup "${BIN}" >> "${CONSOLE_FILE}" 2>&1 &
+    start_static
   fi
-  echo "$!" > "${PID_FILE}"
-  sleep 1
   if is_running; then
     return 0
   fi

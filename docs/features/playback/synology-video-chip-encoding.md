@@ -26,7 +26,7 @@ Off by default. On an Intel model (DS224+, DS423+, DS920+, DS918+…), a line `C
 
 A static binary cannot load a driver, so the x86_64 package holds two builds: the static one (`bin/caramel`), as before, and a glibc 2.28 build (`chip/caramel`) with the same VA-API backend as the Linux download. Beside it, `chip/lib` holds libva, the two Intel drivers (`iHD`, `i965`) and what they load, taken from Debian 12 because its glibc (2.36) is the one of DSM 7.2; their licenses and versions are in `chip/licenses`.
 
-The start script starts the chip build only when the NAS has a render device (`/dev/dri/renderD*`) and the build runs there (`chip/caramel --version`, which fails on the older glibc of DSM 7.0 and 7.1); otherwise it starts the static build. It gives the chip build its library paths (`LD_LIBRARY_PATH`, `LIBVA_DRIVERS_PATH`) and reads `CARAMEL_TRANSCODE_HW` from `caramel.env`. The package's `conf/resource` asks DSM for the `video-driver` resource, which puts the package's user in the `videodriver` group that may open the chip.
+The start script reads `CARAMEL_TRANSCODE_HW` from `caramel.env`. It starts the chip build only when that is `1`, the NAS has a render device (`/dev/dri/renderD*`) and the build runs there (`chip/caramel --version`, which fails on the older glibc of DSM 7.0 and 7.1); in every other case, the default one included, it starts the static build, and it comes back to the static build if the chip build stops at start. The chip build gets its library paths (`LD_LIBRARY_PATH`, `LIBVA_DRIVERS_PATH`). The package's `conf/resource` asks DSM for the `video-driver` resource, which puts the package's user in the `videodriver` group that may open the chip.
 
 ## Where in the code
 
@@ -42,11 +42,11 @@ Plex's Synology package uses the Intel chip with Plex Pass; Jellyfin does throug
 
 ## Limits
 
-Never run on an Intel Synology: none was available (the test NAS is an ARM DS223j), which is why it is off by default. Not checked on a real NAS: that DSM grants the `video-driver` resource to this package, that the Intel drivers from Debian 12 work with DSM's kernel, and which Intel generations the free `iHD` build encodes on. DSM 7.0 and 7.1 keep the static build, so no chip there. Turning it on needs SSH until the settings page has a switch (`CAR-320`). Decoding stays in software. The x86_64 package is larger because of the second build and the drivers.
+Never run on an Intel Synology: none was available (the test NAS is an ARM DS223j), which is why it is off by default. Not checked on a real NAS: that DSM grants the `video-driver` resource to this package, that the Intel drivers from Debian 12 work with DSM's kernel, and which Intel generations the free `iHD` build encodes on. DSM 7.0 and 7.1 keep the static build, so no chip there. Turning it on needs SSH until the settings page has a switch (`CAR-320`). Decoding stays in software, and no one has measured whether a Celeron decodes a 1080p film fast enough to keep it in 1080p. A chip that opens and then fails mid-film fails that segment instead of switching to software. A film whose colour tags VA-API cannot write (PAL DVD primaries, BT.2020) is left to the software encoder. The x86_64 package grows from 16 MB to 38 MB because of the second build and the drivers.
 
 ## Verified
 
-Automated tests only. In CI, in a bare Debian 12 container (the glibc of DSM 7.2): every shipped library finds what it needs, libva loads from the package, and the start script picks the static build without a render device and the chip build with one. To reach `device`: one conversion on an Intel Synology with DSM 7.2.
+Automated tests only. In CI, in a bare Debian 12 container (the glibc of DSM 7.2): every shipped library finds what it needs, libva loads from the package, and the start script picks the chip build only when it is turned on and a render device exists. To reach `device`: one conversion on an Intel Synology with DSM 7.2.
 
 ## Links
 

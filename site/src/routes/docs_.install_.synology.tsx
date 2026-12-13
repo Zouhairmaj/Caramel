@@ -34,7 +34,7 @@ const PATH = "/docs/install/synology";
 const page = docPage(PATH);
 
 // Video chip (CAR-317): checked against build-spk.sh (chip/ build, caramel.env, conf/resource
-// « video-driver ») and routes/hls.rs (the one-time log line). Never run on an Intel Synology.
+// "video-driver") and routes/hls.rs (the one-time log line). Never run on an Intel Synology.
 
 const FAQ = [
   {
@@ -142,7 +142,7 @@ function SynologyPage() {
       <H2 id="video-chip">Video chip on Intel models (experimental)</H2>
       <Callout title="Not tested on a real NAS yet" warn>
         New in 0.5.0-beta.5. No Intel Synology was available to try it, so it stays off until you turn it on. When the chip does not
-        answer, Caramel converts with the processor as before.
+        open, Caramel converts with the processor as before.
       </Callout>
       <P>
         Caramel only converts a video when the player cannot read it (see <DocLink to="/docs/formats">Formats</DocLink>). On a model

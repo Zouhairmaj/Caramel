@@ -258,38 +258,58 @@ fn vui_color(
     ))
 }
 
-/// H.273 colour primaries → NVENC's VUI value (the same numbers, as an enum).
+/// H.273 colour primaries → NVENC's VUI value (the same numbers, as an enum). `None` for a
+/// code point the enum has no value for.
 fn primaries(code: u8) -> Option<NV_ENC_VUI_COLOR_PRIMARIES> {
     Some(match code {
         1 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT709,
         2 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_UNSPECIFIED,
+        4 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT470M,
         5 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT470BG,
         6 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_SMPTE170M,
+        7 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_SMPTE240M,
+        8 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_FILM,
         9 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_BT2020,
+        10 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_SMPTE428,
+        11 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_SMPTE431,
+        12 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_SMPTE432,
+        22 => NV_ENC_VUI_COLOR_PRIMARIES::NV_ENC_VUI_COLOR_PRIMARIES_JEDEC_P22,
         _ => return None,
     })
 }
 
 /// H.273 transfer characteristics → NVENC's VUI value. The pictures are SDR (HDR is tone
-/// mapped before the encoder), so only the SDR curves are known here.
+/// mapped before the encoder), so the HDR curves (PQ, HLG) are refused with the unknown ones.
 fn transfer(code: u8) -> Option<NV_ENC_VUI_TRANSFER_CHARACTERISTIC> {
     Some(match code {
         1 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709,
         2 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_UNSPECIFIED,
+        4 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT470M,
+        5 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT470BG,
         6 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE170M,
+        7 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE240M,
+        8 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_LINEAR,
+        9 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_LOG,
+        10 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_LOG_SQRT,
+        11 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_IEC61966_2_4,
+        12 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT1361_ECG,
+        13 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB,
         14 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT2020_10,
         15 => NV_ENC_VUI_TRANSFER_CHARACTERISTIC::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT2020_12,
         _ => return None,
     })
 }
 
-/// H.273 matrix coefficients → NVENC's VUI value.
+/// H.273 matrix coefficients → NVENC's VUI value. Only the Y'CbCr matrices the pictures can
+/// be in: not RGB (0), not constant luminance or ICtCp.
 fn matrix(code: u8) -> Option<NV_ENC_VUI_MATRIX_COEFFS> {
     Some(match code {
         1 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT709,
         2 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_UNSPECIFIED,
+        4 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_FCC,
         5 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT470BG,
         6 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_SMPTE170M,
+        7 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_SMPTE240M,
         9 => NV_ENC_VUI_MATRIX_COEFFS::NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL,
         _ => return None,
     })
@@ -301,12 +321,23 @@ mod tests {
 
     #[test]
     fn colour_tags_keep_their_h273_meaning() {
-        for code in [1, 2, 5, 6, 9] {
-            assert_eq!(primaries(code).map(|v| v as u32), Some(u32::from(code)));
-            assert_eq!(matrix(code).map(|v| v as u32), Some(u32::from(code)));
+        // Every code point is either written as itself or refused, never as another one.
+        for code in 0..=u8::MAX {
+            for written in [
+                primaries(code).map(|v| v as u32),
+                transfer(code).map(|v| v as u32),
+                matrix(code).map(|v| v as u32),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert_eq!(written, u32::from(code));
+            }
         }
-        for code in [1, 2, 6, 14, 15] {
-            assert_eq!(transfer(code).map(|v| v as u32), Some(u32::from(code)));
+        // DVDs (PAL and NTSC), HD and SDR BT.2020 keep the chip.
+        for tags in [(5, 5, 5), (6, 6, 6), (1, 1, 1), (9, 14, 9)] {
+            assert!(primaries(tags.0).is_some() && transfer(tags.1).is_some());
+            assert!(matrix(tags.2).is_some());
         }
     }
 
@@ -319,7 +350,13 @@ mod tests {
             matrix,
         };
         assert!(vui_color(tags(1, 1, 1)).is_ok());
-        for refused in [tags(7, 1, 1), tags(1, 13, 1), tags(1, 16, 1), tags(1, 1, 7)] {
+        for refused in [
+            tags(3, 1, 1),
+            tags(1, 16, 1),
+            tags(1, 18, 1),
+            tags(1, 1, 0),
+            tags(1, 1, 10),
+        ] {
             assert!(matches!(vui_color(refused), Err(HwError::InvalidConfig(_))));
             let config = EncoderConfig {
                 width: 640,
