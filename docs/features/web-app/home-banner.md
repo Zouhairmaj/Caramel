@@ -4,7 +4,7 @@ category: web-app
 audience: user
 status: stable
 verified: tests
-since: 0.2.0
+since: 0.1.0-beta.6
 tickets: [CAR-99]
 docs: 
 depends_on: [rest-api]

@@ -34,7 +34,7 @@ Pure Rust MKV/MP4 binary parser + HEVC/RPU bitstream (`crates/caramel-probe/src/
 
 ## Compared to Plex / Jellyfin
 
-Zero `ffprobe` call: instant scan even on a 1 GB RAM ARM NAS, exact HDR10+ and DV badges from the first scan
+Not compared yet.
 
 ## Limits
 

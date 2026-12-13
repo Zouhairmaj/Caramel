@@ -4,7 +4,7 @@ category: accounts-security
 audience: user
 status: stable
 verified: tests
-since: 0.2.0
+since: 0.1.0-beta.1
 tickets: []
 docs: https://caramel.video/docs/remote-access
 depends_on: [sessions-passwords, login-limiter, forged-request-guard]

@@ -32,7 +32,7 @@ New Movies, New Series and Collections rows on the home page limited to 24 cards
 
 ## Compared to Plex / Jellyfin
 
-The whole list scrolls in one piece, with no pages to load and no "next" button
+Not compared yet.
 
 ## Limits
 

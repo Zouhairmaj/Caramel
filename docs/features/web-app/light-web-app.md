@@ -32,7 +32,7 @@ Per-route code splitting + dynamic loading of `hls.js` (~123 KB gzipped at start
 
 ## Compared to Plex / Jellyfin
 
-Near-instant loading on mobile and slow LAN
+Not compared yet.
 
 ## Limits
 

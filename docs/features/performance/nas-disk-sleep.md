@@ -4,7 +4,7 @@ category: performance
 audience: user
 status: stable
 verified: tests
-since: 0.2.0
+since: 0.2.0-beta.7
 tickets: []
 docs: 
 depends_on: [disk-prewake, mkv-reader]

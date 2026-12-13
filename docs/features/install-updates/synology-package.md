@@ -30,12 +30,10 @@ Zero Docker needed on modest NAS units (`DS223j`, etc.), updates straight from t
 
 - `packaging/synology`
 - `packaging/synology/build-spk.sh`
-- `.github/workflows/build-spk.yml`
-- `site/src/synology.ts`
 
 ## Compared to Plex / Jellyfin
 
-Jellyfin and Plex push more and more towards Docker, too heavy on 1 GB RAM NAS units
+Not compared yet.
 
 ## Limits
 

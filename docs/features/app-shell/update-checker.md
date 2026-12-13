@@ -4,7 +4,7 @@ category: app-shell
 audience: internal
 status: stable
 verified: tests
-since: 0.3.0
+since: 0.3.0-beta.5
 tickets: [CAR-167, CAR-282]
 docs: 
 depends_on: []

@@ -4,7 +4,7 @@ category: security
 audience: internal
 status: stable
 verified: tests
-since: 0.2.0
+since: 0.2.0-beta.2
 tickets: []
 docs: 
 depends_on: []

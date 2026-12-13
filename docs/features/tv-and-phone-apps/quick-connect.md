@@ -29,7 +29,6 @@ Jellyfin routes `/QuickConnect/Enabled`, `Initiate`, `Connect`, `Authorize` and 
 ## Where in the code
 
 - `crates/caramel-server/src/jellyfin/quick_connect.rs`
-- `tools/jellyfin-compat`
 
 ## Compared to Plex / Jellyfin
 

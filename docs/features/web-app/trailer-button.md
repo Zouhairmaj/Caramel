@@ -44,4 +44,4 @@ Not checked by a test or on a device. Needs a fix first (see the ticket).
 
 ## Links
 
-- Related: [Title menu: My List, collections, playlists, edit, share, delete](../web-app/title-menu-actions.md), [Film and series pages](../web-app/title-pages.md)
+- Related: [Title and episode menus: My List, collections, playlists, edit, share, delete](../web-app/title-menu-actions.md), [Film and series pages](../web-app/title-pages.md)

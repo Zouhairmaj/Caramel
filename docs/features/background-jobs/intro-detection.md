@@ -4,7 +4,7 @@ category: background-jobs
 audience: internal
 status: stable
 verified: tests
-since: 0.2.0
+since: 0.2.0-beta.8
 tickets: [CAR-26]
 docs: 
 depends_on: []

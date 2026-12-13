@@ -35,7 +35,7 @@ Detection of the `complexity_index_type_a` / JOC flag at scan time (`crates/cara
 
 ## Compared to Plex / Jellyfin
 
-Keeps Atmos in HLS without starting an audio transcode, with a Dolby Atmos badge on the details page
+Not compared yet.
 
 ## Limits
 

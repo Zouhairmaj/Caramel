@@ -9,7 +9,7 @@ tickets: []
 docs: https://caramel.video/docs/players/kodi
 depends_on: [jellyfin-api-layer]
 related: []
-platforms: [Kodi]
+platforms: [Jellyfin apps]
 ---
 
 # Kodi with JellyCon

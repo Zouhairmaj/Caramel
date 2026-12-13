@@ -4,7 +4,7 @@ category: subtitles
 audience: user
 status: stable
 verified: tests
-since: 0.3.0
+since: 0.3.0-beta.6
 tickets: [CAR-111]
 docs: 
 depends_on: [per-account-preferences]
@@ -36,7 +36,7 @@ Works in the web player and in Jellyfin apps, with no per-device setting.
 
 ## Compared to Plex / Jellyfin
 
-An anime in original version with French subtitles and a family series dubbed in French each start in the right language, on the web as in Jellyfin apps, with no per-device setting
+Not compared yet.
 
 ## Limits
 

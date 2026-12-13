@@ -4,7 +4,7 @@ category: playback
 audience: user
 status: stable
 verified: tests
-since: 0.3.0
+since: 0.3.0-beta.2
 tickets: [CAR-18]
 docs: 
 depends_on: [fmp4-hls-writer]

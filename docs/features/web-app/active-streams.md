@@ -37,7 +37,7 @@ One axum middleware in `crates/caramel-server/src/streams.rs` reads a note that 
 
 ## Compared to Plex / Jellyfin
 
-Plex and Jellyfin show a dashboard of current sessions; Caramel adds the film ready ahead, the preparation speed against 1× and a copyable session graph.
+Plex and Jellyfin also show current sessions in their dashboard. Caramel adds the seconds of film ready ahead of the player and a session graph you can copy.
 
 ## Limits
 

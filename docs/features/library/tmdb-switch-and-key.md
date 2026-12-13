@@ -4,7 +4,7 @@ category: library
 audience: user
 status: stable
 verified: tests
-since: 0.3.0
+since: 0.3.0-beta.3
 tickets: []
 docs: 
 depends_on: [metadata-enrichment]

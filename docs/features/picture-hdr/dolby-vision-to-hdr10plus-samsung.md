@@ -9,7 +9,7 @@ tickets: [CAR-91]
 docs: 
 depends_on: [dolby-vision-toolkit, jellyfin-api-layer]
 related: [dolby-vision-7-to-8-hls, dolby-vision-7-direct-play, dolby-vision-auto-profile, dolby-vision-cleaner, hdr10plus-to-dolby-vision]
-platforms: [Samsung TV (Jellyfin app)]
+platforms: [Jellyfin apps]
 ---
 
 # Dolby Vision → HDR10+ for Samsung TVs

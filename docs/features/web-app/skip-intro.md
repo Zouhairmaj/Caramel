@@ -4,7 +4,7 @@ category: web-app
 audience: user
 status: stable
 verified: tests
-since: 0.2.0
+since: 0.2.0-beta.8
 tickets: [CAR-26]
 docs: 
 depends_on: [intro-detection]

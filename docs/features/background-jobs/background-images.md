@@ -3,7 +3,7 @@ name: Images processed in the background
 category: background-jobs
 audience: internal
 status: stable
-verified: none
+verified: tests
 since: 0.2.0-beta.3
 tickets: []
 docs: 
@@ -20,7 +20,7 @@ Resizing posters and reading .nfo files never slows the interface or a film.
 
 ## What it does
 
-Resizing posters and reading .nfo files never slows the interface or a film.
+Posters, backdrops and episode images are resized to WebP and cached on disk by background tasks, and .nfo files are read there too, so browsing and playback never wait for them.
 
 ## How it works
 
@@ -29,7 +29,9 @@ SIMD ARMv8 NEON / x86 AVX WebP resizing (`fast_image_resize`, `CatmullRom` filte
 ## Where in the code
 
 - `crates/caramel-metadata`
+- `crates/caramel-metadata/src/cache.rs`
 - Entry points: `CatmullRom`, `spawn_blocking`
+- Tests: `crates/caramel-metadata/tests/metadata_integration.rs`
 
 ## Limits
 
@@ -37,4 +39,4 @@ None known.
 
 ## Verified
 
-Not checked by a test or on a device. To check: try it on a real device, or add a test.
+Automated tests only: `crates/caramel-metadata/tests/metadata_integration.rs`; unit tests: `crates/caramel-metadata/src/cache.rs`. Not tried on a real device as part of this catalog.

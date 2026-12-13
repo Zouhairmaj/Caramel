@@ -34,7 +34,7 @@ Opus mapping family 1 with 8 channels (5 streams, 3 coupled, RFC 7845 §5.1.1.2)
 
 ## Compared to Plex / Jellyfin
 
-TrueHD 7.1 and Atmos films keep their back surrounds in the browser and in the lossless bridges. Not yet checked on a real Blu-ray. DTS-HD MA 7.1 still gives its 5.1 core and E-AC-3 7.1 stays 5.1
+Not compared yet.
 
 ## Limits
 

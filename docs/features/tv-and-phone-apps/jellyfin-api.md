@@ -28,7 +28,6 @@ Automated compatibility suite (`tools/jellyfin-compat/`, `crates/caramel-server/
 
 ## Where in the code
 
-- `tools/jellyfin-compat`
 - `crates/caramel-server/src/jellyfin`
 - Tests: `crates/caramel-server/tests/jellyfin_compat.rs`
 

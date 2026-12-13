@@ -33,7 +33,7 @@ Pure zero-copy HTTP Range streaming with HMAC-SHA256 signed tickets (`crates/car
 
 ## Compared to Plex / Jellyfin
 
-Raw, untouched bitstream on Infuse, Kodi, Android TV / Shield and Wholphin
+Not compared yet.
 
 ## Limits
 

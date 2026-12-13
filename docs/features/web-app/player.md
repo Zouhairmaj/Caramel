@@ -3,7 +3,7 @@ name: Web player
 category: web-app
 audience: user
 status: stable
-verified: device
+verified: tests
 since: 0.1.0-beta.1
 tickets: []
 docs: 
@@ -40,7 +40,7 @@ Plays HLS in browsers through `hls.js`, loaded only when needed.
 
 ## Verified
 
-Web player against ZouNAS on 2026-12-09 (episodes of a series played with their own tracks).
+Automated tests only: see *How it works*. Not tried on a real device as part of this catalog. Tried on a real device before: Web player against ZouNAS on 2026-12-09 (episodes of a series played with their own tracks); the code changed since, so that check no longer counts.
 
 ## Links
 

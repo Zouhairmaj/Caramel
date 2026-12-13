@@ -3,7 +3,7 @@ name: Subtitle files next to the film
 category: subtitles
 audience: user
 status: stable
-verified: device
+verified: tests
 since: 0.2.0-beta.8
 tickets: [CAR-96, CAR-210]
 docs: https://caramel.video/docs/libraries
@@ -35,7 +35,7 @@ Detected at scan time (`Film.fr.srt`, `Film.eng.forced.srt`, `Subs/` folder, `Su
 
 ## Compared to Plex / Jellyfin
 
-Shown right away in the web player without remuxing the video; in Jellyfin apps (Infuse, Swiftfin…) since `CAR-210`: `IsExternal` track in `PlaybackInfo` with a signed `DeliveryUrl`, served by `GET /Videos/{id}/{source}/Subtitles/{index}/Stream.srt|vtt` (`jellyfin/playback.rs`), compared with the real Jellyfin 12.4 (`tools/jellyfin-compat`); external `.ass` to come
+Not compared yet.
 
 ## Limits
 
@@ -43,7 +43,7 @@ External `.ass` files are not offered yet.
 
 ## Verified
 
-Web player against ZouNAS on 2026-12-09 (`.srt` next to a film shown).
+Automated tests only: unit tests: `crates/caramel-scanner/src/sidecar.rs`, `crates/caramel-streamer/src/subtitles.rs`. Not tried on a real device as part of this catalog. Tried on a real device before: Web player against ZouNAS on 2026-12-09 (`.srt` next to a film shown); the code changed since, so that check no longer counts.
 
 ## Links
 

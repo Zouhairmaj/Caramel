@@ -29,7 +29,6 @@ Opening a title in an app starts preparing its thumbnails.
 ## Where in the code
 
 - `crates/caramel-server/src/jellyfin/trickplay.rs`
-- `tools/jellyfin-compat`
 
 ## Compared to Plex / Jellyfin
 

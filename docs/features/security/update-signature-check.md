@@ -4,7 +4,7 @@ category: security
 audience: internal
 status: stable
 verified: tests
-since: 0.3.0
+since: 0.3.0-beta.6
 tickets: [CAR-19]
 docs: 
 depends_on: []

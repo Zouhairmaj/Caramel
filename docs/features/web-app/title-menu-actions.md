@@ -1,5 +1,5 @@
 ---
-name: Title menu: My List, collections, playlists, edit, share, delete
+name: Title and episode menus: My List, collections, playlists, edit, share, delete
 category: web-app
 audience: user
 status: broken
@@ -12,19 +12,19 @@ related: [trailer-button, title-pages]
 platforms: [web app]
 ---
 
-# Title menu: My List, collections, playlists, edit, share, delete
+# Title and episode menus: My List, collections, playlists, edit, share, delete
 
 ## In one line
 
-Broken: the ••• menu of a title page shows these entries, but clicking them only closes the menu.
+Broken: the ••• menus of a title page and of an episode show these entries, but clicking them only closes the menu.
 
 ## What it does
 
-"Add to My List", "Add to Collection", "Add to Playlist", "Edit Info", "Fix Match", "Refresh Metadata", "Share" and "Delete from Server…" are drawn but not wired. "Mark as Watched", "Mark as Unwatched" and "File Info" work.
+Title menu: "Add to My List", "Add to Collection", "Add to Playlist", "Edit Info", "Fix Match", "Refresh Metadata", "Share" and "Delete from Server…" are drawn but not wired. Episode menu: "Add to Playlist", "Refresh Metadata" and "Delete Episode…" are drawn but not wired. "Play from Beginning", "Mark as Watched", "Mark as Unwatched" and "File Info" work.
 
 ## How it works
 
-Each handler is `() => setActionsMenuOpen(false)` in `web/src/routes/MediaDetailPage.tsx`.
+In `web/src/routes/MediaDetailPage.tsx`, these handlers only close their menu: `() => setActionsMenuOpen(false)` for the title menu, `() => setEpisodeMenu(null)` for the episode menu.
 
 ## Where in the code
 

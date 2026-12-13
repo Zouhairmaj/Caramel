@@ -48,4 +48,4 @@ Not checked by a test or on a device. To check: try it on a real device, or add 
 ## Links
 
 - Depends on: [Caramel REST API](../apis/rest-api.md)
-- Related: [Title menu: My List, collections, playlists, edit, share, delete](../web-app/title-menu-actions.md), [Trailer button](../web-app/trailer-button.md)
+- Related: [Title and episode menus: My List, collections, playlists, edit, share, delete](../web-app/title-menu-actions.md), [Trailer button](../web-app/trailer-button.md)

@@ -24,18 +24,17 @@ macOS 12 or later, Apple Silicon and Intel. Quit and Restart never freeze, even 
 
 ## How it works
 
-macOS: `NSMenu` + SwiftUI views (`crates/caramel-macos-menu`), server status, addresses, now playing, scan, "Launch at Login", restart; Windows: Windows 11-style WebView2 panel (`crates/caramel-server/src/tray_native.rs`, `assets/tray/panel.html`), captured in CI on a Windows machine (`.github/workflows/windows-panel.yml`); Quit / Restart never freeze the menu (server shutdown capped at 3 s even during playback); Linux/NAS binaries unchanged (none of this is compiled into them)
+A native macOS menu (`NSMenu` with SwiftUI views) in `crates/caramel-macos-menu/swift/CaramelMenu.swift`, driven from Rust by `crates/caramel-macos-menu` and `crates/caramel-server/src/macos_app.rs`: server status, local addresses, what is playing, scans, "Launch at Login", restart. Quit and Restart cap the server shutdown at 3 s, even during playback. None of this is compiled into the Linux or NAS binaries.
 
 ## Where in the code
 
+- `crates/caramel-macos-menu/swift/CaramelMenu.swift`
 - `crates/caramel-macos-menu`
-- `crates/caramel-server/src/tray_native.rs`
-- `crates/caramel-server/assets/tray/panel.html`
-- `.github/workflows/windows-panel.yml`
+- `crates/caramel-server/src/macos_app.rs`
 
 ## Compared to Plex / Jellyfin
 
-Plex and Jellyfin only have an icon that opens the browser
+Not compared yet.
 
 ## Limits
 

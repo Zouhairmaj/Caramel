@@ -4,7 +4,7 @@ category: sound
 audience: user
 status: beta
 verified: tests
-since: next pre-release
+since: 0.5.0-beta.5
 tickets: [CAR-285, CAR-293]
 docs: 
 depends_on: [audio-conversion-pipeline, fmp4-hls-writer]
@@ -34,7 +34,7 @@ Matroska `CodecDelay` (256 samples for AC-3 / E-AC-3, 1024 for AAC) dropped from
 
 ## Compared to Plex / Jellyfin
 
-Converted sound no longer plays 5 to 21 ms late, and joins between segments no longer move by up to 24 samples. Not yet checked on a real player
+Not compared yet.
 
 ## Limits
 

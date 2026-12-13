@@ -31,7 +31,6 @@ Linux: `curl -fsSL https://caramel.video/install | sudo sh` downloads `caramel-<
 - `site/src/install.sh`
 - `packaging/linux/test-install.sh`
 - `packaging/docker/Dockerfile`
-- `.github/workflows/build-spk.yml`
 
 ## Compared to Plex / Jellyfin
 

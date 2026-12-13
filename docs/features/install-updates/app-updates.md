@@ -4,7 +4,7 @@ category: install-updates
 audience: user
 status: stable
 verified: tests
-since: 0.3.0
+since: 0.3.0-beta.5
 tickets: [CAR-167, CAR-19]
 docs: 
 depends_on: [update-checker, update-signature-check]

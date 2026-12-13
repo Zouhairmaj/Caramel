@@ -36,7 +36,7 @@ Pure Rust lossless FLAC encoder (`rusty_flac`, `AudioOutputCodec::Flac`, `?audio
 
 ## Compared to Plex / Jellyfin
 
-Lets AV receivers and Hi-Fi clients that support FLAC-in-fMP4 receive a 100 % lossless stream without FFmpeg or disk writes
+Not compared yet.
 
 ## Limits
 

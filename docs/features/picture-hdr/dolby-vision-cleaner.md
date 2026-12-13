@@ -4,7 +4,7 @@ category: picture-hdr
 audience: user
 status: stable
 verified: tests
-since: 0.2.0
+since: 0.2.0-beta.7
 tickets: []
 docs: 
 depends_on: [dolby-vision-toolkit]
@@ -36,7 +36,7 @@ Pure Rust RPU sanitizer (`crates/caramel-streamer/src/remux/dolby_vision.rs`, `h
 
 ## Compared to Plex / Jellyfin
 
-Removes grey letterbox bars (L5), CMv4.0 bugs on older DV TVs and green/purple screens on HDR10 TVs, without ever transcoding the video
+Not compared yet.
 
 ## Limits
 

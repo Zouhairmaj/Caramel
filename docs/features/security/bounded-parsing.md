@@ -4,7 +4,7 @@ category: security
 audience: internal
 status: stable
 verified: tests
-since: 0.4.0
+since: 0.4.0-beta.7
 tickets: []
 docs: 
 depends_on: []
@@ -35,7 +35,7 @@ Caps throughout the readers (for example `read_file_capped` in `crates/caramel-m
 
 ## Limits
 
-`SECURITY.md` lists the known limits.
+Some readers had caps before; the full set (every reader and decoder) arrived in 0.4.0-beta.7. `SECURITY.md` lists the known limits.
 
 ## Verified
 

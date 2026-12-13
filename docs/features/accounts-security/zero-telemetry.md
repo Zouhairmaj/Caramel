@@ -30,12 +30,11 @@ No crash report and no personal or library data sent, no mandatory cloud account
 
 - `crates/caramel-server/src/metadata.rs`
 - `crates/caramel-server/src/updates.rs`
-- `site/src/updates.ts`
 - Environment: `CARAMEL_TMDB_DISABLED`, `CARAMEL_UPDATE_CHECK_DISABLED`
 
 ## Compared to Plex / Jellyfin
 
-Plex requires a cloud account, collects telemetry and pushes its own ad-funded content
+Not compared yet.
 
 ## Limits
 
