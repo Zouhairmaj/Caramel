@@ -38,7 +38,7 @@ Not compared yet.
 
 ## Limits
 
-None known.
+The "+" (My List) button next to "More Info" turns into a check mark but saves nothing yet: My List is planned (`CAR-115`).
 
 ## Verified
 

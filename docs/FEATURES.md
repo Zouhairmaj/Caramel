@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-125 features (80 for users, 45 inside the app): 105 stable, 15 beta, 3 broken, 2 planned; verified on a device 3, by tests 112, not checked 10. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
+125 features (80 for users, 45 inside the app): 105 stable, 15 beta, 2 broken, 3 planned; verified on a device 3, by tests 112, not checked 10. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -134,7 +134,7 @@ The app built into the server, on a computer and on a phone: home page, title pa
 | [Light web app](features/web-app/light-web-app.md) | The web app loads fast on a phone or a slow network: each page loads only its own code. | stable | none | 0.2.0-beta.3 | web app |
 | [Active Streams (who is watching now)](features/web-app/active-streams.md) | Admins see every film playing right now, how it is sent and whether the server keeps up, with Stop, a log and a graph per stream. | beta | tests | 0.5.0-beta.5 | web app |
 | [Hardware found, in Settings](features/web-app/hardware-card.md) | Admins see the video chip, processor and memory Caramel found, whether it uses each, why a chip is not used and how to fix it, and can turn the chip on or off. | beta | tests | 0.5.0-beta.5 | web app, Mac, Windows, Linux, Docker, Synology |
-| [Title and episode menus: My List, collections, playlists, edit, share, delete](features/web-app/title-menu-actions.md) | Broken: the ••• menus of a title page and of an episode show these entries, but clicking them only closes the menu. | broken | none | 0.1.0-beta.3 | web app |
+| [Title and episode menus: My List, collections, playlists, edit, share, delete](features/web-app/title-menu-actions.md) | Planned. Add a title to My List, a collection or a playlist, edit or fix its details, refresh them, share it or delete it, from the ••• menus of a title page and of an episode. | planned | none | — | web app |
 | [Trailer button](features/web-app/trailer-button.md) | Broken: a trailer button is shown on title pages but plays nothing. | broken | none | 0.1.0-beta.3 | web app |
 | [Playback preference switches](features/web-app/playback-preference-switches.md) | Broken: "Prefer Direct Play", "Prefer original audio" and "Enable subtitles automatically" in Settings can be switched but change nothing. | broken | none | 0.1.0-beta.3 | web app |
 

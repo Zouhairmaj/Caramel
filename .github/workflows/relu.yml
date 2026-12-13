@@ -7,23 +7,25 @@ name: Relu
 # beta and main are untouched: they keep merge-guard and the person's explicit agreement.
 #
 # Event-driven only, nothing polls:
-#   - pull_request_target: a new head starts as pending (or failure for a wrong title
-#     type). `_target` runs this file and the script from alpha, not from the PR, and
-#     gives fork PRs a token that can write the status. The script only reads the PR
-#     through the API, it never runs PR code;
+#   - pull_request: a new head starts as pending (or failure for a wrong title type).
+#     This used to be pull_request_target, but GitHub now blocks that event on public
+#     repositories unless an Actions policy allows it (every run was a startup failure
+#     from 2026-12-12, CAR-321), and nothing here needs it: the script only reads the
+#     PR through the API and never runs PR code. The script is checked out from the
+#     base branch; the workflow file comes from the PR, so branches of this repository
+#     are trusted like their authors (collaborators, who can post `Relu:` anyway).
+#     Dependabot PRs get the write token through `permissions:` below. A fork PR's token
+#     is read-only, so the job is skipped for forks;
 #   - pull_request_review: a `Relu: <sha>` posted as a PR review (the way the
-#     spec-standards-review skill posts it) turns it green. This event has no `_target`
-#     variant: the script is checked out from the base branch, but this workflow file
-#     comes from the PR, and a fork PR's token cannot write the status. Branches of this
-#     repository are trusted like their authors (collaborators, who can post `Relu:`
-#     anyway); forks are not;
+#     spec-standards-review skill posts it) turns it green. Same trust as above: skipped
+#     for forks;
 #   - issue_comment: the same for a plain PR comment. GitHub only runs issue_comment
 #     workflows from the default branch (main), so this trigger works once this file
 #     is on main; until then, post the `Relu:` as a review. It is also the only way a
 #     `Relu:` on a fork PR sets the status.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [alpha]
     types: [opened, synchronize, reopened, edited, ready_for_review]
   pull_request_review:
@@ -43,10 +45,13 @@ concurrency:
 jobs:
   relu:
     name: Relu gate
-    # issue_comment fires for issues too: only PR comments that mention `Relu`.
+    # pull_request and pull_request_review: branches of this repository only (a fork's
+    # token cannot write the status). issue_comment fires for issues too: only PR
+    # comments that mention `Relu`.
     if: >-
-      (github.event_name == 'pull_request_review' && github.event.pull_request.base.ref == 'alpha') ||
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request_review' && github.event.pull_request.base.ref == 'alpha' &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, 'Relu'))
     runs-on: ubuntu-latest
     timeout-minutes: 5

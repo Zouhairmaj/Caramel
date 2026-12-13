@@ -2,10 +2,10 @@
 name: Title and episode menus: My List, collections, playlists, edit, share, delete
 category: web-app
 audience: user
-status: broken
+status: planned
 verified: none
-since: 0.1.0-beta.3
-tickets: [CAR-311]
+since: 
+tickets: [CAR-311, CAR-115, CAR-113, CAR-324, CAR-325, CAR-326, CAR-327, CAR-328, CAR-329]
 docs: 
 depends_on: [rest-api]
 related: [trailer-button, title-pages]
@@ -16,19 +16,32 @@ platforms: [web app]
 
 ## In one line
 
-Broken: the ••• menus of a title page and of an episode show these entries, but clicking them only closes the menu.
+Planned. Add a title to My List, a collection or a playlist, edit or fix its details, refresh them, share it or delete it, from the ••• menus of a title page and of an episode.
 
 ## What it does
 
-Title menu: "Add to My List", "Add to Collection", "Add to Playlist", "Edit Info", "Fix Match", "Refresh Metadata", "Share" and "Delete from Server…" are drawn but not wired. Episode menu: "Add to Playlist", "Refresh Metadata" and "Delete Episode…" are drawn but not wired. "Play from Beginning", "Mark as Watched", "Mark as Unwatched" and "File Info" work.
+Nothing yet. These entries used to be drawn in the ••• menus without doing anything when clicked, so they were removed until each one works (`CAR-311`). One ticket per entry:
+
+| Entry | Menu | Ticket |
+| --- | --- | --- |
+| Add to My List | title | `CAR-115` |
+| Add to Collection | title | `CAR-327` |
+| Add to Playlist | title, episode | `CAR-328` |
+| Edit Info | title | `CAR-113` |
+| Fix Match | title | `CAR-324` |
+| Refresh Metadata | title, episode | `CAR-325` |
+| Share | title | `CAR-329` |
+| Delete from Server… / Delete Episode… | title, episode | `CAR-326` |
+
+Today the title menu shows "Mark as Watched", "Mark as Unwatched" and "File Info"; the episode menu shows "Play from Beginning", "Mark as Watched" and "File Info". Those work and are part of [Film and series pages](../web-app/title-pages.md).
 
 ## How it works
 
-In `web/src/routes/MediaDetailPage.tsx`, these handlers only close their menu: `() => setActionsMenuOpen(false)` for the title menu, `() => setEpisodeMenu(null)` for the episode menu.
+Not built yet. Each ticket adds its entry back to the menus in `web/src/routes/MediaDetailPage.tsx` together with the server side it needs.
 
 ## Where in the code
 
-- `web/src/routes/MediaDetailPage.tsx`
+- Not in the code yet (the menus live in `web/src/routes/MediaDetailPage.tsx`).
 
 ## Compared to Plex / Jellyfin
 
@@ -36,11 +49,11 @@ Not compared yet.
 
 ## Limits
 
-Nothing happens when they are clicked. Either wire them or hide them until they work.
+Not in the code yet. The "+" button of the home banner also looks like a My List toggle but saves nothing; it is tracked with My List in `CAR-115`.
 
 ## Verified
 
-Not checked by a test or on a device. Needs a fix first (see the ticket).
+Not checked by a test or on a device. Not built yet.
 
 ## Links
 
