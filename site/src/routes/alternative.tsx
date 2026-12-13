@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { AltHero, Sources, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
+import { AltHero, BenchCharts, BenchConditions, Sources, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
 import { FaqSection, FinalCall, Footprint, Players, SectionHead } from "../components/Sections";
 import { COMPARED_ON, COMPETITORS, HUB } from "../lib/alternatives";
 import { seo } from "../lib/seo";
@@ -50,11 +50,28 @@ function AlternativesPage() {
         <Different />
         <Overview />
         <Footprint />
+        <Measured />
         <Players />
         <NotYet />
         <FaqSection id="faq" title="Questions people ask." items={HUB.faq} />
         <FinalCall />
       </main>
+  );
+}
+
+function Measured() {
+  return (
+    <section aria-labelledby="measured" className="flex flex-col items-center border-t border-line px-5 py-20 sm:px-10 sm:py-24 xl:px-[120px]">
+      <SectionHead id="measured" eyebrow="Measured" title="Four servers on the same Mac.">
+        Each server ran alone on the same iMac, with the same 3,000 titles and the same 4K film. Shorter bars are better, and where another
+        server is ahead, the chart says so.
+      </SectionHead>
+      <BenchCharts servers={["caramel", "plex", "jellyfin", "emby"]} />
+      <p className="mt-[22px] w-full max-w-[1100px] text-[13px] leading-[1.65] text-muted">
+        <BenchConditions servers={["caramel", "plex", "jellyfin", "emby"]} /> Transcoding was not measured. The under 30 MB figure above
+        is from a Synology DS223j. Each comparison page has the full table.
+      </p>
+    </section>
   );
 }
 
