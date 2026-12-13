@@ -65,4 +65,4 @@ Options of the server: `-p, --port`, `CARAMEL_LISTEN_ADDR`, `CARAMEL_DATA_DIR` (
 
 - No built-in access from outside the home yet: use a reverse proxy or Tailscale Funnel.
 - No music, photos or live TV. Video conversion is software only, up to 720p.
-- Current list of what Caramel does, with the source file behind each line: https://github.com/Zouhairmaj/caramel/blob/alpha/docs/FEATURES.md
+- Current list of what Caramel does, with a page per feature that says where it lives in the code: https://github.com/Zouhairmaj/caramel/blob/alpha/docs/FEATURES.md
