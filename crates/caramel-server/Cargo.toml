@@ -37,6 +37,8 @@ caramel-streamer = { path = "../caramel-streamer" }
 chrono.workspace = true
 # Gzip of the cached card lists (pure Rust `miniz_oxide`, already used by the streamer).
 flate2.workspace = true
+# `Stream` trait only: counts the bytes a playing film sends (CAR-114). Already compiled through axum.
+futures-core.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 # Network interfaces, to show the home network address when a VPN holds the default route.

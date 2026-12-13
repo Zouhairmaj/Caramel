@@ -56,6 +56,17 @@ async fn a_dropped_session_is_freed_after_its_prefetch() {
         .await
         .expect("segment 0");
     assert_eq!(response.status(), 200);
+    // A plain remux: the preparation is noted, with no audio or video conversion time.
+    let prep = session
+        .recent_preparations()
+        .into_iter()
+        .find(|p| p.index == 0)
+        .expect("segment 0 preparation noted");
+    assert!(prep.prep_secs >= 0.0 && prep.media_secs > 0.0, "{prep:?}");
+    assert!(
+        prep.audio_secs.is_none() && prep.video_secs.is_none(),
+        "{prep:?}"
+    );
     let weak = Arc::downgrade(&session);
     drop(session);
 

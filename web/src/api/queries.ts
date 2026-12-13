@@ -31,6 +31,9 @@ export const queryKeys = {
   metadataSettings: ['settings', 'metadata'] as const,
   updateSettings: ['settings', 'updates'] as const,
   users: ['users'] as const,
+  streams: ['streams'] as const,
+  streamLogs: (id: string) => ['streams', 'logs', id] as const,
+  streamGraph: (id: string) => ['streams', 'graph', id] as const,
 };
 
 export const statusQueryOptions = queryOptions({
@@ -408,5 +411,58 @@ export function useUpdatePassword() {
     networkMode: 'always',
     mutationFn: ({ current, next }: { current: string; next: string }) =>
       caramelApi.updatePassword(current, next),
+  });
+}
+
+/** Settings › Active Streams: refreshed every 2 s while shown, every 15 s for the tab's count. */
+export function useActiveStreams(enabled: boolean, live: boolean) {
+  return useQuery({
+    networkMode: 'always',
+    queryKey: queryKeys.streams,
+    queryFn: () => caramelApi.listStreams(),
+    enabled,
+    refetchInterval: live ? 2000 : 15_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useStreamLogs(id: string | null) {
+  return useQuery({
+    networkMode: 'always',
+    queryKey: queryKeys.streamLogs(id ?? ''),
+    queryFn: () => caramelApi.streamLogs(id ?? ''),
+    enabled: id !== null,
+    refetchInterval: 2000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useStreamGraph(id: string | null) {
+  return useQuery({
+    networkMode: 'always',
+    queryKey: queryKeys.streamGraph(id ?? ''),
+    queryFn: () => caramelApi.streamGraph(id ?? ''),
+    enabled: id !== null,
+    refetchInterval: 5000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useStopStream() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: ({ id, message }: { id: string; message: string }) =>
+      caramelApi.stopStream(id, message),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.streams }),
+  });
+}
+
+export function useSetStreamsPerAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (count: number) => caramelApi.setStreamsPerAccount(count),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.streams }),
   });
 }

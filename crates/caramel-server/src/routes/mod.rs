@@ -13,6 +13,7 @@ pub mod quick_connect;
 pub mod settings;
 pub mod spa;
 pub mod stream;
+pub mod streams;
 pub mod subtitles;
 pub mod system;
 pub mod track_prefs;
