@@ -8,10 +8,12 @@
 //! | VideoToolbox | Apple silicon, Intel Macs with a T2 or Quick Sync | macOS |
 //! | NVENC | NVIDIA | x86-64 Linux with glibc |
 //! | VA-API | Intel (Quick Sync), AMD | x86-64 Linux with glibc |
+//! | Media Foundation | NVIDIA, Intel, AMD (the encoder each driver installs) | Windows |
 //!
-//! The Linux backends load the vendor's driver libraries at run time. On a machine without
-//! them, on a static (musl) build and on every other system, [`H264Encoder::new`] returns
-//! [`HwError::Unsupported`] and the caller keeps its software encoder.
+//! The Linux backends load the vendor's driver libraries at run time, and the Windows one
+//! loads Media Foundation at run time. On a machine without them, on a static (musl) build
+//! and on every other system, [`H264Encoder::new`] returns [`HwError::Unsupported`] and the
+//! caller keeps its software encoder.
 //!
 //! This is the only crate besides `caramel-macos-menu` that needs `unsafe` (FFI calls into
 //! the system frameworks and drivers), all of it in the backend modules.
@@ -19,10 +21,14 @@
 use std::fmt;
 use std::sync::OnceLock;
 
-#[cfg(caramel_pc_gpu)]
+#[cfg(any(caramel_pc_gpu, target_os = "windows"))]
 mod annexb;
+#[cfg(target_os = "windows")]
+mod mediafoundation;
 #[cfg(caramel_pc_gpu)]
 mod nvenc;
+#[cfg(any(target_os = "windows", test))]
+mod sps;
 #[cfg(caramel_pc_gpu)]
 mod vaapi;
 #[cfg(target_os = "macos")]
@@ -37,6 +43,9 @@ pub enum Backend {
     Nvenc,
     /// VA-API: Intel Quick Sync and AMD on Linux.
     Vaapi,
+    /// Media Foundation: the hardware encoder the NVIDIA, Intel or AMD driver installs on
+    /// Windows.
+    MediaFoundation,
 }
 
 impl Backend {
@@ -47,6 +56,7 @@ impl Backend {
             Self::VideoToolbox => "VideoToolbox",
             Self::Nvenc => "NVENC",
             Self::Vaapi => "VA-API",
+            Self::MediaFoundation => "Media Foundation",
         }
     }
 
@@ -57,7 +67,7 @@ impl Backend {
     pub fn proven(self) -> bool {
         match self {
             Self::VideoToolbox => true,
-            Self::Nvenc | Self::Vaapi => false,
+            Self::Nvenc | Self::Vaapi | Self::MediaFoundation => false,
         }
     }
 }
@@ -71,6 +81,8 @@ const CANDIDATES: &[Backend] = &[
     Backend::Nvenc,
     #[cfg(caramel_pc_gpu)]
     Backend::Vaapi,
+    #[cfg(target_os = "windows")]
+    Backend::MediaFoundation,
 ];
 
 /// The backends compiled into this build, in the order they are tried.
@@ -150,7 +162,8 @@ struct Detection {
     failures: Vec<(Backend, String)>,
 }
 
-/// Opens a small real session on each candidate, in order, until one works. Done once and
+/// Opens a small real session on each candidate, in order, until one works (on Windows, it
+/// also encodes one picture: see [`Inner::probe`]). Done once and
 /// remembered for the life of the process: every encoder of a transcode must come from the
 /// same backend (the init segment fixes the `avcC`).
 fn detection() -> &'static Detection {
@@ -169,8 +182,8 @@ fn detection() -> &'static Detection {
         };
         let mut failures = Vec::new();
         for &backend in CANDIDATES {
-            match Inner::open(backend, probe) {
-                Ok(_) => {
+            match Inner::probe(backend, probe) {
+                Ok(()) => {
                     return Detection {
                         backend: Some(backend),
                         failures,
@@ -223,9 +236,22 @@ enum Inner {
     Nvenc(Box<nvenc::NvencEncoder>),
     #[cfg(caramel_pc_gpu)]
     Vaapi(Box<vaapi::VaapiEncoder>),
+    #[cfg(target_os = "windows")]
+    MediaFoundation(mediafoundation::MfEncoder),
 }
 
 impl Inner {
+    /// What detection asks of a backend. Media Foundation hands out whatever encoder the
+    /// driver registered, which may open and then refuse Caramel's pictures: there, one
+    /// picture is encoded. The other backends open a session, which already talks to the chip.
+    fn probe(backend: Backend, config: EncoderConfig) -> Result<(), HwError> {
+        match backend {
+            #[cfg(target_os = "windows")]
+            Backend::MediaFoundation => mediafoundation::probe(config),
+            _ => Self::open(backend, config).map(drop),
+        }
+    }
+
     fn open(backend: Backend, config: EncoderConfig) -> Result<Self, HwError> {
         match backend {
             #[cfg(target_os = "macos")]
@@ -234,6 +260,10 @@ impl Inner {
             Backend::Nvenc => nvenc::NvencEncoder::new(config).map(|e| Self::Nvenc(Box::new(e))),
             #[cfg(caramel_pc_gpu)]
             Backend::Vaapi => vaapi::VaapiEncoder::new(config).map(|e| Self::Vaapi(Box::new(e))),
+            #[cfg(target_os = "windows")]
+            Backend::MediaFoundation => {
+                mediafoundation::MfEncoder::new(config).map(Self::MediaFoundation)
+            }
             // A backend of another system.
             _ => {
                 let _ = config;
@@ -286,7 +316,9 @@ impl H264Encoder {
             Inner::Nvenc(encoder) => encoder.encode(picture, index),
             #[cfg(caramel_pc_gpu)]
             Inner::Vaapi(encoder) => encoder.encode(picture, index),
-            #[cfg(not(any(target_os = "macos", caramel_pc_gpu)))]
+            #[cfg(target_os = "windows")]
+            Inner::MediaFoundation(encoder) => encoder.encode(picture, index),
+            #[cfg(not(any(target_os = "macos", target_os = "windows", caramel_pc_gpu)))]
             never => {
                 let _ = (picture, index);
                 match *never {}
@@ -307,7 +339,9 @@ impl H264Encoder {
             Inner::Nvenc(encoder) => encoder.flush(),
             #[cfg(caramel_pc_gpu)]
             Inner::Vaapi(encoder) => encoder.flush(),
-            #[cfg(not(any(target_os = "macos", caramel_pc_gpu)))]
+            #[cfg(target_os = "windows")]
+            Inner::MediaFoundation(encoder) => encoder.flush(),
+            #[cfg(not(any(target_os = "macos", target_os = "windows", caramel_pc_gpu)))]
             never => match *never {},
         }
     }
@@ -322,7 +356,9 @@ impl H264Encoder {
             Inner::Nvenc(encoder) => encoder.avcc(),
             #[cfg(caramel_pc_gpu)]
             Inner::Vaapi(encoder) => encoder.avcc(),
-            #[cfg(not(any(target_os = "macos", caramel_pc_gpu)))]
+            #[cfg(target_os = "windows")]
+            Inner::MediaFoundation(encoder) => encoder.avcc(),
+            #[cfg(not(any(target_os = "macos", target_os = "windows", caramel_pc_gpu)))]
             never => match *never {},
         }
     }
@@ -330,11 +366,11 @@ impl H264Encoder {
 
 /// Average bits per pixel per frame of the output (about 2.2 Mb/s for 720p24, 5 Mb/s for
 /// 1080p24): close to what the software encoder's CRF 23 gives on film.
-#[cfg(caramel_pc_gpu)]
+#[cfg(any(caramel_pc_gpu, target_os = "windows"))]
 const BITS_PER_PIXEL: f64 = 0.1;
 
 /// The average bitrate, in bits per second, a backend aims for with `config`.
-#[cfg(caramel_pc_gpu)]
+#[cfg(any(caramel_pc_gpu, target_os = "windows"))]
 fn average_bitrate(config: &EncoderConfig) -> u32 {
     let pixels_per_second =
         f64::from(config.width) * f64::from(config.height) * f64::from(config.fps_num)
@@ -383,7 +419,7 @@ fn validate(config: &EncoderConfig) -> Result<(), HwError> {
 }
 
 #[cfg_attr(
-    not(any(target_os = "macos", caramel_pc_gpu, test)),
+    not(any(target_os = "macos", target_os = "windows", caramel_pc_gpu, test)),
     expect(dead_code, reason = "used by the backends only")
 )]
 /// Checks that `picture` holds the planes of a `width`×`height` 4:2:0 picture.
@@ -399,7 +435,7 @@ fn check_planes(picture: &Yuv420<'_>, width: u32, height: u32) -> Result<(), HwE
 }
 
 #[cfg_attr(
-    not(any(target_os = "macos", caramel_pc_gpu, test)),
+    not(any(target_os = "macos", target_os = "windows", caramel_pc_gpu, test)),
     expect(dead_code, reason = "used by the backends only")
 )]
 /// Builds an `avcC` record (ISO/IEC 14496-15 § 5.3.3.1) from one SPS and one PPS, with
@@ -495,7 +531,7 @@ mod tests {
     /// A moving diagonal gradient: `count` pictures of `width`×`height`, given to `encode` one
     /// by one. Returns every packet that came out.
     #[cfg_attr(
-        not(caramel_pc_gpu),
+        not(any(caramel_pc_gpu, target_os = "windows")),
         expect(dead_code, reason = "used by the tests of the PC backends")
     )]
     pub(crate) fn encode_test_pictures(
@@ -524,7 +560,7 @@ mod tests {
     /// first one an IDR, each made of whole length-prefixed NAL units without parameter sets,
     /// and an `avcC` record.
     #[cfg_attr(
-        not(caramel_pc_gpu),
+        not(any(caramel_pc_gpu, target_os = "windows")),
         expect(dead_code, reason = "used by the tests of the PC backends")
     )]
     pub(crate) fn assert_stream(packets: &[Packet], avcc: Option<&[u8]>) {
@@ -581,17 +617,22 @@ mod tests {
         assert!(Backend::VideoToolbox.proven());
         assert!(!Backend::Nvenc.proven());
         assert!(!Backend::Vaapi.proven());
+        assert!(!Backend::MediaFoundation.proven());
+    }
+
+    #[cfg(any(caramel_pc_gpu, target_os = "windows"))]
+    #[test]
+    fn bitrate_follows_the_configuration() {
+        // 1280x720 at 23.976: 0.1 bit per pixel is about 2.2 Mb/s.
+        assert!((2_200_000..2_220_000).contains(&average_bitrate(&config(1280, 720))));
+        // Tiny pictures keep a floor.
+        assert_eq!(average_bitrate(&config(16, 16)), 100_000);
     }
 
     #[cfg(caramel_pc_gpu)]
     #[test]
-    fn bitrate_and_frame_rate_follow_the_configuration() {
-        // 1280x720 at 23.976: 0.1 bit per pixel is about 2.2 Mb/s.
-        let hd = config(1280, 720);
-        assert_eq!(rounded_frame_rate(&hd), 24);
-        assert!((2_200_000..2_220_000).contains(&average_bitrate(&hd)));
-        // Tiny pictures keep a floor.
-        assert_eq!(average_bitrate(&config(16, 16)), 100_000);
+    fn frame_rate_is_rounded_to_whole_pictures() {
+        assert_eq!(rounded_frame_rate(&config(1280, 720)), 24);
         let mut slow = config(1280, 720);
         slow.fps_num = 1;
         slow.fps_den = 4;

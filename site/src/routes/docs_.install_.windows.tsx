@@ -37,6 +37,7 @@ const toc = [
   { id: "install", label: "Install" },
   { id: "installer", label: "With the installer" },
   { id: "notification-area", label: "In the notification area" },
+  { id: "video-chip", label: "Video chip" },
   { id: "updates", label: "Updates" },
   { id: "uninstall", label: "Uninstall" },
 ];
@@ -97,6 +98,28 @@ function WindowsPage() {
       <P>
         The Caramel icon opens a panel with the server status, its address on your network, what is playing, library scans, Show
         Logs, Start with Windows, Restart and Quit. If the icon is hidden, it is behind the arrow next to the clock.
+      </P>
+
+      <H2 id="video-chip">Video chip (experimental)</H2>
+      <Callout title="Not tested on a real chip yet" warn>
+        Converting video with an NVIDIA, Intel or AMD chip is new on Windows in 0.5.0-beta.5. It could not be tried on a real chip
+        before release, so it stays off until you turn it on. When no chip answers, Caramel converts with the processor as before.
+      </Callout>
+      <P>
+        Caramel only converts a video when the player cannot read it (see <DocLink to="/docs/formats">Formats</DocLink>). With the
+        setting on, the encoding is done by the hardware encoder your graphics driver installs in Windows (Media Foundation), so keep
+        that driver up to date. Nothing else to install. Run this line in PowerShell:
+      </P>
+      <Command command="setx CARAMEL_TRANSCODE_HW 1" prompt=">" />
+      <P>
+        Then choose <B>Quit</B> in the Caramel panel and open Caramel again from the Start menu (Restart in the panel keeps the old
+        setting). After the next converted film, <B>Show Logs</B> has a line that says{" "}
+        <Code>video transcodes use the video chip (Media Foundation)</Code>, or why no chip was usable. To turn it off again, run{" "}
+        <Code>setx CARAMEL_TRANSCODE_HW 0</Code> and reopen Caramel the same way.
+      </P>
+      <P>
+        If it works for you, or does not, please <ExtLink href={`${GITHUB_URL}/issues`}>tell us on GitHub</ExtLink> with that line
+        and your graphics card.
       </P>
 
       <H2 id="updates">Updates</H2>

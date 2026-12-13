@@ -223,7 +223,7 @@ pub enum EncoderBackend {
     /// `craft-video`'s pure Rust encoder, on the CPU.
     Software,
     /// The machine's video chip (`caramel-hwcodec`: VideoToolbox on a Mac, NVENC or VA-API on
-    /// a Linux PC).
+    /// a Linux PC, Media Foundation on Windows).
     Hardware,
 }
 
@@ -244,7 +244,7 @@ enum HardwareSetting {
     /// `0`, `off`, `false`, `no`: always the software encoder.
     Off,
     /// `1`, `on`, `true`, `yes`: the video chip whenever an encoder opens on it, including
-    /// through a backend Caramel has not been tested with on a real chip yet (NVENC, VA-API).
+    /// through a backend Caramel has not been tested with on a real chip yet (NVENC, VA-API, Media Foundation).
     On,
     /// Unset or anything else: the video chip only through a backend proven on real hardware
     /// (VideoToolbox on a Mac).
@@ -305,7 +305,7 @@ pub fn hardware_notice() -> Option<&'static str> {
 /// (`caramel --video-chip`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoChipReport {
-    /// The backend an encoder opened on (`VideoToolbox`, `NVENC`, `VA-API`).
+    /// The backend an encoder opened on (`VideoToolbox`, `NVENC`, `VA-API`, `Media Foundation`).
     pub backend: Option<&'static str>,
     /// That backend is used without asking; the others wait for `CARAMEL_TRANSCODE_HW=1`.
     pub on_by_default: bool,

@@ -8,7 +8,7 @@ since: 0.5.0-beta.5
 tickets: [CAR-295]
 docs: https://caramel.video/docs/install/docker
 depends_on: [video-conversion-pipeline]
-related: [mac-video-chip-encoding, synology-video-chip-encoding, gpu-conversion, fallback-video-conversion, conversion-for-jellyfin-apps, hdr-to-sdr, linux-docker]
+related: [mac-video-chip-encoding, synology-video-chip-encoding, windows-video-chip-encoding, gpu-conversion, fallback-video-conversion, conversion-for-jellyfin-apps, hdr-to-sdr, linux-docker]
 platforms: [Linux, Docker]
 ---
 
@@ -48,7 +48,7 @@ Plex (with Plex Pass) and Jellyfin (free) call FFmpeg for NVENC, Quick Sync and 
 
 ## Limits
 
-Never run on a real NVIDIA, Intel or AMD chip: no such machine was available, which is why it is off by default. Decoding stays in software. A film whose colour tags the chip cannot write is left to the software encoder: with VA-API anything but NTSC DVD and HD tags (so PAL DVDs and BT.2020), with NVENC only tags it has no value for, or that SDR Y'CbCr pictures cannot be in (HDR curves, RGB). A chip that opens and then fails mid-film fails that segment instead of switching to software. Not on Windows, not on arm64 (see [Conversion on PC and NAS video chips](gpu-conversion.md)); the Synology package has its own page ([Intel video chip in the Synology package](synology-video-chip-encoding.md)). The Intel driver in the Docker image is the free build Debian ships, which may not encode on every Intel generation. An AMD chip in Docker needs a driver pack that does not exist yet (`CAR-315`).
+Never run on a real NVIDIA, Intel or AMD chip: no such machine was available, which is why it is off by default. Decoding stays in software. A film whose colour tags the chip cannot write is left to the software encoder: with VA-API anything but NTSC DVD and HD tags (so PAL DVDs and BT.2020), with NVENC only tags it has no value for, or that SDR Y'CbCr pictures cannot be in (HDR curves, RGB). A chip that opens and then fails mid-film fails that segment instead of switching to software. Not on arm64. Windows and the Synology package have their own pages ([Windows](windows-video-chip-encoding.md), [Intel video chip in the Synology package](synology-video-chip-encoding.md)). The Intel driver in the Docker image is the free build Debian ships, which may not encode on every Intel generation. An AMD chip in Docker needs a driver pack that does not exist yet (`CAR-315`).
 
 ## Verified
 
@@ -57,4 +57,4 @@ Automated tests only, on machines without a chip: both backends refuse to open w
 ## Links
 
 - Depends on: [Video conversion pipeline](../engine/video-conversion-pipeline.md)
-- Related: [Conversion on the Mac's video chip](../playback/mac-video-chip-encoding.md), [Intel video chip in the Synology package](../playback/synology-video-chip-encoding.md), [Conversion on PC and NAS video chips](../playback/gpu-conversion.md), [Fallback video conversion to H.264, without FFmpeg](../playback/fallback-video-conversion.md), [Video conversion for Jellyfin apps](../playback/conversion-for-jellyfin-apps.md), [HDR → SDR with true colours](../picture-hdr/hdr-to-sdr.md), [Linux in one line, and Docker](../install-updates/linux-docker.md)
+- Related: [Conversion on the Mac's video chip](../playback/mac-video-chip-encoding.md), [Intel video chip in the Synology package](../playback/synology-video-chip-encoding.md), [Conversion on NVIDIA, Intel and AMD video chips (Windows)](../playback/windows-video-chip-encoding.md), [Conversion on PC and NAS video chips](../playback/gpu-conversion.md), [Fallback video conversion to H.264, without FFmpeg](../playback/fallback-video-conversion.md), [Video conversion for Jellyfin apps](../playback/conversion-for-jellyfin-apps.md), [HDR → SDR with true colours](../picture-hdr/hdr-to-sdr.md), [Linux in one line, and Docker](../install-updates/linux-docker.md)

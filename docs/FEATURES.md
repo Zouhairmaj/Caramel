@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-124 features (79 for users, 45 inside the app): 105 stable, 14 beta, 3 broken, 2 planned; verified on a device 3, by tests 111, not checked 10. Last checked against the code: 2026-12-13 (`alpha`@d4f2ecc).
+125 features (80 for users, 45 inside the app): 105 stable, 15 beta, 3 broken, 2 planned; verified on a device 3, by tests 112, not checked 10. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -47,7 +47,8 @@ How Caramel gets a film from the disk to a screen: the original file when the de
 | [Video conversion for Jellyfin apps](features/playback/conversion-for-jellyfin-apps.md) | Jellyfin apps that say they cannot decode a film's video get it converted to H.264, like the web player. | beta | tests | 0.5.0-beta.3 | Jellyfin apps |
 | [Conversion on NVIDIA, Intel and AMD video chips (Linux, Docker)](features/playback/linux-video-chip-encoding.md) | Experimental: on a Linux PC or in the x86-64 Docker image, converted video can be encoded by an NVIDIA, Intel or AMD video chip, once you turn it on. | beta | tests | 0.5.0-beta.5 | Linux, Docker |
 | [Intel video chip in the Synology package](features/playback/synology-video-chip-encoding.md) | Experimental: on a Synology NAS with an Intel video chip and DSM 7.2 or newer, the chip can encode converted video, once you turn it on. | beta | tests | 0.5.0-beta.5 | Synology |
-| [Conversion on PC and NAS video chips](features/playback/gpu-conversion.md) | Planned. Video chips on Windows, an AMD driver pack for Docker, and hardware decoding. | planned | none | — | Windows, Docker, Mac |
+| [Conversion on NVIDIA, Intel and AMD video chips (Windows)](features/playback/windows-video-chip-encoding.md) | Experimental: on a Windows PC, converted video can be encoded by the NVIDIA, Intel or AMD video chip, once you turn it on. | beta | tests | 0.5.0-beta.5 | Windows |
+| [Conversion on PC and NAS video chips](features/playback/gpu-conversion.md) | Planned. Video chips used without a setting on PCs and NAS, an AMD driver pack for Docker, and hardware decoding. | planned | none | — | Windows, Linux, Docker, Synology, Mac |
 
 ## Picture & HDR
 
