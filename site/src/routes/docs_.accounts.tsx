@@ -86,7 +86,8 @@ function AccountsPage() {
       </P>
       <P>
         <B>Logs</B> shows what happened to that stream only (segments prepared, asked again, buffer running low…). <B>Graph</B> draws the whole
-        session, and its <B>Copy</B> button copies the numbers as plain text, ready to paste into a spreadsheet or an AI chat. <B>Stop</B> ends
+        session: the buffer and the preparation speed when Caramel prepares the film, or the megabits per second sent in{" "}
+        <B>Direct play</B>, where the player reads the file and keeps its own buffer. Its <B>Copy</B> button copies the numbers as plain text, ready to paste into a spreadsheet or an AI chat. <B>Stop</B> ends
         the stream for 10 minutes, with an optional message.
       </P>
       <Callout title="What Caramel cannot know">

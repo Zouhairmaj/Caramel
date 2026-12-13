@@ -37,7 +37,10 @@ import {
   fileName,
   graphCsv,
   graphReport,
+  convertingNow,
   graphSummary,
+  sendSummary,
+  sendsFileAsIs,
   logText,
   networkLabel,
   osLabel,
@@ -62,6 +65,8 @@ const RED = '#FF6B5E';
 const AMBER = '#F2B84B';
 const GREEN = '#4CC38A';
 const ORANGE = '#F0854C';
+/** A value that needs no colour (a paused stream's buffer). */
+const NEUTRAL = 'rgba(255,255,255,0.85)';
 
 /** `?streams=demo|worst|empty` in a dev build shows made-up streams (never in production). */
 function devDemoKind(): StreamsDemo | null {
@@ -243,9 +248,14 @@ function Gauge({
 function Health({ stream }: { stream: ActiveStream }) {
   const buffer = stream.bufferAheadSecs;
   const speed = stream.preparationSpeed;
-  const direct = stream.delivery.mode === 'direct';
+  const direct = sendsFileAsIs(stream);
+  // Paused, the buffer cannot run out: no colour, nothing to worry about.
   const bufferColor =
-    buffer === null ? '' : { low: RED, short: AMBER, ok: GREEN }[bufferState(buffer)];
+    buffer === null
+      ? ''
+      : stream.paused
+        ? NEUTRAL
+        : { low: RED, short: AMBER, ok: GREEN }[bufferState(buffer)];
   return (
     <>
       {buffer === null ? (
@@ -255,7 +265,7 @@ function Health({ stream }: { stream: ActiveStream }) {
       ) : (
         <Gauge
           label="Buffer ahead"
-          hint={stream.bufferSource === 'server' ? 'estimated' : undefined}
+          hint={stream.paused ? 'paused' : stream.bufferSource === 'server' ? 'estimated' : undefined}
           value={duration(buffer)}
           color={bufferColor}
           fill={buffer / 120}
@@ -438,9 +448,7 @@ function Tile({ label, value, unit, color }: { label: string; value: string; uni
 
 function Summary({ streams }: { streams: ActiveStream[] }) {
   const sending = streams.reduce((sum, s) => sum + s.bitrateMbps, 0);
-  const converting = streams.filter(
-    (s) => s.delivery.audioConvertedTo || s.delivery.videoConvertedTo || s.delivery.nightMode,
-  ).length;
+  const converting = convertingNow(streams);
   const behind = streams.filter((s) => s.fallingBehind).length;
   return (
     <div className="grid grid-cols-2 divide-white/[0.07] rounded-[16px] border border-white/[0.08] bg-white/[0.025] md:grid-cols-4 md:divide-x">
@@ -727,7 +735,10 @@ function LogsPanel({
   );
 }
 
-/** Lowest buffer and speed per bucket, so a stall survives the drawing of a long evening. */
+/**
+ * One point per bucket for a long evening: the lowest buffer and speed, so a stall survives,
+ * and the highest bitrate, so the line reaches the Peak tile and the axis fits it.
+ */
 function bucketed(samples: StreamSample[], max: number): StreamSample[] {
   if (samples.length <= max) return samples;
   const size = Math.ceil(samples.length / max);
@@ -738,7 +749,13 @@ function bucketed(samples: StreamSample[], max: number): StreamSample[] {
       const values = bucket.map((s) => s[key]).filter((v): v is number => v !== null);
       return values.length ? Math.min(...values) : null;
     };
-    out.push({ ...bucket[bucket.length - 1], bufferAheadSecs: pick('bufferAheadSecs'), preparationSpeed: pick('preparationSpeed') });
+    const sent = Math.max(...bucket.map((s) => s.bitrateMbps));
+    out.push({
+      ...bucket[bucket.length - 1],
+      bufferAheadSecs: pick('bufferAheadSecs'),
+      preparationSpeed: pick('preparationSpeed'),
+      bitrateMbps: sent,
+    });
   }
   return out;
 }
@@ -833,6 +850,70 @@ function Chart({ samples }: { samples: StreamSample[] }) {
   );
 }
 
+/** A round top for the Mb/s axis: 50, 100, 150, 200, 300, 500… */
+function niceMbps(value: number): number {
+  const steps = [10, 20, 50, 100, 150, 200, 300, 500, 1000];
+  return steps.find((s) => s >= value) ?? Math.ceil(value / 500) * 500;
+}
+
+/** Direct play: what was sent, the only thing the server sees of a player that reads the file. */
+function SendChart({ samples, average }: { samples: StreamSample[]; average: number | null }) {
+  const W = 840;
+  const H = 190;
+  const pad = { left: 34, right: 30, top: 10, bottom: 24 };
+  const points = bucketed(samples, 600);
+  if (points.length < 2) {
+    return (
+      <div className="flex h-[190px] items-center justify-center text-[13px] text-white/45">
+        The first point comes 5 s after the start.
+      </div>
+    );
+  }
+  const t0 = new Date(points[0].at).getTime();
+  const t1 = new Date(points[points.length - 1].at).getTime();
+  const span = Math.max(1, t1 - t0);
+  const max = niceMbps(Math.max(1, ...points.map((p) => p.bitrateMbps)));
+  const x = (at: string) => pad.left + ((new Date(at).getTime() - t0) / span) * (W - pad.left - pad.right);
+  const y = (v: number) => pad.top + (1 - Math.min(Math.max(v, 0), max) / max) * (H - pad.top - pad.bottom);
+  const line = points.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p.bitrateMbps).toFixed(1)}`).join('');
+  const area = `${line}L${x(points[points.length - 1].at).toFixed(1)},${y(0)}L${x(points[0].at).toFixed(1)},${y(0)}Z`;
+  const ticks = [0, 1 / 3, 2 / 3].map((f) => new Date(t0 + f * span).toISOString());
+  const last = points[points.length - 1];
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Megabits per second sent over the session">
+      {[0, 0.5, 1].map((f) => (
+        <text key={f} x={pad.left - 6} y={y(max * f) + 3} textAnchor="end" fontSize="10" fill="rgba(255,255,255,0.4)">
+          {Math.round(max * f)}
+        </text>
+      ))}
+      <text x={W - pad.right + 6} y={y(max) + 3} fontSize="10" fill="rgba(255,255,255,0.4)">
+        Mb/s
+      </text>
+      <line x1={pad.left} x2={W - pad.right} y1={H - pad.bottom} y2={H - pad.bottom} stroke="rgba(255,255,255,0.12)" />
+      {average !== null && (
+        <line x1={pad.left} x2={W - pad.right} y1={y(average)} y2={y(average)} stroke="rgba(255,255,255,0.3)" strokeDasharray="3 4" />
+      )}
+      <path d={area} fill="rgba(255,255,255,0.05)" />
+      <path d={line} fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="1.6" strokeLinejoin="round" />
+      <circle cx={x(last.at)} cy={y(last.bitrateMbps)} r="3" fill="white" />
+      {ticks.map((at) => (
+        <text key={at} x={x(at)} y={H - 6} textAnchor="middle" fontSize="10" fill="rgba(255,255,255,0.4)">
+          {timeOfDay(at)}
+        </text>
+      ))}
+      <text x={W - pad.right} y={H - 6} textAnchor="end" fontSize="10" fill="rgba(255,255,255,0.75)">
+        now {timeOfDay(last.at)}
+      </text>
+    </svg>
+  );
+}
+
+/** `125` / `8.4`, `–` when nothing was sent yet. */
+function formatMbps(value: number | null): string {
+  if (value === null) return '–';
+  return value >= 100 ? String(Math.round(value)) : value.toFixed(1);
+}
+
 function GraphModal({
   stream,
   demo,
@@ -848,8 +929,8 @@ function GraphModal({
   const query = useStreamGraph(demo ? null : stream.id);
   const shown = demo ? stream : (query.data?.stream ?? stream);
   const samples = useMemo(
-    () => (demo ? demo.data.demoSamples(demo.kind) : (query.data?.samples ?? [])),
-    [demo, query.data],
+    () => (demo ? demo.data.demoSamples(demo.kind, stream) : (query.data?.samples ?? [])),
+    [demo, query.data, stream],
   );
   const events = useMemo(
     () => (demo ? demo.data.demoEvents(demo.kind) : (query.data?.events ?? [])),
@@ -863,6 +944,8 @@ function GraphModal({
     [shown, samples, events, server],
   );
   const summary = graphSummary(samples);
+  const direct = sendsFileAsIs(shown);
+  const sent = sendSummary(samples);
   const [copied, copy] = useCopied();
   const lines = report.split('\n');
   const preview = lines.length > 12 ? [...lines.slice(0, 9), '…', lines[lines.length - 1]] : lines;
@@ -903,33 +986,59 @@ function GraphModal({
           </button>
         </div>
         <div className="space-y-4 px-5 py-4">
-          <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11.5px] text-white/55">
-            <span className="flex items-center gap-1.5">
-              <span className="h-[2px] w-3.5 bg-white/85" /> Buffer ahead
-              <span className="text-white/35">(left, seconds)</span>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="h-[2px] w-3.5" style={{ backgroundColor: ORANGE }} /> Preparation speed
-              <span className="text-white/35">(right, × playback)</span>
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-3.5 border-t border-dashed border-white/40" /> 1× = just in time
-            </span>
-          </div>
-          <Chart samples={samples} />
-          <div className="grid grid-cols-2 divide-white/[0.07] rounded-[12px] border border-white/[0.08] md:grid-cols-4 md:divide-x">
-            <Tile
-              label="Lowest buffer"
-              value={lowest === null ? '–' : duration(lowest)}
-              color={lowest !== null && lowest < 10 ? RED : undefined}
-            />
-            <Tile label="Time below 1×" value={summary.secondsBelowOne === 0 ? '0' : duration(summary.secondsBelowOne)} />
-            <Tile
-              label="Stops to buffer"
-              value={summary.stopsToBuffer === 0 ? '0 so far' : String(summary.stopsToBuffer)}
-            />
-            <Tile label="Points" value={summary.points.toLocaleString('en-US')} />
-          </div>
+          {direct ? (
+            <>
+              <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11.5px] text-white/55">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-[2px] w-3.5 bg-white/85" /> Sent
+                  <span className="text-white/35">(Mb/s, over 20 s)</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-3.5 border-t border-dashed border-white/40" /> Average
+                </span>
+                <span className="text-white/35">
+                  Direct play: {shown.client.app} reads the file and keeps its own buffer
+                </span>
+              </div>
+              <SendChart samples={samples} average={sent.averageMbps} />
+              <div className="grid grid-cols-2 divide-white/[0.07] rounded-[12px] border border-white/[0.08] md:grid-cols-4 md:divide-x">
+                <Tile label="Average sent" value={formatMbps(sent.averageMbps)} unit={sent.averageMbps === null ? undefined : 'Mb/s'} />
+                <Tile label="Peak" value={formatMbps(sent.peakMbps)} unit={sent.peakMbps === null ? undefined : 'Mb/s'} />
+                <Tile label="Lowest" value={formatMbps(sent.lowestMbps)} unit={sent.lowestMbps === null ? undefined : 'Mb/s'} />
+                <Tile label="Points" value={summary.points.toLocaleString('en-US')} />
+              </div>
+            </>
+          ) : (
+            <>
+            <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11.5px] text-white/55">
+              <span className="flex items-center gap-1.5">
+                <span className="h-[2px] w-3.5 bg-white/85" /> Buffer ahead
+                <span className="text-white/35">(left, seconds)</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-[2px] w-3.5" style={{ backgroundColor: ORANGE }} /> Preparation speed
+                <span className="text-white/35">(right, × playback)</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-3.5 border-t border-dashed border-white/40" /> 1× = just in time
+              </span>
+            </div>
+            <Chart samples={samples} />
+            <div className="grid grid-cols-2 divide-white/[0.07] rounded-[12px] border border-white/[0.08] md:grid-cols-4 md:divide-x">
+              <Tile
+                label="Lowest buffer"
+                value={lowest === null ? '–' : duration(lowest)}
+                color={summary.alarming ? RED : undefined}
+              />
+              <Tile label="Time below 1×" value={summary.secondsBelowOne === 0 ? '0' : duration(summary.secondsBelowOne)} />
+              <Tile
+                label="Stops to buffer"
+                value={summary.stopsToBuffer === 0 ? '0 so far' : String(summary.stopsToBuffer)}
+              />
+              <Tile label="Points" value={summary.points.toLocaleString('en-US')} />
+            </div>
+            </>
+          )}
           <div>
             <div className="text-[11.5px] text-white/50">
               What Copy puts on the clipboard{' '}
