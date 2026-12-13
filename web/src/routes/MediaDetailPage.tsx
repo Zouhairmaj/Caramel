@@ -11,9 +11,15 @@ import {
   Shuffle,
   X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useMediaItem, useRelatedMedia, useSetWatched, type WatchedTarget } from '@/api/queries';
+import {
+  useMediaItem,
+  useMediaTrailer,
+  useRelatedMedia,
+  useSetWatched,
+  type WatchedTarget,
+} from '@/api/queries';
 import { formatRemaining, formatRuntime, type Episode } from '@/api/types';
 import {
   DolbyAtmosLogo,
@@ -26,6 +32,7 @@ import { MediaArtwork } from '@/components/MediaArtwork';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
 import { TmdbRating } from '@/components/TmdbRating';
+import { TrailerModal } from '@/components/TrailerModal';
 import { WatchedBadge } from '@/components/WatchedBadge';
 import {
   getDirectorOrCreator,
@@ -56,6 +63,10 @@ export function MediaDetailPage() {
   const { data: media, isLoading } = useMediaItem(id);
   // Asked to the server: this page no longer needs the whole catalog to fill one row.
   const { data: related = [] } = useRelatedMedia(id, Boolean(media));
+  // `null` (no trailer, TMDB off or unreachable) hides the trailer button.
+  const { data: trailer } = useMediaTrailer(id, Boolean(media));
+  const [trailerOpen, setTrailerOpen] = useState(false);
+  const closeTrailer = useCallback(() => setTrailerOpen(false), []);
 
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
@@ -300,14 +311,17 @@ export function MediaDetailPage() {
                 </Link>
               )}
 
-              <button
-                type="button"
-                aria-label="Play trailer"
-                title="Trailer"
-                className="kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full text-white"
-              >
-                <Clapperboard className="h-[17px] w-[17px]" />
-              </button>
+              {trailer && (
+                <button
+                  type="button"
+                  aria-label="Play trailer"
+                  title="Trailer"
+                  onClick={() => setTrailerOpen(true)}
+                  className="kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full text-white"
+                >
+                  <Clapperboard className="h-[17px] w-[17px]" />
+                </button>
+              )}
 
               {/* More Actions (•••) Popover — exact Kite 3.1 / 3.2 Actions menu */}
               <div className="relative" onClick={(e) => e.stopPropagation()}>
@@ -744,6 +758,10 @@ export function MediaDetailPage() {
           </div>
         </section>
       </div>
+
+      {trailerOpen && trailer && (
+        <TrailerModal trailer={trailer} title={media.title} onClose={closeTrailer} />
+      )}
 
       {/* File Info Modal (Kite 3.7 File Info) */}
       {fileInfoOpen && (

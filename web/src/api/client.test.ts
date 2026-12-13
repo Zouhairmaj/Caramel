@@ -298,6 +298,19 @@ describe('caramelApi collections', () => {
     expect(await caramelApi.getRelatedMedia('m1', 3)).toEqual([]);
   });
 
+  it("asks the server for a title's trailer, null when it has none or cannot be reached", async () => {
+    const trailer = { youtubeKey: 'zSWdZVtXT7E', name: 'Official Trailer', language: 'en' };
+    mockServer({
+      'GET /api/v1/media/m1/trailer': () => json(200, trailer),
+      'GET /api/v1/media/m2/trailer': () => json(200, null),
+    });
+
+    expect(await caramelApi.getMediaTrailer('m1')).toEqual(trailer);
+    expect(await caramelApi.getMediaTrailer('m2')).toBeNull();
+    // No server (offline preview): no trailer, no error on the page.
+    expect(await caramelApi.getMediaTrailer('m3')).toBeNull();
+  });
+
   it('queries FTS5 /api/v1/search with encoded query and limit=50', async () => {
     const fetchMock = mockServer({
       'GET /api/v1/search?q=dune+part&limit=50': () => json(200, [{ id: 'm1', title: 'Dune' }]),

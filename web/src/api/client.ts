@@ -23,6 +23,7 @@ import type {
   StreamHeartbeat,
   StreamLogs,
   SubtitleCue,
+  Trailer,
   UpdateSettings,
   HardwareInfo,
   VideoCount,
@@ -656,6 +657,16 @@ export const caramelApi = {
       }
 
       return nextStatus;
+    }
+  },
+
+  /** The title's trailer; `null` when it has none or when the server is offline. */
+  async getMediaTrailer(mediaId: string): Promise<Trailer | null> {
+    try {
+      return await fetchJson<Trailer | null>(`/media/${encodeURIComponent(mediaId)}/trailer`);
+    } catch (err) {
+      if (isUnavailableError(err)) return null;
+      throw err;
     }
   },
 
