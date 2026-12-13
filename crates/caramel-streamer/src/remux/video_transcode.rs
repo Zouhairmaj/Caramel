@@ -305,8 +305,7 @@ impl VideoTranscoder {
             interlaced: first.field_order != FieldOrder::Progressive,
         };
         let try_hardware = hardware_encoder_available();
-        let (out_width, out_height) =
-            output_size(&source, box_height(target, source.height, try_hardware));
+        let (out_width, out_height) = expected_output_size(&source, target);
 
         let frame_duration_ns = track
             .default_duration_ns
@@ -356,7 +355,7 @@ impl VideoTranscoder {
                 let encoder = Encoder::new(encoder_config(
                     out_width, out_height, fps_num, fps_den, color,
                 ))
-                .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))?;
+                .map_err(setup_error)?;
                 (
                     EncoderBackend::Software,
                     encoder.avcc(),
@@ -782,6 +781,18 @@ fn deep_frame(
     Some(out)
 }
 
+/// The size a transcode of `source` comes out at on this machine: the hardware box when the
+/// video chip will encode it, the software one otherwise. For callers that must know it
+/// before opening the film (Jellyfin `PlaybackInfo`). Opens a test session on the chip the
+/// first time it is called.
+#[must_use]
+pub fn expected_output_size(source: &SourcePicture, target: VideoTranscodeTarget) -> (u32, u32) {
+    output_size(
+        source,
+        box_height(target, source.height, hardware_encoder_available()),
+    )
+}
+
 /// Output size: square pixels, inside a 16:9 box `max_height` tall, never larger than the
 /// source, even on both sides (4:2:0).
 #[must_use]
@@ -860,7 +871,19 @@ struct EncodedPicture {
     data: Vec<u8>,
 }
 
+fn setup_error(e: impl std::fmt::Display) -> CaramelError {
+    CaramelError::Internal(format!("H.264 encoder setup failed: {e}"))
+}
+
+fn encode_error(e: impl std::fmt::Display) -> CaramelError {
+    CaramelError::Internal(format!("H.264 encode failed: {e}"))
+}
+
 /// The encoder of one segment: software or the video chip.
+///
+/// The choice is made once, in [`VideoTranscoder::new`]: the init segment fixes the `avcC` and
+/// the picture size, so a chip that fails later fails its segment (the player asks again)
+/// instead of switching to software halfway through a film.
 enum SegmentEncoder {
     Software(Box<Encoder>),
     Hardware(caramel_hwcodec::H264Encoder),
@@ -879,7 +902,7 @@ impl SegmentEncoder {
             EncoderBackend::Software => {
                 Encoder::new(encoder_config(width, height, fps_num, fps_den, color))
                     .map(|e| Self::Software(Box::new(e)))
-                    .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))
+                    .map_err(setup_error)
             }
             EncoderBackend::Hardware => {
                 caramel_hwcodec::H264Encoder::new(caramel_hwcodec::EncoderConfig {
@@ -894,7 +917,7 @@ impl SegmentEncoder {
                     },
                 })
                 .map(Self::Hardware)
-                .map_err(|e| CaramelError::Internal(format!("H.264 encoder setup failed: {e}")))
+                .map_err(setup_error)
             }
         }
     }
@@ -904,7 +927,7 @@ impl SegmentEncoder {
             Self::Software(encoder) => encoder
                 .encode(&picture.yuv_frame(), index)
                 .map(|packets| packets.into_iter().map(from_craft).collect())
-                .map_err(|e| CaramelError::Internal(format!("H.264 encode failed: {e}"))),
+                .map_err(encode_error),
             Self::Hardware(encoder) => encoder
                 .encode(
                     caramel_hwcodec::Yuv420 {
@@ -915,7 +938,7 @@ impl SegmentEncoder {
                     index,
                 )
                 .map(|packets| packets.into_iter().map(from_hw).collect())
-                .map_err(|e| CaramelError::Internal(format!("H.264 encode failed: {e}"))),
+                .map_err(encode_error),
         }
     }
 
@@ -925,7 +948,7 @@ impl SegmentEncoder {
             Self::Hardware(encoder) => encoder
                 .flush()
                 .map(|packets| packets.into_iter().map(from_hw).collect())
-                .map_err(|e| CaramelError::Internal(format!("H.264 encode failed: {e}"))),
+                .map_err(encode_error),
         }
     }
 

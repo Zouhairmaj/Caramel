@@ -4,7 +4,7 @@
 //! calls [`output_callback`] on its own thread when a picture is done; the callback copies the
 //! length-prefixed NAL units out of the `CMSampleBuffer` into a shared queue that
 //! [`VtEncoder::encode`] and [`VtEncoder::flush`] drain.
-#![allow(
+#![expect(
     unsafe_code,
     reason = "FFI calls into VideoToolbox, CoreMedia and CoreVideo; every unsafe block has a SAFETY comment"
 )]
@@ -44,6 +44,9 @@ use crate::{EncoderConfig, HwError, Packet, Yuv420, avcc_record, check_planes};
 /// Average bits per pixel per frame of the output (about 2.2 Mb/s for 720p24, 5 Mb/s for
 /// 1080p24): close to what the software encoder's CRF 23 gives on film.
 const BITS_PER_PIXEL: f64 = 0.1;
+
+/// `kVTCouldNotFindVideoEncoderErr`: no hardware H.264 encoder on this machine.
+const NO_ENCODER: i32 = -12908;
 
 /// What the output callback shares with the encoder.
 #[derive(Default)]
@@ -102,10 +105,24 @@ impl VtEncoder {
                 NonNull::from(&mut raw),
             )
         };
-        let Some(raw) = NonNull::new(raw).filter(|_| status == 0) else {
-            // SAFETY: the session was not created, so nothing else holds this count.
+        let created = NonNull::new(raw);
+        if status != 0 || created.is_none() {
+            if let Some(raw) = created {
+                // SAFETY: a session returned despite the error is still ours ("Create" rule):
+                // closed before the refcon's count is taken back.
+                let session = unsafe { CFRetained::from_raw(raw) };
+                // SAFETY: the session is alive; nothing was encoded on it.
+                unsafe { session.invalidate() };
+            }
+            // SAFETY: no session uses `shared_ptr` any more, so this count is ours again.
             drop(unsafe { Arc::from_raw(shared_ptr) });
-            // -12902 kVTParameterErr, -12908 kVTCouldNotFindVideoEncoderErr…: no chip.
+            return Err(if status == NO_ENCODER || status == 0 {
+                HwError::Unsupported
+            } else {
+                HwError::Encoder(format!("VTCompressionSessionCreate returned {status}"))
+            });
+        }
+        let Some(raw) = created else {
             return Err(HwError::Unsupported);
         };
         // SAFETY: `create` returned a +1 reference ("Create" rule).
@@ -339,7 +356,9 @@ fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Called by VideoToolbox, on its own thread, for every finished picture.
+/// Called by VideoToolbox, on its own thread, for every finished picture. A panic (an
+/// allocation failure while copying) never unwinds into VideoToolbox: it becomes the error
+/// of the next `encode` or `flush`.
 unsafe extern "C-unwind" fn output_callback(
     refcon: *mut c_void,
     frame_refcon: *mut c_void,
@@ -350,6 +369,27 @@ unsafe extern "C-unwind" fn output_callback(
     // SAFETY: `refcon` is the `shared_ptr` given at creation, alive until the session is
     // invalidated (which waits for running callbacks).
     let shared = unsafe { &*refcon.cast_const().cast::<Mutex<Shared>>() };
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the caller's arguments, passed on unchanged.
+        unsafe { store_output(shared, frame_refcon, status, flags, sample) }
+    }));
+    if caught.is_err() {
+        lock(shared).error = Some("copying an encoded picture panicked".into());
+    }
+}
+
+/// Copies one finished picture into `shared` (the body of [`output_callback`]).
+///
+/// # Safety
+///
+/// `sample` is null or a valid `CMSampleBuffer` for the duration of the call.
+unsafe fn store_output(
+    shared: &Mutex<Shared>,
+    frame_refcon: *mut c_void,
+    status: i32,
+    flags: VTEncodeInfoFlags,
+    sample: *mut CMSampleBuffer,
+) {
     let mut shared = lock(shared);
     if status != 0 {
         shared.error = Some(format!("frame encode returned {status}"));
