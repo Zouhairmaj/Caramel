@@ -354,18 +354,12 @@ fn file_bitrate_mbps(file: &MediaFile) -> Option<f64> {
 
 /// `English · SRT · forced · Director's commentary`, or `Off`.
 fn subtitle_label(tracks: &[MediaTrack], shown: SubtitleShown) -> Option<String> {
-    let track = tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Subtitle)
-        .find(|t| match shown {
-            SubtitleShown::Off => false,
-            SubtitleShown::Index(index) => t.stream_index == index,
-            SubtitleShown::Track(id) => t.id == id,
-        });
-    if shown == SubtitleShown::Off {
-        return Some("Off".to_owned());
-    }
-    let track = track?;
+    let mut subtitles = tracks.iter().filter(|t| t.kind == TrackKind::Subtitle);
+    let track = match shown {
+        SubtitleShown::Off => return Some("Off".to_owned()),
+        SubtitleShown::Index(index) => subtitles.find(|t| t.stream_index == index),
+        SubtitleShown::Track(id) => subtitles.find(|t| t.id == id),
+    }?;
     let mut parts = Vec::new();
     if let Some(lang) = track.language.as_deref().filter(|l| !l.is_empty()) {
         parts.push(lang.to_owned());

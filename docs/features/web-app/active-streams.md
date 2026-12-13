@@ -30,6 +30,8 @@ One axum middleware in `crates/caramel-server/src/streams.rs` reads a note that 
 
 - `crates/caramel-server/src/streams.rs`
 - `crates/caramel-server/src/routes/streams.rs`
+- `crates/caramel-server/src/jellyfin/playback.rs` (playback reports: position, subtitle track)
+- `web/src/routes/PlayerPage.tsx` (web player heartbeat)
 - `web/src/components/ActiveStreamsPanel.tsx`
 - `web/src/lib/activeStreams.ts`
 - Entry points: `recent_preparations`

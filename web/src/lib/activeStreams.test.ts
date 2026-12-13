@@ -181,7 +181,7 @@ describe('graph', () => {
     expect(report.split('\n')[0]).toBe('Caramel stream report: Project Hail Mary');
     expect(report).toContain('Wholphin 1.1.2 (Android TV, detected), Local network');
     expect(report).toContain('time,buffer_ahead_s');
-    expect(report).toContain('Summary: Remux, audio converted to Opus, buffer 0 to 6 s, preparation 0.8× to 1.4×, 2 stops to buffer\ntime,');
+    expect(report).toContain('Summary: Remux, video sent as Dolby Vision 8.1, audio converted to Opus, buffer 0 to 6 s, preparation 0.8× to 1.4×, 2 stops to buffer\ntime,');
   });
 });
 

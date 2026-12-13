@@ -79,13 +79,16 @@ export interface DeliveryText {
   explanation: string;
 }
 
+/** `dolbyVision` of a direct play stream whose Dolby Vision 7 is rewritten as 8.1. */
+export const DV_P7_TO_81 = 'p7-to-8.1';
+
 export function deliveryText(stream: ActiveStream): DeliveryText {
   switch (stream.delivery.mode) {
     case 'direct':
       return {
         title: 'Direct play',
         explanation:
-          stream.delivery.dolbyVision === 'p7-to-8.1'
+          stream.delivery.dolbyVision === DV_P7_TO_81
             ? 'Sent directly, Dolby Vision 7 converted to 8.1 on the fly'
             : 'The file is sent as it is',
       };
@@ -106,7 +109,7 @@ export function videoLine(stream: ActiveStream): { label: string; value: string 
   const source = stream.source.video ?? 'Unknown video';
   const { videoConvertedTo, dolbyVision, mode } = stream.delivery;
   if (videoConvertedTo) return { label: 'converted', value: `${source} → ${videoConvertedTo}` };
-  if (dolbyVision === 'p7-to-8.1') return { label: 'copied', value: `${source} → 8.1` };
+  if (dolbyVision === DV_P7_TO_81) return { label: 'copied', value: `${source} → 8.1` };
   if (dolbyVision) return { label: 'copied', value: `${source} → ${dolbyVision}` };
   return { label: mode === 'direct' ? 'original' : 'copied', value: source };
 }
@@ -281,7 +284,8 @@ export function sendSummary(samples: StreamSample[]): SendSummary {
 function conversions(stream: ActiveStream): string[] {
   const { videoConvertedTo, audioConvertedTo, nightMode, dolbyVision, mode } = stream.delivery;
   const out: string[] = [];
-  if (mode === 'direct' && dolbyVision === 'p7-to-8.1') out.push('Dolby Vision 7 converted to 8.1 on the fly');
+  if (dolbyVision === DV_P7_TO_81) out.push('Dolby Vision 7 converted to 8.1 on the fly');
+  else if (dolbyVision && mode !== 'direct') out.push(`video sent as ${dolbyVision}`);
   if (videoConvertedTo) out.push(`video converted to ${videoConvertedTo}`);
   if (nightMode) out.push('audio converted to Night mode stereo');
   else if (audioConvertedTo) out.push(`audio converted to ${audioConvertedTo}`);
@@ -325,7 +329,8 @@ export function reportSummary(stream: ActiveStream, samples: StreamSample[]): st
     if (buffer) parts.push(`buffer ${buffer} s`);
     if (speed) parts.push(`preparation ${speed}`);
     const stops = graphSummary(samples).stopsToBuffer;
-    parts.push(stops === 0 ? 'no stops to buffer' : `${stops} stop${stops === 1 ? '' : 's'} to buffer`);
+    if (samples.length === 0) parts.push('no points yet');
+    else parts.push(stops === 0 ? 'no stops to buffer' : `${stops} stop${stops === 1 ? '' : 's'} to buffer`);
   }
   return `Summary: ${parts.join(', ')}`;
 }

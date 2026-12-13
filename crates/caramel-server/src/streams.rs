@@ -484,6 +484,7 @@ pub enum EventLevel {
 /// The subtitle track a player says it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubtitleShown {
+    /// No subtitles on screen.
     Off,
     /// The track's `stream_index` (Jellyfin apps: `SubtitleStreamIndex`).
     Index(i32),
