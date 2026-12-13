@@ -25,7 +25,7 @@ const faq = [
   {
     question: "Does Caramel do hardware transcoding or HDR to SDR tone mapping?",
     answer:
-      "HDR to SDR, yes: when the web app needs a film converted, HDR10, HDR10+, HLG and Dolby Vision 7 and 8 come out in SDR with their colours kept. Hardware transcoding, not yet: conversion is done in software, up to 720p on a Mac or PC and 480p on an ARM NAS.",
+      "HDR to SDR, yes: when the web app needs a film converted, HDR10, HDR10+, HLG and Dolby Vision 7 and 8 come out in SDR with their colours kept. Hardware transcoding, on a Mac: the video chip encodes the converted video, so films up to 1080p stay in 1080p. On a PC or NAS it is still done in software, up to 720p on a PC and 480p on an ARM NAS. NVIDIA, Intel and AMD chips come later.",
   },
 ];
 

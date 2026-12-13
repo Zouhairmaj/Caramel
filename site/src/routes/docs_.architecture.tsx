@@ -10,7 +10,8 @@ import { seo } from "../lib/seo";
 // lib.rs (/api/v1); jellyfin/mod.rs (JELLYFIN_COMPAT_VERSION 12.4.0);
 // auth.rs (HMAC-SHA256); caramel-db (WAL, FTS5, Argon2id); scanner.rs (jwalk +
 // rayon, size and date); prewake.rs; playback.rs and routes/hls.rs (H.264
-// fallback, 720p or 480p on ARM and NAS). PlaybackMode::HardwareTranscode exists
+// fallback, 720p or 480p on ARM and NAS; 1080p on a Mac, whose video chip encodes
+// through caramel-hwcodec, CAR-171). PlaybackMode::HardwareTranscode exists
 // in caramel-streamer but nothing uses it: not described here.
 // Background work: caramel-core load_guard.rs (CAR-224): MemAvailable and swap
 // rate on Linux only, 64 MB reserve, waits at most 60 s, pauses while a film
@@ -172,7 +173,7 @@ function ArchitecturePage() {
           8.1, when the player asks for it.
         </Step>
         <Step n={3} title="Converted (web app only)">
-          The browser can't decode the video at all, like an MPEG-2 DVD. Caramel converts it to H.264 in Rust, up to 720p, or 480p on a NAS. An HDR film comes out in SDR, with its colours kept.
+          The browser can't decode the video at all, like an MPEG-2 DVD. Caramel converts it to H.264 in Rust, up to 720p, or 480p on a NAS. On a Mac the video chip does the encoding, and films up to 1080p stay in 1080p. An HDR film comes out in SDR, with its colours kept.
         </Step>
       </Steps>
       <P>

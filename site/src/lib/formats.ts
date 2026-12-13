@@ -56,7 +56,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
     ],
     box: {
       title: "Limits of video conversion",
-      text: "Up to 720p on a Mac or PC and 480p on an ARM NAS. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR, with their colours kept.",
+      text: "Up to 720p on a PC and 480p on an ARM NAS. On a Mac, the video chip encodes: films up to 1080p stay in 1080p, 4K films come out in 720p. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR, with their colours kept.",
     },
   },
   {

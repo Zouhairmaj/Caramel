@@ -840,6 +840,13 @@ impl HlsSession {
         self.video_transcoder.is_some()
     }
 
+    /// The H.264 encoder of a video transcode (`software`, `VideoToolbox`), `None` when the
+    /// video is copied as it is.
+    #[must_use]
+    pub fn video_encoder(&self) -> Option<&'static str> {
+        self.video_transcoder.as_ref().map(|t| t.backend().name())
+    }
+
     /// Returns `true` when this session converts its selected audio track on the fly.
     #[must_use]
     pub fn converts_audio_to_opus(&self) -> bool {
