@@ -52,7 +52,8 @@ fn is_youtube_key(key: &str) -> bool {
 /// The trailer to show for `language` (`fr-FR`, `en`…), or `None` when TMDB lists no
 /// YouTube trailer or teaser.
 ///
-/// Order: the metadata language, then English, then any other; a trailer before a teaser;
+/// Order: the metadata language, then English, then a video with no language (TMDB is asked
+/// for these three only); a trailer before a teaser;
 /// an official video before a fan upload; the sharper one; and TMDB's own order last.
 pub(crate) fn pick_trailer(videos: Vec<RawVideo>, language: &str) -> Option<TmdbTrailer> {
     let wanted = language

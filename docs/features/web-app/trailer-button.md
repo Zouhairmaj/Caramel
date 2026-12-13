@@ -24,7 +24,7 @@ Film and series pages show a trailer button (clapperboard icon) when TMDB lists 
 
 ## How it works
 
-`GET /api/v1/media/{id}/trailer` asks TMDB's `/movie/{id}/videos` or `/tv/{id}/videos` the first time a title page asks for it (not during the scan, so no database change and no rescan). It keeps YouTube trailers and teasers only and picks, in order: the metadata language, then English, then any other; a trailer before a teaser; an official video before a fan upload; the sharper one. The key is checked to hold only YouTube id characters. Answers are kept in memory for a day (10 minutes after a TMDB error), at most 2,048 titles. The web app plays the video from `youtube-nocookie.com`, loaded only when the button is pressed.
+`GET /api/v1/media/{id}/trailer` asks TMDB's `/movie/{id}/videos` or `/tv/{id}/videos` the first time a title page asks for it (when the page opens, not during the scan, so no database change and no rescan; the YouTube player itself loads only on a click). It keeps YouTube trailers and teasers only and picks, in order: the metadata language, then English, then a video with no language set; a trailer before a teaser; an official video before a fan upload; the sharper one. The key is checked to hold only YouTube id characters. Answers are kept in memory for a day (10 minutes after a TMDB error), at most 2,048 titles. The web app plays the video from `youtube-nocookie.com`, loaded only when the button is pressed.
 
 ## Where in the code
 
@@ -43,6 +43,7 @@ Not compared yet.
 ## Limits
 
 - Needs TMDB (on by default) and Internet access from the viewer's browser to YouTube: the video is not on your server.
+- Series pages get the series' trailer; episodes and seasons have none.
 - Trailer files kept next to the film (`Movie-trailer.mkv`, a `Trailers/` folder) are still skipped by the scanner and not offered.
 - Jellyfin apps (Infuse, Swiftfin…) do not get the trailer yet: the Jellyfin API still answers `RemoteTrailers: []`.
 

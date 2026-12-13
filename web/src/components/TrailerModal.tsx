@@ -1,7 +1,8 @@
 import { X } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import type { Trailer } from '@/api/types';
 import { trailerEmbedUrl } from '@/lib/trailer';
+import { useDialogFocus } from '@/lib/useDialogFocus';
 
 interface TrailerModalProps {
   trailer: Trailer;
@@ -15,23 +16,9 @@ interface TrailerModalProps {
  * only now, when the viewer asked for the trailer; closing the window stops the video.
  */
 export function TrailerModal({ trailer, title, onClose }: TrailerModalProps) {
-  const closeRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('keydown', onKey, true);
-      previous?.focus?.();
-    };
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // Escape closes, Tab stays inside (close button and player), focus goes back to the button.
+  useDialogFocus(dialogRef, onClose);
 
   return (
     <div
@@ -39,6 +26,7 @@ export function TrailerModal({ trailer, title, onClose }: TrailerModalProps) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={`${title} trailer`}
@@ -50,7 +38,7 @@ export function TrailerModal({ trailer, title, onClose }: TrailerModalProps) {
             {trailer.name || 'Trailer'}
           </p>
           <button
-            ref={closeRef}
+            data-autofocus
             type="button"
             aria-label="Close trailer"
             onClick={onClose}

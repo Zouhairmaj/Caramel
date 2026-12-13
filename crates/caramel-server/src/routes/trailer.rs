@@ -27,9 +27,9 @@ use crate::state::AppState;
 
 /// A found trailer (or the lack of one) is asked again after a day: TMDB adds trailers
 /// before a release.
-const FOUND_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+const FOUND_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// After a TMDB error, the title is asked again after this long, not on every page view.
-const FAILED_FOR: Duration = Duration::from_secs(10 * 60);
+const FAILED_TTL: Duration = Duration::from_secs(10 * 60);
 /// Bound on remembered titles; the oldest answers are dropped first.
 const CACHE_MAX: usize = 2048;
 
@@ -156,12 +156,12 @@ pub async fn get_media_trailer(
     let answer = match client.get_trailer(tmdb_id, tv).await {
         Ok(found) => {
             let found = found.map(TrailerDto::from);
-            remember(key, found.clone(), FOUND_FOR);
+            remember(key, found.clone(), FOUND_TTL);
             found
         }
         Err(err) => {
             warn!(tmdb_id, tv, error = %err, "failed to look up the trailer on TMDB");
-            remember(key, None, FAILED_FOR);
+            remember(key, None, FAILED_TTL);
             None
         }
     };
