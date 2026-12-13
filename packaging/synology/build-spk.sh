@@ -223,10 +223,15 @@ start_daemon() {
   export CARAMEL_LOG_LEVEL="info"
   export CARAMEL_LOG_FILE="${LOG_FILE}"
   export CARAMEL_LOG_MAX_SIZE_MB="10"
-  # The video chip stays off unless this file turns it on (experimental, see the docs).
+  # The video chip stays off unless caramel.env or Settings > Playback turns it on
+  # (experimental, see the docs).
   HW="$(sed -n 's/^CARAMEL_TRANSCODE_HW=\([01]\)[[:space:]]*$/\1/p' "${ENV_FILE}" 2>/dev/null | tail -n 1)"
   if [ -n "${HW}" ]; then
     export CARAMEL_TRANSCODE_HW="${HW}"
+  elif [ -f "${VAR_DIR}/.video_chip_on" ] && [ ! -f "${VAR_DIR}/.video_chip_off" ]; then
+    # Turned on in Settings > Playback: start the build that loads the chip drivers. Caramel
+    # reads the same file itself, so the variable stays unset and Settings keeps the switch.
+    HW="1"
   fi
   if use_chip_build; then
     # The library paths go to Caramel only, not to the tools this script runs.

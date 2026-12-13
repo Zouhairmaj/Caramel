@@ -1571,6 +1571,10 @@ fn reported(user: &User, body: &Value, ended: bool) -> Response {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 buffered_ahead_secs: None,
+                subtitle: body_field(body, "SubtitleStreamIndex")
+                    .and_then(Value::as_i64)
+                    .and_then(|n| i32::try_from(n).ok())
+                    .map(crate::streams::SubtitleShown::from_jellyfin_index),
                 ended,
             });
     }

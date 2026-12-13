@@ -81,12 +81,14 @@ function AccountsPage() {
       <P>
         <B>Settings › Active Streams</B> (admins only) lists every film playing right now, in the web app or in a Jellyfin app, refreshed every 2
         seconds. Each one shows who watches, on which device and player, over which network, how it is sent (<B>Direct play</B>, <B>Remux</B> or{" "}
-        <B>Conversion</B>, with any converted audio or video), and whether the server keeps up: the seconds of film ready ahead and the
-        preparation speed, which must stay above 1×.
+        <B>Conversion</B>, with any converted audio or video), the subtitle track shown when the player says it, and whether the server
+        keeps up: the seconds of film ready ahead and the preparation speed, which must stay above 1×. In <B>Direct play</B>, where the
+        player keeps its own buffer, it shows the film&apos;s average bitrate, what is sent now and how much was sent so far.
       </P>
       <P>
         <B>Logs</B> shows what happened to that stream only (segments prepared, asked again, buffer running low…). <B>Graph</B> draws the whole
-        session, and its <B>Copy</B> button copies the numbers as plain text, ready to paste into a spreadsheet or an AI chat. <B>Stop</B> ends
+        session: the buffer and the preparation speed when Caramel prepares the film, or the megabits per second sent in{" "}
+        <B>Direct play</B>, where the player reads the file and keeps its own buffer. Its <B>Copy</B> button copies the numbers as plain text, ready to paste into a spreadsheet or an AI chat. <B>Stop</B> ends
         the stream for 10 minutes, with an optional message.
       </P>
       <Callout title="What Caramel cannot know">

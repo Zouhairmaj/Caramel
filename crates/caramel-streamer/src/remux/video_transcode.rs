@@ -238,9 +238,10 @@ impl EncoderBackend {
     }
 }
 
-/// What `CARAMEL_TRANSCODE_HW` asks for.
+/// Whether video conversions may use the video chip: `CARAMEL_TRANSCODE_HW`, else the
+/// switch in Settings ([`set_video_chip_preference`]), else the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HardwareSetting {
+pub enum HardwareSetting {
     /// `0`, `off`, `false`, `no`: always the software encoder.
     Off,
     /// `1`, `on`, `true`, `yes`: the video chip whenever an encoder opens on it, including
@@ -251,30 +252,72 @@ enum HardwareSetting {
     Auto,
 }
 
-fn hardware_setting(value: Option<&str>) -> HardwareSetting {
-    let Some(value) = value.map(str::trim) else {
-        return HardwareSetting::Auto;
-    };
+fn hardware_setting(value: Option<&str>) -> Option<HardwareSetting> {
+    let value = value?.trim();
     let is = |words: &[&str]| words.iter().any(|w| value.eq_ignore_ascii_case(w));
     if is(&["0", "off", "false", "no"]) {
-        HardwareSetting::Off
+        Some(HardwareSetting::Off)
     } else if is(&["1", "on", "true", "yes"]) {
-        HardwareSetting::On
+        Some(HardwareSetting::On)
     } else {
-        HardwareSetting::Auto
+        None
     }
 }
 
-fn hardware_setting_now() -> HardwareSetting {
-    hardware_setting(std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref())
+/// The switch of Settings: 0 = not set (default), 1 = off, 2 = on.
+static PREFERENCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Records the Settings switch of the video chip: `Some(true)` on, `Some(false)` off, `None`
+/// the default. `CARAMEL_TRANSCODE_HW`, when set, still wins. Applies from the next video
+/// conversion on.
+pub fn set_video_chip_preference(preference: Option<bool>) {
+    let raw = match preference {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    PREFERENCE.store(raw, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// `true` when transcodes use the video chip: allowed by `CARAMEL_TRANSCODE_HW`, and an
-/// encoder opens on this machine (checked once, on the first transcode, not at start-up).
+fn preference_setting() -> HardwareSetting {
+    match PREFERENCE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => HardwareSetting::Off,
+        2 => HardwareSetting::On,
+        _ => HardwareSetting::Auto,
+    }
+}
+
+/// `true` when `CARAMEL_TRANSCODE_HW` holds a value Caramel understands: Settings cannot
+/// change the video chip then.
+#[must_use]
+pub fn video_chip_set_by_environment() -> bool {
+    hardware_setting(std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref()).is_some()
+}
+
+fn resolve_setting(environment: Option<&str>, preference: HardwareSetting) -> HardwareSetting {
+    hardware_setting(environment).unwrap_or(preference)
+}
+
+/// What decides the video chip right now: `CARAMEL_TRANSCODE_HW`, else Settings.
+#[must_use]
+pub fn hardware_setting_now() -> HardwareSetting {
+    resolve_setting(
+        std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref(),
+        preference_setting(),
+    )
+}
+
+/// `true` when this build has at least one way to reach a video chip.
+#[must_use]
+pub fn video_chip_compiled() -> bool {
+    !caramel_hwcodec::candidates().is_empty()
+}
+
+/// `true` when transcodes use the video chip: allowed by [`hardware_setting_now`], and an
+/// encoder opens on this machine (looked for once, on the first need, not at start-up).
 #[must_use]
 pub fn hardware_encoder_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| match hardware_setting_now() {
+    match hardware_setting_now() {
         HardwareSetting::Off => false,
         HardwareSetting::On => caramel_hwcodec::h264_available(),
         // Without a proven backend in this build, the drivers are not even loaded.
@@ -282,34 +325,31 @@ pub fn hardware_encoder_available() -> bool {
             caramel_hwcodec::candidates().iter().any(|b| b.proven())
                 && caramel_hwcodec::backend().is_some_and(caramel_hwcodec::Backend::proven)
         }
+    }
+}
+
+/// For the log, when the video chip is turned on by hand (`CARAMEL_TRANSCODE_HW=1` or the
+/// Settings switch): which backend video transcodes use, or why each one tried did not open.
+/// `None` when the setting is not on. Looks for the chip like [`hardware_encoder_available`]
+/// does; read again on each call, since the switch can change while Caramel runs.
+#[must_use]
+pub fn hardware_notice() -> Option<String> {
+    (hardware_setting_now() == HardwareSetting::On).then(|| {
+        let report = video_chip_report();
+        hardware_notice_text(report.backend, &report.failures)
     })
 }
 
-/// For the log, when `CARAMEL_TRANSCODE_HW` turns the video chip on by hand: which backend
-/// video transcodes use, or why each one tried did not open. `None` when the setting is not
-/// on. Looks for the chip like [`hardware_encoder_available`] does.
-#[must_use]
-pub fn hardware_notice() -> Option<&'static str> {
-    static NOTICE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NOTICE
-        .get_or_init(|| {
-            (hardware_setting_now() == HardwareSetting::On).then(|| {
-                let report = video_chip_report();
-                hardware_notice_text(report.backend, &report.failures)
-            })
-        })
-        .as_deref()
-}
-
-/// What looking for a video chip finds on this machine, whatever `CARAMEL_TRANSCODE_HW` says
-/// (`caramel --video-chip`).
+/// What looking for a video chip finds on this machine, whatever `CARAMEL_TRANSCODE_HW` or
+/// Settings say (`caramel --video-chip`, Settings > Playback).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoChipReport {
     /// The backend an encoder opened on (`VideoToolbox`, `NVENC`, `VA-API`, `Media Foundation`).
     pub backend: Option<&'static str>,
-    /// That backend is used without asking; the others wait for `CARAMEL_TRANSCODE_HW=1`.
+    /// That backend is used without asking; the others wait to be turned on (Settings or
+    /// `CARAMEL_TRANSCODE_HW=1`).
     pub on_by_default: bool,
-    /// Video transcodes use that backend with the current `CARAMEL_TRANSCODE_HW`.
+    /// Video transcodes use that backend with the current setting.
     pub in_use: bool,
     /// `backend: reason` for each backend that did not open.
     pub failures: Vec<String>,
@@ -399,8 +439,10 @@ impl VideoTranscoder {
                 .unwrap_or((1, 1)),
             interlaced: first.field_order != FieldOrder::Progressive,
         };
+        // Read once: the Settings switch may change while this film opens.
         let try_hardware = hardware_encoder_available();
-        let (out_width, out_height) = expected_output_size(&source, target);
+        let (out_width, out_height) =
+            output_size(&source, box_height(target, source.height, try_hardware));
 
         let frame_duration_ns = track
             .default_duration_ns
@@ -518,8 +560,37 @@ impl VideoTranscoder {
     ///
     /// `cancel` is read before every packet: once set (the request was dropped), the work
     /// stops with an error instead of converting a segment nobody will read.
+    ///
+    /// When the video chip fails (it stopped answering, or is gone), the segment is written
+    /// again by the software encoder at the same size: its own SPS and PPS go in-band, so the
+    /// player keeps going (`CAR-323`). Once the chip has left a call unanswered, later
+    /// segments skip it at once (`caramel_hwcodec` remembers it until Caramel restarts).
     pub fn transcode_segment(
         &self,
+        packets: &[MkvFrame],
+        start_ns: u64,
+        end_ns: u64,
+        cancel: &AtomicBool,
+    ) -> CaramelResult<Vec<MkvFrame>> {
+        match self.transcode_segment_with(self.backend, packets, start_ns, end_ns, cancel) {
+            Err(error)
+                if self.backend == EncoderBackend::Hardware && is_video_chip_error(&error) =>
+            {
+                self.transcode_segment_with(
+                    EncoderBackend::Software,
+                    packets,
+                    start_ns,
+                    end_ns,
+                    cancel,
+                )
+            }
+            result => result,
+        }
+    }
+
+    fn transcode_segment_with(
+        &self,
+        backend: EncoderBackend,
         packets: &[MkvFrame],
         start_ns: u64,
         end_ns: u64,
@@ -538,7 +609,7 @@ impl VideoTranscoder {
             .map_or(0, |i| i + 1);
         let mut decoder = SourceDecoder::new(&self.params, self.deep_h264)?;
         let mut encoder = SegmentEncoder::open(
-            self.backend,
+            backend,
             self.out_width,
             self.out_height,
             self.fps_num,
@@ -876,18 +947,6 @@ fn deep_frame(
     Some(out)
 }
 
-/// The size a transcode of `source` comes out at on this machine: the hardware box when the
-/// video chip will encode it, the software one otherwise. For callers that must know it
-/// before opening the film (Jellyfin `PlaybackInfo`). Opens a test session on the chip the
-/// first time it is called.
-#[must_use]
-pub fn expected_output_size(source: &SourcePicture, target: VideoTranscodeTarget) -> (u32, u32) {
-    output_size(
-        source,
-        box_height(target, source.height, hardware_encoder_available()),
-    )
-}
-
 /// Output size: square pixels, inside a 16:9 box `max_height` tall, never larger than the
 /// source, even on both sides (4:2:0).
 #[must_use]
@@ -974,11 +1033,25 @@ fn encode_error(e: impl std::fmt::Display) -> CaramelError {
     CaramelError::Internal(format!("H.264 encode failed: {e}"))
 }
 
+/// Start of the message of every error that comes from the video chip: what
+/// [`is_video_chip_error`] looks for to send a segment to software (the test
+/// `only_errors_of_the_video_chip_send_a_segment_to_software` keeps the two together).
+const VIDEO_CHIP_FAILED: &str = "video chip H.264 encoder failed";
+
+fn video_chip_error(e: &caramel_hwcodec::HwError) -> CaramelError {
+    CaramelError::Internal(format!("{VIDEO_CHIP_FAILED}: {e}"))
+}
+
+/// An error of the video chip (open, encode or flush): the software encoder can do the work.
+fn is_video_chip_error(error: &CaramelError) -> bool {
+    matches!(error, CaramelError::Internal(why) if why.starts_with(VIDEO_CHIP_FAILED))
+}
+
 /// The encoder of one segment: software or the video chip.
 ///
 /// The choice is made once, in [`VideoTranscoder::new`]: the init segment fixes the `avcC` and
-/// the picture size, so a chip that fails later fails its segment (the player asks again)
-/// instead of switching to software halfway through a film.
+/// the picture size. A segment whose chip fails later is written again in software at that
+/// same size, its own SPS and PPS in-band ([`VideoTranscoder::transcode_segment`]).
 enum SegmentEncoder {
     Software(Box<Encoder>),
     Hardware(caramel_hwcodec::H264Encoder),
@@ -1012,7 +1085,7 @@ impl SegmentEncoder {
                     },
                 })
                 .map(Self::Hardware)
-                .map_err(setup_error)
+                .map_err(|e| video_chip_error(&e))
             }
         }
     }
@@ -1033,7 +1106,7 @@ impl SegmentEncoder {
                     index,
                 )
                 .map(|packets| packets.into_iter().map(from_hw).collect())
-                .map_err(encode_error),
+                .map_err(|e| video_chip_error(&e)),
         }
     }
 
@@ -1043,7 +1116,7 @@ impl SegmentEncoder {
             Self::Hardware(encoder) => encoder
                 .flush()
                 .map(|packets| packets.into_iter().map(from_hw).collect())
-                .map_err(encode_error),
+                .map_err(|e| video_chip_error(&e)),
         }
     }
 
@@ -1446,16 +1519,51 @@ mod tests {
 
     #[test]
     fn the_video_chip_can_be_turned_off_and_on() {
-        assert_eq!(hardware_setting(None), HardwareSetting::Auto);
-        assert_eq!(hardware_setting(Some("auto")), HardwareSetting::Auto);
-        assert_eq!(hardware_setting(Some("")), HardwareSetting::Auto);
+        assert_eq!(hardware_setting(None), None);
+        assert_eq!(hardware_setting(Some("auto")), None);
+        assert_eq!(hardware_setting(Some("")), None);
         for off in ["0", "off", "OFF", " false ", "no"] {
-            assert_eq!(hardware_setting(Some(off)), HardwareSetting::Off, "{off}");
+            assert_eq!(
+                hardware_setting(Some(off)),
+                Some(HardwareSetting::Off),
+                "{off}"
+            );
         }
         for on in ["1", "on", "ON", " true ", "yes"] {
-            assert_eq!(hardware_setting(Some(on)), HardwareSetting::On, "{on}");
+            assert_eq!(
+                hardware_setting(Some(on)),
+                Some(HardwareSetting::On),
+                "{on}"
+            );
         }
         assert_eq!(EncoderBackend::Software.name(), "software");
+    }
+
+    #[test]
+    fn the_environment_wins_over_settings() {
+        // Nothing set anywhere: the default.
+        assert_eq!(
+            resolve_setting(None, HardwareSetting::Auto),
+            HardwareSetting::Auto
+        );
+        // Settings alone decide when the variable is absent or not understood.
+        assert_eq!(
+            resolve_setting(None, HardwareSetting::On),
+            HardwareSetting::On
+        );
+        assert_eq!(
+            resolve_setting(Some("auto"), HardwareSetting::Off),
+            HardwareSetting::Off
+        );
+        // The variable wins over Settings either way.
+        assert_eq!(
+            resolve_setting(Some("0"), HardwareSetting::On),
+            HardwareSetting::Off
+        );
+        assert_eq!(
+            resolve_setting(Some("1"), HardwareSetting::Off),
+            HardwareSetting::On
+        );
     }
 
     #[test]
@@ -1471,6 +1579,91 @@ mod tests {
             hardware_notice_text(Some("VideoToolbox"), &[]),
             "video transcodes use the video chip (VideoToolbox)"
         );
+    }
+
+    /// Ten pictures of a 64×48 H.264 film (a moving gradient), as an MKV track and its packets.
+    fn small_h264_film() -> (MkvTrack, Vec<MkvFrame>) {
+        let (w, h) = (64_u32, 48_u32);
+        let mut encoder = Encoder::new(encoder_config(w, h, 25, 1, BT709)).unwrap();
+        let mut packets = Vec::new();
+        for i in 0..10_usize {
+            let y: Vec<u8> = (0..(w * h) as usize)
+                .map(|p| ((p % 64 + p / 64 + i * 6) % 200 + 16) as u8)
+                .collect();
+            let c = vec![128_u8; (w as usize / 2) * (h as usize / 2)];
+            let frame = YuvFrame {
+                y: &y,
+                u: &c,
+                v: &c,
+                y_stride: w as usize,
+                uv_stride: w as usize / 2,
+            };
+            packets.extend(encoder.encode(&frame, i as i64).unwrap());
+        }
+        packets.extend(encoder.flush());
+        let frames = packets
+            .into_iter()
+            .map(|p| MkvFrame {
+                track_number: 1,
+                kind: TrackKind::Video,
+                pts_ns: u64::try_from(p.pts).unwrap() * 40_000_000,
+                duration_ns: Some(40_000_000),
+                is_keyframe: p.keyframe,
+                data: p.data,
+            })
+            .collect();
+        let track = MkvTrack {
+            track_number: 1,
+            kind: TrackKind::Video,
+            codec: MkvCodec::H264,
+            codec_id: "V_MPEG4/ISO/AVC".into(),
+            codec_private: encoder.avcc(),
+            default_duration_ns: Some(40_000_000),
+            is_default: true,
+            language: None,
+            name: None,
+            width: Some(w),
+            height: Some(h),
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            header_strip_bytes: Vec::new(),
+            zlib_compressed: false,
+            dv_config: None,
+            codec_delay_ns: 0,
+        };
+        (track, frames)
+    }
+
+    /// A film whose transcode picked the video chip, which then stopped working (it hangs:
+    /// `CAR-323`; here, it is simply missing): its segments are still written, in software.
+    #[test]
+    fn a_segment_falls_back_to_software_when_the_video_chip_fails() {
+        let (track, frames) = small_h264_film();
+        let target = VideoTranscodeTarget {
+            max_height: 720,
+            hardware_max_height: Some(1080),
+        };
+        let mut transcoder = VideoTranscoder::new(&track, &frames, target).unwrap();
+        transcoder.backend = EncoderBackend::Hardware;
+        let cancel = AtomicBool::new(false);
+        let out = transcoder
+            .transcode_segment(&frames, 0, 400_000_000, &cancel)
+            .unwrap();
+        assert_eq!(out.len(), 10);
+        assert!(out[0].is_keyframe);
+        let pts: Vec<u64> = out.iter().map(|f| f.pts_ns).collect();
+        assert_eq!(pts, (0..10).map(|i| i * 40_000_000).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn only_errors_of_the_video_chip_send_a_segment_to_software() {
+        let stuck = caramel_hwcodec::HwError::NoAnswer(std::time::Duration::from_secs(15));
+        assert!(is_video_chip_error(&video_chip_error(&stuck)));
+        assert!(!is_video_chip_error(&encode_error("bad picture")));
+        assert!(!is_video_chip_error(&CaramelError::Internal(
+            CANCELLED.into()
+        )));
     }
 
     #[test]

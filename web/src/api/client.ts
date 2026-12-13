@@ -24,6 +24,7 @@ import type {
   StreamLogs,
   SubtitleCue,
   UpdateSettings,
+  HardwareInfo,
   VideoCount,
 } from './types';
 
@@ -863,6 +864,17 @@ export const caramelApi = {
     return await fetchJson<MetadataSettings>('/settings/metadata', {
       method: 'PUT',
       body: JSON.stringify({ onlineSkipTimes: enabled }),
+    });
+  },
+
+  async getHardware(): Promise<HardwareInfo> {
+    return await fetchJson<HardwareInfo>('/settings/hardware');
+  },
+
+  async setVideoChipEnabled(enabled: boolean): Promise<HardwareInfo> {
+    return await fetchJson<HardwareInfo>('/settings/hardware', {
+      method: 'PUT',
+      body: JSON.stringify({ videoChipEnabled: enabled }),
     });
   },
 

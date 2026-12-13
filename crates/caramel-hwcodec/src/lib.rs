@@ -20,6 +20,8 @@
 
 use std::fmt;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[cfg(any(caramel_pc_gpu, target_os = "windows"))]
 mod annexb;
@@ -33,6 +35,8 @@ mod sps;
 mod vaapi;
 #[cfg(target_os = "macos")]
 mod videotoolbox;
+#[cfg(any(target_os = "macos", test))]
+mod watchdog;
 
 /// A way to reach a video chip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +144,8 @@ pub enum HwError {
     InvalidConfig(String),
     /// The system encoder returned an error.
     Encoder(String),
+    /// The video chip did not answer one call within this time: taken for stuck.
+    NoAnswer(Duration),
 }
 
 impl fmt::Display for HwError {
@@ -148,6 +154,11 @@ impl fmt::Display for HwError {
             Self::Unsupported => f.write_str("no hardware video encoder on this machine"),
             Self::InvalidConfig(why) => write!(f, "hardware encoder configuration refused: {why}"),
             Self::Encoder(why) => write!(f, "hardware encoder failed: {why}"),
+            Self::NoAnswer(limit) => write!(
+                f,
+                "the video chip gave no answer in {} s",
+                limit.as_secs_f64()
+            ),
         }
     }
 }
@@ -228,10 +239,43 @@ pub fn detection_failures() -> &'static [(Backend, String)] {
     &detection().failures
 }
 
+/// Remembers, for the life of the process, that the video chip once left a call unanswered
+/// ([`HwError::NoAnswer`]). A stuck chip rarely comes back by itself, and each new encoder
+/// would wait for it again before its transcode falls back to software.
+struct StuckChip(AtomicBool);
+
+impl StuckChip {
+    const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    /// Passes `result` on, remembering a call without answer.
+    fn note<T>(&self, result: Result<T, HwError>) -> Result<T, HwError> {
+        if matches!(result, Err(HwError::NoAnswer(_))) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    /// Fails once the chip has left a call unanswered.
+    fn check(&self) -> Result<(), HwError> {
+        if self.0.load(Ordering::Relaxed) {
+            Err(HwError::Encoder(
+                "the video chip stopped answering earlier; restart Caramel to try it again".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The video chip of this process (see [`StuckChip`]).
+static STUCK_CHIP: StuckChip = StuckChip::new();
+
 /// The encoder of one backend. Empty on a build without any backend.
 enum Inner {
     #[cfg(target_os = "macos")]
-    VideoToolbox(videotoolbox::VtEncoder),
+    VideoToolbox(watchdog::Watched),
     #[cfg(caramel_pc_gpu)]
     Nvenc(Box<nvenc::NvencEncoder>),
     #[cfg(caramel_pc_gpu)]
@@ -242,12 +286,16 @@ enum Inner {
 
 impl Inner {
     /// What detection asks of a backend. Media Foundation hands out whatever encoder the
-    /// driver registered, which may open and then refuse Caramel's pictures: there, one
-    /// picture is encoded. The other backends open a session, which already talks to the chip.
+    /// driver registered, which may open and then refuse Caramel's pictures, and VideoToolbox
+    /// can open a session on a chip that then never finishes a picture (GitHub's macOS
+    /// virtual machine, `CAR-323`): there, one picture is encoded. The other backends open a
+    /// session, which already talks to the chip.
     fn probe(backend: Backend, config: EncoderConfig) -> Result<(), HwError> {
         match backend {
             #[cfg(target_os = "windows")]
             Backend::MediaFoundation => mediafoundation::probe(config),
+            #[cfg(target_os = "macos")]
+            Backend::VideoToolbox => videotoolbox::probe(config),
             _ => Self::open(backend, config).map(drop),
         }
     }
@@ -255,7 +303,7 @@ impl Inner {
     fn open(backend: Backend, config: EncoderConfig) -> Result<Self, HwError> {
         match backend {
             #[cfg(target_os = "macos")]
-            Backend::VideoToolbox => videotoolbox::VtEncoder::new(config).map(Self::VideoToolbox),
+            Backend::VideoToolbox => videotoolbox::open(config).map(Self::VideoToolbox),
             #[cfg(caramel_pc_gpu)]
             Backend::Nvenc => nvenc::NvencEncoder::new(config).map(|e| Self::Nvenc(Box::new(e))),
             #[cfg(caramel_pc_gpu)]
@@ -292,12 +340,14 @@ impl H264Encoder {
     ///
     /// [`HwError::Unsupported`] when this machine has no hardware encoder (the caller falls
     /// back to software), [`HwError::InvalidConfig`] for an odd size or a zero frame rate,
-    /// [`HwError::Encoder`] when the chip refuses this configuration.
+    /// [`HwError::Encoder`] when the chip refuses this configuration or left an earlier call
+    /// unanswered, [`HwError::NoAnswer`] when it does not answer now.
     pub fn new(config: EncoderConfig) -> Result<Self, HwError> {
         validate(&config)?;
         let backend = backend().ok_or(HwError::Unsupported)?;
+        STUCK_CHIP.check()?;
         Ok(Self {
-            inner: Inner::open(backend, config)?,
+            inner: STUCK_CHIP.note(Inner::open(backend, config))?,
         })
     }
 
@@ -307,8 +357,13 @@ impl H264Encoder {
     /// # Errors
     ///
     /// [`HwError::InvalidConfig`] when the planes do not match the configured size,
-    /// [`HwError::Encoder`] when the system encoder fails.
+    /// [`HwError::Encoder`] when the system encoder fails, [`HwError::NoAnswer`] when the chip
+    /// does not answer in time (VideoToolbox and Media Foundation; the encoder is then lost).
     pub fn encode(&mut self, picture: Yuv420<'_>, index: i64) -> Result<Vec<Packet>, HwError> {
+        STUCK_CHIP.note(self.encode_on_chip(picture, index))
+    }
+
+    fn encode_on_chip(&mut self, picture: Yuv420<'_>, index: i64) -> Result<Vec<Packet>, HwError> {
         match &mut self.inner {
             #[cfg(target_os = "macos")]
             Inner::VideoToolbox(encoder) => encoder.encode(picture, index),
@@ -330,8 +385,13 @@ impl H264Encoder {
     ///
     /// # Errors
     ///
-    /// [`HwError::Encoder`] when the system encoder fails.
+    /// [`HwError::Encoder`] when the system encoder fails, [`HwError::NoAnswer`] as for
+    /// [`H264Encoder::encode`].
     pub fn flush(&mut self) -> Result<Vec<Packet>, HwError> {
+        STUCK_CHIP.note(self.flush_on_chip())
+    }
+
+    fn flush_on_chip(&mut self) -> Result<Vec<Packet>, HwError> {
         match &mut self.inner {
             #[cfg(target_os = "macos")]
             Inner::VideoToolbox(encoder) => encoder.flush(),
@@ -610,6 +670,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_chip_that_stopped_answering_is_not_used_again() {
+        let chip = StuckChip::new();
+        assert!(chip.check().is_ok());
+        // Other failures are the segment's own: the next encoder tries the chip again.
+        let refused: Result<(), HwError> = Err(HwError::Encoder("refused".into()));
+        assert!(chip.note(refused).is_err());
+        assert!(chip.check().is_ok());
+        let ok: Result<u8, HwError> = Ok(3);
+        assert_eq!(chip.note(ok), Ok(3));
+        // A call without answer: no new encoder opens until Caramel restarts, so the next
+        // transcode starts in software at once instead of waiting for the chip again.
+        let stuck: Result<(), HwError> = Err(HwError::NoAnswer(Duration::from_secs(15)));
+        assert_eq!(
+            chip.note(stuck),
+            Err(HwError::NoAnswer(Duration::from_secs(15)))
+        );
+        assert!(matches!(chip.check(), Err(HwError::Encoder(_))));
     }
 
     #[test]

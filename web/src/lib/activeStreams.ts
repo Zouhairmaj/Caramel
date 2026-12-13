@@ -79,10 +79,19 @@ export interface DeliveryText {
   explanation: string;
 }
 
+/** `dolbyVision` of a direct play stream whose Dolby Vision 7 is rewritten as 8.1. */
+export const DV_P7_TO_81 = 'p7-to-8.1';
+
 export function deliveryText(stream: ActiveStream): DeliveryText {
   switch (stream.delivery.mode) {
     case 'direct':
-      return { title: 'Direct play', explanation: 'The file is sent as it is' };
+      return {
+        title: 'Direct play',
+        explanation:
+          stream.delivery.dolbyVision === DV_P7_TO_81
+            ? 'Sent directly, Dolby Vision 7 converted to 8.1 on the fly'
+            : 'The file is sent as it is',
+      };
     case 'remux':
       return {
         title: 'Remux',
@@ -100,7 +109,7 @@ export function videoLine(stream: ActiveStream): { label: string; value: string 
   const source = stream.source.video ?? 'Unknown video';
   const { videoConvertedTo, dolbyVision, mode } = stream.delivery;
   if (videoConvertedTo) return { label: 'converted', value: `${source} → ${videoConvertedTo}` };
-  if (dolbyVision === 'p7-to-8.1') return { label: 'copied', value: `${source} → 8.1` };
+  if (dolbyVision === DV_P7_TO_81) return { label: 'copied', value: `${source} → 8.1` };
   if (dolbyVision) return { label: 'copied', value: `${source} → ${dolbyVision}` };
   return { label: mode === 'direct' ? 'original' : 'copied', value: source };
 }
@@ -122,7 +131,15 @@ export function audioLine(stream: ActiveStream): { label: string; value: string;
 export function subtitlesLine(stream: ActiveStream): string {
   const count = stream.source.subtitleTracks;
   if (count === 0) return 'None in the file';
-  return `Chosen in the player · ${count} in the file`;
+  // The track the player says it shows; apps that never say keep « chosen in the player ».
+  return `${stream.source.subtitle ?? 'Chosen in the player'} · ${count} in the file`;
+}
+
+/** Streams converting right now: a paused one prepares nothing. */
+export function convertingNow(streams: ActiveStream[]): number {
+  return streams.filter(
+    (s) => !s.paused && Boolean(s.delivery.audioConvertedTo || s.delivery.videoConvertedTo || s.delivery.nightMode),
+  ).length;
 }
 
 /** Colour state of a buffer: red when about to stop, amber when short, green otherwise. */
@@ -135,6 +152,39 @@ export function bufferState(seconds: number): 'low' | 'short' | 'ok' {
 /** `0.8×` / `3.2×`. */
 export function speedLabel(speed: number): string {
   return `${speed >= 10 ? Math.round(speed) : speed.toFixed(1)}×`;
+}
+
+/** `512 MB` / `18.4 GB` / `1.25 TB` (decimal units, like a file manager). */
+export function sizeLabel(bytes: number): string {
+  if (bytes >= 1e12) return `${Number((bytes / 1e12).toPrecision(3))} TB`;
+  if (bytes >= 1e9) return `${Number((bytes / 1e9).toPrecision(3))} GB`;
+  return `${Math.round(bytes / 1e6)} MB`;
+}
+
+export interface TimeTick {
+  at: string;
+  label: string;
+}
+
+/**
+ * Time labels for the graph axis (start, a third, two thirds, and the end, « now »), with
+ * seconds when the session is under 10 minutes, and never the same label twice.
+ */
+export function timeAxis(startIso: string, endIso: string): { ticks: TimeTick[]; now: string } {
+  const t0 = new Date(startIso).getTime();
+  const span = Math.max(0, new Date(endIso).getTime() - t0);
+  const withSeconds = span < 10 * 60 * 1000;
+  const now = timeOfDay(endIso, withSeconds);
+  const seen = new Set([now]);
+  const ticks: TimeTick[] = [];
+  for (const f of [0, 1 / 3, 2 / 3]) {
+    const at = new Date(t0 + f * span).toISOString();
+    const label = timeOfDay(at, withSeconds);
+    if (seen.has(label)) continue;
+    seen.add(label);
+    ticks.push({ at, label });
+  }
+  return { ticks, now };
 }
 
 /** `42.1 Mb/s`. */
@@ -171,6 +221,8 @@ export interface GraphSummary {
   secondsBelowOne: number;
   stopsToBuffer: number;
   points: number;
+  /** The player stopped to buffer: only then is the lowest buffer worth a red. */
+  alarming: boolean;
 }
 
 /** Seconds between two points of the graph (the server takes one every 5 s at most). */
@@ -198,7 +250,94 @@ export function graphSummary(samples: StreamSample[]): GraphSummary {
       below += Number.isFinite(step) && step > 0 ? Math.min(step, 60) : SAMPLE_SECONDS;
     }
   });
-  return { lowestBuffer: lowest, secondsBelowOne: below, stopsToBuffer: stops, points: samples.length };
+  return {
+    lowestBuffer: lowest,
+    secondsBelowOne: below,
+    stopsToBuffer: stops,
+    points: samples.length,
+    alarming: stops > 0,
+  };
+}
+
+export interface SendSummary {
+  averageMbps: number | null;
+  peakMbps: number | null;
+  lowestMbps: number | null;
+}
+
+/**
+ * What was sent, for direct play where the player keeps its own buffer and nothing is
+ * prepared. Only the points where something was sent count: a pause, or a player that has
+ * read far enough ahead and waits, sends nothing and says nothing about the link.
+ */
+export function sendSummary(samples: StreamSample[]): SendSummary {
+  const sending = samples.map((s) => s.bitrateMbps).filter((v) => v > 0);
+  if (sending.length === 0) return { averageMbps: null, peakMbps: null, lowestMbps: null };
+  return {
+    averageMbps: sending.reduce((sum, v) => sum + v, 0) / sending.length,
+    peakMbps: Math.max(...sending),
+    lowestMbps: Math.min(...sending),
+  };
+}
+
+/** What the server converts for this stream, in words: `audio converted to Opus`. */
+function conversions(stream: ActiveStream): string[] {
+  const { videoConvertedTo, audioConvertedTo, nightMode, dolbyVision, mode } = stream.delivery;
+  const out: string[] = [];
+  if (dolbyVision === DV_P7_TO_81) out.push('Dolby Vision 7 converted to 8.1 on the fly');
+  else if (dolbyVision && mode !== 'direct') out.push(`video sent as ${dolbyVision}`);
+  if (videoConvertedTo) out.push(`video converted to ${videoConvertedTo}`);
+  if (nightMode) out.push('audio converted to Night mode stereo');
+  else if (audioConvertedTo) out.push(`audio converted to ${audioConvertedTo}`);
+  return out;
+}
+
+function range(values: number[], format: (v: number) => string): string | null {
+  if (values.length === 0) return null;
+  const lo = format(Math.min(...values));
+  const hi = format(Math.max(...values));
+  return lo === hi ? lo : `${lo} to ${hi}`;
+}
+
+/** One line before the table, so a reader (or an AI) gets the session at a glance. */
+export function reportSummary(stream: ActiveStream, samples: StreamSample[]): string {
+  const parts = [deliveryText(stream).title];
+  const converted = conversions(stream);
+  if (converted.length === 0) parts.push('nothing converted');
+  else parts.push(...converted, ...(sendsFileAsIs(stream) ? ['nothing else converted'] : []));
+  if (sendsFileAsIs(stream)) {
+    const sent = sendSummary(samples);
+    const rate = range(
+      samples.map((s) => s.bitrateMbps).filter((v) => v > 0),
+      (v) => String(Math.round(v)),
+    );
+    parts.push(
+      rate && sent.averageMbps !== null
+        ? `sent ${rate} Mb/s (${Math.round(sent.averageMbps)} on average)`
+        : 'nothing sent yet',
+      'stops to buffer not visible to the server',
+    );
+  } else {
+    const buffer = range(
+      samples.map((s) => s.bufferAheadSecs).filter((v): v is number => v !== null),
+      (v) => String(Math.round(v)),
+    );
+    const speed = range(
+      samples.map((s) => s.preparationSpeed).filter((v): v is number => v !== null),
+      speedLabel,
+    );
+    if (buffer) parts.push(`buffer ${buffer} s`);
+    if (speed) parts.push(`preparation ${speed}`);
+    const stops = graphSummary(samples).stopsToBuffer;
+    if (samples.length === 0) parts.push('no points yet');
+    else parts.push(stops === 0 ? 'no stops to buffer' : `${stops} stop${stops === 1 ? '' : 's'} to buffer`);
+  }
+  return `Summary: ${parts.join(', ')}`;
+}
+
+/** The player reads the file itself: no buffer to measure, nothing to prepare. */
+export function sendsFileAsIs(stream: ActiveStream): boolean {
+  return stream.delivery.mode === 'direct';
 }
 
 /** The events that happened up to each sample (after the previous one), joined by `; `. */
@@ -267,7 +406,12 @@ export function graphReport(
         ]
       : []),
     `Session ${timeOfDay(first, true)} → ${timeOfDay(last, true)}, one row every ${SAMPLE_SECONDS} s at most, ${summary.points} rows`,
-    'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback)',
+    `${
+      sendsFileAsIs(stream)
+        ? `Direct play: ${stream.client.app} reads the file and keeps its own buffer, so buffer_ahead_s and prep_speed_x stay empty`
+        : 'buffer_ahead_s: seconds of film the player holds ahead; prep_speed_x: film seconds prepared per second (below 1 = slower than playback)'
+    }; bitrate_mbps: megabits per second sent, over the last 20 s`,
+    reportSummary(stream, samples),
     graphCsv(samples, events),
   ];
   return lines.join('\n');

@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-295]
+tickets: [CAR-295, CAR-323]
 docs: https://caramel.video/docs/install/docker
 depends_on: [video-conversion-pipeline]
 related: [mac-video-chip-encoding, synology-video-chip-encoding, windows-video-chip-encoding, gpu-conversion, fallback-video-conversion, conversion-for-jellyfin-apps, hdr-to-sdr, linux-docker]
@@ -20,7 +20,7 @@ Experimental: on a Linux PC or in the x86-64 Docker image, converted video can b
 
 ## What it does
 
-Off by default. With `CARAMEL_TRANSCODE_HW=1`, the first conversion looks for a chip encoder and uses it; when none opens, Caramel converts with the processor as before. `caramel --video-chip` prints the chip found, or why each one was not usable. With a chip, films up to 1080p stay in 1080p, as on the Mac.
+Off by default. Once turned on in Settings › Playback (the *This server* card, see [Hardware found, in Settings](../web-app/hardware-card.md)) or with `CARAMEL_TRANSCODE_HW=1`, the first conversion looks for a chip encoder and uses it; when none opens, Caramel converts with the processor as before. `caramel --video-chip` prints the chip found, or why each one was not usable. With a chip, films up to 1080p stay in 1080p, as on the Mac.
 
 - Linux download (x86-64): NVIDIA, Intel and AMD, with the drivers the system already has.
 - Docker image (x86-64): Intel (drivers in the image, `--device /dev/dri/renderD128`) and NVIDIA (`--gpus all`, NVIDIA Container Toolkit on the host). No AMD driver in the image.
@@ -29,7 +29,7 @@ Off by default. With `CARAMEL_TRANSCODE_HW=1`, the first conversion looks for a 
 
 Two backends in `caramel-hwcodec`, built only for x86-64 Linux with glibc (`cfg(caramel_pc_gpu)`, set by the crate's `build.rs`): NVENC through `kodecs-nvenc` and a CUDA context from `cudarc`, VA-API through `kodecs-vaapi`. Both load the drivers at run time (`dlopen`), so nothing is needed to build or to start. Detection opens a small real encoder on each backend once, NVENC first. Pictures are copied as NV12; the Annex B output is turned into MP4 samples and an `avcC` (`annexb.rs`). Decoding, scaling and HDR → SDR stay in pure Rust.
 
-`CARAMEL_TRANSCODE_HW`: `0` software only; `1` any chip that opens; unset, only backends seen working on real hardware (`Backend::proven`, VideoToolbox today), so NVENC and VA-API stay off and their drivers are not even loaded. With `1`, the log says once which chip conversions use, or why none opened.
+`CARAMEL_TRANSCODE_HW`, which wins over the Settings switch (`.video_chip_on` / `.video_chip_off` in the data folder): `0` software only; `1` any chip that opens; unset, only backends seen working on real hardware (`Backend::proven`, VideoToolbox today), so NVENC and VA-API stay off and their drivers are not even loaded. With `1`, the log says once which chip conversions use, or why none opened.
 
 A static binary cannot load a driver, so the x86-64 Linux download is a glibc 2.28+ build (`install.sh` refuses older systems and musl) and the amd64 Docker image is Debian 13 slim with `libva2`, `libva-drm2`, `intel-media-va-driver` and `i965-va-driver`: 53 MB to download, measured in CI on 2026-12-13 (123 MB with the AMD driver, which is why it is left out).
 
@@ -48,7 +48,7 @@ Plex (with Plex Pass) and Jellyfin (free) call FFmpeg for NVENC, Quick Sync and 
 
 ## Limits
 
-Never run on a real NVIDIA, Intel or AMD chip: no such machine was available, which is why it is off by default. Decoding stays in software. A film whose colour tags the chip cannot write is left to the software encoder: with VA-API anything but NTSC DVD and HD tags (so PAL DVDs and BT.2020), with NVENC only tags it has no value for, or that SDR Y'CbCr pictures cannot be in (HDR curves, RGB). A chip that opens and then fails mid-film fails that segment instead of switching to software. Not on arm64. Windows and the Synology package have their own pages ([Windows](windows-video-chip-encoding.md), [Intel video chip in the Synology package](synology-video-chip-encoding.md)). The Intel driver in the Docker image is the free build Debian ships, which may not encode on every Intel generation. An AMD chip in Docker needs a driver pack that does not exist yet (`CAR-315`).
+Never run on a real NVIDIA, Intel or AMD chip: no such machine was available, which is why it is off by default. Decoding stays in software. A film whose colour tags the chip cannot write is left to the software encoder: with VA-API anything but NTSC DVD and HD tags (so PAL DVDs and BT.2020), with NVENC only tags it has no value for, or that SDR Y'CbCr pictures cannot be in (HDR curves, RGB). A chip that opens and then fails mid-film has that segment written again by the software encoder at the same size (its SPS and PPS sent in-band), so playback goes on, more slowly (`CAR-323`). Not on arm64. Windows and the Synology package have their own pages ([Windows](windows-video-chip-encoding.md), [Intel video chip in the Synology package](synology-video-chip-encoding.md)). The Intel driver in the Docker image is the free build Debian ships, which may not encode on every Intel generation. An AMD chip in Docker needs a driver pack that does not exist yet (`CAR-315`).
 
 ## Verified
 

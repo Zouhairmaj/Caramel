@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-318, CAR-295]
+tickets: [CAR-318, CAR-295, CAR-323]
 docs: https://caramel.video/docs/install/windows
 depends_on: [video-conversion-pipeline, windows-app]
 related: [mac-video-chip-encoding, linux-video-chip-encoding, synology-video-chip-encoding, gpu-conversion, fallback-video-conversion, conversion-for-jellyfin-apps, hdr-to-sdr]
@@ -20,7 +20,7 @@ Experimental: on a Windows PC, converted video can be encoded by the NVIDIA, Int
 
 ## What it does
 
-Off by default. With the user environment variable `CARAMEL_TRANSCODE_HW=1` (`setx CARAMEL_TRANSCODE_HW 1`, then Quit and reopen Caramel), the first conversion looks for the hardware H.264 encoder the graphics driver installed in Windows and uses it; films up to 1080p then stay in 1080p, as on the Mac. When no encoder opens, Caramel converts with the processor as before, and its log (Show Logs in the panel) says why. Nothing to install besides the graphics driver.
+Off by default. Once turned on in Settings › Playback (the *This server* card, see [Hardware found, in Settings](../web-app/hardware-card.md)), or with the user environment variable `CARAMEL_TRANSCODE_HW=1` (`setx CARAMEL_TRANSCODE_HW 1`, then Quit and reopen Caramel), the first conversion looks for the hardware H.264 encoder the graphics driver installed in Windows and uses it; films up to 1080p then stay in 1080p, as on the Mac. When no encoder opens, Caramel converts with the processor as before, and its log (Show Logs in the panel) says why. Nothing to install besides the graphics driver.
 
 ## How it works
 
@@ -31,7 +31,7 @@ One backend in `caramel-hwcodec`, built for Windows only: Media Foundation, the 
 - **Colour tags written by Caramel.** Media Foundation takes the colour description as a request a driver may ignore, so Caramel writes the tags into the SPS that goes in the `avcC` record (`sps.rs`), copying every other bit. PAL DVD and BT.2020 SDR films therefore keep the chip.
 - **Rate control.** asked, not required: 0.1 bit per pixel on average with twice that as the peak where the encoder has peak-constrained VBR, a constant bitrate otherwise; a quantizer floor of 24 where the encoder takes one. No B pictures are asked for, and a stream that has one is refused.
 
-`CARAMEL_TRANSCODE_HW`: `0` software only; `1` any chip that opens; unset, only backends seen working on real hardware (`Backend::proven`, VideoToolbox today), so Media Foundation stays off and is not even loaded.
+`CARAMEL_TRANSCODE_HW`, which wins over the Settings switch: `0` software only; `1` any chip that opens; unset, only backends seen working on real hardware (`Backend::proven`, VideoToolbox today), so Media Foundation stays off and is not even loaded.
 
 ## Where in the code
 
@@ -48,7 +48,7 @@ Plex (with Plex Pass) and Jellyfin (free) call FFmpeg for NVENC, Quick Sync and 
 
 ## Limits
 
-Never run on a real NVIDIA, Intel or AMD chip: no Windows PC with one was available, which is why it is off by default. Not checked on real hardware: that each vendor's encoder takes pictures from memory without a Direct3D device, and the rate control modes each one accepts. Decoding stays in software. The setting is an environment variable until the settings page has a switch (`CAR-320`), and the panel's Restart does not pick it up (Quit and reopen). `caramel.exe --video-chip` prints nothing in a terminal, because the installed app has no console: the log line after the first conversion is the way to see what was found. A chip that opens and then fails mid-film fails that segment instead of switching to software; a driver that stops answering makes that call wait 15 s first, and leaves its thread behind. Films with HDR or unspecified colour tags are never sent here (the converter resolves them first); tags Media Foundation has no word for are left to the software encoder.
+Never run on a real NVIDIA, Intel or AMD chip: no Windows PC with one was available, which is why it is off by default. Not checked on real hardware: that each vendor's encoder takes pictures from memory without a Direct3D device, and the rate control modes each one accepts. Decoding stays in software. The setting is an environment variable until the settings page has a switch (`CAR-320`), and the panel's Restart does not pick it up (Quit and reopen). `caramel.exe --video-chip` prints nothing in a terminal, because the installed app has no console: the log line after the first conversion is the way to see what was found. A chip that opens and then fails mid-film has that segment written again by the software encoder at the same size (its SPS and PPS sent in-band), so playback goes on, more slowly (`CAR-323`); a driver that stops answering makes that call wait 15 s first and leaves its thread behind, and Caramel then stops using the chip until it restarts. Films with HDR or unspecified colour tags are never sent here (the converter resolves them first); tags Media Foundation has no word for are left to the software encoder.
 
 ## Verified
 

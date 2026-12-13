@@ -151,17 +151,19 @@ function SynologyPage() {
         such as the DS223j have no chip Caramel can use.
       </P>
       <P>
-        To turn it on, connect to the NAS over SSH with an administrator account, write the setting, then stop and start Caramel in
-        Package Center:
+        To turn it on, open <B>Settings › Playback</B> in Caramel: the <B>This server</B> card shows the chip it found. Turn on{" "}
+        <B>Convert video with the chip</B>, then stop and start Caramel in Package Center: the package starts the build that loads
+        the chip drivers only at start-up.
       </P>
-      <CodeBlock
-        label="Turn the video chip on"
-        lines={["echo CARAMEL_TRANSCODE_HW=1 | sudo tee /var/packages/Caramel/var/caramel.env"]}
-      />
       <P>
-        At the first conversion, Caramel's log (<Code>/var/packages/Caramel/var/caramel.log</Code>) says which chip it uses, or why
-        none opened. If it works for you, or does not, please <ExtLink href={`${GITHUB_URL}/issues`}>tell us on GitHub</ExtLink> with
-        that line and your model. To turn it off again, write <Code>CARAMEL_TRANSCODE_HW=0</Code> the same way.
+        After the restart, the same card says whether the chip is used, and at the first conversion Caramel's log (
+        <Code>/var/packages/Caramel/var/caramel.log</Code>) says which chip it uses, or why none opened. If it works for you, or does
+        not, please <ExtLink href={`${GITHUB_URL}/issues`}>tell us on GitHub</ExtLink> with that line and your model. To turn it off
+        again, use the same switch.
+      </P>
+      <P>
+        Over SSH, <Code>echo CARAMEL_TRANSCODE_HW=1 | sudo tee /var/packages/Caramel/var/caramel.env</Code> (or <Code>=0</Code>)
+        does the same and wins over the switch, which Settings then shows locked.
       </P>
 
       <H2 id="manual-install">Manual install</H2>
