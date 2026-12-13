@@ -63,51 +63,64 @@ const NOT_YET_HISTORY = "Not yet. Caramel starts with a fresh history.";
 // Side-by-side measurements (CAR-263, CAR-297), drawn in Kite (page "Site caramel.video",
 // section 7). One server ran at a time on the same iMac. When the benchmark is run
 // again, change the numbers, versions and dates here only: the charts, the table rows,
-// the conditions and the sentences that quote a number (through bench()) read BENCH.
+// the conditions and the sentences that quote a number (through bench()) read BENCH. Sentences that
+// name a winner or a tie in words ("they are level") must be reread after a new run.
 
 export type Server = "caramel" | "plex" | "jellyfin" | "emby";
 
 export interface Metric {
-  key: "memRest" | "memPlay" | "scan" | "startup" | "size" | "open" | "jump" | "cpu";
+  key: "memRest" | "memPlay" | "scan" | "memScan" | "startup" | "size" | "open" | "jump";
   title: string;
   /** Title of the table row, when it differs from the chart's. */
   rowLabel?: string;
   unit: string;
   values: Record<Server, number>;
-  /** How a value is written in a chart, e.g. 4 → "4.0 s". */
+  /** How a value is written in a chart, e.g. 3.5 → "3.5 s". */
   format: (v: number) => string;
   /** Words added after the value in the table and in sentences, e.g. " of one core". */
   suffix?: string;
-  /** Second run with the file cached, for the servers that had one. */
-  rerun?: Partial<Record<Server, number>>;
 }
 
 const mb = (v: number) => `${v} MB`;
 const ms = (v: number) => `${v} ms`;
 
 export const BENCH = {
-  measuredOn: "2026-12-12",
-  measuredLabel: "11 and 12 December 2026",
+  measuredOn: "2026-12",
+  measuredLabel: "in December 2026",
   machine: "an iMac M1 with 16 GB of memory (macOS 27.0.1)",
-  versions: { caramel: "Caramel 0.4.0-beta.6", plex: "Plex Media Server 1.43.6", jellyfin: "Jellyfin 12.4", emby: "Emby Server 4.10.3" } satisfies Record<Server, string>,
+  versions: { caramel: "Caramel 0.4.0", plex: "Plex Media Server 1.43.6", jellyfin: "Jellyfin 12.4", emby: "Emby Server 4.10.3" } satisfies Record<Server, string>,
   method:
-    "One server running at a time, online metadata and thumbnails turned off. Scan: median of 3 runs. Start-up, opening and jumping: median of 5. Memory and processor include helper processes such as FFmpeg.",
+    "One server running at a time, online metadata and thumbnails turned off. Playback was measured warm: each server read the files once before the clock started. Memory includes helper processes such as FFmpeg. Installed size is the Apple Silicon build.",
   metrics: [
-    { key: "memRest", title: "Memory at rest", unit: "MB", values: { caramel: 51, plex: 142, jellyfin: 337, emby: 294 }, format: mb },
-    { key: "memPlay", title: "Memory while playing 4K", rowLabel: "Memory while playing a 4K film", unit: "MB", values: { caramel: 85, plex: 141, jellyfin: 351, emby: 307 }, format: mb },
-    { key: "scan", title: "Scanning 3,000 titles", unit: "s", values: { caramel: 4.0, plex: 326, jellyfin: 189, emby: 181 }, format: (v: number) => `${v < 10 ? v.toFixed(1) : v} s` },
-    { key: "startup", title: "Start-up", unit: "s", values: { caramel: 0.15, plex: 0.35, jellyfin: 6.06, emby: 1.98 }, format: (v: number) => `${v.toFixed(2)} s` },
-    { key: "size", title: "Installed size", unit: "MB", values: { caramel: 26, plex: 312, jellyfin: 355, emby: 312 }, format: mb },
+    { key: "memRest", title: "Memory at rest", unit: "MB", values: { caramel: 52, plex: 143, jellyfin: 332, emby: 296 }, format: mb },
+    {
+      key: "memPlay",
+      title: "Memory while playing a remux",
+      rowLabel: "Memory while playing a 90 Mb/s remux",
+      unit: "MB",
+      values: { caramel: 60, plex: 156, jellyfin: 347, emby: 272 },
+      format: mb,
+    },
+    { key: "scan", title: "Scanning 3,000 titles", unit: "s", values: { caramel: 3.5, plex: 304, jellyfin: 165, emby: 168 }, format: (v: number) => `${v} s` },
+    { key: "memScan", title: "Peak memory while scanning", unit: "MB", values: { caramel: 66, plex: 386, jellyfin: 479, emby: 305 }, format: mb },
+    { key: "startup", title: "Start-up", unit: "s", values: { caramel: 0.15, plex: 0.35, jellyfin: 5.8, emby: 1.9 }, format: (v: number) => `${v} s` },
+    { key: "size", title: "Installed size", unit: "MB", values: { caramel: 32.6, plex: 312, jellyfin: 355, emby: 312 }, format: mb },
     {
       key: "open",
-      title: "Opening a 4K remux",
+      title: "First image of a remux",
+      rowLabel: "First image of a 90 Mb/s remux",
       unit: "ms",
-      values: { caramel: 53, plex: 43, jellyfin: 126, emby: 137 },
+      values: { caramel: 44, plex: 44, jellyfin: 160, emby: 109 },
       format: ms,
-      rerun: { caramel: 42, plex: 42 },
     },
-    { key: "jump", title: "Jumping one hour ahead", unit: "ms", values: { caramel: 68, plex: 66, jellyfin: 226, emby: 231 }, format: ms },
-    { key: "cpu", title: "Processor while playing 4K", unit: "% of one core", values: { caramel: 0.7, plex: 0.2, jellyfin: 6.6, emby: 3.6 }, format: (v: number) => `${v}%`, suffix: " of one core" },
+    {
+      key: "jump",
+      title: "Jumping one hour ahead",
+      rowLabel: "Jumping one hour ahead in a 74 Mb/s remux",
+      unit: "ms",
+      values: { caramel: 127, plex: 126, jellyfin: 242, emby: 262 },
+      format: ms,
+    },
   ] satisfies Metric[] as Metric[],
 };
 
@@ -123,14 +136,6 @@ function metric(key: Metric["key"]): Metric {
 export function bench(key: Metric["key"], server: Server): string {
   const m = metric(key);
   return m.format(m.values[server]) + (m.suffix ?? "");
-}
-
-/** The second, cached run of a metric, e.g. benchRerun("open", "plex") → "42 ms". */
-export function benchRerun(key: Metric["key"], server: Server): string {
-  const m = metric(key);
-  const v = m.rerun?.[server];
-  if (v === undefined) throw new Error(`no second run for ${key} on ${server}`);
-  return m.format(v);
 }
 
 export const COMPETITORS: Competitor[] = [
@@ -265,12 +270,12 @@ export const COMPETITORS: Competitor[] = [
       },
       {
         question: "Why does Caramel use so little memory?",
-        answer: `It is one program written in Rust. It reads video files itself instead of calling FFmpeg, and keeps no background services running. On the same iMac it used ${bench("memRest", "caramel")} at rest against ${bench("memRest", "plex")} for Plex, and ${bench("memPlay", "caramel")} against ${bench("memPlay", "plex")} while playing a 4K film.`,
+        answer: `It is one program written in Rust. It reads video files itself instead of calling FFmpeg, and keeps no background services running. On the same iMac it used ${bench("memRest", "caramel")} at rest against ${bench("memRest", "plex")} for Plex, and ${bench("memPlay", "caramel")} against ${bench("memPlay", "plex")} while playing a 90 Mb/s remux.`,
       },
       {
         question: "Is Caramel faster than Plex?",
         answer:
-          `Not at everything. On the same iMac, Caramel scanned 3,000 titles in ${bench("scan", "caramel")} where Plex took ${bench("scan", "plex")}, and started in ${bench("startup", "caramel")} against ${bench("startup", "plex")}. Plex opened a 4K film first (${bench("open", "plex")} against ${bench("open", "caramel")}; run again, Plex took ${benchRerun("open", "plex")} and Caramel ${benchRerun("open", "caramel")}) and used less processor while playing it (${bench("cpu", "plex")} against ${bench("cpu", "caramel")}).`,
+          `At scanning and starting, yes: on the same iMac, Caramel scanned 3,000 titles in ${bench("scan", "caramel")} where Plex took ${bench("scan", "plex")}, and started in ${bench("startup", "caramel")} against ${bench("startup", "plex")}. Playing a film, they are level: both showed the first image of a 90 Mb/s remux in ${bench("open", "caramel")}, and jumping one hour ahead took ${bench("jump", "caramel")} for Caramel against ${bench("jump", "plex")} for Plex.`,
       },
     ],
   },

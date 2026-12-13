@@ -179,10 +179,6 @@ function MeasuredRows({ c }: { c: Competitor }) {
         const theirs = m.values[c.slug];
         const best = Math.min(mine, theirs);
         const unit = m.suffix ?? "";
-        const again = (s: Server) => {
-          const v = m.rerun?.[s];
-          return m.rerun?.caramel !== undefined && m.rerun[c.slug] !== undefined && v !== undefined ? `. ${m.format(v)} when run again.` : "";
-        };
         return (
           <tr key={m.title} className="grid grid-cols-2 gap-x-4 gap-y-1.5 border-t border-line px-5 py-4 align-top sm:table-row sm:px-0">
             <th scope="row" className="col-span-2 font-semibold sm:w-[280px] sm:py-[15px] sm:pr-6 sm:pl-8 sm:align-top">
@@ -191,12 +187,10 @@ function MeasuredRows({ c }: { c: Competitor }) {
             <td className={`sm:py-[15px] sm:pr-6 sm:align-top ${mine === best ? "font-bold" : ""}`}>
               {m.format(mine)}
               {unit}
-              {again("caramel")}
             </td>
             <td className={`text-body sm:py-[15px] sm:pr-8 sm:align-top ${theirs === best ? "font-bold text-ink" : ""}`}>
               {m.format(theirs)}
               {unit}
-              {again(c.slug)}
             </td>
           </tr>
         );
@@ -213,20 +207,9 @@ function listNames(names: string[]) {
 export function BenchConditions({ servers }: { servers: Server[] }) {
   return (
     <>
-      Measured on <time dateTime={BENCH.measuredOn}>{BENCH.measuredLabel}</time> on {BENCH.machine}: {listNames(servers.map((s) => BENCH.versions[s]))}. {BENCH.method}
+      Measured <time dateTime={BENCH.measuredOn}>{BENCH.measuredLabel}</time> on {BENCH.machine}: {listNames(servers.map((s) => BENCH.versions[s]))}. {BENCH.method}
     </>
   );
-}
-
-/** "Run again with the file cached, Caramel and Plex both took 42 ms." when a second run exists. */
-function rerunNote(m: Metric, servers: Server[]) {
-  const shown = servers.filter((s) => m.rerun?.[s] !== undefined);
-  if (shown.length < 2 || !shown.includes("caramel")) return "";
-  const values = shown.map((s) => m.rerun?.[s] ?? 0);
-  const names = listNames(shown.map((s) => SERVER_NAMES[s]));
-  return values.every((v) => v === values[0])
-    ? ` Run again with the file cached, ${names} both took ${m.format(values[0])}.`
-    : ` Run again with the file cached: ${shown.map((s, i) => `${SERVER_NAMES[s]} ${m.format(values[i])}`).join(", ")}.`;
 }
 
 function BenchCard({ m, servers }: { m: Metric; servers: Server[] }) {
@@ -260,7 +243,6 @@ function BenchCard({ m, servers }: { m: Metric; servers: Server[] }) {
       {ahead.length > 0 && (
         <p className="mt-3.5 text-[13px] leading-normal text-muted">
           {listNames(ahead.map((s) => SERVER_NAMES[s]))} {ahead.length > 1 ? "are" : "is"} ahead here.
-          {rerunNote(m, servers)}
         </p>
       )}
     </figure>
@@ -283,7 +265,7 @@ export function BenchSection({ title, lead, servers, footer }: { title: string; 
   return (
     <section aria-labelledby="measured" className="flex flex-col items-center border-t border-line px-5 py-20 sm:px-10 sm:py-24 xl:px-[120px]">
       <SectionHead id="measured" eyebrow="Measured" title={title}>
-        Each server ran alone on the same iMac, with the same 3,000 titles and the same 4K film. Shorter bars are better. {lead}
+        Each server ran alone on the same iMac, with the same 3,000 titles and the same films. Shorter bars are better. {lead}
       </SectionHead>
       <BenchCharts servers={servers} />
       <p className="mt-[22px] w-full max-w-[1100px] text-[13px] leading-[1.65] text-muted">
