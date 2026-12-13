@@ -107,7 +107,7 @@ export const COMPETITORS: Competitor[] = [
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No. Asked for on the Plex forum since 2024." },
           { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
           { label: "Hardware transcoding", caramel: "On a Mac (Apple video chip). Elsewhere, software conversion to H.264, up to 720p.", other: "Yes, with Plex Pass." },
-          { label: "HDR to SDR", caramel: "Yes, when the web app converts a film, in software.", other: "Yes, with Plex Pass." },
+          { label: "HDR to SDR", caramel: "Yes, when Caramel converts a film for the web app or a Jellyfin app, in software.", other: "Yes, with Plex Pass." },
         ],
       },
       {
@@ -237,7 +237,7 @@ export const COMPETITORS: Competitor[] = [
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No profile conversion." },
           { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
           { label: "Hardware transcoding", caramel: "On a Mac (Apple video chip). Elsewhere, software conversion to H.264, up to 720p.", other: "Yes, free: Intel, NVIDIA, AMD, Apple and Rockchip." },
-          { label: "HDR to SDR", caramel: "Yes, when the web app converts a film, in software.", other: "Yes, free." },
+          { label: "HDR to SDR", caramel: "Yes, when Caramel converts a film for the web app or a Jellyfin app, in software.", other: "Yes, free." },
         ],
       },
       {
@@ -515,7 +515,7 @@ export const HUB = {
     {
       question: "Will my 4K HDR files play without transcoding?",
       answer:
-        "When your device can read the video, yes: Caramel sends it as it is, or rewraps it, without re-encoding the picture. When a browser can't read it, Caramel converts it to H.264 in software, up to 720p on a computer and 480p on an ARM NAS.",
+        "When your device can read the video, yes: Caramel sends it as it is, or rewraps it, without re-encoding the picture. When a browser or a Jellyfin app can't read it, Caramel converts it to H.264 in software, up to 720p on a computer and 480p on an ARM NAS.",
     },
   ] as FaqItem[],
   sources: [

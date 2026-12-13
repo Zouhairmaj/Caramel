@@ -80,7 +80,7 @@ export const FEATURES: { title: string; text: string }[] = [
   },
   {
     title: "Plays almost anything",
-    text: "AV1 and VP9 films play as they are. When a browser can't read the video, such as DVD MPEG-2 or 10-bit H.264, Caramel converts it on the fly.",
+    text: "AV1 and VP9 films play as they are. When a browser or a Jellyfin app can't read the video, such as DVD MPEG-2 or 10-bit H.264, Caramel converts it on the fly.",
   },
   {
     title: "Skip Intro",
@@ -164,7 +164,7 @@ export const FAQ: { question: string; answer: string }[] = [
   {
     question: "Does Caramel transcode video?",
     answer:
-      "Only when it has to. When a browser can't read the video, Caramel converts it to H.264 in software, up to 720p. There is no hardware transcoding yet.",
+      "Only when it has to. When a browser or a Jellyfin app can't read the video, Caramel converts it to H.264 in software, up to 720p. There is no hardware transcoding yet.",
   },
   {
     question: "Can I watch away from home?",

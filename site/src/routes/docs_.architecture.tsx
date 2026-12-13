@@ -172,8 +172,8 @@ function ArchitecturePage() {
           DTS and TrueHD become Opus 5.1 when the browser can't play them. Dolby Vision Profile 7 becomes 8.1, and HDR10+ becomes Dolby Vision
           8.1, when the player asks for it.
         </Step>
-        <Step n={3} title="Converted (web app only)">
-          The browser can't decode the video at all, like an MPEG-2 DVD. Caramel converts it to H.264 in Rust, up to 720p, or 480p on a NAS. On a Mac the video chip does the encoding, and films up to 1080p stay in 1080p. An HDR film comes out in SDR, with its colours kept.
+        <Step n={3} title="Converted">
+          The player can't decode the video at all, like an MPEG-2 DVD in a browser, or HEVC on a TV app that says it has no HEVC. Caramel converts it to H.264 in Rust, up to 720p, or 480p on a NAS. On a Mac the video chip does the encoding, and films up to 1080p stay in 1080p. An HDR film comes out in SDR, with its colours kept.
         </Step>
       </Steps>
       <P>

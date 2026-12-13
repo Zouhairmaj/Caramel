@@ -34,8 +34,17 @@ async fn send(app: &axum::Router, method: Method, uri: &str, token: &str) -> (St
     )
 }
 
-#[tokio::test]
-async fn a_dvd_rip_plays_through_the_h264_conversion() {
+/// A scanned library holding one DVD rip (MPEG-2 in Matroska, AC-3 sound), with its admin
+/// token; `None` when `ffmpeg` cannot make the file.
+struct DvdLibrary {
+    lib: TempDir,
+    _data_dir: TempDir,
+    app: axum::Router,
+    db: Database,
+    token: String,
+}
+
+async fn dvd_library() -> Option<DvdLibrary> {
     let lib = TempDir::new().unwrap();
     let movie = lib.path().join("Old.Film.2001.DVD.mkv");
     let made = Command::new("ffmpeg")
@@ -58,7 +67,7 @@ async fn a_dvd_rip_plays_through_the_h264_conversion() {
         .expect("ffmpeg must be installed for tests");
     if !made.status.success() {
         eprintln!("skipping: {}", String::from_utf8_lossy(&made.stderr));
-        return;
+        return None;
     }
 
     let db = Database::connect_in_memory().await.unwrap();
@@ -107,6 +116,27 @@ async fn a_dvd_rip_plays_through_the_h264_conversion() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    Some(DvdLibrary {
+        lib,
+        _data_dir: data_dir,
+        app,
+        db,
+        token,
+    })
+}
+
+#[tokio::test]
+async fn a_dvd_rip_plays_through_the_h264_conversion() {
+    let Some(DvdLibrary {
+        lib,
+        _data_dir,
+        app,
+        db,
+        token,
+    }) = dvd_library().await
+    else {
+        return;
+    };
     let (_, body) = send(&app, Method::GET, "/api/v1/media", &token).await;
     let items: Value = serde_json::from_slice(&body).unwrap();
     let item = &items.as_array().unwrap()[0];
@@ -214,4 +244,142 @@ async fn a_dvd_rip_plays_through_the_h264_conversion() {
     )
     .await;
     assert_ne!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A Jellyfin app that cannot decode MPEG-2 (its `DeviceProfile` lists H.264 and HEVC only)
+/// gets the H.264 conversion in `PlaybackInfo`, and its `TranscodingUrl` plays without any
+/// other sign-in, like Jellyfin for Android TV and Wholphin open it (`CAR-173`).
+#[tokio::test]
+async fn a_jellyfin_app_without_mpeg2_gets_the_h264_conversion() {
+    let Some(dvd) = dvd_library().await else {
+        return;
+    };
+    let app = &dvd.app;
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/Users/AuthenticateByName")
+                .header(
+                    header::AUTHORIZATION,
+                    r#"MediaBrowser Client="Test", Device="Test", DeviceId="e2e", Version="1""#,
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "Username": "admin", "Pw": "super-secret-password" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let auth: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let jf_token = auth["AccessToken"].as_str().unwrap().to_owned();
+
+    let (_, body) = send(app, Method::GET, "/api/v1/media", &dvd.token).await;
+    let items: Value = serde_json::from_slice(&body).unwrap();
+    let id = uuid::Uuid::parse_str(items[0]["id"].as_str().unwrap()).unwrap();
+    let jf_id = id.simple().to_string();
+
+    let playback_info = |profile: Value| {
+        let app = app.clone();
+        let jf_token = jf_token.clone();
+        let jf_id = jf_id.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(format!("/Items/{jf_id}/PlaybackInfo"))
+                        .header(
+                            header::AUTHORIZATION,
+                            format!(r#"MediaBrowser Token="{jf_token}""#),
+                        )
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(profile.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let info: Value =
+                serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes())
+                    .unwrap();
+            info["MediaSources"][0].clone()
+        }
+    };
+
+    // An app that decodes MPEG-2 keeps the file as it is.
+    let source = playback_info(json!({ "DeviceProfile": { "DirectPlayProfiles": [
+        { "Type": "Video", "Container": "mkv", "VideoCodec": "h264,hevc,mpeg2video" }
+    ]}}))
+    .await;
+    assert_eq!(source["SupportsDirectPlay"], true);
+    assert!(source.get("TranscodingUrl").is_none());
+
+    let source = playback_info(json!({ "DeviceProfile": { "DirectPlayProfiles": [
+        { "Type": "Video", "Container": "mkv,mp4", "VideoCodec": "h264,hevc" }
+    ]}}))
+    .await;
+    assert_eq!(source["SupportsDirectPlay"], false);
+    assert_eq!(source["SupportsTranscoding"], true);
+    let url = source["TranscodingUrl"].as_str().unwrap().to_owned();
+    assert!(url.contains("&video=h264"), "{url}");
+
+    // The URLs carry their own ticket: no sign-in header from here on.
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = res.status();
+            (
+                status,
+                res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+            )
+        }
+    };
+    let (status, master) = get(url.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let master = String::from_utf8(master).unwrap();
+    assert!(master.contains("CODECS=\"avc1.64"), "{master}");
+    let media_line = master
+        .lines()
+        .find(|l| l.starts_with("media.m3u8"))
+        .expect("media playlist line");
+    let base = format!("/Videos/{jf_id}/hls/");
+    let (status, media) = get(format!("{base}{media_line}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let media = String::from_utf8(media).unwrap();
+    let init_uri = media
+        .lines()
+        .find_map(|l| {
+            l.split_once("URI=\"")
+                .map(|(_, rest)| rest.trim_end_matches('"'))
+        })
+        .expect("init segment");
+    let seg_line = media
+        .lines()
+        .find(|l| l.starts_with("seg_0.m4s"))
+        .expect("first segment");
+    assert!(seg_line.contains("video=h264"), "{seg_line}");
+
+    let (status, mut init) = get(format!("{base}{init_uri}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, seg) = get(format!("{base}{seg_line}")).await;
+    assert_eq!(status, StatusCode::OK);
+    init.extend_from_slice(&seg);
+    let joined = dvd.lib.path().join("jellyfin-seg0.mp4");
+    fs::write(&joined, &init).unwrap();
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v", "-show_entries"])
+        .args(["stream=codec_name", "-of", "csv=p=0"])
+        .arg(&joined)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "h264");
 }

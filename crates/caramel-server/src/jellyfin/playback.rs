@@ -18,16 +18,19 @@ use super::auth::{JellyfinSession, JellyfinUser, extract_jellyfin_token, percent
 use super::dto::{MediaSourceDto, TICKS_PER_SECOND, UserItemDataDto, jf_id, order_files};
 use super::items::load_media;
 use super::parse_id;
+use super::video_profile::field as body_field;
 use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticket};
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_dts_audio_codec,
     is_hls_audio_codec, is_hls_container, is_mp4_container, is_truehd_audio_codec,
-    supports_night_mode_track,
+    supports_night_mode_track, transcode_container_supports, transcode_video_track,
+    video_transcode_refusal,
 };
 use crate::routes::hls::is_truthy_query;
 use crate::routes::stream::stream_impl;
 use crate::state::{AppState, DvHlsMode};
+use caramel_streamer::remux::video_transcode::max_source_height;
 
 /// Like Jellyfin, an item is marked played once a report is past 90 % of its duration.
 const PLAYED_PERCENT: i64 = 90;
@@ -42,13 +45,6 @@ fn query_value(uri: &Uri, name: &str) -> Option<String> {
         let (k, v) = pair.split_once('=')?;
         (k.eq_ignore_ascii_case(name) && !v.is_empty()).then(|| percent_decode(v))
     })
-}
-
-fn body_field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
-    body.as_object()?
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v)
 }
 
 /// Formats (lowercase) the `DeviceProfile.SubtitleProfiles` of a `PlaybackInfo` body take
@@ -151,6 +147,10 @@ pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
 
     false
 }
+
+/// Query added to the HLS `TranscodingUrl` of a film whose video the app cannot decode: the
+/// fallback H.264 conversion (`CAR-173`, see `video_profile`).
+const VIDEO_H264_QUERY: &str = "&video=h264";
 
 /// Query added to the HLS `TranscodingUrl` of an HDR10+ film served as Dolby Vision 8.1.
 const HDR10PLUS_TO_DV_QUERY: &str = "&dv=hdr10plus";
@@ -443,8 +443,9 @@ pub(crate) fn device_profile_wants_hdr10_fallback(body: &Value) -> bool {
     wanted
 }
 
-/// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item: Direct Play, or the
-/// HLS remux for a Dolby Vision Profile 7 file the client cannot decode.
+/// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item: Direct Play, the HLS remux
+/// (Dolby Vision, DTS core, Night Mode…), or the H.264 conversion of a video the app cannot
+/// decode (`CAR-173`).
 pub async fn playback_info(
     State(state): State<AppState>,
     JellyfinSession {
@@ -609,19 +610,80 @@ pub async fn playback_info(
                     && t.dv_profile.is_none()
                     && matches!(t.codec.to_ascii_lowercase().as_str(), "hevc" | "h265")
             });
+            // A video the app cannot decode, by its `DeviceProfile`, is converted to H.264
+            // (`CAR-173`), when this server can convert it; otherwise the file is sent as
+            // before. The conversion replaces the Dolby Vision handling below: its picture is
+            // SDR H.264.
+            let file_tracks = || tracks.iter().filter(|t| t.media_file_id == f.id);
+            let played_video = file_tracks()
+                .find(|t| t.kind == TrackKind::Video && t.is_default)
+                .or_else(|| file_tracks().find(|t| t.kind == TrackKind::Video));
+            let video_refusal = played_video
+                .and_then(|t| super::video_profile::video_refusal(&body, t, &f.container));
+            // The sound of the converted stream: the track the remux copies, else the DTS or
+            // TrueHD track the streamer converts when the film has nothing else
+            // (`opus_conversion_fallback_track`).
+            let converted_audio = remux_audio.or_else(|| {
+                let convertible = |t: &&caramel_core::MediaTrack| {
+                    t.kind == TrackKind::Audio
+                        && (is_dts_audio_codec(&t.codec) || is_truehd_audio_codec(&t.codec))
+                };
+                file_tracks()
+                    .find(|t| convertible(t) && t.is_default)
+                    .or_else(|| file_tracks().find(convertible))
+            });
+            // Only when the streamer converts the very track the app was refused (a file with
+            // several video tracks may make it pick another one), and when the stream can
+            // carry the sound: a converted film without sound is no better than a failure.
+            let kept_because = if converted_audio.is_none() && has_audio {
+                Some("no audio track can go through HLS")
+            } else {
+                match transcode_video_track(file_tracks(), is_mp4_container(f)) {
+                    None => Some("this video cannot be decoded by the server"),
+                    Some(t) if played_video.is_none_or(|p| p.id != t.id) => {
+                        Some("the conversion would use another video track")
+                    }
+                    Some(t) if !transcode_container_supports(f, t) => {
+                        Some("this video cannot be read from its container for conversion")
+                    }
+                    Some(t) => video_transcode_refusal(t, max_source_height()).or_else(|| {
+                        // The conversion only helps if the app decodes what comes out of it.
+                        let (width, height) = h264_output_size(t);
+                        super::video_profile::h264_output_refusal(&body, width, height)
+                            .map(|_| "the app cannot decode the H.264 conversion either")
+                    }),
+                }
+            };
+            let transcode_video = video_refusal.is_some() && kept_because.is_none();
+            if let Some(reason) = video_refusal {
+                tracing::info!(
+                    item = %jf_id(item.id),
+                    file = %jf_id(f.id),
+                    reason,
+                    converted = transcode_video,
+                    kept_because = kept_because.unwrap_or("-"),
+                    "jellyfin playback: the app cannot decode this video"
+                );
+            }
             // A screen that reads HDR10+ gets the Dolby Vision brightness as HDR10+ (`CAR-91`)
             // rather than the plain HDR10 base layer.
             let dv_to_hdr10plus = wants_dv_as_hdr10plus && has_dv_hdr10_base;
             let strip_to_hdr10 = !dv_to_hdr10plus && wants_hdr10_fallback && has_dv_hdr10_base;
             let convert_p7 = !strip_to_hdr10 && !dv_to_hdr10plus && rejects_dv_p7 && is_dv_p7;
             let convert_hdr10plus = wants_hdr10plus_as_dv && is_hdr10plus;
-            let needs_dv_remux = (dv_to_hdr10plus || strip_to_hdr10 || convert_p7 || convert_hdr10plus)
+            let needs_dv_remux = !transcode_video
+                && (dv_to_hdr10plus || strip_to_hdr10 || convert_p7 || convert_hdr10plus)
                 && is_mkv
                 && (remux_audio.is_some() || !has_audio);
             let needs_dts_remux =
                 extract_dts_core && is_mkv && (remux_audio.is_some() || !has_audio);
             let needs_night_remux = night_mode_real_track.is_some() && is_remux_container;
-            if needs_dv_remux || needs_dts_remux || needs_night_remux {
+            let remux_audio = if transcode_video {
+                converted_audio
+            } else {
+                remux_audio
+            };
+            if transcode_video || needs_dv_remux || needs_dts_remux || needs_night_remux {
                 // Serve our zero-video-transcode pure-Rust CMAF/HLS remux (clean HDR10 RPU strip,
                 // DV P7 -> 8.1 + L5 sanitize, HDR10+ -> DV 8.1, DV -> HDR10+, DTS Core EXSS strip, and/or Night
                 // Mode Opus 2.0 DSP) instead of raw Direct Play.
@@ -664,11 +726,16 @@ pub async fn playback_info(
                 } else {
                     ""
                 };
+                let video_query = if transcode_video {
+                    VIDEO_H264_QUERY
+                } else {
+                    ""
+                };
                 dto.supports_direct_play = false;
                 dto.supports_direct_stream = false;
                 dto.supports_transcoding = true;
                 dto.transcoding_url = Some(format!(
-                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{dv_query}{dts_query}{night_query}{audio_codec_query}",
+                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{video_query}{dv_query}{dts_query}{night_query}{audio_codec_query}",
                     jf_id(item.id),
                     jf_id(f.id),
                 ));
@@ -699,6 +766,24 @@ pub async fn playback_info(
         "MediaSources": sources,
         "PlaySessionId": jf_id(play_session_id),
     })))
+}
+
+/// The largest picture the fallback conversion can make of `track` (`?video=h264`), with the
+/// server's size budget (`routes::hls::video_transcode_target`): as tall as the source, at most
+/// the budget, and as wide as the budget's 16:9 box. Caramel does not store the sample aspect
+/// ratio the encoder uses (a DVD's 720 pixels come out 1024 wide), so the width is the bound,
+/// not a guess: an app limited below it keeps the original file.
+fn h264_output_size(track: &caramel_core::MediaTrack) -> (u32, u32) {
+    let max_height = crate::routes::hls::video_transcode_target().max_height;
+    // Rounded up to even sizes, so the bound is never below what the encoder makes.
+    let even_up = |v: u32| v.div_ceil(2).max(1) * 2;
+    let source_height = track
+        .height
+        .and_then(|h| u32::try_from(h).ok())
+        .unwrap_or(max_height);
+    let height = even_up(source_height.min(max_height));
+    let width = even_up(max_height.saturating_mul(16).div_ceil(9));
+    (width, height)
 }
 
 /// Resolve the id handed to the Direct Play streamer: the requested version when it
@@ -891,6 +976,44 @@ fn carried_hls_query(uri: &Uri) -> ApiResult<Option<&str>> {
 #[cfg(test)]
 mod hls_query_tests {
     use super::*;
+
+    #[test]
+    fn the_h264_output_size_bounds_an_anamorphic_dvd() {
+        // A PAL DVD (720x576, SAR 64:45) comes out 1024x576 on a 720p budget and 854x480 on
+        // 480p (`video_transcode_e2e.rs`): the bound must never be smaller.
+        let dvd = caramel_core::MediaTrack {
+            id: Uuid::nil(),
+            media_file_id: Uuid::nil(),
+            stream_index: 0,
+            kind: TrackKind::Video,
+            codec: "mpeg2video".to_owned(),
+            language: None,
+            title: None,
+            is_default: true,
+            is_forced: false,
+            width: Some(720),
+            height: Some(576),
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+            atmos: false,
+            external_path: None,
+        };
+        let (width, height) = h264_output_size(&dvd);
+        let (real_width, real_height) = caramel_streamer::remux::video_transcode::output_size(
+            &caramel_streamer::remux::video_transcode::SourcePicture {
+                width: 720,
+                height: 576,
+                bit_depth: 8,
+                sar: (64, 45),
+                interlaced: true,
+            },
+            crate::routes::hls::video_transcode_target().max_height,
+        );
+        assert!(width >= real_width, "{width} < {real_width}");
+        assert_eq!(height, real_height);
+    }
 
     #[test]
     fn a_normal_query_is_carried_and_a_padded_one_is_refused() {
