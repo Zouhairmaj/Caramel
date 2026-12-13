@@ -3,6 +3,19 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 4 — 2026-12-13 — Dolby Vision Profile 7 films play directly in Android TV apps
+
+The fourth 0.5 beta: a Dolby Vision Profile 7 film (a UHD Blu-ray remux) now plays straight from the file in Android TV apps such as Wholphin, converted to Profile 8.1 on the fly, instead of going through HLS.
+
+### Fixed
+
+- Dolby Vision Profile 7 films in Jellyfin apps that refuse Profile 7 (Wholphin, Jellyfin for Android TV): when the app can play the MKV file, its video and the sound it picked, Caramel now sends the file directly and rewrites Profile 7 to 8.1 as it streams, for almost no CPU. Before, these films always went through HLS, and on a small NAS preparing each piece of the film could take longer than playing it, so the picture paused every few seconds. Apps that cannot take the file still get HLS, as before. (#302)
+
+### Good to know
+
+- This has not been tried on a real TV yet.
+- Night mode, DTS Core, the HDR10 / HDR10+ conversions and the H.264 fallback still go through HLS.
+
 ## 0.5.0 Beta 3 — 2026-12-13 — Video conversion for Jellyfin apps, on the Mac's video chip, and 4K that keeps up on a NAS
 
 The third 0.5 beta: Jellyfin apps that cannot decode a film now get a converted H.264 stream instead of a file they cannot play, the Mac converts video on its video chip, and HLS prepares the next pieces of a film while the player downloads the current one.
