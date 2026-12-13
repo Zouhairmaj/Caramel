@@ -20,13 +20,13 @@ Experimental: on a Synology NAS with an Intel video chip and DSM 7.2 or newer, t
 
 ## What it does
 
-Off by default. On an Intel model (DS224+, DS423+, DS920+, DS918+…), a line `CARAMEL_TRANSCODE_HW=1` in `/var/packages/Caramel/var/caramel.env` and a restart of the package make conversions use the chip's H.264 encoder; films up to 1080p then stay in 1080p. When the chip does not open, Caramel converts with the processor as before, and its log says why. Nothing else to install: the package brings the Intel drivers. ARM models (DS223j…) and x86 models without a video chip are unchanged.
+Off by default. On an Intel model (DS224+, DS423+, DS920+, DS918+…), the switch in Settings › Playback (the *This server* card, see [Hardware found, in Settings](../web-app/hardware-card.md)) or a line `CARAMEL_TRANSCODE_HW=1` in `/var/packages/Caramel/var/caramel.env`, then a restart of the package, make conversions use the chip's H.264 encoder; films up to 1080p then stay in 1080p. When the chip does not open, Caramel converts with the processor as before, and its log says why. Nothing else to install: the package brings the Intel drivers. ARM models (DS223j…) and x86 models without a video chip are unchanged.
 
 ## How it works
 
 A static binary cannot load a driver, so the x86_64 package holds two builds: the static one (`bin/caramel`), as before, and a glibc 2.28 build (`chip/caramel`) with the same VA-API backend as the Linux download. Beside it, `chip/lib` holds libva, the two Intel drivers (`iHD`, `i965`) and what they load, taken from Debian 12 because its glibc (2.36) is the one of DSM 7.2; their licenses and versions are in `chip/licenses`.
 
-The start script reads `CARAMEL_TRANSCODE_HW` from `caramel.env`. It starts the chip build only when that is `1`, the NAS has a render device (`/dev/dri/renderD*`) and the build runs there (`chip/caramel --version`, which fails on the older glibc of DSM 7.0 and 7.1); in every other case, the default one included, it starts the static build, and it comes back to the static build if the chip build stops at start. The chip build gets its library paths (`LD_LIBRARY_PATH`, `LIBVA_DRIVERS_PATH`). The package's `conf/resource` asks DSM for the `video-driver` resource, which puts the package's user in the `videodriver` group that may open the chip.
+The start script reads `CARAMEL_TRANSCODE_HW` from `caramel.env`, else the `.video_chip_on` file the Settings switch writes in the same folder. It starts the chip build only when that says on, the NAS has a render device (`/dev/dri/renderD*`) and the build runs there (`chip/caramel --version`, which fails on the older glibc of DSM 7.0 and 7.1); in every other case, the default one included, it starts the static build, and it comes back to the static build if the chip build stops at start. The chip build gets its library paths (`LD_LIBRARY_PATH`, `LIBVA_DRIVERS_PATH`). The package's `conf/resource` asks DSM for the `video-driver` resource, which puts the package's user in the `videodriver` group that may open the chip.
 
 ## Where in the code
 

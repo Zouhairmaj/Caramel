@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Callout, Code, CodeBlock, Definitions, DocLink, DocsLayout, ExtLink, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
+import { B, Callout, Code, CodeBlock, Definitions, DocLink, DocsLayout, ExtLink, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
 import { docPage } from "../lib/docs";
 import { DOCKER_IMAGE } from "../lib/install-commands";
 import { seo } from "../lib/seo";
@@ -121,33 +121,30 @@ function DockerPage() {
       <H2 id="video-chip">Video chip (experimental)</H2>
       <Callout title="Not tested on a real chip yet" warn>
         Converting video with an Intel or NVIDIA chip is new in 0.5.0-beta.5, on x86-64 only. It could not be tried on a real chip
-        before release, so it stays off until you turn it on with <Code>CARAMEL_TRANSCODE_HW=1</Code>. When no chip answers, Caramel
-        converts with the processor as before.
+        before release, so it stays off until you turn it on. When no chip answers, Caramel converts with the processor as before.
       </Callout>
       <P>
         Caramel only converts a video when the player cannot read it (see <DocLink to="/docs/formats">Formats</DocLink>). To let a chip
-        do that work, give it to the container and turn the setting on.
+        do that work, give it to the container, then turn on <B>Convert video with the chip</B> in{" "}
+        <B>Settings › Playback › This server</B>. That card also says which chip Caramel found, or why it found none (for example,
+        a container that was not given <Code>/dev/dri</Code>).
       </P>
       <P>With an Intel chip:</P>
-      <CodeBlock
-        label="Intel (VA-API)"
-        lines={["  --device /dev/dri/renderD128 \\", "  -e CARAMEL_TRANSCODE_HW=1 \\"]}
-      />
+      <CodeBlock label="Intel (VA-API)" lines={["  --device /dev/dri/renderD128 \\"]} />
       <P>With an NVIDIA chip:</P>
-      <CodeBlock label="NVIDIA (NVENC)" lines={["  --gpus all \\", "  -e CARAMEL_TRANSCODE_HW=1 \\"]} />
+      <CodeBlock label="NVIDIA (NVENC)" lines={["  --gpus all \\"]} />
       <P>
         Add these lines to the <Code>docker run</Code> command above. NVIDIA needs the NVIDIA Container Toolkit on the machine. With{" "}
         <Code>--user</Code>, the user must also be allowed to open the chip: add{" "}
         <Code>--group-add "$(stat -c %g /dev/dri/renderD128)"</Code>. The image holds the Intel driver Debian ships, which may not
         encode on every Intel generation. It holds no AMD driver: with an AMD chip, use the{" "}
-        <DocLink to="/docs/install/linux">Linux install</DocLink>.
+        <DocLink to="/docs/install/linux">Linux install</DocLink>. Instead of the switch in Settings, you can set{" "}
+        <Code>-e CARAMEL_TRANSCODE_HW=1</Code> (or <Code>0</Code>): the variable wins, and Settings then shows the switch locked.
       </P>
       <P>With Docker Compose, the same settings go in the service:</P>
       <CodeBlock
         label="Docker Compose, video chip"
         lines={[
-          "    environment:",
-          "      - CARAMEL_TRANSCODE_HW=1",
           "    devices:                      # Intel",
           "      - /dev/dri/renderD128:/dev/dri/renderD128",
           "    gpus: all                     # NVIDIA, instead of devices (Compose 2.30 or newer)",

@@ -173,6 +173,13 @@ fn window_ms() -> u64 {
 // Settings
 // ---------------------------------------------------------------------------------------
 
+/// `false` when `CARAMEL_LOAD_GUARD=0` turned the guard off: background work then starts
+/// whatever the memory.
+#[must_use]
+pub fn guard_enabled() -> bool {
+    enabled()
+}
+
 fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {

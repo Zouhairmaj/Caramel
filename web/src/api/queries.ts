@@ -30,6 +30,7 @@ export const queryKeys = {
   libraries: ['libraries'] as const,
   metadataSettings: ['settings', 'metadata'] as const,
   updateSettings: ['settings', 'updates'] as const,
+  hardware: ['settings', 'hardware'] as const,
   users: ['users'] as const,
   streams: ['streams'] as const,
   streamLogs: (id: string) => ['streams', 'logs', id] as const,
@@ -307,6 +308,27 @@ export function useUpdateSettings(enabled = true) {
     enabled,
     // An older server has no such route: nothing to show, nothing to retry.
     retry: false,
+  });
+}
+
+export function useHardware(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.hardware,
+    queryFn: () => caramelApi.getHardware(),
+    staleTime: 30_000,
+    enabled,
+    // An older server has no such route: the card is left out.
+    retry: false,
+  });
+}
+
+export function useSetVideoChipEnabled() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => caramelApi.setVideoChipEnabled(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.hardware, data);
+    },
   });
 }
 

@@ -1,4 +1,5 @@
-//! Settings endpoints: metadata (`GET/PUT /api/v1/settings/metadata`) and app updates
+//! Settings endpoints: metadata (`GET/PUT /api/v1/settings/metadata`), hardware
+//! (`GET/PUT /api/v1/settings/hardware`) and app updates
 //! (`GET/PUT /api/v1/settings/updates`).
 
 use axum::Json;
@@ -7,12 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::AdminUser;
 use crate::error::{ApiError, ApiResult};
+use crate::hardware::{HardwareInfo, hardware_info, save_video_chip_preference};
 use crate::metadata::{
     TmdbKeySource, is_tmdb_configured, metadata_language, save_tmdb_api_key, set_metadata_language,
     set_tmdb_enabled, tmdb_disabled_by_environment, tmdb_enabled, tmdb_key_source,
 };
 use crate::skip_segments::{online_lookup_enabled, set_online_lookup_enabled};
 use crate::state::AppState;
+use caramel_streamer::remux::video_transcode::video_chip_set_by_environment;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,6 +136,48 @@ pub async fn update_metadata_settings(
         online_skip_times: online_lookup_enabled(&state.data_dir),
         metadata_language: metadata_language(&state.data_dir),
     }))
+}
+
+/// Body of `PUT /api/v1/settings/hardware`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHardwareSettingsRequest {
+    /// Turn the video chip on or off for video conversions.
+    #[serde(alias = "video_chip_enabled")]
+    pub video_chip_enabled: bool,
+}
+
+async fn read_hardware(state: &AppState) -> ApiResult<Json<HardwareInfo>> {
+    let data_dir = state.data_dir.clone();
+    let info = tokio::task::spawn_blocking(move || hardware_info(&data_dir))
+        .await
+        .map_err(|err| ApiError::internal(format!("hardware check failed: {err}")))?;
+    Ok(Json(info))
+}
+
+/// `GET /api/v1/settings/hardware` — what Caramel found on this machine (video chip,
+/// processor, memory) and whether it uses each. Admin only (CAR-320).
+pub async fn get_hardware_settings(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> ApiResult<Json<HardwareInfo>> {
+    read_hardware(&state).await
+}
+
+/// `PUT /api/v1/settings/hardware` — turn the video chip on or off. Refused while
+/// `CARAMEL_TRANSCODE_HW` decides.
+pub async fn update_hardware_settings(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(payload): Json<UpdateHardwareSettingsRequest>,
+) -> ApiResult<Json<HardwareInfo>> {
+    if video_chip_set_by_environment() {
+        return Err(ApiError::bad_request(
+            "CARAMEL_TRANSCODE_HW decides the video chip on this server: change or remove it, then restart Caramel",
+        ));
+    }
+    save_video_chip_preference(&state.data_dir, payload.video_chip_enabled)?;
+    read_hardware(&state).await
 }
 
 /// « Receive Beta Updates » of the desktop app (CAR-209).

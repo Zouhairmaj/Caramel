@@ -165,6 +165,7 @@ async fn bootstrap_server(
 ) -> Result<BootstrappedServer, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&config.data_dir)?;
     let secret = load_or_create_secret(&config.data_dir)?;
+    caramel_server::hardware::load_video_chip_preference(&config.data_dir);
     let db = Database::connect(&config.database_url).await?;
 
     let watcher_handle = if std::env::var("CARAMEL_DISABLE_WATCHER").ok().as_deref() == Some("1") {

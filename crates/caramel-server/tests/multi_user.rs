@@ -216,6 +216,12 @@ async fn admin_manages_accounts_and_members_cannot() {
             Some(json!({ "name": "X", "type": "movie", "path": "/tmp" })),
         ),
         (Method::GET, "/api/v1/settings/metadata", None),
+        (Method::GET, "/api/v1/settings/hardware", None),
+        (
+            Method::PUT,
+            "/api/v1/settings/hardware",
+            Some(json!({ "videoChipEnabled": true })),
+        ),
     ] {
         let (status, _) = send(&app, method, uri, Some(&member), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
@@ -261,6 +267,53 @@ async fn admin_manages_accounts_and_members_cannot() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admin_sees_the_hardware_and_turns_the_video_chip_on_and_off() {
+    let (app, _) = setup().await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
+
+    let (status, body) = send(
+        &app,
+        Method::GET,
+        "/api/v1/settings/hardware",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["processor"]["threads"].as_u64().unwrap() >= 1);
+    assert!(body["memory"]["guarded"].is_boolean());
+    let chip = &body["videoChip"];
+    assert!(chip["enabled"].is_boolean());
+    // A machine without a chip says why, a machine with one names it.
+    assert!(
+        chip["backend"].is_string() || chip["problem"].is_string(),
+        "{chip}"
+    );
+
+    if std::env::var_os("CARAMEL_TRANSCODE_HW").is_some() {
+        // The variable decides: Settings may not change it.
+        return;
+    }
+    for enabled in [true, false] {
+        let (status, body) = send(
+            &app,
+            Method::PUT,
+            "/api/v1/settings/hardware",
+            Some(&admin),
+            Some(json!({ "videoChipEnabled": enabled })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["videoChip"]["setByEnvironment"], false);
+        // Without a chip, the switch only matters once one is found; with one, it follows.
+        if body["videoChip"]["backend"].is_string() {
+            assert_eq!(body["videoChip"]["enabled"], enabled);
+        }
+    }
+    caramel_streamer::remux::video_transcode::set_video_chip_preference(None);
 }
 
 #[tokio::test]

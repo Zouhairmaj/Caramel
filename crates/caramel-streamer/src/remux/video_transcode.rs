@@ -238,9 +238,10 @@ impl EncoderBackend {
     }
 }
 
-/// What `CARAMEL_TRANSCODE_HW` asks for.
+/// Whether video conversions may use the video chip: `CARAMEL_TRANSCODE_HW`, else the
+/// switch in Settings ([`set_video_chip_preference`]), else the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HardwareSetting {
+pub enum HardwareSetting {
     /// `0`, `off`, `false`, `no`: always the software encoder.
     Off,
     /// `1`, `on`, `true`, `yes`: the video chip whenever an encoder opens on it, including
@@ -251,30 +252,72 @@ enum HardwareSetting {
     Auto,
 }
 
-fn hardware_setting(value: Option<&str>) -> HardwareSetting {
-    let Some(value) = value.map(str::trim) else {
-        return HardwareSetting::Auto;
-    };
+fn hardware_setting(value: Option<&str>) -> Option<HardwareSetting> {
+    let value = value?.trim();
     let is = |words: &[&str]| words.iter().any(|w| value.eq_ignore_ascii_case(w));
     if is(&["0", "off", "false", "no"]) {
-        HardwareSetting::Off
+        Some(HardwareSetting::Off)
     } else if is(&["1", "on", "true", "yes"]) {
-        HardwareSetting::On
+        Some(HardwareSetting::On)
     } else {
-        HardwareSetting::Auto
+        None
     }
 }
 
-fn hardware_setting_now() -> HardwareSetting {
-    hardware_setting(std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref())
+/// The switch of Settings: 0 = not set (default), 1 = off, 2 = on.
+static PREFERENCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Records the Settings switch of the video chip: `Some(true)` on, `Some(false)` off, `None`
+/// the default. `CARAMEL_TRANSCODE_HW`, when set, still wins. Applies from the next video
+/// conversion on.
+pub fn set_video_chip_preference(preference: Option<bool>) {
+    let raw = match preference {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    PREFERENCE.store(raw, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// `true` when transcodes use the video chip: allowed by `CARAMEL_TRANSCODE_HW`, and an
-/// encoder opens on this machine (checked once, on the first transcode, not at start-up).
+fn preference_setting() -> HardwareSetting {
+    match PREFERENCE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => HardwareSetting::Off,
+        2 => HardwareSetting::On,
+        _ => HardwareSetting::Auto,
+    }
+}
+
+/// `true` when `CARAMEL_TRANSCODE_HW` holds a value Caramel understands: Settings cannot
+/// change the video chip then.
+#[must_use]
+pub fn video_chip_set_by_environment() -> bool {
+    hardware_setting(std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref()).is_some()
+}
+
+fn resolve_setting(environment: Option<&str>, preference: HardwareSetting) -> HardwareSetting {
+    hardware_setting(environment).unwrap_or(preference)
+}
+
+/// What decides the video chip right now: `CARAMEL_TRANSCODE_HW`, else Settings.
+#[must_use]
+pub fn hardware_setting_now() -> HardwareSetting {
+    resolve_setting(
+        std::env::var("CARAMEL_TRANSCODE_HW").ok().as_deref(),
+        preference_setting(),
+    )
+}
+
+/// `true` when this build has at least one way to reach a video chip.
+#[must_use]
+pub fn video_chip_compiled() -> bool {
+    !caramel_hwcodec::candidates().is_empty()
+}
+
+/// `true` when transcodes use the video chip: allowed by [`hardware_setting_now`], and an
+/// encoder opens on this machine (looked for once, on the first need, not at start-up).
 #[must_use]
 pub fn hardware_encoder_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| match hardware_setting_now() {
+    match hardware_setting_now() {
         HardwareSetting::Off => false,
         HardwareSetting::On => caramel_hwcodec::h264_available(),
         // Without a proven backend in this build, the drivers are not even loaded.
@@ -282,7 +325,7 @@ pub fn hardware_encoder_available() -> bool {
             caramel_hwcodec::candidates().iter().any(|b| b.proven())
                 && caramel_hwcodec::backend().is_some_and(caramel_hwcodec::Backend::proven)
         }
-    })
+    }
 }
 
 /// For the log, when `CARAMEL_TRANSCODE_HW` turns the video chip on by hand: which backend
@@ -301,15 +344,16 @@ pub fn hardware_notice() -> Option<&'static str> {
         .as_deref()
 }
 
-/// What looking for a video chip finds on this machine, whatever `CARAMEL_TRANSCODE_HW` says
-/// (`caramel --video-chip`).
+/// What looking for a video chip finds on this machine, whatever `CARAMEL_TRANSCODE_HW` or
+/// Settings say (`caramel --video-chip`, Settings > Playback).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoChipReport {
     /// The backend an encoder opened on (`VideoToolbox`, `NVENC`, `VA-API`, `Media Foundation`).
     pub backend: Option<&'static str>,
-    /// That backend is used without asking; the others wait for `CARAMEL_TRANSCODE_HW=1`.
+    /// That backend is used without asking; the others wait to be turned on (Settings or
+    /// `CARAMEL_TRANSCODE_HW=1`).
     pub on_by_default: bool,
-    /// Video transcodes use that backend with the current `CARAMEL_TRANSCODE_HW`.
+    /// Video transcodes use that backend with the current setting.
     pub in_use: bool,
     /// `backend: reason` for each backend that did not open.
     pub failures: Vec<String>,
@@ -399,8 +443,10 @@ impl VideoTranscoder {
                 .unwrap_or((1, 1)),
             interlaced: first.field_order != FieldOrder::Progressive,
         };
+        // Read once: the Settings switch may change while this film opens.
         let try_hardware = hardware_encoder_available();
-        let (out_width, out_height) = expected_output_size(&source, target);
+        let (out_width, out_height) =
+            output_size(&source, box_height(target, source.height, try_hardware));
 
         let frame_duration_ns = track
             .default_duration_ns
@@ -1446,16 +1492,51 @@ mod tests {
 
     #[test]
     fn the_video_chip_can_be_turned_off_and_on() {
-        assert_eq!(hardware_setting(None), HardwareSetting::Auto);
-        assert_eq!(hardware_setting(Some("auto")), HardwareSetting::Auto);
-        assert_eq!(hardware_setting(Some("")), HardwareSetting::Auto);
+        assert_eq!(hardware_setting(None), None);
+        assert_eq!(hardware_setting(Some("auto")), None);
+        assert_eq!(hardware_setting(Some("")), None);
         for off in ["0", "off", "OFF", " false ", "no"] {
-            assert_eq!(hardware_setting(Some(off)), HardwareSetting::Off, "{off}");
+            assert_eq!(
+                hardware_setting(Some(off)),
+                Some(HardwareSetting::Off),
+                "{off}"
+            );
         }
         for on in ["1", "on", "ON", " true ", "yes"] {
-            assert_eq!(hardware_setting(Some(on)), HardwareSetting::On, "{on}");
+            assert_eq!(
+                hardware_setting(Some(on)),
+                Some(HardwareSetting::On),
+                "{on}"
+            );
         }
         assert_eq!(EncoderBackend::Software.name(), "software");
+    }
+
+    #[test]
+    fn the_environment_wins_over_settings() {
+        // Nothing set anywhere: the default.
+        assert_eq!(
+            resolve_setting(None, HardwareSetting::Auto),
+            HardwareSetting::Auto
+        );
+        // Settings alone decide when the variable is absent or not understood.
+        assert_eq!(
+            resolve_setting(None, HardwareSetting::On),
+            HardwareSetting::On
+        );
+        assert_eq!(
+            resolve_setting(Some("auto"), HardwareSetting::Off),
+            HardwareSetting::Off
+        );
+        // The variable wins over Settings either way.
+        assert_eq!(
+            resolve_setting(Some("0"), HardwareSetting::On),
+            HardwareSetting::Off
+        );
+        assert_eq!(
+            resolve_setting(Some("1"), HardwareSetting::Off),
+            HardwareSetting::On
+        );
     }
 
     #[test]

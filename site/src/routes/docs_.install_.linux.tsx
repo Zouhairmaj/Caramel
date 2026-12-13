@@ -146,9 +146,13 @@ function LinuxPage() {
         finds:
       </P>
       <CodeBlock label="Check what Caramel found" lines={["caramel --video-chip"]} />
-      <P>Then turn the setting on for the service and restart it:</P>
+      <P>
+        Then turn on <B>Convert video with the chip</B> in <B>Settings › Playback › This server</B>. It applies from the next
+        conversion, no restart needed, and the card says which chip Caramel found or why it found none. Or set it for the service
+        (the variable wins, and Settings then shows the switch locked):
+      </P>
       <CodeBlock
-        label="Turn the video chip on"
+        label="Turn the video chip on, without Settings"
         lines={[
           "sudo systemctl edit caramel",
           "# in the editor, add these two lines, then save:",
