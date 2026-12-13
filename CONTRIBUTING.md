@@ -38,7 +38,7 @@ The web UI is embedded in the binary. Without a `web/dist` build, a placeholder 
 3. **Web app**: `pnpm typecheck` and `pnpm test` pass in `web/`.
 4. **Title**: [Conventional Commits](https://www.conventionalcommits.org/). `feat:`, `fix:` and `perf:` are only for changes a user can see, because they appear in the release notes. Tooling, CI, build and scripts use `ci:`, `build:`, `chore:`, `test:` or `docs:`.
 5. **English**: code, comments, messages, docs, commits and PR text are written in English.
-6. **Feature list**: a new audio, video, subtitle or performance feature also updates [`docs/FEATURES.md`](docs/FEATURES.md).
+6. **Feature catalog**: a change that adds, changes or removes a feature of the app (what users see, or what runs inside it) also updates its row in [`docs/FEATURES.md`](docs/FEATURES.md) and its page in `docs/features/`. Tooling and CI are not app features.
 7. **No telemetry**: the server never sends user data, logs or crash reports anywhere.
 
 Every pull request gets an automatic review from CodeRabbit (rules in [`REVIEW.md`](REVIEW.md)) and a review from the maintainer.

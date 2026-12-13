@@ -599,6 +599,7 @@ dependencies = [
  "chrono",
  "dolby_vision",
  "flate2",
+ "futures-core",
  "getrandom 0.4.3",
  "hmac",
  "http-body-util",

@@ -159,6 +159,20 @@ fn a_61_source_keeps_every_channel_in_a_71_output() {
 }
 
 #[test]
+fn aac_61_surrounds_land_on_the_71_sides_and_its_back_centre_on_both_backs() {
+    // rusty_aac order for AAC 6.1: L R C LFE BL BR BC (CAR-278).
+    let mut planes: Vec<Vec<f32>> = (0..7).map(|c| vec![c as f32]).collect();
+    aac_61_to_wav_order(&mut planes);
+    let (chans, layout) = normalize_symphonia_channels(&planes, &Channels::Discrete(7));
+    assert_eq!(layout.acmod, ACMOD_7_1);
+    let back = 6.0 * std::f32::consts::FRAC_1_SQRT_2;
+    // 7.1 out: L R C LFE BL BR SL SR.
+    let expected = [0.0, 1.0, 2.0, 3.0, back, back, 4.0, 5.0];
+    let got: Vec<f32> = chans.iter().map(|c| c[0]).collect();
+    assert_eq!(got, expected);
+}
+
+#[test]
 fn a_71_source_still_folds_to_51_for_a_51_output() {
     // A side surround (SL, WAV 6) lands on the 5.1 left surround (Vorbis 3).
     let frames = pcm_s24_frames(8, |ch, n| if ch == 6 { tone_s24(440.0, n) } else { 0 });

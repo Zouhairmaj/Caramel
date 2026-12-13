@@ -343,6 +343,35 @@ pub struct HlsSession {
     video_transcoder: Option<VideoTranscoder>,
     /// Segment work shared by repeated requests, and the last finished segments.
     segment_jobs: SegmentJobs,
+    /// How long the last segments took to prepare, for the Active Streams page (`CAR-114`).
+    preparations: std::sync::Mutex<std::collections::VecDeque<SegmentPreparation>>,
+}
+
+/// Most segment preparation times an [`HlsSession`] remembers.
+const MAX_PREPARATIONS: usize = 16;
+
+/// Seconds one segment spent in audio and video conversion.
+#[derive(Debug, Clone, Copy, Default)]
+struct PreparationSplit {
+    audio_secs: Option<f64>,
+    video_secs: Option<f64>,
+}
+
+/// How long one segment took to prepare (remux, audio or video conversion).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SegmentPreparation {
+    /// 0-based segment index.
+    pub index: u32,
+    /// Seconds of film in the segment.
+    pub media_secs: f64,
+    /// Seconds spent preparing it (without the wait for a video conversion turn).
+    pub prep_secs: f64,
+    /// Part of `prep_secs` spent converting the audio, when it is converted.
+    pub audio_secs: Option<f64>,
+    /// Part of `prep_secs` spent converting the video, when it is converted.
+    pub video_secs: Option<f64>,
+    /// When the preparation finished.
+    pub finished_at: std::time::Instant,
 }
 
 impl HlsSession {
@@ -718,7 +747,40 @@ impl HlsSession {
             supports_night_mode,
             video_transcoder,
             segment_jobs: SegmentJobs::default(),
+            preparations: std::sync::Mutex::default(),
         })
+    }
+
+    /// The last segment preparation times, oldest first (at most 16).
+    #[must_use]
+    pub fn recent_preparations(&self) -> Vec<SegmentPreparation> {
+        self.preparations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    fn note_preparation(&self, index: u32, prep_secs: f64, split: PreparationSplit) {
+        let Some(seg) = self.segments.get(index as usize) else {
+            return;
+        };
+        let mut log = self
+            .preparations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if log.len() >= MAX_PREPARATIONS {
+            log.pop_front();
+        }
+        log.push_back(SegmentPreparation {
+            index,
+            media_secs: seg.duration_secs,
+            prep_secs,
+            audio_secs: split.audio_secs,
+            video_secs: split.video_secs,
+            finished_at: std::time::Instant::now(),
+        });
     }
 
     /// Returns the underlying parsed [`MkvIndex`] (`None` for an MP4 source).
@@ -955,6 +1017,18 @@ impl HlsSession {
         segment_index: u32,
         cancel: &AtomicBool,
     ) -> CaramelResult<Vec<u8>> {
+        self.generate_media_segment_timed(segment_index, cancel)
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// [`Self::generate_media_segment_cancellable`], with the time spent converting the
+    /// audio and the video (Settings › Active Streams).
+    fn generate_media_segment_timed(
+        &self,
+        segment_index: u32,
+        cancel: &AtomicBool,
+    ) -> CaramelResult<(Vec<u8>, PreparationSplit)> {
+        let mut split = PreparationSplit::default();
         check_cancelled(cancel)?;
         let seg = self.segments.get(segment_index as usize).ok_or_else(|| {
             CaramelError::NotFound(format!("HLS segment index {segment_index} out of range"))
@@ -1003,12 +1077,14 @@ impl HlsSession {
             } else {
                 seg.end_ms.saturating_mul(1_000_000)
             };
+            let started = std::time::Instant::now();
             frames.extend(transcoder.transcode_segment(
                 &source,
                 seg.start_ms.saturating_mul(1_000_000),
                 end_ns,
                 cancel,
             )?);
+            split.video_secs = Some(started.elapsed().as_secs_f64());
         }
 
         if let Some(opus) = &self.opus_audio {
@@ -1028,6 +1104,7 @@ impl HlsSession {
                 src_end,
                 &[opus.track_number],
             )?;
+            let started = std::time::Instant::now();
             frames.extend(transcode_segment_with_codec(
                 &source,
                 opus.track_number,
@@ -1038,6 +1115,7 @@ impl HlsSession {
                 opus.night_mode,
                 opus.output_codec,
             )?);
+            split.audio_secs = Some(started.elapsed().as_secs_f64());
         }
 
         if let Some(dts_track) = self.dts_core_track {
@@ -1054,6 +1132,7 @@ impl HlsSession {
 
         check_cancelled(cancel)?;
         build_media_segment(&self.tracks, frames, segment_index, self.transform.as_ref())
+            .map(|bytes| (bytes, split))
     }
 }
 
@@ -1525,7 +1604,10 @@ async fn run_segment_job(
     };
     tokio::task::spawn_blocking(move || {
         let _turn = turn;
-        session.generate_media_segment_cancellable(segment_index, &cancel)
+        let started = std::time::Instant::now();
+        let (bytes, split) = session.generate_media_segment_timed(segment_index, &cancel)?;
+        session.note_preparation(segment_index, started.elapsed().as_secs_f64(), split);
+        Ok(bytes)
     })
     .await
     .map_err(|err| CaramelError::Internal(format!("HLS segment task panicked: {err}")))?

@@ -29,7 +29,7 @@ Current stable release: **v0.4.0** — [releases](https://github.com/Zouhairmaj/
 
 ## ✨ What Caramel does today
 
-Everything in this section exists in the code of the current release. The detailed list, with the source file behind each line, is in [`docs/FEATURES.md`](docs/FEATURES.md).
+Everything in this section exists in the code of the current release. The full list of features is in [`docs/FEATURES.md`](docs/FEATURES.md), and each one has its own page in [`docs/features/`](docs/features/) that says where it lives in the code.
 
 ### 🎬 Picture & HDR
 
