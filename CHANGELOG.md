@@ -3,6 +3,26 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 3 — 2026-12-13 — Video conversion for Jellyfin apps, on the Mac's video chip, and 4K that keeps up on a NAS
+
+The third 0.5 beta: Jellyfin apps that cannot decode a film now get a converted H.264 stream instead of a file they cannot play, the Mac converts video on its video chip, and HLS prepares the next pieces of a film while the player downloads the current one.
+
+### New
+
+- Jellyfin apps (Infuse, Swiftfin, Android TV apps and others) that say they cannot decode a film's video now get it converted to H.264, as the web player already did. Caramel reads the app's own device profile: codec, size, bit depth, profile and HDR type. Apps that can play the file, and apps that send no profile, still get the original file. (#296)
+- On a Mac, converted video is now encoded on the Mac's video chip (VideoToolbox): about twice as fast for a 1080p film, with far less CPU, and films up to 1080p are converted at 1080p instead of 720p. PCs, NAS and Docker keep the software encoder. (#297)
+
+### Improved
+
+- HLS streaming prepares the next 2 pieces of the film while the player downloads the current one, so on a small NAS the preparation no longer adds to the download time. A seek stops the pieces nobody needs any more. (#298)
+- Playback position reports from Jellyfin apps are saved at most every 5 seconds per title, so an app that reports many times a second no longer locks the database. Start and stop are always saved. (#298)
+
+### Good to know
+
+- The conversion for Jellyfin apps and the faster HLS have not been tried on a real TV yet. Caramel does not know the profile or bit depth of an SDR video track, so an SDR HEVC Main 10 film on an app without Main 10 is still sent as is.
+- On a NAS, the TV's Wi-Fi can still be the limit for a 4K remux: preparing pieces ahead removes the server's share of the wait, not the network's.
+- 4K conversion on the Mac stays at 720p: decoding is still done in software.
+
 ## 0.5.0 Beta 2 — 2026-12-12 — Smoother 4K on TVs, true colours for HDR in the browser, and 7.1 sound
 
 The second 0.5 beta: a TV that gives up waiting for a piece of a 4K film no longer makes the server do the same work several times, HDR films converted for the browser keep their real colours, 7.1 sound stays 7.1 when it is converted, and converted sound is back in sync with the picture.
