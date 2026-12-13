@@ -38,7 +38,7 @@ One backend in `caramel-hwcodec`, built for Windows only: Media Foundation, the 
 - `crates/caramel-hwcodec/src/mediafoundation.rs` (`MfEncoder`, `Session`, `MfPlat`, `hardware_encoders`, `configure`)
 - `crates/caramel-hwcodec/src/sps.rs` (`with_color`, `is_b_slice`), `annexb.rs`, `lib.rs` (`Backend::MediaFoundation`)
 - `crates/caramel-streamer/src/remux/video_transcode.rs` (`hardware_setting`, `hardware_encoder_available`, `hardware_notice`)
-- Tests: `sps.rs` (rewritten SPS compared byte for byte with what x264 writes), `mediafoundation.rs` (`opens_on_a_real_chip_or_says_why_not` encodes for real where a chip exists)
+- Tests: `sps.rs` (a rewritten SPS compared byte for byte with what x264 writes for the same tags), `mediafoundation.rs` (`opens_on_a_real_chip_or_says_why_not` encodes for real where a chip exists)
 - `.github/workflows/ci.yml` ("caramel.exe does not import Media Foundation")
 - Environment: `CARAMEL_TRANSCODE_HW`
 
