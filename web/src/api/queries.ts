@@ -24,6 +24,7 @@ export const queryKeys = {
   mediaItem: (id: string) => ['media', 'item', id] as const,
   mediaRelated: (id: string) => ['media', 'related', id] as const,
   mediaSegments: (id: string) => ['media', 'segments', id] as const,
+  mediaTrailer: (id: string) => ['media', 'trailer', id] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
   homeDiscover: ['media', 'home-discover'] as const,
@@ -286,6 +287,17 @@ export function useUpdateMetadataSettings() {
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.metadataSettings, data);
     },
+  });
+}
+
+/** Trailer of a film or a series; `null` hides the trailer button. */
+export function useMediaTrailer(id: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.mediaTrailer(id ?? ''),
+    queryFn: () => caramelApi.getMediaTrailer(id ?? ''),
+    enabled: enabled && Boolean(id),
+    staleTime: 60 * 60_000,
+    retry: false,
   });
 }
 

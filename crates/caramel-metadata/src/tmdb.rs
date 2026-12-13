@@ -332,6 +332,32 @@ impl TmdbClient {
         }
     }
 
+    /// The trailer of a movie (`tv = false`) or a show (`tv = true`) to play in the web app:
+    /// a YouTube trailer or teaser in the configured language, else in English (CAR-312).
+    /// `Ok(None)` when TMDB lists none.
+    pub async fn get_trailer(
+        &self,
+        tmdb_id: i64,
+        tv: bool,
+    ) -> CaramelResult<Option<crate::trailer::TmdbTrailer>> {
+        let kind = if tv { "tv" } else { "movie" };
+        let url = format!("{}/{kind}/{tmdb_id}/videos", self.config.base_url);
+        let params = vec![
+            ("api_key", self.config.api_key.clone()),
+            ("language", self.config.language.clone()),
+            // Same rule as images: the configured language, English, and untagged videos.
+            (
+                "include_video_language",
+                include_image_language(&self.config.language),
+            ),
+        ];
+        let raw: crate::trailer::RawVideos = self.get_json(&url, &params).await?;
+        Ok(crate::trailer::pick_trailer(
+            raw.results,
+            &self.config.language,
+        ))
+    }
+
     /// Search TMDB for the best-matching movie by title and optional release year.
     pub async fn search_movie(
         &self,

@@ -11,6 +11,7 @@ pub mod local;
 pub mod logo_tone;
 pub mod nfo;
 pub mod tmdb;
+pub mod trailer;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ pub use tmdb::{
     TMDB_POSTER_SIZE, TMDB_STILL_SIZE, TmdbClient, TmdbCollectionInfo, TmdbConfig, TmdbEpisode,
     TmdbMovieDetails, TmdbSearchMovie, TmdbSearchTv, TmdbTexts, TmdbTvDetails,
 };
+pub use trailer::TmdbTrailer;
 
 /// Provenance of the fields in a [`ResolvedMetadata`] record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

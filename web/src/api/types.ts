@@ -288,6 +288,14 @@ export interface UpdateSettings {
   installedIsBeta: boolean;
 }
 
+/** Trailer of a film or a series, a YouTube video found on TMDB (CAR-312). */
+export interface Trailer {
+  youtubeKey: string;
+  name: string;
+  /** Two-letter language of the video (`fr`, `en`…), when known. */
+  language: string | null;
+}
+
 /** A skippable part of a movie or episode (CAR-26). */
 export type SkipSegmentKind = 'recap' | 'intro' | 'credits' | 'preview';
 

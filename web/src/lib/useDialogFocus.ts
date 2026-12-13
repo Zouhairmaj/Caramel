@@ -17,7 +17,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () =
     const focusables = () =>
       Array.from(
         dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe, [href], [tabindex]:not([tabindex="-1"])',
         ),
       );
     if (!dialog.contains(document.activeElement)) {

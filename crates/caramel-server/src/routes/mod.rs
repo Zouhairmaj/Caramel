@@ -17,5 +17,6 @@ pub mod streams;
 pub mod subtitles;
 pub mod system;
 pub mod track_prefs;
+pub mod trailer;
 pub mod trickplay;
 pub mod users;
