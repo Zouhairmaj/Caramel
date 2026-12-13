@@ -541,12 +541,15 @@ fn worst_window_snr(reference: &[f32], converted: &[f32], len: usize) -> f64 {
 
 /// The AAC encoder starts with 1024 priming samples (21 ms), which Matroska announces in the
 /// track's `CodecDelay`: converted audio drops them, or it would play that late against the
-/// picture (CAR-285). Lossless FLAC output shows the offset without codec noise.
+/// picture (CAR-285). AAC frames last 1024 samples, not a whole number of milliseconds, so
+/// every segment after the first must also start on the frame grid rather than on Matroska's
+/// rounded timestamps, or the joins move by up to half a millisecond (CAR-293). Lossless FLAC
+/// output shows any offset without codec noise.
 #[test]
-fn mkv_aac_51_converted_to_flac_drops_the_encoder_priming() {
+fn mkv_aac_51_converted_to_flac_stays_in_sync_across_every_join() {
     let dir = tempdir().unwrap();
     let mkv = dir.path().join("aac.mkv");
-    generate_dolby_mkv(&mkv, "aac", "384k", 6);
+    generate_dolby_mkv(&mkv, "aac", "384k", 10);
     let session = HlsSession::open_with_options(
         &mkv,
         HlsOptions {
@@ -556,20 +559,68 @@ fn mkv_aac_51_converted_to_flac_drops_the_encoder_priming() {
         },
     )
     .unwrap();
+    assert!(session.segments().len() >= 4, "need several joins to test");
     let out = dir.path().join("joined.mp4");
     write_joined_stream(&session, &out);
     assert_eq!(audio_stream(&out)["codec_name"], "flac");
 
-    // The first segment only: that is where the priming samples are. (Later AAC segments start
-    // on millisecond-rounded timestamps, a few samples off: CAR-293.)
+    let ref_len = decode_pcm(&mkv).len() / 6;
     let converted = decode_pcm(&out);
-    let first_segment = (session.segments()[0].duration_secs * 48_000.0) as usize;
-    let worst = worst_window_snr(&source_tones(&converted, 0), &converted, first_segment);
+    let len = converted.len() / 6;
+    // FLAC fills its last 4096-sample block with silence.
+    assert!(
+        ref_len.abs_diff(len) <= 4096,
+        "audio length differs: source {ref_len} vs converted {len} samples"
+    );
+    let len = len.min(ref_len);
+    let worst = worst_window_snr(&source_tones(&converted, 0), &converted, len);
+    eprintln!("worst window SNR: {worst:.1} dB");
     // FFmpeg's AAC encoder leaves 11 to 23 dB on these tones (it varies by build); audio
-    // still holding its 1024 priming samples scores about -6 dB.
+    // still holding its 1024 priming samples scores about -6 dB, and a segment 15 samples
+    // off its neighbour about 0 dB.
     assert!(
         worst > 6.0,
         "converted AAC is out of sync with its source (worst SNR {worst:.1} dB)"
+    );
+}
+
+/// E-AC-3 sent as is keeps the encoder's 256 priming samples in front of the sound. The init
+/// segment's edit list skips them, as Matroska's `CodecDelay` asks, or the sound would play
+/// 5 ms late against the picture (CAR-293).
+#[test]
+fn mkv_eac3_sent_as_is_skips_the_encoder_priming_with_an_edit_list() {
+    let dir = tempdir().unwrap();
+    let mkv = dir.path().join("eac3.mkv");
+    generate_dolby_mkv(&mkv, "eac3", "640k", 6);
+    let session = HlsSession::open_with_options(
+        &mkv,
+        HlsOptions {
+            target_segment_duration_secs: 2.0,
+            ..HlsOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!session.converts_audio_to_opus());
+    let init = session.generate_init_segment().unwrap();
+    let elst = init
+        .windows(4)
+        .position(|w| w == b"elst")
+        .expect("the init segment has an edit list");
+    // version + flags, entry_count, segment_duration, then media_time.
+    let media_time = &init[elst + 16..elst + 20];
+    assert_eq!(i32::from_be_bytes(media_time.try_into().unwrap()), 256);
+
+    // FFmpeg reads the edit list: the stream starts 256 samples before 0, so the first
+    // sample of real sound plays at 0, in step with the picture. (Its command-line decode
+    // keeps the priming samples whatever the container says, so a decode cannot show it.)
+    let out = dir.path().join("joined.mp4");
+    write_joined_stream(&session, &out);
+    let stream = audio_stream(&out);
+    assert_eq!(stream["codec_name"], "eac3");
+    let start: f64 = stream["start_time"].as_str().unwrap().parse().unwrap();
+    assert!(
+        (start + 256.0 / 48_000.0).abs() < 1e-5,
+        "the E-AC-3 stream starts at {start} s"
     );
 }
 

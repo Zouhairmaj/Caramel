@@ -652,17 +652,19 @@ impl HlsSession {
                     }
                 };
                 if should_transcode {
-                    // Lossless sources: Matroska rounds their block timestamps to the
-                    // millisecond, so a segment would start a few samples off and the lossless
-                    // bridge would no longer hand back the source samples. Snap to their grid.
-                    let lossless = matches!(
+                    // Matroska rounds block timestamps to the millisecond, so a segment would
+                    // start a few samples off its neighbour: lossless sources would no longer
+                    // hand back the source samples, and AAC frames (1024 samples, 21.33 ms)
+                    // would join up to half a millisecond off (CAR-293). Snap to their grid.
+                    let on_frame_grid = matches!(
                         audio.codec,
                         MkvCodec::Flac
                             | MkvCodec::PcmIntLe
                             | MkvCodec::PcmIntBe
                             | MkvCodec::PcmFloatLe
+                            | MkvCodec::Aac
                     );
-                    let timeline_origin_ns = if lossless {
+                    let timeline_origin_ns = if on_frame_grid {
                         probe_first_frame_pts(path, &index, &segments, audio)
                     } else {
                         None
@@ -1067,11 +1069,11 @@ fn check_cancelled(cancel: &AtomicBool) -> CaramelResult<()> {
     }
 }
 
-/// Picks the output surround/stereo layout for a decoded channel count: 7.1 stays 7.1 unless
-/// the output codec stops at 5.1 (AAC-LC).
+/// Picks the output surround/stereo layout for a decoded channel count: 7.1 (and 6.1, spread to
+/// 7.1 when decoded) stays 7.1 unless the output codec stops at 5.1 (AAC-LC).
 fn layout_for_channel_count(channels: u16, output_codec: AudioOutputCodec) -> OpusLayout {
     match channels {
-        8.. if output_codec.keeps_7_1() => OpusLayout::seven_one(),
+        7.. if output_codec.keeps_7_1() => OpusLayout::seven_one(),
         6.. => OpusLayout::for_source(7, true),
         5 => OpusLayout::for_source(7, false),
         1 => OpusLayout::for_source(1, false),
@@ -1089,6 +1091,8 @@ fn configure_transcoded_audio_track(
 ) {
     let channels = u16::from(layout.channels);
     audio.channels = channels;
+    // The converter drops the source's priming samples itself (CAR-285).
+    audio.priming_ticks = 0;
     audio.sample_rate = OPUS_SAMPLE_RATE;
     audio.timescale = OPUS_SAMPLE_RATE;
     match output_codec {

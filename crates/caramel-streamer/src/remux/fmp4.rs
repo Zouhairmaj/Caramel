@@ -78,7 +78,17 @@ pub struct Fmp4TrackConfig {
     pub height: u16,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Encoder priming at the start of an audio track sent as is, in `timescale` ticks: the
+    /// Matroska `CodecDelay` of an AC-3, E-AC-3 or AAC track. Written as the track's edit list
+    /// (`elst` media time) so players drop it, or the sound would lag the picture by as much
+    /// (CAR-293). 0 for video, for converted audio (the converter already drops it) and for
+    /// Opus, whose `dOps` pre-skip says it instead.
+    pub priming_ticks: u32,
 }
+
+/// Longest encoder priming taken from a file (80 ms, as for converted audio); real encoders
+/// prime with 5 to 45 ms.
+const MAX_PRIMING_NS: u64 = 80_000_000;
 
 impl Fmp4TrackConfig {
     /// Builds an [`Fmp4TrackConfig`] from a parsed [`MkvTrack`].
@@ -148,6 +158,7 @@ impl Fmp4TrackConfig {
             height: track.height.unwrap_or(1080).min(u32::from(u16::MAX)) as u16,
             sample_rate: track.sample_rate.unwrap_or(48_000),
             channels: track.channels.unwrap_or(2),
+            priming_ticks: priming_ticks(track, timescale),
         })
     }
 
@@ -624,6 +635,19 @@ fn compute_dts_and_cto(pts_ticks: &[u64]) -> (Vec<u64>, Vec<i32>, bool) {
     (dts, cto, has_cto)
 }
 
+/// [`Fmp4TrackConfig::priming_ticks`] of a Matroska track.
+fn priming_ticks(track: &MkvTrack, timescale: u32) -> u32 {
+    let primed = track.kind == TrackKind::Audio
+        && matches!(track.codec, MkvCodec::Ac3 | MkvCodec::Eac3 | MkvCodec::Aac);
+    if !primed {
+        return 0;
+    }
+    // Rounded to the nearest tick: Matroska stores 256 samples at 48 kHz as 5,333,333 ns.
+    let ns = u128::from(track.codec_delay_ns.min(MAX_PRIMING_NS));
+    let ticks = (ns * u128::from(timescale) + 500_000_000) / 1_000_000_000;
+    u32::try_from(ticks).unwrap_or(0)
+}
+
 fn ns_to_ticks(ns: u64, timescale: u32) -> u64 {
     ((u128::from(ns) * u128::from(timescale)) / 1_000_000_000u128) as u64
 }
@@ -663,6 +687,21 @@ fn write_trak_box(
         buf.extend_from_slice(&w_fp.to_be_bytes());
         buf.extend_from_slice(&h_fp.to_be_bytes());
     });
+
+    if track.kind == TrackKind::Audio && track.priming_ticks > 0 {
+        // One edit that starts after the priming samples. A duration of 0 in a fragmented
+        // file means "every fragment" (ISO/IEC 14496-12, 8.6.6.3).
+        write_box(&mut trak_body, *b"edts", |buf| {
+            write_full_box(buf, *b"elst", 0, 0, |b| {
+                b.extend_from_slice(&1u32.to_be_bytes()); // entry_count
+                b.extend_from_slice(&0u32.to_be_bytes()); // segment_duration
+                let media_time = i32::try_from(track.priming_ticks).unwrap_or(0);
+                b.extend_from_slice(&media_time.to_be_bytes());
+                b.extend_from_slice(&1i16.to_be_bytes()); // media_rate_integer
+                b.extend_from_slice(&0i16.to_be_bytes()); // media_rate_fraction
+            });
+        });
+    }
 
     // mdia
     let mut mdia_body = Vec::with_capacity(384);
@@ -1095,6 +1134,7 @@ mod tests {
             height: 1080,
             sample_rate: 48_000,
             channels: 2,
+            priming_ticks: 0,
         }
     }
 
