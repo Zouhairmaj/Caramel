@@ -5,6 +5,7 @@ Used by **CodeRabbit** (`.coderabbit.yaml`) and by the independent review agent 
 ## 1. Performance & resource budget
 - No RAM regression at rest (target **< 30 MB**, measured by the `Performance budget` CI job; a `perf-ok` label needs Zouhair's agreement in the PR body) and no needless allocations in the hot streaming (`crates/streamer`) or parsing (`crates/probe`) loops.
 - No `ffprobe` call added to the scan paths (`crates/probe` / `crates/scanner`).
+- Heavy work (decoding, encoding, scanning, image work) uses the hardware of every install mode: video chip with a software fallback, all CPU cores (`CLAUDE.md` §4). An install mode left on software without a follow-up ticket named in the PR body is a finding.
 - Zero `unsafe` (`unsafe_code = "forbid"` in every crate). The one exception is `crates/caramel-macos-menu`, the FFI bridge to the Swift menu (`unsafe_code = "deny"`, allowed once in `src/lib.rs`): every `unsafe` block there has a `// SAFETY:` comment.
 
 ## 2. Security & privacy
