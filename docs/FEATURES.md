@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-126 features (80 for users, 46 inside the app): 105 stable, 17 beta, 1 broken, 3 planned; verified on a device 3, by tests 114, not checked 9. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
+127 features (81 for users, 46 inside the app): 105 stable, 18 beta, 1 broken, 3 planned; verified on a device 3, by tests 115, not checked 9. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -149,6 +149,7 @@ Caramel answers Jellyfin apps (Infuse, Swiftfin, Findroid, Wholphin, Jellyfin fo
 | [Quick Connect](features/tv-and-phone-apps/quick-connect.md) | Sign a TV in without a password: type the 6-digit code it shows in Settings › Account, or approve it from another Jellyfin app. | stable | tests | 0.4.0-beta.3 | web app, Jellyfin apps |
 | [Chapters and thumbnails in apps](features/tv-and-phone-apps/chapters-thumbnails-in-apps.md) | Jellyfin apps get the film's chapters and the same preview thumbnails as the web player. | stable | tests | 0.4.0-beta.3 | Jellyfin apps |
 | [Kodi with JellyCon](features/tv-and-phone-apps/kodi-jellycon.md) | Films and episodes start in Kodi's JellyCon add-on. | stable | tests | 0.4.0-beta.3 | Jellyfin apps |
+| [Blurred previews while posters load](features/tv-and-phone-apps/blurred-poster-previews.md) | Jellyfin apps show a blurred version of each poster and backdrop while the real picture loads, instead of an empty box. | beta | tests | 0.5.0-beta.8 | Jellyfin apps |
 
 ## Accounts, privacy & security
 

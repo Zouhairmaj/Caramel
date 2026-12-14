@@ -643,6 +643,9 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
     // Posters, backdrops and episode images cached as lossless WebP: rewritten as JPEG, once.
     let photos_count = upgrade_legacy_photos(db, &resolver, library).await;
 
+    // New or rewritten pictures get their blurred preview for the Jellyfin apps (CAR-343).
+    crate::blurhash::request_refresh();
+
     if enriched_count > 0
         || skipped_count > 0
         || stills_count > 0

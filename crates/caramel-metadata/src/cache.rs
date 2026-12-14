@@ -354,6 +354,24 @@ pub fn encode_resized_jpeg(bytes: &[u8], max_width: u32) -> CaramelResult<Vec<u8
     Ok(out)
 }
 
+/// Longest side of the copy a BlurHash is computed from: the hash keeps only a few colour
+/// waves, so a bigger picture would cost time for the same string.
+const BLURHASH_SIDE: u32 = 32;
+
+/// The BlurHash of an image (JPEG, PNG, GIF or WebP): a short text the Jellyfin apps turn
+/// into a blurred preview while the real picture loads. 4 colour waves across and 3 down
+/// for a landscape picture, 3 by 4 for a portrait one, as Jellyfin does.
+pub fn blurhash_of_image(bytes: &[u8]) -> CaramelResult<String> {
+    let img = decode_image_within_limits(bytes).map_err(|err| {
+        CaramelError::Validation(format!("failed to decode artwork image: {err}"))
+    })?;
+    let small = img.thumbnail(BLURHASH_SIDE, BLURHASH_SIDE).into_rgba8();
+    let (width, height) = small.dimensions();
+    let (across, down) = if width >= height { (4, 3) } else { (3, 4) };
+    blurhash::encode(across, down, width, height, small.as_raw())
+        .map_err(|err| CaramelError::Internal(format!("failed to compute a BlurHash: {err}")))
+}
+
 /// The picture as opaque RGB, transparent areas blended onto black.
 fn flatten_on_black(img: DynamicImage) -> RgbImage {
     if !img.color().has_alpha() {
@@ -455,6 +473,41 @@ mod tests {
         )));
         assert!(encode_resized_webp(&too_wide, POSTER_MAX_WIDTH).is_err());
         assert!(PreparedLogo::decode(&too_wide).is_err());
+    }
+
+    #[test]
+    fn blurhash_of_a_poster_has_3_by_4_waves_and_its_colour() {
+        let poster = DynamicImage::ImageRgb8(RgbImage::from_pixel(600, 900, Rgb([200, 60, 20])));
+        let hash = blurhash_of_image(&encode_png(&poster)).expect("blurhash");
+        // First character: (across - 1) + (down - 1) * 9 in base 83, 'T' = 29 = 3 by 4.
+        assert!(hash.starts_with('T'), "{hash}");
+        // 1 size + 1 maximum + 4 average colour + 2 per other wave (11).
+        assert_eq!(hash.len(), 6 + 2 * 11);
+        // Characters 2 to 5: the average colour as 0xRRGGBB in base 83.
+        const BASE83: &str =
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
+        let average = hash[2..6].chars().fold(0u32, |acc, c| {
+            acc * 83 + u32::try_from(BASE83.find(c).expect("base 83")).expect("small")
+        });
+        let [_, r, g, b] = average.to_be_bytes();
+        // The linear to sRGB lookup table rounds within a step or two.
+        assert!(
+            r.abs_diff(200) <= 2 && g.abs_diff(60) <= 2 && b.abs_diff(20) <= 2,
+            "{hash}"
+        );
+    }
+
+    #[test]
+    fn blurhash_of_a_backdrop_has_4_by_3_waves() {
+        let backdrop = DynamicImage::ImageRgb8(RgbImage::from_pixel(1280, 720, Rgb([10, 10, 10])));
+        let hash = blurhash_of_image(&encode_png(&backdrop)).expect("blurhash");
+        // 'L' = 21 = (4 - 1) + (3 - 1) * 9.
+        assert!(hash.starts_with('L'), "{hash}");
+    }
+
+    #[test]
+    fn blurhash_of_something_that_is_not_an_image_is_an_error() {
+        assert!(blurhash_of_image(b"not an image").is_err());
     }
 
     #[test]

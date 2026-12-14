@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 pub use cache::{
     ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH, PreparedLogo,
-    STILL_MAX_WIDTH,
+    STILL_MAX_WIDTH, blurhash_of_image,
 };
 pub use introdb::{DEFAULT_INTRODB_BASE_URL, IntroDbClient, IntroDbQuery};
 pub use local::{

@@ -34,6 +34,7 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 | `aws-lc-rs` | `1.19.0` | Ed25519 check of Mac updates (`CAR-19`); already compiled into the binary (TLS of `reqwest`/`rustls`), no new code, checked 2026-12-09 | 2027-03 |
 | `if-addrs` | `0.16.0` | Network interfaces: local network address in the menu when a VPN (Tailscale) holds the default route, checked 2026-12-08 | 2027-03 |
 | `dolby_vision` | `3.4.0` (patched copy in `vendor/dolby_vision`) | Latest stable on crates.io (MSRV 1.88), used through `[patch.crates-io]` with bounds on the counts read from a file; see `vendor/dolby_vision/README.md` before updating | 2027-03 |
+| `blurhash` | `0.2.3` | BlurHash of posters, backdrops and episode images for the Jellyfin apps' blurred previews (`CAR-343`); pure Rust, no `unsafe`, MIT/Apache-2.0, checked 2026-12-14 | 2027-03 |
 | `fast_image_resize` | `6.2.0` | Pure Rust SIMD image resizing (ARMv8 NEON / x86 AVX), zero `unsafe` on the caller's side, `image` feature | 2027-03 |
 | `filmcraft-ac3` | `0.9.0` | Pure Rust AC-3/E-AC-3 decoder, zero `unsafe`, checked 2026-12-06 (MSRV 1.95) | 2027-03 |
 | `opus-pure` | `0.2.6` | Pure Rust Opus encoder & decoder (5.1 multistream), zero dependencies, checked 2026-12-06 (MSRV 1.88) | 2027-03 |
