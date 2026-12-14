@@ -579,3 +579,34 @@ fn a_file_replaced_at_the_same_path_serves_its_own_fonts() {
         regular
     );
 }
+
+#[test]
+fn a_font_request_reads_that_font_only() {
+    let dir = tempdir().unwrap();
+    let regular = build_minimal_ttf("Caramel Sans", "Regular");
+    let bold = build_minimal_ttf("Caramel Sans", "Bold");
+    let path = dir.path().join("two_fonts.mkv");
+    let mut bytes = mkv_with_attachments(&[("a.ttf", &regular), ("b.ttf", &bold)]);
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(list_embedded_fonts(&path).unwrap().len(), 2);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+
+    // The first font is damaged on disk, size and date kept. Before, serving the second
+    // font read and checked the first one again, and so found one font only.
+    let at = bytes
+        .windows(regular.len())
+        .position(|w| w == regular.as_slice())
+        .unwrap();
+    bytes[at..at + regular.len()].fill(0);
+    fs::write(&path, &bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+
+    assert_eq!(read_embedded_font(&path, 1).unwrap().unwrap().bytes, bold);
+    // The damaged bytes themselves are not served as a font.
+    assert!(read_embedded_font(&path, 0).unwrap().is_none());
+}

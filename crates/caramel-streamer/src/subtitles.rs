@@ -630,7 +630,7 @@ pub fn list_embedded_fonts(path: &Path) -> CaramelResult<Vec<EmbeddedFont>> {
 /// Reads a single embedded font by its `index` (matching [`list_embedded_fonts`]).
 ///
 /// Only that font is read from the file: where the valid fonts are is remembered from the
-/// listing (see [`font_layout`]), so serving the fonts of a film one by one reads each once
+/// listing (`font_layout`), so serving the fonts of a film one by one reads each once
 /// instead of reading every font before it again.
 pub fn read_embedded_font(path: &Path, index: usize) -> CaramelResult<Option<EmbeddedFontData>> {
     if looks_like_mp4(path) {
