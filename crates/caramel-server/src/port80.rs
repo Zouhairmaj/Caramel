@@ -3,10 +3,17 @@
 //!
 //! A browser that is given no port goes to port 80. Caramel keeps its main port (8096, the
 //! one the Jellyfin apps and Infuse use) and also takes port 80 when nothing else holds it and
-//! the system lets it: the Mac (any app may since macOS 10.14), Windows, and a Linux service
-//! given `CAP_NET_BIND_SERVICE` (the systemd unit of `caramel.video/install`). Elsewhere
-//! (Synology, where DSM serves port 80; a Linux user service; port 80 taken), the bind fails
-//! and Caramel stays on its main port only, as before. Nothing here can fail the server.
+//! the system lets it.
+//!
+//! - Mac and Windows apps: on by default (any app may bind it since macOS 10.14), off with
+//!   [`DISABLE_ENV`]. Their firewall allows the app, so port 80 is reachable exactly where the
+//!   main port already is.
+//! - Linux and Docker: off unless [`ENABLE_ENV`] is set. On a server or VPS, port 80 is the
+//!   port firewalls most often leave open to the Internet, while 8096 is usually closed, so
+//!   taking it by default would show the sign-in page to the Internet.
+//!
+//! When the bind fails (port taken, DSM on Synology, no `CAP_NET_BIND_SERVICE`), Caramel stays
+//! on its main port only, as before. Nothing here can fail the server.
 
 use std::net::SocketAddr;
 use std::sync::OnceLock;
@@ -15,8 +22,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::net::TcpListener;
 use tracing::{debug, info};
 
-/// Environment variable that keeps Caramel off port 80 (`1`).
+/// Environment variable that keeps the Mac and Windows apps off port 80 (`1`).
 pub const DISABLE_ENV: &str = "CARAMEL_DISABLE_PORT_80";
+
+/// Environment variable that lets Caramel take port 80 on Linux and in Docker (`1`).
+pub const ENABLE_ENV: &str = "CARAMEL_PORT_80";
+
+/// Whether this build takes port 80 without being asked: the Mac and Windows apps only.
+const ON_BY_DEFAULT: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Whether to try port 80, from the build's default and the two variables (`1` each).
+/// Turning it off wins over turning it on.
+#[must_use]
+pub const fn wanted(on_by_default: bool, enabled: bool, disabled: bool) -> bool {
+    !disabled && (on_by_default || enabled)
+}
 
 /// Whether Caramel answers on port 80 right now.
 static LISTENING: AtomicBool = AtomicBool::new(false);
@@ -47,11 +67,12 @@ pub fn second_addr(listen_addr: SocketAddr) -> Option<SocketAddr> {
 }
 
 /// Records `listen_addr` as the main address, then takes port 80 next to it when it can,
-/// or returns `None` (port taken, not allowed, or turned off with [`DISABLE_ENV`]).
+/// or returns `None` (not wanted, port taken or not allowed).
 pub async fn bind(listen_addr: SocketAddr) -> Option<TcpListener> {
     let _ = MAIN_ADDR.set(listen_addr);
-    if std::env::var(DISABLE_ENV).ok().as_deref() == Some("1") {
-        info!("port 80 left alone ({DISABLE_ENV}=1)");
+    let set = |name: &str| std::env::var(name).ok().as_deref() == Some("1");
+    if !wanted(ON_BY_DEFAULT, set(ENABLE_ENV), set(DISABLE_ENV)) {
+        debug!("port 80 left alone (on Linux and Docker, {ENABLE_ENV}=1 turns it on)");
         return None;
     }
     let addr = second_addr(listen_addr)?;
@@ -62,7 +83,7 @@ pub async fn bind(listen_addr: SocketAddr) -> Option<TcpListener> {
             Some(listener)
         }
         Err(err) => {
-            debug!(%addr, error = %err, "port 80 not available, staying on the main port only");
+            info!(%addr, error = %err, "port 80 not available, staying on the main port only");
             None
         }
     }
@@ -87,6 +108,18 @@ mod tests {
         );
         let lan = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 31, 70)), 8098);
         assert_eq!(second_addr(lan).map(|a| a.ip()), Some(lan.ip()));
+    }
+
+    #[test]
+    fn port_80_is_automatic_on_the_apps_and_asked_for_on_servers() {
+        // Mac and Windows apps: on unless turned off.
+        assert!(wanted(true, false, false));
+        assert!(!wanted(true, false, true));
+        // Linux and Docker: off unless asked for.
+        assert!(!wanted(false, false, false));
+        assert!(wanted(false, true, false));
+        // Turning it off wins.
+        assert!(!wanted(false, true, true));
     }
 
     #[test]

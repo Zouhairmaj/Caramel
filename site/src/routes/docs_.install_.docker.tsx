@@ -120,8 +120,8 @@ function DockerPage() {
       <P>
         The same goes for the <Code>caramel.local</Code> address (multicast DNS on UDP port 5353): browsers on your network reach
         it only when the container uses <Code>--network host</Code>. To open it without the port
-        (<Code>http://caramel.local</Code>), also add <Code>--cap-add NET_BIND_SERVICE</Code>: Caramel then answers on port 80 of
-        the machine as well, when it is free (see <DocLink to="/docs/install#without-the-port">Without the port</DocLink>).
+        (<Code>http://caramel.local</Code>), also add <Code>-e CARAMEL_PORT_80=1</Code>: Caramel then answers on port 80 of the
+        machine as well, when it is free. Only do it on a machine that the Internet cannot reach on port 80 (see <DocLink to="/docs/install#without-the-port">Without the port</DocLink>).
       </P>
 
       <H2 id="video-chip">Video chip (experimental)</H2>

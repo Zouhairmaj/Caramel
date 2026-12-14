@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { Code, Definitions, DocLink, DocsLayout, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
+import { Callout, Code, Definitions, DocLink, DocsLayout, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
 import { OsLogo, type OsLogoName } from "../components/docs/OsLogos";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
@@ -130,20 +130,42 @@ function InstallOverview() {
 
       <H2 id="without-the-port">Without the port</H2>
       <P>
-        A browser given no port goes to port 80. So Caramel also answers on port 80 when nothing else holds it and the system
-        allows it, and then <Code>http://caramel.local</Code> works as it is. Its main port (<Code>8096</Code>) stays: Infuse and
-        the Jellyfin apps keep using it. To leave port 80 alone, set <Code>CARAMEL_DISABLE_PORT_80=1</Code>.
+        A browser given no port goes to port 80. When Caramel also answers on port 80, <Code>http://caramel.local</Code> works
+        as it is. Its main port (<Code>8096</Code>) stays: Infuse and the Jellyfin apps keep using it.
       </P>
+      <Callout title="Port 80 and the Internet" warn>
+        On a server, port 80 is the port firewalls most often leave open to the Internet. So Caramel only takes it on its own in the
+        Mac and Windows apps, where the firewall already treats both ports the same. On Linux and in Docker, turn it on yourself,
+        and only on a machine that the Internet cannot reach on port 80.
+      </Callout>
       <Definitions
         items={[
-          { term: "Mac", text: "Works on its own: any app may answer on port 80 since macOS 10.14, as long as no other app does." },
-          { term: "Windows", text: "Works on its own when port 80 is free (IIS, or another web server, can hold it)." },
+          {
+            term: "Mac",
+            text: (
+              <>
+                Works on its own: any app may answer on port 80 since macOS 10.14, as long as no other app does. To leave port 80
+                alone, set <Code>CARAMEL_DISABLE_PORT_80=1</Code>.
+              </>
+            ),
+          },
+          {
+            term: "Windows",
+            text: (
+              <>
+                Works on its own when port 80 is free (IIS, or another web server, can hold it). To leave port 80 alone, set{" "}
+                <Code>CARAMEL_DISABLE_PORT_80=1</Code>.
+              </>
+            ),
+          },
           {
             term: "Linux",
             text: (
               <>
-                The service set up by the install command has the right to answer on port 80
-                (<Code>AmbientCapabilities=CAP_NET_BIND_SERVICE</Code>). Installed for your user only, it keeps the port.
+                Off until you ask: run <Code>sudo systemctl edit caramel</Code>, add <Code>[Service]</Code> and{" "}
+                <Code>Environment=CARAMEL_PORT_80=1</Code>, then <Code>sudo systemctl restart caramel</Code>. The service set up by
+                the install command already has the right to answer on port 80 (<Code>AmbientCapabilities=CAP_NET_BIND_SERVICE</Code>).
+                Installed for your user only, it cannot take the port.
               </>
             ),
           },
@@ -151,9 +173,9 @@ function InstallOverview() {
             term: "Docker",
             text: (
               <>
-                With <Code>--network host</Code> (needed for <Code>caramel.local</Code> anyway), add{" "}
-                <Code>--cap-add NET_BIND_SERVICE</Code> and keep port 80 of the machine free. See{" "}
-                <DocLink to="/docs/install/docker">Docker</DocLink>.
+                Off until you ask: with <Code>--network host</Code> (needed for <Code>caramel.local</Code> anyway), add{" "}
+                <Code>-e CARAMEL_PORT_80=1</Code> and keep port 80 of the machine free. The image runs as root, which may use port
+                80; with <Code>--user</Code>, it cannot. See <DocLink to="/docs/install/docker">Docker</DocLink>.
               </>
             ),
           },
