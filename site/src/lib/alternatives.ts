@@ -142,7 +142,7 @@ export const COMPETITORS: Competitor[] = [
     name: "Plex",
     title: "The lightweight Plex alternative: Caramel vs Plex",
     description:
-      "Caramel is a free, open-source Plex alternative: no Plex account, no subscription, Dolby Vision and Atmos intact, under 30 MB of RAM at rest.",
+      "Caramel is a free, open-source Plex alternative: no Plex account, no subscription, Dolby Vision and Atmos intact, under 50 MB of RAM at rest.",
     h1: ["The lightweight ", "Plex alternative."],
     intro:
       "Caramel is a free, open-source media server for films and shows. It needs no Plex account and no subscription, and plays Dolby Vision, HDR10+ and Atmos files as they were made.",
@@ -216,7 +216,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. No Caramel app yet.", other: "Plex apps on almost every device." },
@@ -352,7 +352,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
           { label: "Scanning a library", caramel: "Reads file headers itself, in Rust.", other: "Runs ffprobe on each file." },
           { label: "Synology NAS", caramel: "Yes. Own package source, no Docker.", other: "Through Docker, per Jellyfin's guide." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three, plus Docker." },
@@ -473,7 +473,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three, plus Docker." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. Emby apps don't connect.", other: "Emby apps: free on TVs (Android TV and Fire TV: up to 5 devices), phone apps need App Unlock or Premiere. And Infuse." },
@@ -554,7 +554,7 @@ export const HUB = {
     },
     { title: "Cinema sound in a browser", text: "Dolby, DTS and TrueHD tracks are turned into Opus 5.1 while you watch, so Chrome and Firefox play them in surround." },
     { title: "Your Jellyfin apps, unchanged", text: "Caramel speaks the Jellyfin API. Infuse, Jellyfin for Android TV and Wholphin are tested with it." },
-    { title: "Made for small NAS", text: "Under 30 MB of RAM at rest, its own Synology package source, and disks left asleep while you browse." },
+    { title: "Made for small NAS", text: "Under 50 MB of RAM at rest, its own Synology package source, and disks left asleep while you browse." },
     {
       title: "Nothing to pay, nothing sent",
       text: "No paid tier and no cloud account. The server sends no usage data. Posters come from TMDB, which you can turn off.",
@@ -565,7 +565,7 @@ export const HUB = {
     rows: [
       ["Price", "Free", "Free, Plex Pass from $6.99 a month", "Free", "Free, Premiere from $4.99 a month"],
       ["Open source", "Yes, MIT", "No", "Yes, GPL-2.0", "No, since 2018"],
-      ["Memory, per its makers", "Under 30 MB at rest", "4 GB is typically enough", "8 GB recommended", "2 GB to transcode HD"],
+      ["Memory, per its makers", "Under 50 MB at rest", "4 GB is typically enough", "8 GB recommended", "2 GB to transcode HD"],
       ["Dolby Vision profile 7 to 8.1", "Yes, on the fly", "No", "No", "Not documented"],
       ["Hardware transcoding", "Mac only, free", "With Plex Pass", "Yes, free", "With Premiere"],
       ["Music and photos", "No", "Yes", "Yes", "Yes"],

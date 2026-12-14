@@ -13,7 +13,7 @@
 
 ### Golden rules (for every feature)
 - **A single self-contained binary**: HTTP server, SQLite database, scanner, remuxer and embedded web interface. Zero dependency on Docker, Postgres, Redis or .NET.
-- **Strict resource budget**: **< 30 MB of RAM at rest**, start-up in **< 1 second**, 0 % CPU when idle.
+- **Strict resource budget**: **< 50 MB of RAM at rest**, start-up in **< 1 second**, 0 % CPU when idle.
 - **100 % open source & privacy**: no mandatory cloud account, zero ads, zero tracking, zero paywall.
 - **Respect the signal**: bit-perfect Direct Play by default → remux without re-encoding → GPU transcoding as a last resort.
 

@@ -349,7 +349,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/jellyfin-compat.md" ]; then cat "$RUNNER_TEMP/jellyfin-compat.md" >> "$GITHUB_STEP_SUMMARY"; fi
 
   # Start-up time, RAM and CPU of the server (CAR-286): the budget of CLAUDE.md §4
-  # (start-up < 1 s, < 30 MiB of RAM at rest) and no regression against the PR's base.
+  # (start-up < 1 s, < 50 MiB of RAM at rest) and no regression against the PR's base.
   # Both binaries are built here, then run in turn by tools/ci/perf-budget.py. The script
   # is taken from the base when the base has it, so a PR cannot loosen its rules (the job
   # itself still lives in the PR's ci.yml: a change to it is for the reviewer to catch).
