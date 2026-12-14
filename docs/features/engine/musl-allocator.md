@@ -5,11 +5,11 @@ audience: internal
 status: beta
 verified: tests
 since: 0.5.0-beta.8
-tickets: [CAR-342, CAR-355]
+tickets: [CAR-342, CAR-355, CAR-363]
 docs: 
 depends_on: []
 related: [no-needless-copies, segment-once, glibc-malloc]
-platforms: [Synology, Linux, Docker]
+platforms: [Synology, Linux, Docker, Mac]
 ---
 
 # Faster memory allocator on the static builds
@@ -24,9 +24,11 @@ musl, the C library of the static builds, maps and unmaps every large buffer wit
 
 Out of the box jemalloc has no background thread: freed pages only go back to the system when the program allocates again, so an idle server kept about 200 MB one minute after 8 HLS players stopped. At start-up Caramel starts one background thread and sets how long freed pages wait (CAR-355): 1 s on a machine with more than 2 GB of RAM, no wait on a machine with 2 GB or less (a 1 GB DS223j), where it lowers the peaks by a quarter to a third. `CARAMEL_MEMORY_RETURN_MS` (0 to 60000) sets the wait by hand.
 
+The Mac app uses jemalloc too (CAR-363). macOS's own allocator kept the memory of a film: one minute after 4 HLS players stopped, the server still held 186 to 252 MB; with jemalloc it is back to 40 to 44 MB, and 33 MB at rest instead of 37. jemalloc has no background thread on macOS, so only the wait is set there: freed pages go back when the server next allocates, which a running server does all the time.
+
 ## How it works
 
-`#[global_allocator]` in `crates/caramel-server/src/main.rs`, behind `#[cfg(target_env = "musl")]`, with the `tikv-jemallocator` crate as a musl-only dependency of `caramel-server`. The Mac app, the Windows app and the glibc Linux builds (Linux x86_64, Docker amd64, the video chip build of the x86_64 Synology package) keep their system allocator; the glibc builds tune it instead ([Memory handed back on the glibc Linux builds](glibc-malloc.md), CAR-357).
+`#[global_allocator]` in `crates/caramel-server/src/main.rs`, behind `#[cfg(any(target_env = "musl", target_os = "macos"))]`, with the `tikv-jemallocator` crate as a dependency of `caramel-server` on those targets. The Mac's arm64 binary is built with `JEMALLOC_SYS_WITH_LG_PAGE=14` (16 KiB pages, `build-macos.yml`). The Windows app and the glibc Linux builds (Linux x86_64, Docker amd64, the video chip build of the x86_64 Synology package) keep their system allocator; the glibc builds tune it instead ([Memory handed back on the glibc Linux builds](glibc-malloc.md), CAR-357).
 
 Measured on a static x86_64 musl release build (server pinned to 2 cores, 1080p H.264 + AC-3 5.1 film, median of 3 rounds, musl allocator → jemalloc):
 
@@ -72,7 +74,7 @@ Not measured on ZouNAS (ARM): the gain there is expected to be smaller, since re
 
 ## Verified
 
-Built for x86_64 and aarch64 musl with the Zig version the release uses; bench above on x86_64. Not tried on a real device.
+Built for x86_64 and aarch64 musl with the Zig version the release uses; bench above on x86_64. Mac: built, tested and measured on the owner's iMac (Apple Silicon, release build, 4 HLS players of a 1080p MKV, 2 rounds): no warning at start, same speed; the peak was 25 to 40 MB higher in one series and lower in the other, and fell back within a second. Not tried on ZouNAS.
 
 ## Links
 
