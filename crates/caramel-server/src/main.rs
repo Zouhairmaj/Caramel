@@ -129,6 +129,16 @@ fn run(
         config.log_file = None;
     }
 
+    // Before the runtime starts its threads, so every arena gets the same setting.
+    match caramel_server::allocator::tune() {
+        Ok(Some(tuning)) => info!(
+            return_delay_ms = tuning.return_delay_ms,
+            "memory allocator: freed memory goes back to the system"
+        ),
+        Ok(None) => {}
+        Err(err) => warn!(error = %err, "memory allocator: tuning failed, defaults kept"),
+    }
+
     let result = run_server(cli, config, boot_start);
     if let Err(err) = &result {
         error!(error = %err, "fatal error, Caramel is stopping");

@@ -19,6 +19,9 @@ import { seo } from "../lib/seo";
 // Memory of the lists: caramel-server catalog_cache.rs (CAR-351): Jellyfin app
 // lists 15 MiB per 2 GiB of RAM (15 to 120 MiB), CARAMEL_LIST_CACHE_MB (1 to
 // 1024); web app lists 10 MiB; emptied after 5 min without use.
+// Freed memory: caramel-server allocator.rs (CAR-355), static builds (Synology,
+// Linux arm64, Docker arm64) only: back after 1 s, at once with 2 GiB of RAM or
+// less, CARAMEL_MEMORY_RETURN_MS (0 to 60000).
 
 const PATH = "/docs/architecture";
 const page = docPage(PATH);
@@ -220,6 +223,11 @@ function ArchitecturePage() {
         Jellyfin apps ask for get 15 MB of memory per 2 GB of RAM, from 15 MB on a 1 GB NAS to 120 MB. On a 1 GB NAS, past about 5,000
         films they no longer fit and are read again for each request, which is slower. Set another amount in MB with{" "}
         <Code>CARAMEL_LIST_CACHE_MB</Code> (1 to 1024).
+      </P>
+      <P>
+        Memory freed after a film goes back to the system after one second on the Synology package, Linux arm64 and Docker arm64, and at
+        once on a machine with 2 GB of RAM or less, so a small NAS gets its memory back as soon as playback stops. Set another delay in
+        milliseconds with <Code>CARAMEL_MEMORY_RETURN_MS</Code> (0 to 60000).
       </P>
 
       <H2 id="data">Where your data lives</H2>
