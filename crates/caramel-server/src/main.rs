@@ -138,7 +138,9 @@ fn run(
             "memory allocator: freed memory goes back to the system"
         ),
         Ok(None) => {}
-        Err(err) => warn!(error = %err, "memory allocator: tuning failed, defaults kept"),
+        Err(err) => {
+            warn!(error = %err, "memory allocator: tuning failed, settings may be partly applied")
+        }
     }
 
     let result = run_server(cli, config, boot_start);

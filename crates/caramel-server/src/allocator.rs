@@ -21,7 +21,6 @@
 //! background thread on macOS, so [`tune`] only sets the delay; freed pages go back when the
 //! server next allocates.
 //!
-
 //! ## glibc (Linux x86_64 download, Docker amd64, x86_64 Synology video chip build)
 //!
 //! glibc's malloc opens up to 8 arenas per core, and each keeps the memory freed in it: after
@@ -99,7 +98,8 @@ pub fn glibc_settings(arena_env_set: bool, trim_env_set: bool) -> Tuning {
 ///
 /// # Errors
 ///
-/// A jemalloc control call failed; the allocator then keeps its defaults.
+/// A jemalloc control call failed; the settings made before it stay, so the allocator may
+/// be only partly tuned.
 #[cfg(any(target_env = "musl", target_os = "macos"))]
 pub fn tune() -> Result<Option<Tuning>, String> {
     let delay = delay_from_env(std::env::var(RETURN_DELAY_ENV).ok().as_deref())

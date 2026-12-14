@@ -16,19 +16,19 @@ platforms: [Synology, Linux, Docker, Mac]
 
 ## In one line
 
-The static Linux builds (Synology package, Linux arm64, Docker arm64) use jemalloc instead of musl's allocator, which makes HLS pieces about 3 times faster, and hand freed memory back to the system after 1 s, or at once on a machine with 2 GB of RAM or less.
+The static Linux builds (Synology package, Linux arm64, Docker arm64) use jemalloc instead of musl's allocator, which makes HLS pieces about 3 times faster, and hand unused freed pages back to the system after about 1 s, or as soon as they can on a machine with 2 GB of RAM or less.
 
 ## What it does
 
 musl, the C library of the static builds, maps and unmaps every large buffer with the kernel and serialises threads on one lock. Caramel builds a new buffer of several MB for each HLS piece and each Direct Play block, so the allocator, not the film, set the pace. With jemalloc the same work runs about 3 times faster, without changing a byte of what is sent.
 
-Out of the box jemalloc has no background thread: freed pages only go back to the system when the program allocates again, so an idle server kept about 200 MB one minute after 8 HLS players stopped. At start-up Caramel starts one background thread and sets how long freed pages wait (CAR-355): 1 s on a machine with more than 2 GB of RAM, no wait on a machine with 2 GB or less (a 1 GB DS223j), where it lowers the peaks by a quarter to a third. `CARAMEL_MEMORY_RETURN_MS` (0 to 60000) sets the wait by hand.
+Out of the box jemalloc has no background thread: freed pages only go back to the system when the program allocates again, so an idle server kept about 200 MB one minute after 8 HLS players stopped. At start-up Caramel starts one background thread and sets how long freed pages wait (CAR-355): 1 s on a machine with more than 2 GB of RAM, no wait on a machine with 2 GB or less (a 1 GB DS223j), where it lowers the peaks by a quarter to a third. `CARAMEL_MEMORY_RETURN_MS` (0 to 60000) sets the wait by hand. The wait is jemalloc's decay policy for unused pages, so it is approximate, and a few small blocks held in an idle thread's cache can stay until that thread allocates again.
 
 The Mac app uses jemalloc too (CAR-363). macOS's own allocator kept the memory of a film: one minute after 4 HLS players stopped, the server still held 186 to 252 MB; with jemalloc it is back to 40 to 44 MB, and 33 MB at rest instead of 37. jemalloc has no background thread on macOS, so only the wait is set there: freed pages go back when the server next allocates, which a running server does all the time.
 
 ## How it works
 
-`#[global_allocator]` in `crates/caramel-server/src/main.rs`, behind `#[cfg(any(target_env = "musl", target_os = "macos"))]`, with the `tikv-jemallocator` crate as a dependency of `caramel-server` on those targets. The Mac's arm64 binary is built with `JEMALLOC_SYS_WITH_LG_PAGE=14` (16 KiB pages, `build-macos.yml`). The Windows app and the glibc Linux builds (Linux x86_64, Docker amd64, the video chip build of the x86_64 Synology package) keep their system allocator; the glibc builds tune it instead ([Memory handed back on the glibc Linux builds](glibc-malloc.md), CAR-357).
+`#[global_allocator]` in `crates/caramel-server/src/main.rs`, behind `#[cfg(any(target_env = "musl", target_os = "macos"))]`, with the `tikv-jemallocator` crate as a dependency of `caramel-server` on those targets. The Mac's arm64 binary is built with `JEMALLOC_SYS_WITH_LG_PAGE=14` (16 KiB pages) and its x86_64 binary with `JEMALLOC_SYS_WITH_LG_PAGE=12` (4 KiB, also right under Rosetta), both in `build-macos.yml`. The Windows app and the glibc Linux builds (Linux x86_64, Docker amd64, the video chip build of the x86_64 Synology package) keep their system allocator; the glibc builds tune it instead ([Memory handed back on the glibc Linux builds](glibc-malloc.md), CAR-357).
 
 Measured on a static x86_64 musl release build (server pinned to 2 cores, 1080p H.264 + AC-3 5.1 film, median of 3 rounds, musl allocator → jemalloc):
 
