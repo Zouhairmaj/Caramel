@@ -496,6 +496,7 @@ impl<'s> Catalog<'s> {
             credits: detail.then_some(&credits[..]),
             genres: &genres,
             show_night_mode_tracks: self.show_night_mode_tracks,
+            blur_hashes: Some(self.state.blur_hashes.as_ref()),
         }))
     }
 

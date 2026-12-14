@@ -243,6 +243,8 @@ pub struct AppState {
     pub quick_connect: Arc<crate::jellyfin::quick_connect::QuickConnect>,
     /// Films being watched right now, for Settings › Active Streams (`CAR-114`).
     pub streams: Arc<crate::streams::ActiveStreams>,
+    /// BlurHash of each cached poster, backdrop and episode image (`CAR-343`).
+    pub blur_hashes: Arc<crate::blurhash::BlurHashes>,
 }
 
 impl AppState {
@@ -279,6 +281,7 @@ impl AppState {
             jellyfin_chapters: Arc::default(),
             quick_connect: Arc::default(),
             streams,
+            blur_hashes: Arc::default(),
         }
     }
 

@@ -25,7 +25,8 @@ const PASSWORD: &str = "super-secret-password";
 struct Fixture {
     app: Router,
     db: Database,
-    _data_dir: TempDir,
+    blur_hashes: std::sync::Arc<caramel_server::blurhash::BlurHashes>,
+    data_dir: TempDir,
     _library_dir: TempDir,
     movies_library: Uuid,
     shows_library: Uuid,
@@ -169,10 +170,12 @@ async fn fixture() -> Fixture {
     }
 
     let state = AppState::for_tests_with_data_dir(db.clone(), data_dir.path().to_path_buf());
+    let blur_hashes = std::sync::Arc::clone(&state.blur_hashes);
     Fixture {
         app: build_router(state),
         db,
-        _data_dir: data_dir,
+        blur_hashes,
+        data_dir,
         _library_dir: library_dir,
         movies_library: movies.id,
         shows_library: shows.id,
@@ -609,6 +612,49 @@ async fn browse_libraries_and_shows() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn hashed_pictures_come_with_their_blurhash_like_in_jellyfin() {
+    let fx = fixture().await;
+    let (token, user_id) = sign_in(&fx.app).await;
+    let artwork_dir = fx.data_dir.path().join("cache").join("artwork");
+    // The movie's poster is a real picture; the series' one cannot be decoded.
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        60,
+        90,
+        image::Rgb([200, 40, 20]),
+    ))
+    .save_with_format(
+        artwork_dir.join("dune_poster.jpg"),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let report = fx.blur_hashes.refresh(&fx.db, &artwork_dir).await;
+    assert_eq!((report.computed, report.failed), (1, 1));
+
+    let movie = get_json(
+        &fx.app,
+        &format!("/Users/{user_id}/Items/{}", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    let tag = movie["ImageTags"]["Primary"].as_str().unwrap();
+    let hash = movie["ImageBlurHashes"]["Primary"][tag].as_str().unwrap();
+    assert!(
+        hash.starts_with('T'),
+        "portrait poster, 3 by 4 waves: {hash}"
+    );
+
+    // A picture without a hash is left out, so the app shows its usual placeholder.
+    let series = get_json(
+        &fx.app,
+        &format!("/Users/{user_id}/Items/{}", jf(fx.series)),
+        &token,
+    )
+    .await;
+    assert!(series["ImageTags"]["Primary"].is_string());
+    assert_eq!(series["ImageBlurHashes"], json!({}));
 }
 
 #[tokio::test]

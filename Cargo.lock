@@ -402,6 +402,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "blurhash"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e79769241dcd44edf79a732545e8b5cec84c247ac060f5252cd51885d093a8fc"
+
+[[package]]
 name = "borsh"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -538,6 +544,7 @@ name = "caramel-metadata"
 version = "0.5.0-beta.7"
 dependencies = [
  "axum",
+ "blurhash",
  "caramel-core",
  "fast_image_resize",
  "image",
