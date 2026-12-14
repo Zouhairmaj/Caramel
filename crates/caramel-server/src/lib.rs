@@ -1,6 +1,7 @@
 //! Caramel HTTP server library: Axum REST API v0.1, HMAC-SHA256 sessions, Direct Play streaming,
 //! and embedded `web/` SPA via `rust-embed`.
 
+pub mod allocator;
 pub mod auth;
 pub mod autostart;
 pub mod avatar;

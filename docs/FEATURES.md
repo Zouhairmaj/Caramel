@@ -197,7 +197,7 @@ The media pipeline inside the server: reading MKV and MP4, building HLS, convert
 | --- | --- | --- | --- | --- | --- |
 | [Catalogue served from memory](features/engine/catalog-in-memory.md) | Lists are kept ready in memory as long as nothing changes. | stable | tests | 0.3.0-beta.5 | server |
 | [Fewer disk calls](features/engine/fewer-disk-calls.md) | Files are read with far fewer system calls, and scans run in batches. | stable | tests | 0.3.0-beta.5 | server |
-| [Faster memory allocator on the static builds](features/engine/musl-allocator.md) | The static Linux builds (Synology package, Linux arm64, Docker arm64) use jemalloc instead of musl's allocator, which makes HLS pieces about 3 times faster. | beta | tests | 0.5.0-beta.8 | Synology, Linux, Docker |
+| [Faster memory allocator on the static builds](features/engine/musl-allocator.md) | The static Linux builds (Synology package, Linux arm64, Docker arm64) use jemalloc instead of musl's allocator, which makes HLS pieces about 3 times faster, and hand freed memory back after 1 s, or at once with 2 GB of RAM or less. | beta | tests | 0.5.0-beta.8 | Synology, Linux, Docker |
 | [Half the memory for a 4K remux](features/engine/no-needless-copies.md) | HLS pieces and Direct Play avoid needless copies. | stable | tests | 0.3.0-beta.6 | server |
 | [MKV and MP4 reader (probe)](features/engine/media-probe.md) | Reads tracks, codecs, HDR, Dolby Vision, Atmos and chapters from MKV and MP4 headers in pure Rust, without ffprobe. | stable | tests | 0.1.0-beta.1 | server |
 | [MKV block reader with its index](features/engine/mkv-reader.md) | Finds any moment of an MKV through its Cues index, and reads only the blocks of the tracks it needs. | stable | tests | 0.1.0-beta.2 | server |

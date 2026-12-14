@@ -5,7 +5,7 @@ audience: internal
 status: beta
 verified: tests
 since: 0.5.0-beta.8
-tickets: [CAR-342]
+tickets: [CAR-342, CAR-355]
 docs: 
 depends_on: []
 related: [no-needless-copies, segment-once]
@@ -16,11 +16,13 @@ platforms: [Synology, Linux, Docker]
 
 ## In one line
 
-The static Linux builds (Synology package, Linux arm64, Docker arm64) use jemalloc instead of musl's allocator, which makes HLS pieces about 3 times faster.
+The static Linux builds (Synology package, Linux arm64, Docker arm64) use jemalloc instead of musl's allocator, which makes HLS pieces about 3 times faster, and hand freed memory back to the system after 1 s, or at once on a machine with 2 GB of RAM or less.
 
 ## What it does
 
 musl, the C library of the static builds, maps and unmaps every large buffer with the kernel and serialises threads on one lock. Caramel builds a new buffer of several MB for each HLS piece and each Direct Play block, so the allocator, not the film, set the pace. With jemalloc the same work runs about 3 times faster, without changing a byte of what is sent.
+
+Out of the box jemalloc has no background thread: freed pages only go back to the system when the program allocates again, so an idle server kept about 200 MB one minute after 8 HLS players stopped. At start-up Caramel starts one background thread and sets how long freed pages wait (CAR-355): 1 s on a machine with more than 2 GB of RAM, no wait on a machine with 2 GB or less (a 1 GB DS223j), where it lowers the peaks by a quarter to a third. `CARAMEL_MEMORY_RETURN_MS` (0 to 60000) sets the wait by hand.
 
 ## How it works
 
@@ -40,15 +42,33 @@ Measured on a static x86_64 musl release build (server pinned to 2 cores, 1080p 
 
 mimalloc was as fast but kept about twice the memory (23 MB at rest, 215 MB after the same players), so it was left out.
 
+Handing memory back (CAR-355), same build and bench, 2 000 films, alpha before and after:
+
+| Memory (MiB) | Before | After (1 s) | After, no wait (2 GB machine) |
+| :--- | ---: | ---: | ---: |
+| At rest after the scan | 68 | 51 | 50 |
+| At rest 60 s after the lists | 85 | 69 | 68 |
+| Peak, 8 HLS players (audio copied) | 350 | 305 | 204 |
+| 60 s after those 8 players | 212 | 71 | 71 |
+| Peak, 8 HLS players with Opus audio | 391 | 361 | 286 |
+| 60 s after them | 211 | 74 | 72 |
+| Peak, 4 players of a 60 Mbit/s 4K film | 745 | 736 | 563 |
+| 60 s after them | 113 | 74 | 73 |
+| 3 min after them | 113 | 68 | 67 |
+
+With no wait (`CARAMEL_MEMORY_RETURN_MS=0`, the setting of a 2 GB machine) the peaks drop by a quarter to a third more, and an HLS piece without conversion takes about 8 ms instead of 3 ms on 2 cores: hidden on a NAS, where reading the disk takes 0.4 to 1.6 s per piece.
+
 ## Where in the code
 
 - `crates/caramel-server/src/main.rs`
-- `crates/caramel-server/Cargo.toml`
-- Entry points: `GLOBAL`
+- `crates/caramel-server/src/allocator.rs`: when to hand memory back (RAM, `CARAMEL_MEMORY_RETURN_MS`)
+- `crates/caramel-hwcodec/src/memory.rs`: the jemalloc control calls (`unsafe`, no safe wrapper for the decay keys)
+- `crates/caramel-server/Cargo.toml`, `crates/caramel-hwcodec/Cargo.toml`
+- Entry points: `GLOBAL`, `allocator::tune`, `memory::tune_jemalloc`
 
 ## Limits
 
-Not measured on ZouNAS (ARM): the gain there is expected to be smaller, since reading a cold disk and converting audio take most of a piece's time on a DS223j. jemalloc keeps freed memory a little longer before handing it back: about 70 to 120 MB more than musl during and just after HLS playback. The binary grows by about 0.5 MB. jemalloc fixes its page size at build time: the arm64 build uses 64 KiB (`JEMALLOC_SYS_WITH_LG_PAGE=16` in `build-spk.yml`), so it starts on 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels, at a small memory cost; with the default 4 KiB it would abort at start on larger pages. On a 1 GB DS223j the extra HLS memory counts against the memory guard (CAR-224), which holds back background work when RAM runs low; to be read on ZouNAS after the next beta.
+Not measured on ZouNAS (ARM): the gain there is expected to be smaller, since reading a cold disk and converting audio take most of a piece's time on a DS223j. The binary grows by about 0.5 MB. jemalloc fixes its page size at build time: the arm64 build uses 64 KiB (`JEMALLOC_SYS_WITH_LG_PAGE=16` in `build-spk.yml`), so it starts on 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels, at a small memory cost; with the default 4 KiB it would abort at start on larger pages. On a 1 GB DS223j the extra HLS memory counts against the memory guard (CAR-224), which holds back background work when RAM runs low; to be read on ZouNAS after the next beta.
 
 ## Verified
 
