@@ -5,7 +5,7 @@ audience: internal
 status: stable
 verified: tests
 since: 0.3.0-beta.5
-tickets: []
+tickets: [CAR-344]
 docs: 
 depends_on: []
 related: [memory-guard, nas-disk-sleep, small-footprint, fewer-disk-calls, no-needless-copies]
@@ -24,16 +24,21 @@ Lists are kept ready in memory as long as nothing changes.
 
 ## How it works
 
-Change counters kept by SQLite triggers (`0013_list_indexes_and_versions.sql`, never stale: every write moves them forward in its own transaction), light lists `GET /api/v1/media?fields=card` kept gzipped with `ETag`/`304`, series/seasons/episodes tree shared between Jellyfin requests, in-memory session, composite indexes + `PRAGMA optimize` (`crates/caramel-server/src/catalog_cache.rs`). Measured on 1,500 films + 10,000 episodes (4 vCPU test server, musl binary like the NAS package, not on a NAS): home list 11 MB / 0.9 s → 2.4 MB (245 KB gzipped) / 5 ms once in memory (0.05 s after a saved playback position, 0.4 s after a scan), Jellyfin series screens 240–280 ms → 6–9 ms per request. Memory given back after 5 min without use
+Change counters kept by SQLite triggers (`0013_list_indexes_and_versions.sql`, never stale: every write moves them forward in its own transaction), light lists `GET /api/v1/media?fields=card` kept gzipped with `ETag`/`304`, series/seasons/episodes tree shared between Jellyfin requests, in-memory session, composite indexes + `PRAGMA optimize` (`crates/caramel-server/src/catalog_cache.rs`). Measured on 1,500 films + 10,000 episodes (4 vCPU test server, musl binary like the NAS package, not on a NAS): home list 11 MB / 0.9 s → 2.4 MB (245 KB gzipped) / 5 ms once in memory (0.05 s after a saved playback position, 0.4 s after a scan), Jellyfin series screens 240–280 ms → 6–9 ms per request. Memory given back after 5 min without use.
+
+Each list keeps to a byte budget (`CAR-344`, chosen by Zouhair on 2026-12-14): 15 MiB for the Jellyfin lists (titles 7 MiB, series/seasons/episodes tree 6 MiB, genres 2 MiB) and 10 MiB for the web app (cards 9 MiB, gzipped answers 1 MiB). The size of a list is counted by `crates/caramel-server/src/heap_size.rs` (string and vector buffers, map slots), within 5 % of the bytes really allocated in a measurement with 2,000 movies and 1,500 episodes. A list bigger than its budget is not kept: the next request reads the database again, as without the cache.
 
 ## Where in the code
 
 - `crates/caramel-db/migrations/0013_list_indexes_and_versions.sql`
 - `crates/caramel-server/src/catalog_cache.rs`
+- `crates/caramel-server/src/heap_size.rs`
 
 ## Limits
 
 Measured on a 4 vCPU test server, not on a NAS.
+
+Past about 5,000 movies the Jellyfin titles list no longer fits in its 7 MiB, so the Jellyfin apps' lists are read from the database at each request again: with 10,000 movies and 9,000 episodes, three Jellyfin list requests took 0.85 s instead of 0.25 s on the test server (glibc build).
 
 ## Verified
 

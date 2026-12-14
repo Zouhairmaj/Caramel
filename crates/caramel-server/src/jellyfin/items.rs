@@ -109,6 +109,12 @@ pub struct Tv {
     children: HashMap<Uuid, Vec<Uuid>>,
 }
 
+impl crate::heap_size::HeapSize for Tv {
+    fn heap_size(&self) -> usize {
+        self.items.heap_size() + self.children.heap_size()
+    }
+}
+
 impl Tv {
     fn new(list: Vec<MediaItem>) -> Self {
         let items: HashMap<Uuid, MediaItem> = list.into_iter().map(|i| (i.id, i)).collect();

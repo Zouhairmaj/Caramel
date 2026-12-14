@@ -12,6 +12,7 @@ pub mod discovery;
 pub mod dto;
 pub mod error;
 pub mod hardware;
+pub mod heap_size;
 pub mod jellyfin;
 pub mod logfile;
 pub mod login_limit;

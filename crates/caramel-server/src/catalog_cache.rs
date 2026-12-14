@@ -7,7 +7,9 @@
 //! request pays and the others reuse its work. Nothing here can go stale: the counters are
 //! kept by triggers inside the database, a write moves them in its own transaction, and a
 //! different counter is a miss. Entries nobody used for a few minutes are dropped, so an
-//! idle server gives the memory back (a 1 GB NAS has none to spare).
+//! idle server gives the memory back (a 1 GB NAS has none to spare). Each cache also keeps
+//! to a byte budget (`CAR-344`): a value bigger than its budget is not kept, and the request
+//! after it reads the database again, as before the cache existed.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,14 +20,31 @@ use caramel_db::ChangeCounters;
 use uuid::Uuid;
 
 use crate::dto::MediaSummaryDto;
+use crate::heap_size::HeapSize;
 
 /// Entries unused for this long are dropped by [`CatalogCache::purge_idle`].
 pub const IDLE_TTL: Duration = Duration::from_secs(5 * 60);
+
+const MIB: usize = 1024 * 1024;
+/// Byte budgets chosen by Zouhair on 2026-12-14 (`CAR-344`). Ceilings only: nothing is
+/// reserved. Measured with 2 000 movies and 1 500 episodes, the titles held 2.8 MiB, the TV
+/// hierarchy 1.8 MiB, the genres 0.4 MiB and the three web lists 5.3 MiB ([`HeapSize`]
+/// counts within 5 % of the bytes really allocated). So the Jellyfin lists stay cached up
+/// to about 5 000 movies; past that they are read from the database at each request.
+/// Lists of the Jellyfin apps (titles, TV hierarchy and genres): 15 MiB together.
+const JELLYFIN_TITLES_BYTES: usize = 7 * MIB;
+const JELLYFIN_TV_BYTES: usize = 6 * MIB;
+const JELLYFIN_GENRES_BYTES: usize = 2 * MIB;
+/// Lists of the web app (cards, then the gzip bodies per account): 10 MiB together.
+const CARDS_BYTES: usize = 9 * MIB;
+const CARD_BODIES_BYTES: usize = MIB;
 
 struct Entry<K, V, T> {
     key: K,
     version: V,
     last_used: Instant,
+    /// What [`HeapSize`] counts for the value, plus the value itself.
+    bytes: usize,
     value: Arc<T>,
 }
 
@@ -33,16 +52,19 @@ struct Entry<K, V, T> {
 /// computed at. Only values of the newest counter seen are kept.
 pub struct Versioned<K, V, T> {
     max_entries: usize,
+    max_bytes: usize,
     entries: Mutex<Vec<Entry<K, V, T>>>,
     /// One load at a time: the requests of a burst wait for the first one's work instead
     /// of each doing it again (on a small NAS, side by side would only be slower).
     loading: tokio::sync::Mutex<()>,
 }
 
-impl<K: PartialEq, V: Ord + Copy, T> Versioned<K, V, T> {
-    pub fn new(max_entries: usize) -> Self {
+impl<K: PartialEq, V: Ord + Copy, T: HeapSize> Versioned<K, V, T> {
+    /// At most `max_entries` values, holding at most `max_bytes` together.
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
+            max_bytes,
             entries: Mutex::new(Vec::new()),
             loading: tokio::sync::Mutex::new(()),
         }
@@ -78,13 +100,21 @@ impl<K: PartialEq, V: Ord + Copy, T> Versioned<K, V, T> {
         }
         // Counters only grow: an older one will never be asked again.
         entries.retain(|e| e.version == version && e.key != key);
+        let bytes = std::mem::size_of::<T>() + value.heap_size();
+        if bytes > self.max_bytes {
+            // Too big for its budget: the next request reads the database again.
+            return;
+        }
         entries.push(Entry {
             key,
             version,
             last_used: Instant::now(),
+            bytes,
             value,
         });
-        while entries.len() > self.max_entries {
+        while entries.len() > self.max_entries
+            || entries.iter().map(|e| e.bytes).sum::<usize>() > self.max_bytes
+        {
             let Some(oldest) = entries
                 .iter()
                 .enumerate()
@@ -162,11 +192,11 @@ impl Default for CatalogCache {
             .map_or(0, |since| since.as_nanos() as u64);
         Self {
             boot_id,
-            cards: Versioned::new(3),
-            card_bodies: Versioned::new(8),
-            jellyfin_tv: Versioned::new(1),
-            jellyfin_titles: Versioned::new(1),
-            jellyfin_genres: Versioned::new(1),
+            cards: Versioned::new(3, CARDS_BYTES),
+            card_bodies: Versioned::new(8, CARD_BODIES_BYTES),
+            jellyfin_tv: Versioned::new(1, JELLYFIN_TV_BYTES),
+            jellyfin_titles: Versioned::new(1, JELLYFIN_TITLES_BYTES),
+            jellyfin_genres: Versioned::new(1, JELLYFIN_GENRES_BYTES),
         }
     }
 }
@@ -190,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_value_is_only_reused_at_the_same_counter() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         assert!(cache.get(&(), 1).is_none());
         cache.put((), 1, Arc::new(7));
         assert_eq!(cache.get(&(), 1).as_deref(), Some(&7));
@@ -204,7 +234,7 @@ mod tests {
 
     #[test]
     fn a_late_answer_does_not_replace_a_newer_one() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         cache.put((), 2, Arc::new(8));
         cache.put((), 1, Arc::new(7));
         assert_eq!(cache.get(&(), 2).as_deref(), Some(&8));
@@ -213,7 +243,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_burst_loads_once_and_a_failed_load_keeps_nothing() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         let loads = AtomicU32::new(0);
         let load = || async {
             loads.fetch_add(1, Ordering::SeqCst);
@@ -232,7 +262,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_that_waited_takes_the_fresher_answer() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         // Loaded by someone else, at a later counter, while this request waited its turn.
         cache.put((), 2, Arc::new(8));
         let loads = AtomicU32::new(0);
@@ -249,7 +279,7 @@ mod tests {
 
     #[test]
     fn idle_values_are_dropped() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         cache.put((), 1, Arc::new(7));
         cache.purge_idle(Duration::from_secs(60));
         assert!(cache.get(&(), 1).is_some(), "used a moment ago");
@@ -259,7 +289,7 @@ mod tests {
 
     #[test]
     fn several_keys_live_side_by_side_up_to_the_bound() {
-        let cache = Versioned::<u32, i64, u32>::new(3);
+        let cache = Versioned::<u32, i64, u32>::new(3, MIB);
         for key in 0..10 {
             cache.put(key, 1, Arc::new(key));
         }
@@ -273,6 +303,30 @@ mod tests {
         cache.put(0, 2, Arc::new(100));
         assert!(cache.get(&9, 1).is_none());
         assert_eq!(cache.get(&0, 2).as_deref(), Some(&100));
+    }
+
+    #[test]
+    fn a_value_over_its_byte_budget_is_not_kept() {
+        let cache = Versioned::<(), i64, String>::new(1, 1_000);
+        cache.put((), 1, Arc::new("x".repeat(2_000)));
+        assert!(cache.get(&(), 1).is_none(), "read from the database again");
+        cache.put((), 1, Arc::new("x".repeat(100)));
+        assert!(cache.get(&(), 1).is_some());
+    }
+
+    #[test]
+    fn the_least_recently_used_values_make_room_within_the_byte_budget() {
+        let cache = Versioned::<u32, i64, String>::new(8, 1_000);
+        cache.put(0, 1, Arc::new("a".repeat(400)));
+        cache.put(1, 1, Arc::new("b".repeat(400)));
+        assert!(
+            cache.get(&0, 1).is_some(),
+            "0 is now the most recently used"
+        );
+        cache.put(2, 1, Arc::new("c".repeat(400)));
+        assert!(cache.get(&1, 1).is_none(), "1 went first");
+        assert!(cache.get(&0, 1).is_some());
+        assert!(cache.get(&2, 1).is_some());
     }
 
     #[test]
