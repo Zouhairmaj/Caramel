@@ -271,7 +271,13 @@ impl SegmentJobs {
         if state.running.keys().any(|i| wanted.contains(i)) {
             return;
         }
-        let Some(index) = wanted.into_iter().find(|i| !state.is_ready(*i)) else {
+        // Segments already ready leave the window: once they expire, the end of another
+        // segment must not prepare them again (CAR-362).
+        let next = wanted.clone().find(|i| !state.is_ready(*i));
+        if let Some(ahead) = &mut state.ahead {
+            ahead.wanted.start = next.unwrap_or(wanted.end);
+        }
+        let (Some(index), Some(ahead)) = (next, &state.ahead) else {
             return;
         };
         let work = Arc::clone(&ahead.work);
@@ -617,6 +623,30 @@ mod tests {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 7 tried once");
+    }
+
+    /// A new window over a segment already ready leaves it alone, and once it expires the
+    /// next segment finished elsewhere (a seek) does not prepare it again.
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_segment_asked_ahead_again_is_not_restarted_after_it_expires() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let work = {
+            let runs = Arc::clone(&runs);
+            move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(vec![1; 8]) }
+            }
+        };
+        jobs.prefetch(7, 100, work.clone());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        jobs.prefetch(7, 100, work);
+        tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
+        jobs.get(40, |_| async move { Ok(vec![2; 8]) })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 7 prepared once");
     }
 
     #[tokio::test(start_paused = true)]
