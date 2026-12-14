@@ -3,8 +3,10 @@
 //! - total RAM of the machine on Windows (`CAR-354`): one Win32 call. Linux and macOS read it
 //!   without FFI in caramel-server's `hardware.rs`;
 //! - how fast jemalloc hands freed memory back on the static musl builds (`CAR-355`): the
-//!   decay keys have no safe wrapper in `tikv-jemalloc-ctl`. The policy lives in
-//!   caramel-server's `allocator.rs`.
+//!   decay keys have no safe wrapper in `tikv-jemalloc-ctl`;
+//! - glibc's malloc settings on the glibc Linux builds (`CAR-357`): `mallopt` is a C call.
+//!
+//! The policy of both allocators lives in caramel-server's `allocator.rs`.
 
 /// Physical memory of the machine in bytes, or `None` when Windows does not answer.
 #[cfg(target_os = "windows")]
@@ -75,6 +77,54 @@ pub fn tune_jemalloc(return_delay_ms: isize) -> Result<(), String> {
     // One thread purges every arena; jemalloc's default is one per CPU.
     max_background_threads::write(1).map_err(|err| format!("max_background_threads: {err}"))?;
     background_thread::write(true).map_err(|err| format!("background_thread: {err}"))
+}
+
+/// `mallopt` parameters, from glibc's `malloc.h`.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const M_TRIM_THRESHOLD: std::ffi::c_int = -1;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const M_ARENA_MAX: std::ffi::c_int = -8;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[expect(unsafe_code, reason = "declares glibc's mallopt")]
+unsafe extern "C" {
+    fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+/// Sets glibc's malloc: at most `arena_max` arenas (glibc's default is 8 per core, each
+/// holding its own freed memory) and the free space at the top of the heap above which it
+/// goes back to the system, in bytes. `None` leaves a setting alone. Glibc Linux builds only.
+///
+/// Setting the trim threshold also stops glibc from raising its `mmap` threshold on its own:
+/// large buffers (HLS pieces) then keep their own mapping and go back to the system when
+/// freed.
+///
+/// # Errors
+///
+/// glibc refused a setting; the ones before it are kept.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn tune_glibc_malloc(
+    arena_max: Option<std::ffi::c_int>,
+    trim_threshold: Option<std::ffi::c_int>,
+) -> Result<(), String> {
+    let set = |param: std::ffi::c_int, value: std::ffi::c_int, label: &str| {
+        #[expect(unsafe_code, reason = "C call into glibc with two integers")]
+        // SAFETY: mallopt takes two ints by value and touches only glibc's own malloc state,
+        // under its own lock; any value is accepted or refused with 0.
+        let done = unsafe { mallopt(param, value) };
+        if done == 1 {
+            Ok(())
+        } else {
+            Err(format!("mallopt {label} = {value} refused"))
+        }
+    };
+    if let Some(value) = arena_max {
+        set(M_ARENA_MAX, value, "M_ARENA_MAX")?;
+    }
+    if let Some(value) = trim_threshold {
+        set(M_TRIM_THRESHOLD, value, "M_TRIM_THRESHOLD")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

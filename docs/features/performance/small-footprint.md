@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.1.0-beta.1
-tickets: []
+tickets: [CAR-358]
 docs: 
 depends_on: [embedded-web-app]
 related: [memory-guard, nas-disk-sleep, catalog-in-memory, fewer-disk-calls, no-needless-copies]
@@ -24,13 +24,15 @@ Caramel is a single program: the server, the web app and the audio and video cod
 
 ## How it works
 
-100 % Rust, with `unsafe_code = "forbid"` in `Cargo.toml`. Two small crates copy the same rules with `unsafe_code = "deny"`: `crates/caramel-macos-menu` (the Swift menu of the Mac app) and `crates/caramel-hwcodec` (the Mac video chip); neither is in the Linux or NAS binaries. The web app is built to static files and embedded with `rust-embed` (`crates/caramel-server/src/routes/spa.rs`).
+100 % Rust, with `unsafe_code = "forbid"` in `Cargo.toml`. Two small crates copy the same rules with `unsafe_code = "deny"`: `crates/caramel-macos-menu` (the Swift menu of the Mac app) and `crates/caramel-hwcodec` (the Mac video chip); neither is in the Linux or NAS binaries. The web app is built to static files and embedded with `rust-embed` (`crates/caramel-server/src/routes/spa.rs`). The SQLite pool keeps at most 4 connections (`MAX_CONNECTIONS`) with a 512 KiB page cache each (`PAGE_CACHE_SIZE`, `crates/caramel-db/src/lib.rs`, `CAR-358`): with 8 connections and SQLite's 2 MiB default, a test server kept 71 MB at rest after the lists of 2 000 films, 50 MB now, with the scan, lists and film pages as fast.
 
 ## Where in the code
 
 - `crates/caramel-macos-menu`
 - `crates/caramel-hwcodec`
 - `crates/caramel-server/src/routes/spa.rs`
+- `crates/caramel-db/src/lib.rs`
+- Tests: `crates/caramel-db/tests/database_integration.rs` (`file_database_keeps_its_caches_small`)
 
 ## Compared to Plex / Jellyfin
 

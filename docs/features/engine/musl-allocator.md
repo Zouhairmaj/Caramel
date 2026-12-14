@@ -8,7 +8,7 @@ since: 0.5.0-beta.8
 tickets: [CAR-342, CAR-355]
 docs: 
 depends_on: []
-related: [no-needless-copies, segment-once]
+related: [no-needless-copies, segment-once, glibc-malloc]
 platforms: [Synology, Linux, Docker]
 ---
 
@@ -26,7 +26,7 @@ Out of the box jemalloc has no background thread: freed pages only go back to th
 
 ## How it works
 
-`#[global_allocator]` in `crates/caramel-server/src/main.rs`, behind `#[cfg(target_env = "musl")]`, with the `tikv-jemallocator` crate as a musl-only dependency of `caramel-server`. The Mac app, the Windows app and the glibc Linux builds (Linux x86_64, Docker amd64, the video chip build of the x86_64 Synology package) keep their system allocator.
+`#[global_allocator]` in `crates/caramel-server/src/main.rs`, behind `#[cfg(target_env = "musl")]`, with the `tikv-jemallocator` crate as a musl-only dependency of `caramel-server`. The Mac app, the Windows app and the glibc Linux builds (Linux x86_64, Docker amd64, the video chip build of the x86_64 Synology package) keep their system allocator; the glibc builds tune it instead ([Memory handed back on the glibc Linux builds](glibc-malloc.md), CAR-357).
 
 Measured on a static x86_64 musl release build (server pinned to 2 cores, 1080p H.264 + AC-3 5.1 film, median of 3 rounds, musl allocator → jemalloc):
 
