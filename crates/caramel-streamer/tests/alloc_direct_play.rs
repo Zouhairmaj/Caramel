@@ -5,12 +5,13 @@
 //! file is one buffer handed to the socket as is: no copy, no gathering of the range. The
 //! test fails when Direct Play starts allocating more than that. Measured on 2026-12-14:
 //! 152 allocations (64 blocks of 256 KiB plus about 90 for the request), 17.06 MB allocated
-//! (the range plus 0.3 MB), a peak of 0.79 MB.
+//! (the range plus 0.3 MB), a peak of 0.79 MB (4.7 MB on the macOS runner, where the
+//! read-ahead window fills up).
 //!
 //! One test per file: `dhat` allows one profiler per process.
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use caramel_streamer::stream::READAHEAD_CHUNK_SIZE;
+use caramel_streamer::stream::{DEFAULT_READAHEAD_BYTES, READAHEAD_CHUNK_SIZE};
 use caramel_streamer::stream_media_file;
 use http_body_util::BodyExt;
 use tempfile::tempdir;
@@ -27,8 +28,10 @@ const BLOCKS: u64 = RANGE_LEN / READAHEAD_CHUNK_SIZE as u64;
 const MAX_ALLOCATIONS: u64 = BLOCKS + 150;
 /// Bytes allocated while sending the range: the range once, plus the request's own.
 const MAX_TOTAL_BYTES: u64 = RANGE_LEN + (1 << 20);
-/// Most bytes alive at once while sending the range.
-const MAX_PEAK_BYTES: usize = 2 << 20;
+/// Most bytes alive at once while sending the range: the read-ahead window, full when the
+/// disk is faster than the client (macOS runners: 4.7 MB; Linux: 0.8 MB), plus the block in
+/// flight on each side and the request's own.
+const MAX_PEAK_BYTES: usize = DEFAULT_READAHEAD_BYTES + 2 * READAHEAD_CHUNK_SIZE + (512 << 10);
 
 #[test]
 fn a_direct_play_range_stays_within_its_allocation_budget() {
