@@ -627,6 +627,13 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         0
     };
 
+    // Original languages: titles enriched before they were stored get theirs here (CAR-313).
+    let languages_count = if tmdb_configured {
+        backfill_original_languages(db, &resolver, library).await
+    } else {
+        0
+    };
+
     // Genres: titles enriched before genres were stored get theirs here.
     let genres_count = backfill_missing_genres(db, &resolver, library).await.added;
 
@@ -646,6 +653,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         || logos_count > 0
         || photos_count > 0
         || translated_count > 0
+        || languages_count > 0
     {
         info!(
             library = %library.name,
@@ -658,6 +666,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             logos_upgraded = logos_count,
             photos_converted = photos_count,
             texts_translated = translated_count,
+            original_languages_added = languages_count,
             "metadata enrichment complete"
         );
     }
@@ -732,6 +741,61 @@ async fn translate_titles(db: &Database, resolver: &MetadataResolver, library: &
         }
     }
     translated
+}
+
+/// Stores the original language of every movie and series of `library` matched on TMDB before
+/// it was kept (`CAR-313`): one TMDB request per title, once. A title TMDB gives no language
+/// for is stored as `""` so it is not asked again. Stops at the first TMDB failure (tried again
+/// next scan). Returns how many titles got one.
+async fn backfill_original_languages(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+) -> usize {
+    let Some(client) = resolver.tmdb() else {
+        return 0;
+    };
+    let ids = match db.list_titles_without_original_language(library.id).await {
+        Ok(ids) => ids,
+        Err(err) => {
+            warn!(library = %library.name, error = %err, "failed to list titles without an original language");
+            return 0;
+        }
+    };
+    let mut added = 0usize;
+    for id in ids {
+        let Ok(Some(item)) = db.get_media_item(id).await else {
+            continue;
+        };
+        let Some(tmdb_id) = item.tmdb_id else {
+            continue;
+        };
+        let language = match client
+            .get_original_language(tmdb_id, item.kind == MediaKind::Series)
+            .await
+        {
+            Ok(language) => language,
+            Err(err) => {
+                warn!(
+                    media_id = %item.id,
+                    tmdb_id,
+                    error = %redact_secrets(&err.to_string()),
+                    "TMDB original language lookup failed; the other titles are looked up next scan"
+                );
+                break;
+            }
+        };
+        match db
+            .set_original_language(item.id, Some(language.as_deref().unwrap_or("")))
+            .await
+        {
+            Ok(()) => added += usize::from(language.is_some()),
+            Err(err) => {
+                warn!(media_id = %item.id, error = %err, "failed to save the original language")
+            }
+        }
+    }
+    added
 }
 
 /// The `.nfo` of a movie (next to its first file) or a series (in its folder), if any.
@@ -1826,6 +1890,9 @@ async fn persist_resolved_metadata(
     item.updated_at = Utc::now();
 
     db.upsert_media_item(&item).await?;
+    if let Some(language) = resolved.original_language.as_deref() {
+        db.set_original_language(item.id, Some(language)).await?;
+    }
 
     // A re-enriched title gets a `_logo_v2` file: its pre-v2 logo is now unused.
     if let Some(logo) = resolved.logo_path.as_deref()

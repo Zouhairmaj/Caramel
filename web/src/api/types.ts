@@ -144,6 +144,8 @@ export interface MediaItem {
   transcodeUrl?: string;
   art: ArtPalette;
   specs: TechnicalSpecs;
+  /** The film or series' original language (ISO 639-1, from TMDB), when known. */
+  originalLanguage?: string;
   audioTracks: AudioTrack[];
   subtitleTracks: SubtitleTrack[];
   cast: CastMember[];
@@ -196,8 +198,20 @@ export interface SessionUser {
   username: string;
   display_name: string;
   role: 'admin' | 'member';
+  /** Playback preferences of the account (CAR-313); missing from older servers (= on). */
+  show_night_mode_tracks?: boolean;
+  prefer_direct_play?: boolean;
+  prefer_original_audio?: boolean;
+  auto_subtitles?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+/** The switches of Settings › Playback and Subtitles & Audio, kept per account (CAR-313). */
+export interface PlaybackPreferences {
+  preferDirectPlay: boolean;
+  preferOriginalAudio: boolean;
+  autoSubtitles: boolean;
 }
 
 /** The device waiting behind a Quick Connect code (`GET /quick-connect/{code}`). */

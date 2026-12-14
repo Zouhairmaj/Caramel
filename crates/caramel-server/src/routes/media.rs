@@ -465,6 +465,7 @@ pub async fn get_media_detail(
         credits,
         watch_progress,
         episodes,
+        original_language: state.db.get_original_language(item.id).await?,
     }))
 }
 

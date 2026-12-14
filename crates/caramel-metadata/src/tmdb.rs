@@ -143,6 +143,9 @@ pub struct TmdbMovieDetails {
     pub imdb_id: Option<String>,
     pub title: String,
     pub original_title: Option<String>,
+    /// Original language (ISO 639-1, `en`, `ko`), TMDB's `original_language`.
+    #[serde(default)]
+    pub original_language: Option<String>,
     pub year: Option<i32>,
     /// Full release / first-air date, ISO `YYYY-MM-DD`.
     pub release_date: Option<String>,
@@ -173,6 +176,9 @@ pub struct TmdbTvDetails {
     pub imdb_id: Option<String>,
     pub title: String,
     pub original_title: Option<String>,
+    /// Original language (ISO 639-1, `en`, `ko`), TMDB's `original_language`.
+    #[serde(default)]
+    pub original_language: Option<String>,
     pub year: Option<i32>,
     /// Full release / first-air date, ISO `YYYY-MM-DD`.
     pub release_date: Option<String>,
@@ -211,6 +217,8 @@ pub struct TmdbTexts {
     pub title: String,
     pub overview: Option<String>,
     pub tagline: Option<String>,
+    /// Original language (ISO 639-1), see [`TmdbMovieDetails::original_language`].
+    pub original_language: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -219,6 +227,13 @@ struct RawTexts {
     name: Option<String>,
     overview: Option<String>,
     tagline: Option<String>,
+    original_language: Option<String>,
+}
+
+/// TMDB's `original_language`, lower case; `None` when empty or `xx` ("no language").
+fn original_language(raw: Option<String>) -> Option<String> {
+    raw.map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty() && l != "xx")
 }
 
 /// Async TMDB API v3 client using `reqwest` with `rustls` (zero OpenSSL).
@@ -296,7 +311,21 @@ impl TmdbClient {
             title: raw.title.or(raw.name).unwrap_or_default(),
             overview: raw.overview.filter(|s| !s.trim().is_empty()),
             tagline: raw.tagline.filter(|s| !s.trim().is_empty()),
+            original_language: original_language(raw.original_language),
         })
+    }
+
+    /// Original language of a movie or series (`CAR-313`), for titles enriched before it was
+    /// stored: one request, nothing else read.
+    pub async fn get_original_language(
+        &self,
+        tmdb_id: i64,
+        tv: bool,
+    ) -> CaramelResult<Option<String>> {
+        Ok(self
+            .texts_in(tmdb_id, tv, &self.config.language)
+            .await?
+            .original_language)
     }
 
     /// Title, overview and tagline in the configured language. TMDB leaves the overview
@@ -438,6 +467,7 @@ impl TmdbClient {
             imdb_id,
             title: raw.title,
             original_title: raw.original_title.filter(|s| !s.trim().is_empty()),
+            original_language: original_language(raw.original_language),
             year: raw.release_date.as_deref().and_then(parse_iso_year),
             release_date: raw.release_date.as_deref().and_then(crate::parse_iso_date),
             overview,
@@ -551,6 +581,7 @@ impl TmdbClient {
             imdb_id,
             title: raw.name,
             original_title: raw.original_name.filter(|s| !s.trim().is_empty()),
+            original_language: original_language(raw.original_language),
             year: raw.first_air_date.as_deref().and_then(parse_iso_year),
             release_date: raw
                 .first_air_date
@@ -980,6 +1011,7 @@ struct RawTmdbMovie {
     id: i64,
     title: String,
     original_title: Option<String>,
+    original_language: Option<String>,
     release_date: Option<String>,
     overview: Option<String>,
     tagline: Option<String>,
@@ -1003,6 +1035,7 @@ struct RawTmdbTv {
     id: i64,
     name: String,
     original_name: Option<String>,
+    original_language: Option<String>,
     first_air_date: Option<String>,
     overview: Option<String>,
     tagline: Option<String>,

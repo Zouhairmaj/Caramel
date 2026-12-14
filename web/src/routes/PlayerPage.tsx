@@ -19,17 +19,25 @@ import {
 } from 'lucide-react';
 import { answerWithin } from '@/lib/answerWithin';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
+import {
+  playbackPreferences,
+  useMediaItem,
+  useMediaSegments,
+  useServerStatus,
+  useSession,
+  useUpdateProgress,
+} from '@/api/queries';
 import { formatDuration } from '@/api/types';
 import { AlertCard } from '@/components/AlertCard';
 import { ScrubPreview } from '@/components/ScrubPreview';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
 import { shownSubtitleId, subtitleRenderKind } from '@/lib/subtitleRender';
 import { useGoBack } from '@/lib/backNavigation';
+import { defaultAudioTrackId, defaultSubtitleTrackId, viewerLanguage } from '@/lib/trackDefaults';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
-import type { SubtitleCue } from '@/api/types';
+import type { SubtitleCue, SubtitleTrack } from '@/api/types';
 import {
   activeSkipSegment,
   isAutoSkippable,
@@ -54,6 +62,15 @@ const TRACKS_POPOVER_TOP_GAP = 24;
 /** Below Tailwind's `sm`: a phone held upright, where the Audio & Subtitles panel is a sheet. */
 const PHONE_QUERY = '(max-width: 639.98px)';
 const DEFAULT_VOLUME = 0.85;
+
+/** The "Off" entry of the subtitle list. */
+const OFF_SUBTITLE: SubtitleTrack = {
+  id: 'off',
+  language: 'Off',
+  languageCode: 'off',
+  format: 'SRT',
+  title: 'Off',
+};
 
 /** Subtitles are fetched in windows of this length as playback advances. */
 const SUBTITLE_WINDOW_MS = 120_000;
@@ -205,6 +222,13 @@ export function PlayerPage() {
   }, [search.stats]);
   const [selectedSubId, setSelectedSubId] = useState<string>(search.sub ?? '');
 
+  // Settings › Playback and Subtitles & Audio of this account (CAR-313): the language switches
+  // pick the tracks a film starts with.
+  const { data: session } = useSession();
+  const prefs = playbackPreferences(session);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+
   // Only initialize position and default tracks once per (media, episode) pair so background
   // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
   const initializedKeyRef = useRef<string | null>(null);
@@ -222,13 +246,26 @@ export function PlayerPage() {
     initializedKeyRef.current = initKey;
     pickedRef.current = { audio: false, sub: false };
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
-    // The track the server plays when the address names none, so the tick matches the sound.
-    setSelectedAudioId(search.audio ?? servedAudioTrackId(playable) ?? '');
+    // The account's language switches pick the tracks (CAR-313); otherwise the track the server
+    // plays when the address names none, so the tick matches the sound.
+    const viewer = viewerLanguage(navigator.languages ?? [navigator.language]);
+    const startAudioId =
+      search.audio ??
+      defaultAudioTrackId(playable.audioTracks, {
+        preferOriginalAudio: prefsRef.current.preferOriginalAudio,
+        originalLanguage: media.originalLanguage,
+        viewer,
+      }) ??
+      servedAudioTrackId(playable) ??
+      '';
+    setSelectedAudioId(startAudioId);
     setSelectedSubId(
       search.sub ??
-        playable.subtitleTracks.find((s) => s.isDefault)?.id ??
-        playable.subtitleTracks[0]?.id ??
-        'off',
+        defaultSubtitleTrackId(playable.subtitleTracks, {
+          autoSubtitles: prefsRef.current.autoSubtitles,
+          audioLanguage: playable.audioTracks.find((a) => a.id === startAudioId)?.languageCode,
+          viewer,
+        }),
     );
     // An episode starts in the languages this account last chose in the series (CAR-111),
     // unless the address names the tracks.
@@ -281,7 +318,11 @@ export function PlayerPage() {
   // front (MPEG-2, AV1/VP9 here unsupported) or after a decode error (HEVC in Firefox, 10-bit
   // H.264). Only when the server cannot convert it either does the player say why.
   const [transcodeFor, setTranscodeFor] = useState<string | undefined>(undefined);
-  const forceTranscode = playable !== undefined && transcodeFor === playable.id;
+  // "Prefer Direct Play" off: the server converts the video whenever it can (CAR-313).
+  const forceTranscode =
+    playable !== undefined &&
+    (transcodeFor === playable.id ||
+      (!prefs.preferDirectPlay && getMediaTranscodeUrl(playable) !== undefined));
   const resolvedSource: PlaybackSource =
     playable && !waitingForTrackPrefs
       ? getPlaybackSource(playable, { forceTranscode, audioTrackId: selectedAudioId })
@@ -752,6 +793,10 @@ export function PlayerPage() {
       : inPreviewIntroWindow || (showStats && !streamSource.url)
         ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
         : undefined;
+  // Off first: the server lists only the file's tracks (the offline preview already has it).
+  const subtitleChoices = playable.subtitleTracks.some((t) => t.id === 'off')
+    ? playable.subtitleTracks
+    : [OFF_SUBTITLE, ...playable.subtitleTracks];
   const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
@@ -1042,7 +1087,7 @@ export function PlayerPage() {
                   Subtitles
                 </p>
                 <div className="mt-2 space-y-1">
-                  {playable.subtitleTracks.map((track) => {
+                  {subtitleChoices.map((track) => {
                     const selected = track.id === selectedSubId;
                     return (
                       <button

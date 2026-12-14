@@ -2,12 +2,12 @@
 name: Playback preference switches
 category: web-app
 audience: user
-status: broken
-verified: none
-since: 0.1.0-beta.3
+status: beta
+verified: tests
+since: 0.5.0-beta.8
 tickets: [CAR-313]
-docs: 
-depends_on: []
+docs: https://caramel.video/docs/accounts#playback-settings
+depends_on: [player]
 related: [skip-intro]
 platforms: [web app]
 ---
@@ -16,33 +16,44 @@ platforms: [web app]
 
 ## In one line
 
-Broken: "Prefer Direct Play", "Prefer original audio" and "Enable subtitles automatically" in Settings can be switched but change nothing.
+Each account chooses how a film starts in the web app: original or own language, automatic subtitles, Direct Play or conversion.
 
 ## What it does
 
-The three switches change on screen, but their value is neither saved nor read by the player.
+Settings › Playback and Settings › Subtitles & Audio keep three switches per account, on every browser it signs in from:
+
+- **Prefer original audio language**: a film starts on a track in its original language (TMDB) when the file has one; off, on a track in the browser's language. Without a match, the file's default track plays, as before.
+- **Enable subtitles automatically**: when the sound is in another language than the browser's, subtitles in the browser's language turn on; when it is in the browser's language, only forced subtitles (foreign lines). Off, only forced subtitles in the sound's language show. The sound's language unknown (`und`): the file's default subtitle track.
+- **Prefer Direct Play whenever supported**: off, the web player asks the server's H.264 conversion for every film the server can convert.
+
+The player's Audio & Subtitles panel now lists **Off** first, so subtitles can always be turned off. A track picked there wins, and a series keeps the tracks last picked in it (CAR-111); an address that names tracks wins over both.
 
 ## How it works
 
-Local `useState` only (`preferDirectPlay`, `preferOriginalAudio`, `autoSubtitles`) in `web/src/routes/SettingsPage.tsx`.
+Three columns on `users` (migration `0020_user_playback_preferences.sql`), saved by `PATCH /api/v1/users/me` and returned by `/auth/me`. The original language of movies and series comes from TMDB's `original_language` (column `media_items.original_language`, migration `0021`), sent as `originalLanguage` by `GET /api/v1/media/{id}`; titles enriched before it was stored get it at the next scan (one TMDB request per title, once). The web player picks the starting tracks in `web/src/lib/trackDefaults.ts`, comparing ISO 639 codes through `Intl.getCanonicalLocales` (`fre`, `fra`, `fr` are all French).
 
 ## Where in the code
 
-- `web/src/routes/SettingsPage.tsx`
-- Entry points: `preferDirectPlay`, `preferOriginalAudio`, `autoSubtitles`
+- `web/src/lib/trackDefaults.ts`
+- `web/src/routes/PlayerPage.tsx`, `web/src/routes/SettingsPage.tsx`
+- `web/src/api/queries.ts` (`useUpdatePlaybackPreferences`)
+- `crates/caramel-server/src/routes/users.rs` (`update_me`)
+- `crates/caramel-server/src/metadata.rs` (`backfill_original_languages`)
+- Tests: `web/src/lib/trackDefaults.test.ts`, `crates/caramel-db/tests/database_integration.rs`, `crates/caramel-metadata/tests/metadata_integration.rs`
 
 ## Compared to Plex / Jellyfin
 
-Not compared yet.
+Plex and Jellyfin ask for a preferred audio and subtitle language per account. Caramel uses the browser's language and the film's original language instead, with two switches.
 
 ## Limits
 
-Turning them on or off changes nothing. "Auto skip intros" and "Look up skip times online" in the same tab do work.
+Web app only: Infuse and Jellyfin apps keep their own settings. The viewer's language is the browser's first language, not a choice in Caramel. A commentary track is recognised by its title only. A title not matched on TMDB has no original language.
 
 ## Verified
 
-Not checked by a test or on a device. Needs a fix first (see the ticket).
+Automated tests only (track choice, saving, TMDB field, backfill listing). Not tried in a browser against a real library yet.
 
 ## Links
 
+- Depends on: [Web player](../web-app/player.md)
 - Related: [Skip Intro, Recap, Credits and Preview](../web-app/skip-intro.md)

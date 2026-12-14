@@ -33,6 +33,7 @@ export const Route = createFileRoute("/docs_/accounts")({
 const toc = [
   { id: "add-someone", label: "Add someone" },
   { id: "reset-or-remove", label: "Reset or remove" },
+  { id: "playback-settings", label: "Sound and subtitles" },
   { id: "active-streams", label: "Who is watching" },
 ];
 
@@ -75,6 +76,23 @@ function AccountsPage() {
       <Callout title="Security">
         Passwords are hashed with Argon2, and repeated failed sign-ins are blocked for a while. Every page, API call and stream needs a
         signed-in user.
+      </Callout>
+
+      <H2 id="playback-settings">Sound and subtitles, for each profile</H2>
+      <P>
+        Each profile keeps its own switches in <B>Settings › Playback</B> and <B>Settings › Subtitles &amp; Audio</B>, on every browser it
+        signs in from. They choose how a film starts in the web app:
+      </P>
+      <P>
+        <B>Prefer original audio language</B> starts in the film&apos;s original language, as given by TMDB, when the file has that track;
+        off, in your browser&apos;s language. <B>Enable subtitles automatically</B> shows subtitles in your browser&apos;s language when the
+        sound is in another one, and only forced subtitles (foreign lines) when it is in yours; off, only forced subtitles show.{" "}
+        <B>Prefer Direct Play</B> plays the file as it is when the browser can; off, the server converts the video to H.264. You can still
+        pick any track in the player&apos;s <B>Audio &amp; Subtitles</B> panel, and in a series the next episodes keep what you picked.
+      </P>
+      <Callout title="Good to know">
+        These switches are for the Caramel web app. Infuse and Jellyfin apps use their own settings. A film added before this version gets
+        its original language at the next library scan; until then it starts on the file&apos;s default track.
       </Callout>
 
       <H2 id="active-streams">See who is watching, and stop a stream</H2>

@@ -408,8 +408,53 @@ pub struct User {
     /// Whether virtual Night Mode / Clear Dialogue audio tracks are shown to this user.
     #[serde(default = "default_true")]
     pub show_night_mode_tracks: bool,
+    /// Settings › Playback: play the file as it is when the player can (`CAR-313`). Off, the
+    /// web player asks for the server's H.264 conversion instead.
+    #[serde(default = "default_true")]
+    pub prefer_direct_play: bool,
+    /// Settings › Subtitles & Audio: start in the film's original language when the file has it.
+    #[serde(default = "default_true")]
+    pub prefer_original_audio: bool,
+    /// Settings › Subtitles & Audio: turn subtitles in the viewer's language on when the sound
+    /// is in another language.
+    #[serde(default = "default_true")]
+    pub auto_subtitles: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl User {
+    /// The playback preferences this account keeps.
+    #[must_use]
+    pub const fn preferences(&self) -> UserPreferences {
+        UserPreferences {
+            show_night_mode_tracks: self.show_night_mode_tracks,
+            prefer_direct_play: self.prefer_direct_play,
+            prefer_original_audio: self.prefer_original_audio,
+            auto_subtitles: self.auto_subtitles,
+        }
+    }
+}
+
+/// The playback preferences of an account (see the [`User`] fields of the same names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserPreferences {
+    pub show_night_mode_tracks: bool,
+    pub prefer_direct_play: bool,
+    pub prefer_original_audio: bool,
+    pub auto_subtitles: bool,
+}
+
+impl Default for UserPreferences {
+    /// Every preference on, as for a new account.
+    fn default() -> Self {
+        Self {
+            show_night_mode_tracks: true,
+            prefer_direct_play: true,
+            prefer_original_audio: true,
+            auto_subtitles: true,
+        }
+    }
 }
 
 /// Per-user playback progress for a [`MediaItem`].

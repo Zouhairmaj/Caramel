@@ -10,7 +10,7 @@ use uuid::Uuid;
 use caramel_core::{
     CaramelError, CaramelResult, Collection, CreditRole, HdrFormat, Library, LibraryKind,
     MediaFile, MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User,
-    UserRole, WatchProgress, decode_mkv_cues, encode_mkv_cues,
+    UserPreferences, UserRole, WatchProgress, decode_mkv_cues, encode_mkv_cues,
 };
 
 use crate::Database;
@@ -343,9 +343,10 @@ fn dummy_password_hash() -> &'static str {
 fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
     let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
     let role_str: String = row.try_get("role").map_err(map_sqlx_err)?;
-    let show_night_mode_tracks: i64 = row
-        .try_get("show_night_mode_tracks")
-        .map_err(map_sqlx_err)?;
+    let flag = |column: &str| -> CaramelResult<bool> {
+        let value: i64 = row.try_get(column).map_err(map_sqlx_err)?;
+        Ok(value != 0)
+    };
     let created_str: String = row.try_get("created_at").map_err(map_sqlx_err)?;
     let updated_str: String = row.try_get("updated_at").map_err(map_sqlx_err)?;
 
@@ -354,7 +355,10 @@ fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
         username: row.try_get("username").map_err(map_sqlx_err)?,
         display_name: row.try_get("display_name").map_err(map_sqlx_err)?,
         role: role_str.parse::<UserRole>()?,
-        show_night_mode_tracks: show_night_mode_tracks != 0,
+        show_night_mode_tracks: flag("show_night_mode_tracks")?,
+        prefer_direct_play: flag("prefer_direct_play")?,
+        prefer_original_audio: flag("prefer_original_audio")?,
+        auto_subtitles: flag("auto_subtitles")?,
         created_at: parse_ts(&created_str, "users.created_at")?,
         updated_at: parse_ts(&updated_str, "users.updated_at")?,
     })
@@ -1776,6 +1780,60 @@ impl Database {
             .collect()
     }
 
+    /// The original language of a movie or series (ISO 639-1), `None` when unknown (`CAR-313`).
+    pub async fn get_original_language(
+        &self,
+        media_item_id: Uuid,
+    ) -> CaramelResult<Option<String>> {
+        let language: Option<Option<String>> =
+            sqlx::query_scalar("SELECT original_language FROM media_items WHERE id = ?1")
+                .bind(media_item_id.to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(map_sqlx_err)?;
+        // `""`: TMDB gave none (stored so it is not asked again).
+        Ok(language.flatten().filter(|l| !l.is_empty()))
+    }
+
+    /// Record a title's original language (`None` clears it).
+    pub async fn set_original_language(
+        &self,
+        media_item_id: Uuid,
+        language: Option<&str>,
+    ) -> CaramelResult<()> {
+        sqlx::query("UPDATE media_items SET original_language = ?2 WHERE id = ?1")
+            .bind(media_item_id.to_string())
+            .bind(language)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// Movies and series of `library` matched on TMDB whose original language is not stored
+    /// yet (enriched before it was).
+    pub async fn list_titles_without_original_language(
+        &self,
+        library_id: Uuid,
+    ) -> CaramelResult<Vec<Uuid>> {
+        let rows = sqlx::query(
+            "SELECT id FROM media_items \
+             WHERE library_id = ?1 AND kind IN ('movie', 'series') AND tmdb_id IS NOT NULL \
+             AND original_language IS NULL",
+        )
+        .bind(library_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        rows.iter()
+            .map(|row| {
+                let raw: String = row.try_get("id").map_err(map_sqlx_err)?;
+                Uuid::parse_str(&raw)
+                    .map_err(|err| CaramelError::Database(format!("invalid media item id: {err}")))
+            })
+            .collect()
+    }
+
     /// Record the language of a title's texts (see [`Self::list_titles_in_other_language`]).
     pub async fn set_metadata_language(
         &self,
@@ -2133,6 +2191,9 @@ impl Database {
             display_name: display_name.to_owned(),
             role,
             show_night_mode_tracks: true,
+            prefer_direct_play: true,
+            prefer_original_audio: true,
+            auto_subtitles: true,
             created_at: now,
             updated_at: now,
         };
@@ -2164,7 +2225,8 @@ impl Database {
     pub async fn get_user_by_username(&self, username: &str) -> CaramelResult<Option<User>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles, created_at, updated_at
             FROM users
             WHERE username = ?1
             "#,
@@ -2196,6 +2258,7 @@ impl Database {
         let row = sqlx::query(
             r#"
             SELECT id, username, display_name, password_hash, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles,
                    created_at, updated_at, session_epoch
             FROM users
             WHERE username = ?1
@@ -3059,6 +3122,7 @@ impl Database {
         let row = sqlx::query(
             r#"
             SELECT id, username, display_name, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles,
                    created_at, updated_at, session_epoch
             FROM users
             WHERE id = ?1
@@ -3083,7 +3147,8 @@ impl Database {
     pub async fn list_users(&self) -> CaramelResult<Vec<User>> {
         let rows = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles, created_at, updated_at
             FROM users
             ORDER BY created_at ASC, username ASC
             "#,
@@ -3172,7 +3237,8 @@ impl Database {
     pub async fn get_primary_admin(&self) -> CaramelResult<Option<User>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles, created_at, updated_at
             FROM users
             WHERE role = 'admin'
             ORDER BY created_at ASC
@@ -3186,23 +3252,28 @@ impl Database {
         row.as_ref().map(row_to_user).transpose()
     }
 
-    /// Update per-user playback preferences (currently `show_night_mode_tracks`).
-    /// Returns the updated [`User`], or `None` if the user does not exist.
+    /// Update per-user playback preferences (Night Mode tracks, Settings › Playback and
+    /// Subtitles & Audio switches). Returns the updated [`User`], or `None` if the user does
+    /// not exist.
     pub async fn update_user_preferences(
         &self,
         user_id: Uuid,
-        show_night_mode_tracks: bool,
+        preferences: UserPreferences,
     ) -> CaramelResult<Option<User>> {
         let res = self
             .account_write(move |db| async move {
                 sqlx::query(
                     r#"
                     UPDATE users
-                    SET show_night_mode_tracks = ?1, updated_at = ?2
-                    WHERE id = ?3
+                    SET show_night_mode_tracks = ?1, prefer_direct_play = ?2,
+                        prefer_original_audio = ?3, auto_subtitles = ?4, updated_at = ?5
+                    WHERE id = ?6
                     "#,
                 )
-                .bind(i64::from(show_night_mode_tracks))
+                .bind(i64::from(preferences.show_night_mode_tracks))
+                .bind(i64::from(preferences.prefer_direct_play))
+                .bind(i64::from(preferences.prefer_original_audio))
+                .bind(i64::from(preferences.auto_subtitles))
                 .bind(fmt_ts(Utc::now()))
                 .bind(user_id.to_string())
                 .execute(&db.pool)

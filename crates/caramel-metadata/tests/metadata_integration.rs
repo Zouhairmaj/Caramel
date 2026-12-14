@@ -314,6 +314,7 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                             "imdb_id": "tt0816692",
                             "title": "Interstellar",
                             "original_title": "Interstellar",
+                            "original_language": "en",
                             "release_date": "2014-11-05",
                             "overview": "A team of explorers travel through a wormhole in space.",
                             "tagline": "Mankind was born on Earth. It was never meant to die here.",
@@ -426,6 +427,7 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                             "id": 83867,
                             "name": "Andor",
                             "original_name": "Andor",
+                            "original_language": "en",
                             "first_air_date": "2022-09-21",
                             "overview": "In an era filled with danger, Cassian Andor embarks on a path destined to turn him into a rebel hero.",
                             "tagline": "The rebellion begins.",
@@ -563,6 +565,8 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_artwork() {
     // TMDB score comes with its own vote count (shown as « on TMDB · 37.2K votes »).
     assert_eq!(resolved.rating, Some(8.4));
     assert_eq!(resolved.rating_votes, Some(37_200));
+    // CAR-313: the player starts in the original language when the account prefers it.
+    assert_eq!(resolved.original_language.as_deref(), Some("en"));
 
     // Genres by TMDB id: the same English names whatever the answer's language.
     // Movie keywords come as {"keywords": [...]}: the Space theme follows the genres.
@@ -671,6 +675,7 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
     assert_eq!(series.source, MetadataSource::TmdbOnly);
     assert_eq!(series.title, "Andor");
     assert_eq!(series.imdb_id.as_deref(), Some("tt9253284"));
+    assert_eq!(series.original_language.as_deref(), Some("en"));
     // Combined series genres keep the half their TMDB keywords back; themes come last.
     assert_eq!(
         series.genres,
