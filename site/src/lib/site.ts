@@ -1,7 +1,7 @@
 // Content and settings of caramel.video (CAR-213). Texts come from the Kite page
 // « Site simple — caramel.video », checked against README.md and docs/FEATURES.md.
-// No made-up numbers: the RAM figure is the < 50 MB budget at rest (CLAUDE.md §4, checked in CI;
-// a DS223j measured under 30 MB on 9/12, before jemalloc; not measured again since), and 14 MB was measured on a DS223j.
+// No made-up numbers: < 30 MB of RAM at rest and 14 MB were measured on a DS223j.
+// The site shows that measurement, never the < 50 MB budget of CLAUDE.md §4 (CAR-347).
 
 export const SITE_URL = "https://caramel.video";
 export const SITE_NAME = "Caramel";

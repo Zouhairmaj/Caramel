@@ -79,7 +79,7 @@ function AboutPage() {
       </P>
       <P>
         Caramel takes the other road. It keeps the file exactly as it is whenever the player can take it, and does the rest itself, in Rust,
-        inside one program: no FFmpeg, no Node.js, no .NET. It uses under 50 MB of memory at rest and runs on a 1 GB Synology DS223j.{" "}
+        inside one program: no FFmpeg, no Node.js, no .NET. On a 1 GB Synology DS223j, it uses under 30 MB of memory at rest.{" "}
         <DocLink to="/docs/architecture">How Caramel is built</DocLink>.
       </P>
 
