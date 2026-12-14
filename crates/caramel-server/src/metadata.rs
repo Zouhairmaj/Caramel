@@ -14,7 +14,7 @@ use caramel_metadata::{
     find_series_nfo, index_directory_files, parse_nfo_file,
 };
 use chrono::{DateTime, Duration, Utc};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 const TMDB_KEY_FILENAME: &str = ".tmdb_api_key";
@@ -339,7 +339,7 @@ pub(crate) mod test_tmdb {
     }
 }
 
-/// Convert a cached artwork file path (`<cache_dir>/artwork/<filename>.webp`) into its public API URL.
+/// Convert a cached artwork file path (`<cache_dir>/artwork/<filename>`) into its public API URL.
 #[must_use]
 pub fn artwork_path_to_url(path: &Path) -> Option<String> {
     let filename = path.file_name()?.to_str()?;
@@ -393,7 +393,7 @@ pub fn person_photo_filename(profile_path: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!("{PERSON_PHOTO_PREFIX}{stem}_{ext}.webp"))
+    Some(format!("{PERSON_PHOTO_PREFIX}{stem}_{ext}.jpg"))
 }
 
 /// Public URL of a credit's photo, or `None` when it has no usable TMDB `profile_path`.
@@ -403,22 +403,55 @@ pub fn person_photo_url(profile_path: Option<&str>) -> Option<String> {
 }
 
 /// Inverse of [`person_photo_filename`]: the TMDB image path to download for a cached
-/// person photo filename (`person_abc123_jpg.webp` → `/abc123.jpg`).
+/// person photo filename (`person_abc123_jpg.jpg` → `/abc123.jpg`).
 #[must_use]
 pub fn person_photo_tmdb_path(filename: &str) -> Option<String> {
     let inner = filename
         .strip_prefix(PERSON_PHOTO_PREFIX)?
-        .strip_suffix(".webp")?;
+        .strip_suffix(".jpg")?;
     let (stem, ext) = inner.rsplit_once('_')?;
     let path = format!("/{stem}.{ext}");
     // Round-trip check so only names we generate are accepted.
     (person_photo_filename(&path).as_deref() == Some(filename)).then_some(path)
 }
 
-/// Strict single-segment `.webp` filename validator for `/api/v1/artwork/{filename}`.
+/// The photo of the same person cached before photos became JPEG
+/// (`person_abc123_jpg.jpg` → `person_abc123_jpg.webp`), for a valid person photo filename.
+#[must_use]
+pub fn legacy_person_photo_filename(filename: &str) -> Option<String> {
+    person_photo_tmdb_path(filename)?;
+    Some(format!("{}.webp", filename.strip_suffix(".jpg")?))
+}
+
+/// `Content-Type` of a cached artwork file, from its name: photographs are JPEG, title logos
+/// (and photographs cached by an older version, until they are converted) are WebP.
+#[must_use]
+pub fn artwork_content_type(filename: &str) -> &'static str {
+    if filename.ends_with(".jpg") {
+        "image/jpeg"
+    } else {
+        "image/webp"
+    }
+}
+
+/// A cached artwork filename without its extension (`abc_poster.jpg` → `abc_poster`).
+#[must_use]
+pub fn artwork_stem(filename: &str) -> &str {
+    filename
+        .strip_suffix(".jpg")
+        .or_else(|| filename.strip_suffix(".webp"))
+        .unwrap_or(filename)
+}
+
+/// Strict single-segment `.jpg` / `.webp` filename validator for `/api/v1/artwork/{filename}`.
 #[must_use]
 pub fn is_valid_artwork_filename(filename: &str) -> bool {
-    if filename.len() <= 5 || !filename.ends_with(".webp") {
+    let has_stem = |ext: &str| {
+        filename
+            .strip_suffix(ext)
+            .is_some_and(|stem| !stem.is_empty())
+    };
+    if !has_stem(".webp") && !has_stem(".jpg") {
         return false;
     }
     if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
@@ -600,11 +633,15 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
     // Title logos cached before they were made readable on the dark hero: once per title.
     let logos_count = upgrade_legacy_logos(db, &resolver, library).await;
 
+    // Posters, backdrops and episode images cached as lossless WebP: rewritten as JPEG, once.
+    let photos_count = upgrade_legacy_photos(db, &resolver, library).await;
+
     if enriched_count > 0
         || skipped_count > 0
         || stills_count > 0
         || genres_count > 0
         || logos_count > 0
+        || photos_count > 0
         || translated_count > 0
     {
         info!(
@@ -616,6 +653,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             episode_images = stills_count,
             genres_added = genres_count,
             logos_upgraded = logos_count,
+            photos_converted = photos_count,
             texts_translated = translated_count,
             "metadata enrichment complete"
         );
@@ -724,6 +762,97 @@ async fn local_nfo(
     .await
     .ok()
     .flatten()
+}
+
+/// The cached file name behind a stored poster / backdrop path, when it is a photograph
+/// cached as lossless WebP by a version older than the JPEG cache.
+fn legacy_photo_filename(raw: Option<&str>) -> Option<String> {
+    let url = normalize_artwork_url(raw?)?;
+    let filename = url.strip_prefix("/api/v1/artwork/")?;
+    filename.ends_with(".webp").then(|| filename.to_owned())
+}
+
+/// The legacy WebP file name a JPEG photograph may have left behind
+/// (`/api/v1/artwork/abc_poster.jpg` → `abc_poster.webp`).
+fn leftover_legacy_photo(raw: Option<&str>) -> Option<String> {
+    let url = normalize_artwork_url(raw?)?;
+    let stem = url.strip_prefix("/api/v1/artwork/")?.strip_suffix(".jpg")?;
+    Some(format!("{stem}.webp"))
+}
+
+/// Rewrite every poster, backdrop and episode image of the library that is still cached as
+/// lossless WebP into a JPEG (5 to 6 times lighter), and point its title to the new file.
+/// Nothing is downloaded. The old address keeps working until the new one is saved, and a
+/// pass cut short is picked up by the next one. Returns how many images were rewritten.
+async fn upgrade_legacy_photos(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+) -> usize {
+    let Ok(items) = db.list_library_media_items(library.id).await else {
+        return 0;
+    };
+    let cache = resolver.artwork_cache().clone();
+    let mut upgraded = 0usize;
+    for mut item in items {
+        let legacy = [
+            legacy_photo_filename(item.poster_path.as_deref()),
+            legacy_photo_filename(item.backdrop_path.as_deref()),
+        ];
+        if legacy.iter().all(Option::is_none) {
+            // Already JPEG. A title whose images were fetched again since may have left its
+            // old WebP files behind: nothing points to them any more.
+            for path in [item.poster_path.as_deref(), item.backdrop_path.as_deref()] {
+                if let Some(leftover) = leftover_legacy_photo(path) {
+                    let _ = tokio::fs::remove_file(cache.artwork_dir().join(leftover)).await;
+                }
+            }
+            continue;
+        }
+        // Memory guard (CAR-224): each image is decoded and encoded again.
+        caramel_core::load_guard::wait_turn(caramel_core::load_guard::METADATA).await;
+        let mut converted = [None, None];
+        for (slot, old_name) in legacy.iter().enumerate() {
+            let Some(old_name) = old_name else { continue };
+            let worker = cache.clone();
+            let name = old_name.clone();
+            match tokio::task::spawn_blocking(move || worker.convert_legacy_photo(&name)).await {
+                Ok(Ok(new_name)) => converted[slot] = Some(new_name),
+                Ok(Err(err)) => {
+                    // A missing or unreadable file: the title keeps its address.
+                    debug!(media_id = %item.id, file = %old_name, error = %err, "cached artwork not converted to JPEG");
+                }
+                Err(err) => {
+                    warn!(media_id = %item.id, error = %err, "artwork conversion task panicked");
+                }
+            }
+        }
+        if converted.iter().all(Option::is_none) {
+            continue;
+        }
+        let [poster, backdrop] = &converted;
+        if let Some(name) = poster {
+            item.poster_path = Some(format!("/api/v1/artwork/{name}"));
+        }
+        if let Some(name) = backdrop {
+            item.backdrop_path = Some(format!("/api/v1/artwork/{name}"));
+        }
+        item.updated_at = Utc::now();
+        if let Err(err) = db.upsert_media_item(&item).await {
+            warn!(media_id = %item.id, error = %err, "failed to save the converted artwork");
+            continue;
+        }
+        for (old_name, new_name) in legacy.iter().zip(&converted) {
+            if let (Some(old_name), Some(_)) = (old_name, new_name) {
+                // Removed only once no title of this library can still point to it: the
+                // address saved above is the new one. Another title sharing the file finds
+                // the JPEG already written and moves to it without the legacy file.
+                let _ = tokio::fs::remove_file(cache.artwork_dir().join(old_name)).await;
+                upgraded += 1;
+            }
+        }
+    }
+    upgraded
 }
 
 /// File name suffix of title logos cached before they were checked for legibility
@@ -1767,7 +1896,7 @@ mod tests {
     #[test]
     fn person_photo_names_round_trip() {
         let name = person_photo_filename("/kU3B75TyRiCgE270EyZnHjfivoq.jpg").unwrap();
-        assert_eq!(name, "person_kU3B75TyRiCgE270EyZnHjfivoq_jpg.webp");
+        assert_eq!(name, "person_kU3B75TyRiCgE270EyZnHjfivoq_jpg.jpg");
         assert!(is_valid_artwork_filename(&name));
         assert_eq!(
             person_photo_tmdb_path(&name).as_deref(),
@@ -1775,12 +1904,18 @@ mod tests {
         );
         assert_eq!(
             person_photo_filename("https://image.tmdb.org/t/p/original/abc123.png").as_deref(),
-            Some("person_abc123_png.webp")
+            Some("person_abc123_png.jpg")
         );
         assert_eq!(
             person_photo_url(Some("/abc123.jpg")).as_deref(),
-            Some("/api/v1/artwork/person_abc123_jpg.webp")
+            Some("/api/v1/artwork/person_abc123_jpg.jpg")
         );
+        // The same photo as an older version cached it, to convert instead of downloading.
+        assert_eq!(
+            legacy_person_photo_filename("person_abc123_jpg.jpg").as_deref(),
+            Some("person_abc123_jpg.webp")
+        );
+        assert!(legacy_person_photo_filename("abc_poster.jpg").is_none());
     }
 
     #[test]
@@ -1803,11 +1938,12 @@ mod tests {
             );
         }
         for name in [
-            "person_abc_gif.webp",
-            "person__jpg.webp",
-            "person_a-b_jpg.webp",
-            "dune_poster.webp",
+            "person_abc_gif.jpg",
+            "person__jpg.jpg",
+            "person_a-b_jpg.jpg",
+            "dune_poster.jpg",
             "person_abc_jpg.png",
+            "person_abc_jpg.webp",
         ] {
             assert!(
                 person_photo_tmdb_path(name).is_none(),
@@ -2105,6 +2241,183 @@ mod tests {
             saved.logo_path.as_deref(),
             Some(format!("/api/v1/artwork/{}_logo_v2.webp", black.id).as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn photographs_cached_as_webp_become_jpeg_once() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let db = Database::connect_in_memory().await.expect("db");
+        let library = db
+            .create_library(
+                "Films",
+                caramel_core::LibraryKind::Movies,
+                tmp.path().to_str().expect("utf-8 path"),
+            )
+            .await
+            .expect("library");
+        let resolver = MetadataResolver::new(tmp.path().join("cache"), None);
+        let artwork_dir = resolver.artwork_cache().artwork_dir().to_path_buf();
+        fs::create_dir_all(&artwork_dir).expect("artwork dir");
+
+        // Like a photograph (soft shapes, a little grain), as an older version cached it:
+        // lossless WebP.
+        let write_webp = |name: &str, width: u32, height: u32| {
+            let picture = image::RgbImage::from_fn(width, height, |x, y| {
+                let grain = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 29;
+                let shade = |v: u32| (v + grain).min(255) as u8;
+                image::Rgb([shade(x / 3), shade(y / 3), shade((x + y) / 5)])
+            });
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(picture)
+                .write_to(&mut out, image::ImageFormat::WebP)
+                .expect("encode");
+            fs::write(artwork_dir.join(name), out.into_inner()).expect("write");
+        };
+        let now = Utc::now();
+        let movie = |title: &str| MediaItem {
+            id: Uuid::new_v4(),
+            library_id: library.id,
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: title.to_owned(),
+            sort_title: title.to_owned(),
+            original_title: None,
+            year: Some(2007),
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            rating_votes: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: now,
+            updated_at: now,
+        };
+        let url = |name: &str| format!("/api/v1/artwork/{name}");
+
+        // An old title: poster, backdrop and logo all cached as WebP.
+        let mut old = movie("Caramel");
+        let (poster, backdrop, logo) = (
+            format!("{}_poster.webp", old.id),
+            format!("{}_backdrop.webp", old.id),
+            format!("{}_logo_v2.webp", old.id),
+        );
+        write_webp(&poster, 300, 450);
+        write_webp(&backdrop, 640, 360);
+        write_webp(&logo, 200, 80);
+        old.poster_path = Some(url(&poster));
+        old.backdrop_path = Some(url(&backdrop));
+        old.logo_path = Some(url(&logo));
+        db.upsert_media_item(&old).await.expect("save");
+        // A title whose poster file was lost: left as it is, the others still convert.
+        let mut lost = movie("Lost");
+        lost.poster_path = Some(url(&format!("{}_poster.webp", lost.id)));
+        db.upsert_media_item(&lost).await.expect("save");
+        // A title already in the new format, with the WebP it replaced still on disk.
+        let mut fresh = movie("Fresh");
+        let leftover = format!("{}_poster.webp", fresh.id);
+        write_webp(&leftover, 60, 90);
+        fs::write(
+            artwork_dir.join(format!("{}_poster.jpg", fresh.id)),
+            b"jpeg",
+        )
+        .expect("write");
+        fresh.poster_path = Some(url(&format!("{}_poster.jpg", fresh.id)));
+        db.upsert_media_item(&fresh).await.expect("save");
+
+        let webp_size = fs::metadata(artwork_dir.join(&poster))
+            .expect("poster")
+            .len();
+        assert_eq!(upgrade_legacy_photos(&db, &resolver, &library).await, 2);
+
+        let saved = db
+            .get_media_item(old.id)
+            .await
+            .expect("load")
+            .expect("item");
+        let new_poster = format!("{}_poster.jpg", old.id);
+        let new_backdrop = format!("{}_backdrop.jpg", old.id);
+        assert_eq!(saved.poster_path, Some(url(&new_poster)));
+        assert_eq!(saved.backdrop_path, Some(url(&new_backdrop)));
+        assert_eq!(saved.logo_path, Some(url(&logo)), "a logo stays WebP");
+        assert!(saved.updated_at > now, "apps are told the image changed");
+        assert!(artwork_dir.join(&logo).is_file());
+        assert!(!artwork_dir.join(&poster).exists());
+        assert!(!artwork_dir.join(&backdrop).exists());
+        // Same picture size, a real JPEG, and lighter.
+        let bytes = fs::read(artwork_dir.join(&new_poster)).expect("new poster");
+        assert_eq!(bytes[..3], [0xFF, 0xD8, 0xFF]);
+        let decoded = image::load_from_memory(&bytes).expect("decodes");
+        assert_eq!((decoded.width(), decoded.height()), (300, 450));
+        assert!((bytes.len() as u64) < webp_size);
+
+        let saved = db
+            .get_media_item(lost.id)
+            .await
+            .expect("load")
+            .expect("item");
+        assert_eq!(saved.poster_path, lost.poster_path);
+        assert!(
+            !artwork_dir.join(&leftover).exists(),
+            "leftover WebP removed"
+        );
+        assert!(
+            artwork_dir
+                .join(format!("{}_poster.jpg", fresh.id))
+                .is_file()
+        );
+
+        // Nothing left to do on the next scan.
+        assert_eq!(upgrade_legacy_photos(&db, &resolver, &library).await, 0);
+
+        // JPEG written but the database still names the WebP (pass cut short): the title is
+        // pointed at the JPEG, which is not encoded again.
+        let mut stale = db
+            .get_media_item(old.id)
+            .await
+            .expect("load")
+            .expect("item");
+        stale.poster_path = Some(url(&poster));
+        db.upsert_media_item(&stale).await.expect("save");
+        assert_eq!(upgrade_legacy_photos(&db, &resolver, &library).await, 1);
+        let saved = db
+            .get_media_item(old.id)
+            .await
+            .expect("load")
+            .expect("item");
+        assert_eq!(saved.poster_path, Some(url(&new_poster)));
+        assert_eq!(
+            fs::read(artwork_dir.join(&new_poster)).expect("poster"),
+            bytes
+        );
+    }
+
+    #[test]
+    fn artwork_names_and_types() {
+        for name in ["abc_poster.jpg", "abc_logo_v2.webp", "person_abc_jpg.jpg"] {
+            assert!(is_valid_artwork_filename(name), "{name}");
+        }
+        for name in [
+            ".jpg",
+            ".webp",
+            "a.png",
+            "../a.jpg",
+            "a/b.jpg",
+            "a\\b.jpg",
+            "a.jpg.tmp",
+        ] {
+            assert!(!is_valid_artwork_filename(name), "{name}");
+        }
+        assert_eq!(artwork_content_type("abc_poster.jpg"), "image/jpeg");
+        assert_eq!(artwork_content_type("abc_logo_v2.webp"), "image/webp");
+        assert_eq!(artwork_stem("abc_poster.jpg"), "abc_poster");
+        assert_eq!(artwork_stem("abc_poster.webp"), "abc_poster");
     }
 
     #[test]

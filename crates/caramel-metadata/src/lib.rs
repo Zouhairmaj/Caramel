@@ -2,7 +2,7 @@
 //! - Local Kodi / Jellyfin / Plex `.nfo` XML parsing (always highest priority)
 //! - Local sidecar artwork discovery (`poster.*`, `fanart.*`, `backdrop.*`, `<stem>-*`)
 //! - Optional TMDB API v3 enrichment (100% `rustls`, zero OpenSSL, works cleanly offline)
-//! - Pure-Rust local WebP artwork cache with atomic writes
+//! - Pure-Rust local artwork cache (JPEG photographs, WebP logos) with atomic writes
 
 pub mod cache;
 pub mod genres;
@@ -84,9 +84,9 @@ pub struct ResolvedMetadata {
     pub rating_votes: Option<i64>,
     pub tmdb_id: Option<i64>,
     pub imdb_id: Option<String>,
-    /// Local cached WebP poster path (`<cache_dir>/artwork/<media_id>_poster.webp`).
+    /// Local cached poster path (`<cache_dir>/artwork/<media_id>_poster.jpg`).
     pub poster_path: Option<PathBuf>,
-    /// Local cached WebP backdrop path (`<cache_dir>/artwork/<media_id>_backdrop.webp`).
+    /// Local cached backdrop path (`<cache_dir>/artwork/<media_id>_backdrop.jpg`).
     pub backdrop_path: Option<PathBuf>,
     /// Local cached transparent WebP title logo path (`<cache_dir>/artwork/<media_id>_logo_v2.webp`).
     pub logo_path: Option<PathBuf>,
@@ -112,7 +112,7 @@ impl ResolvedMetadata {
 }
 
 /// High-level metadata resolver combining local `.nfo` / artwork (priority #1),
-/// optional TMDB enrichment, and local WebP artwork caching.
+/// optional TMDB enrichment, and local artwork caching.
 #[derive(Debug, Clone)]
 pub struct MetadataResolver {
     artwork_cache: ArtworkCache,
@@ -153,7 +153,7 @@ impl MetadataResolver {
     /// 2. Discovers local sidecar poster / fanart / backdrop files.
     /// 3. If TMDB is configured, fetches movie details (by local `tmdb_id` or search) to fill
     ///    any fields missing from local `.nfo`. Local values ALWAYS win over TMDB.
-    /// 4. Caches poster and backdrop as resized WebP files under `<cache_dir>/artwork/`.
+    /// 4. Caches poster and backdrop as resized JPEG files under `<cache_dir>/artwork/`.
     pub async fn resolve_movie(
         &self,
         media_id: Uuid,
@@ -345,7 +345,7 @@ impl MetadataResolver {
     /// 2. Discovers local sidecar poster / fanart / backdrop files inside `series_dir`.
     /// 3. If TMDB is configured, fetches TV details (`created_by` → [`CreditRole::Creator`](caramel_core::CreditRole::Creator) first)
     ///    to enrich missing fields while keeping local `.nfo` values authoritative.
-    /// 4. Caches poster and backdrop as resized WebP files under `<cache_dir>/artwork/`.
+    /// 4. Caches poster and backdrop as resized JPEG files under `<cache_dir>/artwork/`.
     pub async fn resolve_series(
         &self,
         media_id: Uuid,
@@ -557,7 +557,7 @@ impl MetadataResolver {
                         cache
                             .cache_from_file(media_id, ArtworkKind::Still, &src)
                             .map_err(|err| {
-                                warn!(path = %src.display(), error = %err, "failed to convert local episode thumbnail to WebP");
+                                warn!(path = %src.display(), error = %err, "failed to convert local episode thumbnail");
                             })
                             .ok()
                     });
@@ -796,14 +796,14 @@ impl MetadataResolver {
                     warn!(
                         path = %src.display(),
                         error = %err,
-                        "failed to convert local artwork to WebP"
+                        "failed to convert local artwork"
                     );
                 }
                 Err(err) => {
                     warn!(
                         path = %src.display(),
                         error = %err,
-                        "local artwork WebP conversion task panicked"
+                        "local artwork conversion task panicked"
                     );
                 }
             }
@@ -826,7 +826,7 @@ impl MetadataResolver {
                         warn!(
                             remote_path,
                             error = %err,
-                            "failed to convert downloaded TMDB artwork to WebP"
+                            "failed to convert downloaded TMDB artwork"
                         );
                         None
                     }
@@ -834,7 +834,7 @@ impl MetadataResolver {
                         warn!(
                             remote_path,
                             error = %err,
-                            "TMDB artwork WebP conversion task panicked"
+                            "TMDB artwork conversion task panicked"
                         );
                         None
                     }

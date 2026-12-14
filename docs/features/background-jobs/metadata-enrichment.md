@@ -16,7 +16,7 @@ platforms: [server]
 
 ## In one line
 
-Reads .nfo files and local images, asks TMDB for the rest, and stores resized WebP artwork on the server.
+Reads .nfo files and local images, asks TMDB for the rest, and stores resized, compressed artwork on the server.
 
 ## What it does
 

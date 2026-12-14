@@ -33,7 +33,7 @@ pub fn jf_date(date: DateTime<Utc>) -> String {
     date.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Artwork cache filename (`<hash>.webp`) behind a persisted poster/backdrop/logo path.
+/// Artwork cache filename (`<id>_poster.jpg`, `<id>_logo_v2.webp`…) behind a persisted poster/backdrop/logo path.
 #[must_use]
 pub fn artwork_filename(raw: Option<&str>) -> Option<String> {
     let url = normalize_artwork_url(raw?)?;
@@ -48,7 +48,7 @@ pub fn image_tag(raw: Option<&str>, updated_at: DateTime<Utc>) -> Option<String>
     artwork_filename(raw).map(|f| {
         format!(
             "{}-{}",
-            f.trim_end_matches(".webp"),
+            crate::metadata::artwork_stem(&f),
             updated_at.timestamp_micros()
         )
     })
