@@ -921,6 +921,20 @@ impl HlsSession {
             .is_some_and(|(profile, _)| profile == 8)
     }
 
+    /// Bytes of the source file behind segment `index` (from its cluster to the next
+    /// segment's), about what the prepared segment will hold in memory. The last segment
+    /// reuses the size of the one before it.
+    #[must_use]
+    pub fn segment_source_bytes(&self, index: u32) -> Option<u64> {
+        let at = usize::try_from(index).ok()?;
+        let span = |i: usize| -> Option<u64> {
+            let start = self.segments.get(i)?.cluster_offset;
+            let end = self.segments.get(i.checked_add(1)?)?.cluster_offset;
+            end.checked_sub(start)
+        };
+        span(at).or_else(|| span(at.checked_sub(1)?))
+    }
+
     /// Returns `true` when the video is decoded and encoded again as H.264 (`CAR-18`).
     #[must_use]
     pub fn transcodes_video(&self) -> bool {
@@ -1577,9 +1591,11 @@ pub async fn serve_hls_segment_session(
     // Weak: the session keeps this work for the segments after, so a strong reference
     // would keep the session alive forever once the cache drops it.
     // Not when memory is short or the machine swaps (a 1 GB NAS with several players): a
-    // segment prepared ahead holds up to 40 MB until the player takes it (CAR-362).
+    // segment prepared ahead stays in memory until the player takes it (CAR-362).
     let next = (!session.transcodes_video()
-        && caramel_core::load_guard::hold_reason(caramel_core::load_guard::HLS_PREFETCH).is_none())
+        && caramel_core::load_guard::room_to_prefetch(
+            session.segment_source_bytes(segment_index.saturating_add(1)),
+        ))
     .then(|| Arc::downgrade(&session));
     let bytes = jobs
         .get(segment_index, move |control| {

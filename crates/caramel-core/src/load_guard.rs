@@ -20,7 +20,7 @@
 //! Windows the memory check always says yes, and only the slowdown during playback applies.
 //! `CARAMEL_LOAD_GUARD=off` turns the whole guard off.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -82,9 +82,10 @@ pub const METADATA: BackgroundTask = BackgroundTask {
     pause_while_playing: Duration::from_millis(500),
 };
 
-/// One HLS segment prepared ahead of the player (CAR-362): a 4K remux segment is about
-/// 40 MB. Not a background task: it is skipped, not delayed, when memory is short (the
-/// player then asks for the segment and it is prepared at that moment).
+/// One HLS segment prepared ahead of the player (CAR-362), when its size is unknown: a 4K
+/// remux segment is about 40 MB. The streamer asks with the size of the actual segment.
+/// Not a background task: it is skipped, not delayed, when memory is short (the player then
+/// asks for the segment and it is prepared at that moment).
 pub const HLS_PREFETCH: BackgroundTask = BackgroundTask {
     name: "HLS segment prepared ahead",
     need_bytes: 48 * MIB,
@@ -349,6 +350,31 @@ pub fn hold_reason(task: BackgroundTask) -> Option<Hold> {
         return None;
     }
     judge(snapshot(), task.need_bytes, reserve_bytes())
+}
+
+/// Whether the next HLS segment, of about `segment_bytes` (unknown: [`HLS_PREFETCH`]'s
+/// size), may be prepared ahead of the player (CAR-362): room for it plus the reserve, and no
+/// swapping. Logs once when preparing ahead stops and once when it starts again, so the log
+/// of a small NAS shows how often it happens.
+#[must_use]
+pub fn room_to_prefetch(segment_bytes: Option<u64>) -> bool {
+    static HELD: AtomicBool = AtomicBool::new(false);
+    let task = BackgroundTask {
+        need_bytes: segment_bytes.unwrap_or(HLS_PREFETCH.need_bytes),
+        ..HLS_PREFETCH
+    };
+    let hold = hold_reason(task);
+    let was_held = HELD.swap(hold.is_some(), Ordering::Relaxed);
+    match (&hold, was_held) {
+        (Some(reason), false) => info!(
+            %reason,
+            segment_mb = task.need_bytes / MIB,
+            "HLS: next segments no longer prepared ahead, memory is short"
+        ),
+        (None, true) => info!("HLS: next segments prepared ahead again"),
+        _ => {}
+    }
+    hold.is_none()
 }
 
 /// Whether background work should go one piece at a time: a film is being watched, or
