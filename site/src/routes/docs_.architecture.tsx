@@ -228,8 +228,8 @@ function ArchitecturePage() {
         <Code>CARAMEL_LIST_CACHE_MB</Code> (1 to 1024).
       </P>
       <P>
-        Memory freed after a film goes back to the system after one second on the Synology package, Linux arm64 and Docker arm64, and at
-        once on a machine with 2 GB of RAM or less, so a small NAS gets its memory back as soon as playback stops. Set another delay in
+        Memory freed after a film goes back to the system after about one second on the static Synology package (not the video chip
+        build), Linux arm64 and Docker arm64, and sooner on a machine with 2 GB of RAM or less, so a small NAS gets its memory back as soon as playback stops. Set another delay in
         milliseconds with <Code>CARAMEL_MEMORY_RETURN_MS</Code> (0 to 60000).
       </P>
       <P>

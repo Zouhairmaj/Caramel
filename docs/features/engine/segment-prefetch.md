@@ -35,7 +35,7 @@ After serving a segment, `serve_hls_segment_session` (`crates/caramel-streamer/s
 
 ## Limits
 
-Not measured on the NAS yet. The TV's Wi-Fi can still be the limit for a 4K remux. With one segment ahead, a single segment much slower than the others (a cold disk) is no longer hidden by a second one prepared earlier.
+Not measured on the NAS yet. A short rewind in the Jellyfin TV apps and Wholphin (ExoPlayer keeps no back buffer) asks again for a segment already played, which is prepared again: 2.5 to 9 s for a 4K segment on a DS223j. The web app (hls.js keeps its back buffer) is not affected. To check on the TV at the beta.8. The TV's Wi-Fi can still be the limit for a 4K remux. With one segment ahead, a single segment much slower than the others (a cold disk) is no longer hidden by a second one prepared earlier.
 
 ## Verified
 

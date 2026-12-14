@@ -35,7 +35,7 @@ Segment work is shared per session (`SegmentJobs`, `crates/caramel-streamer/src/
 
 ## Limits
 
-Not measured on the NAS yet. A player that asks again for a segment it already received in full (a download cut off half way) makes the server prepare it again. Each session in use keeps at most 2 segments nobody took yet: about 80 MB for one 4K player.
+Not measured on the NAS yet. A short rewind in the Jellyfin TV apps and Wholphin (ExoPlayer keeps no back buffer) asks again for a segment already played, which is prepared again: 2.5 to 9 s for a 4K segment on a DS223j. The web app (hls.js keeps its back buffer) is not affected. To check on the TV at the beta.8. A player that asks again for a segment it already received in full (a download cut off half way) makes the server prepare it again. Each session in use keeps at most 2 segments nobody took yet: about 80 MB for one 4K player.
 
 ## Verified
 

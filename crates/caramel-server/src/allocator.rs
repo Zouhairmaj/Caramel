@@ -91,7 +91,8 @@ pub fn glibc_settings(arena_env_set: bool, trim_env_set: bool) -> Tuning {
 ///
 /// # Errors
 ///
-/// A jemalloc control call failed; the allocator then keeps its defaults.
+/// A jemalloc control call failed; the settings made before it stay, so the allocator may
+/// be only partly tuned.
 #[cfg(target_env = "musl")]
 pub fn tune() -> Result<Option<Tuning>, String> {
     let delay = delay_from_env(std::env::var(RETURN_DELAY_ENV).ok().as_deref())
