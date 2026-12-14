@@ -137,7 +137,7 @@ The app built into the server, on a computer and on a phone: home page, title pa
 | [Title and episode menus: My List, collections, playlists, edit, share, delete](features/web-app/title-menu-actions.md) | Planned. Add a title to My List, a collection or a playlist, edit or fix its details, refresh them, share it or delete it, from the ••• menus of a title page and of an episode. | planned | none | — | web app |
 | [Trailer button](features/web-app/trailer-button.md) | Watch a film's or a series' trailer from its page, in a small window, in your metadata language when TMDB has one. | beta | tests | 0.5.0-beta.6 | web app |
 | [Playback preference switches](features/web-app/playback-preference-switches.md) | Each account chooses how a film starts in the web app: original or own language, automatic subtitles, Direct Play or conversion. | beta | tests | 0.5.0-beta.8 | web app |
-| [caramel.local address on the home network](features/web-app/caramel-local.md) | On the home network, open Caramel at `http://caramel.local:<port>` instead of the server's IP address. | beta | tests | 0.5.0-beta.8 | web app, Mac, Windows, Linux, Synology |
+| [caramel.local address on the home network](features/web-app/caramel-local.md) | On the home network, open Caramel at `http://caramel.local` (no port when port 80 is free) instead of the server's IP address. | beta | tests | 0.5.0-beta.8 | web app, Mac, Windows, Linux, Synology |
 
 ## TV & phone apps
 

@@ -21,6 +21,7 @@ pub mod macos_app;
 pub mod mdns;
 pub mod metadata;
 pub mod playback;
+pub mod port80;
 pub mod prewake;
 pub mod request_log;
 pub mod routes;
@@ -110,6 +111,10 @@ pub fn build_router(state: AppState) -> Router {
             "/settings/hardware",
             get(routes::settings::get_hardware_settings)
                 .put(routes::settings::update_hardware_settings),
+        )
+        .route(
+            "/settings/network",
+            get(routes::settings::get_network_addresses),
         )
         .route(
             "/settings/updates",
