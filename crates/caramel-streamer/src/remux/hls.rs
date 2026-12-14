@@ -3,8 +3,8 @@
 use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -1602,18 +1602,21 @@ pub async fn serve_hls_segment_session(
         .await?;
     // Not when memory is short or the machine swaps (a 1 GB NAS with several players): a
     // segment prepared ahead stays in memory until the player takes it (CAR-362). Checked
-    // once this segment is ready, so the memory it took is counted.
+    // before each segment ahead starts, once this one is ready, so its memory is counted.
     if let Some(next) = next
-        && let Some(count) = next.upgrade().and_then(|s| {
-            caramel_core::load_guard::room_to_prefetch(
-                s.segment_source_bytes(segment_index.saturating_add(1)),
-            )
-            .then(|| u32::try_from(s.segments.len()).unwrap_or(u32::MAX))
-        })
+        && let Some(count) = next
+            .upgrade()
+            .map(|s| u32::try_from(s.segments.len()).unwrap_or(u32::MAX))
     {
-        jobs.prefetch(
+        let sizes = Weak::clone(&next);
+        jobs.prefetch_if(
             segment_index.saturating_add(1),
             count,
+            move |index| {
+                sizes.upgrade().is_some_and(|s| {
+                    caramel_core::load_guard::room_to_prefetch(s.segment_source_bytes(index))
+                })
+            },
             move |index, control| {
                 let session = next.upgrade();
                 async move {
