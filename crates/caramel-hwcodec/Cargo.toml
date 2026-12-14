@@ -44,14 +44,14 @@ libloading = "0.9.1"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant"] }
 libloading = "0.9.1"
 
-# Same rules as [workspace.lints] (CLAUDE.md § 5), except `unsafe_code`: "deny" rather than
-# "forbid" so that each backend module can allow it once, with a reason. Keep the clippy
-# list in sync with the workspace (a [lints] table cannot inherit part of it).
 # Static musl builds (Synology .spk, Linux arm64, Docker arm64), whose allocator is jemalloc
 # (CAR-342): sets how fast freed memory goes back to the system (CAR-355, `memory.rs`).
 [target.'cfg(target_env = "musl")'.dependencies]
 tikv-jemalloc-ctl = "0.8.0"
 
+# Same rules as [workspace.lints] (CLAUDE.md § 5), except `unsafe_code`: "deny" rather than
+# "forbid" so that each backend module can allow it once, with a reason. Keep the clippy
+# list in sync with the workspace (a [lints] table cannot inherit part of it).
 [lints.rust]
 unsafe_code = "deny"
 
