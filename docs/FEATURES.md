@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-125 features (80 for users, 45 inside the app): 105 stable, 16 beta, 1 broken, 3 planned; verified on a device 3, by tests 113, not checked 9. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
+126 features (80 for users, 46 inside the app): 105 stable, 17 beta, 1 broken, 3 planned; verified on a device 3, by tests 114, not checked 9. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -195,6 +195,7 @@ The media pipeline inside the server: reading MKV and MP4, building HLS, convert
 | --- | --- | --- | --- | --- | --- |
 | [Catalogue served from memory](features/engine/catalog-in-memory.md) | Lists are kept ready in memory as long as nothing changes. | stable | tests | 0.3.0-beta.5 | server |
 | [Fewer disk calls](features/engine/fewer-disk-calls.md) | Files are read with far fewer system calls, and scans run in batches. | stable | tests | 0.3.0-beta.5 | server |
+| [Faster memory allocator on the static builds](features/engine/musl-allocator.md) | The static Linux builds (Synology package, Linux arm64, Docker arm64) use jemalloc instead of musl's allocator, which makes HLS pieces about 3 times faster. | beta | tests | 0.5.0-beta.8 | Synology, Linux, Docker |
 | [Half the memory for a 4K remux](features/engine/no-needless-copies.md) | HLS pieces and Direct Play avoid needless copies. | stable | tests | 0.3.0-beta.6 | server |
 | [MKV and MP4 reader (probe)](features/engine/media-probe.md) | Reads tracks, codecs, HDR, Dolby Vision, Atmos and chapters from MKV and MP4 headers in pure Rust, without ffprobe. | stable | tests | 0.1.0-beta.1 | server |
 | [MKV block reader with its index](features/engine/mkv-reader.md) | Finds any moment of an MKV through its Cues index, and reads only the blocks of the tracks it needs. | stable | tests | 0.1.0-beta.2 | server |
