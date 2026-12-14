@@ -754,8 +754,8 @@ async fn translate_titles(db: &Database, resolver: &MetadataResolver, library: &
 
 /// Stores the original language of every movie and series of `library` matched on TMDB before
 /// it was kept (`CAR-313`): one TMDB request per title, once. A title TMDB gives no language
-/// for is stored as `""` so it is not asked again. Stops at the first TMDB failure (tried again
-/// next scan). Returns how many titles got one.
+/// for, or no longer knows (404), is stored as `""` so it is not asked again. Stops at the first
+/// other TMDB failure (tried again next scan). Returns how many titles got one.
 async fn backfill_original_languages(
     db: &Database,
     resolver: &MetadataResolver,
@@ -784,6 +784,8 @@ async fn backfill_original_languages(
             .await
         {
             Ok(language) => language,
+            // The title is gone from TMDB: an answer, with no language (like `backfill_genres`).
+            Err(CaramelError::NotFound(_)) => None,
             Err(err) => {
                 warn!(
                     media_id = %item.id,
@@ -1999,8 +2001,11 @@ async fn persist_resolved_metadata(
     item.updated_at = Utc::now();
 
     db.upsert_media_item(&item).await?;
-    if let Some(language) = resolved.original_language.as_deref() {
-        db.set_original_language(item.id, Some(language)).await?;
+    // Not worth losing the cast and the collection below: the backfill tries it again.
+    if let Some(language) = resolved.original_language.as_deref()
+        && let Err(err) = db.set_original_language(item.id, Some(language)).await
+    {
+        warn!(media_id = %item.id, error = %err, "failed to save the original language");
     }
 
     // A re-enriched title gets a `_logo_v2` file: its pre-v2 logo is now unused.

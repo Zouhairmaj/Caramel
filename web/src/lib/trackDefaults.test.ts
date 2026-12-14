@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { AudioTrack, SubtitleTrack } from '@/api/types';
-import { baseLanguage, defaultAudioTrackId, defaultSubtitleTrackId, viewerLanguage } from './trackDefaults';
+import {
+  baseLanguage,
+  defaultAudioTrackId,
+  defaultSubtitleTrackId,
+  tracksAfterRemembered,
+  viewerLanguage,
+} from './trackDefaults';
 
 const audio = (id: string, languageCode: string, extra: Partial<AudioTrack> = {}): AudioTrack => ({
   id,
@@ -100,5 +106,40 @@ describe('default subtitle track (CAR-313)', () => {
     // A track tagged `und` may well be in the viewer language: no guessing.
     expect(defaultSubtitleTrackId(tracks, { autoSubtitles: true, audioLanguage: 'und', viewer: 'fr' })).toBe('en');
     expect(defaultSubtitleTrackId([frenchFull], { autoSubtitles: true, audioLanguage: 'und', viewer: 'fr' })).toBe('off');
+  });
+});
+
+describe('tracks remembered for a series (CAR-111, CAR-353)', () => {
+  const audios = [audio('a-en', 'en', { isDefault: true }), audio('a-fr', 'fr')];
+  const subs = [sub('s-fr', 'fr'), sub('s-fr-forced', 'fr', { isForced: true })];
+  const free = { audio: false, sub: false };
+  const prefs = { autoSubtitles: true, viewer: 'fr' };
+  const after = (
+    remembered: { audioTrackId: string | null; subtitleTrackId: string | null },
+    keep = free,
+  ) => tracksAfterRemembered(audios, subs, remembered, keep, prefs);
+
+  it('chooses the subtitles again for a remembered sound when none are remembered', () => {
+    // Started in English with French subtitles; the series was last watched in French.
+    expect(after({ audioTrackId: 'a-fr', subtitleTrackId: null })).toEqual({
+      audioId: 'a-fr',
+      subId: 's-fr-forced',
+    });
+  });
+
+  it('keeps remembered subtitles, and tracks named in the address or picked by hand', () => {
+    expect(after({ audioTrackId: 'a-fr', subtitleTrackId: 'off' })).toEqual({ audioId: 'a-fr', subId: 'off' });
+    expect(after({ audioTrackId: 'a-fr', subtitleTrackId: null }, { audio: false, sub: true })).toEqual({
+      audioId: 'a-fr',
+      subId: undefined,
+    });
+    expect(after({ audioTrackId: 'a-fr', subtitleTrackId: null }, { audio: true, sub: false })).toEqual({
+      audioId: undefined,
+      subId: undefined,
+    });
+  });
+
+  it('ignores remembered tracks the file does not have', () => {
+    expect(after({ audioTrackId: 'gone', subtitleTrackId: 'gone' })).toEqual({ audioId: undefined, subId: undefined });
   });
 });

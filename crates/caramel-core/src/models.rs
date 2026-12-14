@@ -457,6 +457,28 @@ impl Default for UserPreferences {
     }
 }
 
+/// A change to some [`UserPreferences`]: `None` leaves that preference as it is stored, so two
+/// changes made from the same old copy do not undo each other (`CAR-353`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UserPreferencesPatch {
+    pub show_night_mode_tracks: Option<bool>,
+    pub prefer_direct_play: Option<bool>,
+    pub prefer_original_audio: Option<bool>,
+    pub auto_subtitles: Option<bool>,
+}
+
+impl From<UserPreferences> for UserPreferencesPatch {
+    /// Every preference set.
+    fn from(preferences: UserPreferences) -> Self {
+        Self {
+            show_night_mode_tracks: Some(preferences.show_night_mode_tracks),
+            prefer_direct_play: Some(preferences.prefer_direct_play),
+            prefer_original_audio: Some(preferences.prefer_original_audio),
+            auto_subtitles: Some(preferences.auto_subtitles),
+        }
+    }
+}
+
 /// Per-user playback progress for a [`MediaItem`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchProgress {

@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use caramel_core::{
     CaramelError, CreditRole, HdrFormat, LibraryKind, MediaFile, MediaItem, MediaKind, MediaTrack,
-    PersonCredit, TrackKind, UserPreferences, UserRole, WatchProgress,
+    PersonCredit, TrackKind, UserPreferences, UserPreferencesPatch, UserRole, WatchProgress,
 };
 use caramel_db::{Database, hash_password, verify_password};
 
@@ -1485,7 +1485,7 @@ async fn user_playback_preferences_default_on_and_round_trip() {
         auto_subtitles: false,
     };
     let updated = db
-        .update_user_preferences(user.id, chosen)
+        .update_user_preferences(user.id, chosen.into())
         .await
         .expect("update")
         .expect("user exists");
@@ -1498,6 +1498,44 @@ async fn user_playback_preferences_default_on_and_round_trip() {
     assert_eq!(session_user.preferences(), chosen);
     let listed = db.list_users().await.expect("list");
     assert_eq!(listed[0].preferences(), chosen);
+}
+
+#[tokio::test]
+async fn two_preference_changes_do_not_overwrite_each_other() {
+    // CAR-353: two tabs each change one switch from the same old copy; both changes stay.
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let user = db
+        .create_user("mama", "Mama", "secret-pass", UserRole::Member)
+        .await
+        .expect("create user");
+    db.update_user_preferences(
+        user.id,
+        UserPreferencesPatch {
+            auto_subtitles: Some(false),
+            ..UserPreferencesPatch::default()
+        },
+    )
+    .await
+    .expect("first change");
+    let updated = db
+        .update_user_preferences(
+            user.id,
+            UserPreferencesPatch {
+                prefer_direct_play: Some(false),
+                ..UserPreferencesPatch::default()
+            },
+        )
+        .await
+        .expect("second change")
+        .expect("user exists");
+    assert_eq!(
+        updated.preferences(),
+        UserPreferences {
+            auto_subtitles: false,
+            prefer_direct_play: false,
+            ..UserPreferences::default()
+        }
+    );
 }
 
 #[tokio::test]
@@ -1517,7 +1555,7 @@ async fn user_night_mode_preference_defaults_true_and_round_trips() {
     assert!(fetched.show_night_mode_tracks);
 
     let updated = db
-        .update_user_preferences(user.id, night_mode(false))
+        .update_user_preferences(user.id, night_mode(false).into())
         .await
         .expect("disable night mode tracks")
         .expect("user exists");
@@ -1531,14 +1569,14 @@ async fn user_night_mode_preference_defaults_true_and_round_trips() {
     assert!(!session_user.show_night_mode_tracks);
 
     let re_enabled = db
-        .update_user_preferences(user.id, night_mode(true))
+        .update_user_preferences(user.id, night_mode(true).into())
         .await
         .expect("re-enable night mode tracks")
         .expect("user exists");
     assert!(re_enabled.show_night_mode_tracks);
 
     assert!(
-        db.update_user_preferences(Uuid::new_v4(), night_mode(false))
+        db.update_user_preferences(Uuid::new_v4(), night_mode(false).into())
             .await
             .expect("missing user")
             .is_none()
@@ -2059,7 +2097,7 @@ async fn a_signed_in_user_is_forgotten_as_soon_as_the_account_changes() {
     assert_eq!((first.id, epoch), (again.id, same_epoch));
     assert!(first.show_night_mode_tracks);
 
-    db.update_user_preferences(user.id, night_mode(false))
+    db.update_user_preferences(user.id, night_mode(false).into())
         .await
         .expect("preferences");
     let (changed, _) = db

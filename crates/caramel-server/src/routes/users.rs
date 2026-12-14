@@ -6,7 +6,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use caramel_core::{User, UserPreferences, UserRole};
+use caramel_core::{User, UserPreferencesPatch, UserRole};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -47,19 +47,13 @@ pub struct UpdateUserPreferencesRequest {
 }
 
 impl UpdateUserPreferencesRequest {
-    /// `current` with the fields this request names.
-    fn apply(&self, current: UserPreferences) -> UserPreferences {
-        UserPreferences {
-            show_night_mode_tracks: self
-                .show_night_mode_tracks
-                .unwrap_or(current.show_night_mode_tracks),
-            prefer_direct_play: self
-                .prefer_direct_play
-                .unwrap_or(current.prefer_direct_play),
-            prefer_original_audio: self
-                .prefer_original_audio
-                .unwrap_or(current.prefer_original_audio),
-            auto_subtitles: self.auto_subtitles.unwrap_or(current.auto_subtitles),
+    /// The change this request asks for: only the fields it names.
+    const fn patch(&self) -> UserPreferencesPatch {
+        UserPreferencesPatch {
+            show_night_mode_tracks: self.show_night_mode_tracks,
+            prefer_direct_play: self.prefer_direct_play,
+            prefer_original_audio: self.prefer_original_audio,
+            auto_subtitles: self.auto_subtitles,
         }
     }
 }
@@ -182,7 +176,7 @@ pub async fn update_me(
 ) -> ApiResult<Json<User>> {
     let updated = state
         .db
-        .update_user_preferences(user.id, payload.apply(user.preferences()))
+        .update_user_preferences(user.id, payload.patch())
         .await?
         .ok_or_else(|| ApiError::not_found("user not found"))?;
     Ok(Json(updated))
@@ -207,14 +201,12 @@ mod tests {
     fn a_preferences_request_changes_only_what_it_names() {
         let request: UpdateUserPreferencesRequest =
             serde_json::from_str(r#"{"autoSubtitles": false}"#).unwrap();
-        let changed = request.apply(UserPreferences::default());
-        assert!(!changed.auto_subtitles);
         assert_eq!(
-            UserPreferences {
-                auto_subtitles: true,
-                ..changed
-            },
-            UserPreferences::default()
+            request.patch(),
+            UserPreferencesPatch {
+                auto_subtitles: Some(false),
+                ..UserPreferencesPatch::default()
+            }
         );
     }
 }
