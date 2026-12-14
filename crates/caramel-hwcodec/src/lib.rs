@@ -17,7 +17,7 @@
 //!
 //! This is the only crate besides `caramel-macos-menu` that needs `unsafe` (FFI calls into
 //! the system frameworks and drivers), all of it in the backend modules and in `memory`
-//! (the machine's RAM on Windows, jemalloc's memory return on the static builds).
+//! (the machine's RAM on Windows, how the static and glibc builds hand memory back).
 
 use std::fmt;
 use std::sync::OnceLock;

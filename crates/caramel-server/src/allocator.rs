@@ -1,4 +1,6 @@
-//! How fast jemalloc hands freed memory back to the system (CAR-355).
+//! How the memory allocator hands freed memory back to the system (CAR-355, CAR-357).
+//!
+//! ## jemalloc (static musl builds)
 //!
 //! The static musl builds (Synology package, Linux arm64, Docker arm64) use jemalloc
 //! (CAR-342). Out of the box it has no background thread: freed pages are only purged when
@@ -10,8 +12,17 @@
 //! - at once on a machine with 2 GiB or less (a 1 GB DS223j): peaks a third lower, for an
 //!   HLS remux of about 8 ms per piece instead of 3 ms, which a NAS disk hides.
 //!
-//! [`RETURN_DELAY_ENV`] sets the delay by hand. Other builds keep their system allocator and
-//! [`tune`] does nothing there.
+//! [`RETURN_DELAY_ENV`] sets the delay by hand.
+//!
+//! ## glibc (Linux x86_64 download, Docker amd64, x86_64 Synology video chip build)
+//!
+//! glibc's malloc opens up to 8 arenas per core, and each keeps the memory freed in it: after
+//! 4 players of a 4K film a server kept 502 MB. [`tune`] caps the arenas at
+//! [`GLIBC_ARENA_MAX`] and returns free memory above [`GLIBC_TRIM_THRESHOLD`] at the top of
+//! the heap, which also keeps each large buffer in its own mapping. glibc's own variables
+//! `MALLOC_ARENA_MAX` and `MALLOC_TRIM_THRESHOLD_`, when set, win.
+//!
+//! The Mac and Windows apps keep their system allocator and [`tune`] does nothing there.
 
 /// Sets the delay by hand, in ms (0 to [`MAX_RETURN_DELAY_MS`]), whatever the RAM.
 pub const RETURN_DELAY_ENV: &str = "CARAMEL_MEMORY_RETURN_MS";
@@ -45,11 +56,34 @@ pub fn delay_from_env(value: Option<&str>) -> Option<isize> {
         .filter(|ms| (0..=MAX_RETURN_DELAY_MS).contains(ms))
 }
 
+/// Arenas glibc's malloc may open (its default: 8 per core).
+pub const GLIBC_ARENA_MAX: i32 = 2;
+
+/// Free memory at the top of glibc's heap above which it goes back to the system, in bytes.
+pub const GLIBC_TRIM_THRESHOLD: i32 = 1024 * 1024;
+
 /// What [`tune`] set, for the start-up log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tuning {
-    /// Delay before freed memory goes back to the system, in ms.
-    pub return_delay_ms: isize,
+pub enum Tuning {
+    /// jemalloc's background thread runs.
+    Jemalloc {
+        /// Delay before freed memory goes back to the system, in ms.
+        return_delay_ms: isize,
+    },
+    /// glibc's malloc settings, `None` where its own variable was set.
+    Glibc {
+        arena_max: Option<i32>,
+        trim_threshold: Option<i32>,
+    },
+}
+
+/// glibc's settings for [`tune`]: ours, except where glibc's own variable is set.
+#[must_use]
+pub fn glibc_settings(arena_env_set: bool, trim_env_set: bool) -> Tuning {
+    Tuning::Glibc {
+        arena_max: (!arena_env_set).then_some(GLIBC_ARENA_MAX),
+        trim_threshold: (!trim_env_set).then_some(GLIBC_TRIM_THRESHOLD),
+    }
 }
 
 /// Starts jemalloc's background purge thread and sets the return delay for this machine.
@@ -63,17 +97,39 @@ pub fn tune() -> Result<Option<Tuning>, String> {
     let delay = delay_from_env(std::env::var(RETURN_DELAY_ENV).ok().as_deref())
         .unwrap_or_else(|| return_delay_ms(crate::hardware::total_memory_bytes()));
     caramel_hwcodec::memory::tune_jemalloc(delay)?;
-    Ok(Some(Tuning {
+    Ok(Some(Tuning::Jemalloc {
         return_delay_ms: delay,
     }))
 }
 
-/// The system allocator is left alone on builds without jemalloc.
+/// Caps glibc's arenas and sets when it returns free memory. Call it once, before the async
+/// runtime starts, so the runtime's threads share the capped arenas.
+///
+/// # Errors
+///
+/// glibc refused a setting; the ones before it are kept.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn tune() -> Result<Option<Tuning>, String> {
+    let tuning = glibc_settings(
+        std::env::var_os("MALLOC_ARENA_MAX").is_some(),
+        std::env::var_os("MALLOC_TRIM_THRESHOLD_").is_some(),
+    );
+    if let Tuning::Glibc {
+        arena_max,
+        trim_threshold,
+    } = tuning
+    {
+        caramel_hwcodec::memory::tune_glibc_malloc(arena_max, trim_threshold)?;
+    }
+    Ok(Some(tuning))
+}
+
+/// The system allocator is left alone on the Mac and Windows apps.
 ///
 /// # Errors
 ///
 /// Never.
-#[cfg(not(target_env = "musl"))]
+#[cfg(not(any(target_env = "musl", all(target_os = "linux", target_env = "gnu"))))]
 pub fn tune() -> Result<Option<Tuning>, String> {
     Ok(None)
 }
@@ -108,9 +164,40 @@ mod tests {
     }
 
     #[test]
-    fn other_builds_are_left_alone() {
-        if cfg!(not(target_env = "musl")) {
-            assert_eq!(tune(), Ok(None));
+    fn glibc_variables_set_by_hand_win() {
+        assert_eq!(
+            glibc_settings(false, false),
+            Tuning::Glibc {
+                arena_max: Some(GLIBC_ARENA_MAX),
+                trim_threshold: Some(GLIBC_TRIM_THRESHOLD),
+            }
+        );
+        assert_eq!(
+            glibc_settings(true, false),
+            Tuning::Glibc {
+                arena_max: None,
+                trim_threshold: Some(GLIBC_TRIM_THRESHOLD),
+            }
+        );
+        assert_eq!(
+            glibc_settings(true, true),
+            Tuning::Glibc {
+                arena_max: None,
+                trim_threshold: None,
+            }
+        );
+    }
+
+    #[test]
+    fn each_build_tunes_its_own_allocator() {
+        let tuning = tune();
+        if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            assert!(
+                matches!(tuning, Ok(Some(Tuning::Glibc { .. }))),
+                "{tuning:?}"
+            );
+        } else if cfg!(not(target_env = "musl")) {
+            assert_eq!(tuning, Ok(None));
         }
     }
 }

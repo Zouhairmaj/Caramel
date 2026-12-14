@@ -21,7 +21,9 @@ import { seo } from "../lib/seo";
 // 1024); web app lists 10 MiB; emptied after 5 min without use.
 // Freed memory: caramel-server allocator.rs (CAR-355), static builds (Synology,
 // Linux arm64, Docker arm64) only: back after 1 s, at once with 2 GiB of RAM or
-// less, CARAMEL_MEMORY_RETURN_MS (0 to 60000).
+// less, CARAMEL_MEMORY_RETURN_MS (0 to 60000). glibc builds (Linux x86_64,
+// Docker amd64, CAR-357): 2 malloc arenas, trim above 1 MiB; MALLOC_ARENA_MAX and
+// MALLOC_TRIM_THRESHOLD_ win when set.
 
 const PATH = "/docs/architecture";
 const page = docPage(PATH);
@@ -228,6 +230,10 @@ function ArchitecturePage() {
         Memory freed after a film goes back to the system after one second on the Synology package, Linux arm64 and Docker arm64, and at
         once on a machine with 2 GB of RAM or less, so a small NAS gets its memory back as soon as playback stops. Set another delay in
         milliseconds with <Code>CARAMEL_MEMORY_RETURN_MS</Code> (0 to 60000).
+      </P>
+      <P>
+        The Linux x86_64 download and the Docker image for PCs give it back too: Caramel keeps the system allocator to 2 memory pools and
+        returns free memory above 1 MB. <Code>MALLOC_ARENA_MAX</Code> and <Code>MALLOC_TRIM_THRESHOLD_</Code>, when you set them, win.
       </P>
 
       <H2 id="data">Where your data lives</H2>
