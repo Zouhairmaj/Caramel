@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{CaramelError, CaramelResult};
+use caramel_core::{CaramelError, CaramelResult, TrackedReader};
 use futures_core::Stream;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -295,7 +295,13 @@ fn build_dv_body(
     let (tx, rx) = mpsc::channel(slots);
     tokio::task::spawn_blocking(move || match plan {
         Some(plan) => {
-            let inner = std::io::BufReader::with_capacity(READAHEAD_CHUNK_SIZE, file);
+            // The plan was read from this handle, which is no longer at byte 0, where
+            // `TrackedReader` (no system call to know where it is) must start.
+            if let Err(err) = std::io::Seek::seek(&mut file, SeekFrom::Start(0)) {
+                let _ = tx.blocking_send(Err(err));
+                return;
+            }
+            let inner = TrackedReader::with_capacity(READAHEAD_CHUNK_SIZE, file);
             let mut reader = DvDirectReader::new(inner, plan);
             if let Err(err) = reader.seek(SeekFrom::Start(start)) {
                 let _ = tx.blocking_send(Err(err));
