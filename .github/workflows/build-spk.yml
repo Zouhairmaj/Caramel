@@ -141,10 +141,13 @@ jobs:
         with:
           version: 0.14.0
 
-      - name: Install cargo-zigbuild
+      # cargo-auditable writes the exact dependency list into the binary (`.dep-v0`
+      # section, a few KB), so `cargo audit bin`, Trivy, Grype or Syft can check a
+      # shipped caramel for known vulnerabilities (CAR-345).
+      - name: Install cargo-zigbuild and cargo-auditable
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-zigbuild
+          tool: cargo-zigbuild,cargo-auditable@0.7.8
 
       - name: Cross-compile the Linux binary (${{ matrix.zig_target }})
         env:
@@ -154,7 +157,7 @@ jobs:
         run: |
           # An empty JEMALLOC_SYS_WITH_LG_PAGE would reach jemalloc's configure: set it only when given.
           if [ -n "$LG_PAGE" ]; then export JEMALLOC_SYS_WITH_LG_PAGE="$LG_PAGE"; fi
-          cargo zigbuild --release --target ${{ matrix.zig_target }} -p caramel-server
+          cargo auditable zigbuild --release --target ${{ matrix.zig_target }} -p caramel-server
 
       # The glibc binary must not ask for a newer glibc than the one named in its target,
       # and must need nothing beyond the C library (the video chip drivers are loaded at
@@ -186,7 +189,7 @@ jobs:
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
         run: |
           rustup target add ${{ matrix.chip_target }}
-          cargo zigbuild --release --target ${{ matrix.chip_target }}.2.28 -p caramel-server
+          cargo auditable zigbuild --release --target ${{ matrix.chip_target }}.2.28 -p caramel-server
           NEWEST="$(objdump -T "target/${{ matrix.chip_target }}/release/caramel" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
           echo "newest glibc symbol: $NEWEST"
           [ "$(printf '%s\n' GLIBC_2.28 "$NEWEST" | sort -V | tail -n 1)" = "GLIBC_2.28" ] \
