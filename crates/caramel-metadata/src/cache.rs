@@ -363,8 +363,9 @@ fn flatten_on_black(img: DynamicImage) -> RgbImage {
     let mut rgb = RgbImage::new(rgba.width(), rgba.height());
     for (out, pixel) in rgb.pixels_mut().zip(rgba.pixels()) {
         let alpha = u32::from(pixel[3]);
-        // Rounded `channel * alpha / 255`, always within 0..=255.
-        let blend = |channel: u8| ((u32::from(channel) * alpha + 127) / 255) as u8;
+        // Rounded `channel * alpha / 255`: at most 255, so the fallback is never taken.
+        let blend =
+            |channel: u8| u8::try_from((u32::from(channel) * alpha + 127) / 255).unwrap_or(u8::MAX);
         *out = image::Rgb([blend(pixel[0]), blend(pixel[1]), blend(pixel[2])]);
     }
     rgb

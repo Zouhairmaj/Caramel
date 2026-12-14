@@ -30,7 +30,8 @@ const PERSON_PHOTO_MAX_WIDTH: u32 = 320;
 /// `GET /api/v1/artwork/{filename}` — Serve cached artwork from `<data_dir>/cache/artwork/<filename>`.
 ///
 /// Strictly validates that `filename` is a single `.jpg` or `.webp` segment (rejecting `/`,
-/// `\`, `..`, etc.).
+/// `\`, `..`, etc.). A `.webp` name that is no longer cached answers with its `.jpg`
+/// successor, so addresses from before photographs became JPEG keep working.
 pub async fn serve_artwork(
     State(state): State<AppState>,
     AxumPath(filename): AxumPath<String>,
@@ -39,16 +40,23 @@ pub async fn serve_artwork(
         return Err(ApiError::bad_request("invalid artwork filename"));
     }
 
-    let path = state.artwork_dir().join(&filename);
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(b) => b,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            match fetch_person_photo(&state, &filename).await {
+    let (bytes, served) = match read_cached(&state, &filename).await? {
+        Some(bytes) => (bytes, filename),
+        None => {
+            // A photograph cached as WebP by an older version is a JPEG now: an address a
+            // browser or an app still holds keeps answering, with the new file.
+            let current = match filename.strip_suffix(".webp") {
+                Some(stem) => format!("{stem}.jpg"),
+                None => filename,
+            };
+            let bytes = match read_cached(&state, &current).await? {
                 Some(bytes) => bytes,
-                None => return Err(ApiError::not_found("artwork not found")),
-            }
+                None => fetch_person_photo(&state, &current)
+                    .await
+                    .ok_or_else(|| ApiError::not_found("artwork not found"))?,
+            };
+            (bytes, current)
         }
-        Err(err) => return Err(ApiError::internal(format!("failed to read artwork: {err}"))),
     };
 
     let len = bytes.len();
@@ -57,7 +65,7 @@ pub async fn serve_artwork(
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static(artwork_content_type(&filename)),
+        HeaderValue::from_static(artwork_content_type(&served)),
     );
     headers.insert(
         header::CACHE_CONTROL,
@@ -68,6 +76,15 @@ pub async fn serve_artwork(
     }
 
     Ok(response)
+}
+
+/// The cached file `filename`, or `None` when the cache does not hold it.
+async fn read_cached(state: &AppState, filename: &str) -> ApiResult<Option<Vec<u8>>> {
+    match tokio::fs::read(state.artwork_dir().join(filename)).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(ApiError::internal(format!("failed to read artwork: {err}"))),
+    }
 }
 
 /// At most this many person photo downloads run at once.

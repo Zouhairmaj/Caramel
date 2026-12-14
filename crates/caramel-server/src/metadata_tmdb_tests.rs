@@ -715,6 +715,54 @@ async fn a_person_photo_cached_as_webp_is_converted_without_asking_tmdb() {
 }
 
 #[tokio::test]
+async fn an_address_from_before_jpeg_answers_with_the_jpeg() {
+    let _fake = start_fake_tmdb(false).await;
+    let lib = library_with_titles().await;
+    let (app, token) = server(&lib).await;
+    let get = |name: &str| {
+        let app = app.clone();
+        let uri = format!("/api/v1/artwork/{name}");
+        let token = token.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+        }
+    };
+
+    // After the conversion, the cache only holds the JPEG of this poster.
+    let artwork_dir = lib.data_dir.join("cache/artwork");
+    std::fs::create_dir_all(&artwork_dir).expect("artwork dir");
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    let poster = image::RgbImage::from_pixel(60, 90, image::Rgb([200, 120, 40]));
+    image::DynamicImage::ImageRgb8(poster)
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .expect("JPEG poster");
+    let jpeg = jpeg.into_inner();
+    std::fs::write(artwork_dir.join("abc_poster.jpg"), &jpeg).expect("write poster");
+
+    // The address a browser or an app kept from the older version still shows the poster.
+    let res = get("abc_poster.webp").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/jpeg");
+    let body = res.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(body.as_ref(), jpeg.as_slice());
+
+    // Nothing to fall back on: still not found, for a photograph and for a logo.
+    assert_eq!(
+        get("abc_backdrop.webp").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(get("abc_logo.webp").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn a_person_photo_tmdb_cannot_give_is_not_asked_for_again_at_once() {
     let fake = start_fake_tmdb(false).await;
     let lib = library_with_titles().await;

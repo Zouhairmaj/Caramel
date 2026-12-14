@@ -35,7 +35,7 @@ SIMD ARMv8 NEON / x86 AVX resizing (`fast_image_resize`, `CatmullRom` filter), t
 
 ## Limits
 
-Images cached as lossless WebP by a version older than 0.5.0-beta.7 are rewritten as JPEG during the next library scan, without downloading anything; until then they are served as they are. A poster with transparent areas gets a black background. Title logos stay lossless WebP.
+Images cached as lossless WebP by a version older than 0.5.0-beta.7 are rewritten as JPEG during the next library scan, without downloading anything; until then they are served as they are. An old `.webp` address a browser or an app still holds keeps answering afterwards, with the JPEG. A poster with transparent areas gets a black background. Title logos stay lossless WebP.
 
 ## Verified
 
