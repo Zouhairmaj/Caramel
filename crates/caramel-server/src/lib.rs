@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod autostart;
 pub mod avatar;
+pub mod blurhash;
 pub mod catalog_cache;
 pub mod cli;
 pub mod csrf;

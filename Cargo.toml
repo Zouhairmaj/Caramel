@@ -26,6 +26,7 @@ rust-version = "1.99"
 argon2 = "0.6.0"
 axum = "0.8.9"
 base64 = "0.23.1"
+blurhash = "0.2.3"
 craft-video = { git = "https://github.com/storytold/craft-libs", rev = "0f07a23b502d7eccfef002ae6da21ab7eff9b2a7", default-features = false, features = ["h264", "hevc-decode", "mpeg2-decode", "vp9-decode", "av1-decode", "threads"] }
 craft-media = { git = "https://github.com/storytold/craft-libs", rev = "0f07a23b502d7eccfef002ae6da21ab7eff9b2a7", default-features = false }
 chrono = { version = "0.4.45", features = ["serde"] }

@@ -221,6 +221,12 @@ async fn bootstrap_server(
             }
         });
     }
+    // Blurred previews of the posters for the Jellyfin apps (CAR-343).
+    caramel_server::blurhash::spawn(
+        Arc::clone(&state.blur_hashes),
+        db.clone(),
+        state.artwork_dir(),
+    );
     let server_id = caramel_server::jellyfin::server_id(&state);
     let app = build_router(state);
 

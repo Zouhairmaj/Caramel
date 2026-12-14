@@ -1,5 +1,6 @@
 //! Embedded SQLite (WAL + FTS5) persistence layer and Argon2id authentication for Caramel.
 
+mod artwork;
 pub mod auth;
 mod repo;
 
@@ -11,6 +12,7 @@ use caramel_core::{CaramelError, CaramelResult};
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
+pub use artwork::ArtworkBlurHash;
 pub use auth::{hash_password, verify_password};
 pub use caramel_core::DEFAULT_DB_FILENAME;
 pub use repo::{
