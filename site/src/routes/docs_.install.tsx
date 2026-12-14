@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { DocLink, DocsLayout, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
+import { Code, DocLink, DocsLayout, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
 import { OsLogo, type OsLogoName } from "../components/docs/OsLogos";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
@@ -117,6 +117,13 @@ function InstallOverview() {
       <P>
         Caramel opens on its first-run setup: create the admin account and pick your folders. See{" "}
         <DocLink to="/docs/first-launch">First launch</DocLink>, then <DocLink to="/docs/players">connect your apps</DocLink>.
+      </P>
+      <P>
+        From 0.5.0-beta.8, a computer or phone on the same home network can open Caramel at{" "}
+        <Code>http://caramel.local:8096</Code> (<Code>:8098</Code> on Synology) instead of the machine's IP address. If another
+        device already uses that name, Caramel takes <Code>caramel-2.local</Code> and writes it in its log. The name does not work
+        through Tailscale, nor from a Docker container on the default bridge network (see{" "}
+        <DocLink to="/docs/install/docker">Docker</DocLink>). To turn it off, set <Code>CARAMEL_DISABLE_MDNS=1</Code>.
       </P>
     </DocsLayout>
   );

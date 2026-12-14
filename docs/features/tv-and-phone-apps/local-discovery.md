@@ -8,7 +8,7 @@ since: 0.4.0-beta.3
 tickets: [CAR-223]
 docs: 
 depends_on: [udp-discovery]
-related: []
+related: [caramel-local]
 platforms: [Jellyfin apps]
 ---
 
