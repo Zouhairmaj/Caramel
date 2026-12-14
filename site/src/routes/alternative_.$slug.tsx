@@ -54,7 +54,7 @@ function ComparisonPage() {
   return (
       <main id="main">
         <AltHero crumb={c.name} pill={`Caramel vs ${c.name}`} h1={c.h1}>
-          {c.intro} <strong className="font-bold text-ink">Under 30 MB of RAM at rest on a Synology DS223j.</strong>
+          {c.intro} <strong className="font-bold text-ink">Under 50 MB of RAM at rest.</strong>
         </AltHero>
         <Fit c={c} />
         <CompetitorBench c={c} />

@@ -100,7 +100,7 @@ function Hero() {
       </h1>
       <p className="mt-7 max-w-[640px] text-center text-[17px] leading-relaxed text-body text-pretty sm:text-xl">
         Caramel plays your films and shows at full quality. Dolby Vision, HDR10+ and Atmos arrive intact, nothing is re-encoded unless
-        it must be. <strong className="font-bold text-ink">Under 30 MB of RAM at rest on a Synology DS223j.</strong> No cloud account.
+        it must be. <strong className="font-bold text-ink">Under 50 MB of RAM at rest.</strong> No cloud account.
       </p>
       <div className="mt-10 flex flex-col items-center gap-3.5">
         <InstallButton />
