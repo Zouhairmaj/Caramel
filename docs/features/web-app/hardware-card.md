@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-320, CAR-354]
+tickets: [CAR-320, CAR-354, CAR-365]
 docs: https://caramel.video/docs/install/docker#video-chip
 depends_on: [rest-api]
 related: [mac-video-chip-encoding, linux-video-chip-encoding, synology-video-chip-encoding, windows-video-chip-encoding, gpu-conversion]
@@ -28,7 +28,7 @@ A *This server* card at the top of Settings › Playback, for admins only, with 
 
 ## How it works
 
-`GET /api/v1/settings/hardware` (admin) runs the same chip detection as `caramel --video-chip` on a blocking thread (once per start, the result is kept), then reads the rest: `/proc/cpuinfo`, `/proc/meminfo`, the container's `memory.max` and `/proc/self/statm` on Linux, `sysctl` and `ps` on a Mac; the total memory through `GlobalMemoryStatusEx` on Windows (`caramel-hwcodec`, `memory.rs`, `CAR-354`); `/sys/class/drm/renderD*/device/vendor` names the chip's maker. The reason a chip is missing comes from the files (`/dev/dri`, `/.dockerenv`, `/run/.containerenv`, a `chip/caramel` build beside the running one) and the encoders' own errors.
+`GET /api/v1/settings/hardware` (admin) runs the same chip detection as `caramel --video-chip` on a blocking thread (once per start, the result is kept), then reads the rest: `/proc/cpuinfo`, `/proc/meminfo`, the container's `memory.max` on Linux, `sysctl` on a Mac; the total memory through `GlobalMemoryStatusEx` on Windows (`caramel-hwcodec`, `memory.rs`, `CAR-354`); the memory Caramel uses comes from `hardware::caramel_memory_bytes`, the same figure as Settings › Server (`VmRSS` on Linux, right on 16K and 64K pages; physical footprint on a Mac; working set on Windows; `CAR-365`, before: 4 KiB per page on Linux, `ps` on a Mac, nothing on Windows); `/sys/class/drm/renderD*/device/vendor` names the chip's maker. The reason a chip is missing comes from the files (`/dev/dri`, `/.dockerenv`, `/run/.containerenv`, a `chip/caramel` build beside the running one) and the encoders' own errors.
 
 `PUT /api/v1/settings/hardware` with `videoChipEnabled` writes `.video_chip_on` or `.video_chip_off` in the data folder and applies from the next conversion (read again at start-up). `CARAMEL_TRANSCODE_HW`, when set to a value Caramel understands, wins and the PUT is refused. The Synology start script reads `.video_chip_on` to start the build that loads the chip drivers.
 
