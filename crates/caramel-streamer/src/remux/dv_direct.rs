@@ -26,7 +26,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, TrackKind, TrackedReader};
 
 use crate::remux::dolby_vision::{
     SameSizeOutcome, convert_p7_sample_same_size, parse_hvcc_nal_length_size,
@@ -97,8 +97,11 @@ impl DvDirectPlan {
     /// # Errors
     /// Returns an error when the file cannot be read or is not Matroska.
     pub fn from_file(file: &std::fs::File, size: u64) -> CaramelResult<Option<Self>> {
-        let mut reader = io::BufReader::with_capacity(16 * 1024, file);
-        seek_to(&mut reader, 0)?;
+        // `TrackedReader` counts its position in memory: the header walk asks where it is
+        // before every element, which is a system call each time on a plain `BufReader`.
+        let mut file = file;
+        file.seek(SeekFrom::Start(0))?;
+        let mut reader = TrackedReader::with_capacity(16 * 1024, file);
         let index = MkvIndex::parse(&mut reader, size)?;
         Self::from_index(&index, &mut reader)
     }
