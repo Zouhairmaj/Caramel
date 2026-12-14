@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use caramel_db::Database;
 use caramel_scanner::LibraryWatcher;
@@ -16,8 +16,13 @@ use crate::login_limit::LoginLimiter;
 use crate::prewake::HddPreWaker;
 use crate::skip_segments::SkipSegmentsCoordinator;
 
-/// Maximum number of parsed MKV [`HlsSession`] instances kept warm in memory.
+/// Parsed MKV [`HlsSession`] instances kept warm in memory once nobody uses them.
 const HLS_SESSION_CACHE_CAPACITY: usize = 4;
+/// A session asked for in this window is in use (a player between two segments, or paused
+/// for a moment): it is never dropped for a newer one (`CAR-341`).
+const HLS_SESSION_ACTIVE_WINDOW: Duration = Duration::from_secs(60);
+/// Sessions kept at most, in use or not: a bound for a crowd of players.
+const HLS_SESSION_CACHE_MAX: usize = 32;
 /// Maximum number of concurrent pure-Rust keyframe decodes for scrubbing thumbnails (`CAR-71`),
 /// keeping NAS CPU free for active streaming sessions.
 pub const MAX_CONCURRENT_TRICKPLAY_DECODES: usize = 1;
@@ -97,29 +102,70 @@ pub struct HlsSessionKey {
 
 /// Small bounded LRU cache of opened [`HlsSession`] instances so consecutive segment
 /// requests do not re-parse the MKV container.
-#[derive(Default)]
-pub struct HlsSessionCache {
-    entries: VecDeque<(HlsSessionKey, Arc<HlsSession>)>,
+pub type HlsSessionCache = SessionCache<HlsSession>;
+
+/// The LRU cache behind [`HlsSessionCache`], generic so its rules can be tested without
+/// opening a film.
+///
+/// Beyond [`HLS_SESSION_CACHE_CAPACITY`] it drops only sessions idle for
+/// [`HLS_SESSION_ACTIVE_WINDOW`]. Before `CAR-341` it dropped the oldest one whatever its
+/// use: with a fifth player, every segment request opened its session again, prepared two
+/// segments ahead for nothing, and the memory climbed by gigabytes.
+pub struct SessionCache<T> {
+    /// Least recently used first, with the time each one was last asked for.
+    entries: VecDeque<(HlsSessionKey, Arc<T>, Instant)>,
 }
 
-impl HlsSessionCache {
+impl<T> Default for SessionCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+        }
+    }
+}
+
+impl<T> SessionCache<T> {
     /// Look up a cached session and promote it to most-recently-used.
-    pub fn get(&mut self, key: &HlsSessionKey) -> Option<Arc<HlsSession>> {
-        let pos = self.entries.iter().position(|(k, _)| k == key)?;
-        let entry = self.entries.remove(pos)?;
-        let session = Arc::clone(&entry.1);
-        self.entries.push_back(entry);
+    pub fn get(&mut self, key: &HlsSessionKey) -> Option<Arc<T>> {
+        self.get_at(key, Instant::now())
+    }
+
+    /// Insert or refresh a session, then drop idle sessions beyond the capacity.
+    pub fn insert(&mut self, key: HlsSessionKey, session: Arc<T>) {
+        self.insert_at(key, session, Instant::now());
+    }
+
+    fn get_at(&mut self, key: &HlsSessionKey, now: Instant) -> Option<Arc<T>> {
+        let pos = self.entries.iter().position(|(k, _, _)| k == key)?;
+        let (key, session, _) = self.entries.remove(pos)?;
+        self.entries.push_back((key, Arc::clone(&session), now));
         Some(session)
     }
 
-    /// Insert or refresh a session, evicting the least-recently-used entry when full.
-    pub fn insert(&mut self, key: HlsSessionKey, session: Arc<HlsSession>) {
-        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+    fn insert_at(&mut self, key: HlsSessionKey, session: Arc<T>, now: Instant) {
+        if let Some(pos) = self.entries.iter().position(|(k, _, _)| k == &key) {
             self.entries.remove(pos);
-        } else if self.entries.len() >= HLS_SESSION_CACHE_CAPACITY {
-            self.entries.pop_front();
         }
-        self.entries.push_back((key, session));
+        self.entries.push_back((key, session, now));
+        while self.entries.len() > HLS_SESSION_CACHE_CAPACITY {
+            let idle = self.entries.iter().position(|(_, _, used)| {
+                now.checked_duration_since(*used).unwrap_or_default() >= HLS_SESSION_ACTIVE_WINDOW
+            });
+            match idle {
+                Some(pos) => {
+                    self.entries.remove(pos);
+                }
+                None if self.entries.len() > HLS_SESSION_CACHE_MAX => {
+                    self.entries.pop_front();
+                }
+                None => break,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
     }
 }
 
@@ -271,5 +317,92 @@ mod dv_mode_tests {
             DvHlsMode::from_query(Some("HDR10PLUS"), false, false),
             DvHlsMode::Hdr10PlusToDv
         );
+    }
+}
+
+#[cfg(test)]
+mod session_cache_tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use uuid::Uuid;
+
+    use super::{
+        DvHlsMode, HLS_SESSION_ACTIVE_WINDOW, HLS_SESSION_CACHE_CAPACITY, HLS_SESSION_CACHE_MAX,
+        HlsSessionKey, SessionCache,
+    };
+
+    fn key(n: u128) -> HlsSessionKey {
+        HlsSessionKey {
+            file_id: Uuid::from_u128(n),
+            size_bytes: 1,
+            modified_nanos: 0,
+            audio_to_opus: false,
+            audio_output_codec: caramel_streamer::AudioOutputCodec::default(),
+            night_mode: false,
+            audio_track: None,
+            dv_mode: DvHlsMode::Auto,
+            dts_core: false,
+            video_transcode: false,
+        }
+    }
+
+    /// CAR-341: with more players than the cache held, every segment request opened a new
+    /// session (and prepared two segments ahead for it). Sessions in use stay.
+    #[test]
+    fn sessions_in_use_are_never_dropped() {
+        let mut cache = SessionCache::<u32>::default();
+        let players = 8_u32;
+        for n in 0..players {
+            cache.insert(key(n.into()), Arc::new(n));
+        }
+        // Each player asks for its next segment.
+        for n in 0..players {
+            assert_eq!(
+                cache.get(&key(n.into())).as_deref(),
+                Some(&n),
+                "player {n} found its session"
+            );
+        }
+    }
+
+    /// Sessions nobody used for a while make room, down to the usual few.
+    #[test]
+    fn idle_sessions_are_dropped_beyond_the_capacity() {
+        let mut cache = SessionCache::<u32>::default();
+        let start = Instant::now();
+        for n in 0..8_u32 {
+            cache.insert_at(key(n.into()), Arc::new(n), start);
+        }
+        let later = start + HLS_SESSION_ACTIVE_WINDOW + Duration::from_secs(1);
+        // Only player 7 is still watching.
+        assert!(cache.get_at(&key(7), later).is_some());
+        cache.insert_at(key(100), Arc::new(100), later);
+        assert_eq!(cache.len(), HLS_SESSION_CACHE_CAPACITY);
+        assert!(
+            cache.get_at(&key(7), later).is_some(),
+            "the player in use stays"
+        );
+        assert!(
+            cache.get_at(&key(100), later).is_some(),
+            "the new session stays"
+        );
+        assert!(
+            cache.get_at(&key(0), later).is_none(),
+            "the oldest idle one left"
+        );
+    }
+
+    /// A crowd of players still has a ceiling.
+    #[test]
+    fn sessions_in_use_stop_at_the_ceiling() {
+        let mut cache = SessionCache::<u32>::default();
+        let now = Instant::now();
+        for n in 0..40_u32 {
+            cache.insert_at(key(n.into()), Arc::new(n), now);
+        }
+        assert_eq!(cache.len(), HLS_SESSION_CACHE_MAX);
+        assert!(cache.get_at(&key(39), now).is_some());
+        assert!(cache.get_at(&key(0), now).is_none());
     }
 }
