@@ -81,7 +81,8 @@ function AccountsPage() {
       <P>
         <B>Settings › Active Streams</B> (admins only) lists every film playing right now, in the web app or in a Jellyfin app, refreshed every 2
         seconds. Each one shows who watches, on which device and player, over which network, how it is sent (<B>Direct play</B>, <B>Remux</B> or{" "}
-        <B>Conversion</B>, with any converted audio or video), the subtitle track shown when the player says it, and whether the server
+        <B>Conversion</B>, with any converted audio or video, and a Dolby Vision 7 film rewritten as 8.1), the subtitle track on screen
+        when the player says it (in the web app, <B>Off</B> also when a track cannot be drawn), and whether the server
         keeps up: the seconds of film ready ahead and the preparation speed, which must stay above 1×. In <B>Direct play</B>, where the
         player keeps its own buffer, it shows the film&apos;s average bitrate, what is sent now and how much was sent so far.
       </P>

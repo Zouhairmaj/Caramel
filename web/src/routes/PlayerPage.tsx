@@ -24,7 +24,7 @@ import { formatDuration } from '@/api/types';
 import { AlertCard } from '@/components/AlertCard';
 import { ScrubPreview } from '@/components/ScrubPreview';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
-import { subtitleRenderKind } from '@/lib/subtitleRender';
+import { shownSubtitleId, subtitleRenderKind } from '@/lib/subtitleRender';
 import { useGoBack } from '@/lib/backNavigation';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
@@ -469,9 +469,9 @@ export function PlayerPage() {
   const [stoppedMessage, setStoppedMessage] = useState<string | null>(null);
   const heartbeatIdRef = useRef<string | undefined>(undefined);
   heartbeatIdRef.current = playable?.id;
-  // The subtitle track shown, so Active Streams can name it ('' = none).
+  // The subtitle track shown, so Active Streams can name it ('' = none); set further down,
+  // once the player knows what it can draw.
   const heartbeatSubRef = useRef('');
-  heartbeatSubRef.current = selectedSubId;
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamSource.url) return;
@@ -546,6 +546,11 @@ export function PlayerPage() {
     isTextSubtitle(subtitleTrack.format)
       ? subtitleTrack.id
       : undefined;
+  heartbeatSubRef.current = shownSubtitleId({
+    ass: assSubtitleId,
+    pgs: pgsSubtitleId,
+    text: textSubtitleId,
+  });
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamSource.url) return;

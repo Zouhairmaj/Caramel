@@ -79,7 +79,7 @@ export interface DeliveryText {
   explanation: string;
 }
 
-/** `dolbyVision` of a direct play stream whose Dolby Vision 7 is rewritten as 8.1. */
+/** `dolbyVision` of a stream (direct play or HLS) whose Dolby Vision 7 is rewritten as 8.1. */
 export const DV_P7_TO_81 = 'p7-to-8.1';
 
 export function deliveryText(stream: ActiveStream): DeliveryText {
@@ -95,7 +95,10 @@ export function deliveryText(stream: ActiveStream): DeliveryText {
     case 'remux':
       return {
         title: 'Remux',
-        explanation: 'Repackaged for the player, video untouched',
+        explanation:
+          stream.delivery.dolbyVision === DV_P7_TO_81
+            ? 'Repackaged for the player, Dolby Vision 7 converted to 8.1 on the fly'
+            : 'Repackaged for the player, video untouched',
       };
     case 'conversion':
       return { title: 'Conversion', explanation: 'The video is converted by the server' };
@@ -284,9 +287,10 @@ export function sendSummary(samples: StreamSample[]): SendSummary {
 function conversions(stream: ActiveStream): string[] {
   const { videoConvertedTo, audioConvertedTo, nightMode, dolbyVision, mode } = stream.delivery;
   const out: string[] = [];
-  if (dolbyVision === DV_P7_TO_81) out.push('Dolby Vision 7 converted to 8.1 on the fly');
-  else if (dolbyVision && mode !== 'direct') out.push(`video sent as ${dolbyVision}`);
+  // A converted picture is plain H.264: whatever Dolby Vision mode was asked does not apply.
   if (videoConvertedTo) out.push(`video converted to ${videoConvertedTo}`);
+  else if (dolbyVision === DV_P7_TO_81) out.push('Dolby Vision 7 converted to 8.1 on the fly');
+  else if (dolbyVision && mode !== 'direct') out.push(`video sent as ${dolbyVision}`);
   if (nightMode) out.push('audio converted to Night mode stereo');
   else if (audioConvertedTo) out.push(`audio converted to ${audioConvertedTo}`);
   return out;
@@ -314,7 +318,9 @@ export function reportSummary(stream: ActiveStream, samples: StreamSample[]): st
     parts.push(
       rate && sent.averageMbps !== null
         ? `sent ${rate} Mb/s (${Math.round(sent.averageMbps)} on average)`
-        : 'nothing sent yet',
+        : stream.sentBytes > 0
+          ? `sent ${sizeLabel(stream.sentBytes)} so far`
+          : 'nothing sent yet',
       'stops to buffer not visible to the server',
     );
   } else {
@@ -330,6 +336,8 @@ export function reportSummary(stream: ActiveStream, samples: StreamSample[]): st
     if (speed) parts.push(`preparation ${speed}`);
     const stops = graphSummary(samples).stopsToBuffer;
     if (samples.length === 0) parts.push('no points yet');
+    // Stops are read from the buffer: without one measured, none can be seen.
+    else if (!buffer) parts.push('buffer not measured yet');
     else parts.push(stops === 0 ? 'no stops to buffer' : `${stops} stop${stops === 1 ? '' : 's'} to buffer`);
   }
   return `Summary: ${parts.join(', ')}`;
