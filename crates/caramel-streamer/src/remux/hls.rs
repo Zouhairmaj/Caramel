@@ -923,9 +923,13 @@ impl HlsSession {
 
     /// Bytes of the source file behind segment `index` (from its cluster to the next
     /// segment's), about what the prepared segment will hold in memory. The last segment
-    /// reuses the size of the one before it.
+    /// reuses the size of the one before it. `None` for an MP4: its cues hold sample
+    /// numbers, not byte offsets, so the caller falls back to its default.
     #[must_use]
     pub fn segment_source_bytes(&self, index: u32) -> Option<u64> {
+        if !matches!(self.index, SourceIndex::Mkv(_)) {
+            return None;
+        }
         let at = usize::try_from(index).ok()?;
         let span = |i: usize| -> Option<u64> {
             let start = self.segments.get(i)?.cluster_offset;
@@ -1590,22 +1594,22 @@ pub async fn serve_hls_segment_session(
     // video conversion, which already takes its turn and the whole CPU.
     // Weak: the session keeps this work for the segments after, so a strong reference
     // would keep the session alive forever once the cache drops it.
-    // Not when memory is short or the machine swaps (a 1 GB NAS with several players): a
-    // segment prepared ahead stays in memory until the player takes it (CAR-362).
-    let next = (!session.transcodes_video()
-        && caramel_core::load_guard::room_to_prefetch(
-            session.segment_source_bytes(segment_index.saturating_add(1)),
-        ))
-    .then(|| Arc::downgrade(&session));
+    let next = (!session.transcodes_video()).then(|| Arc::downgrade(&session));
     let bytes = jobs
         .get(segment_index, move |control| {
             run_segment_job(session, segment_index, control)
         })
         .await?;
+    // Not when memory is short or the machine swaps (a 1 GB NAS with several players): a
+    // segment prepared ahead stays in memory until the player takes it (CAR-362). Checked
+    // once this segment is ready, so the memory it took is counted.
     if let Some(next) = next
-        && let Some(count) = next
-            .upgrade()
-            .map(|s| u32::try_from(s.segments.len()).unwrap_or(u32::MAX))
+        && let Some(count) = next.upgrade().and_then(|s| {
+            caramel_core::load_guard::room_to_prefetch(
+                s.segment_source_bytes(segment_index.saturating_add(1)),
+            )
+            .then(|| u32::try_from(s.segments.len()).unwrap_or(u32::MAX))
+        })
     {
         jobs.prefetch(
             segment_index.saturating_add(1),
