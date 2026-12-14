@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-114, CAR-331, CAR-332, CAR-333]
+tickets: [CAR-114, CAR-331, CAR-332, CAR-333, CAR-351]
 docs: https://caramel.video/docs/accounts#active-streams
 depends_on: [jellyfin-api-layer, rest-api]
 related: []
@@ -43,7 +43,7 @@ Plex and Jellyfin also show current sessions in their dashboard. Caramel adds th
 
 ## Limits
 
-Apps do not say whether they use Wi-Fi or Ethernet, nor their system: the page shows the network kind and guesses the system from the app or browser. Jellyfin apps show a playback error instead of the stop message. Everything is in memory only (2,000 log lines and up to 12 h of graph per stream, 64 streams) and is gone 90 s after the last request. A paused stream counts as converting nothing and its buffer is not coloured. The lowest buffer of the graph turns red only after a stop to buffer.
+Apps do not say whether they use Wi-Fi or Ethernet, nor their system: the page shows the network kind and guesses the system from the app or browser. Jellyfin apps show a playback error instead of the stop message. Everything is in memory only (2,000 log lines and up to 12 h of graph per stream, 64 streams, and 5 MiB of log and graph for all streams together, shared equally: with many long streams the oldest points and lines go first) and is gone 90 s after the last request. A paused stream counts as converting nothing and its buffer is not coloured. The lowest buffer of the graph turns red only after a stop to buffer.
 
 ## Verified
 

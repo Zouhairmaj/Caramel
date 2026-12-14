@@ -354,7 +354,7 @@ fn parse_meminfo_total(meminfo: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn total_memory_bytes() -> Option<u64> {
+pub(crate) fn total_memory_bytes() -> Option<u64> {
     let host = parse_meminfo_total(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
     // A container limited below the machine sees its own limit.
     let limit = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
@@ -364,12 +364,12 @@ fn total_memory_bytes() -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn total_memory_bytes() -> Option<u64> {
+pub(crate) fn total_memory_bytes() -> Option<u64> {
     sysctl("hw.memsize")?.parse().ok()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn total_memory_bytes() -> Option<u64> {
+pub(crate) fn total_memory_bytes() -> Option<u64> {
     None
 }
 

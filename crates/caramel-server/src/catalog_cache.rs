@@ -7,7 +7,9 @@
 //! request pays and the others reuse its work. Nothing here can go stale: the counters are
 //! kept by triggers inside the database, a write moves them in its own transaction, and a
 //! different counter is a miss. Entries nobody used for a few minutes are dropped, so an
-//! idle server gives the memory back (a 1 GB NAS has none to spare).
+//! idle server gives the memory back (a 1 GB NAS has none to spare). Each cache also keeps
+//! to a byte budget (`CAR-351`): a value bigger than its budget is not kept, and the request
+//! after it reads the database again, as before the cache existed.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,14 +20,44 @@ use caramel_db::ChangeCounters;
 use uuid::Uuid;
 
 use crate::dto::MediaSummaryDto;
+use crate::heap_size::HeapSize;
 
 /// Entries unused for this long are dropped by [`CatalogCache::purge_idle`].
 pub const IDLE_TTL: Duration = Duration::from_secs(5 * 60);
+
+const MIB: usize = 1024 * 1024;
+/// Byte budgets chosen by Zouhair on 2026-12-14 (`CAR-351`). Ceilings only: nothing is
+/// reserved. Measured with 2 000 movies and 1 500 episodes, the titles held 2.8 MiB, the TV
+/// hierarchy 1.8 MiB, the genres 0.4 MiB and the three web lists 5.3 MiB ([`HeapSize`]
+/// counts within 5 % of the bytes really allocated). So the Jellyfin lists stay cached up
+/// to about 5 000 movies on a 1 GB NAS; past that they are read from the database at each
+/// request. On a machine with more RAM they get more room (see [`jellyfin_lists_scale`]).
+/// Lists of the Jellyfin apps (titles, TV hierarchy and genres): 15 MiB together, per step,
+/// shared 7 / 6 / 2 like the bytes they hold.
+const JELLYFIN_LISTS_BYTES: usize = 15 * MIB;
+/// `CARAMEL_LIST_CACHE_MB` sets the Jellyfin lists' budget by hand, in MiB (1 to 1024).
+pub const LIST_CACHE_ENV: &str = "CARAMEL_LIST_CACHE_MB";
+/// Lists of the web app (cards, then the gzip bodies per account): 10 MiB together.
+const CARDS_BYTES: usize = 9 * MIB;
+const CARD_BODIES_BYTES: usize = MIB;
+
+/// How many times the 15 MiB of the Jellyfin lists a machine gets: one step per 2 GiB of
+/// RAM, from 1 (a 1 GB NAS, or RAM unknown) to 8 (120 MiB from 16 GiB). Chosen by Zouhair on
+/// 2026-12-14 so that big libraries stay fast where there is room (`CAR-351`).
+#[must_use]
+pub fn jellyfin_lists_scale(total_ram_bytes: Option<u64>) -> usize {
+    const STEP: u64 = 2 * 1024 * 1024 * 1024;
+    total_ram_bytes.map_or(1, |bytes| {
+        usize::try_from((bytes / STEP).clamp(1, 8)).unwrap_or(1)
+    })
+}
 
 struct Entry<K, V, T> {
     key: K,
     version: V,
     last_used: Instant,
+    /// What [`HeapSize`] counts for the value, plus the value itself.
+    bytes: usize,
     value: Arc<T>,
 }
 
@@ -33,16 +65,19 @@ struct Entry<K, V, T> {
 /// computed at. Only values of the newest counter seen are kept.
 pub struct Versioned<K, V, T> {
     max_entries: usize,
+    max_bytes: usize,
     entries: Mutex<Vec<Entry<K, V, T>>>,
     /// One load at a time: the requests of a burst wait for the first one's work instead
     /// of each doing it again (on a small NAS, side by side would only be slower).
     loading: tokio::sync::Mutex<()>,
 }
 
-impl<K: PartialEq, V: Ord + Copy, T> Versioned<K, V, T> {
-    pub fn new(max_entries: usize) -> Self {
+impl<K: PartialEq, V: Ord + Copy, T: HeapSize> Versioned<K, V, T> {
+    /// At most `max_entries` values, holding at most `max_bytes` together.
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
+            max_bytes,
             entries: Mutex::new(Vec::new()),
             loading: tokio::sync::Mutex::new(()),
         }
@@ -78,13 +113,20 @@ impl<K: PartialEq, V: Ord + Copy, T> Versioned<K, V, T> {
         }
         // Counters only grow: an older one will never be asked again.
         entries.retain(|e| e.version == version && e.key != key);
+        let bytes = std::mem::size_of::<T>() + value.heap_size();
+        if bytes > self.max_bytes {
+            // Too big for its budget: the next request reads the database again.
+            return;
+        }
         entries.push(Entry {
             key,
             version,
             last_used: Instant::now(),
+            bytes,
             value,
         });
-        while entries.len() > self.max_entries {
+        let mut total: usize = entries.iter().map(|e| e.bytes).sum();
+        while entries.len() > self.max_entries || total > self.max_bytes {
             let Some(oldest) = entries
                 .iter()
                 .enumerate()
@@ -93,7 +135,7 @@ impl<K: PartialEq, V: Ord + Copy, T> Versioned<K, V, T> {
             else {
                 break;
             };
-            entries.remove(oldest);
+            total -= entries.remove(oldest).bytes;
         }
     }
 
@@ -155,23 +197,47 @@ pub struct CatalogCache {
     pub jellyfin_genres: Versioned<(), i64, std::collections::HashMap<Uuid, Vec<String>>>,
 }
 
+/// The Jellyfin lists' budget set by hand: `value` in MiB, between 1 and 1024.
+#[must_use]
+pub fn list_cache_override(value: Option<&str>) -> Option<usize> {
+    value?
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|mib| (1..=1024).contains(mib))
+        .map(|mib| mib * MIB)
+}
+
 impl Default for CatalogCache {
     fn default() -> Self {
-        let boot_id = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos() as u64);
-        Self {
-            boot_id,
-            cards: Versioned::new(3),
-            card_bodies: Versioned::new(8),
-            jellyfin_tv: Versioned::new(1),
-            jellyfin_titles: Versioned::new(1),
-            jellyfin_genres: Versioned::new(1),
-        }
+        let set = std::env::var(LIST_CACHE_ENV).ok();
+        Self::for_memory(
+            crate::hardware::total_memory_bytes(),
+            list_cache_override(set.as_deref()),
+        )
     }
 }
 
 impl CatalogCache {
+    /// The caches of a machine with `total_ram_bytes` of RAM (`None` when unknown), or with
+    /// the Jellyfin lists' budget set by hand (`lists_bytes`).
+    #[must_use]
+    pub fn for_memory(total_ram_bytes: Option<u64>, lists_bytes: Option<usize>) -> Self {
+        let boot_id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos() as u64);
+        let lists = lists_bytes
+            .unwrap_or_else(|| JELLYFIN_LISTS_BYTES * jellyfin_lists_scale(total_ram_bytes));
+        Self {
+            boot_id,
+            cards: Versioned::new(3, CARDS_BYTES),
+            card_bodies: Versioned::new(8, CARD_BODIES_BYTES),
+            jellyfin_titles: Versioned::new(1, lists / 15 * 7),
+            jellyfin_tv: Versioned::new(1, lists / 15 * 6),
+            jellyfin_genres: Versioned::new(1, lists / 15 * 2),
+        }
+    }
+
     /// Drop what nobody used for `max_idle` (called once a minute by the server).
     pub fn purge_idle(&self, max_idle: Duration) {
         self.cards.purge_idle(max_idle);
@@ -190,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_value_is_only_reused_at_the_same_counter() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         assert!(cache.get(&(), 1).is_none());
         cache.put((), 1, Arc::new(7));
         assert_eq!(cache.get(&(), 1).as_deref(), Some(&7));
@@ -204,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_late_answer_does_not_replace_a_newer_one() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         cache.put((), 2, Arc::new(8));
         cache.put((), 1, Arc::new(7));
         assert_eq!(cache.get(&(), 2).as_deref(), Some(&8));
@@ -213,7 +279,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_burst_loads_once_and_a_failed_load_keeps_nothing() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         let loads = AtomicU32::new(0);
         let load = || async {
             loads.fetch_add(1, Ordering::SeqCst);
@@ -232,7 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_that_waited_takes_the_fresher_answer() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         // Loaded by someone else, at a later counter, while this request waited its turn.
         cache.put((), 2, Arc::new(8));
         let loads = AtomicU32::new(0);
@@ -249,7 +315,7 @@ mod tests {
 
     #[test]
     fn idle_values_are_dropped() {
-        let cache = Versioned::<(), i64, u32>::new(1);
+        let cache = Versioned::<(), i64, u32>::new(1, MIB);
         cache.put((), 1, Arc::new(7));
         cache.purge_idle(Duration::from_secs(60));
         assert!(cache.get(&(), 1).is_some(), "used a moment ago");
@@ -259,7 +325,7 @@ mod tests {
 
     #[test]
     fn several_keys_live_side_by_side_up_to_the_bound() {
-        let cache = Versioned::<u32, i64, u32>::new(3);
+        let cache = Versioned::<u32, i64, u32>::new(3, MIB);
         for key in 0..10 {
             cache.put(key, 1, Arc::new(key));
         }
@@ -273,6 +339,69 @@ mod tests {
         cache.put(0, 2, Arc::new(100));
         assert!(cache.get(&9, 1).is_none());
         assert_eq!(cache.get(&0, 2).as_deref(), Some(&100));
+    }
+
+    #[test]
+    fn a_value_over_its_byte_budget_is_not_kept() {
+        let cache = Versioned::<(), i64, String>::new(1, 1_000);
+        cache.put((), 1, Arc::new("x".repeat(2_000)));
+        assert!(cache.get(&(), 1).is_none(), "read from the database again");
+        cache.put((), 1, Arc::new("x".repeat(100)));
+        assert!(cache.get(&(), 1).is_some());
+    }
+
+    #[test]
+    fn the_least_recently_used_values_make_room_within_the_byte_budget() {
+        let cache = Versioned::<u32, i64, String>::new(8, 1_000);
+        cache.put(0, 1, Arc::new("a".repeat(400)));
+        cache.put(1, 1, Arc::new("b".repeat(400)));
+        assert!(
+            cache.get(&0, 1).is_some(),
+            "0 is now the most recently used"
+        );
+        cache.put(2, 1, Arc::new("c".repeat(400)));
+        assert!(cache.get(&1, 1).is_none(), "1 went first");
+        assert!(cache.get(&0, 1).is_some());
+        assert!(cache.get(&2, 1).is_some());
+    }
+
+    #[test]
+    fn the_jellyfin_lists_get_more_room_on_a_machine_with_more_ram() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(jellyfin_lists_scale(None), 1, "RAM unknown");
+        assert_eq!(
+            jellyfin_lists_scale(Some(GIB)),
+            1,
+            "a 1 GB NAS keeps 15 MiB"
+        );
+        assert_eq!(jellyfin_lists_scale(Some(8 * GIB)), 4, "60 MiB on 8 GiB");
+        assert_eq!(jellyfin_lists_scale(Some(64 * GIB)), 8, "120 MiB at most");
+        let nas = CatalogCache::for_memory(Some(GIB), None);
+        let pc = CatalogCache::for_memory(Some(8 * GIB), None);
+        assert_eq!(nas.jellyfin_titles.max_bytes, 7 * MIB);
+        assert_eq!(
+            (
+                pc.jellyfin_titles.max_bytes,
+                pc.jellyfin_tv.max_bytes,
+                pc.jellyfin_genres.max_bytes
+            ),
+            (28 * MIB, 24 * MIB, 8 * MIB)
+        );
+        assert_eq!(pc.cards.max_bytes, CARDS_BYTES, "the web lists do not grow");
+    }
+
+    #[test]
+    fn the_jellyfin_lists_budget_can_be_set_by_hand() {
+        assert_eq!(list_cache_override(Some(" 30 ")), Some(30 * MIB));
+        for wrong in [None, Some(""), Some("0"), Some("2000"), Some("lots")] {
+            assert_eq!(list_cache_override(wrong), None, "{wrong:?}");
+        }
+        let set = CatalogCache::for_memory(Some(1024 * 1024 * 1024), Some(30 * MIB));
+        assert_eq!(
+            set.jellyfin_titles.max_bytes,
+            14 * MIB,
+            "the variable wins over the RAM"
+        );
     }
 
     #[test]
