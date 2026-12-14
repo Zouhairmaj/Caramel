@@ -209,7 +209,7 @@ The media pipeline inside the server: reading MKV and MP4, building HLS, convert
 | [Subtitle extraction and cache](features/engine/subtitle-engine.md) | Extracts text, ASS and PGS subtitles and the MKV's fonts, reads external .srt/.vtt files, and keeps whole tracks on disk. | stable | tests | 0.2.0-beta.1 | server |
 | [Playback decision](features/engine/playback-decision.md) | Chooses for each playback between Direct Play, remux, sound conversion and video conversion, from the file and what the player can do. | stable | tests | 0.1.0-beta.2 | server |
 | [Each HLS piece prepared once](features/engine/segment-once.md) | When a player asks again for a piece still being prepared, Caramel finishes it once and sends it to both requests. | beta | tests | 0.5.0-beta.2 | web app, Jellyfin apps |
-| [Next 2 HLS pieces prepared ahead](features/engine/segment-prefetch.md) | While the player downloads one piece, the server prepares the next two, so a slow NAS no longer adds its time to the network's. | beta | tests | 0.5.0-beta.3 | web app, Jellyfin apps |
+| [Next HLS piece prepared ahead](features/engine/segment-prefetch.md) | While the player downloads one piece, the server prepares the next one, so a slow NAS no longer adds its time to the network's. | beta | tests | 0.5.0-beta.3 | web app, Jellyfin apps |
 
 ## Background jobs
 
