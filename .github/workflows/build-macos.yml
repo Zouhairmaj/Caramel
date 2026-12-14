@@ -143,7 +143,9 @@ jobs:
           # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
         run: |
-          cargo auditable build --release --locked -p caramel-server --features tray --target aarch64-apple-darwin
+          # jemalloc (CAR-363) learns the page size at build time: Apple Silicon has 16 KiB pages,
+          # pinned so a build made elsewhere cannot get it wrong. Intel Macs have 4 KiB pages.
+          JEMALLOC_SYS_WITH_LG_PAGE=14 cargo auditable build --release --locked -p caramel-server --features tray --target aarch64-apple-darwin
           cargo auditable build --release --locked -p caramel-server --features tray --target x86_64-apple-darwin
 
       - name: Merge into a universal binary
