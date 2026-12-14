@@ -21,7 +21,7 @@ const FIRST_FILL_BYTES: usize = 4 * 1024;
 /// page, and when the caller reads well into a fill and carries on past it (skipping less
 /// than it just read), the next fill doubles, up to the capacity. Hopping from element header to element header, as the cluster scan
 /// of a Matroska file without `Cues` does, then reads a page per element instead of a
-/// whole buffer: 472 MB of a 641 MB film before, 29 MB now (`CAR-350`).
+/// whole buffer: 472 MB of a 641 MB film before, 59 MB now (`CAR-350`).
 #[derive(Debug)]
 pub struct TrackedReader<R> {
     inner: R,
