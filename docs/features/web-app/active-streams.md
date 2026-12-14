@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-114, CAR-331, CAR-332, CAR-333, CAR-344]
+tickets: [CAR-114, CAR-331, CAR-332, CAR-333, CAR-351]
 docs: https://caramel.video/docs/accounts#active-streams
 depends_on: [jellyfin-api-layer, rest-api]
 related: []

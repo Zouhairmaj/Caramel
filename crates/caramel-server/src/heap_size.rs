@@ -1,5 +1,5 @@
 //! Rough count of the heap bytes a value holds, so the in-memory caches can keep to a byte
-//! budget instead of a number of entries (`CAR-344`). A count, not a measure: it adds the
+//! budget instead of a number of entries (`CAR-351`). A count, not a measure: it adds the
 //! buffers a value owns (string and vector capacities, map slots) and leaves out what the
 //! allocator adds around them. The tests check it against the bytes really allocated.
 

@@ -52,7 +52,7 @@ const MAX_EVENTS: usize = 2_000;
 /// Streams followed at once; past this the oldest is forgotten.
 const MAX_STREAMS: usize = 64;
 
-/// Graph points and journal lines of every stream together stay under this (`CAR-344`,
+/// Graph points and journal lines of every stream together stay under this (`CAR-351`,
 /// chosen by Zouhair on 2026-12-14); each stream gets an equal share and drops its oldest
 /// history first. Without it, 64 streams of 12 hours could hold about 64 MiB.
 const HISTORY_BYTES: usize = 5 * 1024 * 1024;

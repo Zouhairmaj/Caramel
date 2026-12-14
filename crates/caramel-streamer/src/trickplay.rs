@@ -40,7 +40,7 @@ pub const MAX_THUMBNAIL_WIDTH: u32 = 640;
 const DEFAULT_JPEG_QUALITY: u8 = 80;
 /// Maximum number of thumbnails kept warm in the in-memory LRU cache (~2–3 MiB max RAM).
 pub const TRICKPLAY_CACHE_CAPACITY: usize = 128;
-/// The cached thumbnails together stay under this (`CAR-344`, chosen by Zouhair on
+/// The cached thumbnails together stay under this (`CAR-351`, chosen by Zouhair on
 /// 2026-12-14): 128 thumbnails at 640 px wide would otherwise reach about 7 MiB.
 pub const TRICKPLAY_CACHE_BYTES: usize = 5 * 1024 * 1024;
 

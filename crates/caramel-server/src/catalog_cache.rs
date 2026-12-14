@@ -8,7 +8,7 @@
 //! kept by triggers inside the database, a write moves them in its own transaction, and a
 //! different counter is a miss. Entries nobody used for a few minutes are dropped, so an
 //! idle server gives the memory back (a 1 GB NAS has none to spare). Each cache also keeps
-//! to a byte budget (`CAR-344`): a value bigger than its budget is not kept, and the request
+//! to a byte budget (`CAR-351`): a value bigger than its budget is not kept, and the request
 //! after it reads the database again, as before the cache existed.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,7 +26,7 @@ use crate::heap_size::HeapSize;
 pub const IDLE_TTL: Duration = Duration::from_secs(5 * 60);
 
 const MIB: usize = 1024 * 1024;
-/// Byte budgets chosen by Zouhair on 2026-12-14 (`CAR-344`). Ceilings only: nothing is
+/// Byte budgets chosen by Zouhair on 2026-12-14 (`CAR-351`). Ceilings only: nothing is
 /// reserved. Measured with 2 000 movies and 1 500 episodes, the titles held 2.8 MiB, the TV
 /// hierarchy 1.8 MiB, the genres 0.4 MiB and the three web lists 5.3 MiB ([`HeapSize`]
 /// counts within 5 % of the bytes really allocated). So the Jellyfin lists stay cached up
@@ -112,9 +112,8 @@ impl<K: PartialEq, V: Ord + Copy, T: HeapSize> Versioned<K, V, T> {
             bytes,
             value,
         });
-        while entries.len() > self.max_entries
-            || entries.iter().map(|e| e.bytes).sum::<usize>() > self.max_bytes
-        {
+        let mut total: usize = entries.iter().map(|e| e.bytes).sum();
+        while entries.len() > self.max_entries || total > self.max_bytes {
             let Some(oldest) = entries
                 .iter()
                 .enumerate()
@@ -123,7 +122,7 @@ impl<K: PartialEq, V: Ord + Copy, T: HeapSize> Versioned<K, V, T> {
             else {
                 break;
             };
-            entries.remove(oldest);
+            total -= entries.remove(oldest).bytes;
         }
     }
 

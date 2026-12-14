@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.2.0-beta.8
-tickets: [CAR-71, CAR-344]
+tickets: [CAR-71, CAR-351]
 docs: 
 depends_on: [thumbnail-engine]
 related: [chapters-thumbnails-in-apps]
@@ -24,7 +24,7 @@ Thumbnails arrive from the first hover; the film being played is prepared in the
 
 ## How it works
 
-One thumbnail every 10 s: reads a single I-frame through MKV `Cues` / SQLite (`CAR-90`) or MP4 `stss`/`stco`, pure Rust 8 & 10-bit H.264/HEVC decoding (`rust_h264`, `rust_h265`), YUV downscale before conversion, ST 2084 PQ + BT.2020 → BT.709 Hable → sRGB tone mapping (`crates/caramel-streamer/src/trickplay.rs`). RAM cache of 128 thumbnails and at most 5 MiB (`CAR-344`) + disk cache `<data>/cache/trickplay` (~10 KB per thumbnail, ~7 MB per 2 h film), the film being played is prepared in the background, 1 background decode + 2 on demand (`crates/caramel-server/src/routes/trickplay.rs`, `GET /api/v1/media/{id}/thumbnail`). Hover preview in the web player (`web/src/components/ScrubPreview.tsx`)
+One thumbnail every 10 s: reads a single I-frame through MKV `Cues` / SQLite (`CAR-90`) or MP4 `stss`/`stco`, pure Rust 8 & 10-bit H.264/HEVC decoding (`rust_h264`, `rust_h265`), YUV downscale before conversion, ST 2084 PQ + BT.2020 → BT.709 Hable → sRGB tone mapping (`crates/caramel-streamer/src/trickplay.rs`). RAM cache of 128 thumbnails and at most 5 MiB (`CAR-351`) + disk cache `<data>/cache/trickplay` (~10 KB per thumbnail, ~7 MB per 2 h film), the film being played is prepared in the background, 1 background decode + 2 on demand (`crates/caramel-server/src/routes/trickplay.rs`, `GET /api/v1/media/{id}/thumbnail`). Hover preview in the web player (`web/src/components/ScrubPreview.tsx`)
 
 ## Where in the code
 
