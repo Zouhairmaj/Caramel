@@ -112,6 +112,15 @@ pub fn build_router(state: AppState) -> Router {
                 .put(routes::settings::update_hardware_settings),
         )
         .route(
+            "/settings/list-cache",
+            get(routes::settings::get_list_cache_settings)
+                .put(routes::settings::update_list_cache_settings),
+        )
+        .route(
+            "/settings/list-cache/clear",
+            post(routes::settings::clear_list_cache),
+        )
+        .route(
             "/settings/updates",
             get(routes::settings::get_update_settings)
                 .put(routes::settings::update_update_settings),

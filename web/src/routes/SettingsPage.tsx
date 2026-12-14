@@ -48,6 +48,7 @@ import { CaramelIcon } from '@/components/BrandMarks';
 import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPanel';
 import { HardwareCard } from '@/components/HardwareCard';
+import { ListCacheCard } from '@/components/ListCacheCard';
 import { ToggleSwitch } from '@/components/ToggleSwitch';
 
 type SettingsTab =
@@ -796,6 +797,7 @@ export function SettingsPage() {
                 </div>
 
                 {isAdmin && <HardwareCard />}
+                {isAdmin && <ListCacheCard />}
 
                 <div className="kite-settings-card divide-y divide-white/[0.07]">
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
