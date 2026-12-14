@@ -38,7 +38,7 @@ Each list keeps to a byte budget (`CAR-351`, chosen by Zouhair on 2026-12-14): 1
 
 Measured on a 4 vCPU test server, not on a NAS.
 
-On a 1 GB NAS, past about 5,000 movies the Jellyfin titles list no longer fits in its 7 MiB, so the Jellyfin apps' lists are read from the database at each request again: with 10,000 movies and 9,000 episodes, three Jellyfin list requests took 0.85 s instead of 0.25 s on the test server (glibc build). Machines with more RAM keep it (from 4 GiB for 10,000 movies). The RAM is not read on Windows yet, so Windows keeps 15 MiB unless `CARAMEL_LIST_CACHE_MB` is set. No field in Settings yet (CAR-352).
+On a 1 GB NAS, past about 5,000 movies the Jellyfin titles list no longer fits in its 7 MiB, so the Jellyfin apps' lists are read from the database at each request again: with 10,000 movies and 9,000 episodes, three Jellyfin list requests took 0.85 s instead of 0.25 s on the test server (glibc build). Machines with more RAM keep it (from 4 GiB for 10,000 movies). No field in Settings yet (CAR-352).
 
 ## Verified
 

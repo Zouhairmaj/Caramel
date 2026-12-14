@@ -37,9 +37,10 @@ libloading = "0.9.1"
 # registers with Media Foundation. `windows` gives the COM interfaces and constants (0.62: the
 # version `wry` and `tao` already compile); the few functions of mfplat.dll are looked up at run
 # time with `libloading`, because that DLL is missing on the "N" editions of Windows and a
-# program that imports it does not start there.
+# program that imports it does not start there. `Win32_System_SystemInformation` reads the
+# machine's RAM (`memory.rs`, `CAR-354`).
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Variant"] }
 libloading = "0.9.1"
 
 # Same rules as [workspace.lints] (CLAUDE.md § 5), except `unsafe_code`: "deny" rather than

@@ -34,6 +34,8 @@ caramel-metadata = { path = "../caramel-metadata" }
 caramel-probe = { path = "../caramel-probe" }
 caramel-scanner = { path = "../caramel-scanner" }
 caramel-streamer = { path = "../caramel-streamer" }
+# Total RAM on Windows (`CAR-354`): one Win32 call, kept out of this `unsafe`-free crate.
+caramel-hwcodec = { path = "../caramel-hwcodec" }
 chrono.workspace = true
 # Gzip of the cached card lists (pure Rust `miniz_oxide`, already used by the streamer).
 flate2.workspace = true
