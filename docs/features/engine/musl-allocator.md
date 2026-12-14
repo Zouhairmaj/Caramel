@@ -48,7 +48,7 @@ mimalloc was as fast but kept about twice the memory (23 MB at rest, 215 MB afte
 
 ## Limits
 
-Not measured on ZouNAS (ARM): the gain there is expected to be smaller, since reading a cold disk and converting audio take most of a piece's time on a DS223j. jemalloc keeps freed memory a little longer before handing it back: about 70 to 120 MB more than musl during and just after HLS playback. The binary grows by about 0.5 MB.
+Not measured on ZouNAS (ARM): the gain there is expected to be smaller, since reading a cold disk and converting audio take most of a piece's time on a DS223j. jemalloc keeps freed memory a little longer before handing it back: about 70 to 120 MB more than musl during and just after HLS playback. The binary grows by about 0.5 MB. jemalloc fixes its page size at build time: the arm64 build uses 64 KiB (`JEMALLOC_SYS_WITH_LG_PAGE=16` in `build-spk.yml`), so it starts on 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels, at a small memory cost; with the default 4 KiB it would abort at start on larger pages. On a 1 GB DS223j the extra HLS memory counts against the memory guard (CAR-224), which holds back background work when RAM runs low; to be read on ZouNAS after the next beta.
 
 ## Verified
 

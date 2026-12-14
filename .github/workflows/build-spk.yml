@@ -88,6 +88,9 @@ jobs:
             linux: arm64
             target: aarch64-unknown-linux-musl
             zig_target: aarch64-unknown-linux-musl
+            # jemalloc fixes its page size at build time (CAR-342): 64 KiB pages run on
+            # 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels alike.
+            jemalloc_lg_page: "16"
           - name: SPK (x86_64, static + video chip build)
             arch: x86_64
             linux: ""
@@ -147,7 +150,11 @@ jobs:
         env:
           # Caramel's own TMDB key, built into the binary (empty without the secret: no built-in key).
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
-        run: cargo zigbuild --release --target ${{ matrix.zig_target }} -p caramel-server
+          LG_PAGE: ${{ matrix.jemalloc_lg_page || '' }}
+        run: |
+          # An empty JEMALLOC_SYS_WITH_LG_PAGE would reach jemalloc's configure: set it only when given.
+          if [ -n "$LG_PAGE" ]; then export JEMALLOC_SYS_WITH_LG_PAGE="$LG_PAGE"; fi
+          cargo zigbuild --release --target ${{ matrix.zig_target }} -p caramel-server
 
       # The glibc binary must not ask for a newer glibc than the one named in its target,
       # and must need nothing beyond the C library (the video chip drivers are loaded at
