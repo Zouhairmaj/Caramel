@@ -125,16 +125,8 @@ pub async fn status(
     Ok(Json(build_server_status(&state, viewer.as_ref()).await?))
 }
 
-/// Best-effort current RSS in MiB (Linux `/proc/self/statm`, 0 on platforms without procfs).
+/// Memory Caramel uses right now, in MiB (Settings › Server), 0 when the system does not
+/// say. Same figure as the hardware card (`hardware::caramel_memory_bytes`, CAR-365).
 fn current_rss_mb() -> u64 {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
-            && let Some(rss_pages_str) = statm.split_whitespace().nth(1)
-            && let Ok(rss_pages) = rss_pages_str.parse::<u64>()
-        {
-            return (rss_pages * 4096) / (1024 * 1024);
-        }
-    }
-    0
+    crate::hardware::caramel_memory_bytes().map_or(0, |b| b / (1024 * 1024))
 }
