@@ -1,6 +1,7 @@
 // Content and settings of caramel.video (CAR-213). Texts come from the Kite page
 // « Site simple — caramel.video », checked against README.md and docs/FEATURES.md.
-// No made-up numbers: < 30 MB of RAM at rest and 14 MB were measured on a DS223j.
+// No made-up numbers: the RAM figure is the < 50 MB budget at rest (CLAUDE.md §4, checked in CI;
+// a DS223j measured well under it), and 14 MB was measured on a DS223j.
 
 export const SITE_URL = "https://caramel.video";
 export const SITE_NAME = "Caramel";

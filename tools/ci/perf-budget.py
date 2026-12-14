@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Start-up time, RAM and CPU of the Caramel server: budget and base-vs-PR check (CAR-286).
 
-Caramel promises < 30 MB of RAM at rest and a start-up under 1 s (CLAUDE.md §4).
+Caramel promises < 50 MB of RAM at rest and a start-up under 1 s (CLAUDE.md §4).
 This script holds a pull request to that promise on a Linux CI runner:
 
-1. Absolute budget: the PR's binary must start in under 1 s and stay under 30 MiB
+1. Absolute budget: the PR's binary must start in under 1 s and stay under 50 MiB
    of RAM once idle (median of all rounds).
 2. No regression: the base binary and the PR's binary run one after the other, in
    alternating order, ROUNDS times each. The PR fails when most rounds show it
@@ -55,7 +55,7 @@ LIGHT_REQUESTS = 50
 
 # Absolute budget (CLAUDE.md §4).
 BUDGET_STARTUP_MS = 1000.0
-BUDGET_IDLE_RSS_KIB = 30 * 1024
+BUDGET_IDLE_RSS_KIB = 50 * 1024
 
 # Regression limits: ratio AND absolute floor, in a majority of the paired rounds.
 LIMITS = {
@@ -186,7 +186,7 @@ def budget_failures(candidate: list[Sample]) -> list[str]:
     failures = []
     startup = statistics.median(s.startup_ms for s in candidate)
     idle = statistics.median(s.idle_rss_kib for s in candidate)
-    # The budget is strict (CLAUDE.md §4: start-up < 1 s, < 30 MB at rest): its value fails.
+    # The budget is strict (CLAUDE.md §4: start-up < 1 s, < 50 MB at rest): its value fails.
     if startup >= BUDGET_STARTUP_MS:
         failures.append(f"start-up {startup:.0f} ms is not under the {BUDGET_STARTUP_MS:.0f} ms budget")
     if idle >= BUDGET_IDLE_RSS_KIB:

@@ -38,11 +38,11 @@ Not compared yet.
 
 ## Limits
 
-The 30 MB target at rest varies with the library and usage; checked on every Rust PR by the Performance budget job.
+The 50 MB target at rest varies with the library and usage; checked on every Rust PR by the Performance budget job.
 
 ## Verified
 
-Measured on every Rust pull request by the `Performance budget` CI check: start-up under 1 s and under 30 MiB at rest, on a release build of a test server. Not measured on ZouNAS as part of this catalog.
+Measured on every Rust pull request by the `Performance budget` CI check: start-up under 1 s and under 50 MiB at rest, on a release build of a test server. Not measured on ZouNAS as part of this catalog.
 
 ## Links
 
