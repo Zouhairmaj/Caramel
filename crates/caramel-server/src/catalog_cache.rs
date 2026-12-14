@@ -30,14 +30,27 @@ const MIB: usize = 1024 * 1024;
 /// reserved. Measured with 2 000 movies and 1 500 episodes, the titles held 2.8 MiB, the TV
 /// hierarchy 1.8 MiB, the genres 0.4 MiB and the three web lists 5.3 MiB ([`HeapSize`]
 /// counts within 5 % of the bytes really allocated). So the Jellyfin lists stay cached up
-/// to about 5 000 movies; past that they are read from the database at each request.
-/// Lists of the Jellyfin apps (titles, TV hierarchy and genres): 15 MiB together.
-const JELLYFIN_TITLES_BYTES: usize = 7 * MIB;
-const JELLYFIN_TV_BYTES: usize = 6 * MIB;
-const JELLYFIN_GENRES_BYTES: usize = 2 * MIB;
+/// to about 5 000 movies on a 1 GB NAS; past that they are read from the database at each
+/// request. On a machine with more RAM they get more room (see [`jellyfin_lists_scale`]).
+/// Lists of the Jellyfin apps (titles, TV hierarchy and genres): 15 MiB together, per step,
+/// shared 7 / 6 / 2 like the bytes they hold.
+const JELLYFIN_LISTS_BYTES: usize = 15 * MIB;
+/// `CARAMEL_LIST_CACHE_MB` sets the Jellyfin lists' budget by hand, in MiB (1 to 1024).
+pub const LIST_CACHE_ENV: &str = "CARAMEL_LIST_CACHE_MB";
 /// Lists of the web app (cards, then the gzip bodies per account): 10 MiB together.
 const CARDS_BYTES: usize = 9 * MIB;
 const CARD_BODIES_BYTES: usize = MIB;
+
+/// How many times the 15 MiB of the Jellyfin lists a machine gets: one step per 2 GiB of
+/// RAM, from 1 (a 1 GB NAS, or RAM unknown) to 8 (120 MiB from 16 GiB). Chosen by Zouhair on
+/// 2026-12-14 so that big libraries stay fast where there is room (`CAR-351`).
+#[must_use]
+pub fn jellyfin_lists_scale(total_ram_bytes: Option<u64>) -> usize {
+    const STEP: u64 = 2 * 1024 * 1024 * 1024;
+    total_ram_bytes.map_or(1, |bytes| {
+        usize::try_from((bytes / STEP).clamp(1, 8)).unwrap_or(1)
+    })
+}
 
 struct Entry<K, V, T> {
     key: K,
@@ -184,23 +197,47 @@ pub struct CatalogCache {
     pub jellyfin_genres: Versioned<(), i64, std::collections::HashMap<Uuid, Vec<String>>>,
 }
 
+/// The Jellyfin lists' budget set by hand: `value` in MiB, between 1 and 1024.
+#[must_use]
+pub fn list_cache_override(value: Option<&str>) -> Option<usize> {
+    value?
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|mib| (1..=1024).contains(mib))
+        .map(|mib| mib * MIB)
+}
+
 impl Default for CatalogCache {
     fn default() -> Self {
-        let boot_id = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos() as u64);
-        Self {
-            boot_id,
-            cards: Versioned::new(3, CARDS_BYTES),
-            card_bodies: Versioned::new(8, CARD_BODIES_BYTES),
-            jellyfin_tv: Versioned::new(1, JELLYFIN_TV_BYTES),
-            jellyfin_titles: Versioned::new(1, JELLYFIN_TITLES_BYTES),
-            jellyfin_genres: Versioned::new(1, JELLYFIN_GENRES_BYTES),
-        }
+        let set = std::env::var(LIST_CACHE_ENV).ok();
+        Self::for_memory(
+            crate::hardware::total_memory_bytes(),
+            list_cache_override(set.as_deref()),
+        )
     }
 }
 
 impl CatalogCache {
+    /// The caches of a machine with `total_ram_bytes` of RAM (`None` when unknown), or with
+    /// the Jellyfin lists' budget set by hand (`lists_bytes`).
+    #[must_use]
+    pub fn for_memory(total_ram_bytes: Option<u64>, lists_bytes: Option<usize>) -> Self {
+        let boot_id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos() as u64);
+        let lists = lists_bytes
+            .unwrap_or_else(|| JELLYFIN_LISTS_BYTES * jellyfin_lists_scale(total_ram_bytes));
+        Self {
+            boot_id,
+            cards: Versioned::new(3, CARDS_BYTES),
+            card_bodies: Versioned::new(8, CARD_BODIES_BYTES),
+            jellyfin_titles: Versioned::new(1, lists / 15 * 7),
+            jellyfin_tv: Versioned::new(1, lists / 15 * 6),
+            jellyfin_genres: Versioned::new(1, lists / 15 * 2),
+        }
+    }
+
     /// Drop what nobody used for `max_idle` (called once a minute by the server).
     pub fn purge_idle(&self, max_idle: Duration) {
         self.cards.purge_idle(max_idle);
@@ -326,6 +363,45 @@ mod tests {
         assert!(cache.get(&1, 1).is_none(), "1 went first");
         assert!(cache.get(&0, 1).is_some());
         assert!(cache.get(&2, 1).is_some());
+    }
+
+    #[test]
+    fn the_jellyfin_lists_get_more_room_on_a_machine_with_more_ram() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(jellyfin_lists_scale(None), 1, "RAM unknown");
+        assert_eq!(
+            jellyfin_lists_scale(Some(GIB)),
+            1,
+            "a 1 GB NAS keeps 15 MiB"
+        );
+        assert_eq!(jellyfin_lists_scale(Some(8 * GIB)), 4, "60 MiB on 8 GiB");
+        assert_eq!(jellyfin_lists_scale(Some(64 * GIB)), 8, "120 MiB at most");
+        let nas = CatalogCache::for_memory(Some(GIB), None);
+        let pc = CatalogCache::for_memory(Some(8 * GIB), None);
+        assert_eq!(nas.jellyfin_titles.max_bytes, 7 * MIB);
+        assert_eq!(
+            (
+                pc.jellyfin_titles.max_bytes,
+                pc.jellyfin_tv.max_bytes,
+                pc.jellyfin_genres.max_bytes
+            ),
+            (28 * MIB, 24 * MIB, 8 * MIB)
+        );
+        assert_eq!(pc.cards.max_bytes, CARDS_BYTES, "the web lists do not grow");
+    }
+
+    #[test]
+    fn the_jellyfin_lists_budget_can_be_set_by_hand() {
+        assert_eq!(list_cache_override(Some(" 30 ")), Some(30 * MIB));
+        for wrong in [None, Some(""), Some("0"), Some("2000"), Some("lots")] {
+            assert_eq!(list_cache_override(wrong), None, "{wrong:?}");
+        }
+        let set = CatalogCache::for_memory(Some(1024 * 1024 * 1024), Some(30 * MIB));
+        assert_eq!(
+            set.jellyfin_titles.max_bytes,
+            14 * MIB,
+            "the variable wins over the RAM"
+        );
     }
 
     #[test]
