@@ -233,6 +233,10 @@ function ArchitecturePage() {
         milliseconds with <Code>CARAMEL_MEMORY_RETURN_MS</Code> (0 to 60000).
       </P>
       <P>
+        The Mac app does the same: one minute after four players stop, it is back to about 40 MB, where macOS's own allocator kept around
+        200 MB.
+      </P>
+      <P>
         The Linux x86_64 download and the Docker image for PCs give it back too: Caramel keeps the system allocator to 2 memory pools and
         returns free memory above 1 MB. <Code>MALLOC_ARENA_MAX</Code> and <Code>MALLOC_TRIM_THRESHOLD_</Code>, when you set them, win.
       </P>

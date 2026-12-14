@@ -40,14 +40,16 @@ pub fn total_memory_bytes() -> Option<u64> {
 
 /// Starts jemalloc's background purge thread (one for all arenas) and sets how long freed
 /// pages wait before going back to the system, in ms (0: at once). Muzzy pages, a second and
-/// lazier stage, are skipped. Static musl builds only, where jemalloc is the allocator.
+/// lazier stage, are skipped. Static musl builds and the Mac app, where jemalloc is the
+/// allocator. jemalloc has no background thread on macOS: there, freed pages go back when
+/// the server next allocates, which a running server does all the time.
 ///
 /// # Errors
 ///
 /// A jemalloc control call failed; the settings before it are kept.
-#[cfg(target_env = "musl")]
+#[cfg(any(target_env = "musl", target_os = "macos"))]
 pub fn tune_jemalloc(return_delay_ms: isize) -> Result<(), String> {
-    use tikv_jemalloc_ctl::{Access, Name, background_thread, max_background_threads};
+    use tikv_jemalloc_ctl::{Access, Name};
 
     let set = |key: &[u8], value: isize| -> Result<(), String> {
         let label = String::from_utf8_lossy(key.strip_suffix(b"\0").unwrap_or(key)).into_owned();
@@ -76,9 +78,25 @@ pub fn tune_jemalloc(return_delay_ms: isize) -> Result<(), String> {
         );
         let _ = set(format!("arena.{index}.muzzy_decay_ms\0").as_bytes(), 0);
     }
-    // One thread purges every arena; jemalloc's default is one per CPU.
+    start_background_thread()
+}
+
+/// One thread purges every arena; jemalloc's default is one per CPU.
+#[cfg(target_env = "musl")]
+fn start_background_thread() -> Result<(), String> {
+    use tikv_jemalloc_ctl::{background_thread, max_background_threads};
     max_background_threads::write(1).map_err(|err| format!("max_background_threads: {err}"))?;
     background_thread::write(true).map_err(|err| format!("background_thread: {err}"))
+}
+
+/// jemalloc is built without background threads on macOS.
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the musl version"
+)]
+fn start_background_thread() -> Result<(), String> {
+    Ok(())
 }
 
 /// `mallopt` parameters, from glibc's `malloc.h`.

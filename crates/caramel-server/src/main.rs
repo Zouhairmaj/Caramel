@@ -6,8 +6,10 @@
 
 // musl's allocator maps and unmaps each large buffer (HLS segments, read-ahead blocks) and
 // serialises threads on one lock: jemalloc makes HLS segments 3x faster and direct play 1.7x
-// on the static builds (CAR-342). Other targets keep their system allocator.
-#[cfg(target_env = "musl")]
+// on the static builds (CAR-342). On the Mac, macOS's allocator kept about 250 MB after 4 HLS
+// players where jemalloc goes back to 40 MB (CAR-363). Windows and glibc Linux keep their
+// system allocator.
+#[cfg(any(target_env = "musl", target_os = "macos"))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
