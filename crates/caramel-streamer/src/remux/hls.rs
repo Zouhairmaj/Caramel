@@ -1576,7 +1576,11 @@ pub async fn serve_hls_segment_session(
     // video conversion, which already takes its turn and the whole CPU.
     // Weak: the session keeps this work for the segments after, so a strong reference
     // would keep the session alive forever once the cache drops it.
-    let next = (!session.transcodes_video()).then(|| Arc::downgrade(&session));
+    // Not when memory is short or the machine swaps (a 1 GB NAS with several players): a
+    // segment prepared ahead holds up to 40 MB until the player takes it (CAR-362).
+    let next = (!session.transcodes_video()
+        && caramel_core::load_guard::hold_reason(caramel_core::load_guard::HLS_PREFETCH).is_none())
+    .then(|| Arc::downgrade(&session));
     let bytes = jobs
         .get(segment_index, move |control| {
             run_segment_job(session, segment_index, control)

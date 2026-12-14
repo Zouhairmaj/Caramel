@@ -211,7 +211,8 @@ function ArchitecturePage() {
         </Step>
         <Step n={2} title="Is someone watching?">
           While a film plays, on any system, background tasks pause between two pieces of work, so the disk and the processor go to the film
-          first.
+          first. When memory is short, Caramel also stops preparing the next HLS segment in advance, so playback itself does not push the NAS
+          into swap.
         </Step>
       </Steps>
       <P>

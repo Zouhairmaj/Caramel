@@ -82,6 +82,15 @@ pub const METADATA: BackgroundTask = BackgroundTask {
     pause_while_playing: Duration::from_millis(500),
 };
 
+/// One HLS segment prepared ahead of the player (CAR-362): a 4K remux segment is about
+/// 40 MB. Not a background task: it is skipped, not delayed, when memory is short (the
+/// player then asks for the segment and it is prepared at that moment).
+pub const HLS_PREFETCH: BackgroundTask = BackgroundTask {
+    name: "HLS segment prepared ahead",
+    need_bytes: 48 * MIB,
+    pause_while_playing: Duration::ZERO,
+};
+
 /// Why a task is held back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hold {
@@ -436,6 +445,24 @@ mod tests {
             Some(536_870_912 - (471_859_200 - 200_000_000))
         );
         assert_eq!(cgroup_v2_room("max\n", "1\n", ""), None);
+    }
+
+    /// CAR-362: on a 1 GB NAS with 100 MB left, no segment is prepared ahead.
+    #[test]
+    fn hls_prefetch_waits_for_room() {
+        let short = MemorySnapshot {
+            available_bytes: Some(100 * MIB),
+            swap_pages_per_sec: Some(0),
+        };
+        assert!(judge(short, HLS_PREFETCH.need_bytes, DEFAULT_RESERVE_MB * MIB).is_some());
+        let roomy = MemorySnapshot {
+            available_bytes: Some(300 * MIB),
+            swap_pages_per_sec: Some(0),
+        };
+        assert_eq!(
+            judge(roomy, HLS_PREFETCH.need_bytes, DEFAULT_RESERVE_MB * MIB),
+            None
+        );
     }
 
     #[test]
