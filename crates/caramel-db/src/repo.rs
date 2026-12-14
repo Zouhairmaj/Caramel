@@ -1472,6 +1472,7 @@ impl Database {
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
+        crate::search::reindex_search_row(&mut tx, media_item_id).await?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(())
@@ -1872,6 +1873,7 @@ impl Database {
             .await
             .map_err(map_sqlx_err)?;
         }
+        crate::search::reindex_search_row(&mut tx, media_item_id).await?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(())

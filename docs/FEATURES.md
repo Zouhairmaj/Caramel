@@ -112,7 +112,7 @@ Adding folders, recognising titles, posters and details, collections, categories
 | [TMDB rating in stars](features/library/tmdb-rating.md) | The home banner and each film page show TMDB's own score in stars with its number of votes. | stable | tests | 0.3.0-beta.6 | web app |
 | [Collections (sagas)](features/library/collections.md) | Films of the same saga are grouped in collections, on the home page and in their own page. | stable | tests | 0.1.0-beta.5 | web app, Jellyfin apps |
 | [Categories by genre and theme](features/library/categories.md) | Browse by genre and by theme (Samurai, Superheroes, True Story, Space…) from Home, Movies and TV Shows, each card with its own poster. | stable | tests | 0.2.0-beta.6 | web app |
-| [Search the whole library](features/library/search.md) | Find a film or series by title from anywhere in the app, even with a typo. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
+| [Search the whole library](features/library/search.md) | Find a film or series by title, other title, actor, director or genre from anywhere in the app, even with a typo. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
 | [Watched status and progress](features/library/watched-status.md) | Each account has its own "Watched" badges and resume positions, shared between the web app and Jellyfin apps. | stable | tests | 0.1.0-beta.8 | web app, Jellyfin apps |
 | [Sort and filter Movies and Series](features/library/sort-and-filter.md) | Sort by recently added, title, release date or rating, and filter by unwatched, in progress, 4K Dolby Vision or your top genres. | stable | tests | 0.1.0-beta.3 | web app |
 
@@ -245,7 +245,7 @@ The SQLite database: schema, migrations, search index and the caches kept in it.
 | --- | --- | --- | --- | --- | --- |
 | [Indexed database, no N+1 queries](features/data/indexed-database.md) | Lists and search stay fast with thousands of titles on a small ARM CPU. | stable | tests | 0.2.0-beta.3 | server |
 | [SQLite database and migrations](features/data/database-schema.md) | One SQLite file holds the library, accounts, progress and caches, upgraded in place by numbered migrations. | stable | tests | 0.1.0-beta.1 | server |
-| [Full-text search index](features/data/search-index.md) | An FTS5 index over titles, original titles, summaries and taglines, kept in step by triggers. | stable | tests | 0.1.0-beta.1 | server |
+| [Full-text search index](features/data/search-index.md) | An FTS5 index over titles, other titles, summaries, taglines, cast and crew names and genres, kept in step by triggers. | stable | tests | 0.1.0-beta.1 | server |
 | [Change counters](features/data/change-counters.md) | SQLite triggers count every change to the catalogue, so cached lists know when they are stale. | stable | tests | 0.3.0-beta.5 | server |
 | [History kept across moves](features/data/moved-file-history.md) | Remembers a vanished file long enough to match it with the same file at a new path. | stable | tests | 0.3.0-beta.6 | server |
 | [Per-account preferences](features/data/per-account-preferences.md) | Stores each account's night mode, languages per series and metadata language. | stable | tests | 0.2.0-beta.7 | server |

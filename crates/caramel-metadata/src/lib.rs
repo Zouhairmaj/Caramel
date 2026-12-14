@@ -98,6 +98,9 @@ pub struct ResolvedMetadata {
     pub genres: Vec<String>,
     /// Cast and crew credits, ALWAYS ordered with Director / Creator first, then Actors.
     pub credits: Vec<MetadataCredit>,
+    /// Other titles of the film or series from TMDB (other countries and languages), for
+    /// search (CAR-349). Empty without a TMDB answer.
+    pub alt_titles: Vec<String>,
     pub source: MetadataSource,
 }
 
@@ -342,6 +345,10 @@ impl MetadataResolver {
             collection,
             genres,
             credits,
+            alt_titles: tmdb_movie
+                .as_ref()
+                .map(|t| t.alt_titles.clone())
+                .unwrap_or_default(),
             source,
         })
     }
@@ -528,6 +535,10 @@ impl MetadataResolver {
             collection: None,
             genres,
             credits,
+            alt_titles: tmdb_tv
+                .as_ref()
+                .map(|t| t.alt_titles.clone())
+                .unwrap_or_default(),
             source,
         })
     }

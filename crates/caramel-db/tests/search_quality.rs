@@ -173,3 +173,121 @@ async fn later_pages_of_a_corrected_search_are_served() {
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].title, "Dune");
 }
+
+// --- CAR-349: names, genres and other titles -------------------------------------------
+
+fn credit(
+    media_item_id: Uuid,
+    name: &str,
+    role: caramel_core::CreditRole,
+) -> caramel_core::PersonCredit {
+    caramel_core::PersonCredit {
+        id: Uuid::new_v4(),
+        media_item_id,
+        person_name: name.to_owned(),
+        role,
+        character_name: None,
+        profile_path: None,
+        display_order: 0,
+    }
+}
+
+#[tokio::test]
+async fn actors_directors_and_genres_find_their_titles() {
+    let (db, items) = catalog(&[
+        ("Cast Away", 2000, "A man is stranded on an island."),
+        ("Arrival", 2016, "Linguist meets aliens."),
+        ("Heat", 1995, "Cops and robbers."),
+    ])
+    .await;
+    db.replace_media_credits(
+        items[0].id,
+        &[
+            credit(
+                items[0].id,
+                "Robert Zemeckis",
+                caramel_core::CreditRole::Director,
+            ),
+            credit(items[0].id, "Tom Hanks", caramel_core::CreditRole::Actor),
+        ],
+    )
+    .await
+    .expect("credits");
+    db.replace_media_credits(
+        items[1].id,
+        &[credit(
+            items[1].id,
+            "Denis Villeneuve",
+            caramel_core::CreditRole::Director,
+        )],
+    )
+    .await
+    .expect("credits");
+    db.replace_media_genres(
+        items[1].id,
+        &["Science Fiction".to_owned(), "Drama".to_owned()],
+    )
+    .await
+    .expect("genres");
+
+    assert_eq!(titles_for(&db, "tom hanks").await, ["Cast Away"]);
+    assert_eq!(titles_for(&db, "villeneuve").await, ["Arrival"]);
+    assert_eq!(titles_for(&db, "science fiction").await, ["Arrival"]);
+    // A typo in a name is corrected like a typo in a title.
+    assert_eq!(titles_for(&db, "zemekis").await, ["Cast Away"]);
+
+    // Replacing the credits replaces what search finds.
+    db.replace_media_credits(items[0].id, &[])
+        .await
+        .expect("credits");
+    assert!(titles_for(&db, "tom hanks").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_title_ranks_before_a_name() {
+    let (db, items) = catalog(&[
+        ("Some Film", 2000, "Story."),
+        ("Hanks", 2010, "A documentary."),
+    ])
+    .await;
+    db.replace_media_credits(
+        items[0].id,
+        &[credit(
+            items[0].id,
+            "Tom Hanks",
+            caramel_core::CreditRole::Actor,
+        )],
+    )
+    .await
+    .expect("credits");
+
+    assert_eq!(titles_for(&db, "hanks").await, ["Hanks", "Some Film"]);
+}
+
+#[tokio::test]
+async fn other_titles_of_a_film_find_it() {
+    let (db, items) = catalog(&[("Le Voyage de Chihiro", 2001, "Une fille.")]).await;
+    db.set_alt_titles(
+        items[0].id,
+        &["Spirited Away".to_owned(), "千と千尋の神隠し".to_owned()],
+    )
+    .await
+    .expect("alt titles");
+
+    assert_eq!(
+        titles_for(&db, "spirited away").await,
+        ["Le Voyage de Chihiro"]
+    );
+    assert_eq!(titles_for(&db, "spirted").await, ["Le Voyage de Chihiro"]);
+    // Updating the film's own texts keeps its other titles in the index.
+    let mut item = items[0].clone();
+    item.overview = Some("Une jeune fille dans le monde des esprits.".to_owned());
+    db.upsert_media_item(&item).await.expect("update");
+    assert_eq!(titles_for(&db, "spirited").await, ["Le Voyage de Chihiro"]);
+    assert!(
+        db.list_titles_without_alt_titles(item.library_id)
+            .await
+            .expect("list")
+            .is_empty()
+    );
+}
