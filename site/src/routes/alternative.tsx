@@ -67,7 +67,7 @@ function Measured() {
       title="Four servers on the same Mac."
       lead="Where another server is ahead, the chart says so."
       servers={ALL_SERVERS}
-      footer="Transcoding was not measured. The under 50 MB figure above is from a Synology DS223j. Each comparison page has the full table."
+      footer="Transcoding was not measured. The memory figure above is Caramel's budget at rest, checked on every change; a Synology DS223j measured under 30 MB. Each comparison page has the full table."
     />
   );
 }

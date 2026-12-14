@@ -216,7 +216,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 50 MB at rest, measured on a DS223j.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. No Caramel app yet.", other: "Plex apps on almost every device." },
@@ -352,7 +352,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 50 MB at rest, measured on a DS223j.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
           { label: "Scanning a library", caramel: "Reads file headers itself, in Rust.", other: "Runs ffprobe on each file." },
           { label: "Synology NAS", caramel: "Yes. Own package source, no Docker.", other: "Through Docker, per Jellyfin's guide." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three, plus Docker." },
@@ -473,7 +473,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 50 MB at rest, measured on a DS223j.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three, plus Docker." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. Emby apps don't connect.", other: "Emby apps: free on TVs (Android TV and Fire TV: up to 5 devices), phone apps need App Unlock or Premiere. And Infuse." },

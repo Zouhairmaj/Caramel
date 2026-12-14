@@ -279,7 +279,7 @@ export function CompetitorBench({ c }: { c: Competitor }) {
       title={`Caramel and ${c.name} on the same Mac.`}
       lead={c.benchLead}
       servers={["caramel", c.slug]}
-      footer="The under 50 MB figure above is from a Synology DS223j, a smaller machine. Every number is also in the table below."
+      footer="The memory figure above is Caramel's budget at rest, checked on every change; a Synology DS223j measured under 30 MB. Every number is also in the table below."
     />
   );
 }
