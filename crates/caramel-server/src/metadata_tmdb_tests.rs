@@ -635,8 +635,21 @@ async fn a_tmdb_outage_leaves_titles_untouched_and_stops_early() {
         titles.push(film);
     }
     let before = fake.count("/3/movie/");
+    let alt_lookups = || {
+        fake.hits()
+            .iter()
+            .filter(|h| h.contains("/alternative_titles"))
+            .count()
+    };
+    let alt_before = alt_lookups();
     enrich_library_metadata(&lib.db, &lib.library, &lib.data_dir).await;
-    let release_date_lookups = fake.count("/3/movie/") - before;
+    // The other titles pass (CAR-349) stops at its first failure too.
+    let alt_title_lookups = alt_lookups() - alt_before;
+    assert!(
+        alt_title_lookups <= 1,
+        "{alt_title_lookups} other-title lookups for 4 titles while TMDB is down"
+    );
+    let release_date_lookups = fake.count("/3/movie/") - before - alt_title_lookups;
     assert!(
         // Release date, original language (CAR-313), then genres.
         release_date_lookups <= 2 + GENRE_BACKFILL_MAX_TMDB_FAILURES,

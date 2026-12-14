@@ -218,6 +218,8 @@ async fn bootstrap_server(
             caramel_server::metadata::backfill_genres_for_all_libraries(&db, &data_dir).await;
             // Then the TMDB vote counts behind « 8.2 on TMDB · 29.7K votes » (CAR-195).
             caramel_server::metadata::backfill_rating_votes_for_all_libraries(&db, &data_dir).await;
+            // Then the other titles of each film and series, for search (CAR-349).
+            caramel_server::metadata::backfill_alt_titles_for_all_libraries(&db, &data_dir).await;
         });
     }
 
