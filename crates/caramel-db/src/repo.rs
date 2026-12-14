@@ -235,7 +235,7 @@ fn row_to_library(row: &SqliteRow) -> CaramelResult<Library> {
     })
 }
 
-fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
+pub(crate) fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
     let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
     let library_id_str: String = row.try_get("library_id").map_err(map_sqlx_err)?;
     let parent_id_str: Option<String> = row.try_get("parent_id").map_err(map_sqlx_err)?;
@@ -393,33 +393,6 @@ fn row_to_watch_progress(row: &SqliteRow) -> CaramelResult<WatchProgress> {
         completed: completed != 0,
         last_watched_at: parse_ts(&last_watched_str, "watch_progress.last_watched_at")?,
     })
-}
-
-/// `?first, ?first+1, …` for `count` bound kinds.
-fn fts_kind_placeholders(count: usize, first: usize) -> String {
-    (0..count)
-        .map(|i| format!("?{}", i + first))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Sanitize a free-text user query into a safe FTS5 prefix MATCH expression.
-///
-/// Splits on any non-alphanumeric / non-underscore character (matching `unicode61`
-/// token boundaries such as hyphens and apostrophes) so inputs like `"Dune - Part Two"`
-/// or `"L'Homme"` never trigger FTS5 syntax errors or miss matches.
-fn build_fts5_query(raw: &str) -> Option<String> {
-    let tokens: Vec<String> = raw
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|token| !token.is_empty())
-        .map(|token| format!("\"{token}\"*"))
-        .collect();
-
-    if tokens.is_empty() {
-        None
-    } else {
-        Some(tokens.join(" "))
-    }
 }
 
 impl Database {
@@ -830,121 +803,6 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_media_item).collect()
-    }
-
-    /// Instant full-text search across media titles, original titles, taglines, and overviews via FTS5.
-    pub async fn search_media_fts(&self, query: &str, limit: u32) -> CaramelResult<Vec<MediaItem>> {
-        let Some(fts_query) = build_fts5_query(query) else {
-            return Ok(Vec::new());
-        };
-
-        let rows = sqlx::query(
-            r#"
-            SELECT
-                m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
-                m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
-            FROM media_items_fts
-            JOIN media_items m ON m.id = media_items_fts.media_item_id
-            WHERE media_items_fts MATCH ?1
-            ORDER BY bm25(media_items_fts) ASC
-            LIMIT ?2
-            "#,
-        )
-        .bind(fts_query)
-        .bind(i64::from(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_err)?;
-
-        rows.iter().map(row_to_media_item).collect()
-    }
-
-    /// Full-text search restricted to some item kinds and, optionally, one library.
-    ///
-    /// The kind and library filters apply before `LIMIT`, so relevant rows of the
-    /// requested kinds are never crowded out by better-ranked rows of other kinds.
-    /// Rows are ranked best first; `offset` skips that many, and `limit` (`None` = all)
-    /// caps what is read, so a page costs one page of rows in memory.
-    pub async fn search_media_fts_filtered(
-        &self,
-        query: &str,
-        kinds: &[MediaKind],
-        library_id: Option<Uuid>,
-        offset: u32,
-        limit: Option<u32>,
-    ) -> CaramelResult<Vec<MediaItem>> {
-        let Some(fts_query) = build_fts5_query(query) else {
-            return Ok(Vec::new());
-        };
-        if kinds.is_empty() || limit == Some(0) {
-            return Ok(Vec::new());
-        }
-        let placeholders = fts_kind_placeholders(kinds.len(), 5);
-        let sql = format!(
-            r#"
-            SELECT
-                m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
-                m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
-            FROM media_items_fts
-            JOIN media_items m ON m.id = media_items_fts.media_item_id
-            WHERE media_items_fts MATCH ?1
-              AND (?2 IS NULL OR m.library_id = ?2)
-              AND m.kind IN ({placeholders})
-            ORDER BY bm25(media_items_fts) ASC, m.id ASC
-            LIMIT ?3 OFFSET ?4
-            "#
-        );
-        // Only generated `?N` placeholders are interpolated; every value is bound.
-        // SQLite reads a negative LIMIT as "no limit".
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(fts_query)
-            .bind(library_id.map(|id| id.to_string()))
-            .bind(limit.map_or(-1, i64::from))
-            .bind(i64::from(offset));
-        for kind in kinds {
-            query = query.bind(kind.as_str());
-        }
-        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
-
-        rows.iter().map(row_to_media_item).collect()
-    }
-
-    /// Exact number of rows [`Self::search_media_fts_filtered`] can return for the same
-    /// query, kinds and library, without reading them.
-    pub async fn count_media_fts_filtered(
-        &self,
-        query: &str,
-        kinds: &[MediaKind],
-        library_id: Option<Uuid>,
-    ) -> CaramelResult<u64> {
-        let Some(fts_query) = build_fts5_query(query) else {
-            return Ok(0);
-        };
-        if kinds.is_empty() {
-            return Ok(0);
-        }
-        let placeholders = fts_kind_placeholders(kinds.len(), 3);
-        let sql = format!(
-            r#"
-            SELECT COUNT(*)
-            FROM media_items_fts
-            JOIN media_items m ON m.id = media_items_fts.media_item_id
-            WHERE media_items_fts MATCH ?1
-              AND (?2 IS NULL OR m.library_id = ?2)
-              AND m.kind IN ({placeholders})
-            "#
-        );
-        // Only generated `?N` placeholders are interpolated; every value is bound.
-        let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(fts_query)
-            .bind(library_id.map(|id| id.to_string()));
-        for kind in kinds {
-            query = query.bind(kind.as_str());
-        }
-        let count = query.fetch_one(&self.pool).await.map_err(map_sqlx_err)?;
-        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     /// List all media items belonging to a library.

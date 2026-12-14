@@ -3,6 +3,7 @@
 mod artwork;
 pub mod auth;
 mod repo;
+mod search;
 
 use std::str::FromStr;
 use std::sync::Arc;
