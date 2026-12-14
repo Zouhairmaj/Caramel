@@ -334,11 +334,10 @@ impl SegmentJobs {
             if state.running.get(&index).is_some_and(|job| job.id == id) {
                 state.running.remove(&index);
             }
-            // Prepared: the window no longer needs it, whether a request took it or it waits
-            // in `ready`. Once it expires from there, nothing prepares it again (CAR-362).
-            if shared.is_ok() {
-                state.handed_over(index);
-            }
+            // Done: the window no longer needs it, whether a request took it, it waits in
+            // `ready` or it failed. Once it expires or fails, only a new request or a new
+            // prefetch starts it again, never the end of another segment (CAR-362).
+            state.handed_over(index);
             if let Ok(bytes) = &shared {
                 let now = Instant::now();
                 state.drop_stale(now);
@@ -597,6 +596,27 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 7 prepared once");
         assert!(!lock(&jobs.state).is_ready(7));
+    }
+
+    /// A segment prepared ahead that failed is not tried again by the next segment finished
+    /// elsewhere (a seek): only a new request or a new prefetch starts it.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_prefetch_is_not_started_again() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        jobs.prefetch(7, 100, {
+            let runs = Arc::clone(&runs);
+            move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                async move { Err(CaramelError::Internal("read error".into())) }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        jobs.get(40, |_| async move { Ok(vec![2; 8]) })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 7 tried once");
     }
 
     #[tokio::test(start_paused = true)]
