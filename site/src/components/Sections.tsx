@@ -20,7 +20,7 @@ export function SectionHead({ id, eyebrow, title, children }: { id: string; eyeb
 
 export function Footprint() {
   const stats = [
-    { value: "< 50 MB", label: "of RAM at rest. Plex and Jellyfin recommend 4 to 8 GB.", accent: true },
+    { value: "< 50 MB", label: "RAM budget at rest. Plex and Jellyfin recommend 4 to 8 GB.", accent: true },
     { value: "14 MB", label: "for the whole media server package, server and web app included" },
     { value: "No FFmpeg", label: "to install. Reading and converting video is written in Rust, inside Caramel." },
   ];

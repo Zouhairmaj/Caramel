@@ -74,6 +74,9 @@ class Budget(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("idle RAM", failures[0])
 
+    def test_under_the_budget_at_rest(self):
+        self.assertEqual(pb.budget_failures([sample(idle=40 * 1024)] * 3), [])
+
     def test_heavy_at_rest(self):
         failures = pb.budget_failures([sample(idle=51 * 1024)] * 3)
         self.assertEqual(len(failures), 1)
