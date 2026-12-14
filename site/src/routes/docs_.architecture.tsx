@@ -16,6 +16,9 @@ import { seo } from "../lib/seo";
 // Background work: caramel-core load_guard.rs (CAR-224): MemAvailable and swap
 // rate on Linux only, 64 MB reserve, waits at most 60 s, pauses while a film
 // played in the last 30 s, CARAMEL_LOAD_GUARD=off.
+// Memory of the lists: caramel-server catalog_cache.rs (CAR-351): Jellyfin app
+// lists 15 MiB per 2 GiB of RAM (15 to 120 MiB), CARAMEL_LIST_CACHE_MB (1 to
+// 1024); web app lists 10 MiB; emptied after 5 min without use.
 
 const PATH = "/docs/architecture";
 const page = docPage(PATH);
@@ -211,6 +214,12 @@ function ArchitecturePage() {
       <P>
         On a 1 GB NAS like the Synology DS223j, this is what keeps a scan from making a film stutter. The guard can be turned off with{" "}
         <Code>CARAMEL_LOAD_GUARD=off</Code>.
+      </P>
+      <P>
+        Lists of titles are kept in memory while the library does not change, and given back after five minutes without use. The lists the
+        Jellyfin apps ask for get 15 MB of memory per 2 GB of RAM, from 15 MB on a 1 GB NAS to 120 MB. On a 1 GB NAS, past about 5,000
+        films they no longer fit and are read again for each request, which is slower. Set another amount in MB with{" "}
+        <Code>CARAMEL_LIST_CACHE_MB</Code> (1 to 1024).
       </P>
 
       <H2 id="data">Where your data lives</H2>
