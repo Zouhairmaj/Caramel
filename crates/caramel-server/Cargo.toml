@@ -88,6 +88,8 @@ caramel-macos-menu = { path = "../caramel-macos-menu", optional = true }
 winresource = "0.1.34"
 
 [dev-dependencies]
+# Allocation budget of a cached list answer (CAR-361), as in caramel-streamer (CAR-346).
+dhat = "0.3.3"
 dolby_vision.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true

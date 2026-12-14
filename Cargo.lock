@@ -631,6 +631,7 @@ dependencies = [
  "caramel-scanner",
  "caramel-streamer",
  "chrono",
+ "dhat",
  "dolby_vision",
  "flate2",
  "futures-core",
