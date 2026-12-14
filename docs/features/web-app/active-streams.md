@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.5
-tickets: [CAR-114, CAR-331, CAR-332]
+tickets: [CAR-114, CAR-331, CAR-332, CAR-333]
 docs: https://caramel.video/docs/accounts#active-streams
 depends_on: [jellyfin-api-layer, rest-api]
 related: []
@@ -16,11 +16,11 @@ platforms: [web app]
 
 ## In one line
 
-Admins see every film playing right now, how it is sent and whether the server keeps up, with Stop, a log and a graph per stream.
+Admins see every film playing right now, how it is sent, the subtitle track on screen and whether the server keeps up (what is sent, in Direct play), with Stop, a log and a graph per stream.
 
 ## What it does
 
-Settings › Active Streams (admins only) lists every film playing in the web app or a Jellyfin app, refreshed every 2 seconds: who watches, on which device and player, over which network (local, Tailscale, Internet), and how it is sent (Direct play, Remux or Conversion). It shows the subtitle track shown when the player says it (Jellyfin apps' playback reports, the web player's heartbeat), the seconds of film ready ahead and the preparation speed, which must stay above 1×; in Direct play, the film's average bitrate, what is sent now and how much was sent so far. Copy starts with a one-line summary of the session. Logs shows what happened to that stream only, Graph draws the whole session with a Copy button (buffer and preparation speed, or the megabits per second sent in Direct play, where the player keeps its own buffer), and Stop ends the stream for 10 minutes with an optional message.
+Settings › Active Streams (admins only) lists every film playing in the web app or a Jellyfin app, refreshed every 2 seconds: who watches, on which device and player, over which network (local, Tailscale, Internet), and how it is sent (Direct play, Remux or Conversion). It shows the subtitle track on screen when the player says it (Jellyfin apps' playback reports; the web player's heartbeat sends the track it really draws, Off when a PGS track failed or the browser cannot draw the format), a Dolby Vision 7 film rewritten as 8.1 (in Direct play and in HLS, also when Caramel chooses it on its own), the seconds of film ready ahead and the preparation speed, which must stay above 1×; in Direct play, the film's average bitrate, what is sent now and how much was sent so far. Copy starts with a one-line summary of the session (before any bitrate is measured in Direct play it gives the bytes sent so far; in HLS it says nothing about stops to buffer until a buffer was measured). Logs shows what happened to that stream only, Graph draws the whole session with a Copy button (buffer and preparation speed, or the megabits per second sent in Direct play, where the player keeps its own buffer), and Stop ends the stream for 10 minutes with an optional message.
 
 ## How it works
 

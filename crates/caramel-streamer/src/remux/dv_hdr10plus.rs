@@ -57,7 +57,7 @@ pub fn dv_config_has_displayable_base(config: &[u8]) -> bool {
 }
 
 /// The profile and base layer compatibility id of a raw or framed configuration record.
-fn dv_profile_and_compatibility(config: &[u8]) -> Option<(u8, u8)> {
+pub(crate) fn dv_profile_and_compatibility(config: &[u8]) -> Option<(u8, u8)> {
     let record = match config.get(4..8) {
         Some(b"dvcC" | b"dvvC") => &config[8..],
         _ => config,

@@ -446,17 +446,38 @@ struct HlsDelivery {
     video_encoder: Option<&'static str>,
 }
 
+/// `dolbyVision` of a stream whose Dolby Vision 7 is rewritten as 8.1, the web page's `DV_P7_TO_81`.
+const DV_P7_TO_81: &str = "p7-to-8.1";
+
+/// The Dolby Vision handling Active Streams shows for an HLS stream (`CAR-333`): none for a
+/// converted picture (plain H.264), the 7 → 8.1 rewrite whenever the session does it (also
+/// when chosen on its own, without a `dv` request), else what the request asked for.
+fn hls_dv_label(
+    requested: Option<&'static str>,
+    transcodes_video: bool,
+    converts_dv_p7_to_81: bool,
+) -> Option<&'static str> {
+    if transcodes_video {
+        None
+    } else if converts_dv_p7_to_81 {
+        Some(DV_P7_TO_81)
+    } else {
+        requested
+    }
+}
+
 impl HlsDelivery {
     fn of(session: &HlsSession, options: &HlsOptionsNote) -> Self {
+        let transcodes = session.transcodes_video();
         Self {
-            options: options.clone(),
+            options: HlsOptionsNote {
+                dv: hls_dv_label(options.dv, transcodes, session.converts_dv_p7_to_81()),
+                ..options.clone()
+            },
             audio_conversion: session.output_audio_codec(),
             night_mode: session.is_night_mode(),
             dts_core: session.extracts_dts_core(),
-            video_encoder: session
-                .transcodes_video()
-                .then(|| session.video_encoder())
-                .flatten(),
+            video_encoder: transcodes.then(|| session.video_encoder()).flatten(),
         }
     }
 }
@@ -1153,8 +1174,10 @@ fn note_hls_delivery(stream: &mut Stream, session: &HlsSession, options: &HlsOpt
     } else {
         detail.push("video copied".to_owned());
     }
-    if let Some(dv) = delivery.options.dv {
-        detail.push(format!("Dolby Vision mode {dv}"));
+    match delivery.options.dv {
+        Some(DV_P7_TO_81) => detail.push("Dolby Vision 7 sent as 8.1".to_owned()),
+        Some(dv) => detail.push(format!("Dolby Vision mode {dv}")),
+        None => {}
     }
     match delivery.audio_conversion {
         Some(codec) => detail.push(format!(
@@ -1296,7 +1319,7 @@ impl StreamSnapshot {
             None => DeliveryView::default(),
             Some(Delivery::Direct { dv_p7_to_81 }) => DeliveryView {
                 mode: Some("direct"),
-                dolby_vision: dv_p7_to_81.then(|| "p7-to-8.1".to_owned()),
+                dolby_vision: dv_p7_to_81.then(|| DV_P7_TO_81.to_owned()),
                 ..DeliveryView::default()
             },
             Some(Delivery::Hls(h)) => DeliveryView {
@@ -1726,5 +1749,22 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(ActiveStreams::load(&dir).limit_per_account(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hls_dolby_vision_label_says_what_the_viewer_gets() {
+        // Chosen on its own, without a `dv` request: still shown (CAR-333).
+        assert_eq!(hls_dv_label(None, false, true), Some(DV_P7_TO_81));
+        assert_eq!(
+            hls_dv_label(Some("Dolby Vision 8.1"), false, true),
+            Some(DV_P7_TO_81)
+        );
+        // A converted picture is plain H.264: no Dolby Vision to name.
+        assert_eq!(hls_dv_label(Some("Dolby Vision 8.1"), true, false), None);
+        assert_eq!(
+            hls_dv_label(Some("HDR10 (Dolby Vision removed)"), false, false),
+            Some("HDR10 (Dolby Vision removed)")
+        );
+        assert_eq!(hls_dv_label(None, false, false), None);
     }
 }

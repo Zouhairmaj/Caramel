@@ -16,6 +16,7 @@ import {
   graphCsv,
   graphReport,
   graphSummary,
+  reportSummary,
   sendSummary,
   osLabel,
   videoLine,
@@ -239,3 +240,55 @@ describe('graph in direct play', () => {
   });
 });
 
+
+describe('report summary (CAR-333)', () => {
+  it('says when a remux turns Dolby Vision 7 into 8.1 on its own', () => {
+    const remux = stream({
+      delivery: { mode: 'remux', videoConvertedTo: null, dolbyVision: 'p7-to-8.1', audioConvertedTo: null, nightMode: false, dtsCore: false, audioTrack: null },
+    });
+    expect(deliveryText(remux).explanation).toBe('Repackaged for the player, Dolby Vision 7 converted to 8.1 on the fly');
+    expect(reportSummary(remux, [])).toContain('Remux, Dolby Vision 7 converted to 8.1 on the fly');
+  });
+
+  const hlsPoint = (at: string, buffer: number | null): StreamSample => ({
+    at,
+    positionSecs: null,
+    bufferAheadSecs: buffer,
+    preparationSpeed: null,
+    bitrateMbps: 0,
+    segment: null,
+  });
+
+  it('does not call a converted picture Dolby Vision', () => {
+    const converted = stream({
+      delivery: {
+        mode: 'conversion',
+        videoConvertedTo: 'H.264 (software)',
+        dolbyVision: 'Dolby Vision 8.1',
+        audioConvertedTo: null,
+        nightMode: false,
+        dtsCore: false,
+        audioTrack: null,
+      },
+    });
+    const summary = reportSummary(converted, []);
+    expect(summary).toContain('video converted to H.264 (software)');
+    expect(summary).not.toContain('Dolby Vision');
+  });
+
+  it('says how much a direct play sent before any bitrate is measured', () => {
+    const direct = stream({
+      delivery: { mode: 'direct', videoConvertedTo: null, dolbyVision: null, audioConvertedTo: null, nightMode: false, dtsCore: false, audioTrack: null },
+      sentBytes: 734_003_200,
+    });
+    expect(reportSummary(direct, [])).toContain(`sent ${sizeLabel(734_003_200)} so far`);
+    expect(reportSummary({ ...direct, sentBytes: 0 }, [])).toContain('nothing sent yet');
+  });
+
+  it('does not claim no stops when no buffer was measured', () => {
+    const summary = reportSummary(stream(), [hlsPoint('2026-12-13T19:00:00Z', null), hlsPoint('2026-12-13T19:00:05Z', null)]);
+    expect(summary).not.toContain('no stops to buffer');
+    expect(summary).toContain('buffer not measured yet');
+    expect(reportSummary(stream(), [hlsPoint('2026-12-13T19:00:00Z', 8)])).toContain('no stops to buffer');
+  });
+});
