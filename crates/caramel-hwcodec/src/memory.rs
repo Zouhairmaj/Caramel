@@ -4,7 +4,9 @@
 //!   without FFI in caramel-server's `hardware.rs`;
 //! - how fast jemalloc hands freed memory back on the static musl builds (`CAR-355`): the
 //!   decay keys have no safe wrapper in `tikv-jemalloc-ctl`;
-//! - glibc's malloc settings on the glibc Linux builds (`CAR-357`): `mallopt` is a C call.
+//! - glibc's malloc settings on the glibc Linux builds (`CAR-357`): `mallopt` is a C call;
+//! - the memory Caramel itself uses on macOS and Windows (`CAR-365`), shown in Settings: one
+//!   system call each. Linux reads `/proc/self/status` in caramel-server.
 //!
 //! The policy of both allocators lives in caramel-server's `allocator.rs`.
 
@@ -127,6 +129,95 @@ pub fn tune_glibc_malloc(
     Ok(())
 }
 
+/// `RUSAGE_INFO_V2` of `<sys/resource.h>`, as far as `ri_phys_footprint`.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Default)]
+struct RusageInfoV2 {
+    ri_uuid: [u8; 16],
+    ri_user_time: u64,
+    ri_system_time: u64,
+    ri_pkg_idle_wkups: u64,
+    ri_interrupt_wkups: u64,
+    ri_pageins: u64,
+    ri_wired_size: u64,
+    ri_resident_size: u64,
+    ri_phys_footprint: u64,
+    ri_proc_start_abstime: u64,
+    ri_proc_exit_abstime: u64,
+    ri_child_user_time: u64,
+    ri_child_system_time: u64,
+    ri_child_pkg_idle_wkups: u64,
+    ri_child_interrupt_wkups: u64,
+    ri_child_pageins: u64,
+    ri_child_elapsed_abstime: u64,
+    ri_diskio_bytesread: u64,
+    ri_diskio_byteswritten: u64,
+}
+
+#[cfg(target_os = "macos")]
+const RUSAGE_INFO_V2: std::ffi::c_int = 2;
+
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "declares libproc's proc_pid_rusage")]
+unsafe extern "C" {
+    fn proc_pid_rusage(
+        pid: std::ffi::c_int,
+        flavor: std::ffi::c_int,
+        buffer: *mut RusageInfoV2,
+    ) -> std::ffi::c_int;
+}
+
+/// Memory this process uses, in bytes: its physical footprint, the "Memory" column of
+/// Activity Monitor. `None` when macOS does not answer.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn process_memory_bytes() -> Option<u64> {
+    let mut info = RusageInfoV2::default();
+    let pid = std::ffi::c_int::try_from(std::process::id()).ok()?;
+    #[expect(
+        unsafe_code,
+        reason = "libproc call writing into a rusage_info_v2 we own"
+    )]
+    // SAFETY: `info` is a writable, properly aligned struct with the layout of
+    // `rusage_info_v2`, the flavor asked for; the call writes at most that many bytes.
+    let answered = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V2, &raw mut info) };
+    (answered == 0 && info.ri_phys_footprint > 0).then_some(info.ri_phys_footprint)
+}
+
+/// Memory this process uses, in bytes: its working set, the "Memory" Task Manager shows
+/// in its details. `None` when Windows does not answer.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn process_memory_bytes() -> Option<u64> {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>()).ok()?;
+    let mut counters = PROCESS_MEMORY_COUNTERS {
+        cb: size,
+        ..Default::default()
+    };
+    #[expect(
+        unsafe_code,
+        reason = "Win32 call writing into a PROCESS_MEMORY_COUNTERS we own, with cb set"
+    )]
+    // SAFETY: the pseudo-handle of the current process is always valid; `counters` is a
+    // writable PROCESS_MEMORY_COUNTERS whose `cb` and the size passed hold its size.
+    let answered = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) };
+    answered.ok()?;
+    u64::try_from(counters.WorkingSetSize)
+        .ok()
+        .filter(|b| *b > 0)
+}
+
+/// Read without FFI elsewhere (Linux: caramel-server reads `/proc/self/status`).
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[must_use]
+pub fn process_memory_bytes() -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_os = "windows")]
@@ -134,6 +225,14 @@ mod tests {
     fn windows_reports_some_ram() {
         let bytes = super::total_memory_bytes().expect("Windows answers");
         assert!(bytes >= 512 * 1024 * 1024, "{bytes}");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn this_process_uses_some_memory() {
+        let bytes = super::process_memory_bytes().expect("the system answers");
+        // A test binary holds at least a megabyte and far less than 4 GB.
+        assert!((1024 * 1024..4 << 30).contains(&bytes), "{bytes}");
     }
 
     #[cfg(not(target_os = "windows"))]
