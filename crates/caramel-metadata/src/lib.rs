@@ -70,6 +70,9 @@ pub struct ResolvedMetadata {
     pub title: String,
     pub sort_title: String,
     pub original_title: Option<String>,
+    /// Original language (ISO 639-1) from TMDB, `None` without a TMDB match.
+    #[serde(default)]
+    pub original_language: Option<String>,
     pub year: Option<i32>,
     /// Full release / first-air date, ISO `YYYY-MM-DD` (local `.nfo` first, then TMDB).
     pub release_date: Option<String>,
@@ -319,6 +322,9 @@ impl MetadataResolver {
             title,
             sort_title,
             original_title,
+            original_language: tmdb_movie
+                .as_ref()
+                .and_then(|t| t.original_language.clone()),
             year,
             release_date,
             season_number: None,
@@ -504,6 +510,7 @@ impl MetadataResolver {
             title,
             sort_title,
             original_title,
+            original_language: tmdb_tv.as_ref().and_then(|t| t.original_language.clone()),
             year,
             release_date,
             season_number: None,

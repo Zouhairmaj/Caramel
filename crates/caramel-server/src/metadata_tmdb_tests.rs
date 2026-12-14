@@ -82,6 +82,7 @@ async fn movie_details(
         "imdb_id": "tt0816692",
         "title": title,
         "original_title": "Interstellar",
+        "original_language": "en",
         "release_date": "2014-11-05",
         "overview": overview,
         "tagline": "Mankind was born on Earth. It was never meant to die here.",
@@ -127,6 +128,7 @@ async fn tv_details(
         "id": 83867,
         "name": "Andor",
         "original_name": "Andor",
+        "original_language": "en",
         "first_air_date": "2022-09-21",
         "overview": overview,
         "episode_run_time": [45],
@@ -535,6 +537,29 @@ async fn later_scans_fill_what_older_versions_did_not_store() {
     assert_eq!(film.release_date, Some("2014-11-05".to_owned()));
     assert_eq!(film.rating_votes, Some(37_200));
 
+    // CAR-313: stored by the first scan; a title enriched before gets it at the next one.
+    assert_eq!(
+        lib.db
+            .get_original_language(lib.series.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("en")
+    );
+    lib.db
+        .set_original_language(lib.film.id, None)
+        .await
+        .expect("forget");
+    enrich_library_metadata(&lib.db, &lib.library, &lib.data_dir).await;
+    assert_eq!(
+        lib.db
+            .get_original_language(lib.film.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("en")
+    );
+
     // At start-up, without a scan: the vote count alone.
     let mut series = reload(&lib.db, lib.series.id).await;
     series.rating_votes = None;
@@ -598,8 +623,8 @@ async fn a_tmdb_outage_leaves_titles_untouched_and_stops_early() {
     assert_eq!(film.overview, None);
     assert_eq!(reload(&lib.db, lib.series.id).await.tmdb_id, None);
 
-    // Titles matched before the outage, missing their date: one failed request stops the
-    // backfill for the rest of the scan.
+    // Titles matched before the outage, missing their date and original language: one failed
+    // request stops each backfill for the rest of the scan.
     clear_metadata_negative_cache();
     let mut titles = Vec::new();
     for n in 0..4 {
@@ -613,11 +638,13 @@ async fn a_tmdb_outage_leaves_titles_untouched_and_stops_early() {
     enrich_library_metadata(&lib.db, &lib.library, &lib.data_dir).await;
     let release_date_lookups = fake.count("/3/movie/") - before;
     assert!(
-        release_date_lookups <= 1 + GENRE_BACKFILL_MAX_TMDB_FAILURES,
+        // Release date, original language (CAR-313), then genres.
+        release_date_lookups <= 2 + GENRE_BACKFILL_MAX_TMDB_FAILURES,
         "{release_date_lookups} lookups for 4 titles while TMDB is down"
     );
     for film in &titles {
         assert_eq!(reload(&lib.db, film.id).await.release_date, None);
+        assert_eq!(lib.db.get_original_language(film.id).await.unwrap(), None);
     }
 }
 

@@ -13,6 +13,8 @@ import type {
   MediaItem,
   MediaType,
   OnboardingPayload,
+  PlaybackPreferences,
+  SessionUser,
 } from './types';
 
 export const queryKeys = {
@@ -382,6 +384,47 @@ export function useSetOnlineSkipTimes() {
       queryClient.setQueryData(queryKeys.metadataSettings, data);
       void queryClient.invalidateQueries({ queryKey: ['media', 'segments'] });
     },
+  });
+}
+
+/** The account's playback switches (CAR-313); on when the server does not say (older server). */
+export function playbackPreferences(user: SessionUser | null | undefined): PlaybackPreferences {
+  return {
+    preferDirectPlay: user?.prefer_direct_play ?? true,
+    preferOriginalAudio: user?.prefer_original_audio ?? true,
+    autoSubtitles: user?.auto_subtitles ?? true,
+  };
+}
+
+const PREFERENCE_FIELDS = {
+  preferDirectPlay: 'prefer_direct_play',
+  preferOriginalAudio: 'prefer_original_audio',
+  autoSubtitles: 'auto_subtitles',
+} as const satisfies Record<keyof PlaybackPreferences, keyof SessionUser>;
+
+/** Saves one playback switch; the switch moves at once and comes back if the save fails. */
+export function useUpdatePlaybackPreferences() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (prefs: Partial<PlaybackPreferences>) =>
+      caramelApi.updatePlaybackPreferences(prefs),
+    onMutate: async (prefs) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.session });
+      const before = queryClient.getQueryData<SessionUser | null>(queryKeys.session);
+      if (before) {
+        const next = { ...before };
+        for (const key of Object.keys(prefs) as (keyof PlaybackPreferences)[]) {
+          next[PREFERENCE_FIELDS[key]] = prefs[key];
+        }
+        queryClient.setQueryData(queryKeys.session, next);
+      }
+      return { before };
+    },
+    onError: (_err, _prefs, context) => {
+      if (context?.before) queryClient.setQueryData(queryKeys.session, context.before);
+    },
+    onSuccess: (user) => queryClient.setQueryData(queryKeys.session, user),
   });
 }
 

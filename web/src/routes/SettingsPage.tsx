@@ -22,6 +22,7 @@ import {
 import { useEffect, useState } from 'react';
 import { useRouterState, useSearch } from '@tanstack/react-router';
 import {
+  playbackPreferences,
   useAddLibrary,
   useLibraries,
   useMediaList,
@@ -35,6 +36,7 @@ import {
   useSetReceiveBetaUpdates,
   useSetTmdbEnabled,
   useUpdateMetadataSettings,
+  useUpdatePlaybackPreferences,
   useUpdateSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
@@ -144,15 +146,21 @@ export function SettingsPage() {
   const [artworkQuality, setArtworkQuality] = useState<'Standard' | 'High' | 'Original'>('High');
 
   // Playback / Subtitles / Appearance toggles
-  const [preferDirectPlay, setPreferDirectPlay] = useState(true);
+  // Kept per account on the server (CAR-313), read by the web player.
+  const { preferDirectPlay, preferOriginalAudio, autoSubtitles } = playbackPreferences(session);
+  const updatePlaybackPreferences = useUpdatePlaybackPreferences();
+  const setPreferDirectPlay = (enabled: boolean) =>
+    updatePlaybackPreferences.mutate({ preferDirectPlay: enabled });
+  const setPreferOriginalAudio = (enabled: boolean) =>
+    updatePlaybackPreferences.mutate({ preferOriginalAudio: enabled });
+  const setAutoSubtitles = (enabled: boolean) =>
+    updatePlaybackPreferences.mutate({ autoSubtitles: enabled });
   const [skipIntroAuto, setSkipIntroAutoState] = useState(readAutoSkipIntro);
   const setSkipIntroAuto = (enabled: boolean) => {
     writeAutoSkipIntro(enabled);
     setSkipIntroAutoState(enabled);
   };
   const onlineSkipTimes = metadataSettings?.onlineSkipTimes ?? false;
-  const [preferOriginalAudio, setPreferOriginalAudio] = useState(true);
-  const [autoSubtitles, setAutoSubtitles] = useState(true);
 
   const tmdbConfigured = metadataSettings?.tmdbConfigured ?? false;
   // Older servers don't say where the key comes from: a configured key was always the user's own.
@@ -796,8 +804,8 @@ export function SettingsPage() {
                         Prefer Direct Play whenever supported
                       </p>
                       <p className="mt-0.5 text-[12.5px] text-white/45">
-                        Stream original HEVC / Dolby Vision / Atmos bitstreams with 0% CPU
-                        transcoding.
+                        Play the file as it is when the browser can. Off, the web player asks
+                        the server to convert the video to H.264.
                       </p>
                     </div>
                     <ToggleSwitch
@@ -862,7 +870,8 @@ export function SettingsPage() {
                         Prefer original audio language
                       </p>
                       <p className="mt-0.5 text-[12.5px] text-white/45">
-                        Automatically select the original language track on every film and series.
+                        Start in the film&apos;s original language when the file has it. Off, start
+                        in your browser&apos;s language.
                       </p>
                     </div>
                     <ToggleSwitch
@@ -877,8 +886,8 @@ export function SettingsPage() {
                         Enable subtitles automatically
                       </p>
                       <p className="mt-0.5 text-[12.5px] text-white/45">
-                        Load matching SRT / WebVTT subtitles when audio differs from your UI
-                        language.
+                        Show subtitles in your browser&apos;s language when the sound is in
+                        another one. Off, only forced subtitles show.
                       </p>
                     </div>
                     <ToggleSwitch

@@ -12,6 +12,7 @@ import type {
   MediaItem,
   MediaType,
   MetadataSettings,
+  PlaybackPreferences,
   OnboardingPayload,
   PosterWall,
   QuickConnectDevice,
@@ -869,6 +870,14 @@ export const caramelApi = {
       }
       return { tmdbConfigured: saved.trim().length > 0 };
     }
+  },
+
+  /** Saves some of the signed-in account's playback preferences (CAR-313). */
+  async updatePlaybackPreferences(prefs: Partial<PlaybackPreferences>): Promise<SessionUser> {
+    return await fetchJson<SessionUser>('/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(prefs),
+    });
   },
 
   async setOnlineSkipTimes(enabled: boolean): Promise<MetadataSettings> {

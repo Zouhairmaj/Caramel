@@ -136,7 +136,7 @@ The app built into the server, on a computer and on a phone: home page, title pa
 | [Hardware found, in Settings](features/web-app/hardware-card.md) | Admins see the video chip, processor and memory Caramel found, whether it uses each, why a chip is not used and how to fix it, and can turn the chip on or off. | beta | tests | 0.5.0-beta.5 | web app, Mac, Windows, Linux, Docker, Synology |
 | [Title and episode menus: My List, collections, playlists, edit, share, delete](features/web-app/title-menu-actions.md) | Planned. Add a title to My List, a collection or a playlist, edit or fix its details, refresh them, share it or delete it, from the ••• menus of a title page and of an episode. | planned | none | — | web app |
 | [Trailer button](features/web-app/trailer-button.md) | Watch a film's or a series' trailer from its page, in a small window, in your metadata language when TMDB has one. | beta | tests | 0.5.0-beta.6 | web app |
-| [Playback preference switches](features/web-app/playback-preference-switches.md) | Broken: "Prefer Direct Play", "Prefer original audio" and "Enable subtitles automatically" in Settings can be switched but change nothing. | broken | none | 0.1.0-beta.3 | web app |
+| [Playback preference switches](features/web-app/playback-preference-switches.md) | Each account chooses how a film starts in the web app: original or own language, automatic subtitles, Direct Play or conversion. | beta | tests | 0.5.0-beta.8 | web app |
 
 ## TV & phone apps
 

@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use caramel_core::{
     CaramelError, CreditRole, HdrFormat, LibraryKind, MediaFile, MediaItem, MediaKind, MediaTrack,
-    PersonCredit, TrackKind, UserRole, WatchProgress,
+    PersonCredit, TrackKind, UserPreferences, UserRole, WatchProgress,
 };
 use caramel_db::{Database, hash_password, verify_password};
 
@@ -1444,6 +1444,47 @@ async fn media_seek_index_roundtrips_validates_freshness_and_cascades() {
     );
 }
 
+/// Every preference on (the default), Night Mode tracks set to `show`.
+fn night_mode(show: bool) -> UserPreferences {
+    UserPreferences {
+        show_night_mode_tracks: show,
+        ..UserPreferences::default()
+    }
+}
+
+#[tokio::test]
+async fn user_playback_preferences_default_on_and_round_trip() {
+    // CAR-313: Settings › Playback and Subtitles & Audio switches are kept per account.
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let user = db
+        .create_user("mama", "Mama", "secret-pass", UserRole::Member)
+        .await
+        .expect("create user");
+    assert_eq!(user.preferences(), UserPreferences::default());
+    assert!(user.prefer_direct_play && user.prefer_original_audio && user.auto_subtitles);
+
+    let chosen = UserPreferences {
+        show_night_mode_tracks: true,
+        prefer_direct_play: false,
+        prefer_original_audio: false,
+        auto_subtitles: false,
+    };
+    let updated = db
+        .update_user_preferences(user.id, chosen)
+        .await
+        .expect("update")
+        .expect("user exists");
+    assert_eq!(updated.preferences(), chosen);
+    let (session_user, _) = db
+        .get_user_session(user.id)
+        .await
+        .expect("session")
+        .expect("found");
+    assert_eq!(session_user.preferences(), chosen);
+    let listed = db.list_users().await.expect("list");
+    assert_eq!(listed[0].preferences(), chosen);
+}
+
 #[tokio::test]
 async fn user_night_mode_preference_defaults_true_and_round_trips() {
     let db = Database::connect_in_memory().await.expect("in-memory db");
@@ -1461,7 +1502,7 @@ async fn user_night_mode_preference_defaults_true_and_round_trips() {
     assert!(fetched.show_night_mode_tracks);
 
     let updated = db
-        .update_user_preferences(user.id, false)
+        .update_user_preferences(user.id, night_mode(false))
         .await
         .expect("disable night mode tracks")
         .expect("user exists");
@@ -1475,14 +1516,14 @@ async fn user_night_mode_preference_defaults_true_and_round_trips() {
     assert!(!session_user.show_night_mode_tracks);
 
     let re_enabled = db
-        .update_user_preferences(user.id, true)
+        .update_user_preferences(user.id, night_mode(true))
         .await
         .expect("re-enable night mode tracks")
         .expect("user exists");
     assert!(re_enabled.show_night_mode_tracks);
 
     assert!(
-        db.update_user_preferences(Uuid::new_v4(), false)
+        db.update_user_preferences(Uuid::new_v4(), night_mode(false))
             .await
             .expect("missing user")
             .is_none()
@@ -2000,7 +2041,7 @@ async fn a_signed_in_user_is_forgotten_as_soon_as_the_account_changes() {
     assert_eq!((first.id, epoch), (again.id, same_epoch));
     assert!(first.show_night_mode_tracks);
 
-    db.update_user_preferences(user.id, false)
+    db.update_user_preferences(user.id, night_mode(false))
         .await
         .expect("preferences");
     let (changed, _) = db
@@ -2161,4 +2202,54 @@ async fn first_admin_is_created_once_even_when_two_setups_race() {
     db.create_user("bob", "Bob", "secret-pass", UserRole::Member)
         .await
         .expect("create member");
+}
+
+#[tokio::test]
+async fn original_language_is_kept_and_missing_ones_are_listed() {
+    // CAR-313: the web player starts in a title's original language (from TMDB).
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("Movies", LibraryKind::Movies, "/media/movies")
+        .await
+        .expect("library");
+    let mut matched = sample_movie(library.id, "Parasite", 2019, "A family.");
+    matched.tmdb_id = Some(496_243);
+    let unmatched = sample_movie(library.id, "Home video", 2020, "Holidays.");
+    db.upsert_media_item(&matched).await.expect("matched");
+    db.upsert_media_item(&unmatched).await.expect("unmatched");
+
+    assert_eq!(db.get_original_language(matched.id).await.unwrap(), None);
+    // Only titles matched on TMDB can get one.
+    assert_eq!(
+        db.list_titles_without_original_language(library.id)
+            .await
+            .unwrap(),
+        vec![matched.id]
+    );
+
+    db.set_original_language(matched.id, Some("ko"))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_original_language(matched.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("ko")
+    );
+    assert!(
+        db.list_titles_without_original_language(library.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A rescan saves the item again: the language stays.
+    db.upsert_media_item(&matched).await.expect("rescan");
+    assert_eq!(
+        db.get_original_language(matched.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("ko")
+    );
 }
