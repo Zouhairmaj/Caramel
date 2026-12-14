@@ -37,6 +37,21 @@ fn sample_movie(library_id: Uuid, title: &str, year: i32, overview: &str) -> Med
     }
 }
 
+/// CAR-358: a small page cache and few connections, so the server stays small at rest.
+#[tokio::test]
+async fn file_database_keeps_its_caches_small() {
+    let dir = tempdir().expect("create temp dir");
+    let url = format!("sqlite://{}", dir.path().join("caramel.db").display());
+    let db = Database::connect(&url).await.expect("connect file db");
+
+    let cache_size: i64 = sqlx::query_scalar("PRAGMA cache_size;")
+        .fetch_one(db.pool())
+        .await
+        .expect("query cache_size");
+    assert_eq!(cache_size, -512, "512 KiB per connection");
+    assert_eq!(db.pool().options().get_max_connections(), 4);
+}
+
 #[tokio::test]
 async fn file_database_enables_wal_mode_and_foreign_keys() {
     let dir = tempdir().expect("create temp dir");
