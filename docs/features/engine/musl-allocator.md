@@ -5,7 +5,7 @@ audience: internal
 status: beta
 verified: tests
 since: 0.5.0-beta.8
-tickets: [CAR-342, CAR-355]
+tickets: [CAR-342, CAR-355, CAR-359]
 docs: 
 depends_on: []
 related: [no-needless-copies, segment-once]
@@ -68,7 +68,7 @@ With no wait (`CARAMEL_MEMORY_RETURN_MS=0`, the setting of a 2 GB machine) the p
 
 ## Limits
 
-Not measured on ZouNAS (ARM): the gain there is expected to be smaller, since reading a cold disk and converting audio take most of a piece's time on a DS223j. The binary grows by about 0.5 MB. jemalloc fixes its page size at build time: the arm64 build uses 64 KiB (`JEMALLOC_SYS_WITH_LG_PAGE=16` in `build-spk.yml`), so it starts on 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels, at a small memory cost; with the default 4 KiB it would abort at start on larger pages. On a 1 GB DS223j the extra HLS memory counts against the memory guard (CAR-224), which holds back background work when RAM runs low; to be read on ZouNAS after the next beta.
+Not measured on ZouNAS (ARM): the gain there is expected to be smaller, since reading a cold disk and converting audio take most of a piece's time on a DS223j. The binary grows by about 0.5 MB. jemalloc fixes its page size at build time (`JEMALLOC_SYS_WITH_LG_PAGE` in `build-spk.yml`). The ARM Synology package uses 4 KiB pages, those of Synology's ARM kernels (CAR-359): 64 KiB pages cost about 10 % more memory on the test server. The Linux arm64 download and the Docker arm64 image keep 64 KiB, so they start on 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels; a 4 KiB build aborts at start on larger pages, so the ARM package must be tried on ZouNAS before a release. On a 1 GB DS223j the extra HLS memory counts against the memory guard (CAR-224), which holds back background work when RAM runs low; to be read on ZouNAS after the next beta.
 
 ## Verified
 

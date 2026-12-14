@@ -83,13 +83,22 @@ jobs:
           # to build ('' = none). `zig_target`: what cargo-zigbuild compiles for.
           # `chip_target`: a second, glibc build put in the package beside the static one,
           # with the Intel video chip libraries ('' = none, CAR-317).
-          - name: SPK + Linux (armv8, static)
+          # jemalloc fixes its page size at build time (CAR-342). Synology's ARM kernels use
+          # 4 KiB pages: the package is built for them, which keeps about 10 % less memory
+          # (CAR-359). jemalloc built for 4 KiB pages stops at start-up on a 16K or 64K kernel.
+          - name: SPK (armv8, static)
             arch: armv8
+            linux: ""
+            target: aarch64-unknown-linux-musl
+            zig_target: aarch64-unknown-linux-musl
+            jemalloc_lg_page: "12"
+          # The Linux download and the Docker image run on any ARM kernel: 64 KiB pages run on
+          # 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels alike.
+          - name: Linux (arm64, static)
+            arch: ""
             linux: arm64
             target: aarch64-unknown-linux-musl
             zig_target: aarch64-unknown-linux-musl
-            # jemalloc fixes its page size at build time (CAR-342): 64 KiB pages run on
-            # 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels alike.
             jemalloc_lg_page: "16"
           - name: SPK (x86_64, static + video chip build)
             arch: x86_64
