@@ -334,7 +334,9 @@ impl SegmentJobs {
             if state.running.get(&index).is_some_and(|job| job.id == id) {
                 state.running.remove(&index);
             }
-            if taken && shared.is_ok() {
+            // Prepared: the window no longer needs it, whether a request took it or it waits
+            // in `ready`. Once it expires from there, nothing prepares it again (CAR-362).
+            if shared.is_ok() {
                 state.handed_over(index);
             }
             if let Ok(bytes) = &shared {
@@ -572,6 +574,29 @@ mod tests {
         assert!(lock(&jobs.state).is_ready(7));
         tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
         assert!(lock(&jobs.state).ready.is_empty());
+    }
+
+    /// A segment prepared ahead that nobody took is not prepared again after it expired:
+    /// the next segment finished elsewhere (a seek) must not restart the old window.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_prefetch_is_not_prepared_again() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        jobs.prefetch(7, 100, {
+            let runs = Arc::clone(&runs);
+            move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(vec![1; 8]) }
+            }
+        });
+        tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
+        assert!(lock(&jobs.state).ready.is_empty());
+        jobs.get(40, |_| async move { Ok(vec![2; 8]) })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 7 prepared once");
+        assert!(!lock(&jobs.state).is_ready(7));
     }
 
     #[tokio::test(start_paused = true)]
