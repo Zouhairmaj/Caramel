@@ -378,26 +378,56 @@ pub(crate) fn total_memory_bytes() -> Option<u64> {
     None
 }
 
-#[cfg(target_os = "linux")]
-fn caramel_memory_bytes() -> Option<u64> {
-    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-    Some(pages.saturating_mul(4096))
+/// Memory Caramel uses right now, in bytes, for the hardware card and Settings › Server
+/// (`CAR-365`, one function so both show the same figure). Linux: `VmRSS` of
+/// `/proc/self/status`, in kB whatever the page size (`statm` counts pages, and the ARM
+/// builds may run on 16K or 64K pages). macOS: the physical footprint, as Activity Monitor
+/// shows it. Windows: the working set.
+pub(crate) fn caramel_memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| vm_rss_bytes(&status))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        caramel_hwcodec::memory::process_memory_bytes()
+    }
 }
 
-#[cfg(target_os = "macos")]
-fn caramel_memory_bytes() -> Option<u64> {
-    let out = std::process::Command::new("/bin/ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .ok()?;
-    let kib: u64 = String::from_utf8(out.stdout).ok()?.trim().parse().ok()?;
-    Some(kib.saturating_mul(1024))
+/// `VmRSS` of a `/proc/<pid>/status` file, in bytes.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "read on Linux only, tested everywhere")
+)]
+fn vm_rss_bytes(status: &str) -> Option<u64> {
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kb.checked_mul(1024)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn caramel_memory_bytes() -> Option<u64> {
-    None
+#[cfg(test)]
+mod caramel_memory_tests {
+    use super::*;
+
+    #[test]
+    fn reads_vm_rss_in_kilobytes_whatever_the_page_size() {
+        let status = "Name:\tcaramel\nVmPeak:\t  90000 kB\nVmRSS:\t   51200 kB\nThreads:\t9\n";
+        assert_eq!(vm_rss_bytes(status), Some(51_200 * 1024));
+        assert_eq!(vm_rss_bytes("Name:\tcaramel\n"), None);
+    }
+
+    #[test]
+    fn this_server_reports_its_memory() {
+        if cfg!(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        )) {
+            assert!(caramel_memory_bytes().is_some_and(|b| b > 0));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
