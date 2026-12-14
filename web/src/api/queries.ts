@@ -1,4 +1,5 @@
 import {
+  type QueryClient,
   keepPreviousData,
   queryOptions,
   useMutation,
@@ -402,16 +403,28 @@ const PREFERENCE_FIELDS = {
   autoSubtitles: 'auto_subtitles',
 } as const satisfies Record<keyof PlaybackPreferences, keyof SessionUser>;
 
-/** Saves one playback switch; the switch moves at once and comes back if the save fails. */
-export function useUpdatePlaybackPreferences() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    networkMode: 'always',
-    mutationFn: (prefs: Partial<PlaybackPreferences>) =>
-      caramelApi.updatePlaybackPreferences(prefs),
-    onMutate: async (prefs) => {
+/** Saves of the Settings playback switches, counted to know when the last one ends. */
+const PLAYBACK_PREFERENCES_MUTATION_KEY = ['auth', 'session', 'preferences'] as const;
+
+/**
+ * Saves one playback switch; the switch moves at once. When the last save ends, the session is
+ * read again from the server, which keeps every switch it saved (CAR-353): a failed save then
+ * shows its switch back as it was without undoing another one saved meanwhile. A save that ends
+ * after another account signed in leaves that account's session alone.
+ */
+export function playbackPreferencesMutationOptions(
+  queryClient: QueryClient,
+  save: (prefs: Partial<PlaybackPreferences>) => Promise<SessionUser> = (prefs) =>
+    caramelApi.updatePlaybackPreferences(prefs),
+) {
+  const sessionUser = () => queryClient.getQueryData<SessionUser | null>(queryKeys.session);
+  return {
+    mutationKey: PLAYBACK_PREFERENCES_MUTATION_KEY,
+    networkMode: 'always' as const,
+    mutationFn: save,
+    onMutate: async (prefs: Partial<PlaybackPreferences>) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.session });
-      const before = queryClient.getQueryData<SessionUser | null>(queryKeys.session);
+      const before = sessionUser();
       if (before) {
         const next = { ...before };
         for (const key of Object.keys(prefs) as (keyof PlaybackPreferences)[]) {
@@ -419,13 +432,26 @@ export function useUpdatePlaybackPreferences() {
         }
         queryClient.setQueryData(queryKeys.session, next);
       }
-      return { before };
+      return { userId: before?.id };
     },
-    onError: (_err, _prefs, context) => {
-      if (context?.before) queryClient.setQueryData(queryKeys.session, context.before);
+    onSettled: async (
+      _user: SessionUser | undefined,
+      _error: unknown,
+      _prefs: Partial<PlaybackPreferences>,
+      context: { userId?: string } | undefined,
+    ) => {
+      if (sessionUser()?.id !== context?.userId) return;
+      // This save is still counted: another one is pending when the count is above 1.
+      if (queryClient.isMutating({ mutationKey: PLAYBACK_PREFERENCES_MUTATION_KEY }) > 1) return;
+      await queryClient.invalidateQueries({ queryKey: queryKeys.session });
     },
-    onSuccess: (user) => queryClient.setQueryData(queryKeys.session, user),
-  });
+  };
+}
+
+/** Saves one playback switch (see [`playbackPreferencesMutationOptions`]). */
+export function useUpdatePlaybackPreferences() {
+  const queryClient = useQueryClient();
+  return useMutation(playbackPreferencesMutationOptions(queryClient));
 }
 
 export function useUsers(enabled: boolean) {
