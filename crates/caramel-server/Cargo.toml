@@ -62,6 +62,12 @@ uuid.workspace = true
 tao = { version = "0.38.0", optional = true, default-features = false, features = ["rwh_06"] }
 tray-icon = { version = "0.28.0", optional = true, default-features = false }
 
+# Static musl builds (Synology .spk, Linux arm64, Docker arm64): jemalloc instead of musl's
+# allocator, which maps and unmaps every large buffer (CAR-342: HLS segments 3x faster).
+# Mac, Windows and glibc Linux keep their system allocator.
+[target.'cfg(target_env = "musl")'.dependencies]
+tikv-jemallocator = "0.8.0"
+
 # Windows tray panel (CAR-147): system webview (WebView2), nothing bundled.
 [target.'cfg(target_os = "windows")'.dependencies]
 wry = { version = "0.58.2", optional = true, default-features = false }

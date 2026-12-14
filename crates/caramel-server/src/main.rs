@@ -4,6 +4,13 @@
 // window. Its output then goes nowhere: it runs in the notification area and logs to a file.
 #![cfg_attr(caramel_windows_app, windows_subsystem = "windows")]
 
+// musl's allocator maps and unmaps each large buffer (HLS segments, read-ahead blocks) and
+// serialises threads on one lock: jemalloc makes HLS segments 3x faster and direct play 1.7x
+// on the static builds (CAR-342). Other targets keep their system allocator.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
