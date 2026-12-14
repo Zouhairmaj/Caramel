@@ -319,10 +319,14 @@ impl SegmentJobs {
                     state.ready.pop_front();
                 }
                 // Hand the memory back once nobody can use it, even if no request comes.
-                let jobs = self.clone();
+                // Weak: a session dropped from the cache frees its segments at once instead
+                // of 30 s later (CAR-341).
+                let state_ref = Arc::downgrade(&self.state);
                 tokio::spawn(async move {
                     tokio::time::sleep(READY_TTL).await;
-                    lock(&jobs.state).drop_stale(Instant::now());
+                    if let Some(state) = state_ref.upgrade() {
+                        lock(&state).drop_stale(Instant::now());
+                    }
                 });
                 // The next segment ahead of the player, if any.
                 self.advance(&mut state);
@@ -693,5 +697,27 @@ mod tests {
         assert!(matches!(err, CaramelError::NotFound(_)), "{err}");
         assert!(lock(&jobs.state).ready.is_empty());
         assert_eq!(jobs.running(), 0);
+    }
+
+    /// CAR-341: a session thrown out of the cache must hand its finished segments back at
+    /// once. The 30 s clean-up timer must not keep them alive on its own: with more players
+    /// than cached sessions, every request opened a new session and each one kept its last
+    /// segment for 30 s (7.6 GB for 8 players of a 12 Mbit/s film).
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_session_frees_its_finished_segments_at_once() {
+        let jobs = SegmentJobs::default();
+        let bytes = jobs
+            .get(3, |_control| async { Ok(vec![1; 1024]) })
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), 1024);
+        drop(bytes);
+        let state = Arc::downgrade(&jobs.state);
+        drop(jobs);
+        tokio::task::yield_now().await;
+        assert!(
+            state.upgrade().is_none(),
+            "nothing but the dropped session may hold its finished segments"
+        );
     }
 }

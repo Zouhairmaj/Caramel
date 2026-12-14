@@ -669,10 +669,14 @@ pub(crate) async fn resolve_or_open_session_with_file(
         .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
         .map_err(map_hls_error)?;
         let session = Arc::new(opened);
-        sessions
-            .lock()
-            .await
-            .insert(cache_key, Arc::clone(&session));
+        let sweep = {
+            let mut cache = sessions.lock().await;
+            cache.insert(cache_key, Arc::clone(&session));
+            cache.claim_sweep()
+        };
+        if sweep {
+            spawn_session_sweep(sessions);
+        }
         Ok(session)
     })
     .await
@@ -687,4 +691,20 @@ pub(crate) fn map_hls_error(err: CaramelError) -> ApiError {
         }
         other => ApiError::from(other),
     }
+}
+
+/// Drops idle sessions every minute while more than the usual few are kept, so players
+/// that all stopped do not leave theirs in memory (`CAR-341`).
+fn spawn_session_sweep(sessions: Arc<tokio::sync::Mutex<crate::state::HlsSessionCache>>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(crate::state::HLS_SESSION_ACTIVE_WINDOW).await;
+            let mut cache = sessions.lock().await;
+            cache.sweep();
+            if !cache.needs_sweep() {
+                cache.end_sweep();
+                break;
+            }
+        }
+    });
 }
