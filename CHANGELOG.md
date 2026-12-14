@@ -3,6 +3,22 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 7 — 2026-12-14 — Watch the trailer from a film or series page
+
+The seventh 0.5 beta: the trailer button on film and series pages now plays the trailer, and Dolby Vision direct play and fonts inside MKV files are read with less work.
+
+### New
+
+- The trailer button on a film or series page plays its trailer in a small window. Caramel finds it on TMDB, in the language of your metadata first, then in English. The button is hidden when there is no trailer or when TMDB is turned off. The video plays from YouTube's privacy-enhanced player, and only after you click. (#326)
+
+### Improved
+
+- Dolby Vision Profile 7 films in direct play and fonts stored inside MKV files are read with fewer disk reads and system calls. A font is now read on its own instead of with every font before it. The bytes sent do not change. (#328)
+
+### Good to know
+
+- Trailer files stored next to a film (`Movie-trailer.mkv`, `Trailers/`) are not used yet.
+
 ## 0.5.0 Beta 6 — 2026-12-13 — See the hardware Caramel uses, and an Active Streams page that tells the whole story
 
 The sixth 0.5 beta: Settings shows the video chip, processor and memory Caramel found and lets you turn the video chip on, Active Streams says exactly what a direct play stream gets, and a video chip that stops answering no longer freezes a film.
