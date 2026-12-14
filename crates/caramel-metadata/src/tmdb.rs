@@ -368,7 +368,8 @@ impl TmdbClient {
     }
 
     /// Other titles of a movie (`tv = false`) or a show (`tv = true`) in other countries
-    /// and languages (`/movie/{id}/alternative_titles`): one light request, for search.
+    /// and languages (`/movie/{id}/alternative_titles` or `/tv/{id}/alternative_titles`): one
+    /// light request, for search.
     pub async fn get_alt_titles(&self, tmdb_id: i64, tv: bool) -> CaramelResult<Vec<String>> {
         let kind = if tv { "tv" } else { "movie" };
         let url = format!(

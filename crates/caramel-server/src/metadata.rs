@@ -822,8 +822,9 @@ fn other_titles(item: &MediaItem, titles: &[String]) -> Vec<String> {
 }
 
 /// Asks TMDB once for the other titles of every movie and series of `library` matched
-/// before they were stored (one light request each), for search. Stops at the first TMDB
-/// failure (tried again next scan). Returns how many titles were looked up.
+/// before they were stored (one light request each), for search. A title TMDB no longer has
+/// gets none; any other TMDB failure stops the pass (tried again next scan). Returns how
+/// many titles were looked up.
 async fn backfill_alt_titles(
     db: &Database,
     resolver: &MetadataResolver,
@@ -852,6 +853,8 @@ async fn backfill_alt_titles(
             .await
         {
             Ok(titles) => titles,
+            // Gone from TMDB: an answer for good, not a failure to retry.
+            Err(CaramelError::NotFound(_)) => Vec::new(),
             Err(err) => {
                 warn!(
                     media_id = %item.id,
@@ -2664,18 +2667,22 @@ mod tests {
         let counter = std::sync::Arc::clone(&calls);
         let app = axum::Router::new().route(
             "/3/movie/{id}/alternative_titles",
-            axum::routing::get(move |AxumPath(_id): AxumPath<i64>| {
+            axum::routing::get(move |AxumPath(id): AxumPath<i64>| {
                 let counter = std::sync::Arc::clone(&counter);
                 async move {
                     counter.fetch_add(1, Ordering::SeqCst);
-                    axum::Json(serde_json::json!({
+                    // A title removed from TMDB: 404, answered for good.
+                    if id == 99 {
+                        return Err(axum::http::StatusCode::NOT_FOUND);
+                    }
+                    Ok(axum::Json(serde_json::json!({
                         "id": 1,
                         "titles": [
                             {"iso_3166_1": "US", "title": "Spirited Away", "type": ""},
                             {"iso_3166_1": "FR", "title": "Le Voyage de Chihiro", "type": ""},
                             {"iso_3166_1": "GB", "title": " ", "type": ""}
                         ]
-                    }))
+                    })))
                 }
             }),
         );
@@ -2731,8 +2738,17 @@ mod tests {
             updated_at: now,
         };
         db.upsert_media_item(&film).await.expect("film");
+        let removed = MediaItem {
+            id: Uuid::new_v4(),
+            title: "Removed".to_owned(),
+            sort_title: "Removed".to_owned(),
+            tmdb_id: Some(99),
+            ..film.clone()
+        };
+        db.upsert_media_item(&removed).await.expect("removed film");
 
-        assert_eq!(backfill_alt_titles(&db, &resolver, &library).await, 1);
+        // The 404 does not stop the pass: both titles are answered.
+        assert_eq!(backfill_alt_titles(&db, &resolver, &library).await, 2);
         let found = db
             .search_media_fts("spirited away", 10)
             .await
@@ -2741,7 +2757,7 @@ mod tests {
         assert_eq!(found[0].id, film.id);
         // Looked up once: the next scan asks nothing.
         assert_eq!(backfill_alt_titles(&db, &resolver, &library).await, 0);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
