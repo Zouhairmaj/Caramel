@@ -178,7 +178,8 @@ function ArchitecturePage() {
         <Step n={2} title="Repackaged (HLS)">
           The container or the sound is the problem. Caramel copies the video into small HLS segments without re-encoding it. Dolby Digital,
           DTS and TrueHD become Opus 5.1 when the browser can't play them. Dolby Vision Profile 7 becomes 8.1, and HDR10+ becomes Dolby Vision
-          8.1, when the player asks for it.
+          8.1, when the player asks for it. While the player downloads one segment, Caramel prepares the next one, and keeps a segment in
+          memory only until the player has it.
         </Step>
         <Step n={3} title="Converted">
           The player can't decode the video at all, like an MPEG-2 DVD in a browser, or HEVC on a TV app that says it has no HEVC. Caramel converts it to H.264 in Rust, up to 720p, or 480p on a NAS. On a Mac the video chip does the encoding, and films up to 1080p stay in 1080p. An HDR film comes out in SDR, with its colours kept.
