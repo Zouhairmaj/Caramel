@@ -38,6 +38,7 @@ truehd.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+dhat = "0.3.3"
 proptest.workspace = true
 http-body-util.workspace = true
 serde_json.workspace = true
