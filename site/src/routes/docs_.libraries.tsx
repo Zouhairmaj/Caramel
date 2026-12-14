@@ -24,6 +24,11 @@ const faq = [
       "Yes. Choose a language in Settings › Metadata › Language. Caramel asks TMDB again in that language in the background, and keeps English when TMDB has no translation. Your .nfo files are never changed.",
   },
   {
+    question: "Can I watch a film's trailer?",
+    answer:
+      "Yes. Film and series pages show a trailer button when TMDB knows a trailer for the title. It plays from YouTube in a small window, in your metadata language when there is one.",
+  },
+  {
     question: "Does Caramel use my .nfo files?",
     answer: "Yes. Local .nfo files (the Kodi, Jellyfin and Plex format) always win over TMDB.",
   },
@@ -39,6 +44,7 @@ const toc = [
   { id: "name-your-files", label: "Name your files" },
   { id: "subtitle-files", label: "Subtitle files" },
   { id: "language", label: "Language of titles" },
+  { id: "trailers", label: "Trailers" },
   { id: "your-own-details", label: "Your own details" },
   { id: "questions", label: "Questions" },
 ];
@@ -102,6 +108,14 @@ function LibrariesPage() {
         language under <B>Language</B>: English, French, Spanish, German, Italian, Portuguese (Brazil or Portugal), Dutch, Japanese or Arabic.
         The whole library is updated in the background, a title at a time. When TMDB has no translation for a title, Caramel keeps the English
         text. Titles from your .nfo files stay as you wrote them. The setting needs TMDB turned on.
+      </P>
+
+      <H2 id="trailers">Trailers</H2>
+      <P>
+        Film and series pages show a trailer button when TMDB lists a trailer for the title. It opens the trailer in a small window over the
+        page, in your metadata language when TMDB has one, else in English. The video plays from YouTube in your browser, so it needs Internet
+        access there; nothing is stored on your server. There is no button when TMDB is turned off, when the title is not found on TMDB, or when
+        no trailer is listed. Trailer files kept next to your films are not shown yet.
       </P>
 
       <H2 id="your-own-details">Your own details and artwork</H2>

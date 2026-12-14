@@ -624,31 +624,88 @@ pub fn list_embedded_fonts(path: &Path) -> CaramelResult<Vec<EmbeddedFont>> {
     if looks_like_mp4(path) {
         return Ok(Vec::new());
     }
-    let (fonts, _) = scan_embedded_fonts(path, None)?;
-    Ok(fonts)
+    Ok(font_layout(path)?.iter().map(|f| f.meta.clone()).collect())
 }
 
 /// Reads a single embedded font by its `index` (matching [`list_embedded_fonts`]).
+///
+/// Only that font is read from the file: where the valid fonts are is remembered from the
+/// listing (`font_layout`), so serving the fonts of a film one by one reads each once
+/// instead of reading every font before it again.
 pub fn read_embedded_font(path: &Path, index: usize) -> CaramelResult<Option<EmbeddedFontData>> {
     if looks_like_mp4(path) {
         return Ok(None);
     }
-    let (mut fonts, bytes) = scan_embedded_fonts(path, Some(index))?;
-    let Some(bytes) = bytes else {
+    let layout = font_layout(path)?;
+    let Some(located) = layout.get(index) else {
         return Ok(None);
     };
-    let Some(meta) = fonts.pop() else {
+    let mut reader = TrackedReader::with_capacity(64 * 1024, File::open(path)?);
+    let bytes = read_attachment_data(&mut reader, &located.attachment)?;
+    // The file changed under the same size and date: these are not the bytes that were checked.
+    if sniff_font_mime(&bytes) != Some(located.meta.mime_type.as_str()) {
         return Ok(None);
-    };
-    Ok(Some(EmbeddedFontData { meta, bytes }))
+    }
+    Ok(Some(EmbeddedFontData {
+        meta: located.meta.clone(),
+        bytes,
+    }))
 }
 
-/// Walks the font attachments in order. With `want = Some(i)`, stops at the `i`-th valid
-/// font and returns its bytes too; otherwise returns every font's metadata only.
-fn scan_embedded_fonts(
-    path: &Path,
-    want: Option<usize>,
-) -> CaramelResult<(Vec<EmbeddedFont>, Option<Vec<u8>>)> {
+/// One valid embedded font and where its bytes are in the file.
+#[derive(Debug)]
+struct LocatedFont {
+    meta: EmbeddedFont,
+    attachment: MkvAttachment,
+}
+
+/// The file a font layout was read from: a changed size or date reads it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FontLayoutKey {
+    path: std::path::PathBuf,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// Files whose font layout is remembered. A layout is a few hundred bytes per font.
+const FONT_LAYOUTS_KEPT: usize = 8;
+
+type FontLayout = std::sync::Arc<Vec<LocatedFont>>;
+
+static FONT_LAYOUTS: std::sync::Mutex<std::collections::VecDeque<(FontLayoutKey, FontLayout)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// The valid fonts of the file at `path`, in listing order, read once per file version and
+/// remembered for the [`FONT_LAYOUTS_KEPT`] files asked for last.
+fn font_layout(path: &Path) -> CaramelResult<FontLayout> {
+    let metadata = std::fs::metadata(path)?;
+    let key = FontLayoutKey {
+        path: path.to_path_buf(),
+        size: metadata.len(),
+        modified: metadata.modified().ok(),
+    };
+    let lock = || {
+        FONT_LAYOUTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some((_, layout)) = lock().iter().find(|(k, _)| *k == key) {
+        return Ok(std::sync::Arc::clone(layout));
+    }
+    // Read outside the lock: fonts can weigh hundreds of MiB and other films must not wait.
+    let layout: FontLayout = std::sync::Arc::new(scan_embedded_fonts(path)?);
+    let mut kept = lock();
+    kept.retain(|(k, _)| k.path != key.path);
+    if kept.len() >= FONT_LAYOUTS_KEPT {
+        kept.pop_front();
+    }
+    kept.push_back((key, std::sync::Arc::clone(&layout)));
+    Ok(layout)
+}
+
+/// Walks the font attachments in order and keeps the valid ones. Fonts are read and
+/// validated one at a time, so peak memory is the largest font, not the sum of all of them.
+fn scan_embedded_fonts(path: &Path) -> CaramelResult<Vec<LocatedFont>> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     let mut reader = TrackedReader::with_capacity(64 * 1024, file);
@@ -687,15 +744,12 @@ fn scan_embedded_fonts(
             }
             FontKind::Woff => None,
         };
-        fonts.push(font_meta(index, &att, mime_type, face_info));
-        if want == Some(index) {
-            return Ok((fonts, Some(data)));
-        }
+        fonts.push(LocatedFont {
+            meta: font_meta(index, &att, mime_type, face_info),
+            attachment: att,
+        });
     }
-    if want.is_some() {
-        return Ok((Vec::new(), None));
-    }
-    Ok((fonts, None))
+    Ok(fonts)
 }
 
 type FaceInfo = (Option<String>, Option<String>, Option<u16>, Option<bool>);

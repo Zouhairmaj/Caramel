@@ -160,6 +160,10 @@ pub fn build_router(state: AppState) -> Router {
             "/media/{id}/segments",
             get(routes::media::get_media_segments),
         )
+        .route(
+            "/media/{id}/trailer",
+            get(routes::trailer::get_media_trailer),
+        )
         .route("/progress/{id}", post(routes::media::update_progress))
         .route("/home", get(routes::media::home))
         .route("/home/featured", get(routes::media::home_featured))

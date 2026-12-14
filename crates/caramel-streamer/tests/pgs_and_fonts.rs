@@ -494,3 +494,119 @@ fn extracts_raw_ass_script_from_mkv() {
     assert!(script.contains("[Events]"));
     assert!(script.contains("Dialogue: 0,0:00:01.25,0:00:03.75,Default,,0,0,0,,{\\an8}Bonjour!"));
 }
+
+/// A Matroska file whose attachments are `fonts` (name, payload), in that order.
+fn mkv_with_attachments(fonts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    for (name, data) in fonts {
+        let mut file = Vec::new();
+        file.extend_from_slice(&elem(ID_FILE_NAME, name.as_bytes()));
+        file.extend_from_slice(&elem(ID_FILE_MIME_TYPE, b"font/ttf"));
+        file.extend_from_slice(&elem(ID_FILE_DATA, data));
+        payload.extend_from_slice(&elem(ID_ATTACHED_FILE, &file));
+    }
+    let mut segment = elem(ID_INFO, &elem_uint(ID_TIMESTAMP_SCALE, 1_000_000));
+    segment.extend_from_slice(&elem(ID_ATTACHMENTS, &payload));
+    segment.extend_from_slice(&elem(ID_CLUSTER, &elem_uint(ID_CLUSTER_TIMESTAMP, 0)));
+    let ebml = elem(ID_EBML, &elem(ID_DOC_TYPE, b"matroska"));
+    [&ebml[..], &elem(ID_SEGMENT, &segment)[..]].concat()
+}
+
+#[test]
+fn each_font_is_served_by_its_listing_index_whatever_is_asked_first() {
+    let dir = tempdir().unwrap();
+    let regular = build_minimal_ttf("Caramel Sans", "Regular");
+    let bold = build_minimal_ttf("Caramel Sans", "Bold");
+    let italic = build_minimal_ttf("Caramel Serif", "Italic");
+    let path = dir.path().join("three_fonts.mkv");
+    fs::write(
+        &path,
+        mkv_with_attachments(&[
+            ("a.ttf", &regular),
+            ("broken.ttf", b"not-a-valid-ttf"),
+            ("b.ttf", &bold),
+            ("c.ttf", &italic),
+        ]),
+    )
+    .unwrap();
+
+    // The last font first, before any listing: the broken one does not count.
+    let last = read_embedded_font(&path, 2).unwrap().unwrap();
+    assert_eq!(last.bytes, italic);
+    assert_eq!(last.meta.filename, "c.ttf");
+    assert_eq!(last.meta.index, 2);
+
+    let listed = list_embedded_fonts(&path).unwrap();
+    let names: Vec<&str> = listed.iter().map(|f| f.filename.as_str()).collect();
+    assert_eq!(names, ["a.ttf", "b.ttf", "c.ttf"]);
+    for (font, bytes) in listed.iter().zip([&regular, &bold, &italic]) {
+        let served = read_embedded_font(&path, font.index).unwrap().unwrap();
+        assert_eq!(&served.bytes, bytes);
+        assert_eq!(&served.meta, font);
+    }
+    assert!(read_embedded_font(&path, 3).unwrap().is_none());
+}
+
+#[test]
+fn a_file_replaced_at_the_same_path_serves_its_own_fonts() {
+    let dir = tempdir().unwrap();
+    let regular = build_minimal_ttf("Caramel Sans", "Regular");
+    let bold = build_minimal_ttf("Caramel Sans Display", "Bold");
+    let path = dir.path().join("replaced.mkv");
+    fs::write(&path, mkv_with_attachments(&[("a.ttf", &regular)])).unwrap();
+    assert_eq!(list_embedded_fonts(&path).unwrap().len(), 1);
+    assert_eq!(
+        read_embedded_font(&path, 0).unwrap().unwrap().bytes,
+        regular
+    );
+
+    // Another film under the same name (another size): nothing of the first one is served.
+    fs::write(
+        &path,
+        mkv_with_attachments(&[
+            ("broken.ttf", b"nope"),
+            ("b.ttf", &bold),
+            ("a.ttf", &regular),
+        ]),
+    )
+    .unwrap();
+    let listed = list_embedded_fonts(&path).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].filename, "b.ttf");
+    assert_eq!(read_embedded_font(&path, 0).unwrap().unwrap().bytes, bold);
+    assert_eq!(
+        read_embedded_font(&path, 1).unwrap().unwrap().bytes,
+        regular
+    );
+}
+
+#[test]
+fn a_font_request_reads_that_font_only() {
+    let dir = tempdir().unwrap();
+    let regular = build_minimal_ttf("Caramel Sans", "Regular");
+    let bold = build_minimal_ttf("Caramel Sans", "Bold");
+    let path = dir.path().join("two_fonts.mkv");
+    let mut bytes = mkv_with_attachments(&[("a.ttf", &regular), ("b.ttf", &bold)]);
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(list_embedded_fonts(&path).unwrap().len(), 2);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+
+    // The first font is damaged on disk, size and date kept. Before, serving the second
+    // font read and checked the first one again, and so found one font only.
+    let at = bytes
+        .windows(regular.len())
+        .position(|w| w == regular.as_slice())
+        .unwrap();
+    bytes[at..at + regular.len()].fill(0);
+    fs::write(&path, &bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+
+    assert_eq!(read_embedded_font(&path, 1).unwrap().unwrap().bytes, bold);
+    // The damaged bytes themselves are not served as a font.
+    assert!(read_embedded_font(&path, 0).unwrap().is_none());
+}
