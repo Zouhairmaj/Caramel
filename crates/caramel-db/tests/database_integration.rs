@@ -1821,6 +1821,9 @@ const TABLES_WITHOUT_CHANGE_COUNTER: &[&str] = &[
     "media_seek_index",
     "media_segments_cache",
     "media_items_fts_map",
+    // BlurHashes (CAR-343): kept in memory by the server and read when each Jellyfin item
+    // is built, never part of a cached list.
+    "artwork_blurhashes",
     "catalog_state",
     "_sqlx_migrations",
 ];
