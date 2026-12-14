@@ -137,11 +137,12 @@ async fn fixture() -> Fixture {
 
     let artwork_dir = data_dir.path().join("cache").join("artwork");
     fs::create_dir_all(&artwork_dir).unwrap();
-    fs::write(artwork_dir.join("dune_poster.webp"), b"RIFF0000WEBPVP8 ").unwrap();
+    // A photograph cached today (JPEG) and one an older version cached (WebP).
+    fs::write(artwork_dir.join("dune_poster.jpg"), b"\xFF\xD8\xFF0000").unwrap();
     fs::write(artwork_dir.join("show_poster.webp"), b"RIFF1111WEBPVP8 ").unwrap();
 
     let mut movie = item(movies.id, None, MediaKind::Movie, "Dune Part Two");
-    movie.poster_path = Some("/api/v1/artwork/dune_poster.webp".to_owned());
+    movie.poster_path = Some("/api/v1/artwork/dune_poster.jpg".to_owned());
     db.upsert_media_item(&movie).await.unwrap();
     let movie_file = add_file(&db, &library_dir.path().join("movies"), &movie, "Dune.mkv").await;
 
@@ -557,8 +558,9 @@ async fn browse_libraries_and_shows() {
             .unwrap()
             .contains("immutable")
     );
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "image/jpeg");
     let body = res.into_body().collect().await.unwrap().to_bytes();
-    assert!(body.starts_with(b"RIFF0000"));
+    assert!(body.starts_with(b"\xFF\xD8\xFF0000"));
     // Without the current tag the image must be revalidated.
     let res = fx
         .app

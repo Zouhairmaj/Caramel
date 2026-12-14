@@ -652,8 +652,8 @@ async fn person_photos_are_fetched_once_then_served_from_disk() {
 
     let (status, headers, body) = get(filename.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["content-type"], "image/webp");
-    assert_eq!(&body[..4], b"RIFF", "a WebP picture");
+    assert_eq!(headers["content-type"], "image/jpeg");
+    assert_eq!(&body[..3], [0xFF, 0xD8, 0xFF], "a JPEG picture");
     let decoded = image::load_from_memory(&body).expect("decodes");
     assert!(decoded.width() <= 320, "resized for the 120 px circles");
     assert!(lib.data_dir.join("cache/artwork").join(&filename).is_file());
@@ -671,6 +671,95 @@ async fn person_photos_are_fetched_once_then_served_from_disk() {
     let (status, _, _) = get(stranger).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(fake.count("/t/p/h632/stranger.jpg"), 0);
+}
+
+#[tokio::test]
+async fn a_person_photo_cached_as_webp_is_converted_without_asking_tmdb() {
+    let fake = start_fake_tmdb(false).await;
+    let lib = library_with_titles().await;
+    enrich_library_metadata(&lib.db, &lib.library, &lib.data_dir).await;
+    let (app, token) = server(&lib).await;
+
+    // What an older version left in the cache: the photo as lossless WebP.
+    let artwork_dir = lib.data_dir.join("cache/artwork");
+    let filename = person_photo_filename("/mcconaughey.jpg").expect("photo filename");
+    let legacy = artwork_dir.join(filename.replace(".jpg", ".webp"));
+    let mut webp = std::io::Cursor::new(Vec::new());
+    let photo = image::RgbImage::from_pixel(64, 96, image::Rgb([200, 120, 40]));
+    image::DynamicImage::ImageRgb8(photo)
+        .write_to(&mut webp, image::ImageFormat::WebP)
+        .expect("legacy WebP photo");
+    std::fs::create_dir_all(&artwork_dir).expect("artwork dir");
+    std::fs::write(&legacy, webp.into_inner()).expect("write legacy photo");
+    // Even with TMDB turned off: the picture is already here.
+    set_tmdb_enabled(&lib.data_dir, false).expect("turn TMDB off");
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/artwork/{filename}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/jpeg");
+    let body = res.into_body().collect().await.expect("body").to_bytes();
+    let decoded = image::load_from_memory(&body).expect("decodes");
+    assert_eq!((decoded.width(), decoded.height()), (64, 96));
+    assert!(artwork_dir.join(&filename).is_file());
+    assert!(!legacy.exists(), "the WebP it came from is removed");
+    assert_eq!(fake.count("/t/p/h632/mcconaughey.jpg"), 0);
+}
+
+#[tokio::test]
+async fn an_address_from_before_jpeg_answers_with_the_jpeg() {
+    let _fake = start_fake_tmdb(false).await;
+    let lib = library_with_titles().await;
+    let (app, token) = server(&lib).await;
+    let get = |name: &str| {
+        let app = app.clone();
+        let uri = format!("/api/v1/artwork/{name}");
+        let token = token.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+        }
+    };
+
+    // After the conversion, the cache only holds the JPEG of this poster.
+    let artwork_dir = lib.data_dir.join("cache/artwork");
+    std::fs::create_dir_all(&artwork_dir).expect("artwork dir");
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    let poster = image::RgbImage::from_pixel(60, 90, image::Rgb([200, 120, 40]));
+    image::DynamicImage::ImageRgb8(poster)
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .expect("JPEG poster");
+    let jpeg = jpeg.into_inner();
+    std::fs::write(artwork_dir.join("abc_poster.jpg"), &jpeg).expect("write poster");
+
+    // The address a browser or an app kept from the older version still shows the poster.
+    let res = get("abc_poster.webp").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/jpeg");
+    let body = res.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(body.as_ref(), jpeg.as_slice());
+
+    // Nothing to fall back on: still not found, for a photograph and for a logo.
+    assert_eq!(
+        get("abc_backdrop.webp").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(get("abc_logo.webp").await.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

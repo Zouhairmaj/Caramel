@@ -217,7 +217,7 @@ Work the server does on its own: scanning folders, fetching details and artwork,
 | --- | --- | --- | --- | --- | --- |
 | [Images processed in the background](features/background-jobs/background-images.md) | Resizing posters and reading .nfo files never slows the interface or a film. | stable | tests | 0.2.0-beta.3 | server |
 | [Library scanner and file watcher](features/background-jobs/library-scanner.md) | Walks library folders in batches, recognises films and episodes from names, and rescans when a folder changes. | stable | tests | 0.1.0-beta.1 | server |
-| [Details and artwork fetching](features/background-jobs/metadata-enrichment.md) | Reads .nfo files and local images, asks TMDB for the rest, and stores resized WebP artwork on the server. | stable | tests | 0.1.0-beta.2 | server |
+| [Details and artwork fetching](features/background-jobs/metadata-enrichment.md) | Reads .nfo files and local images, asks TMDB for the rest, and stores resized, compressed artwork on the server. | stable | tests | 0.1.0-beta.2 | server |
 | [Intro and credits detection](features/background-jobs/intro-detection.md) | Finds intro, recap, credits and preview times from chapter names, and from TheIntroDB when an admin allows it. | stable | tests | 0.2.0-beta.8 | server |
 | [Disk pre-wake](features/background-jobs/disk-prewake.md) | Wakes a sleeping NAS disk with a 4 KB read as soon as a title page opens, not while browsing. | stable | tests | 0.2.0-beta.7 | server |
 | [Poster wall of the first launch](features/background-jobs/poster-wall-showcase.md) | Prepares the wall of posters shown behind the first-launch steps. | stable | tests | 0.3.0-beta.3 | server |

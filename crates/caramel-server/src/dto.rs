@@ -283,7 +283,7 @@ pub struct CastMemberDto {
     pub is_director_or_creator: bool,
     pub initials: String,
     pub tone: &'static str,
-    /// Cached photo URL (`/api/v1/artwork/person_….webp`), fetched from TMDB on first view.
+    /// Cached photo URL (`/api/v1/artwork/person_….jpg`), fetched from TMDB on first view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub photo_url: Option<String>,
 }

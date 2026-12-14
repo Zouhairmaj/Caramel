@@ -48,7 +48,7 @@ const CRATES: { name: string; text: string }[] = [
     text: "Walks the folders in parallel, skips files whose size and date have not changed, reads file names, watches for new files.",
   },
   { name: "caramel-probe", text: "Reads MKV and MP4 headers in Rust: codecs, HDR, Dolby Vision, Atmos, tracks. No ffprobe." },
-  { name: "caramel-metadata", text: ".nfo files first, then local posters, then TMDB. Resizes images and keeps them as WebP." },
+  { name: "caramel-metadata", text: ".nfo files first, then local posters, then TMDB. Resizes images and keeps them as light JPEG files (logos as WebP)." },
   { name: "caramel-db", text: "SQLite in WAL mode with full-text search. Migrations run by themselves at start. Passwords hashed with Argon2id." },
   { name: "caramel-core", text: "Shared types and settings: port, data folder, database path, and the guard that holds background work back." },
   { name: "caramel-macos-menu", text: "The native Mac menu, written in Swift. Empty on other systems." },
@@ -118,7 +118,7 @@ function Diagram() {
           </p>
           <ul className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <Box dark title="Scanner + probe" text="Walks your folders and reads MKV and MP4 headers itself." />
-            <Box dark title="Metadata" text=".nfo files, local artwork, then TMDB. Images cached as WebP." />
+            <Box dark title="Metadata" text=".nfo files, local artwork, then TMDB. Images resized and cached." />
             <Box dark title="Streamer" text="Direct Play, HLS remux, Opus audio, Dolby Vision rewrite, subtitles." />
             <Box dark title="Database" text="SQLite with full-text search, in one file." />
           </ul>

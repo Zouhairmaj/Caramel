@@ -1230,7 +1230,7 @@ async fn image_impl(
         if let Some(found) = image_path(&item, &image_type) {
             current_tag = Some(format!(
                 "{}-{}",
-                found.trim_end_matches(".webp"),
+                crate::metadata::artwork_stem(&found),
                 item.updated_at.timestamp_micros()
             ));
             filename = Some(found);
@@ -1282,7 +1282,10 @@ async fn image_impl(
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(crate::metadata::artwork_content_type(&filename)),
+    );
     // The artwork file keeps its name when refreshed: only a URL carrying the current
     // tag is tied to this exact image and may be cached for long.
     headers.insert(header::CACHE_CONTROL, cache_control);

@@ -104,7 +104,7 @@ flowchart TD
         Stream["Streaming engine (Direct Play · Rust remux · DV P7→8.1 · FFmpeg GPU)"]
         Scan["Native scanner (MKV/MP4 headers · notify · name parser)"]
         Meta["Metadata & subtitles (TMDB · .nfo · OpenSubtitles hash · Whisper)"]
-        DB[("SQLite WAL + FTS5 + WebP cache")]
+        DB[("SQLite WAL + FTS5 + artwork cache")]
     end
 
     Tray -->|"Opens the local UI"| Web
@@ -126,7 +126,7 @@ project-root/
 │   ├── db/              # SQLite (sqlx, WAL mode), migrations, FTS5 search
 │   ├── probe/           # Native MKV / MP4 binary parser (zero ffprobe)
 │   ├── scanner/         # Disk walk (jwalk), watcher (notify), Films/Series parsing
-│   ├── metadata/        # TMDB, AniList, OMDb, Fanart.tv, .nfo reading, WebP cache
+│   ├── metadata/        # TMDB, AniList, OMDb, Fanart.tv, .nfo reading, artwork cache
 │   ├── subtitles/       # MKV extraction, OpenSubtitles/SubDL by hash, WebVTT conversion
 │   ├── streamer/        # Direct Play (HTTP Range), MKV→fMP4/HLS remux, DV P7→8.1, GPU FFmpeg
 │   ├── jellyfin-compat/ # Jellyfin API-compatible endpoints (Infuse / Apple TV / Android TV)
@@ -141,7 +141,7 @@ project-root/
 ### Metadata sources
 - **Priority 1 (offline):** existing local files (`.nfo`, `poster.jpg`, `fanart.jpg`).
 - **Priority 2 (online):** **TMDB** (films, series, posters, backdrops, cast, collections), completed in v0.2/v0.3 by **AniList** (anime), **Fanart.tv** (transparent logos) and **OMDb** (IMDb/Rotten Tomatoes ratings).
-- **Local optimization:** images downloaded **only once** and converted locally to light **WebP**.
+- **Local optimization:** images downloaded **only once** and converted locally to light **JPEG** (title logos stay lossless **WebP**).
 
 ### Shared community cache *(optional & anonymous)*
 - A small open-source proxy service (JSON only, **never images**, to keep costs near zero):
@@ -184,7 +184,7 @@ A single Rust core built automatically through GitHub Actions (`cargo-dist`):
 - **Forgiving scanner** for imperfect file names + an **"Unmatched files"** tab to match in 1 click (zero phantom films).
 - Smart file name parsing (films, series `S01E02`, anime, editions, automatic multi-version).
 - **TMDB**, **AniList** (anime), **Fanart.tv** (logos), **OMDb** (ratings) enrichment + local files read first (`.nfo`, `poster.jpg`).
-- Local image cache automatically converted to light **WebP** + an **anonymous shared metadata cache** option.
+- Local image cache automatically converted to light **JPEG** (logos: **WebP**) + an **anonymous shared metadata cache** option.
 - Embedded **SQLite** database (WAL mode) + instant **FTS5 search (< 5 ms)** + **smart collections & playlists** (dynamic rules, chronological order across films/series).
 
 ### B. Video, audio & HDR engine
