@@ -4,7 +4,8 @@ import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
 // Checked against the scanner (title/year/season/episode parsing, multi-episode
-// files, year from the folder), external subtitles (CAR-96, CAR-210) and .nfo.
+// files, year from the folder), external subtitles (CAR-96, CAR-210), .nfo and search
+// (CAR-348: typos, sequel numbers, connectors, joined words, years).
 
 const PATH = "/docs/libraries";
 const page = docPage(PATH);
@@ -45,6 +46,7 @@ const toc = [
   { id: "subtitle-files", label: "Subtitle files" },
   { id: "language", label: "Language of titles" },
   { id: "trailers", label: "Trailers" },
+  { id: "search", label: "Search" },
   { id: "your-own-details", label: "Your own details" },
   { id: "questions", label: "Questions" },
 ];
@@ -116,6 +118,26 @@ function LibrariesPage() {
         page, in your metadata language when TMDB has one, else in English. The video plays from YouTube in your browser, so it needs Internet
         access there; nothing is stored on your server. There is no button when TMDB is turned off, when the title is not found on TMDB, or when
         no trailer is listed. Trailer files kept next to your films are not shown yet.
+      </P>
+
+      <H2 id="search">Search</H2>
+      <P>
+        The search button finds films and series by title, original title, description or tagline, across every library. A word in
+        the title counts more than the same word in a description. It forgives what people usually get wrong when typing:
+      </P>
+      <CodeBlock
+        label="Examples of searches"
+        lines={[
+          "dnue             → Dune",
+          "rocky 2          → Rocky II",
+          "fast and furious → Fast & Furious",
+          "spiderman        → Spider-Man",
+          "dune 2021        → the 2021 Dune",
+        ]}
+      />
+      <P>
+        A typo is corrected only when the words as typed find nothing, and not in the first two letters, except two swapped letters.
+        Infuse and the Jellyfin apps use the same search. Names of actors and genres are not searched yet.
       </P>
 
       <H2 id="your-own-details">Your own details and artwork</H2>

@@ -1263,6 +1263,11 @@ async fn series_page_describes_its_episode_files() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
+    // The web search lists films and series only: typing "season" must not list every
+    // season of every series (CAR-348).
+    let seasons = get_json(&app, "/api/v1/search?q=season", &token).await;
+    assert_eq!(seasons, json!([]), "seasons found by the web search");
+
     let found = get_json(&app, "/api/v1/search?q=Dragon", &token).await;
     let series = found
         .as_array()

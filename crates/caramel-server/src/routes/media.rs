@@ -30,6 +30,17 @@ use super::hero;
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 2_000;
 
+/// Every kind of item, for `/media?q=` without a kind.
+const ALL_KINDS: &[MediaKind] = &[
+    MediaKind::Movie,
+    MediaKind::Series,
+    MediaKind::Season,
+    MediaKind::Episode,
+];
+
+/// What the web search box lists.
+const SEARCH_KINDS: &[MediaKind] = &[MediaKind::Movie, MediaKind::Series];
+
 fn resolve_list_limit(requested: Option<u32>) -> u32 {
     requested.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)
 }
@@ -125,11 +136,13 @@ pub async fn list_media(
     }
 
     let items = if let Some(q) = search {
-        let mut found = state.db.search_media_fts(q, limit).await?;
-        if let Some(kind) = kind_filter {
-            found.retain(|item| item.kind == kind);
-        }
-        found
+        // The kind filter applies before the limit, so a page of seasons cannot hide the
+        // films asked for.
+        let kinds = kind_filter.map_or_else(|| ALL_KINDS.to_vec(), |kind| vec![kind]);
+        state
+            .db
+            .search_media_fts_filtered(q, &kinds, None, 0, Some(limit))
+            .await?
     } else {
         state.db.list_media_items(kind_filter, limit).await?
     };
@@ -469,7 +482,8 @@ pub async fn get_media_detail(
     }))
 }
 
-/// `GET /api/v1/search?q=...` — Instant FTS5 search across titles, original titles, taglines, and overviews.
+/// `GET /api/v1/search?q=...` — Instant FTS5 search of films and series across titles, original titles,
+/// taglines, and overviews, with typos and years understood (see `caramel_db::search`).
 pub async fn search_media(
     State(state): State<AppState>,
     OptionalAuthUser(user): OptionalAuthUser,
@@ -481,7 +495,12 @@ pub async fn search_media(
         return Ok(Json(Vec::new()));
     }
 
-    let items = state.db.search_media_fts(q, limit).await?;
+    // Films and series only: a season card ("Season 1") or an episode card means nothing
+    // on its own in the search box, and seasons matched every search for "season".
+    let items = state
+        .db
+        .search_media_fts_filtered(q, SEARCH_KINDS, None, 0, Some(limit))
+        .await?;
     let show_night_mode_tracks = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let user_id = user.map(|u| u.id);
     let out = hydrate_summaries(
