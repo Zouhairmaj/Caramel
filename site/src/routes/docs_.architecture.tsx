@@ -55,7 +55,7 @@ const CRATES: { name: string; text: string }[] = [
   },
   { name: "caramel-probe", text: "Reads MKV and MP4 headers in Rust: codecs, HDR, Dolby Vision, Atmos, tracks. No ffprobe." },
   { name: "caramel-metadata", text: ".nfo files first, then local posters, then TMDB. Resizes images and keeps them as light JPEG files (logos as WebP)." },
-  { name: "caramel-db", text: "SQLite in WAL mode with full-text search. Migrations run by themselves at start. Passwords hashed with Argon2id." },
+  { name: "caramel-db", text: "SQLite in WAL mode with full-text search, at most 4 connections with a 512 KB cache each, to stay small at rest. Migrations run by themselves at start. Passwords hashed with Argon2id." },
   { name: "caramel-core", text: "Shared types and settings: port, data folder, database path, and the guard that holds background work back." },
   { name: "caramel-macos-menu", text: "The native Mac menu, written in Swift. Empty on other systems." },
 ];

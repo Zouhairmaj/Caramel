@@ -40,6 +40,16 @@ pub struct Database {
     sessions: Arc<repo::SessionCache>,
 }
 
+/// Open connections at most (CAR-358). Each keeps its own page cache and prepared
+/// statements: 8 held about 20 MB at rest after the lists of 2 000 films. 4 serve the same
+/// lists in the same time (WAL: readers do not wait for each other) and keep 50 MB at rest
+/// instead of 71.
+pub const MAX_CONNECTIONS: u32 = 4;
+
+/// SQLite page cache per connection: 512 KiB instead of SQLite's 2 MiB (CAR-358). Measured
+/// with 2 000 films: the scan, the lists, the home page and 400 film pages took the same time.
+pub const PAGE_CACHE_SIZE: &str = "-512";
+
 impl Database {
     /// Connect to a SQLite database at `url`, configure WAL/foreign keys/busy timeout,
     /// and run all embedded migrations automatically.
@@ -54,7 +64,9 @@ impl Database {
             // Sorts and `IN (...)` lists stay in memory instead of temporary files on a slow disk.
             .pragma("temp_store", "MEMORY")
             // After a checkpoint the WAL file shrinks back instead of keeping its largest size.
-            .pragma("journal_size_limit", "67108864");
+            .pragma("journal_size_limit", "67108864")
+            // Page cache per connection, in KiB when negative (SQLite's default: 2 MiB).
+            .pragma("cache_size", PAGE_CACHE_SIZE);
 
         let pool_options = if url.contains(":memory:") {
             SqlitePoolOptions::new()
@@ -62,7 +74,7 @@ impl Database {
                 .idle_timeout(None)
                 .max_lifetime(None)
         } else {
-            SqlitePoolOptions::new().max_connections(8)
+            SqlitePoolOptions::new().max_connections(MAX_CONNECTIONS)
         };
 
         let pool = pool_options
