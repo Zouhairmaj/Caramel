@@ -368,7 +368,12 @@ pub(crate) fn total_memory_bytes() -> Option<u64> {
     sysctl("hw.memsize")?.parse().ok()
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+pub(crate) fn total_memory_bytes() -> Option<u64> {
+    caramel_hwcodec::memory::total_memory_bytes()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub(crate) fn total_memory_bytes() -> Option<u64> {
     None
 }

@@ -27,6 +27,7 @@ use std::time::Duration;
 mod annexb;
 #[cfg(target_os = "windows")]
 mod mediafoundation;
+pub mod memory;
 #[cfg(caramel_pc_gpu)]
 mod nvenc;
 #[cfg(any(target_os = "windows", test))]
