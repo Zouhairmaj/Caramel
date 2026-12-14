@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-127 features (81 for users, 46 inside the app): 105 stable, 18 beta, 1 broken, 3 planned; verified on a device 3, by tests 115, not checked 9. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
+129 features (83 for users, 46 inside the app): 105 stable, 21 beta, 3 planned; verified on a device 3, by tests 118, not checked 8. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -137,6 +137,7 @@ The app built into the server, on a computer and on a phone: home page, title pa
 | [Title and episode menus: My List, collections, playlists, edit, share, delete](features/web-app/title-menu-actions.md) | Planned. Add a title to My List, a collection or a playlist, edit or fix its details, refresh them, share it or delete it, from the ••• menus of a title page and of an episode. | planned | none | — | web app |
 | [Trailer button](features/web-app/trailer-button.md) | Watch a film's or a series' trailer from its page, in a small window, in your metadata language when TMDB has one. | beta | tests | 0.5.0-beta.6 | web app |
 | [Playback preference switches](features/web-app/playback-preference-switches.md) | Each account chooses how a film starts in the web app: original or own language, automatic subtitles, Direct Play or conversion. | beta | tests | 0.5.0-beta.8 | web app |
+| [caramel.local address on the home network](features/web-app/caramel-local.md) | On the home network, open Caramel at `http://caramel.local:<port>` instead of the server's IP address. | beta | tests | 0.5.0-beta.8 | web app, Mac, Windows, Linux, Synology |
 
 ## TV & phone apps
 

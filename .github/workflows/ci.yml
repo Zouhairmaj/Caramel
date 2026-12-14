@@ -183,8 +183,15 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install ffmpeg (for caramel-probe differential tests)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      # nextest runs each test in its own process, in parallel across all test binaries
+      # (CAR-345): 92 s instead of 121 s for the suite on 4 cores. It does not run doctests.
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-nextest@0.9.152
       - name: Test
-        run: cargo test --workspace
+        run: cargo nextest run --workspace --no-fail-fast
+      - name: Doctests
+        run: cargo test --workspace --doc
 
   # The same clippy and tests on macOS and Windows (GitHub-hosted runners are free for a
   # public repository). On macOS this also builds the Swift menu (caramel-macos-menu).
@@ -215,9 +222,14 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Normally 10-12 min with the build. A test that hangs (a video chip that never answers, CAR-323)
       # fails here instead of holding the job for an hour.
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-nextest@0.9.152
       - name: Test
         timeout-minutes: 30
-        run: cargo test --workspace --no-fail-fast
+        run: cargo nextest run --workspace --no-fail-fast
+      - name: Doctests
+        run: cargo test --workspace --doc
       # Media Foundation is missing on the "N" editions of Windows: a caramel.exe that imports
       # mfplat.dll would not start there. The video chip backend loads it at run time instead
       # (crates/caramel-hwcodec/src/mediafoundation.rs, CAR-318); this keeps it that way.

@@ -239,6 +239,8 @@ async fn bootstrap_server(
         server_id,
         server_name: caramel_server::jellyfin::SERVER_NAME.to_owned(),
     });
+    // Browsers on the home network open http://caramel.local:<port> (CAR-110).
+    caramel_server::mdns::spawn(local_addr);
 
     info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -273,6 +275,8 @@ async fn serve_until_shutdown(
     )
     .with_graceful_shutdown(async move {
         shutdown_signal(external_shutdown).await;
+        // Other devices forget caramel.local now, not when their cache runs out.
+        caramel_server::mdns::stop();
         let _ = asked_tx.send(());
     });
     // A graceful shutdown waits for every open connection, and a film being streamed (or an

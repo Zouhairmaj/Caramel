@@ -29,6 +29,8 @@ cargo test --workspace
 (cd web && pnpm install && pnpm typecheck && pnpm test)
 ```
 
+The CI runs the Rust tests with [cargo-nextest](https://nexte.st) (`cargo nextest run --workspace`, then `cargo test --workspace --doc`). Plain `cargo test --workspace` runs the same tests, only slower.
+
 The web UI is embedded in the binary. Without a `web/dist` build, a placeholder page is embedded, which is enough for the Rust tests.
 
 ## What a pull request needs

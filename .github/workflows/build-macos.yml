@@ -132,14 +132,19 @@ jobs:
           rustc --version
           cargo --version
 
+      # Dependency list inside the binary for vulnerability scanners (CAR-345). On the
+      # self-hosted Mac it lands in $CARGO_HOME/bin, inside the build folder deleted at the end.
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-auditable@0.7.8
       - name: Build arm64 and x86_64 binaries
         env:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
           # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
         run: |
-          cargo build --release --locked -p caramel-server --features tray --target aarch64-apple-darwin
-          cargo build --release --locked -p caramel-server --features tray --target x86_64-apple-darwin
+          cargo auditable build --release --locked -p caramel-server --features tray --target aarch64-apple-darwin
+          cargo auditable build --release --locked -p caramel-server --features tray --target x86_64-apple-darwin
 
       - name: Merge into a universal binary
         run: |
