@@ -40,6 +40,9 @@ pub const MAX_THUMBNAIL_WIDTH: u32 = 640;
 const DEFAULT_JPEG_QUALITY: u8 = 80;
 /// Maximum number of thumbnails kept warm in the in-memory LRU cache (~2–3 MiB max RAM).
 pub const TRICKPLAY_CACHE_CAPACITY: usize = 128;
+/// The cached thumbnails together stay under this (`CAR-344`, chosen by Zouhair on
+/// 2026-12-14): 128 thumbnails at 640 px wide would otherwise reach about 7 MiB.
+pub const TRICKPLAY_CACHE_BYTES: usize = 5 * 1024 * 1024;
 
 /// Output image format for extracted thumbnails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -116,12 +119,21 @@ pub struct TrickplayCacheKey {
 
 /// Bounded in-memory LRU cache of extracted scrubbing thumbnails.
 ///
-/// Keeps at most [`TRICKPLAY_CACHE_CAPACITY`] thumbnails (~2–3 MiB total RAM) so repeated
-/// scrubbing is instant (< 1 ms) without ever writing gigabytes of trickplay JPEGs to disk.
+/// Keeps at most [`TRICKPLAY_CACHE_CAPACITY`] thumbnails and [`TRICKPLAY_CACHE_BYTES`] bytes
+/// (~2–3 MiB at the default width) so repeated scrubbing is instant (< 1 ms) without ever
+/// writing gigabytes of trickplay JPEGs to disk.
 #[derive(Debug)]
 pub struct TrickplayCache {
     capacity: usize,
+    max_bytes: usize,
+    /// Bytes held by the entries, counted as they come and go.
+    bytes: usize,
     entries: VecDeque<(TrickplayCacheKey, Arc<ExtractedThumbnail>)>,
+}
+
+/// Bytes one cached thumbnail holds.
+fn thumbnail_bytes(thumbnail: &ExtractedThumbnail) -> usize {
+    size_of::<ExtractedThumbnail>() + thumbnail.bytes.capacity()
 }
 
 impl Default for TrickplayCache {
@@ -134,10 +146,24 @@ impl TrickplayCache {
     /// Creates an empty LRU cache bounded to `capacity` entries (at least 1).
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
+        Self::with_limits(capacity, TRICKPLAY_CACHE_BYTES)
+    }
+
+    /// Creates an empty LRU cache bounded to `capacity` entries (at least 1) and `max_bytes`.
+    #[must_use]
+    pub fn with_limits(capacity: usize, max_bytes: usize) -> Self {
         let cap = capacity.max(1);
         Self {
             capacity: cap,
+            max_bytes,
+            bytes: 0,
             entries: VecDeque::with_capacity(cap),
+        }
+    }
+
+    fn pop_oldest(&mut self) {
+        if let Some((_, thumbnail)) = self.entries.pop_front() {
+            self.bytes = self.bytes.saturating_sub(thumbnail_bytes(&thumbnail));
         }
     }
 
@@ -151,12 +177,24 @@ impl TrickplayCache {
     }
 
     /// Inserts or refreshes a thumbnail, evicting the least-recently-used entry when full.
+    /// A thumbnail bigger than the whole byte budget is not kept.
     pub fn insert(&mut self, key: TrickplayCacheKey, thumbnail: Arc<ExtractedThumbnail>) {
-        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
-            self.entries.remove(pos);
-        } else if self.entries.len() >= self.capacity {
-            self.entries.pop_front();
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key)
+            && let Some((_, old)) = self.entries.remove(pos)
+        {
+            self.bytes = self.bytes.saturating_sub(thumbnail_bytes(&old));
         }
+        let size = thumbnail_bytes(&thumbnail);
+        if size > self.max_bytes {
+            return;
+        }
+        while self.entries.len() >= self.capacity || self.bytes + size > self.max_bytes {
+            if self.entries.is_empty() {
+                break;
+            }
+            self.pop_oldest();
+        }
+        self.bytes += size;
         self.entries.push_back((key, thumbnail));
     }
 
@@ -1056,6 +1094,42 @@ mod tests {
         // Already at or below 2× the target width: untouched.
         let same = decimate_yuv(frame, 4);
         assert_eq!((same.width, same.height), (8, 4));
+    }
+
+    #[test]
+    fn trickplay_cache_keeps_to_its_byte_budget() {
+        let jpeg = |len: usize, ts: u64| {
+            Arc::new(ExtractedThumbnail {
+                bytes: vec![0; len],
+                content_type: "image/jpeg",
+                width: 640,
+                height: 360,
+                keyframe_ts_ms: ts,
+            })
+        };
+        let key = |ts: u64| TrickplayCacheKey {
+            media_id: Uuid::nil(),
+            modified_secs: 1_700_000_000,
+            bucket_ts_sec: ts,
+            width: 640,
+        };
+        let budget = 3 * (1_000 + size_of::<ExtractedThumbnail>());
+        let mut cache = TrickplayCache::with_limits(128, budget);
+        for ts in 0..10 {
+            cache.insert(key(ts), jpeg(1_000, ts));
+        }
+        assert_eq!(cache.len(), 3, "the budget holds three");
+        assert!(cache.get(&key(9)).is_some(), "the newest stay");
+        assert!(cache.get(&key(6)).is_none(), "the oldest went");
+        cache.insert(key(99), jpeg(budget, 99));
+        assert!(
+            cache.get(&key(99)).is_none(),
+            "bigger than the budget: not kept"
+        );
+        assert_eq!(cache.len(), 3, "and nothing was dropped for it");
+        // Replacing an entry gives its bytes back.
+        cache.insert(key(9), jpeg(1_000, 9));
+        assert_eq!(cache.len(), 3);
     }
 
     #[test]

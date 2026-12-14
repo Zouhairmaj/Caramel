@@ -52,6 +52,11 @@ const MAX_EVENTS: usize = 2_000;
 /// Streams followed at once; past this the oldest is forgotten.
 const MAX_STREAMS: usize = 64;
 
+/// Graph points and journal lines of every stream together stay under this (`CAR-344`,
+/// chosen by Zouhair on 2026-12-14); each stream gets an equal share and drops its oldest
+/// history first. Without it, 64 streams of 12 hours could hold about 64 MiB.
+const HISTORY_BYTES: usize = 5 * 1024 * 1024;
+
 /// Window over which the bitrate is measured.
 const BITRATE_WINDOW: Duration = Duration::from_secs(20);
 
@@ -537,6 +542,13 @@ pub struct StreamSample {
     pub segment: Option<u32>,
 }
 
+/// Bytes one journal line holds: the line itself and its texts.
+fn event_bytes(event: &StreamEvent) -> usize {
+    size_of::<StreamEvent>()
+        + event.text.capacity()
+        + event.detail.as_ref().map_or(0, String::capacity)
+}
+
 struct Stream {
     id: Uuid,
     user_id: Uuid,
@@ -566,6 +578,8 @@ struct Stream {
     /// `(time, total bytes)` points for the bitrate.
     byte_marks: VecDeque<(Instant, u64)>,
     events: VecDeque<StreamEvent>,
+    /// Bytes held by `events`, counted as lines come and go.
+    event_bytes: usize,
     samples: VecDeque<StreamSample>,
     last_sample: Option<Instant>,
     low_buffer: bool,
@@ -605,6 +619,7 @@ impl Stream {
             bytes: Arc::new(AtomicU64::new(0)),
             byte_marks: VecDeque::new(),
             events: VecDeque::new(),
+            event_bytes: 0,
             samples: VecDeque::new(),
             last_sample: None,
             low_buffer: false,
@@ -615,14 +630,45 @@ impl Stream {
 
     fn log(&mut self, level: EventLevel, text: impl Into<String>, detail: Option<String>) {
         if self.events.len() >= MAX_EVENTS {
-            self.events.pop_front();
+            self.drop_oldest_event();
         }
-        self.events.push_back(StreamEvent {
+        let event = StreamEvent {
             at: Utc::now(),
             level,
             text: text.into(),
             detail,
-        });
+        };
+        self.event_bytes += event_bytes(&event);
+        self.events.push_back(event);
+    }
+
+    fn drop_oldest_event(&mut self) {
+        if let Some(event) = self.events.pop_front() {
+            self.event_bytes = self.event_bytes.saturating_sub(event_bytes(&event));
+        }
+    }
+
+    /// Bytes held by the graph points and the journal.
+    fn history_bytes(&self) -> usize {
+        self.samples.len() * size_of::<StreamSample>() + self.event_bytes
+    }
+
+    /// Drops the oldest graph points and journal lines, whichever is older, until the
+    /// history holds at most `budget` bytes.
+    fn trim_history(&mut self, budget: usize) {
+        while self.history_bytes() > budget {
+            let sample_first = match (self.samples.front(), self.events.front()) {
+                (Some(sample), Some(event)) => sample.at <= event.at,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => return,
+            };
+            if sample_first {
+                self.samples.pop_front();
+            } else {
+                self.drop_oldest_event();
+            }
+        }
     }
 
     /// Position now: the last report plus the time since, unless paused.
@@ -873,6 +919,10 @@ impl ActiveStreams {
             .streams
             .retain(|s| now.saturating_duration_since(s.last_seen) < STREAM_IDLE);
         inner.blocked.retain(|b| b.until > now);
+        let share = HISTORY_BYTES / inner.streams.len().max(1);
+        for stream in &mut inner.streams {
+            stream.trim_history(share);
+        }
     }
 
     /// Hands a noted response to the stream it belongs to.
@@ -1731,6 +1781,72 @@ mod tests {
         let (_, samples) = streams.samples(id).unwrap_or_else(|| panic!("stream"));
         // t=0, t=6, t=12 (t=2 is too close); `samples()` itself may add one more.
         assert!((3..=4).contains(&samples.len()), "{}", samples.len());
+    }
+
+    #[test]
+    fn the_history_keeps_to_its_byte_share_dropping_the_oldest_first() {
+        let mut stream = Stream::new(
+            Uuid::new_v4(),
+            "nora".to_owned(),
+            Uuid::new_v4(),
+            lan(),
+            ClientHints::default(),
+            Instant::now(),
+        );
+        let start = Utc::now() - chrono::Duration::hours(1);
+        for i in 0..1_000 {
+            stream.samples.push_back(StreamSample {
+                at: start + chrono::Duration::seconds(i),
+                position_secs: None,
+                buffer_ahead_secs: None,
+                preparation_speed: None,
+                bitrate_mbps: 0.0,
+                segment: None,
+            });
+        }
+        stream.log(EventLevel::Info, "a line written after every point", None);
+        let full = stream.history_bytes();
+        let budget = full / 2;
+        stream.trim_history(budget);
+        assert!(stream.history_bytes() <= budget);
+        assert_eq!(stream.events.len(), 1, "the newest line stays");
+        assert!(
+            stream.samples.front().is_some_and(|s| s.at > start),
+            "the oldest points went first"
+        );
+        stream.trim_history(0);
+        assert_eq!(
+            (
+                stream.samples.len(),
+                stream.events.len(),
+                stream.history_bytes()
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn every_stream_gets_an_equal_share_of_the_history_budget() {
+        let streams = ActiveStreams::default();
+        let item = Uuid::new_v4();
+        let t0 = Instant::now();
+        for _ in 0..4 {
+            play(&streams, Uuid::new_v4(), item, t0);
+        }
+        {
+            let mut inner = streams.lock();
+            for stream in &mut inner.streams {
+                // 2 000 lines of 1 kB: about 2 MiB per stream, 8 MiB for the four.
+                for _ in 0..MAX_EVENTS {
+                    stream.log(EventLevel::Info, "x".repeat(1_000), None);
+                }
+            }
+        }
+        let _ = streams.snapshot();
+        let inner = streams.lock();
+        assert_eq!(inner.streams.len(), 4);
+        let total: usize = inner.streams.iter().map(Stream::history_bytes).sum();
+        assert!(total <= HISTORY_BYTES, "{total}");
     }
 
     #[test]
