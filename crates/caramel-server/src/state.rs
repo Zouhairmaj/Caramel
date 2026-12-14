@@ -20,7 +20,7 @@ use crate::skip_segments::SkipSegmentsCoordinator;
 const HLS_SESSION_CACHE_CAPACITY: usize = 4;
 /// A session asked for in this window is in use (a player between two segments, or paused
 /// for a moment): it is never dropped for a newer one (`CAR-341`).
-const HLS_SESSION_ACTIVE_WINDOW: Duration = Duration::from_secs(60);
+pub const HLS_SESSION_ACTIVE_WINDOW: Duration = Duration::from_secs(60);
 /// Sessions kept at most, in use or not: a bound for a crowd of players.
 const HLS_SESSION_CACHE_MAX: usize = 32;
 /// Maximum number of concurrent pure-Rust keyframe decodes for scrubbing thumbnails (`CAR-71`),
@@ -107,19 +107,22 @@ pub type HlsSessionCache = SessionCache<HlsSession>;
 /// The LRU cache behind [`HlsSessionCache`], generic so its rules can be tested without
 /// opening a film.
 ///
-/// Beyond [`HLS_SESSION_CACHE_CAPACITY`] it drops only sessions idle for
-/// [`HLS_SESSION_ACTIVE_WINDOW`]. Before `CAR-341` it dropped the oldest one whatever its
+/// Beyond 4 sessions it drops only sessions idle for 60 s, at each insertion and at each
+/// [`SessionCache::sweep`], which the HLS route runs while more than 4 are kept. Before `CAR-341` it dropped the oldest one whatever its
 /// use: with a fifth player, every segment request opened its session again, prepared two
 /// segments ahead for nothing, and the memory climbed by gigabytes.
 pub struct SessionCache<T> {
     /// Least recently used first, with the time each one was last asked for.
     entries: VecDeque<(HlsSessionKey, Arc<T>, Instant)>,
+    /// A sweep loop is running (see [`SessionCache::claim_sweep`]).
+    sweeping: bool,
 }
 
 impl<T> Default for SessionCache<T> {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
+            sweeping: false,
         }
     }
 }
@@ -147,7 +150,38 @@ impl<T> SessionCache<T> {
             self.entries.remove(pos);
         }
         self.entries.push_back((key, session, now));
-        while self.entries.len() > HLS_SESSION_CACHE_CAPACITY {
+        self.sweep_at(now);
+    }
+
+    /// Drops the sessions idle for [`HLS_SESSION_ACTIVE_WINDOW`] beyond the 4 kept idle, so
+    /// players that all stopped do not leave their sessions behind until the next one.
+    pub fn sweep(&mut self) {
+        self.sweep_at(Instant::now());
+    }
+
+    /// More sessions than the idle ones kept: a later [`SessionCache::sweep`] may drop some.
+    #[must_use]
+    pub fn needs_sweep(&self) -> bool {
+        self.entries.len() > HLS_SESSION_CACHE_CAPACITY
+    }
+
+    /// True when the caller should start the sweep loop: more sessions than the idle ones
+    /// kept, and no loop running yet. The loop calls [`SessionCache::end_sweep`] when done.
+    pub fn claim_sweep(&mut self) -> bool {
+        if self.sweeping || !self.needs_sweep() {
+            return false;
+        }
+        self.sweeping = true;
+        true
+    }
+
+    /// The sweep loop stopped: the next insertion beyond the capacity may start one.
+    pub fn end_sweep(&mut self) {
+        self.sweeping = false;
+    }
+
+    fn sweep_at(&mut self, now: Instant) {
+        while self.needs_sweep() {
             let idle = self.entries.iter().position(|(_, _, used)| {
                 now.checked_duration_since(*used).unwrap_or_default() >= HLS_SESSION_ACTIVE_WINDOW
             });
@@ -404,5 +438,36 @@ mod session_cache_tests {
         assert_eq!(cache.len(), HLS_SESSION_CACHE_MAX);
         assert!(cache.get_at(&key(39), now).is_some());
         assert!(cache.get_at(&key(0), now).is_none());
+    }
+
+    /// Players that all stopped: the idle sessions go without waiting for a new one.
+    #[test]
+    fn a_sweep_drops_idle_sessions_without_a_new_insertion() {
+        let mut cache = SessionCache::<u32>::default();
+        let start = Instant::now();
+        for n in 0..8_u32 {
+            cache.insert_at(key(n.into()), Arc::new(n), start);
+        }
+        assert!(cache.needs_sweep(), "8 sessions, 4 idle ones allowed");
+        cache.sweep_at(start + Duration::from_secs(1));
+        assert_eq!(cache.len(), 8, "all still in use");
+        cache.sweep_at(start + HLS_SESSION_ACTIVE_WINDOW);
+        assert_eq!(cache.len(), HLS_SESSION_CACHE_CAPACITY);
+        assert!(!cache.needs_sweep());
+    }
+
+    #[test]
+    fn one_sweep_loop_at_a_time() {
+        let mut cache = SessionCache::<u32>::default();
+        let now = Instant::now();
+        for n in 0..4_u32 {
+            cache.insert_at(key(n.into()), Arc::new(n), now);
+        }
+        assert!(!cache.claim_sweep(), "4 sessions need no sweep");
+        cache.insert_at(key(4), Arc::new(4), now);
+        assert!(cache.claim_sweep());
+        assert!(!cache.claim_sweep(), "already running");
+        cache.end_sweep();
+        assert!(cache.claim_sweep());
     }
 }
