@@ -48,6 +48,16 @@ pub trait FrameTransform: Send + Sync {
     ) -> CaramelResult<Vec<u8>> {
         Ok(config)
     }
+
+    /// The transform to use for the pictures of one media segment, when it must remember
+    /// something from one picture to the next (a scene change, for instance).
+    ///
+    /// Each segment build asks for its own, so two segments prepared at the same time, or the
+    /// same segment prepared twice, never read each other's memory. `None` (the default) for a
+    /// transform that treats every picture on its own: `self` is then used directly.
+    fn for_segment(&self) -> Option<Box<dyn FrameTransform + '_>> {
+        None
+    }
 }
 
 /// Default no-op [`FrameTransform`] that passes frames and codec configs through unchanged.
@@ -381,6 +391,10 @@ pub fn build_media_segment(
             bucket.push(frame);
         }
     }
+
+    // A transform that remembers the previous picture gets a memory of its own for this build.
+    let per_segment = transform.for_segment();
+    let transform = per_segment.as_deref().unwrap_or(transform);
 
     // Prepare per-track sample timing & transformed payloads.
     struct PreparedTrack {

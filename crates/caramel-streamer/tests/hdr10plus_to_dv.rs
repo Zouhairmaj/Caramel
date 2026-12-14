@@ -359,3 +359,48 @@ fn plain_hdr10_film_is_not_converted() {
         assert!(side_data(frame, "Dolby Vision Metadata").is_none());
     }
 }
+
+/// A player that gives up on a segment asks for it again, and two segments are often prepared
+/// at once: whatever was prepared before or beside it, a segment comes out the same.
+#[test]
+fn a_segment_is_the_same_whatever_was_prepared_before_it() {
+    let dir = tempdir().unwrap();
+    let mkv = build_fixture(dir.path(), true);
+    let options = HlsOptions {
+        hdr10plus_to_dv81: true,
+        target_segment_duration_secs: 1.0,
+        ..HlsOptions::default()
+    };
+
+    // Reference: each segment prepared alone, by a session that prepared nothing else.
+    let alone = |index: u32| {
+        HlsSession::open_with_options(&mkv, options)
+            .unwrap()
+            .generate_media_segment(index)
+            .unwrap()
+    };
+    let session = HlsSession::open_with_options(&mkv, options).unwrap();
+    assert!(session.segments().len() >= 2, "the test needs two segments");
+    let first = alone(0);
+    let second = alone(1);
+
+    // Asked twice in a row: the second answer must not lose the scene start of its first picture.
+    // (`assert!` and not `assert_eq!`: a failure would print two whole segments.)
+    assert!(session.generate_media_segment(0).unwrap() == first);
+    assert!(
+        session.generate_media_segment(0).unwrap() == first,
+        "segment 0 changed when asked again"
+    );
+    assert!(session.generate_media_segment(1).unwrap() == second);
+
+    // Prepared at the same time, many times over.
+    for round in 0..20 {
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| session.generate_media_segment(0).unwrap());
+            let b = scope.spawn(|| session.generate_media_segment(1).unwrap());
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert!(a == first, "segment 0 changed in round {round}");
+        assert!(b == second, "segment 1 changed in round {round}");
+    }
+}

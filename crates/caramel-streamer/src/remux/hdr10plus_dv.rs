@@ -322,21 +322,53 @@ fn dolby_vision_level(width: u16, height: u16, frames_per_second: f64) -> u8 {
         .map_or(13, |(level, _, _)| *level)
 }
 
-/// Statistics of the previous picture of a segment, to detect scene changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LastFrame {
-    segment_index: u32,
-    frame: Option<Hdr10PlusFrame>,
-}
-
 /// On-the-fly HDR10+ → Dolby Vision Profile 8.1 [`FrameTransform`].
+///
+/// A scene starts where the HDR10+ statistics change. That needs the previous picture, which
+/// only means something inside one segment build: [`FrameTransform::for_segment`] hands each
+/// build its own memory. Called directly, without it, every picture is flagged as a scene start.
 pub struct Hdr10PlusToDvTransform {
     nal_length_size: usize,
     /// Profile 8.1 RPU with everything but the per-picture Level 1 block filled in.
     template: DoviRpu,
     /// Level 1 used for a picture without HDR10+ SEI: the whole mastering range.
     fallback_level1: ExtMetadataBlockLevel1,
-    last: Mutex<Option<LastFrame>>,
+}
+
+/// [`Hdr10PlusToDvTransform`] for the pictures of one segment build, in decode order.
+struct SegmentScenes<'a> {
+    transform: &'a Hdr10PlusToDvTransform,
+    /// HDR10+ statistics of the previous video picture of this build; `None` before the first.
+    previous: Mutex<Option<Option<Hdr10PlusFrame>>>,
+}
+
+impl SegmentScenes<'_> {
+    /// Whether this picture starts a scene: first picture of the build, or statistics that
+    /// differ from the previous picture's.
+    fn is_scene_cut(&self, frame: Option<Hdr10PlusFrame>) -> bool {
+        let mut previous = self
+            .previous
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cut = *previous != Some(frame);
+        *previous = Some(frame);
+        cut
+    }
+}
+
+impl FrameTransform for SegmentScenes<'_> {
+    fn transform_frame(&self, ctx: &FrameContext, payload: Vec<u8>) -> CaramelResult<Vec<u8>> {
+        self.transform
+            .convert(ctx, payload, |frame| self.is_scene_cut(frame))
+    }
+
+    fn transform_codec_config(
+        &self,
+        track_kind: TrackKind,
+        config: Vec<u8>,
+    ) -> CaramelResult<Vec<u8>> {
+        self.transform.transform_codec_config(track_kind, config)
+    }
 }
 
 impl std::fmt::Debug for Hdr10PlusToDvTransform {
@@ -374,24 +406,7 @@ impl Hdr10PlusToDvTransform {
             nal_length_size: parse_hvcc_nal_length_size(hvcc).unwrap_or(DEFAULT_NAL_LENGTH_SIZE),
             template,
             fallback_level1: fallback.level1(),
-            last: Mutex::new(None),
         })
-    }
-
-    /// Whether this picture starts a scene: first picture seen of a segment, or statistics
-    /// that differ from the previous picture's.
-    fn is_scene_cut(&self, segment_index: u32, frame: Option<Hdr10PlusFrame>) -> bool {
-        let current = LastFrame {
-            segment_index,
-            frame,
-        };
-        let mut last = self
-            .last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cut = *last != Some(current);
-        *last = Some(current);
-        cut
     }
 
     fn rpu_nalu(&self, level1: ExtMetadataBlockLevel1, scene_cut: bool) -> CaramelResult<Vec<u8>> {
@@ -409,8 +424,15 @@ impl Hdr10PlusToDvTransform {
     }
 }
 
-impl FrameTransform for Hdr10PlusToDvTransform {
-    fn transform_frame(&self, ctx: &FrameContext, mut payload: Vec<u8>) -> CaramelResult<Vec<u8>> {
+impl Hdr10PlusToDvTransform {
+    /// Appends the Dolby Vision RPU to one video picture; `scene_cut` says, from the picture's
+    /// HDR10+ statistics, whether it starts a scene.
+    fn convert(
+        &self,
+        ctx: &FrameContext,
+        mut payload: Vec<u8>,
+        scene_cut: impl FnOnce(Option<Hdr10PlusFrame>) -> bool,
+    ) -> CaramelResult<Vec<u8>> {
         if ctx.track_kind != TrackKind::Video {
             return Ok(payload);
         }
@@ -425,8 +447,7 @@ impl FrameTransform for Hdr10PlusToDvTransform {
         let level1 = sei
             .hdr10plus
             .map_or_else(|| self.fallback_level1.clone(), |f| f.level1());
-        let scene_cut = self.is_scene_cut(ctx.segment_index, sei.hdr10plus);
-        let nalu = self.rpu_nalu(level1, scene_cut)?;
+        let nalu = self.rpu_nalu(level1, scene_cut(sei.hdr10plus))?;
 
         // The RPU is the last NAL unit of the access unit; everything before is untouched.
         // Exactly the room needed: the sample stays in memory until its segment is written.
@@ -434,6 +455,20 @@ impl FrameTransform for Hdr10PlusToDvTransform {
         write_nal_length(&mut payload, nalu.len(), self.nal_length_size)?;
         payload.extend_from_slice(&nalu);
         Ok(payload)
+    }
+}
+
+impl FrameTransform for Hdr10PlusToDvTransform {
+    fn transform_frame(&self, ctx: &FrameContext, payload: Vec<u8>) -> CaramelResult<Vec<u8>> {
+        // No previous picture to compare with: a scene start is the safe answer for a player.
+        self.convert(ctx, payload, |_| true)
+    }
+
+    fn for_segment(&self) -> Option<Box<dyn FrameTransform + '_>> {
+        Some(Box::new(SegmentScenes {
+            transform: self,
+            previous: Mutex::new(None),
+        }))
     }
 }
 
@@ -679,15 +714,59 @@ mod tests {
             Hdr10PlusToDvTransform::new(&hvcc(), Hdr10StaticMetadata::default()).unwrap();
         let scene_a = frame([5000, 8000, 3000], 1200, 7500);
         let scene_b = frame([900, 800, 700], 300, 850);
-        let refresh = |segment: u32, f: &Vec<u8>| {
-            let out = transform.transform_frame(&ctx(segment), f.clone()).unwrap();
+        let refresh = |build: &dyn FrameTransform, segment: u32, f: &Vec<u8>| {
+            let out = build.transform_frame(&ctx(segment), f.clone()).unwrap();
             rpu_of(&out).vdr_dm_data.unwrap().scene_refresh_flag
         };
-        assert_eq!(refresh(0, &scene_a), 1, "first picture");
-        assert_eq!(refresh(0, &scene_a), 0, "same scene");
-        assert_eq!(refresh(0, &scene_b), 1, "statistics changed");
-        assert_eq!(refresh(0, &scene_b), 0);
-        assert_eq!(refresh(1, &scene_b), 1, "new segment");
+        let first = transform.for_segment().unwrap();
+        assert_eq!(refresh(&*first, 0, &scene_a), 1, "first picture");
+        assert_eq!(refresh(&*first, 0, &scene_a), 0, "same scene");
+        assert_eq!(refresh(&*first, 0, &scene_b), 1, "statistics changed");
+        assert_eq!(refresh(&*first, 0, &scene_b), 0);
+        let second = transform.for_segment().unwrap();
+        assert_eq!(refresh(&*second, 1, &scene_b), 1, "new segment");
+    }
+
+    #[test]
+    fn segments_prepared_together_keep_their_own_scenes() {
+        let transform =
+            Hdr10PlusToDvTransform::new(&hvcc(), Hdr10StaticMetadata::default()).unwrap();
+        let scene = frame([5000, 8000, 3000], 1200, 7500);
+        let refresh = |build: &dyn FrameTransform, segment: u32| {
+            let out = build.transform_frame(&ctx(segment), scene.clone()).unwrap();
+            rpu_of(&out).vdr_dm_data.unwrap().scene_refresh_flag
+        };
+        // Two builds whose pictures arrive in turn, then the first segment asked again.
+        let (one, two) = (
+            transform.for_segment().unwrap(),
+            transform.for_segment().unwrap(),
+        );
+        assert_eq!(refresh(&*one, 0), 1);
+        assert_eq!(refresh(&*two, 1), 1);
+        assert_eq!(
+            refresh(&*one, 0),
+            0,
+            "the other segment is not a scene change"
+        );
+        assert_eq!(refresh(&*two, 1), 0);
+        let again = transform.for_segment().unwrap();
+        assert_eq!(
+            refresh(&*again, 0),
+            1,
+            "a segment asked again starts a scene again"
+        );
+        assert_eq!(refresh(&*one, 0), 0);
+    }
+
+    #[test]
+    fn without_a_segment_every_picture_starts_a_scene() {
+        let transform =
+            Hdr10PlusToDvTransform::new(&hvcc(), Hdr10StaticMetadata::default()).unwrap();
+        let scene = frame([5000, 8000, 3000], 1200, 7500);
+        for _ in 0..2 {
+            let out = transform.transform_frame(&ctx(0), scene.clone()).unwrap();
+            assert_eq!(rpu_of(&out).vdr_dm_data.unwrap().scene_refresh_flag, 1);
+        }
     }
 
     #[test]
