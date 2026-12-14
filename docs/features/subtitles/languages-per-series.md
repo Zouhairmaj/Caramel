@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.3.0-beta.6
-tickets: [CAR-111]
+tickets: [CAR-111, CAR-335]
 docs: 
 depends_on: [per-account-preferences]
 related: [web-audio-track-switch]
@@ -24,7 +24,7 @@ Works in the web player and in Jellyfin apps, with no per-device setting.
 
 ## How it works
 
-`series_track_prefs` table (migration `0015`), languages stored rather than track numbers (`fre`/`fra`/`fr` recognized as the same language), choice read in `/Sessions/Playing` and `/Sessions/Playing/Stopped` from Jellyfin apps and applied by `PlaybackInfo` (`DefaultAudioStreamIndex`, `DefaultSubtitleStreamIndex`); web player through `GET/PUT /api/v1/media/{id}/track-prefs` (`crates/caramel-server/src/track_prefs.rs`, `routes/track_prefs.rs`, `PlayerPage.tsx`); subtitles off: only a forced track in the spoken language stays; external `.srt` files also count for Jellyfin apps since `CAR-210`; limit: a file the server remuxes to HLS for a Jellyfin app (Dolby Vision, DTS) keeps its default audio track; tests `tests/series_track_prefs.rs`
+`series_track_prefs` table (migration `0015`), languages stored rather than track numbers (`fre`/`fra`/`fr` recognized as the same language), choice read in `/Sessions/Playing` and `/Sessions/Playing/Stopped` from Jellyfin apps and applied by `PlaybackInfo` (`DefaultAudioStreamIndex`, `DefaultSubtitleStreamIndex`); web player through `GET/PUT /api/v1/media/{id}/track-prefs` (`crates/caramel-server/src/track_prefs.rs`, `routes/track_prefs.rs`, `PlayerPage.tsx`); the web player waits for that answer (2 s at most) before it starts an episode, so the stream starts once, in the remembered language (`web/src/lib/answerWithin.ts`); subtitles off: only a forced track in the spoken language stays; external `.srt` files also count for Jellyfin apps since `CAR-210`; limit: a file the server remuxes to HLS for a Jellyfin app (Dolby Vision, DTS) keeps its default audio track; tests `tests/series_track_prefs.rs`
 
 ## Where in the code
 
