@@ -35,6 +35,7 @@ export const queryKeys = {
   metadataSettings: ['settings', 'metadata'] as const,
   updateSettings: ['settings', 'updates'] as const,
   hardware: ['settings', 'hardware'] as const,
+  network: ['settings', 'network'] as const,
   users: ['users'] as const,
   streams: ['streams'] as const,
   streamLogs: (id: string) => ['streams', 'logs', id] as const,
@@ -322,6 +323,18 @@ export function useUpdateSettings(enabled = true) {
     staleTime: 30_000,
     enabled,
     // An older server has no such route: nothing to show, nothing to retry.
+    retry: false,
+  });
+}
+
+/** The home network addresses of the server (CAR-360), for admins. */
+export function useNetworkAddresses(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.network,
+    queryFn: () => caramelApi.getNetworkAddresses(),
+    staleTime: 30_000,
+    enabled,
+    // An older server has no such route: the card is left out.
     retry: false,
   });
 }

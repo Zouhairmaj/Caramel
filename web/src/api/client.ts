@@ -27,6 +27,7 @@ import type {
   Trailer,
   UpdateSettings,
   HardwareInfo,
+  NetworkAddresses,
   VideoCount,
 } from './types';
 
@@ -885,6 +886,10 @@ export const caramelApi = {
       method: 'PUT',
       body: JSON.stringify({ onlineSkipTimes: enabled }),
     });
+  },
+
+  async getNetworkAddresses(): Promise<NetworkAddresses> {
+    return await fetchJson<NetworkAddresses>('/settings/network');
   },
 
   async getHardware(): Promise<HardwareInfo> {

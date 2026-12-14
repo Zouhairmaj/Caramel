@@ -49,6 +49,7 @@ import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPanel';
 import { HardwareCard } from '@/components/HardwareCard';
 import { ToggleSwitch } from '@/components/ToggleSwitch';
+import { NetworkAddressesCard } from '@/components/NetworkAddressesCard';
 
 type SettingsTab =
   | 'library'
@@ -1031,6 +1032,8 @@ export function SettingsPage() {
                     </div>
                   </div>
                 </div>
+
+                {isAdmin && <NetworkAddressesCard />}
 
                 {updateSettings?.available && (
                   <div>

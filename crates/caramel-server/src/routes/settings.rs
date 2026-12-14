@@ -1,6 +1,6 @@
 //! Settings endpoints: metadata (`GET/PUT /api/v1/settings/metadata`), hardware
-//! (`GET/PUT /api/v1/settings/hardware`) and app updates
-//! (`GET/PUT /api/v1/settings/updates`).
+//! (`GET/PUT /api/v1/settings/hardware`), app updates (`GET/PUT /api/v1/settings/updates`)
+//! and the home network addresses (`GET /api/v1/settings/network`).
 
 use axum::Json;
 use axum::extract::State;
@@ -231,4 +231,106 @@ pub async fn update_update_settings(
         .map_err(|err| ApiError::internal(format!("saving the update channel failed: {err}")))?
         .map_err(caramel_core::CaramelError::from)?;
     Ok(Json(update_settings(&state)))
+}
+
+/// The addresses that open Caramel on the home network (CAR-360), for Settings › About.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkAddresses {
+    /// `http://caramel.local` (without the port when Caramel also answers on port 80), or
+    /// the name it took after a conflict; `None` while Caramel announces no name.
+    pub name_url: Option<String>,
+    /// `http://<home network IP>:<port>`, for TVs and players that do not resolve `.local`.
+    pub ip_url: Option<String>,
+    /// Whether Caramel also answers on port 80.
+    pub port80: bool,
+}
+
+/// What Settings shows for a server listening on `listen_addr`.
+#[must_use]
+pub fn network_addresses(
+    listen_addr: std::net::SocketAddr,
+    lan: Option<std::net::IpAddr>,
+    name: Option<&str>,
+    port80: bool,
+) -> NetworkAddresses {
+    let port = listen_addr.port();
+    NetworkAddresses {
+        name_url: name
+            .filter(|_| lan.is_some() || !listen_addr.ip().is_unspecified())
+            .map(|name| crate::mdns::name_url(name, port, port80)),
+        ip_url: crate::tray_panel::local_url(listen_addr, lan),
+        port80,
+    }
+}
+
+/// `GET /api/v1/settings/network` — the addresses that open Caramel on the home network.
+/// Admins only: they name the server's home network IP address.
+pub async fn get_network_addresses(AdminUser(_admin): AdminUser) -> Json<NetworkAddresses> {
+    let Some(listen_addr) = crate::port80::main_addr() else {
+        return Json(NetworkAddresses {
+            name_url: None,
+            ip_url: None,
+            port80: false,
+        });
+    };
+    // Looking at the network interfaces is a few system calls: off the async threads.
+    let lan = tokio::task::spawn_blocking(crate::tray_panel::lan_ip)
+        .await
+        .ok()
+        .flatten();
+    Json(network_addresses(
+        listen_addr,
+        lan,
+        crate::mdns::local_name().as_deref(),
+        crate::port80::is_listening(),
+    ))
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    const LAN: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 31, 70));
+
+    fn any(port: u16) -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)
+    }
+
+    #[test]
+    fn the_name_and_the_ip_with_the_main_port() {
+        assert_eq!(
+            network_addresses(any(8098), Some(LAN), Some("caramel.local"), false),
+            NetworkAddresses {
+                name_url: Some("http://caramel.local:8098".to_owned()),
+                ip_url: Some("http://192.168.31.70:8098".to_owned()),
+                port80: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_name_without_the_port_when_caramel_answers_on_port_80() {
+        let addresses = network_addresses(any(8096), Some(LAN), Some("caramel-2.local"), true);
+        assert_eq!(
+            addresses.name_url.as_deref(),
+            Some("http://caramel-2.local")
+        );
+        // The apps keep the main port.
+        assert_eq!(
+            addresses.ip_url.as_deref(),
+            Some("http://192.168.31.70:8096")
+        );
+    }
+
+    #[test]
+    fn no_name_while_nothing_is_announced_or_off_the_network() {
+        assert_eq!(
+            network_addresses(any(8096), Some(LAN), None, false).name_url,
+            None
+        );
+        let offline = network_addresses(any(8096), None, Some("caramel.local"), false);
+        assert_eq!((offline.name_url, offline.ip_url), (None, None));
+    }
 }

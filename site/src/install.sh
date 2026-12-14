@@ -137,6 +137,8 @@ write_unit() {
     echo "Type=simple"
     if [ -n "$4" ]; then
       echo "User=$4"
+      # Allows port 80 once CARAMEL_PORT_80=1 is set, for http://caramel.local without :8096 (CAR-360).
+      echo "AmbientCapabilities=CAP_NET_BIND_SERVICE"
       echo "NoNewPrivileges=true"
       echo "ProtectSystem=full"
       echo "PrivateTmp=true"
