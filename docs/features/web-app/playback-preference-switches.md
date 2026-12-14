@@ -30,7 +30,7 @@ The player's Audio & Subtitles panel now lists **Off** first, so subtitles can a
 
 ## How it works
 
-Three columns on `users` (migration `0019_user_playback_preferences.sql`), saved by `PATCH /api/v1/users/me` and returned by `/auth/me`. The original language of movies and series comes from TMDB's `original_language` (column `media_items.original_language`, migration `0020`), sent as `originalLanguage` by `GET /api/v1/media/{id}`; titles enriched before it was stored get it at the next scan (one TMDB request per title, once). The web player picks the starting tracks in `web/src/lib/trackDefaults.ts`, comparing ISO 639 codes through `Intl.getCanonicalLocales` (`fre`, `fra`, `fr` are all French).
+Three columns on `users` (migration `0020_user_playback_preferences.sql`), saved by `PATCH /api/v1/users/me` and returned by `/auth/me`. The original language of movies and series comes from TMDB's `original_language` (column `media_items.original_language`, migration `0021`), sent as `originalLanguage` by `GET /api/v1/media/{id}`; titles enriched before it was stored get it at the next scan (one TMDB request per title, once). The web player picks the starting tracks in `web/src/lib/trackDefaults.ts`, comparing ISO 639 codes through `Intl.getCanonicalLocales` (`fre`, `fra`, `fr` are all French).
 
 ## Where in the code
 
