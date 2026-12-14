@@ -304,7 +304,7 @@ impl Database {
 
     /// Save the other titles of a film or series (other countries and languages, from
     /// TMDB) for search, and remember they were looked up, even when there are none.
-    /// Blank and repeated titles are dropped, and at most [`MAX_ALT_TITLES`] are kept.
+    /// Blank and repeated titles are dropped, and at most 20 are kept (`MAX_ALT_TITLES`).
     pub async fn set_alt_titles(
         &self,
         media_item_id: Uuid,
