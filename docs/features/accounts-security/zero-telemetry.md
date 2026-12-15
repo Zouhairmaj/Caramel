@@ -16,7 +16,7 @@ platforms: [all]
 
 ## In one line
 
-The server sends nothing about you or your library anywhere.
+The server sends no telemetry about you or your library.
 
 ## What it does
 

@@ -160,7 +160,7 @@ Accounts for the family, how sign-in is protected, and what the server never sen
 | --- | --- | --- | --- | --- | --- |
 | [Accounts for the family](features/accounts-security/family-accounts.md) | Admins add accounts in Settings › Users & Family; each person has their own progress, watched badges and languages. | stable | tests | 0.2.0-beta.1 | web app, Jellyfin apps |
 | [Protected sign-in](features/accounts-security/sign-in-protection.md) | Every page, API call and stream needs a signed-in account; passwords are hashed and repeated wrong passwords pause sign-in. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
-| [Zero telemetry](features/accounts-security/zero-telemetry.md) | The server sends nothing about you or your library anywhere; Settings › About says "Telemetry: None" and lists, for an admin, the outside services it contacts. | stable | none | 0.1.0-beta.1 | all |
+| [Zero telemetry](features/accounts-security/zero-telemetry.md) | The server sends no telemetry about you or your library; Settings › About says "Telemetry: None" and lists, for an admin, the outside services it contacts. | stable | none | 0.1.0-beta.1 | all |
 
 ## Install & updates
 

@@ -6,7 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { caramelApi } from './client';
+import { ApiHttpError, caramelApi } from './client';
 import { isUserScopedQuery } from './queryClient';
 import type {
   CreateLibraryPayload,
@@ -323,9 +323,17 @@ export function useUpdateSettings(enabled = true) {
     queryFn: () => caramelApi.getUpdateSettings(),
     staleTime: 30_000,
     enabled,
-    // An older server has no such route: nothing to show, nothing to retry.
-    retry: false,
+    // An older server has no such route (404): nothing to show, nothing to retry. Any other
+    // failure is retried twice, so a passing error does not leave Settings › About without
+    // its list of outside services (CAR-373).
+    retry: retryUnlessMissingRoute,
   });
+}
+
+/** Retries a failed read twice, except when the server has no such route. */
+export function retryUnlessMissingRoute(failures: number, error: unknown): boolean {
+  if (error instanceof ApiHttpError && error.status === 404) return false;
+  return failures < 2;
 }
 
 /** The home network addresses of the server (CAR-360), for admins. */
