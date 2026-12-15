@@ -12,8 +12,8 @@ pub use error::{CaramelError, CaramelResult};
 pub use io::TrackedReader;
 pub use models::{
     Collection, CreditRole, HdrFormat, Library, LibraryKind, MAX_CACHED_MKV_CUES, MediaFile,
-    MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User, UserRole,
-    WatchProgress, decode_mkv_cues, encode_mkv_cues,
+    MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User, UserPreferences,
+    UserPreferencesPatch, UserRole, WatchProgress, decode_mkv_cues, encode_mkv_cues,
 };
 pub use segments::{
     ChapterMark, MediaSegment, SegmentKind, SegmentSource, merge_segments, segments_from_chapters,

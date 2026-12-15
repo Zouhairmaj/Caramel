@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-125 features (80 for users, 45 inside the app): 105 stable, 16 beta, 1 broken, 3 planned; verified on a device 3, by tests 113, not checked 9. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
+129 features (83 for users, 46 inside the app): 105 stable, 21 beta, 3 planned; verified on a device 3, by tests 118, not checked 8. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -112,7 +112,7 @@ Adding folders, recognising titles, posters and details, collections, categories
 | [TMDB rating in stars](features/library/tmdb-rating.md) | The home banner and each film page show TMDB's own score in stars with its number of votes. | stable | tests | 0.3.0-beta.6 | web app |
 | [Collections (sagas)](features/library/collections.md) | Films of the same saga are grouped in collections, on the home page and in their own page. | stable | tests | 0.1.0-beta.5 | web app, Jellyfin apps |
 | [Categories by genre and theme](features/library/categories.md) | Browse by genre and by theme (Samurai, Superheroes, True Story, Space…) from Home, Movies and TV Shows, each card with its own poster. | stable | tests | 0.2.0-beta.6 | web app |
-| [Search the whole library](features/library/search.md) | Find a film or series by title from anywhere in the app. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
+| [Search the whole library](features/library/search.md) | Find a film or series by title, other title, actor, director or genre from anywhere in the app, even with a typo. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
 | [Watched status and progress](features/library/watched-status.md) | Each account has its own "Watched" badges and resume positions, shared between the web app and Jellyfin apps. | stable | tests | 0.1.0-beta.8 | web app, Jellyfin apps |
 | [Sort and filter Movies and Series](features/library/sort-and-filter.md) | Sort by recently added, title, release date or rating, and filter by unwatched, in progress, 4K Dolby Vision or your top genres. | stable | tests | 0.1.0-beta.3 | web app |
 
@@ -132,11 +132,12 @@ The app built into the server, on a computer and on a phone: home page, title pa
 | [Phone layout](features/web-app/phone-layout.md) | On a phone, a bottom tab bar (Home, Movies, Series, Collections, Search), 3-column grids and Play first on title pages. | stable | none | 0.4.0-beta.7 | web app |
 | [Fast pages with thousands of titles](features/web-app/fast-grids.md) | Home, Movies, Series and category pages stay fast with thousands of titles, in one scroll, with no "next page". | stable | tests | 0.3.0-beta.5 | web app |
 | [Light web app](features/web-app/light-web-app.md) | The web app loads fast on a phone or a slow network: each page loads only its own code. | stable | none | 0.2.0-beta.3 | web app |
-| [Active Streams (who is watching now)](features/web-app/active-streams.md) | Admins see every film playing right now, how it is sent and whether the server keeps up, with Stop, a log and a graph per stream. | beta | tests | 0.5.0-beta.5 | web app |
+| [Active Streams (who is watching now)](features/web-app/active-streams.md) | Admins see every film playing right now, how it is sent, the subtitle track on screen and whether the server keeps up (what is sent, in Direct play), with Stop, a log and a graph per stream. | beta | tests | 0.5.0-beta.5 | web app |
 | [Hardware found, in Settings](features/web-app/hardware-card.md) | Admins see the video chip, processor and memory Caramel found, whether it uses each, why a chip is not used and how to fix it, and can turn the chip on or off. | beta | tests | 0.5.0-beta.5 | web app, Mac, Windows, Linux, Docker, Synology |
 | [Title and episode menus: My List, collections, playlists, edit, share, delete](features/web-app/title-menu-actions.md) | Planned. Add a title to My List, a collection or a playlist, edit or fix its details, refresh them, share it or delete it, from the ••• menus of a title page and of an episode. | planned | none | — | web app |
 | [Trailer button](features/web-app/trailer-button.md) | Watch a film's or a series' trailer from its page, in a small window, in your metadata language when TMDB has one. | beta | tests | 0.5.0-beta.6 | web app |
-| [Playback preference switches](features/web-app/playback-preference-switches.md) | Broken: "Prefer Direct Play", "Prefer original audio" and "Enable subtitles automatically" in Settings can be switched but change nothing. | broken | none | 0.1.0-beta.3 | web app |
+| [Playback preference switches](features/web-app/playback-preference-switches.md) | Each account chooses how a film starts in the web app: original or own language, automatic subtitles, Direct Play or conversion. | beta | tests | 0.5.0-beta.8 | web app |
+| [caramel.local address on the home network](features/web-app/caramel-local.md) | On the home network, open Caramel at `http://caramel.local` (no port on the Mac and Windows apps, or once port 80 is turned on) instead of the server's IP address. | beta | tests | 0.5.0-beta.8 | web app, Mac, Windows, Linux, Synology |
 
 ## TV & phone apps
 
@@ -149,6 +150,7 @@ Caramel answers Jellyfin apps (Infuse, Swiftfin, Findroid, Wholphin, Jellyfin fo
 | [Quick Connect](features/tv-and-phone-apps/quick-connect.md) | Sign a TV in without a password: type the 6-digit code it shows in Settings › Account, or approve it from another Jellyfin app. | stable | tests | 0.4.0-beta.3 | web app, Jellyfin apps |
 | [Chapters and thumbnails in apps](features/tv-and-phone-apps/chapters-thumbnails-in-apps.md) | Jellyfin apps get the film's chapters and the same preview thumbnails as the web player. | stable | tests | 0.4.0-beta.3 | Jellyfin apps |
 | [Kodi with JellyCon](features/tv-and-phone-apps/kodi-jellycon.md) | Films and episodes start in Kodi's JellyCon add-on. | stable | tests | 0.4.0-beta.3 | Jellyfin apps |
+| [Blurred previews while posters load](features/tv-and-phone-apps/blurred-poster-previews.md) | Jellyfin apps show a blurred version of each poster and backdrop while the real picture loads, instead of an empty box. | beta | tests | 0.5.0-beta.8 | Jellyfin apps |
 
 ## Accounts, privacy & security
 
@@ -195,6 +197,8 @@ The media pipeline inside the server: reading MKV and MP4, building HLS, convert
 | --- | --- | --- | --- | --- | --- |
 | [Catalogue served from memory](features/engine/catalog-in-memory.md) | Lists are kept ready in memory as long as nothing changes. | stable | tests | 0.3.0-beta.5 | server |
 | [Fewer disk calls](features/engine/fewer-disk-calls.md) | Files are read with far fewer system calls, and scans run in batches. | stable | tests | 0.3.0-beta.5 | server |
+| [Memory handed back on the glibc Linux builds](features/engine/glibc-malloc.md) | The glibc Linux builds (Linux x86_64, Docker amd64) cap the system allocator to 2 memory pools and return free memory above 1 MB, so a server no longer keeps half a gigabyte after a few 4K players. | beta | tests | 0.5.0-beta.8 | Linux, Docker, Synology |
+| [Faster memory allocator on the static builds](features/engine/musl-allocator.md) | The static Linux builds (Synology package, Linux arm64, Docker arm64) and the Mac app use jemalloc instead of the system allocator, which makes HLS pieces about 3 times faster on Linux, and hand unused memory back after about 1 s, sooner with 2 GB of RAM or less. | beta | tests | 0.5.0-beta.8 | Synology, Linux, Docker, Mac |
 | [Half the memory for a 4K remux](features/engine/no-needless-copies.md) | HLS pieces and Direct Play avoid needless copies. | stable | tests | 0.3.0-beta.6 | server |
 | [MKV and MP4 reader (probe)](features/engine/media-probe.md) | Reads tracks, codecs, HDR, Dolby Vision, Atmos and chapters from MKV and MP4 headers in pure Rust, without ffprobe. | stable | tests | 0.1.0-beta.1 | server |
 | [MKV block reader with its index](features/engine/mkv-reader.md) | Finds any moment of an MKV through its Cues index, and reads only the blocks of the tracks it needs. | stable | tests | 0.1.0-beta.2 | server |
@@ -207,7 +211,7 @@ The media pipeline inside the server: reading MKV and MP4, building HLS, convert
 | [Subtitle extraction and cache](features/engine/subtitle-engine.md) | Extracts text, ASS and PGS subtitles and the MKV's fonts, reads external .srt/.vtt files, and keeps whole tracks on disk. | stable | tests | 0.2.0-beta.1 | server |
 | [Playback decision](features/engine/playback-decision.md) | Chooses for each playback between Direct Play, remux, sound conversion and video conversion, from the file and what the player can do. | stable | tests | 0.1.0-beta.2 | server |
 | [Each HLS piece prepared once](features/engine/segment-once.md) | When a player asks again for a piece still being prepared, Caramel finishes it once and sends it to both requests. | beta | tests | 0.5.0-beta.2 | web app, Jellyfin apps |
-| [Next 2 HLS pieces prepared ahead](features/engine/segment-prefetch.md) | While the player downloads one piece, the server prepares the next two, so a slow NAS no longer adds its time to the network's. | beta | tests | 0.5.0-beta.3 | web app, Jellyfin apps |
+| [Next HLS piece prepared ahead](features/engine/segment-prefetch.md) | While the player downloads one piece, the server prepares the next one, so a slow NAS no longer adds its time to the network's. | beta | tests | 0.5.0-beta.3 | web app, Jellyfin apps |
 
 ## Background jobs
 
@@ -217,7 +221,7 @@ Work the server does on its own: scanning folders, fetching details and artwork,
 | --- | --- | --- | --- | --- | --- |
 | [Images processed in the background](features/background-jobs/background-images.md) | Resizing posters and reading .nfo files never slows the interface or a film. | stable | tests | 0.2.0-beta.3 | server |
 | [Library scanner and file watcher](features/background-jobs/library-scanner.md) | Walks library folders in batches, recognises films and episodes from names, and rescans when a folder changes. | stable | tests | 0.1.0-beta.1 | server |
-| [Details and artwork fetching](features/background-jobs/metadata-enrichment.md) | Reads .nfo files and local images, asks TMDB for the rest, and stores resized WebP artwork on the server. | stable | tests | 0.1.0-beta.2 | server |
+| [Details and artwork fetching](features/background-jobs/metadata-enrichment.md) | Reads .nfo files and local images, asks TMDB for the rest, and stores resized, compressed artwork on the server. | stable | tests | 0.1.0-beta.2 | server |
 | [Intro and credits detection](features/background-jobs/intro-detection.md) | Finds intro, recap, credits and preview times from chapter names, and from TheIntroDB when an admin allows it. | stable | tests | 0.2.0-beta.8 | server |
 | [Disk pre-wake](features/background-jobs/disk-prewake.md) | Wakes a sleeping NAS disk with a 4 KB read as soon as a title page opens, not while browsing. | stable | tests | 0.2.0-beta.7 | server |
 | [Poster wall of the first launch](features/background-jobs/poster-wall-showcase.md) | Prepares the wall of posters shown behind the first-launch steps. | stable | tests | 0.3.0-beta.3 | server |
@@ -243,7 +247,7 @@ The SQLite database: schema, migrations, search index and the caches kept in it.
 | --- | --- | --- | --- | --- | --- |
 | [Indexed database, no N+1 queries](features/data/indexed-database.md) | Lists and search stay fast with thousands of titles on a small ARM CPU. | stable | tests | 0.2.0-beta.3 | server |
 | [SQLite database and migrations](features/data/database-schema.md) | One SQLite file holds the library, accounts, progress and caches, upgraded in place by numbered migrations. | stable | tests | 0.1.0-beta.1 | server |
-| [Full-text search index](features/data/search-index.md) | An FTS5 index over titles, original titles, summaries and taglines, kept in step by triggers. | stable | tests | 0.1.0-beta.1 | server |
+| [Full-text search index](features/data/search-index.md) | An FTS5 index over titles, other titles, summaries, taglines, cast and crew names and genres, kept in step by triggers. | stable | tests | 0.1.0-beta.1 | server |
 | [Change counters](features/data/change-counters.md) | SQLite triggers count every change to the catalogue, so cached lists know when they are stale. | stable | tests | 0.3.0-beta.5 | server |
 | [History kept across moves](features/data/moved-file-history.md) | Remembers a vanished file long enough to match it with the same file at a new path. | stable | tests | 0.3.0-beta.6 | server |
 | [Per-account preferences](features/data/per-account-preferences.md) | Stores each account's night mode, languages per series and metadata language. | stable | tests | 0.2.0-beta.7 | server |

@@ -44,6 +44,14 @@ fn make_jpeg_bytes(width: u32, height: u32) -> Vec<u8> {
     buf.into_inner()
 }
 
+fn assert_jpeg_magic(bytes: &[u8]) {
+    assert!(
+        bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "expected JPEG magic bytes, got {:?}",
+        &bytes[..bytes.len().min(12)]
+    );
+}
+
 fn assert_webp_magic(bytes: &[u8]) {
     assert!(
         bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
@@ -186,7 +194,7 @@ fn parses_tvshow_and_episode_nfo_with_creator_first() {
 }
 
 #[test]
-fn discovers_local_artwork_and_caches_resized_webp() {
+fn discovers_local_artwork_and_caches_resized_jpeg() {
     let dir = TempDir::new().expect("temp dir");
     let media_dir = dir.path().join("Inception (2010)");
     let cache_dir = dir.path().join("cache");
@@ -215,35 +223,34 @@ fn discovers_local_artwork_and_caches_resized_webp() {
 
     let cached_poster = cache
         .cache_from_file(media_id, ArtworkKind::Poster, &poster_src)
-        .expect("cache poster as webp");
+        .expect("cache poster");
     let cached_backdrop = cache
         .cache_from_file(media_id, ArtworkKind::Backdrop, &backdrop_src)
-        .expect("cache backdrop as webp");
+        .expect("cache backdrop");
 
     assert_eq!(
         cached_poster,
         cache_dir
             .join("artwork")
-            .join(format!("{media_id}_poster.webp"))
+            .join(format!("{media_id}_poster.jpg"))
     );
     assert_eq!(
         cached_backdrop,
         cache_dir
             .join("artwork")
-            .join(format!("{media_id}_backdrop.webp"))
+            .join(format!("{media_id}_backdrop.jpg"))
     );
 
-    let poster_webp_bytes = fs::read(&cached_poster).expect("read cached poster");
-    let backdrop_webp_bytes = fs::read(&cached_backdrop).expect("read cached backdrop");
-    assert_webp_magic(&poster_webp_bytes);
-    assert_webp_magic(&backdrop_webp_bytes);
+    let poster_bytes = fs::read(&cached_poster).expect("read cached poster");
+    let backdrop_bytes = fs::read(&cached_backdrop).expect("read cached backdrop");
+    assert_jpeg_magic(&poster_bytes);
+    assert_jpeg_magic(&backdrop_bytes);
 
-    let decoded_poster = image::load_from_memory(&poster_webp_bytes).expect("decode poster webp");
+    let decoded_poster = image::load_from_memory(&poster_bytes).expect("decode poster");
     assert_eq!(decoded_poster.width(), POSTER_MAX_WIDTH);
     assert_eq!(decoded_poster.height(), 900);
 
-    let decoded_backdrop =
-        image::load_from_memory(&backdrop_webp_bytes).expect("decode backdrop webp");
+    let decoded_backdrop = image::load_from_memory(&backdrop_bytes).expect("decode backdrop");
     assert_eq!(decoded_backdrop.width(), BACKDROP_MAX_WIDTH);
     assert_eq!(decoded_backdrop.height(), 1080);
 
@@ -307,6 +314,7 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                             "imdb_id": "tt0816692",
                             "title": "Interstellar",
                             "original_title": "Interstellar",
+                            "original_language": "en",
                             "release_date": "2014-11-05",
                             "overview": "A team of explorers travel through a wormhole in space.",
                             "tagline": "Mankind was born on Earth. It was never meant to die here.",
@@ -419,6 +427,7 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
                             "id": 83867,
                             "name": "Andor",
                             "original_name": "Andor",
+                            "original_language": "en",
                             "first_air_date": "2022-09-21",
                             "overview": "In an era filled with danger, Cassian Andor embarks on a path destined to turn him into a rebel hero.",
                             "tagline": "The rebellion begins.",
@@ -520,7 +529,7 @@ async fn start_mock_tmdb() -> (String, Arc<AtomicUsize>) {
 }
 
 #[tokio::test]
-async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
+async fn tmdb_enrichment_extracts_saga_director_first_and_caches_artwork() {
     let (base, image_hits) = start_mock_tmdb().await;
     let dir = TempDir::new().expect("temp dir");
     let movie_dir = dir.path().join("Interstellar");
@@ -556,6 +565,8 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
     // TMDB score comes with its own vote count (shown as « on TMDB · 37.2K votes »).
     assert_eq!(resolved.rating, Some(8.4));
     assert_eq!(resolved.rating_votes, Some(37_200));
+    // CAR-313: the player starts in the original language when the account prefers it.
+    assert_eq!(resolved.original_language.as_deref(), Some("en"));
 
     // Genres by TMDB id: the same English names whatever the answer's language.
     // Movie keywords come as {"keywords": [...]}: the Space theme follows the genres.
@@ -582,12 +593,12 @@ async fn tmdb_enrichment_extracts_saga_director_first_and_caches_webp() {
     assert_eq!(db_credits[0].role, CreditRole::Director);
     assert_eq!(db_credits[0].media_item_id, media_id);
 
-    // Poster, backdrop & title logo downloaded and cached as WebP (.svg skipped).
+    // Poster & backdrop cached as JPEG, the title logo as WebP (.svg skipped).
     let poster_path = resolved.poster_path.expect("cached poster");
     let backdrop_path = resolved.backdrop_path.expect("cached backdrop");
     let logo_path = resolved.logo_path.expect("cached title logo");
-    assert_webp_magic(&fs::read(&poster_path).expect("read cached poster"));
-    assert_webp_magic(&fs::read(&backdrop_path).expect("read cached backdrop"));
+    assert_jpeg_magic(&fs::read(&poster_path).expect("read cached poster"));
+    assert_jpeg_magic(&fs::read(&backdrop_path).expect("read cached backdrop"));
     assert_webp_magic(&fs::read(&logo_path).expect("read cached logo"));
     assert_eq!(image_hits.load(Ordering::SeqCst), 3);
 }
@@ -648,8 +659,8 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
     assert_eq!(image_hits.load(Ordering::SeqCst), 2);
 
     let cached_poster_bytes = fs::read(movie.poster_path.expect("poster")).expect("read poster");
-    assert_webp_magic(&cached_poster_bytes);
-    let img = image::load_from_memory(&cached_poster_bytes).expect("decode local poster webp");
+    assert_jpeg_magic(&cached_poster_bytes);
+    let img = image::load_from_memory(&cached_poster_bytes).expect("decode local poster");
     // 400x600 local poster was not upscaled and came from local file, not 900x1350 TMDB poster.
     assert_eq!(img.width(), 400);
     assert_eq!(img.height(), 600);
@@ -664,6 +675,7 @@ async fn local_nfo_and_artwork_take_priority_over_tmdb_and_tv_creator_is_first()
     assert_eq!(series.source, MetadataSource::TmdbOnly);
     assert_eq!(series.title, "Andor");
     assert_eq!(series.imdb_id.as_deref(), Some("tt9253284"));
+    assert_eq!(series.original_language.as_deref(), Some("en"));
     // Combined series genres keep the half their TMDB keywords back; themes come last.
     assert_eq!(
         series.genres,
@@ -790,9 +802,9 @@ async fn episode_stills_prefer_local_thumb_then_tmdb_and_skip_missing() {
     assert_eq!(image_hits.load(Ordering::SeqCst), 1);
 
     for (id, path) in &stills {
-        assert!(path.ends_with(format!("{id}_still.webp")));
+        assert!(path.ends_with(format!("{id}_still.jpg")));
         let bytes = fs::read(path).expect("read cached still");
-        assert_webp_magic(&bytes);
+        assert_jpeg_magic(&bytes);
         let img = image::load_from_memory(&bytes).expect("decode still");
         assert!(img.width() <= STILL_MAX_WIDTH);
     }

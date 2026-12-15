@@ -3342,6 +3342,56 @@ mod tests {
         );
     }
 
+    /// Without `Cues`, the index comes from a scan that stops at every cluster to read its
+    /// timestamp and first block. It must read those few bytes, not a 64 KiB buffer per
+    /// cluster: on a film muxed with ffmpeg that read 472 MB of a 641 MB file before the
+    /// first piece could be served (`CAR-350`).
+    #[test]
+    fn scanning_clusters_without_cues_reads_only_their_starts() {
+        const CLUSTERS: u64 = 200;
+        const PAYLOAD: usize = 64 * 1024;
+
+        let mut info = ebml_uint(ID_TIMESTAMP_SCALE, 1_000_000);
+        info.extend(ebml(ID_DURATION, &(CLUSTERS as f64 * 1000.0).to_be_bytes()));
+
+        let mut entry = ebml_uint(ID_TRACK_NUMBER, 1);
+        entry.extend(ebml_uint(ID_TRACK_TYPE, 1));
+        entry.extend(ebml(ID_CODEC_ID, b"V_MPEG4/ISO/AVC"));
+        let tracks = ebml(ID_TRACK_ENTRY, &entry);
+
+        let mut segment = ebml(ID_INFO, &info);
+        segment.extend(ebml(ID_TRACKS, &tracks));
+        // Track 1, relative timestamp 0, keyframe, then the picture.
+        let mut block = vec![0x81, 0x00, 0x00, 0x80];
+        block.resize(4 + PAYLOAD, 0x55);
+        for i in 0..CLUSTERS {
+            let mut cluster = ebml_uint(ID_CLUSTER_TIMESTAMP, i * 1000);
+            cluster.extend(ebml(ID_SIMPLE_BLOCK, &block));
+            segment.extend(ebml(ID_CLUSTER, &cluster));
+        }
+
+        let mut file = ebml(ID_EBML, &[]);
+        file.extend(ebml(ID_SEGMENT, &segment));
+        let file_size = file.len() as u64;
+
+        let bytes_read = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let counting = CountingReader {
+            inner: std::io::Cursor::new(file),
+            bytes_read: std::rc::Rc::clone(&bytes_read),
+        };
+        let mut reader = TrackedReader::with_capacity(64 * 1024, counting);
+        let index = MkvIndex::parse(&mut reader, file_size).expect("index");
+
+        assert!(!index.has_native_cues);
+        assert_eq!(index.cues.len() as u64, CLUSTERS);
+        assert_eq!(index.cues[7].timestamp_ms, 7000);
+        assert!(
+            bytes_read.get() <= CLUSTERS * 8 * 1024,
+            "read {} bytes of a {file_size}-byte file to index {CLUSTERS} clusters",
+            bytes_read.get()
+        );
+    }
+
     /// Converting the sound of a film must not read its picture: the blocks of the other
     /// tracks are jumped over after their track number, not loaded and dropped.
     #[test]
@@ -3847,9 +3897,12 @@ mod tests {
             all[1],
             (100_000_000, Some(801_000_000), b"line 0.1".to_vec())
         );
+        // The walk skips the picture blocks it does not want. It used to pull them from the
+        // file anyway, a 64 KiB buffer at a time; it now reads little more than their
+        // headers (`CAR-350`).
         let (_, walked_bytes) = read_subtitles(&film, false, 2, 0, u64::MAX);
         assert!(
-            walked_bytes > SUB_CLUSTERS * 2 * SUB_VIDEO_FRAME_BYTES as u64 * 9 / 10,
+            walked_bytes < SUB_CLUSTERS * 2 * SUB_VIDEO_FRAME_BYTES as u64 / 8,
             "the walk read {walked_bytes} bytes"
         );
         assert!(

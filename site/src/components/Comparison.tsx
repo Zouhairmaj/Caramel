@@ -8,7 +8,7 @@ import { SITE_URL } from "../lib/site";
 // Building blocks of the /alternative pages (CAR-215), from the Kite mock-ups.
 
 /** Verdict words shown in bold at the start of a table cell, as in Kite. */
-const VERDICT = /^(Yes, free:|Yes[.,]|No\.|Not yet\.|Not built in yet\.|Not built in\.|Free\.|Under 30 MB)/;
+const VERDICT = /^(Yes, free:|Yes[.,]|No\.|Not yet\.|Not built in yet\.|Not built in\.|Free\.|Under 50 MB)/;
 
 export function Cell({ text }: { text: string }) {
   const m = VERDICT.exec(text);
@@ -279,7 +279,7 @@ export function CompetitorBench({ c }: { c: Competitor }) {
       title={`Caramel and ${c.name} on the same Mac.`}
       lead={c.benchLead}
       servers={["caramel", c.slug]}
-      footer="The under 30 MB figure above is from a Synology DS223j, a smaller machine. Every number is also in the table below."
+      footer="Caramel's under 50 MB is its memory budget at rest, checked on every change, not a figure from this chart; a Synology DS223j measured under 30 MB. Every number is also in the table below."
     />
   );
 }

@@ -17,18 +17,32 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { answerWithin } from '@/lib/answerWithin';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useMediaItem, useMediaSegments, useServerStatus, useUpdateProgress } from '@/api/queries';
+import {
+  playbackPreferences,
+  useMediaItem,
+  useMediaSegments,
+  useServerStatus,
+  useSession,
+  useUpdateProgress,
+} from '@/api/queries';
 import { formatDuration } from '@/api/types';
 import { AlertCard } from '@/components/AlertCard';
 import { ScrubPreview } from '@/components/ScrubPreview';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
-import { subtitleRenderKind } from '@/lib/subtitleRender';
+import { shownSubtitleId, subtitleRenderKind } from '@/lib/subtitleRender';
 import { useGoBack } from '@/lib/backNavigation';
+import {
+  defaultAudioTrackId,
+  defaultSubtitleTrackId,
+  tracksAfterRemembered,
+  viewerLanguage,
+} from '@/lib/trackDefaults';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
-import type { SubtitleCue } from '@/api/types';
+import type { SubtitleCue, SubtitleTrack } from '@/api/types';
 import {
   activeSkipSegment,
   isAutoSkippable,
@@ -54,12 +68,23 @@ const TRACKS_POPOVER_TOP_GAP = 24;
 const PHONE_QUERY = '(max-width: 639.98px)';
 const DEFAULT_VOLUME = 0.85;
 
+/** The "Off" entry of the subtitle list. */
+const OFF_SUBTITLE: SubtitleTrack = {
+  id: 'off',
+  language: 'Off',
+  languageCode: 'off',
+  format: 'SRT',
+  title: 'Off',
+};
+
 /** Subtitles are fetched in windows of this length as playback advances. */
 const SUBTITLE_WINDOW_MS = 120_000;
 /** First position save after playback starts, so the play shows up as « Now playing » quickly. */
 const FIRST_SAVE_DELAY_MS = 3_000;
 /** How often the player tells the server where it is (Settings › Active Streams). */
 const HEARTBEAT_MS = 5_000;
+/** How long an episode waits for the tracks remembered for its series before it starts. */
+const TRACK_PREFS_WAIT_MS = 2_000;
 
 /** Seconds of film the browser holds past the playhead, or `null` when it holds none. */
 function bufferedAhead(video: HTMLVideoElement): number | null {
@@ -202,58 +227,89 @@ export function PlayerPage() {
   }, [search.stats]);
   const [selectedSubId, setSelectedSubId] = useState<string>(search.sub ?? '');
 
+  // Settings › Playback and Subtitles & Audio of this account (CAR-313): the language switches
+  // pick the tracks a film starts with.
+  const { data: session, isPending: sessionPending } = useSession();
+  const prefs = playbackPreferences(session);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+
   // Only initialize position and default tracks once per (media, episode) pair so background
   // refetches or progress updates never overwrite user-chosen tracks or snap currentTime.
   const initializedKeyRef = useRef<string | null>(null);
   // Tracks the viewer picked by hand: a late answer about the series must not undo them.
   const pickedRef = useRef({ audio: false, sub: false });
   const initKey = media && playable ? `${media.id}:${activeEpisode?.id ?? ''}` : null;
+  // The (media, episode) pair whose remembered tracks are known, or given up on.
+  const [trackPrefsSettledKey, setTrackPrefsSettledKey] = useState<string | null>(null);
+  // Only an episode whose address does not name both tracks waits for them.
+  const waitingForTrackPrefs =
+    Boolean(activeEpisode?.id) && !(search.audio && search.sub) && trackPrefsSettledKey !== initKey;
 
   useEffect(() => {
-    if (!media || !playable || !initKey || initializedKeyRef.current === initKey) return;
+    // The tracks wait for the account's switches (CAR-353): a film loaded before the session
+    // (slow reload) would otherwise start with the defaults and keep them.
+    if (!media || !playable || !initKey || sessionPending || initializedKeyRef.current === initKey) {
+      return;
+    }
     initializedKeyRef.current = initKey;
     pickedRef.current = { audio: false, sub: false };
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
-    // The track the server plays when the address names none, so the tick matches the sound.
-    setSelectedAudioId(search.audio ?? servedAudioTrackId(playable) ?? '');
+    // The account's language switches pick the tracks (CAR-313); otherwise the track the server
+    // plays when the address names none, so the tick matches the sound.
+    const viewer = viewerLanguage(navigator.languages ?? [navigator.language]);
+    const startAudioId =
+      search.audio ??
+      defaultAudioTrackId(playable.audioTracks, {
+        preferOriginalAudio: prefsRef.current.preferOriginalAudio,
+        originalLanguage: media.originalLanguage,
+        viewer,
+      }) ??
+      servedAudioTrackId(playable) ??
+      '';
+    setSelectedAudioId(startAudioId);
     setSelectedSubId(
       search.sub ??
-        playable.subtitleTracks.find((s) => s.isDefault)?.id ??
-        playable.subtitleTracks[0]?.id ??
-        'off',
+        defaultSubtitleTrackId(playable.subtitleTracks, {
+          autoSubtitles: prefsRef.current.autoSubtitles,
+          audioLanguage: playable.audioTracks.find((a) => a.id === startAudioId)?.languageCode,
+          viewer,
+        }),
     );
     // An episode starts in the languages this account last chose in the series (CAR-111),
     // unless the address names the tracks.
     const episodeId = activeEpisode?.id;
     if (!episodeId || (search.audio && search.sub)) return;
+    const applyPrefs = (remembered: { audioTrackId: string | null; subtitleTrackId: string | null }) => {
+      if (initializedKeyRef.current !== initKey) return;
+      const { audioId, subId } = tracksAfterRemembered(
+        playable.audioTracks,
+        playable.subtitleTracks,
+        remembered,
+        {
+          audio: Boolean(search.audio) || pickedRef.current.audio,
+          sub: Boolean(search.sub) || pickedRef.current.sub,
+        },
+        { autoSubtitles: prefsRef.current.autoSubtitles, viewer },
+      );
+      if (audioId) {
+        keepPositionForAudioRef.current(audioId);
+        setSelectedAudioId(audioId);
+      }
+      if (subId) setSelectedSubId(subId);
+    };
     // No cleanup: a refetch of `media` re-runs this effect, which must not drop the answer;
-    // the key check below ignores it once another episode is playing.
-    caramelApi
-      .getTrackPrefs(episodeId)
-      .then((prefs) => {
-        if (initializedKeyRef.current !== initKey) return;
-        const audioId = prefs.audioTrackId;
-        if (
-          !search.audio &&
-          !pickedRef.current.audio &&
-          audioId &&
-          playable.audioTracks.some((a) => a.id === audioId)
-        ) {
-          keepPositionForAudioRef.current(audioId);
-          setSelectedAudioId(audioId);
-        }
-        const subId = prefs.subtitleTrackId;
-        if (
-          !search.sub &&
-          !pickedRef.current.sub &&
-          subId &&
-          (subId === 'off' || playable.subtitleTracks.some((t) => t.id === subId))
-        ) {
-          setSelectedSubId(subId);
-        }
-      })
-      .catch(() => undefined);
-  }, [initKey, media, playable, activeEpisode, search.audio, search.sub]);
+    // the key check above ignores it once another episode is playing.
+    const request = caramelApi.getTrackPrefs(episodeId);
+    // The episode starts once the remembered tracks are known (CAR-335): started before, it
+    // played the default sound, then stopped and started again in the remembered language.
+    void answerWithin(request, TRACK_PREFS_WAIT_MS).then((prefs) => {
+      if (prefs) applyPrefs(prefs);
+      if (initializedKeyRef.current === initKey) setTrackPrefsSettledKey(initKey);
+    });
+    // An answer that comes after the wait still applies, as it did before.
+    request.then(applyPrefs).catch(() => undefined);
+  }, [initKey, media, playable, activeEpisode, search.audio, search.sub, sessionPending]);
 
   // Remember a track the viewer picks, for the next episodes of the series.
   const rememberTracks = (prefs: { audioTrackId?: string; subtitleTrackId?: string }) => {
@@ -267,10 +323,15 @@ export function PlayerPage() {
   // front (MPEG-2, AV1/VP9 here unsupported) or after a decode error (HEVC in Firefox, 10-bit
   // H.264). Only when the server cannot convert it either does the player say why.
   const [transcodeFor, setTranscodeFor] = useState<string | undefined>(undefined);
-  const forceTranscode = playable !== undefined && transcodeFor === playable.id;
-  const resolvedSource: PlaybackSource = playable
-    ? getPlaybackSource(playable, { forceTranscode, audioTrackId: selectedAudioId })
-    : { isHls: false, transcoding: false };
+  // "Prefer Direct Play" off: the server converts the video whenever it can (CAR-313).
+  const forceTranscode =
+    playable !== undefined &&
+    (transcodeFor === playable.id ||
+      (!prefs.preferDirectPlay && getMediaTranscodeUrl(playable) !== undefined));
+  const resolvedSource: PlaybackSource =
+    playable && !sessionPending && !waitingForTrackPrefs
+      ? getPlaybackSource(playable, { forceTranscode, audioTrackId: selectedAudioId })
+      : { isHls: false, transcoding: false };
   const unplayableReason = resolvedSource.message;
   const streamUrl = resolvedSource.url;
   const streamIsHls = resolvedSource.isHls;
@@ -387,12 +448,12 @@ export function PlayerPage() {
 
   // Simulated playback clock when previewing without a live video stream
   useEffect(() => {
-    if (streamSource.url || !isPlaying || unplayableReason) return;
+    if (streamSource.url || !isPlaying || unplayableReason || waitingForTrackPrefs) return;
     const timer = window.setInterval(() => {
       setCurrentTime((prev) => (prev + 1 >= totalDuration ? totalDuration : prev + 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [streamSource.url, isPlaying, totalDuration, unplayableReason]);
+  }, [streamSource.url, isPlaying, totalDuration, unplayableReason, waitingForTrackPrefs]);
 
   // Sync play/pause & volume with real <video>
   useEffect(() => {
@@ -454,16 +515,19 @@ export function PlayerPage() {
   const [stoppedMessage, setStoppedMessage] = useState<string | null>(null);
   const heartbeatIdRef = useRef<string | undefined>(undefined);
   heartbeatIdRef.current = playable?.id;
-  // The subtitle track shown, so Active Streams can name it ('' = none).
+  // The subtitle track shown, so Active Streams can name it ('' = none); set further down,
+  // once the player knows what it can draw.
   const heartbeatSubRef = useRef('');
-  heartbeatSubRef.current = selectedSubId;
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamSource.url) return;
     let cancelled = false;
+    // Set once the owner stopped this stream: nothing more to report but the end.
+    let stopped = false;
+    let timer: number | undefined;
     const beat = (ended = false) => {
       const mediaId = heartbeatIdRef.current;
-      if (!mediaId) return;
+      if (!mediaId || (stopped && !ended)) return;
       const at = video.currentTime;
       void caramelApi
         .sendHeartbeat({
@@ -476,11 +540,13 @@ export function PlayerPage() {
         })
         .then((message) => {
           if (cancelled || message === null || ended) return;
+          stopped = true;
+          window.clearInterval(timer);
           video.pause();
           setStoppedMessage(message);
         });
     };
-    const timer = window.setInterval(() => beat(), HEARTBEAT_MS);
+    timer = window.setInterval(() => beat(), HEARTBEAT_MS);
     const onPlaying = () => beat();
     video.addEventListener('playing', onPlaying);
     video.addEventListener('pause', onPlaying);
@@ -526,6 +592,11 @@ export function PlayerPage() {
     isTextSubtitle(subtitleTrack.format)
       ? subtitleTrack.id
       : undefined;
+  heartbeatSubRef.current = shownSubtitleId({
+    ass: assSubtitleId,
+    pgs: pgsSubtitleId,
+    text: textSubtitleId,
+  });
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !streamSource.url) return;
@@ -712,7 +783,7 @@ export function PlayerPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, backToDetails, id]);
 
-  if (!media || !playable) {
+  if (!media || !playable || waitingForTrackPrefs) {
     return <div className="fixed inset-0 bg-[#141110]" />;
   }
 
@@ -727,6 +798,10 @@ export function PlayerPage() {
       : inPreviewIntroWindow || (showStats && !streamSource.url)
         ? { label: 'Skip Intro', to: Math.max(currentTime + 85, 195) }
         : undefined;
+  // Off first: the server lists only the file's tracks (the offline preview already has it).
+  const subtitleChoices = playable.subtitleTracks.some((t) => t.id === 'off')
+    ? playable.subtitleTracks
+    : [OFF_SUBTITLE, ...playable.subtitleTracks];
   const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
@@ -1017,7 +1092,7 @@ export function PlayerPage() {
                   Subtitles
                 </p>
                 <div className="mt-2 space-y-1">
-                  {playable.subtitleTracks.map((track) => {
+                  {subtitleChoices.map((track) => {
                     const selected = track.id === selectedSubId;
                     return (
                       <button

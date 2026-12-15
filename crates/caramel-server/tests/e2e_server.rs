@@ -351,14 +351,14 @@ async fn full_server_e2e_flow() {
     assert!(detail_json["cast"][0].get("photoUrl").is_none());
     assert_eq!(
         detail_json["cast"][1]["photoUrl"],
-        json!("/api/v1/artwork/person_BE2sdjpgsa2rNTFa66f7upkaOP_jpg.webp")
+        json!("/api/v1/artwork/person_BE2sdjpgsa2rNTFa66f7upkaOP_jpg.jpg")
     );
     // Without a TMDB key the photo can't be fetched: 404, so the UI falls back to initials.
     let res = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/artwork/person_BE2sdjpgsa2rNTFa66f7upkaOP_jpg.webp")
+                .uri("/api/v1/artwork/person_BE2sdjpgsa2rNTFa66f7upkaOP_jpg.jpg")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -823,7 +823,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
         .as_str()
         .expect("posterUrl should be populated from local poster.png");
     assert!(poster_url.starts_with("/api/v1/artwork/"));
-    assert!(poster_url.ends_with(".webp"));
+    assert!(poster_url.ends_with("_poster.jpg"));
 
     // Genres from the .nfo, under the names shared by movies and series.
     assert_eq!(item["genres"], json!(["Science Fiction", "Adventure"]));
@@ -834,7 +834,7 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     assert_eq!(item["cast"][1]["name"], json!("Timothee Chalamet"));
     assert_eq!(item["cast"][1]["role"], json!("Actor"));
 
-    // Cached WebP artwork served with 200 OK and image/webp.
+    // Cached poster served with 200 OK as a JPEG.
     let res = app
         .clone()
         .oneshot(
@@ -849,18 +849,16 @@ async fn metadata_enrichment_artwork_collections_and_hls_e2e() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
         res.headers().get(header::CONTENT_TYPE).unwrap(),
-        "image/webp"
+        "image/jpeg"
     );
     assert_eq!(
         res.headers().get(header::CACHE_CONTROL).unwrap(),
         "public, max-age=31536000, immutable"
     );
-    let webp_bytes = res.into_body().collect().await.unwrap().to_bytes();
-    assert!(webp_bytes.len() >= 12);
-    assert_eq!(&webp_bytes[0..4], b"RIFF");
-    assert_eq!(&webp_bytes[8..12], b"WEBP");
+    let poster_bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(poster_bytes[..3], [0xFF, 0xD8, 0xFF]);
 
-    // Path traversal / non-webp artwork filename must be rejected.
+    // Path traversal / non-artwork filename must be rejected.
     let res = app
         .clone()
         .oneshot(
@@ -1264,6 +1262,11 @@ async fn series_page_describes_its_episode_files() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+
+    // The web search lists films and series only: typing "season" must not list every
+    // season of every series (CAR-348).
+    let seasons = get_json(&app, "/api/v1/search?q=season", &token).await;
+    assert_eq!(seasons, json!([]), "seasons found by the web search");
 
     let found = get_json(&app, "/api/v1/search?q=Dragon", &token).await;
     let series = found

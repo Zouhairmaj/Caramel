@@ -144,6 +144,8 @@ export interface MediaItem {
   transcodeUrl?: string;
   art: ArtPalette;
   specs: TechnicalSpecs;
+  /** The film or series' original language (ISO 639-1, from TMDB), when known. */
+  originalLanguage?: string;
   audioTracks: AudioTrack[];
   subtitleTracks: SubtitleTrack[];
   cast: CastMember[];
@@ -196,8 +198,20 @@ export interface SessionUser {
   username: string;
   display_name: string;
   role: 'admin' | 'member';
+  /** Playback preferences of the account (CAR-313); missing from older servers (= on). */
+  show_night_mode_tracks?: boolean;
+  prefer_direct_play?: boolean;
+  prefer_original_audio?: boolean;
+  auto_subtitles?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+/** The switches of Settings › Playback and Subtitles & Audio, kept per account (CAR-313). */
+export interface PlaybackPreferences {
+  preferDirectPlay: boolean;
+  preferOriginalAudio: boolean;
+  autoSubtitles: boolean;
 }
 
 /** The device waiting behind a Quick Connect code (`GET /quick-connect/{code}`). */
@@ -276,6 +290,20 @@ export interface HardwareInfo {
     caramelBytes: number | null;
     guarded: boolean;
   };
+}
+
+/** Memory of the TV app lists (Jellyfin API), Settings › Playback (CAR-352). */
+export interface ListCacheSettings {
+  /** `chosen` in Settings, or set by `CARAMEL_LIST_CACHE_MB` (`environment`, locked). */
+  source: 'auto' | 'chosen' | 'environment';
+  /** Ceiling in force. Nothing is reserved. */
+  limitBytes: number;
+  /** What Auto gives on this server. */
+  autoBytes: number;
+  /** Held right now; 0 after 5 minutes without a request. */
+  usedBytes: number;
+  /** Memory Auto counts (a container's limit inside Docker), when known. */
+  memoryBytes: number | null;
 }
 
 /** Update channel of the desktop app (CAR-209). */
@@ -533,4 +561,14 @@ export interface StreamHeartbeat {
   /** Subtitle track shown: its id, `''` for none. */
   subtitleTrackId?: string;
   ended: boolean;
+}
+
+/** The addresses that open Caramel on the home network (CAR-360), `GET /settings/network`. */
+export interface NetworkAddresses {
+  /** `http://caramel.local`, with the port unless Caramel also answers on port 80. */
+  nameUrl: string | null;
+  /** `http://<home network IP>:<port>`, for TVs and players that do not know `.local` names. */
+  ipUrl: string | null;
+  /** Caramel also answers on port 80. */
+  port80: boolean;
 }

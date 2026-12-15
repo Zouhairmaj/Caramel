@@ -6,7 +6,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use caramel_core::{User, UserRole};
+use caramel_core::{User, UserPreferencesPatch, UserRole};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -33,10 +33,29 @@ pub struct ResetPasswordRequest {
     pub password: String,
 }
 
+/// The preferences to change; a field left out keeps its value.
 #[derive(Debug, Deserialize)]
 pub struct UpdateUserPreferencesRequest {
     #[serde(default, alias = "showNightModeTracks")]
     pub show_night_mode_tracks: Option<bool>,
+    #[serde(default, alias = "preferDirectPlay")]
+    pub prefer_direct_play: Option<bool>,
+    #[serde(default, alias = "preferOriginalAudio")]
+    pub prefer_original_audio: Option<bool>,
+    #[serde(default, alias = "autoSubtitles")]
+    pub auto_subtitles: Option<bool>,
+}
+
+impl UpdateUserPreferencesRequest {
+    /// The change this request asks for: only the fields it names.
+    const fn patch(&self) -> UserPreferencesPatch {
+        UserPreferencesPatch {
+            show_night_mode_tracks: self.show_night_mode_tracks,
+            prefer_direct_play: self.prefer_direct_play,
+            prefer_original_audio: self.prefer_original_audio,
+            auto_subtitles: self.auto_subtitles,
+        }
+    }
 }
 
 /// Usernames are typed on TV remotes and in Infuse: keep them to letters, digits, `.`, `-`, `_`.
@@ -149,18 +168,15 @@ pub async fn reset_password(
 }
 
 /// `PATCH /api/v1/users/me` — update the signed-in user's own playback preferences
-/// (such as showing or hiding virtual Night Mode audio tracks).
+/// (Night Mode audio tracks, Settings › Playback and Subtitles & Audio switches).
 pub async fn update_me(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Json(payload): Json<UpdateUserPreferencesRequest>,
 ) -> ApiResult<Json<User>> {
-    let show_night_mode_tracks = payload
-        .show_night_mode_tracks
-        .unwrap_or(user.show_night_mode_tracks);
     let updated = state
         .db
-        .update_user_preferences(user.id, show_night_mode_tracks)
+        .update_user_preferences(user.id, payload.patch())
         .await?
         .ok_or_else(|| ApiError::not_found("user not found"))?;
     Ok(Json(updated))
@@ -179,5 +195,18 @@ mod tests {
         assert!(validate_username("a b").is_err());
         assert!(validate_username("<script>").is_err());
         assert!(validate_username(&"x".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn a_preferences_request_changes_only_what_it_names() {
+        let request: UpdateUserPreferencesRequest =
+            serde_json::from_str(r#"{"autoSubtitles": false}"#).unwrap();
+        assert_eq!(
+            request.patch(),
+            UserPreferencesPatch {
+                auto_subtitles: Some(false),
+                ..UserPreferencesPatch::default()
+            }
+        );
     }
 }

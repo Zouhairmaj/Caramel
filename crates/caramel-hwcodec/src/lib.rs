@@ -16,7 +16,8 @@
 //! caller keeps its software encoder.
 //!
 //! This is the only crate besides `caramel-macos-menu` that needs `unsafe` (FFI calls into
-//! the system frameworks and drivers), all of it in the backend modules.
+//! the system frameworks and drivers), all of it in the backend modules and in `memory`
+//! (the machine's RAM on Windows, how the static and glibc builds hand memory back).
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -27,6 +28,7 @@ use std::time::Duration;
 mod annexb;
 #[cfg(target_os = "windows")]
 mod mediafoundation;
+pub mod memory;
 #[cfg(caramel_pc_gpu)]
 mod nvenc;
 #[cfg(any(target_os = "windows", test))]

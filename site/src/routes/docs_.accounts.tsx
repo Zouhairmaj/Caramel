@@ -33,6 +33,7 @@ export const Route = createFileRoute("/docs_/accounts")({
 const toc = [
   { id: "add-someone", label: "Add someone" },
   { id: "reset-or-remove", label: "Reset or remove" },
+  { id: "playback-settings", label: "Sound and subtitles" },
   { id: "active-streams", label: "Who is watching" },
 ];
 
@@ -77,11 +78,29 @@ function AccountsPage() {
         signed-in user.
       </Callout>
 
+      <H2 id="playback-settings">Sound and subtitles, for each profile</H2>
+      <P>
+        Each profile keeps its own switches in <B>Settings › Playback</B> and <B>Settings › Subtitles &amp; Audio</B>, on every browser it
+        signs in from. They choose how a film starts in the web app:
+      </P>
+      <P>
+        <B>Prefer original audio language</B> starts in the film&apos;s original language, as given by TMDB, when the file has that track;
+        off, in your browser&apos;s language. <B>Enable subtitles automatically</B> shows subtitles in your browser&apos;s language when the
+        sound is in another one, and only forced subtitles (foreign lines) when it is in yours; off, only forced subtitles show.{" "}
+        <B>Prefer Direct Play</B> plays the file as it is when the browser can; off, the server converts the video to H.264 when it can convert that film (otherwise it still plays as it is). You can still
+        pick any track in the player&apos;s <B>Audio &amp; Subtitles</B> panel, and in a series the next episodes keep what you picked.
+      </P>
+      <Callout title="Good to know">
+        These switches are for the Caramel web app. Infuse and Jellyfin apps use their own settings. A film added before this version gets
+        its original language at the next library scan; until then it starts on the file&apos;s default track.
+      </Callout>
+
       <H2 id="active-streams">See who is watching, and stop a stream</H2>
       <P>
         <B>Settings › Active Streams</B> (admins only) lists every film playing right now, in the web app or in a Jellyfin app, refreshed every 2
         seconds. Each one shows who watches, on which device and player, over which network, how it is sent (<B>Direct play</B>, <B>Remux</B> or{" "}
-        <B>Conversion</B>, with any converted audio or video), the subtitle track shown when the player says it, and whether the server
+        <B>Conversion</B>, with any converted audio or video, and a Dolby Vision 7 film rewritten as 8.1), the subtitle track on screen
+        when the player says it (in the web app, <B>Off</B> also when a track cannot be drawn), and whether the server
         keeps up: the seconds of film ready ahead and the preparation speed, which must stay above 1×. In <B>Direct play</B>, where the
         player keeps its own buffer, it shows the film&apos;s average bitrate, what is sent now and how much was sent so far.
       </P>

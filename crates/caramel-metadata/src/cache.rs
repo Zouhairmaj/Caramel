@@ -1,8 +1,10 @@
-//! Local WebP artwork cache using pure-Rust image decoding, resizing, and WebP encoding.
+//! Local artwork cache using pure-Rust image decoding, resizing, and encoding.
 //!
-//! Cached files are stored under `<cache_dir>/artwork/<media_id>_poster.webp` and
-//! `<cache_dir>/artwork/<media_id>_backdrop.webp` using atomic `.tmp` → rename writes
-//! so concurrent HTTP readers never observe partially written images.
+//! Photographs (posters, backdrops, episode stills) are stored as JPEG, a few times lighter
+//! than lossless WebP for the same picture on screen: `<cache_dir>/artwork/<media_id>_poster.jpg`,
+//! `<media_id>_backdrop.jpg`, `<media_id>_still.jpg`. Title logos need transparency and sharp
+//! edges and stay lossless WebP (`<media_id>_logo_v2.webp`). Files are written with an atomic
+//! `.tmp` → rename so concurrent HTTP readers never observe partially written images.
 
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
@@ -11,6 +13,7 @@ use std::path::{Path, PathBuf};
 use caramel_core::{CaramelError, CaramelResult};
 use fast_image_resize::images::Image;
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
 use uuid::Uuid;
 
@@ -53,10 +56,14 @@ fn decode_image_within_limits(bytes: &[u8]) -> image::ImageResult<DynamicImage> 
 
 use crate::logo_tone::{self, LogoTone};
 
-/// Maximum width in pixels for cached poster WebP files.
+/// JPEG quality of cached photographs. Measured on film posters and backdrops: 5 to 6 times
+/// lighter than lossless WebP, with no difference to the eye at the sizes the apps show.
+pub const PHOTO_JPEG_QUALITY: u8 = 85;
+
+/// Maximum width in pixels for cached poster files.
 pub const POSTER_MAX_WIDTH: u32 = 600;
 
-/// Maximum width in pixels for cached backdrop/fanart WebP files.
+/// Maximum width in pixels for cached backdrop/fanart files.
 pub const BACKDROP_MAX_WIDTH: u32 = 1920;
 
 /// Maximum width in pixels for cached title logo WebP files (transparent RGBA8 preserved).
@@ -89,6 +96,16 @@ impl ArtworkKind {
         }
     }
 
+    /// File extension of the cached file: JPEG for photographs, lossless WebP for title
+    /// logos (transparent, with sharp edges).
+    #[must_use]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Poster | Self::Backdrop | Self::Still => "jpg",
+            Self::Logo => "webp",
+        }
+    }
+
     /// Maximum pixel width before proportional downscaling.
     #[must_use]
     pub const fn max_width(self) -> u32 {
@@ -101,7 +118,7 @@ impl ArtworkKind {
     }
 }
 
-/// Pure-Rust local WebP artwork cache.
+/// Pure-Rust local artwork cache.
 #[derive(Debug, Clone)]
 pub struct ArtworkCache {
     artwork_dir: PathBuf,
@@ -116,7 +133,7 @@ impl ArtworkCache {
         }
     }
 
-    /// Directory where cached WebP files are written (`<cache_dir>/artwork`).
+    /// Directory where cached files are written (`<cache_dir>/artwork`).
     #[must_use]
     pub fn artwork_dir(&self) -> &Path {
         &self.artwork_dir
@@ -126,10 +143,10 @@ impl ArtworkCache {
     #[must_use]
     pub fn artwork_path(&self, media_id: Uuid, kind: ArtworkKind) -> PathBuf {
         self.artwork_dir
-            .join(format!("{media_id}_{}.webp", kind.suffix()))
+            .join(format!("{media_id}_{}.{}", kind.suffix(), kind.extension()))
     }
 
-    /// Return the cached WebP path if it already exists on disk.
+    /// Return the cached path if it already exists on disk.
     #[must_use]
     pub fn get_existing(&self, media_id: Uuid, kind: ArtworkKind) -> Option<PathBuf> {
         let path = self.artwork_path(media_id, kind);
@@ -137,7 +154,7 @@ impl ArtworkCache {
     }
 
     /// Read a local image file (JPEG, PNG, GIF, or WebP), resize if needed,
-    /// encode to WebP, and atomically store it in the cache.
+    /// encode it, and atomically store it in the cache.
     pub fn cache_from_file(
         &self,
         media_id: Uuid,
@@ -157,16 +174,22 @@ impl ArtworkCache {
     }
 
     /// Decode raw image bytes (JPEG, PNG, GIF, or WebP), downscale proportionally
-    /// to [`ArtworkKind::max_width`], encode to pure-Rust WebP, and atomically write
-    /// to `<cache_dir>/artwork/<media_id>_<kind>.webp`.
+    /// to [`ArtworkKind::max_width`], encode in the format of the kind (JPEG for a photograph,
+    /// lossless WebP for a logo), and atomically write to
+    /// `<cache_dir>/artwork/<media_id>_<kind>.<ext>`.
     pub fn cache_from_bytes(
         &self,
         media_id: Uuid,
         kind: ArtworkKind,
         bytes: &[u8],
     ) -> CaramelResult<PathBuf> {
-        let webp_bytes = encode_resized_webp(bytes, kind.max_width())?;
-        self.write_atomic(media_id, kind, &webp_bytes)
+        let encoded = match kind {
+            ArtworkKind::Poster | ArtworkKind::Backdrop | ArtworkKind::Still => {
+                encode_resized_jpeg(bytes, kind.max_width())?
+            }
+            ArtworkKind::Logo => encode_resized_webp(bytes, kind.max_width())?,
+        };
+        self.write_atomic(media_id, kind, &encoded)
     }
 
     /// Cache a decoded title logo, painted white first when it is dark and single-coloured
@@ -176,24 +199,61 @@ impl ArtworkCache {
         self.write_atomic(media_id, ArtworkKind::Logo, &webp_bytes)
     }
 
+    /// Rewrites the cached file `legacy_name` (a lossless WebP photograph) as a JPEG of the
+    /// same name with the `.jpg` extension, and returns the new file name. The legacy file is
+    /// left in place: the caller removes it once nothing points to it any more.
+    ///
+    /// A JPEG already there is kept as is (an earlier pass was cut short after writing it).
+    ///
+    /// # Errors
+    /// [`CaramelError::Validation`] if `legacy_name` is not a `.webp` name or cannot be
+    /// decoded, [`CaramelError::Io`] if it cannot be read or the JPEG cannot be written.
+    pub fn convert_legacy_photo(&self, legacy_name: &str) -> CaramelResult<String> {
+        let stem = legacy_name
+            .strip_suffix(".webp")
+            .filter(|stem| !stem.is_empty() && !stem.contains(['/', '\\']))
+            .ok_or_else(|| {
+                CaramelError::Validation(format!("not a legacy artwork name: {legacy_name}"))
+            })?;
+        let new_name = format!("{stem}.jpg");
+        let new_path = self.artwork_dir.join(&new_name);
+        if new_path.is_file() {
+            return Ok(new_name);
+        }
+        let bytes = read_file_capped(&self.artwork_dir.join(legacy_name), MAX_ARTWORK_FILE_BYTES)?;
+        // Already at its cached size: no resizing, only the format changes.
+        let jpeg = encode_resized_jpeg(&bytes, 0)?;
+        let tmp_path = self
+            .artwork_dir
+            .join(format!("{new_name}.{}.tmp", Uuid::new_v4()));
+        if let Err(err) =
+            fs::write(&tmp_path, &jpeg).and_then(|()| fs::rename(&tmp_path, &new_path))
+        {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(CaramelError::Io(err));
+        }
+        Ok(new_name)
+    }
+
     fn write_atomic(
         &self,
         media_id: Uuid,
         kind: ArtworkKind,
-        webp_bytes: &[u8],
+        encoded: &[u8],
     ) -> CaramelResult<PathBuf> {
         fs::create_dir_all(&self.artwork_dir)?;
 
         let final_path = self.artwork_path(media_id, kind);
         let tmp_path = self.artwork_dir.join(format!(
-            "{media_id}_{}.webp.{}.tmp",
+            "{media_id}_{}.{}.{}.tmp",
             kind.suffix(),
+            kind.extension(),
             Uuid::new_v4()
         ));
 
         let write_result = (|| -> std::io::Result<()> {
             let mut file = File::create(&tmp_path)?;
-            file.write_all(webp_bytes)?;
+            file.write_all(encoded)?;
             Ok(())
         })();
 
@@ -272,6 +332,61 @@ pub fn encode_resized_webp(bytes: &[u8], max_width: u32) -> CaramelResult<Vec<u8
         CaramelError::Validation(format!("failed to decode artwork image: {err}"))
     })?;
     encode_image_webp(img, max_width)
+}
+
+/// Decode a photograph from memory, downscale it to `max_width` if wider, and encode it as
+/// JPEG bytes ([`PHOTO_JPEG_QUALITY`]). JPEG has no transparency: a transparent area comes
+/// out black, like the background the apps show it on.
+pub fn encode_resized_jpeg(bytes: &[u8], max_width: u32) -> CaramelResult<Vec<u8>> {
+    let img = decode_image_within_limits(bytes).map_err(|err| {
+        CaramelError::Validation(format!("failed to decode artwork image: {err}"))
+    })?;
+    let src = DynamicImage::ImageRgb8(flatten_on_black(img));
+    let encodable = if max_width > 0 && src.width() > max_width {
+        resize_simd(&src, max_width, false)?
+    } else {
+        src
+    };
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, PHOTO_JPEG_QUALITY)
+        .encode_image(&encodable)
+        .map_err(|err| CaramelError::Internal(format!("failed to encode JPEG artwork: {err}")))?;
+    Ok(out)
+}
+
+/// Longest side of the copy a BlurHash is computed from: the hash keeps only a few colour
+/// waves, so a bigger picture would cost time for the same string.
+const BLURHASH_SIDE: u32 = 32;
+
+/// The BlurHash of an image (JPEG, PNG, GIF or WebP): a short text the Jellyfin apps turn
+/// into a blurred preview while the real picture loads. 4 colour waves across and 3 down
+/// for a landscape picture, 3 by 4 for a portrait one, as Jellyfin does.
+pub fn blurhash_of_image(bytes: &[u8]) -> CaramelResult<String> {
+    let img = decode_image_within_limits(bytes).map_err(|err| {
+        CaramelError::Validation(format!("failed to decode artwork image: {err}"))
+    })?;
+    let small = img.thumbnail(BLURHASH_SIDE, BLURHASH_SIDE).into_rgba8();
+    let (width, height) = small.dimensions();
+    let (across, down) = if width >= height { (4, 3) } else { (3, 4) };
+    blurhash::encode(across, down, width, height, small.as_raw())
+        .map_err(|err| CaramelError::Internal(format!("failed to compute a BlurHash: {err}")))
+}
+
+/// The picture as opaque RGB, transparent areas blended onto black.
+fn flatten_on_black(img: DynamicImage) -> RgbImage {
+    if !img.color().has_alpha() {
+        return img.into_rgb8();
+    }
+    let rgba = img.into_rgba8();
+    let mut rgb = RgbImage::new(rgba.width(), rgba.height());
+    for (out, pixel) in rgb.pixels_mut().zip(rgba.pixels()) {
+        let alpha = u32::from(pixel[3]);
+        // Rounded `channel * alpha / 255`: at most 255, so the fallback is never taken.
+        let blend =
+            |channel: u8| u8::try_from((u32::from(channel) * alpha + 127) / 255).unwrap_or(u8::MAX);
+        *out = image::Rgb([blend(pixel[0]), blend(pixel[1]), blend(pixel[2])]);
+    }
+    rgb
 }
 
 /// Downscale a decoded image to `max_width` if wider, and encode it as WebP bytes.
@@ -361,6 +476,41 @@ mod tests {
     }
 
     #[test]
+    fn blurhash_of_a_poster_has_3_by_4_waves_and_its_colour() {
+        let poster = DynamicImage::ImageRgb8(RgbImage::from_pixel(600, 900, Rgb([200, 60, 20])));
+        let hash = blurhash_of_image(&encode_png(&poster)).expect("blurhash");
+        // First character: (across - 1) + (down - 1) * 9 in base 83, 'T' = 29 = 3 by 4.
+        assert!(hash.starts_with('T'), "{hash}");
+        // 1 size + 1 maximum + 4 average colour + 2 per other wave (11).
+        assert_eq!(hash.len(), 6 + 2 * 11);
+        // Characters 2 to 5: the average colour as 0xRRGGBB in base 83.
+        const BASE83: &str =
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
+        let average = hash[2..6].chars().fold(0u32, |acc, c| {
+            acc * 83 + u32::try_from(BASE83.find(c).expect("base 83")).expect("small")
+        });
+        let [_, r, g, b] = average.to_be_bytes();
+        // The linear to sRGB lookup table rounds within a step or two.
+        assert!(
+            r.abs_diff(200) <= 2 && g.abs_diff(60) <= 2 && b.abs_diff(20) <= 2,
+            "{hash}"
+        );
+    }
+
+    #[test]
+    fn blurhash_of_a_backdrop_has_4_by_3_waves() {
+        let backdrop = DynamicImage::ImageRgb8(RgbImage::from_pixel(1280, 720, Rgb([10, 10, 10])));
+        let hash = blurhash_of_image(&encode_png(&backdrop)).expect("blurhash");
+        // 'L' = 21 = (4 - 1) + (3 - 1) * 9.
+        assert!(hash.starts_with('L'), "{hash}");
+    }
+
+    #[test]
+    fn blurhash_of_something_that_is_not_an_image_is_an_error() {
+        assert!(blurhash_of_image(b"not an image").is_err());
+    }
+
+    #[test]
     fn a_file_over_the_cap_is_refused_and_one_at_the_cap_is_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("poster.jpg");
@@ -426,6 +576,94 @@ mod tests {
         let fg = rgba.get_pixel(600, 100);
         assert_eq!(fg[3], 255);
         assert!(fg[0] > 240 && fg[1] > 240 && fg[2] > 240);
+    }
+
+    #[test]
+    fn photographs_are_cached_as_jpeg_and_logos_as_webp() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ArtworkCache::new(dir.path());
+        let id = Uuid::new_v4();
+        // Like a photograph, wider than a poster: soft shapes with a little grain.
+        let photo = DynamicImage::ImageRgb8(RgbImage::from_fn(1200, 1800, |x, y| {
+            let grain = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 29;
+            let shade = |v: u32| (v + grain).min(255) as u8;
+            image::Rgb([shade(x / 6), shade(y / 9), shade((x + y) / 14)])
+        }));
+        let png = encode_png(&photo);
+        for kind in [
+            ArtworkKind::Poster,
+            ArtworkKind::Backdrop,
+            ArtworkKind::Still,
+        ] {
+            let path = cache.cache_from_bytes(id, kind, &png).unwrap();
+            assert_eq!(path.extension().unwrap(), "jpg");
+            assert_eq!(path, cache.artwork_path(id, kind));
+            let bytes = fs::read(&path).unwrap();
+            assert_eq!(bytes[..3], [0xFF, 0xD8, 0xFF], "JPEG");
+            let decoded = image::load_from_memory(&bytes).unwrap();
+            assert_eq!(decoded.width(), kind.max_width().min(1200));
+            // Lighter than the lossless WebP of the same resized picture.
+            let lossless = encode_resized_webp(&png, kind.max_width()).unwrap();
+            assert!(bytes.len() < lossless.len(), "{kind:?}");
+        }
+        let logo = cache.cache_from_bytes(id, ArtworkKind::Logo, &png).unwrap();
+        assert_eq!(logo.extension().unwrap(), "webp");
+        assert_valid_webp_magic(&fs::read(logo).unwrap());
+    }
+
+    #[test]
+    fn a_transparent_photograph_is_laid_on_black() {
+        let half = RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 128]));
+        let clear = RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 0]));
+        for (picture, expected) in [(half, [100, 50, 25]), (clear, [0, 0, 0])] {
+            let jpeg =
+                encode_resized_jpeg(&encode_png(&DynamicImage::ImageRgba8(picture)), 0).unwrap();
+            let pixel = image::load_from_memory(&jpeg).unwrap().to_rgb8()[(4, 4)];
+            for (got, want) in pixel.0.iter().zip(expected) {
+                assert!(got.abs_diff(want) <= 3, "{pixel:?} vs {expected:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_legacy_webp_photograph_is_rewritten_as_jpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ArtworkCache::new(dir.path());
+        fs::create_dir_all(cache.artwork_dir()).unwrap();
+        let photo = DynamicImage::ImageRgb8(RgbImage::from_fn(300, 450, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+        }));
+        let webp = encode_image_webp(photo, 0).unwrap();
+        fs::write(cache.artwork_dir().join("abc_poster.webp"), &webp).unwrap();
+
+        assert_eq!(
+            cache.convert_legacy_photo("abc_poster.webp").unwrap(),
+            "abc_poster.jpg"
+        );
+        let jpeg = fs::read(cache.artwork_dir().join("abc_poster.jpg")).unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (300, 450));
+        assert!(
+            cache.artwork_dir().join("abc_poster.webp").is_file(),
+            "left to the caller"
+        );
+
+        // Already converted: the JPEG is kept as it is, even without the WebP.
+        fs::remove_file(cache.artwork_dir().join("abc_poster.webp")).unwrap();
+        assert_eq!(
+            cache.convert_legacy_photo("abc_poster.webp").unwrap(),
+            "abc_poster.jpg"
+        );
+        assert_eq!(
+            fs::read(cache.artwork_dir().join("abc_poster.jpg")).unwrap(),
+            jpeg
+        );
+
+        // Not a name of ours, or nothing to read.
+        assert!(cache.convert_legacy_photo("abc_poster.png").is_err());
+        assert!(cache.convert_legacy_photo("../x.webp").is_err());
+        assert!(cache.convert_legacy_photo("missing.webp").is_err());
+        assert!(!cache.artwork_dir().join("missing.jpg").exists());
     }
 
     #[test]

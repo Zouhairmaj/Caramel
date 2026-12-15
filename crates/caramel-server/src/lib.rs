@@ -1,9 +1,11 @@
 //! Caramel HTTP server library: Axum REST API v0.1, HMAC-SHA256 sessions, Direct Play streaming,
 //! and embedded `web/` SPA via `rust-embed`.
 
+pub mod allocator;
 pub mod auth;
 pub mod autostart;
 pub mod avatar;
+pub mod blurhash;
 pub mod catalog_cache;
 pub mod cli;
 pub mod csrf;
@@ -11,12 +13,15 @@ pub mod discovery;
 pub mod dto;
 pub mod error;
 pub mod hardware;
+pub mod heap_size;
 pub mod jellyfin;
 pub mod logfile;
 pub mod login_limit;
 pub mod macos_app;
+pub mod mdns;
 pub mod metadata;
 pub mod playback;
+pub mod port80;
 pub mod prewake;
 pub mod request_log;
 pub mod routes;
@@ -106,6 +111,19 @@ pub fn build_router(state: AppState) -> Router {
             "/settings/hardware",
             get(routes::settings::get_hardware_settings)
                 .put(routes::settings::update_hardware_settings),
+        )
+        .route(
+            "/settings/list-cache",
+            get(routes::settings::get_list_cache_settings)
+                .put(routes::settings::update_list_cache_settings),
+        )
+        .route(
+            "/settings/list-cache/clear",
+            post(routes::settings::clear_list_cache),
+        )
+        .route(
+            "/settings/network",
+            get(routes::settings::get_network_addresses),
         )
         .route(
             "/settings/updates",

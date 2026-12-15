@@ -898,6 +898,29 @@ impl HlsSession {
         dolby_vision_hls_signal(&output)
     }
 
+    /// Returns `true` when this session turns a Dolby Vision Profile 7 video into 8.1 on the
+    /// fly, whether asked for or chosen on its own (`CAR-333`). A transcoded picture carries no
+    /// Dolby Vision, so it never does.
+    #[must_use]
+    pub fn converts_dv_p7_to_81(&self) -> bool {
+        let Some(source) = self
+            .tracks
+            .iter()
+            .find(|t| t.kind == caramel_core::TrackKind::Video)
+            .and_then(|v| v.dv_config.clone())
+        else {
+            return false;
+        };
+        if super::dv_hdr10plus::dv_profile_and_compatibility(&source).map(|(p, _)| p) != Some(7) {
+            return false;
+        }
+        self.transform
+            .transform_codec_config(caramel_core::TrackKind::Video, source)
+            .ok()
+            .and_then(|out| super::dv_hdr10plus::dv_profile_and_compatibility(&out))
+            .is_some_and(|(profile, _)| profile == 8)
+    }
+
     /// Returns `true` when the video is decoded and encoded again as H.264 (`CAR-18`).
     #[must_use]
     pub fn transcodes_video(&self) -> bool {

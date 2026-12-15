@@ -16,6 +16,16 @@ import { seo } from "../lib/seo";
 // Background work: caramel-core load_guard.rs (CAR-224): MemAvailable and swap
 // rate on Linux only, 64 MB reserve, waits at most 60 s, pauses while a film
 // played in the last 30 s, CARAMEL_LOAD_GUARD=off.
+// Memory of the lists: caramel-server catalog_cache.rs (CAR-351): Jellyfin app
+// lists 15 MiB per 2 GiB of RAM (15 to 120 MiB), CARAMEL_LIST_CACHE_MB (1 to
+// 1024); web app lists 10 MiB; emptied after 5 min without use. Settings ›
+// Playback › Lists for TV apps (CAR-352): Auto, 64/256/512 MB or 1 GB, saved in
+// <data>/.list_cache_mb, the variable wins; "In use now" and Clear.
+// Freed memory: caramel-server allocator.rs (CAR-355), static builds (Synology,
+// Linux arm64, Docker arm64) only: back after 1 s, at once with 2 GiB of RAM or
+// less, CARAMEL_MEMORY_RETURN_MS (0 to 60000). glibc builds (Linux x86_64,
+// Docker amd64, CAR-357): 2 malloc arenas, trim above 1 MiB; MALLOC_ARENA_MAX and
+// MALLOC_TRIM_THRESHOLD_ win when set.
 
 const PATH = "/docs/architecture";
 const page = docPage(PATH);
@@ -48,8 +58,8 @@ const CRATES: { name: string; text: string }[] = [
     text: "Walks the folders in parallel, skips files whose size and date have not changed, reads file names, watches for new files.",
   },
   { name: "caramel-probe", text: "Reads MKV and MP4 headers in Rust: codecs, HDR, Dolby Vision, Atmos, tracks. No ffprobe." },
-  { name: "caramel-metadata", text: ".nfo files first, then local posters, then TMDB. Resizes images and keeps them as WebP." },
-  { name: "caramel-db", text: "SQLite in WAL mode with full-text search. Migrations run by themselves at start. Passwords hashed with Argon2id." },
+  { name: "caramel-metadata", text: ".nfo files first, then local posters, then TMDB. Resizes images and keeps them as light JPEG files (logos as WebP)." },
+  { name: "caramel-db", text: "SQLite in WAL mode with full-text search, at most 4 connections with a 512 KB cache each, to stay small at rest. Migrations run by themselves at start. Passwords hashed with Argon2id." },
   { name: "caramel-core", text: "Shared types and settings: port, data folder, database path, and the guard that holds background work back." },
   { name: "caramel-macos-menu", text: "The native Mac menu, written in Swift. Empty on other systems." },
 ];
@@ -118,7 +128,7 @@ function Diagram() {
           </p>
           <ul className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <Box dark title="Scanner + probe" text="Walks your folders and reads MKV and MP4 headers itself." />
-            <Box dark title="Metadata" text=".nfo files, local artwork, then TMDB. Images cached as WebP." />
+            <Box dark title="Metadata" text=".nfo files, local artwork, then TMDB. Images resized and cached." />
             <Box dark title="Streamer" text="Direct Play, HLS remux, Opus audio, Dolby Vision rewrite, subtitles." />
             <Box dark title="Database" text="SQLite with full-text search, in one file." />
           </ul>
@@ -170,7 +180,8 @@ function ArchitecturePage() {
         <Step n={2} title="Repackaged (HLS)">
           The container or the sound is the problem. Caramel copies the video into small HLS segments without re-encoding it. Dolby Digital,
           DTS and TrueHD become Opus 5.1 when the browser can't play them. Dolby Vision Profile 7 becomes 8.1, and HDR10+ becomes Dolby Vision
-          8.1, when the player asks for it.
+          8.1, when the player asks for it. While the player downloads one segment, Caramel prepares the next one, and keeps a segment in
+          memory only until the player has it.
         </Step>
         <Step n={3} title="Converted">
           The player can't decode the video at all, like an MPEG-2 DVD in a browser, or HEVC on a TV app that says it has no HEVC. Caramel converts it to H.264 in Rust, up to 720p, or 480p on a NAS. On a Mac the video chip does the encoding, and films up to 1080p stay in 1080p. An HDR film comes out in SDR, with its colours kept.
@@ -211,6 +222,27 @@ function ArchitecturePage() {
       <P>
         On a 1 GB NAS like the Synology DS223j, this is what keeps a scan from making a film stutter. The guard can be turned off with{" "}
         <Code>CARAMEL_LOAD_GUARD=off</Code>.
+      </P>
+      <P>
+        Lists of titles are kept in memory while the library does not change, and given back after five minutes without use. The lists the
+        Jellyfin apps ask for get 15 MB of memory per 2 GB of RAM, from 15 MB on a 1 GB NAS to 120 MB. On a 1 GB NAS, past about 5,000
+        films they no longer fit and are read again for each request, which is slower. An admin can pick another amount in Settings ›
+        Playback › Lists for TV apps (Auto, 64 MB, 256 MB, 512 MB or 1 GB), see how much the lists hold right now, and clear them: nothing is
+        lost, each list is only read again the next time an app asks for it. On a server you start yourself, <Code>CARAMEL_LIST_CACHE_MB</Code>{" "}
+        (1 to 1024) sets the amount instead, and Settings then shows it locked.
+      </P>
+      <P>
+        Memory freed after a film goes back to the system after about one second on the static Synology package (not the video chip
+        build), Linux arm64 and Docker arm64, and sooner on a machine with 2 GB of RAM or less, so a small NAS gets its memory back as soon as playback stops. Set another delay in
+        milliseconds with <Code>CARAMEL_MEMORY_RETURN_MS</Code> (0 to 60000).
+      </P>
+      <P>
+        The Mac app does the same: one minute after four players stop, it is back to about 40 MB, where macOS's own allocator kept around
+        200 MB.
+      </P>
+      <P>
+        The Linux x86_64 download and the Docker image for PCs give it back too: Caramel keeps the system allocator to 2 memory pools and
+        returns free memory above 1 MB. <Code>MALLOC_ARENA_MAX</Code> and <Code>MALLOC_TRIM_THRESHOLD_</Code>, when you set them, win.
       </P>
 
       <H2 id="data">Where your data lives</H2>

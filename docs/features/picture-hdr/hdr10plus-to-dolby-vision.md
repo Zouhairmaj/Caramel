@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.2.0-beta.6
-tickets: [CAR-86]
+tickets: [CAR-86, CAR-336]
 docs: 
 depends_on: [dolby-vision-toolkit]
 related: [dolby-vision-7-to-8-hls, dolby-vision-7-direct-play, dolby-vision-auto-profile, dolby-vision-cleaner, dolby-vision-to-hdr10plus-samsung]
@@ -24,7 +24,7 @@ Caramel reads the HDR10+ brightness of each frame and builds matching Dolby Visi
 
 ## How it works
 
-Reads the ST 2094-40 dynamic metadata and builds a DV 8.1 RPU frame by frame in pure Rust (`crates/caramel-streamer/src/remux/hdr10plus_dv.rs`)
+Reads the ST 2094-40 dynamic metadata and builds a DV 8.1 RPU frame by frame in pure Rust (`crates/caramel-streamer/src/remux/hdr10plus_dv.rs`). A scene start is flagged where the statistics change and on the first picture of each segment; every segment build keeps its own memory of the previous picture, so a segment comes out the same whether it is prepared alone, again, or beside another one.
 
 ## Where in the code
 

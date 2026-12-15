@@ -52,6 +52,11 @@ const MAX_EVENTS: usize = 2_000;
 /// Streams followed at once; past this the oldest is forgotten.
 const MAX_STREAMS: usize = 64;
 
+/// Graph points and journal lines of every stream together stay under this (`CAR-351`,
+/// chosen by Zouhair on 2026-12-14); each stream gets an equal share and drops its oldest
+/// history first. Without it, 64 streams of 12 hours could hold about 64 MiB.
+const HISTORY_BYTES: usize = 5 * 1024 * 1024;
+
 /// Window over which the bitrate is measured.
 const BITRATE_WINDOW: Duration = Duration::from_secs(20);
 
@@ -446,17 +451,38 @@ struct HlsDelivery {
     video_encoder: Option<&'static str>,
 }
 
+/// `dolbyVision` of a stream whose Dolby Vision 7 is rewritten as 8.1, the web page's `DV_P7_TO_81`.
+const DV_P7_TO_81: &str = "p7-to-8.1";
+
+/// The Dolby Vision handling Active Streams shows for an HLS stream (`CAR-333`): none for a
+/// converted picture (plain H.264), the 7 → 8.1 rewrite whenever the session does it (also
+/// when chosen on its own, without a `dv` request), else what the request asked for.
+fn hls_dv_label(
+    requested: Option<&'static str>,
+    transcodes_video: bool,
+    converts_dv_p7_to_81: bool,
+) -> Option<&'static str> {
+    if transcodes_video {
+        None
+    } else if converts_dv_p7_to_81 {
+        Some(DV_P7_TO_81)
+    } else {
+        requested
+    }
+}
+
 impl HlsDelivery {
     fn of(session: &HlsSession, options: &HlsOptionsNote) -> Self {
+        let transcodes = session.transcodes_video();
         Self {
-            options: options.clone(),
+            options: HlsOptionsNote {
+                dv: hls_dv_label(options.dv, transcodes, session.converts_dv_p7_to_81()),
+                ..options.clone()
+            },
             audio_conversion: session.output_audio_codec(),
             night_mode: session.is_night_mode(),
             dts_core: session.extracts_dts_core(),
-            video_encoder: session
-                .transcodes_video()
-                .then(|| session.video_encoder())
-                .flatten(),
+            video_encoder: transcodes.then(|| session.video_encoder()).flatten(),
         }
     }
 }
@@ -516,6 +542,13 @@ pub struct StreamSample {
     pub segment: Option<u32>,
 }
 
+/// Bytes one journal line holds: the line itself and its texts.
+fn event_bytes(event: &StreamEvent) -> usize {
+    size_of::<StreamEvent>()
+        + event.text.capacity()
+        + event.detail.as_ref().map_or(0, String::capacity)
+}
+
 struct Stream {
     id: Uuid,
     user_id: Uuid,
@@ -545,6 +578,8 @@ struct Stream {
     /// `(time, total bytes)` points for the bitrate.
     byte_marks: VecDeque<(Instant, u64)>,
     events: VecDeque<StreamEvent>,
+    /// Bytes held by `events`, counted as lines come and go.
+    event_bytes: usize,
     samples: VecDeque<StreamSample>,
     last_sample: Option<Instant>,
     low_buffer: bool,
@@ -584,6 +619,7 @@ impl Stream {
             bytes: Arc::new(AtomicU64::new(0)),
             byte_marks: VecDeque::new(),
             events: VecDeque::new(),
+            event_bytes: 0,
             samples: VecDeque::new(),
             last_sample: None,
             low_buffer: false,
@@ -594,14 +630,45 @@ impl Stream {
 
     fn log(&mut self, level: EventLevel, text: impl Into<String>, detail: Option<String>) {
         if self.events.len() >= MAX_EVENTS {
-            self.events.pop_front();
+            self.drop_oldest_event();
         }
-        self.events.push_back(StreamEvent {
+        let event = StreamEvent {
             at: Utc::now(),
             level,
             text: text.into(),
             detail,
-        });
+        };
+        self.event_bytes += event_bytes(&event);
+        self.events.push_back(event);
+    }
+
+    fn drop_oldest_event(&mut self) {
+        if let Some(event) = self.events.pop_front() {
+            self.event_bytes = self.event_bytes.saturating_sub(event_bytes(&event));
+        }
+    }
+
+    /// Bytes held by the graph points and the journal.
+    fn history_bytes(&self) -> usize {
+        self.samples.len() * size_of::<StreamSample>() + self.event_bytes
+    }
+
+    /// Drops the oldest graph points and journal lines, whichever is older, until the
+    /// history holds at most `budget` bytes.
+    fn trim_history(&mut self, budget: usize) {
+        while self.history_bytes() > budget {
+            let sample_first = match (self.samples.front(), self.events.front()) {
+                (Some(sample), Some(event)) => sample.at <= event.at,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => return,
+            };
+            if sample_first {
+                self.samples.pop_front();
+            } else {
+                self.drop_oldest_event();
+            }
+        }
     }
 
     /// Position now: the last report plus the time since, unless paused.
@@ -852,6 +919,10 @@ impl ActiveStreams {
             .streams
             .retain(|s| now.saturating_duration_since(s.last_seen) < STREAM_IDLE);
         inner.blocked.retain(|b| b.until > now);
+        let share = HISTORY_BYTES / inner.streams.len().max(1);
+        for stream in &mut inner.streams {
+            stream.trim_history(share);
+        }
     }
 
     /// Hands a noted response to the stream it belongs to.
@@ -1153,8 +1224,10 @@ fn note_hls_delivery(stream: &mut Stream, session: &HlsSession, options: &HlsOpt
     } else {
         detail.push("video copied".to_owned());
     }
-    if let Some(dv) = delivery.options.dv {
-        detail.push(format!("Dolby Vision mode {dv}"));
+    match delivery.options.dv {
+        Some(DV_P7_TO_81) => detail.push("Dolby Vision 7 sent as 8.1".to_owned()),
+        Some(dv) => detail.push(format!("Dolby Vision mode {dv}")),
+        None => {}
     }
     match delivery.audio_conversion {
         Some(codec) => detail.push(format!(
@@ -1296,7 +1369,7 @@ impl StreamSnapshot {
             None => DeliveryView::default(),
             Some(Delivery::Direct { dv_p7_to_81 }) => DeliveryView {
                 mode: Some("direct"),
-                dolby_vision: dv_p7_to_81.then(|| "p7-to-8.1".to_owned()),
+                dolby_vision: dv_p7_to_81.then(|| DV_P7_TO_81.to_owned()),
                 ..DeliveryView::default()
             },
             Some(Delivery::Hls(h)) => DeliveryView {
@@ -1711,6 +1784,72 @@ mod tests {
     }
 
     #[test]
+    fn the_history_keeps_to_its_byte_share_dropping_the_oldest_first() {
+        let mut stream = Stream::new(
+            Uuid::new_v4(),
+            "nora".to_owned(),
+            Uuid::new_v4(),
+            lan(),
+            ClientHints::default(),
+            Instant::now(),
+        );
+        let start = Utc::now() - chrono::Duration::hours(1);
+        for i in 0..1_000 {
+            stream.samples.push_back(StreamSample {
+                at: start + chrono::Duration::seconds(i),
+                position_secs: None,
+                buffer_ahead_secs: None,
+                preparation_speed: None,
+                bitrate_mbps: 0.0,
+                segment: None,
+            });
+        }
+        stream.log(EventLevel::Info, "a line written after every point", None);
+        let full = stream.history_bytes();
+        let budget = full / 2;
+        stream.trim_history(budget);
+        assert!(stream.history_bytes() <= budget);
+        assert_eq!(stream.events.len(), 1, "the newest line stays");
+        assert!(
+            stream.samples.front().is_some_and(|s| s.at > start),
+            "the oldest points went first"
+        );
+        stream.trim_history(0);
+        assert_eq!(
+            (
+                stream.samples.len(),
+                stream.events.len(),
+                stream.history_bytes()
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn every_stream_gets_an_equal_share_of_the_history_budget() {
+        let streams = ActiveStreams::default();
+        let item = Uuid::new_v4();
+        let t0 = Instant::now();
+        for _ in 0..4 {
+            play(&streams, Uuid::new_v4(), item, t0);
+        }
+        {
+            let mut inner = streams.lock();
+            for stream in &mut inner.streams {
+                // 2 000 lines of 1 kB: about 2 MiB per stream, 8 MiB for the four.
+                for _ in 0..MAX_EVENTS {
+                    stream.log(EventLevel::Info, "x".repeat(1_000), None);
+                }
+            }
+        }
+        let _ = streams.snapshot();
+        let inner = streams.lock();
+        assert_eq!(inner.streams.len(), 4);
+        let total: usize = inner.streams.iter().map(Stream::history_bytes).sum();
+        assert!(total <= HISTORY_BYTES, "{total}");
+    }
+
+    #[test]
     fn clock_reads_like_a_player() {
         assert_eq!(clock(245.0), "4:05");
         assert_eq!(clock(3730.0), "1:02:10");
@@ -1726,5 +1865,22 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(ActiveStreams::load(&dir).limit_per_account(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hls_dolby_vision_label_says_what_the_viewer_gets() {
+        // Chosen on its own, without a `dv` request: still shown (CAR-333).
+        assert_eq!(hls_dv_label(None, false, true), Some(DV_P7_TO_81));
+        assert_eq!(
+            hls_dv_label(Some("Dolby Vision 8.1"), false, true),
+            Some(DV_P7_TO_81)
+        );
+        // A converted picture is plain H.264: no Dolby Vision to name.
+        assert_eq!(hls_dv_label(Some("Dolby Vision 8.1"), true, false), None);
+        assert_eq!(
+            hls_dv_label(Some("HDR10 (Dolby Vision removed)"), false, false),
+            Some("HDR10 (Dolby Vision removed)")
+        );
+        assert_eq!(hls_dv_label(None, false, false), None);
     }
 }

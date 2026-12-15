@@ -177,3 +177,12 @@ export function windowsAround(timeMs: number, windowMs: number): number[] {
   const current = Math.max(0, Math.floor(timeMs / windowMs));
   return [current - 1, current, current + 1, current + 2].filter((w) => w >= 0);
 }
+
+/**
+ * The subtitle track really on screen, for Settings › Active Streams: the styled (ASS), image
+ * (PGS) or text track the player draws, `''` when none shows (Off, a PGS track that failed, a
+ * format the browser cannot show).
+ */
+export function shownSubtitleId(drawn: { ass?: string; pgs?: string; text?: string }): string {
+  return drawn.ass ?? drawn.pgs ?? drawn.text ?? '';
+}

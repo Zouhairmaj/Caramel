@@ -4,6 +4,15 @@
 // window. Its output then goes nowhere: it runs in the notification area and logs to a file.
 #![cfg_attr(caramel_windows_app, windows_subsystem = "windows")]
 
+// musl's allocator maps and unmaps each large buffer (HLS segments, read-ahead blocks) and
+// serialises threads on one lock: jemalloc makes HLS segments 3x faster and direct play 1.7x
+// on the static builds (CAR-342). On the Mac, macOS's allocator kept about 250 MB after 4 HLS
+// players where jemalloc goes back to 40 MB (CAR-363). Windows and glibc Linux keep their
+// system allocator.
+#[cfg(any(target_env = "musl", target_os = "macos"))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -122,6 +131,18 @@ fn run(
         config.log_file = None;
     }
 
+    // Before the runtime starts its threads, so every arena gets the same setting.
+    match caramel_server::allocator::tune() {
+        Ok(Some(tuning)) => info!(
+            ?tuning,
+            "memory allocator: freed memory goes back to the system"
+        ),
+        Ok(None) => {}
+        Err(err) => {
+            warn!(error = %err, "memory allocator: tuning failed, settings may be partly applied")
+        }
+    }
+
     let result = run_server(cli, config, boot_start);
     if let Err(err) = &result {
         error!(error = %err, "fatal error, Caramel is stopping");
@@ -154,6 +175,8 @@ fn run_server(
 struct BootstrappedServer {
     db: Database,
     listener: TcpListener,
+    /// Port 80 as well, when free and allowed: `http://caramel.local` without the port.
+    port80: Option<TcpListener>,
     local_addr: SocketAddr,
     app: axum::Router,
     initial_media_count: i64,
@@ -197,6 +220,8 @@ async fn bootstrap_server(
             caramel_server::metadata::backfill_genres_for_all_libraries(&db, &data_dir).await;
             // Then the TMDB vote counts behind « 8.2 on TMDB · 29.7K votes » (CAR-195).
             caramel_server::metadata::backfill_rating_votes_for_all_libraries(&db, &data_dir).await;
+            // Then the other titles of each film and series, for search (CAR-349).
+            caramel_server::metadata::backfill_alt_titles_for_all_libraries(&db, &data_dir).await;
         });
     }
 
@@ -214,11 +239,19 @@ async fn bootstrap_server(
             }
         });
     }
+    // Blurred previews of the posters for the Jellyfin apps (CAR-343).
+    caramel_server::blurhash::spawn(
+        Arc::clone(&state.blur_hashes),
+        db.clone(),
+        state.artwork_dir(),
+    );
     let server_id = caramel_server::jellyfin::server_id(&state);
     let app = build_router(state);
 
     let listener = TcpListener::bind(config.listen_addr).await?;
     let local_addr = listener.local_addr()?;
+    // Port 80 too when nothing else holds it (CAR-360); the main port stays for the apps.
+    let port80 = caramel_server::port80::bind(local_addr).await;
 
     // Jellyfin apps find Caramel on the local network by themselves (CAR-223).
     caramel_server::discovery::spawn(caramel_server::discovery::DiscoveryInfo {
@@ -226,6 +259,8 @@ async fn bootstrap_server(
         server_id,
         server_name: caramel_server::jellyfin::SERVER_NAME.to_owned(),
     });
+    // Browsers on the home network open http://caramel.local:<port> (CAR-110).
+    caramel_server::mdns::spawn(local_addr);
 
     info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -237,6 +272,7 @@ async fn bootstrap_server(
     Ok(BootstrappedServer {
         db,
         listener,
+        port80,
         local_addr,
         app,
         initial_media_count,
@@ -252,6 +288,24 @@ async fn serve_until_shutdown(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Connect info gives the request log the client's IP address.
     let (asked_tx, asked_rx) = oneshot::channel::<()>();
+    let stopping = tokio_util::sync::CancellationToken::new();
+    // Port 80 serves the same app and stops with the main port (CAR-360).
+    let port80_task = server.port80.map(|port80| {
+        let app = server
+            .app
+            .clone()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let stopping = stopping.clone();
+        tokio::spawn(async move {
+            let served = axum::serve(port80, app)
+                .with_graceful_shutdown(stopping.cancelled_owned())
+                .await;
+            caramel_server::port80::stopped();
+            if let Err(err) = served {
+                warn!(error = %err, "port 80 stopped answering");
+            }
+        })
+    });
     let serve = axum::serve(
         server.listener,
         server
@@ -260,6 +314,9 @@ async fn serve_until_shutdown(
     )
     .with_graceful_shutdown(async move {
         shutdown_signal(external_shutdown).await;
+        // Other devices forget caramel.local now, not when their cache runs out.
+        caramel_server::mdns::stop();
+        stopping.cancel();
         let _ = asked_tx.send(());
     });
     // A graceful shutdown waits for every open connection, and a film being streamed (or an
@@ -272,8 +329,18 @@ async fn serve_until_shutdown(
         }
     };
 
+    // Both ports finish their open requests within the same grace period: the runtime is
+    // dropped right after this returns, which would cut a port 80 answer short.
+    let both = async {
+        let result = std::future::IntoFuture::into_future(serve).await;
+        if let Some(task) = port80_task {
+            let _ = task.await;
+        }
+        result
+    };
+
     tokio::select! {
-        result = std::future::IntoFuture::into_future(serve) => {
+        result = both => {
             result?;
             info!("Caramel Media Server shut down cleanly");
         }

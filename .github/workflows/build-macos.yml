@@ -132,14 +132,22 @@ jobs:
           rustc --version
           cargo --version
 
+      # Dependency list inside the binary for vulnerability scanners (CAR-345). On the
+      # self-hosted Mac it lands in $CARGO_HOME/bin, inside the build folder deleted at the end.
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-auditable@0.7.8
       - name: Build arm64 and x86_64 binaries
         env:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
           # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
         run: |
-          cargo build --release --locked -p caramel-server --features tray --target aarch64-apple-darwin
-          cargo build --release --locked -p caramel-server --features tray --target x86_64-apple-darwin
+          # jemalloc (CAR-363) learns the page size at build time: Apple Silicon has 16 KiB pages,
+          # Intel Macs (and x86_64 code under Rosetta) have 4 KiB pages. Both are pinned so a build
+          # made elsewhere, or a new configure default, cannot get them wrong.
+          JEMALLOC_SYS_WITH_LG_PAGE=14 cargo auditable build --release --locked -p caramel-server --features tray --target aarch64-apple-darwin
+          JEMALLOC_SYS_WITH_LG_PAGE=12 cargo auditable build --release --locked -p caramel-server --features tray --target x86_64-apple-darwin
 
       - name: Merge into a universal binary
         run: |

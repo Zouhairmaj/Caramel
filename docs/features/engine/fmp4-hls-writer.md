@@ -44,4 +44,4 @@ Automated tests only: unit tests: `crates/caramel-streamer/src/remux/hls.rs`, `c
 
 ## Links
 
-- Related: [Each HLS piece prepared once](../engine/segment-once.md), [Next 2 HLS pieces prepared ahead](../engine/segment-prefetch.md)
+- Related: [Each HLS piece prepared once](../engine/segment-once.md), [Next HLS piece prepared ahead](../engine/segment-prefetch.md)

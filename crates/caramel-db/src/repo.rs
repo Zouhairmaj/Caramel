@@ -10,7 +10,7 @@ use uuid::Uuid;
 use caramel_core::{
     CaramelError, CaramelResult, Collection, CreditRole, HdrFormat, Library, LibraryKind,
     MediaFile, MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User,
-    UserRole, WatchProgress, decode_mkv_cues, encode_mkv_cues,
+    UserPreferencesPatch, UserRole, WatchProgress, decode_mkv_cues, encode_mkv_cues,
 };
 
 use crate::Database;
@@ -235,7 +235,7 @@ fn row_to_library(row: &SqliteRow) -> CaramelResult<Library> {
     })
 }
 
-fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
+pub(crate) fn row_to_media_item(row: &SqliteRow) -> CaramelResult<MediaItem> {
     let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
     let library_id_str: String = row.try_get("library_id").map_err(map_sqlx_err)?;
     let parent_id_str: Option<String> = row.try_get("parent_id").map_err(map_sqlx_err)?;
@@ -343,9 +343,10 @@ fn dummy_password_hash() -> &'static str {
 fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
     let id_str: String = row.try_get("id").map_err(map_sqlx_err)?;
     let role_str: String = row.try_get("role").map_err(map_sqlx_err)?;
-    let show_night_mode_tracks: i64 = row
-        .try_get("show_night_mode_tracks")
-        .map_err(map_sqlx_err)?;
+    let flag = |column: &str| -> CaramelResult<bool> {
+        let value: i64 = row.try_get(column).map_err(map_sqlx_err)?;
+        Ok(value != 0)
+    };
     let created_str: String = row.try_get("created_at").map_err(map_sqlx_err)?;
     let updated_str: String = row.try_get("updated_at").map_err(map_sqlx_err)?;
 
@@ -354,7 +355,10 @@ fn row_to_user(row: &SqliteRow) -> CaramelResult<User> {
         username: row.try_get("username").map_err(map_sqlx_err)?,
         display_name: row.try_get("display_name").map_err(map_sqlx_err)?,
         role: role_str.parse::<UserRole>()?,
-        show_night_mode_tracks: show_night_mode_tracks != 0,
+        show_night_mode_tracks: flag("show_night_mode_tracks")?,
+        prefer_direct_play: flag("prefer_direct_play")?,
+        prefer_original_audio: flag("prefer_original_audio")?,
+        auto_subtitles: flag("auto_subtitles")?,
         created_at: parse_ts(&created_str, "users.created_at")?,
         updated_at: parse_ts(&updated_str, "users.updated_at")?,
     })
@@ -389,33 +393,6 @@ fn row_to_watch_progress(row: &SqliteRow) -> CaramelResult<WatchProgress> {
         completed: completed != 0,
         last_watched_at: parse_ts(&last_watched_str, "watch_progress.last_watched_at")?,
     })
-}
-
-/// `?first, ?first+1, …` for `count` bound kinds.
-fn fts_kind_placeholders(count: usize, first: usize) -> String {
-    (0..count)
-        .map(|i| format!("?{}", i + first))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Sanitize a free-text user query into a safe FTS5 prefix MATCH expression.
-///
-/// Splits on any non-alphanumeric / non-underscore character (matching `unicode61`
-/// token boundaries such as hyphens and apostrophes) so inputs like `"Dune - Part Two"`
-/// or `"L'Homme"` never trigger FTS5 syntax errors or miss matches.
-fn build_fts5_query(raw: &str) -> Option<String> {
-    let tokens: Vec<String> = raw
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|token| !token.is_empty())
-        .map(|token| format!("\"{token}\"*"))
-        .collect();
-
-    if tokens.is_empty() {
-        None
-    } else {
-        Some(tokens.join(" "))
-    }
 }
 
 impl Database {
@@ -826,121 +803,6 @@ impl Database {
         .map_err(map_sqlx_err)?;
 
         rows.iter().map(row_to_media_item).collect()
-    }
-
-    /// Instant full-text search across media titles, original titles, taglines, and overviews via FTS5.
-    pub async fn search_media_fts(&self, query: &str, limit: u32) -> CaramelResult<Vec<MediaItem>> {
-        let Some(fts_query) = build_fts5_query(query) else {
-            return Ok(Vec::new());
-        };
-
-        let rows = sqlx::query(
-            r#"
-            SELECT
-                m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
-                m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
-            FROM media_items_fts
-            JOIN media_items m ON m.id = media_items_fts.media_item_id
-            WHERE media_items_fts MATCH ?1
-            ORDER BY bm25(media_items_fts) ASC
-            LIMIT ?2
-            "#,
-        )
-        .bind(fts_query)
-        .bind(i64::from(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_err)?;
-
-        rows.iter().map(row_to_media_item).collect()
-    }
-
-    /// Full-text search restricted to some item kinds and, optionally, one library.
-    ///
-    /// The kind and library filters apply before `LIMIT`, so relevant rows of the
-    /// requested kinds are never crowded out by better-ranked rows of other kinds.
-    /// Rows are ranked best first; `offset` skips that many, and `limit` (`None` = all)
-    /// caps what is read, so a page costs one page of rows in memory.
-    pub async fn search_media_fts_filtered(
-        &self,
-        query: &str,
-        kinds: &[MediaKind],
-        library_id: Option<Uuid>,
-        offset: u32,
-        limit: Option<u32>,
-    ) -> CaramelResult<Vec<MediaItem>> {
-        let Some(fts_query) = build_fts5_query(query) else {
-            return Ok(Vec::new());
-        };
-        if kinds.is_empty() || limit == Some(0) {
-            return Ok(Vec::new());
-        }
-        let placeholders = fts_kind_placeholders(kinds.len(), 5);
-        let sql = format!(
-            r#"
-            SELECT
-                m.id, m.library_id, m.parent_id, m.kind, m.title, m.sort_title, m.original_title,
-                m.year, m.season_number, m.episode_number, m.overview, m.tagline, m.runtime_seconds,
-                m.rating, m.rating_votes, m.tmdb_id, m.imdb_id, m.poster_path, m.backdrop_path, m.logo_path, m.release_date, m.added_at, m.updated_at
-            FROM media_items_fts
-            JOIN media_items m ON m.id = media_items_fts.media_item_id
-            WHERE media_items_fts MATCH ?1
-              AND (?2 IS NULL OR m.library_id = ?2)
-              AND m.kind IN ({placeholders})
-            ORDER BY bm25(media_items_fts) ASC, m.id ASC
-            LIMIT ?3 OFFSET ?4
-            "#
-        );
-        // Only generated `?N` placeholders are interpolated; every value is bound.
-        // SQLite reads a negative LIMIT as "no limit".
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(fts_query)
-            .bind(library_id.map(|id| id.to_string()))
-            .bind(limit.map_or(-1, i64::from))
-            .bind(i64::from(offset));
-        for kind in kinds {
-            query = query.bind(kind.as_str());
-        }
-        let rows = query.fetch_all(&self.pool).await.map_err(map_sqlx_err)?;
-
-        rows.iter().map(row_to_media_item).collect()
-    }
-
-    /// Exact number of rows [`Self::search_media_fts_filtered`] can return for the same
-    /// query, kinds and library, without reading them.
-    pub async fn count_media_fts_filtered(
-        &self,
-        query: &str,
-        kinds: &[MediaKind],
-        library_id: Option<Uuid>,
-    ) -> CaramelResult<u64> {
-        let Some(fts_query) = build_fts5_query(query) else {
-            return Ok(0);
-        };
-        if kinds.is_empty() {
-            return Ok(0);
-        }
-        let placeholders = fts_kind_placeholders(kinds.len(), 3);
-        let sql = format!(
-            r#"
-            SELECT COUNT(*)
-            FROM media_items_fts
-            JOIN media_items m ON m.id = media_items_fts.media_item_id
-            WHERE media_items_fts MATCH ?1
-              AND (?2 IS NULL OR m.library_id = ?2)
-              AND m.kind IN ({placeholders})
-            "#
-        );
-        // Only generated `?N` placeholders are interpolated; every value is bound.
-        let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(fts_query)
-            .bind(library_id.map(|id| id.to_string()));
-        for kind in kinds {
-            query = query.bind(kind.as_str());
-        }
-        let count = query.fetch_one(&self.pool).await.map_err(map_sqlx_err)?;
-        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     /// List all media items belonging to a library.
@@ -1610,6 +1472,7 @@ impl Database {
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
+        crate::search::reindex_search_row(&mut tx, media_item_id).await?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(())
@@ -1764,6 +1627,60 @@ impl Database {
         )
         .bind(library_id.to_string())
         .bind(language)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        rows.iter()
+            .map(|row| {
+                let raw: String = row.try_get("id").map_err(map_sqlx_err)?;
+                Uuid::parse_str(&raw)
+                    .map_err(|err| CaramelError::Database(format!("invalid media item id: {err}")))
+            })
+            .collect()
+    }
+
+    /// The original language of a movie or series (ISO 639-1), `None` when unknown (`CAR-313`).
+    pub async fn get_original_language(
+        &self,
+        media_item_id: Uuid,
+    ) -> CaramelResult<Option<String>> {
+        let language: Option<Option<String>> =
+            sqlx::query_scalar("SELECT original_language FROM media_items WHERE id = ?1")
+                .bind(media_item_id.to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(map_sqlx_err)?;
+        // `""`: TMDB gave none (stored so it is not asked again).
+        Ok(language.flatten().filter(|l| !l.is_empty()))
+    }
+
+    /// Record a title's original language (`None` clears it).
+    pub async fn set_original_language(
+        &self,
+        media_item_id: Uuid,
+        language: Option<&str>,
+    ) -> CaramelResult<()> {
+        sqlx::query("UPDATE media_items SET original_language = ?2 WHERE id = ?1")
+            .bind(media_item_id.to_string())
+            .bind(language)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// Movies and series of `library` matched on TMDB whose original language is not stored
+    /// yet (enriched before it was).
+    pub async fn list_titles_without_original_language(
+        &self,
+        library_id: Uuid,
+    ) -> CaramelResult<Vec<Uuid>> {
+        let rows = sqlx::query(
+            "SELECT id FROM media_items \
+             WHERE library_id = ?1 AND kind IN ('movie', 'series') AND tmdb_id IS NOT NULL \
+             AND original_language IS NULL",
+        )
+        .bind(library_id.to_string())
         .fetch_all(&self.pool)
         .await
         .map_err(map_sqlx_err)?;
@@ -1956,6 +1873,7 @@ impl Database {
             .await
             .map_err(map_sqlx_err)?;
         }
+        crate::search::reindex_search_row(&mut tx, media_item_id).await?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(())
@@ -2133,6 +2051,9 @@ impl Database {
             display_name: display_name.to_owned(),
             role,
             show_night_mode_tracks: true,
+            prefer_direct_play: true,
+            prefer_original_audio: true,
+            auto_subtitles: true,
             created_at: now,
             updated_at: now,
         };
@@ -2164,7 +2085,8 @@ impl Database {
     pub async fn get_user_by_username(&self, username: &str) -> CaramelResult<Option<User>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles, created_at, updated_at
             FROM users
             WHERE username = ?1
             "#,
@@ -2196,6 +2118,7 @@ impl Database {
         let row = sqlx::query(
             r#"
             SELECT id, username, display_name, password_hash, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles,
                    created_at, updated_at, session_epoch
             FROM users
             WHERE username = ?1
@@ -3059,6 +2982,7 @@ impl Database {
         let row = sqlx::query(
             r#"
             SELECT id, username, display_name, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles,
                    created_at, updated_at, session_epoch
             FROM users
             WHERE id = ?1
@@ -3083,7 +3007,8 @@ impl Database {
     pub async fn list_users(&self) -> CaramelResult<Vec<User>> {
         let rows = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles, created_at, updated_at
             FROM users
             ORDER BY created_at ASC, username ASC
             "#,
@@ -3172,7 +3097,8 @@ impl Database {
     pub async fn get_primary_admin(&self) -> CaramelResult<Option<User>> {
         let row = sqlx::query(
             r#"
-            SELECT id, username, display_name, role, show_night_mode_tracks, created_at, updated_at
+            SELECT id, username, display_name, role, show_night_mode_tracks,
+                   prefer_direct_play, prefer_original_audio, auto_subtitles, created_at, updated_at
             FROM users
             WHERE role = 'admin'
             ORDER BY created_at ASC
@@ -3186,23 +3112,31 @@ impl Database {
         row.as_ref().map(row_to_user).transpose()
     }
 
-    /// Update per-user playback preferences (currently `show_night_mode_tracks`).
-    /// Returns the updated [`User`], or `None` if the user does not exist.
+    /// Update per-user playback preferences (Night Mode tracks, Settings › Playback and
+    /// Subtitles & Audio switches): only the ones `patch` sets, in SQL, so two changes at the
+    /// same time both stay. Returns the updated [`User`], or `None` if the user does not exist.
     pub async fn update_user_preferences(
         &self,
         user_id: Uuid,
-        show_night_mode_tracks: bool,
+        patch: UserPreferencesPatch,
     ) -> CaramelResult<Option<User>> {
         let res = self
             .account_write(move |db| async move {
                 sqlx::query(
                     r#"
                     UPDATE users
-                    SET show_night_mode_tracks = ?1, updated_at = ?2
-                    WHERE id = ?3
+                    SET show_night_mode_tracks = COALESCE(?1, show_night_mode_tracks),
+                        prefer_direct_play = COALESCE(?2, prefer_direct_play),
+                        prefer_original_audio = COALESCE(?3, prefer_original_audio),
+                        auto_subtitles = COALESCE(?4, auto_subtitles),
+                        updated_at = ?5
+                    WHERE id = ?6
                     "#,
                 )
-                .bind(i64::from(show_night_mode_tracks))
+                .bind(patch.show_night_mode_tracks.map(i64::from))
+                .bind(patch.prefer_direct_play.map(i64::from))
+                .bind(patch.prefer_original_audio.map(i64::from))
+                .bind(patch.auto_subtitles.map(i64::from))
                 .bind(fmt_ts(Utc::now()))
                 .bind(user_id.to_string())
                 .execute(&db.pool)

@@ -39,7 +39,7 @@ use crate::tray::{
 };
 use crate::tray_panel::{
     MissingFolder, NowPlaying, PanelAction, PanelLibrary, PanelPhase, PanelState, TrayIconKind,
-    UpdateStage, UpdateView, episode_subtitle, lan_ip, local_url, missing_folders, percent,
+    UpdateStage, UpdateView, episode_subtitle, home_url, lan_ip, missing_folders, percent,
 };
 #[cfg(target_os = "windows")]
 use crate::tray_panel::{PANEL_WIDTH, panel_page};
@@ -155,7 +155,7 @@ pub fn run(
     };
     let mut state = PanelState::new(phase, crate::autostart::is_enabled());
     state.media_count = config.initial_media_count;
-    state.local_url = local_url(config.listen_addr, lan_ip());
+    state.local_url = home_url(config.listen_addr, lan_ip());
     state.port = config.listen_addr.port();
     state.offline = lan_ip().is_none();
 
@@ -1171,7 +1171,7 @@ async fn snapshot(db: &Database, listen_addr: std::net::SocketAddr) -> Snapshot 
             .collect(),
         missing,
         now_playing,
-        local_url: local_url(listen_addr, lan),
+        local_url: home_url(listen_addr, lan),
         offline: lan.is_none(),
     }
 }

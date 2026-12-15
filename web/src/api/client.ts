@@ -12,6 +12,7 @@ import type {
   MediaItem,
   MediaType,
   MetadataSettings,
+  PlaybackPreferences,
   OnboardingPayload,
   PosterWall,
   QuickConnectDevice,
@@ -26,6 +27,8 @@ import type {
   Trailer,
   UpdateSettings,
   HardwareInfo,
+  ListCacheSettings,
+  NetworkAddresses,
   VideoCount,
 } from './types';
 
@@ -871,11 +874,23 @@ export const caramelApi = {
     }
   },
 
+  /** Saves some of the signed-in account's playback preferences (CAR-313). */
+  async updatePlaybackPreferences(prefs: Partial<PlaybackPreferences>): Promise<SessionUser> {
+    return await fetchJson<SessionUser>('/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(prefs),
+    });
+  },
+
   async setOnlineSkipTimes(enabled: boolean): Promise<MetadataSettings> {
     return await fetchJson<MetadataSettings>('/settings/metadata', {
       method: 'PUT',
       body: JSON.stringify({ onlineSkipTimes: enabled }),
     });
+  },
+
+  async getNetworkAddresses(): Promise<NetworkAddresses> {
+    return await fetchJson<NetworkAddresses>('/settings/network');
   },
 
   async getHardware(): Promise<HardwareInfo> {
@@ -887,6 +902,22 @@ export const caramelApi = {
       method: 'PUT',
       body: JSON.stringify({ videoChipEnabled: enabled }),
     });
+  },
+
+  async getListCache(): Promise<ListCacheSettings> {
+    return await fetchJson<ListCacheSettings>('/settings/list-cache');
+  },
+
+  /** `null`: back to Auto. */
+  async setListCacheLimit(limitMb: number | null): Promise<ListCacheSettings> {
+    return await fetchJson<ListCacheSettings>('/settings/list-cache', {
+      method: 'PUT',
+      body: JSON.stringify({ limitMb }),
+    });
+  },
+
+  async clearListCache(): Promise<ListCacheSettings> {
+    return await fetchJson<ListCacheSettings>('/settings/list-cache/clear', { method: 'POST' });
   },
 
   async getUpdateSettings(): Promise<UpdateSettings> {

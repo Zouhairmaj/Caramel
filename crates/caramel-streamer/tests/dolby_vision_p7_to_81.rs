@@ -422,6 +422,9 @@ fn hls_session_converts_dv_p7_mkv_to_p81_on_the_fly() {
     let session = HlsSession::open_with_dv_p7_to_81(&mkv_path)
         .expect("HlsSession::open_with_dv_p7_to_81 must succeed");
 
+    // Settings › Active Streams says the stream turns Dolby Vision 7 into 8.1 (CAR-333).
+    assert!(session.converts_dv_p7_to_81());
+
     let init_mp4 = session
         .generate_init_segment()
         .expect("init.mp4 generation must succeed");
@@ -459,6 +462,7 @@ fn hls_session_converts_dv_p7_mkv_to_p81_on_the_fly() {
     // Also verify default HlsOptions (convert_dv_p7_to_81: false) keeps Profile 7 untouched.
     let passthrough = HlsSession::open_with_options(&mkv_path, HlsOptions::default())
         .expect("HlsSession::open_with_options(default) must succeed");
+    assert!(!passthrough.converts_dv_p7_to_81());
     let init_p7 = passthrough.generate_init_segment().unwrap();
     let dvcc = find_isobmff_box_payload(&init_p7, b"dvcC")
         .expect("passthrough init.mp4 must keep dvcC box");

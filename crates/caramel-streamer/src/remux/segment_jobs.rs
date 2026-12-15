@@ -5,9 +5,13 @@
 //! and before this module each request started its own copy of the work: two to five
 //! copies of the same segment slowed each other down, so every retry was slower still.
 //!
-//! [`SegmentJobs`] makes a repeated request join the work already running, keeps the last
-//! finished segments for a short while so a late retry is answered at once, and stops the
-//! work once nobody has waited for it for [`ABANDON_GRACE`].
+//! [`SegmentJobs`] makes a repeated request join the work already running, keeps a
+//! segment nobody has taken yet for a short while so a late retry is answered at once, and
+//! stops the work once nobody has waited for it for [`ABANDON_GRACE`].
+//!
+//! Memory (CAR-356): a 4K segment is about 40 MB, so a segment is kept only until a request
+//! takes it. One handed to a request is not kept: the request already holds it, and a
+//! second copy kept 30 s per player was most of the memory of a busy server.
 //!
 //! Limit: the work checks its stop flag between steps (before the audio conversion, before
 //! the segment is built) and at each picture of a video conversion, not inside the audio
@@ -31,16 +35,19 @@ use tokio::time::Instant;
 /// asks again right away joins it instead of starting from zero.
 pub const ABANDON_GRACE: Duration = Duration::from_secs(3);
 
-/// How long a finished segment stays ready for a repeated request.
+/// How long a finished segment nobody took yet stays ready for a request.
 pub const READY_TTL: Duration = Duration::from_secs(30);
 
-/// Finished segments kept per session: the one just sent and [`PREFETCH_AHEAD`] prepared
-/// ahead. A 4K segment is about 40 MB, so this stays small.
+/// Finished segments kept per session until a request takes them: the one prepared ahead,
+/// and one finished after its player gave up (taken by the retry). A 4K segment is about
+/// 40 MB, so this stays small.
 pub const READY_MAX: usize = 1 + PREFETCH_AHEAD as usize;
 
 /// Segments prepared ahead of the player, so one slow segment (a cold disk, a heavy audio
-/// conversion) does not stop the film.
-pub const PREFETCH_AHEAD: u32 = 2;
+/// conversion) does not stop the film. One is enough: it is prepared while the player
+/// downloads the current one, and a second one ahead held another segment in memory per
+/// player for no gain measured (CAR-356).
+pub const PREFETCH_AHEAD: u32 = 1;
 
 type SharedResult = Result<Bytes, SharedError>;
 
@@ -125,11 +132,26 @@ impl State {
             .retain(|r| now.checked_duration_since(r.at).unwrap_or_default() < READY_TTL);
     }
 
-    fn ready(&self, index: u32) -> Option<Bytes> {
-        self.ready
-            .iter()
-            .find(|r| r.index == index)
-            .map(|r| r.bytes.clone())
+    fn is_ready(&self, index: u32) -> bool {
+        self.ready.iter().any(|r| r.index == index)
+    }
+
+    /// Hands segment `index` over and forgets it: the request holds it from now on.
+    fn take_ready(&mut self, index: u32) -> Option<Bytes> {
+        let at = self.ready.iter().position(|r| r.index == index)?;
+        let bytes = self.ready.remove(at).map(|r| r.bytes);
+        self.handed_over(index);
+        bytes
+    }
+
+    /// Segment `index` reached a request: the prefetch window no longer needs it, so it is
+    /// not prepared a second time before the player asks for the next one.
+    fn handed_over(&mut self, index: u32) {
+        if let Some(ahead) = &mut self.ahead
+            && ahead.wanted.contains(&index)
+        {
+            ahead.wanted.start = index.saturating_add(1);
+        }
     }
 }
 
@@ -155,8 +177,8 @@ pub struct JobControl {
 }
 
 impl SegmentJobs {
-    /// Returns segment `index`: from the segments just finished, by joining the work
-    /// already running for it, or by starting `work` on the runtime.
+    /// Returns segment `index`: from the finished segments nobody took yet, by joining the
+    /// work already running for it, or by starting `work` on the runtime.
     ///
     /// `work` runs as its own task, so a request that goes away does not stop it at once:
     /// it stops when no request has waited for it for [`ABANDON_GRACE`].
@@ -168,7 +190,7 @@ impl SegmentJobs {
         let (mut result, _waiter) = {
             let mut state = lock(&self.state);
             state.drop_stale(Instant::now());
-            if let Some(bytes) = state.ready(index) {
+            if let Some(bytes) = state.take_ready(index) {
                 return Ok(bytes);
             }
             let id = if let Some(job) = state.running.get_mut(&index) {
@@ -249,7 +271,7 @@ impl SegmentJobs {
         if state.running.keys().any(|i| wanted.contains(i)) {
             return;
         }
-        let Some(index) = wanted.into_iter().find(|i| state.ready(*i).is_none()) else {
+        let Some(index) = wanted.into_iter().find(|i| !state.is_ready(*i)) else {
             return;
         };
         let work = Arc::clone(&ahead.work);
@@ -303,32 +325,49 @@ impl SegmentJobs {
             .map_err(|err| SharedError::from_error(&err));
         {
             let mut state = lock(&self.state);
+            // Requests waiting right now get the segment through `sender` below.
+            let taken = state
+                .running
+                .get(&index)
+                .filter(|job| job.id == id)
+                .is_some_and(|job| job.waiters > 0);
             if state.running.get(&index).is_some_and(|job| job.id == id) {
                 state.running.remove(&index);
+            }
+            if taken && shared.is_ok() {
+                state.handed_over(index);
             }
             if let Ok(bytes) = &shared {
                 let now = Instant::now();
                 state.drop_stale(now);
                 state.ready.retain(|r| r.index != index);
-                state.ready.push_back(Ready {
-                    index,
-                    bytes: bytes.clone(),
-                    at: now,
-                });
-                while state.ready.len() > READY_MAX {
-                    state.ready.pop_front();
+                // Kept only for a request still to come: a prefetch, or a player that gave
+                // up waiting and will ask again (CAR-292).
+                if !taken {
+                    state.ready.push_back(Ready {
+                        index,
+                        bytes: bytes.clone(),
+                        at: now,
+                    });
+                    while state.ready.len() > READY_MAX {
+                        state.ready.pop_front();
+                    }
+                    // Hand the memory back once nobody can use it, even if no request
+                    // comes. Weak: a session dropped from the cache frees its segments at
+                    // once instead of 30 s later (CAR-341).
+                    let state_ref = Arc::downgrade(&self.state);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(READY_TTL).await;
+                        if let Some(state) = state_ref.upgrade() {
+                            lock(&state).drop_stale(Instant::now());
+                        }
+                    });
                 }
-                // Hand the memory back once nobody can use it, even if no request comes.
-                let jobs = self.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(READY_TTL).await;
-                    lock(&jobs.state).drop_stale(Instant::now());
-                });
                 // The next segment ahead of the player, if any.
                 self.advance(&mut state);
             }
         }
-        // Nobody may be waiting any more: that is fine, the result is kept above.
+        // Nobody may be waiting any more: that is fine, the result was kept above.
         let _ = sender.send(Some(shared));
     }
 
@@ -480,36 +519,59 @@ mod tests {
         assert!(!stopped.load(Ordering::SeqCst));
     }
 
+    /// CAR-292 with CAR-356: the player gave up, the segment finished with nobody waiting,
+    /// and the retry gets it at once. Taken, it is not kept any more.
     #[tokio::test(start_paused = true)]
-    async fn a_finished_segment_is_served_again_without_work() {
+    async fn a_segment_finished_after_the_player_gave_up_waits_for_the_retry() {
         let jobs = SegmentJobs::default();
         let runs = Arc::new(AtomicUsize::new(0));
         let release = Arc::new(Notify::new());
         let stopped = Arc::new(AtomicBool::new(false));
-        release.notify_one();
-        jobs.get(3, slow_work(&runs, &release, &stopped))
-            .await
-            .unwrap();
-        jobs.get(3, slow_work(&runs, &release, &stopped))
-            .await
-            .unwrap();
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
 
-        // Gone after READY_TTL, so the memory goes back.
-        tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
-        assert!(lock(&jobs.state).ready.is_empty());
+        let gave_up = tokio::spawn({
+            let jobs = jobs.clone();
+            let work = slow_work(&runs, &release, &stopped);
+            async move { jobs.get(3, work).await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        gave_up.abort();
+        let _ = gave_up.await;
+        release.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(jobs.running(), 0, "finished within the grace");
+
+        jobs.get(3, slow_work(&runs, &release, &stopped))
+            .await
+            .unwrap();
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "the retry did not start new work"
+        );
+        assert!(lock(&jobs.state).ready.is_empty(), "taken, so not kept");
     }
 
+    /// CAR-356: a segment handed to the request that waited for it is not kept as well.
     #[tokio::test(start_paused = true)]
-    async fn only_the_last_segments_are_kept() {
+    async fn a_segment_handed_over_is_not_kept() {
         let jobs = SegmentJobs::default();
         for index in 0..5 {
             jobs.get(index, |_| async move { Ok(vec![1; 8]) })
                 .await
                 .unwrap();
         }
-        let kept: Vec<u32> = lock(&jobs.state).ready.iter().map(|r| r.index).collect();
-        assert_eq!(kept, vec![2, 3, 4]);
+        assert!(lock(&jobs.state).ready.is_empty());
+    }
+
+    /// A segment nobody takes goes after READY_TTL, so the memory goes back.
+    #[tokio::test(start_paused = true)]
+    async fn a_segment_nobody_takes_is_dropped_after_the_ttl() {
+        let jobs = SegmentJobs::default();
+        jobs.prefetch(7, 100, |_, _| async move { Ok(vec![1; 8]) });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(lock(&jobs.state).is_ready(7));
+        tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
+        assert!(lock(&jobs.state).ready.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -566,13 +628,30 @@ mod tests {
         tokio::task::yield_now().await;
         release.notify_one();
         assert_eq!(request.await.unwrap().unwrap().as_ref(), &[7; 4]);
-        // Asked for again once ready: no new work either.
-        jobs.get(5, slow_work(&runs, &release, &stopped))
-            .await
-            .unwrap();
-        jobs.prefetch(5, 6, factory(&runs, &release, &stopped));
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert!(!stopped.load(Ordering::SeqCst));
+    }
+
+    /// Finished before the player asks: served from memory, then forgotten.
+    #[tokio::test(start_paused = true)]
+    async fn a_segment_prepared_ahead_is_handed_over_once() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        jobs.prefetch(5, 100, factory(&runs, &release, &stopped));
+        tokio::task::yield_now().await;
+        release.notify_one();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(jobs.running(), 0, "window of one: nothing past 5");
+
+        let bytes = jobs
+            .get(5, slow_work(&runs, &release, &stopped))
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), &[7; 4]);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(lock(&jobs.state).ready.is_empty());
     }
 
     /// After a seek the old prefetch is useless: a new one stops it.
@@ -594,9 +673,9 @@ mod tests {
         assert_eq!(jobs.running(), 1, "segment 40");
     }
 
-    /// Ahead of the player one segment at a time, in order: n + 1, then n + 2.
+    /// One segment ahead of the player, and nothing past it until the player moves on.
     #[tokio::test(start_paused = true)]
-    async fn segments_ahead_are_prepared_one_after_the_other() {
+    async fn one_segment_is_prepared_ahead() {
         let jobs = SegmentJobs::default();
         let started = Arc::new(Mutex::new(Vec::new()));
         let release = Arc::new(Notify::new());
@@ -612,21 +691,19 @@ mod tests {
                 }
             }
         };
-        jobs.prefetch(8, 100, work);
+        jobs.prefetch(8, 100, work.clone());
         tokio::task::yield_now().await;
         assert_eq!(*started.lock().unwrap(), vec![8]);
         release.notify_one();
         for _ in 0..4 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(*started.lock().unwrap(), vec![8, 9]);
-        release.notify_one();
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-        }
-        // Window full: nothing past 9 until the player moves on.
-        assert_eq!(*started.lock().unwrap(), vec![8, 9]);
+        // Window full: nothing past 8 until the player moves on.
+        assert_eq!(*started.lock().unwrap(), vec![8]);
         assert_eq!(jobs.running(), 0);
+        jobs.prefetch(9, 100, work);
+        tokio::task::yield_now().await;
+        assert_eq!(*started.lock().unwrap(), vec![8, 9]);
     }
 
     /// Playing on: the window moves by one, only the new segment starts.
@@ -693,5 +770,27 @@ mod tests {
         assert!(matches!(err, CaramelError::NotFound(_)), "{err}");
         assert!(lock(&jobs.state).ready.is_empty());
         assert_eq!(jobs.running(), 0);
+    }
+
+    /// CAR-341: a session thrown out of the cache must hand its finished segments back at
+    /// once. The 30 s clean-up timer must not keep them alive on its own: with more players
+    /// than cached sessions, every request opened a new session and each one kept its last
+    /// segment for 30 s (7.6 GB for 8 players of a 12 Mbit/s film).
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_session_frees_its_finished_segments_at_once() {
+        let jobs = SegmentJobs::default();
+        let bytes = jobs
+            .get(3, |_control| async { Ok(vec![1; 1024]) })
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), 1024);
+        drop(bytes);
+        let state = Arc::downgrade(&jobs.state);
+        drop(jobs);
+        tokio::task::yield_now().await;
+        assert!(
+            state.upgrade().is_none(),
+            "nothing but the dropped session may hold its finished segments"
+        );
     }
 }
