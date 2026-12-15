@@ -18,6 +18,10 @@ objc2-core-foundation = "0.3.2"
 objc2-core-media = "0.3.2"
 objc2-core-video = "0.3.2"
 objc2-video-toolbox = "0.3.2"
+# The purge thread jemalloc lacks on macOS calls a key that takes no value, which
+# tikv-jemalloc-ctl cannot (CAR-372, `memory.rs`). Already built in, as a dependency of
+# tikv-jemallocator and tikv-jemalloc-ctl.
+tikv-jemalloc-sys = "0.8.0"
 
 # PC and NAS video chips (`CAR-295`), x86-64 Linux with glibc only: the vendor drivers are
 # glibc libraries loaded at run time (dlopen), which a static musl binary cannot do. Nothing
@@ -49,12 +53,6 @@ libloading = "0.9.1"
 # (CAR-355, `memory.rs`).
 [target.'cfg(any(target_env = "musl", target_os = "macos"))'.dependencies]
 tikv-jemalloc-ctl = "0.8.0"
-
-# Mac app: the purge thread jemalloc lacks on macOS calls a key that takes no value, which
-# tikv-jemalloc-ctl cannot (CAR-372, `memory.rs`). Already built in, as a dependency of the
-# two crates above.
-[target.'cfg(target_os = "macos")'.dependencies]
-tikv-jemalloc-sys = "0.8.0"
 
 # Same rules as [workspace.lints] (CLAUDE.md § 5), except `unsafe_code`: "deny" rather than
 # "forbid" so that each backend module can allow it once, with a reason. Keep the clippy
