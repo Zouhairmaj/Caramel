@@ -92,7 +92,7 @@ pub struct HealthResponse {
     pub version: &'static str,
     /// Always `true`: the server sends no telemetry (no crash report, no data about the
     /// user or the library). It is not « no outgoing request »: the server may contact TMDB
-    /// and TheIntroDB, and the Mac/Windows app asks caramel.video for new versions, which
+    /// (a lookup sends a film or series title and year) and TheIntroDB, and the Mac/Windows app asks caramel.video for new versions, which
     /// the site counts anonymously (CAR-282). The name is kept so that scripts and apps
     /// reading it keep working (CAR-288); Settings › About lists what is contacted.
     pub zero_telemetry: bool,
