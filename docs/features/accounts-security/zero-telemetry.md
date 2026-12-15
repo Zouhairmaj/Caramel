@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: none
 since: 0.1.0-beta.1
-tickets: []
+tickets: [CAR-282, CAR-371]
 docs: 
 depends_on: []
 related: []
@@ -22,6 +22,8 @@ The server sends nothing about you or your library anywhere.
 
 The only outgoing calls are TMDB (can be turned off), TheIntroDB (off by default) and, in the Mac and Windows apps, the release check.
 
+Settings › About shows "Telemetry: None" and, for an admin, the services this server contacts with its current settings (for example "Contacts only TMDB (posters, details), caramel.video (app updates)."). It used to say "0 outbound requests", which was false (CAR-371).
+
 ## How it works
 
 No crash report and no personal or library data sent, no mandatory cloud account, no ads or third-party content pushed. The only outgoing calls: TMDB for posters and details (built-in Caramel key, on by default, including the poster wall of the first launch), which can be turned off entirely with the "Get posters and details from TMDB" switch in Settings or with `CARAMEL_TMDB_DISABLED=1` from the first launch (`crates/caramel-server/src/metadata.rs`: only local `.nfo` files and images are then used), TheIntroDB, off by default, and in the Mac/Windows app only, reading the public list of GitHub releases to offer updates (at start-up then every 4 hours, through `caramel.video/api/updates/v1/<os>/<arch>/<version>` (plus `?daily=1` on the first check of each day, the same for every app), which returns GitHub's list unchanged. **That request is counted anonymously**: the site keeps the system, processor, version, channel and the daily flag, with no identifier, no IP address and no crash report, so the project knows about how many apps run each day; GitHub directly if the site is down; skipped when offline or with `CARAMEL_UPDATE_CHECK_DISABLED=1`, `crates/caramel-server/src/updates.rs`, `site/src/updates.ts`)
@@ -30,6 +32,7 @@ No crash report and no personal or library data sent, no mandatory cloud account
 
 - `crates/caramel-server/src/metadata.rs`
 - `crates/caramel-server/src/updates.rs`
+- `web/src/lib/outbound.ts` (the line in Settings › About)
 - Environment: `CARAMEL_TMDB_DISABLED`, `CARAMEL_UPDATE_CHECK_DISABLED`
 
 ## Compared to Plex / Jellyfin

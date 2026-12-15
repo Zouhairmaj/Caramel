@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { describeOutbound, outboundServices } from './outbound';
+
+describe('outboundServices', () => {
+  it('is unknown when the settings could not be read (not an admin)', () => {
+    expect(outboundServices({})).toBeNull();
+  });
+
+  it('names every service the settings allow', () => {
+    expect(
+      outboundServices({
+        tmdbEnabled: true,
+        tmdbKeySource: 'builtIn',
+        onlineSkipTimes: true,
+        appUpdates: true,
+      }),
+    ).toEqual(['TMDB', 'TheIntroDB', 'caramel.video']);
+  });
+
+  it('leaves TMDB out when it is off or has no key', () => {
+    expect(outboundServices({ tmdbEnabled: false, tmdbKeySource: 'builtIn' })).toEqual([]);
+    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'none' })).toEqual([]);
+    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'disabled' })).toEqual([]);
+  });
+
+  it('is an empty list when nothing is allowed', () => {
+    expect(
+      outboundServices({
+        tmdbEnabled: false,
+        tmdbKeySource: 'own',
+        onlineSkipTimes: false,
+        appUpdates: false,
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('describeOutbound', () => {
+  it('says nothing when unknown', () => {
+    expect(describeOutbound(null)).toBeNull();
+  });
+  it('says when nothing is contacted', () => {
+    expect(describeOutbound([])).toBe('Contacts no outside service.');
+  });
+  it('names each service with what it is for', () => {
+    expect(describeOutbound(['TMDB', 'caramel.video'])).toBe(
+      'Contacts only TMDB (posters, details), caramel.video (app updates).',
+    );
+  });
+});
