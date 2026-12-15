@@ -115,3 +115,31 @@ fn the_audio_track_asked_by_stream_index_is_the_one_served() {
     .unwrap();
     assert_eq!(served_channels(&english, dir.path()), 2);
 }
+
+/// MP4 cues hold sample numbers, not byte offsets: the memory check of the segment prepared
+/// ahead (`CAR-362`) must not read a few dozen samples as a few dozen bytes.
+#[test]
+fn an_mp4_segment_has_no_byte_size_estimate() {
+    let dir = tempdir().unwrap();
+    let mp4 = dir.path().join("long.mp4");
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=24:duration=30",
+        ])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "48"])
+        .arg(&mp4)
+        .output()
+        .expect("ffmpeg must be installed for tests");
+    assert!(output.status.success(), "ffmpeg failed");
+    let session = HlsSession::open(&mp4).unwrap();
+    assert!(
+        session.segments().len() > 2,
+        "the test needs three segments"
+    );
+    assert_eq!(session.segment_source_bytes(0), None);
+    assert_eq!(session.segment_source_bytes(1), None);
+}
