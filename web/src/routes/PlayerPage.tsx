@@ -34,6 +34,13 @@ import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
 import { shownSubtitleId, subtitleRenderKind } from '@/lib/subtitleRender';
 import { useGoBack } from '@/lib/backNavigation';
 import {
+  bufferAheadSeconds,
+  droppedFrames,
+  formatBuffer,
+  formatDropped,
+  formatRam,
+} from '@/lib/playbackStats';
+import {
   defaultAudioTrackId,
   defaultSubtitleTrackId,
   tracksAfterRemembered,
@@ -216,6 +223,21 @@ export function PlayerPage() {
       window.location.search.includes('stats=1'),
   );
   const [subOffset, setSubOffset] = useState<number>(0);
+  // Real buffer and dropped-frame figures, read once a second while the stats are open (CAR-366).
+  const [liveStats, setLiveStats] = useState<{ bufferSeconds?: number; droppedFrames?: number }>({});
+  useEffect(() => {
+    if (!showStats) return undefined;
+    const sample = () => {
+      const video = videoRef.current;
+      setLiveStats({
+        bufferSeconds: video ? bufferAheadSeconds(video.buffered, video.currentTime) : undefined,
+        droppedFrames: droppedFrames(video),
+      });
+    };
+    sample();
+    const timer = window.setInterval(sample, 1000);
+    return () => window.clearInterval(timer);
+  }, [showStats]);
 
   const [selectedAudioId, setSelectedAudioId] = useState<string>(search.audio ?? '');
   useEffect(() => {
@@ -907,25 +929,24 @@ export function PlayerPage() {
                   {audioConvertedToOpus
                     ? 'Remux · Audio → Opus'
                     : playable.specs.directPlay
-                      ? 'Direct Play · 0% GPU'
-                      : 'Hardware Transcode'}
+                      ? 'Direct Play'
+                      : 'Transcode'}
                 </span>
               </div>
               <div className="mt-2.5 space-y-1 font-mono text-[11.5px] leading-[1.6] text-white/75">
                 <p>
-                  Video: {playable.specs.videoCodec} Main 10 · {playable.specs.width}×{playable.specs.height}{' '}
-                  @ 23.976
+                  Video: {playable.specs.videoCodec} · {playable.specs.width}×{playable.specs.height}
                 </p>
-                <p>
-                  HDR: {playable.specs.hdr}
-                  {playable.specs.hdr === 'Dolby Vision' ? ' P8.1 (RPU active)' : ''}
-                </p>
+                <p>HDR: {playable.specs.hdr}</p>
                 <p>
                   Audio: {playable.specs.audioFormat} {playable.specs.audioChannels} ·{' '}
                   {playable.specs.bitrateMbps.toFixed(1)} Mbps
                 </p>
-                <p>Buffer: 18.4 s · Dropped frames: 0</p>
-                <p>Server: {serverStatus?.ramUsageMb ?? 18.2} MB RAM · 0.3% CPU</p>
+                <p>
+                  Buffer: {formatBuffer(liveStats.bufferSeconds)} · Dropped frames:{' '}
+                  {formatDropped(liveStats.droppedFrames)}
+                </p>
+                <p>Server: {formatRam(serverStatus?.ramUsageMb)}</p>
               </div>
             </div>
           )}

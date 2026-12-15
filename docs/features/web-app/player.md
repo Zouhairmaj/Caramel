@@ -20,7 +20,7 @@ A cinema-style player with resume, 10-second jumps, volume, the Audio & Subtitle
 
 ## What it does
 
-Resumes where you stopped; Playback Stats shows whether the film is played directly, remuxed or converted.
+Resumes where you stopped; Playback Stats shows whether the film is played directly, remuxed or converted, the video and audio formats, the seconds buffered ahead, the frames the browser dropped and the server's memory. A figure nobody measures is not shown, and a missing one shows a dash.
 
 ## How it works
 
@@ -36,7 +36,7 @@ Not compared yet.
 
 ## Limits
 
-Plays HLS in browsers through `hls.js`, loaded only when needed.
+Plays HLS in browsers through `hls.js`, loaded only when needed. Playback Stats shows no CPU, frame rate or video profile: nothing measures them yet. Dropped frames come from the browser (`getVideoPlaybackQuality`) and show a dash where it does not say.
 
 ## Verified
 
