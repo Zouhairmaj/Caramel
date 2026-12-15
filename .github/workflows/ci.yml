@@ -563,4 +563,10 @@ jobs:
             echo "::error::A CI job did not pass: $blocking"
             exit 1
           fi
+          # Fail closed if no job was excused (a renamed job or matrix would otherwise slip through).
+          excused=$(jq '[.jobs[] | select(.name | startswith("Clippy & Test (")) | select(.conclusion == "cancelled")] | length' <<<"$jobs")
+          if [ "$excused" -eq 0 ]; then
+            echo "::error::A CI job did not pass ($bad) and no macOS job without a machine was found"
+            exit 1
+          fi
           echo "::warning::GitHub found no macOS machine for this PR (capacity shortage), so the macOS tests did not run. They run again after the merge into alpha and stay required for beta and main."
