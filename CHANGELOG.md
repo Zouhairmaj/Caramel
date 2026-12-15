@@ -3,6 +3,28 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 9 — 2026-12-15 — Less memory on Mac, honest stats and a stricter search
+
+The ninth 0.5 beta: the Mac app gives back the memory a scan used, Playback Stats and Settings › About show only what is really measured, and a search typo no longer finds unrelated titles.
+
+### Improved
+
+- The Mac app hands back the memory its idle threads freed, for example after a library scan. Measured on an iMac with 3 000 titles: 66 MB at rest after the scan instead of 97 MB on beta.8, and 45 MB a minute after 4 HLS players instead of 54 MB. (#371)
+- On Synology, Linux and Docker, the next HLS segment is no longer prepared ahead when the machine is short of memory, so a small NAS does not start swapping; the player then gets the segment prepared on request. The log line `HLS: next segments no longer prepared ahead` shows when it happens. (#354)
+- The first scan of a new season downloads its episode images 3 at a time instead of one by one, with the same pace of calls to TMDB: 20 images in about 1.8 s instead of 4.7 s in a test with a slow fake TMDB. (#370)
+- Fonts inside MKV files are checked again before they are sent, and the memory kept to find them has a ceiling of 1 MiB. (#370)
+
+### Fixed
+
+- A search typo far from every title in the library now finds nothing, instead of unrelated titles through a short word of another language (`dnue` with no Dune in the library no longer shows Rush Hour). Close typos still work. (#369)
+- Playback Stats in the web player show the real buffer and dropped frames, read from the browser every second, and the server's real memory. Values nothing measures (CPU, GPU, frame rate, Dolby Vision profile) are no longer shown. (#370)
+- Settings › About no longer says "0 outbound requests". Telemetry reads "None", and admins see which services the server really contacts: TMDB, TheIntroDB when skip times are looked up online, and, for the Mac and Windows apps, caramel.video and GitHub for updates. (#372)
+
+### Good to know
+
+- The memory check before preparing a segment ahead reads memory on Linux only; on Mac and Windows the next segment is always prepared ahead, as before. `CARAMEL_LOAD_GUARD=off` turns the check off.
+- The `zero_telemetry` field of `/api/v1/health` is unchanged: telemetry stays off.
+
 ## 0.5.0 Beta 8 — 2026-12-15 — Smarter search, caramel.local and a lot less memory
 
 The eighth 0.5 beta: search finds what you mean, Caramel opens at `caramel.local` on your home network, the playback switches in Settings now work, and a busy server hands its memory back much sooner.
