@@ -869,3 +869,99 @@ async fn a_client_stops_calling_tmdb_once_its_off_switch_exists() {
     fs::remove_file(&flag).expect("remove flag");
     assert!(client.download_image("/poster.jpg", "w500").await.is_ok());
 }
+
+/// Fake TMDB for one season of 20 episodes whose stills answer in 100 to 300 ms, counting
+/// every call and the most image downloads in flight at once (CAR-339).
+async fn start_slow_still_tmdb() -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    #[derive(Clone)]
+    struct Slow {
+        calls: Arc<AtomicUsize>,
+        in_flight: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        still: Arc<[u8]>,
+    }
+    let state = Slow {
+        calls: Arc::new(AtomicUsize::new(0)),
+        in_flight: Arc::new(AtomicUsize::new(0)),
+        peak: Arc::new(AtomicUsize::new(0)),
+        still: Arc::from(make_jpeg_bytes(1280, 720)),
+    };
+    let (calls, peak) = (Arc::clone(&state.calls), Arc::clone(&state.peak));
+    let app = Router::new()
+        .route(
+            "/3/tv/{id}/season/{season}",
+            get(|State(s): State<Slow>| async move {
+                s.calls.fetch_add(1, Ordering::SeqCst);
+                let episodes: Vec<_> = (1..=20)
+                    .map(|n| json!({ "episode_number": n, "name": format!("Episode {n}"), "still_path": format!("/still_{n}.jpg") }))
+                    .collect();
+                axum::Json(json!({ "episodes": episodes }))
+            }),
+        )
+        .route(
+            "/t/p/{size}/{file}",
+            get(|State(s): State<Slow>, AxumPath((_, file)): AxumPath<(String, String)>| async move {
+                s.calls.fetch_add(1, Ordering::SeqCst);
+                let now = s.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                s.peak.fetch_max(now, Ordering::SeqCst);
+                let n: u64 = file
+                    .trim_start_matches("still_")
+                    .trim_end_matches(".jpg")
+                    .parse()
+                    .unwrap_or(1);
+                tokio::time::sleep(Duration::from_millis(100 + (n * 37) % 201)).await;
+                s.in_flight.fetch_sub(1, Ordering::SeqCst);
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/jpeg")],
+                    s.still.to_vec(),
+                )
+            }),
+        )
+        .with_state(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    (format!("http://{addr}"), calls, peak)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_stills_of_a_new_season_download_a_few_at_a_time() {
+    let (base, calls, peak) = start_slow_still_tmdb().await;
+    let dir = TempDir::new().expect("temp dir");
+    let season_dir = dir.path().join("Show").join("Season 01");
+    fs::create_dir_all(&season_dir).expect("season dir");
+    let episodes: Vec<(Uuid, i32, std::path::PathBuf)> = (1..=20)
+        .map(|n| {
+            let file = season_dir.join(format!("Show S01E{n:02}.mkv"));
+            fs::write(&file, b"").expect("episode");
+            (Uuid::new_v4(), n, file)
+        })
+        .collect();
+    // The real pause between two TMDB calls (50 ms), not zero.
+    let tmdb = TmdbClient::new(
+        TmdbConfig::new("test-key")
+            .with_base_url(format!("{base}/3"))
+            .with_image_base_url(format!("{base}/t/p")),
+    )
+    .expect("tmdb client");
+    let resolver = MetadataResolver::new(dir.path().join("cache"), Some(tmdb));
+
+    let started = std::time::Instant::now();
+    let stills = resolver.resolve_episode_stills(Some(1), 1, &episodes).await;
+    let took = started.elapsed();
+    println!(
+        "20 stills in {} ms, at most {} at once",
+        took.as_millis(),
+        peak.load(Ordering::SeqCst)
+    );
+
+    assert_eq!(stills.len(), 20, "every episode gets its still");
+    for (id, _, _) in &episodes {
+        assert!(stills.iter().any(|(s, _)| s == id));
+    }
+    // One season request and one download per episode: no more TMDB calls than before.
+    assert_eq!(calls.load(Ordering::SeqCst), 21);
+    let at_once = peak.load(Ordering::SeqCst);
+    assert!(at_once > 1, "downloads overlap");
+    assert!(at_once <= 3, "at most 3 downloads at once, saw {at_once}");
+}
