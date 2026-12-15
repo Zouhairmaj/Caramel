@@ -150,5 +150,6 @@ Each line is a guard that already exists and protects users. Keep it working in 
 
 - **Auto-merge before "clean"**: turn auto-merge on right after opening the PR. GitHub refuses it (422 "is in clean status") once the PR is already mergeable; merge `origin/alpha` into the branch, then turn it on.
 - **Required checks and bots**: a `workflow_dispatch` run never satisfies a required check, and a push or PR made with `GITHUB_TOKEN` starts no CI. Automation that needs `CI OK` must go through a PR opened by a person or an agent.
+- **macOS job without a machine**: GitHub is short of hosted macOS machines and cancels a macOS job after ~15 min when none takes it. On a PR into `alpha`, `CI OK` lets such a job through with a warning (cancelled, no runner, no step); a macOS job that started and failed still blocks, and pushes to `alpha`, `beta` and `main` stay strict. Re-run it before a release if it never ran (`CAR-374`).
 - **CI filter**: a PR touching only `tools/ci/`, `.github/`, `docs/` or `.md` files skips the Rust jobs, so a workflow change is not exercised by its own PR. Run the job by hand from the Actions tab, or check it on the next Rust PR.
 - **Measure in release mode**: debug builds are several times slower and heavier; compare start-up and RAM on `--release` builds only, as the `Performance budget` job does.
