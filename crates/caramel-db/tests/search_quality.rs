@@ -291,3 +291,73 @@ async fn other_titles_of_a_film_find_it() {
             .is_empty()
     );
 }
+
+// --- CAR-370: a typo with no close title finds nothing -------------------------------
+
+/// A few films of the test NAS, with the other titles TMDB gives them: "Due mine vaganti"
+/// is the Italian title of Rush Hour, "Duel at Ichijoji Temple" the English one of Samurai II.
+async fn test_nas_catalog() -> Database {
+    let (db, items) = catalog(&[
+        ("Rush Hour", 1998, "Two cops team up in Los Angeles."),
+        ("Samurai II", 1955, "Musashi faces a rival swordsman."),
+        ("Akira", 1988, "A biker gang in Neo-Tokyo."),
+        ("Ran", 1985, "An ageing warlord divides his kingdom."),
+    ])
+    .await;
+    db.set_alt_titles(items[0].id, &["Rush Hour - Due mine vaganti".to_owned()])
+        .await
+        .expect("alt titles");
+    db.set_alt_titles(
+        items[1].id,
+        &["Samurai II: Duel at Ichijoji Temple".to_owned()],
+    )
+    .await
+    .expect("alt titles");
+    db.replace_media_credits(
+        items[0].id,
+        &[credit(
+            items[0].id,
+            "Jackie Chan",
+            caramel_core::CreditRole::Actor,
+        )],
+    )
+    .await
+    .expect("credits");
+    db.replace_media_credits(
+        items[3].id,
+        &[credit(
+            items[3].id,
+            "Akira Kurosawa",
+            caramel_core::CreditRole::Director,
+        )],
+    )
+    .await
+    .expect("credits");
+    db
+}
+
+#[tokio::test]
+async fn a_typo_far_from_every_title_finds_nothing() {
+    let db = test_nas_catalog().await;
+
+    // "dnue" is one letter from "due", but a three-letter word is too short to be sure of,
+    // and "due" must not then stand for "duel".
+    assert!(titles_for(&db, "dnue").await.is_empty());
+    assert_eq!(
+        db.count_media_fts_filtered("dnue", FILMS, None)
+            .await
+            .expect("count"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn close_typos_still_find_the_test_nas_titles() {
+    let db = test_nas_catalog().await;
+
+    assert_eq!(titles_for(&db, "rush hor").await, ["Rush Hour"]);
+    assert_eq!(titles_for(&db, "rushhour").await, ["Rush Hour"]);
+    assert_eq!(titles_for(&db, "akria").await[0], "Akira");
+    assert_eq!(titles_for(&db, "kurosawa").await, ["Ran"]);
+    assert_eq!(titles_for(&db, "jackie chan").await, ["Rush Hour"]);
+}

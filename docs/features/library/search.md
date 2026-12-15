@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.1.0-beta.1
-tickets: [CAR-348, CAR-349]
+tickets: [CAR-348, CAR-349, CAR-370]
 docs: 
 depends_on: [search-index]
 related: [sort-and-filter]
@@ -55,7 +55,7 @@ Not compared yet.
 
 ## Limits
 
-Character names are not searched. Genre names are the English ones ("Science Fiction"), whatever the metadata language. Other titles need TMDB: a title known only from a `.nfo` has none. A typo in the first two letters is not corrected, except two swapped letters ("dnue"); a corrected word is one letter away (two for words of 8 letters or more). Speed on ZouNAS not measured yet.
+Character names are not searched. Genre names are the English ones ("Science Fiction"), whatever the metadata language. Other titles need TMDB: a title known only from a `.nfo` has none. A typo in the first two letters is not corrected, except two swapped letters ("dnue"); a corrected word is one letter away (two for words of 8 letters or more), has at least 4 letters, and is matched as a whole word in titles, other titles, names and genres only, never in summaries (CAR-370: "dnue" with no Dune in the library found "due" in the Italian title of Rush Hour, then "Duel" in Samurai II; it now finds nothing). Speed on ZouNAS not measured yet.
 
 ## Verified
 

@@ -610,3 +610,31 @@ fn a_font_request_reads_that_font_only() {
     // The damaged bytes themselves are not served as a font.
     assert!(read_embedded_font(&path, 0).unwrap().is_none());
 }
+
+#[test]
+fn a_font_that_no_longer_parses_is_not_served() {
+    let dir = tempdir().unwrap();
+    let regular = build_minimal_ttf("Caramel Sans", "Regular");
+    let path = dir.path().join("one_font.mkv");
+    let mut bytes = mkv_with_attachments(&[("a.ttf", &regular)]);
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(list_embedded_fonts(&path).unwrap().len(), 1);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+
+    // Same size, same date, same TrueType signature: only the tables after it are gone.
+    // Before, the signature alone was checked again and these bytes were served as a font.
+    let at = bytes
+        .windows(regular.len())
+        .position(|w| w == regular.as_slice())
+        .unwrap();
+    bytes[at + 4..at + regular.len()].fill(0);
+    fs::write(&path, &bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+
+    assert!(read_embedded_font(&path, 0).unwrap().is_none());
+}

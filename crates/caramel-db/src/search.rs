@@ -39,6 +39,15 @@ const TITLE_COLUMNS: &str = "{title original_title}";
 /// Columns whose words a typo is corrected to: titles and names, not the summaries.
 const CORRECTION_COLUMNS: &str = "('title', 'original_title', 'alt_titles', 'people', 'genres')";
 
+/// The same columns, as an FTS5 column filter: a corrected word is looked for only where
+/// it was found, so a title word is not matched in a summary.
+const CORRECTION_FILTER: &str = "{title original_title alt_titles people genres}";
+
+/// Shortest word a typo is corrected to. Three-letter words ("due", "man", "war") are so
+/// many, in every language of the other titles, that one letter away from almost anything
+/// typed is one of them: "dnue" found "due", the Italian title of Rush Hour (CAR-370).
+const MIN_CORRECTION_CHARS: usize = 4;
+
 /// Words that join two names in a title ("Fast & Furious", "Pirates and Kings"): the `&`
 /// is not a word for the index, so these are dropped from the query when other words remain.
 const CONNECTORS: &[&str] = &["and", "et", "und"];
@@ -396,17 +405,19 @@ impl Database {
                 continue;
             }
             let mut options = self.joined_word_splits(word).await?;
+            // A correction is a whole word of the index, not the start of one: `"due"*`
+            // would also find "duel".
             options.extend(
                 self.typo_corrections(word)
                     .await?
                     .into_iter()
-                    .map(|term| format!("\"{term}\"*")),
+                    .map(|term| format!("\"{term}\"")),
             );
             if options.is_empty() {
                 return Ok(None);
             }
             corrected = true;
-            parts.push(format!("({})", options.join(" OR ")));
+            parts.push(format!("{CORRECTION_FILTER} : ({})", options.join(" OR ")));
         }
         if !corrected {
             return Ok(None);
@@ -504,6 +515,9 @@ impl Database {
             .map_err(map_sqlx_err)?;
             for term in terms {
                 if !seen.insert(term.clone()) {
+                    continue;
+                }
+                if term.chars().count() < MIN_CORRECTION_CHARS {
                     continue;
                 }
                 if let Some(score) = distance_to(&typed, &term, max) {

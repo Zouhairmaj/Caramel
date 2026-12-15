@@ -121,9 +121,14 @@ type BoxedSegmentWork = Pin<Box<dyn Future<Output = CaramelResult<Vec<u8>>> + Se
 /// The work of any segment, kept by [`SegmentJobs::prefetch`] for the segments after.
 type SegmentWork = Arc<dyn Fn(u32, JobControl) -> BoxedSegmentWork + Send + Sync>;
 
+/// Whether a segment may be prepared ahead right now (memory, CAR-362), asked before each
+/// start.
+type Admit = Arc<dyn Fn(u32) -> bool + Send + Sync>;
+
 struct Ahead {
     wanted: Range<u32>,
     work: SegmentWork,
+    admit: Admit,
 }
 
 impl State {
@@ -240,6 +245,18 @@ impl SegmentJobs {
         W: Fn(u32, JobControl) -> F + Send + Sync + 'static,
         F: Future<Output = CaramelResult<Vec<u8>>> + Send + 'static,
     {
+        self.prefetch_if(first, segment_count, |_| true, work);
+    }
+
+    /// [`Self::prefetch`], asking `admit(index)` before each segment it starts: when it
+    /// says no, the window is dropped and nothing is prepared ahead until the next call
+    /// (CAR-362: no segment ahead while memory is short).
+    pub fn prefetch_if<A, W, F>(&self, first: u32, segment_count: u32, admit: A, work: W)
+    where
+        A: Fn(u32) -> bool + Send + Sync + 'static,
+        W: Fn(u32, JobControl) -> F + Send + Sync + 'static,
+        F: Future<Output = CaramelResult<Vec<u8>>> + Send + 'static,
+    {
         let wanted = first..first.saturating_add(PREFETCH_AHEAD).min(segment_count);
         let mut state = lock(&self.state);
         state.drop_stale(Instant::now());
@@ -257,7 +274,11 @@ impl SegmentJobs {
         }
         let work: SegmentWork =
             Arc::new(move |index, control| -> BoxedSegmentWork { Box::pin(work(index, control)) });
-        state.ahead = Some(Ahead { wanted, work });
+        state.ahead = Some(Ahead {
+            wanted,
+            work,
+            admit: Arc::new(admit),
+        });
         self.advance(&mut state);
     }
 
@@ -271,10 +292,21 @@ impl SegmentJobs {
         if state.running.keys().any(|i| wanted.contains(i)) {
             return;
         }
-        let Some(index) = wanted.into_iter().find(|i| !state.is_ready(*i)) else {
+        // Segments already ready leave the window: once they expire, the end of another
+        // segment must not prepare them again (CAR-362).
+        let next = wanted.clone().find(|i| !state.is_ready(*i));
+        if let Some(ahead) = &mut state.ahead {
+            ahead.wanted.start = next.unwrap_or(wanted.end);
+        }
+        let (Some(index), Some(ahead)) = (next, &state.ahead) else {
             return;
         };
-        let work = Arc::clone(&ahead.work);
+        let (admit, work) = (Arc::clone(&ahead.admit), Arc::clone(&ahead.work));
+        // Every start is checked, whatever led here (a request, another segment ending).
+        if !admit(index) {
+            state.ahead = None;
+            return;
+        }
         self.start(state, index, move |control| work(index, control), true);
     }
 
@@ -334,9 +366,10 @@ impl SegmentJobs {
             if state.running.get(&index).is_some_and(|job| job.id == id) {
                 state.running.remove(&index);
             }
-            if taken && shared.is_ok() {
-                state.handed_over(index);
-            }
+            // Done: the window no longer needs it, whether a request took it, it waits in
+            // `ready` or it failed. Once it expires or fails, only a new request or a new
+            // prefetch starts it again, never the end of another segment (CAR-362).
+            state.handed_over(index);
             if let Ok(bytes) = &shared {
                 let now = Instant::now();
                 state.drop_stale(now);
@@ -572,6 +605,108 @@ mod tests {
         assert!(lock(&jobs.state).is_ready(7));
         tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
         assert!(lock(&jobs.state).ready.is_empty());
+    }
+
+    /// A segment prepared ahead that nobody took is not prepared again after it expired:
+    /// the next segment finished elsewhere (a seek) must not restart the old window.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_prefetch_is_not_prepared_again() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        jobs.prefetch(7, 100, {
+            let runs = Arc::clone(&runs);
+            move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(vec![1; 8]) }
+            }
+        });
+        tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
+        assert!(lock(&jobs.state).ready.is_empty());
+        jobs.get(40, |_| async move { Ok(vec![2; 8]) })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 7 prepared once");
+        assert!(!lock(&jobs.state).is_ready(7));
+    }
+
+    /// A segment prepared ahead that failed is not tried again by the next segment finished
+    /// elsewhere (a seek): only a new request or a new prefetch starts it.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_prefetch_is_not_started_again() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        jobs.prefetch(7, 100, {
+            let runs = Arc::clone(&runs);
+            move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                async move { Err(CaramelError::Internal("read error".into())) }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        jobs.get(40, |_| async move { Ok(vec![2; 8]) })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 7 tried once");
+    }
+
+    /// A new window over a segment already ready leaves it alone, and once it expires the
+    /// next segment finished elsewhere (a seek) does not prepare it again.
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_segment_asked_ahead_again_is_not_restarted_after_it_expires() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let work = {
+            let runs = Arc::clone(&runs);
+            move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(vec![1; 8]) }
+            }
+        };
+        jobs.prefetch(7, 100, work.clone());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        jobs.prefetch(7, 100, work);
+        tokio::time::sleep(READY_TTL + Duration::from_secs(1)).await;
+        jobs.get(40, |_| async move { Ok(vec![2; 8]) })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "segment 7 prepared once");
+    }
+
+    /// Each segment ahead is admitted when it starts, not only when the window is set: a
+    /// refusal drops the window, and no later segment ending starts it.
+    #[tokio::test(start_paused = true)]
+    async fn every_segment_ahead_is_admitted_when_it_starts() {
+        let jobs = SegmentJobs::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        jobs.prefetch_if(
+            7,
+            100,
+            {
+                let asked = Arc::clone(&asked);
+                move |_| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    false
+                }
+            },
+            {
+                let runs = Arc::clone(&runs);
+                move |_, _| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    async move { Ok(vec![1; 8]) }
+                }
+            },
+        );
+        jobs.get(40, |_| async move { Ok(vec![2; 8]) })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "nothing prepared ahead");
+        assert!(lock(&jobs.state).ahead.is_none());
     }
 
     #[tokio::test(start_paused = true)]

@@ -216,7 +216,8 @@ function ArchitecturePage() {
         </Step>
         <Step n={2} title="Is someone watching?">
           While a film plays, on any system, background tasks pause between two pieces of work, so the disk and the processor go to the film
-          first.
+          first. When memory is short, Caramel also stops preparing the next HLS segment in advance, so playback itself does not push the NAS
+          into swap.
         </Step>
       </Steps>
       <P>
@@ -238,7 +239,7 @@ function ArchitecturePage() {
       </P>
       <P>
         The Mac app does the same: one minute after four players stop, it is back to about 40 MB, where macOS's own allocator kept around
-        200 MB.
+        200 MB. It also gives back what a library scan freed, so an idle server with 3 000 titles holds about 65 MB instead of 95 MB.
       </P>
       <P>
         The Linux x86_64 download and the Docker image for PCs give it back too: Caramel keeps the system allocator to 2 memory pools and

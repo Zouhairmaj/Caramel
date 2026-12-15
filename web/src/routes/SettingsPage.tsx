@@ -42,6 +42,7 @@ import {
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 import { QuickConnectCard } from '@/components/QuickConnectCard';
+import { describeOutbound, outboundServices } from '@/lib/outbound';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
 import { AlertCard } from '@/components/AlertCard';
 import { CaramelIcon } from '@/components/BrandMarks';
@@ -50,6 +51,7 @@ import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPa
 import { HardwareCard } from '@/components/HardwareCard';
 import { ListCacheCard } from '@/components/ListCacheCard';
 import { ToggleSwitch } from '@/components/ToggleSwitch';
+import { formatRam, orDash } from '@/lib/playbackStats';
 import { NetworkAddressesCard } from '@/components/NetworkAddressesCard';
 
 type SettingsTab =
@@ -182,6 +184,15 @@ export function SettingsPage() {
   const tmdbEnabled = metadataSettings?.tmdbEnabled ?? true;
   const tmdbLockedOff = metadataSettings?.tmdbDisabledByEnvironment ?? false;
   const canToggleTmdb = metadataSettings?.tmdbEnabled !== undefined && !tmdbLockedOff;
+  // What the server really contacts (CAR-371): no telemetry, but not zero requests.
+  const outboundLine = describeOutbound(
+    outboundServices({
+      tmdbEnabled,
+      tmdbKeySource: metadataSettings ? tmdbKeySource : undefined,
+      onlineSkipTimes,
+      appUpdates: updateSettings?.available ?? false,
+    }),
+  );
   // Older servers always fetch English: the menu is then shown but cannot change.
   const metaLang = metadataSettings?.metadataLanguage ?? 'en-US';
   const canChooseLanguage = metadataSettings?.metadataLanguage !== undefined && tmdbEnabled;
@@ -994,7 +1005,7 @@ export function SettingsPage() {
                     <div>
                       <p className="text-[16px] font-semibold text-white">Caramel Media Server</p>
                       <p className="text-[13px] text-white/50">
-                        Version {status?.version ?? '0.1.0'} · Uptime {status?.uptime ?? '4d 12h'}
+                        Version {orDash(status?.version)} · Uptime {orDash(status?.uptime)}
                       </p>
                     </div>
                   </div>
@@ -1005,7 +1016,7 @@ export function SettingsPage() {
                         Memory Footprint
                       </p>
                       <p className="mt-1.5 font-mono text-[15px] font-semibold text-[#5BC883]">
-                        {status?.ramUsageMb ?? 18.4} MB RAM
+                        {formatRam(status?.ramUsageMb)}
                       </p>
                     </div>
                     <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">
@@ -1013,8 +1024,11 @@ export function SettingsPage() {
                         Telemetry
                       </p>
                       <p className="mt-1.5 font-mono text-[15px] font-semibold text-white">
-                        Disabled (0 outbound requests)
+                        None
                       </p>
+                      {outboundLine && (
+                        <p className="mt-1 text-[12px] leading-snug text-white/45">{outboundLine}</p>
+                      )}
                     </div>
                     <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">
                       <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
