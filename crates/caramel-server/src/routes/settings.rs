@@ -242,7 +242,7 @@ pub struct NetworkAddresses {
     pub name_url: Option<String>,
     /// `http://<home network IP>:<port>`, for TVs and players that do not resolve `.local`.
     pub ip_url: Option<String>,
-    /// Whether Caramel also answers on port 80.
+    /// Whether Caramel answers on port 80 (as well as, or as, its main port).
     pub port80: bool,
 }
 
@@ -255,6 +255,8 @@ pub fn network_addresses(
     port80: bool,
 ) -> NetworkAddresses {
     let port = listen_addr.port();
+    // A main port of 80 needs no second listener: the address has no port either way.
+    let port80 = port80 || port == 80;
     NetworkAddresses {
         name_url: name
             .filter(|_| lan.is_some() || !listen_addr.ip().is_unspecified())
@@ -275,14 +277,21 @@ pub async fn get_network_addresses(AdminUser(_admin): AdminUser) -> Json<Network
         });
     };
     // Looking at the network interfaces is a few system calls: off the async threads.
-    let lan = tokio::task::spawn_blocking(crate::tray_panel::lan_ip)
-        .await
-        .ok()
-        .flatten();
+    let (lan, name) = tokio::task::spawn_blocking(move || {
+        let lan = crate::tray_panel::lan_ip();
+        let home_ip = if listen_addr.ip().is_unspecified() {
+            lan
+        } else {
+            Some(listen_addr.ip())
+        };
+        (lan, crate::mdns::local_name_for(home_ip))
+    })
+    .await
+    .unwrap_or((None, None));
     Json(network_addresses(
         listen_addr,
         lan,
-        crate::mdns::local_name().as_deref(),
+        name.as_deref(),
         crate::port80::is_listening(),
     ))
 }
@@ -321,6 +330,16 @@ mod network_tests {
         assert_eq!(
             addresses.ip_url.as_deref(),
             Some("http://192.168.31.70:8096")
+        );
+    }
+
+    #[test]
+    fn a_main_port_of_80_counts_as_answering_on_port_80() {
+        let addresses = network_addresses(any(80), Some(LAN), Some("caramel.local"), false);
+        assert_eq!(addresses.name_url.as_deref(), Some("http://caramel.local"));
+        assert!(
+            addresses.port80,
+            "Settings must not ask how to drop a port that is not there"
         );
     }
 
