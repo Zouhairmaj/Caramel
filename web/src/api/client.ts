@@ -43,10 +43,14 @@ const STORAGE_KEY_STATUS = 'caramel.preview.status.v1';
 const STORAGE_KEY_PROGRESS = 'caramel.preview.progress.v1';
 const STORAGE_KEY_TMDB = 'caramel.settings.tmdb_key.v1';
 
-class ApiUnavailableError extends Error {
-  constructor(message: string) {
+export class ApiUnavailableError extends Error {
+  /** The HTTP status that made the API look missing (404, 502…), when there was a response. */
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
     super(message);
     this.name = 'ApiUnavailableError';
+    this.status = status;
   }
 }
 
@@ -161,7 +165,7 @@ async function fetchJson<T>(
       response.status === 503 ||
       response.status === 504
     ) {
-      throw new ApiUnavailableError(`API unavailable (${response.status})`);
+      throw new ApiUnavailableError(`API unavailable (${response.status})`, response.status);
     }
 
     if (!response.ok) {

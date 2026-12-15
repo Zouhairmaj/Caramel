@@ -6,6 +6,12 @@ describe('outboundServices', () => {
     expect(outboundServices({})).toBeNull();
   });
 
+  it('is unknown while the update settings are not read (CAR-373)', () => {
+    expect(
+      outboundServices({ tmdbEnabled: false, tmdbKeySource: 'none', onlineSkipTimes: false }),
+    ).toBeNull();
+  });
+
   it('names every service the settings allow', () => {
     expect(
       outboundServices({
@@ -18,9 +24,9 @@ describe('outboundServices', () => {
   });
 
   it('leaves TMDB out when it is off or has no key', () => {
-    expect(outboundServices({ tmdbEnabled: false, tmdbKeySource: 'builtIn' })).toEqual([]);
-    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'none' })).toEqual([]);
-    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'disabled' })).toEqual([]);
+    expect(outboundServices({ tmdbEnabled: false, tmdbKeySource: 'builtIn', appUpdates: false })).toEqual([]);
+    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'none', appUpdates: false })).toEqual([]);
+    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'disabled', appUpdates: false })).toEqual([]);
   });
 
   it('is an empty list when nothing is allowed', () => {
