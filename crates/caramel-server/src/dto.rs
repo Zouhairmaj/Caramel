@@ -90,6 +90,11 @@ impl AdminAccountDto {
 pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,
+    /// Always `true`: the server sends no telemetry (no crash report, no data about the
+    /// user or the library). It is not « no outgoing request »: the server may contact TMDB
+    /// and TheIntroDB, and the Mac/Windows app asks caramel.video for new versions, which
+    /// the site counts anonymously (CAR-282). The name is kept so that scripts and apps
+    /// reading it keep working (CAR-288); Settings › About lists what is contacted.
     pub zero_telemetry: bool,
     pub direct_play: bool,
 }
@@ -102,6 +107,7 @@ pub struct ServerStatusDto {
     pub direct_play: bool,
     #[serde(rename = "directPlayReady")]
     pub direct_play_ready: bool,
+    /// Same meaning as [`HealthResponse::zero_telemetry`].
     pub zero_telemetry: bool,
     #[serde(rename = "telemetryEnabled")]
     pub telemetry_enabled: bool,

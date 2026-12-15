@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: none
 since: 0.1.0-beta.1
-tickets: [CAR-282, CAR-371]
+tickets: [CAR-282, CAR-288, CAR-371]
 docs: 
 depends_on: []
 related: []
@@ -23,6 +23,8 @@ The server sends nothing about you or your library anywhere.
 The only outgoing calls are TMDB (can be turned off), TheIntroDB (off by default) and, in the Mac and Windows apps, the release check.
 
 Settings › About shows "Telemetry: None" and, for an admin, the services this server contacts with its current settings (for example "Contacts only TMDB (posters, details), caramel.video (update check), GitHub (app updates)."). It used to say "0 outbound requests", which was false (CAR-371).
+
+The `zero_telemetry` field of `/api/v1/health` and `/api/v1/status` is always `true` and means exactly this: no telemetry from the server. It does not mean "no outgoing request". Its name is kept so that scripts and apps that read it keep working (CAR-288).
 
 ## How it works
 

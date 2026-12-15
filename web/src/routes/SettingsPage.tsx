@@ -190,7 +190,8 @@ export function SettingsPage() {
       tmdbEnabled,
       tmdbKeySource: metadataSettings ? tmdbKeySource : undefined,
       onlineSkipTimes,
-      appUpdates: updateSettings?.available ?? false,
+      // Unknown until read: never « Contacts no outside service » by default (CAR-373).
+      appUpdates: updateSettings?.available,
     }),
   );
   // Older servers always fetch English: the menu is then shown but cannot change.

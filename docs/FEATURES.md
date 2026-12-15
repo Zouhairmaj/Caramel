@@ -160,7 +160,7 @@ Accounts for the family, how sign-in is protected, and what the server never sen
 | --- | --- | --- | --- | --- | --- |
 | [Accounts for the family](features/accounts-security/family-accounts.md) | Admins add accounts in Settings › Users & Family; each person has their own progress, watched badges and languages. | stable | tests | 0.2.0-beta.1 | web app, Jellyfin apps |
 | [Protected sign-in](features/accounts-security/sign-in-protection.md) | Every page, API call and stream needs a signed-in account; passwords are hashed and repeated wrong passwords pause sign-in. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
-| [Zero telemetry](features/accounts-security/zero-telemetry.md) | The server sends nothing about you or your library anywhere. | stable | none | 0.1.0-beta.1 | all |
+| [Zero telemetry](features/accounts-security/zero-telemetry.md) | The server sends nothing about you or your library anywhere; Settings › About says "Telemetry: None" and lists, for an admin, the outside services it contacts. | stable | none | 0.1.0-beta.1 | all |
 
 ## Install & updates
 
@@ -182,7 +182,7 @@ What keeps Caramel fast and light, down to a 1 GB ARM Synology.
 | --- | --- | --- | --- | --- | --- |
 | [Small memory footprint, one binary](features/performance/small-footprint.md) | One self-contained program with the web app inside; no FFmpeg, Node.js or .NET at runtime. | stable | tests | 0.1.0-beta.1 | all |
 | [Scans without ffprobe](features/performance/no-ffprobe-scan.md) | Caramel reads MKV and MP4 headers itself, so scans stay fast on a small NAS. | stable | tests | 0.1.0-beta.1 | all |
-| [Playback first on a small NAS](features/performance/memory-guard.md) | Scans, thumbnails and TMDB downloads wait when memory is short and slow down while a film plays. | stable | tests | 0.4.0-beta.3 | all |
+| [Playback first on a small NAS](features/performance/memory-guard.md) | Scans, thumbnails and TMDB downloads wait when memory is short and slow down while a film plays; HLS pieces are no longer prepared ahead when memory is short or the machine swaps. | stable | tests | 0.4.0-beta.3 | all |
 | [NAS disks stay asleep while browsing](features/performance/nas-disk-sleep.md) | Disks are woken only when a film page opens, so playback starts without waiting. | stable | tests | 0.2.0-beta.7 | all |
 
 # Inside Caramel
@@ -208,7 +208,7 @@ The media pipeline inside the server: reading MKV and MP4, building HLS, convert
 | [Dolby Vision and HDR10+ metadata toolkit](features/engine/dolby-vision-toolkit.md) | Rewrites Dolby Vision RPUs (7 → 8.1, CM v4.0 → v2.9, L5 reset), builds RPUs from HDR10+, and writes HDR10+ from Dolby Vision. | stable | tests | 0.1.0-beta.2 | server |
 | [Range streaming with read-ahead](features/engine/range-streaming.md) | Serves a file by byte ranges inside its library folder, with a bounded read-ahead buffer and no needless copies. | stable | tests | 0.1.0-beta.1 | server |
 | [Thumbnail decoder](features/engine/thumbnail-engine.md) | Decodes one keyframe every 10 s of H.264 or HEVC, 8 or 10-bit, and tone-maps HDR to SDR, without FFmpeg. | stable | tests | 0.2.0-beta.8 | server |
-| [Subtitle extraction and cache](features/engine/subtitle-engine.md) | Extracts text, ASS and PGS subtitles and the MKV's fonts, reads external .srt/.vtt files, and keeps whole tracks on disk. | stable | tests | 0.2.0-beta.1 | server |
+| [Subtitle extraction and cache](features/engine/subtitle-engine.md) | Extracts text, ASS and PGS subtitles and the MKV's fonts (where they are kept in at most 1 MiB, each font checked again when served), reads external .srt/.vtt files, and keeps whole tracks on disk. | stable | tests | 0.2.0-beta.1 | server |
 | [Playback decision](features/engine/playback-decision.md) | Chooses for each playback between Direct Play, remux, sound conversion and video conversion, from the file and what the player can do. | stable | tests | 0.1.0-beta.2 | server |
 | [Each HLS piece prepared once](features/engine/segment-once.md) | When a player asks again for a piece still being prepared, Caramel finishes it once and sends it to both requests. | beta | tests | 0.5.0-beta.2 | web app, Jellyfin apps |
 | [Next HLS piece prepared ahead](features/engine/segment-prefetch.md) | While the player downloads one piece, the server prepares the next one, so a slow NAS no longer adds its time to the network's. | beta | tests | 0.5.0-beta.3 | web app, Jellyfin apps |

@@ -32,7 +32,7 @@ The eighth 0.5 beta: search finds what you mean, Caramel opens at `caramel.local
 ### New
 
 - Search forgives typos (`dnue` finds Dune), sequel numbers, joined words and years, and finds titles by actor, director, genre or another title. It is the same search in the web app, Infuse and the Jellyfin apps. (#340, #344)
-- On the home network, open Caramel at `http://caramel.local` instead of its IP address. The Mac and Windows apps also answer on port 80 when it is free, so no port is needed there. On Linux and Docker the address is `http://caramel.local:8096` (`:8098` on Synology); set `CARAMEL_PORT_80=1` to drop the port. In Docker, the name only works when the container uses `--network host` (caramel.video/docs/install/docker#apps). Admins find both addresses, with a Copy button, in Settings › About. The Mac menu and the Windows panel open the name. (#347, #361, #364)
+- On the home network, open Caramel at `http://caramel.local` instead of its IP address. The Mac and Windows apps also answer on port 80 when it is free, so no port is needed there. On Linux and Docker the address is `http://caramel.local:8096` (`:8098` on Synology); on Linux and Docker, `CARAMEL_PORT_80=1` drops the port when port 80 is free. On Synology, DSM keeps port 80: keep `:8098` or use a reverse proxy rule (caramel.video/docs/install#without-the-port). In Docker, the name only works when the container uses `--network host` (caramel.video/docs/install/docker#apps). Admins find both addresses, with a Copy button, in Settings › About. The Mac menu and the Windows panel open the name. (#347, #361, #364)
 - Jellyfin apps show a soft blurred preview while a poster loads (BlurHash). (#338)
 - Settings › Playback lets admins choose how much memory the lists of the TV apps may use, see what they hold and clear them. (#362)
 
@@ -104,8 +104,8 @@ The fifth 0.5 beta: a new Active Streams page shows every film playing right now
 
 ### New
 
-- Settings › Active Streams, for the server's admin: who is watching what, on which app and device, how each film is sent (direct or converted), and whether the server keeps up. Each stream has a Stop button with an optional message, its log and a graph of the player's buffer and the server's speed. A per-account limit on films at once can be set. The stop message shows in the Caramel web player; Jellyfin apps get a playback error. (#308)
-- The video conversion (H.264 fallback) can use a video chip, experimental and off by default: NVIDIA, Intel and AMD on Linux, Intel and NVIDIA in the amd64 Docker image, Intel in the x86_64 Synology package, and NVIDIA, Intel and AMD on Windows through Media Foundation. Turn it on with `CARAMEL_TRANSCODE_HW=1`; `caramel --video-chip` says which chip was found, or why none is usable. When no chip opens, the processor converts as before. (#307, #315, #316)
+- Settings › Active Streams, for the server's admin: who is watching what, on which app and device, how each film is sent (direct or converted), and whether the server keeps up. Each stream has a Stop button with an optional message, its log and a graph of the player's buffer and the server's speed. A per-account limit on streams at once can be set: it counts streams, not films, so two streams of the same film count as two. The stop message shows in the Caramel web player; Jellyfin apps get a playback error. (#308)
+- The video conversion (H.264 fallback) can use a video chip, experimental and off by default: NVIDIA, Intel and AMD on Linux, Intel and NVIDIA in the amd64 Docker image, Intel in the x86_64 Synology package, and NVIDIA, Intel and AMD on Windows through Media Foundation. Turn it on with `CARAMEL_TRANSCODE_HW=1` (or `true`, `on`, `yes`); on a Synology NAS, write the line `CARAMEL_TRANSCODE_HW=1` in `/var/packages/Caramel/var/caramel.env` and restart the package. `caramel --video-chip` says which chip was found, or why none is usable. When no chip opens, the processor converts as before. On a Mac nothing changes: VideoToolbox already converts on the Mac's video chip by default, the setting is only for these new engines. (#307, #315, #316)
 
 ### Improved
 
@@ -115,11 +115,12 @@ The fifth 0.5 beta: a new Active Streams page shows every film playing right now
 ### Fixed
 
 - 6.1 sound (AAC, FLAC, TrueHD…) kept only its left and right channels when converted. All seven now reach the output, the back centre spread over both back speakers. (#306, #309)
-- Converted AAC sound joined segments a few samples off, and Dolby or AAC sound sent as is played 5 ms late. Both now line up with the picture. (#306, #309)
+- Converted AAC sound joined segments a few samples off, Dolby sound sent as is played about 5 ms late, and AAC sound sent as is about 21 ms late (1,024 samples). All three now line up with the picture. (#306, #309)
 
 ### Good to know
 
 - The video chip support was not tried on a real NVIDIA, Intel or AMD chip: none was available. It only runs with `CARAMEL_TRANSCODE_HW=1`.
+- On Synology, the Intel video chip needs DSM 7.2 or newer: on DSM 7.0 and 7.1 the package keeps starting the build without the video chip.
 - The Linux x86_64 download now needs glibc 2.28 or newer (Debian 10, Ubuntu 18.10, RHEL 8); `install.sh` points older or musl systems to Docker. The amd64 Docker image grows from 16 MB to 53 MB to carry the Intel drivers. arm64 builds and the ARM Synology package are unchanged.
 - Active Streams was not tried yet on a real TV, Infuse or a NAS.
 
