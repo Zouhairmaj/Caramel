@@ -140,7 +140,7 @@ function LibrariesPage() {
         ]}
       />
       <P>
-        A typo is corrected only when the words as typed find nothing, and not in the first two letters, except two swapped letters.
+        A typo is corrected only when the words as typed find nothing, and not in the first two letters, except two swapped letters. It is corrected only to a word of 4 letters or more, found in a title, a name or a genre: a typo close to no title finds nothing.
         Infuse and the Jellyfin apps use the same search. Other titles come from TMDB: titles added before 0.5.0-beta.8 get theirs in
         the background after the update.
       </P>
