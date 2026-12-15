@@ -5,12 +5,12 @@ The source notes of each release are in `release-notes/`.
 
 ## 0.5.0 Beta 8 — 2026-12-15 — Smarter search, caramel.local and a lot less memory
 
-The eighth 0.5 beta: search finds what you mean, Caramel opens at `http://caramel.local` on your home network, the playback switches in Settings now work, and a busy server hands its memory back much sooner.
+The eighth 0.5 beta: search finds what you mean, Caramel opens at `caramel.local` on your home network, the playback switches in Settings now work, and a busy server hands its memory back much sooner.
 
 ### New
 
 - Search forgives typos (`dnue` finds Dune), sequel numbers, joined words and years, and finds titles by actor, director, genre or another title. It is the same search in the web app, Infuse and the Jellyfin apps. (#340, #344)
-- On the home network, open Caramel at `http://caramel.local` instead of its IP address. The Mac and Windows apps also answer on port 80 when it is free, so no port is needed there; on Linux and Docker, set `CARAMEL_PORT_80=1` to do the same. Admins find both addresses, with a Copy button, in Settings › About. The Mac menu and the Windows panel open the name. (#347, #361, #364)
+- On the home network, open Caramel at `http://caramel.local` instead of its IP address. The Mac and Windows apps also answer on port 80 when it is free, so no port is needed there. On Linux and Docker the address is `http://caramel.local:8096` (`:8098` on Synology); set `CARAMEL_PORT_80=1` to drop the port. In Docker, the name only works when the container uses `--network host` (caramel.video/docs/install/docker#apps). Admins find both addresses, with a Copy button, in Settings › About. The Mac menu and the Windows panel open the name. (#347, #361, #364)
 - Jellyfin apps show a soft blurred preview while a poster loads (BlurHash). (#338)
 - Settings › Playback lets admins choose how much memory the lists of the TV apps may use, see what they hold and clear them. (#362)
 
@@ -18,7 +18,7 @@ The eighth 0.5 beta: search finds what you mean, Caramel opens at `http://carame
 
 - A busy server uses much less memory and gives it back much sooner after the films stop (within about a second on the static builds): one segment is prepared ahead instead of two, segments already sent are no longer kept, the Synology, Linux arm64, Docker arm64 and Mac builds use jemalloc, and the glibc Linux builds hand freed memory back. Measured on a static Linux build: 8 HLS players peak at 238 MB instead of 350 MB, and a minute later the server is back near 70 MB instead of 200 MB. (#335, #346, #350, #352, #358)
 - The database keeps a smaller pool at rest: about 20 MB less once a large library has been listed. (#351)
-- The lists kept in memory (TV apps, web app, Active Streams history, scrubbing thumbnails) now have a ceiling in bytes, scaled to the machine's RAM. `CARAMEL_LIST_CACHE_MB` sets the TV app lists by hand. (#341, #342, #343)
+- The lists kept in memory now have a ceiling in bytes. The TV app lists get 15 MiB per 2 GB of RAM (up to 120 MiB), and `CARAMEL_LIST_CACHE_MB` sets them by hand; the web app lists keep to 10 MiB, and the Active Streams history and the scrubbing thumbnails to a fixed 5 MiB each. (#341, #342, #343)
 - Posters, backdrops and episode images are cached as JPEG: 5 to 6 times lighter, so the home page loads faster on a NAS. (#332)
 - MKV files without an index (`Cues`) open faster: only the start of each cluster is read. (#356)
 - Settings shows the memory Caramel really uses on Mac, Windows and Linux kernels with 16K or 64K pages. (#355)
