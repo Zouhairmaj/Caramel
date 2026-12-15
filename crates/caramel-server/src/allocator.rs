@@ -14,6 +14,15 @@
 //!
 //! [`RETURN_DELAY_ENV`] sets the delay by hand.
 //!
+//! ## jemalloc (Mac app)
+//!
+//! The Mac app uses jemalloc too (CAR-363): macOS's allocator kept about 250 MB one minute
+//! after 4 HLS players, jemalloc 40 MB, with a lower peak (253 → 201 MB). jemalloc has no
+//! background thread on macOS, and an arena purges only when a thread using it allocates
+//! again: the idle threads of a scan kept about 35 MB at rest with 3 000 titles. So [`tune`]
+//! starts Caramel's own purge thread there, which asks every arena once per delay to hand
+//! back the pages freed longer ago than the delay (CAR-372).
+//!
 //! ## glibc (Linux x86_64 download, Docker amd64, x86_64 Synology video chip build)
 //!
 //! glibc's malloc opens up to 8 arenas per core, and each keeps the memory freed in it: after
@@ -22,7 +31,7 @@
 //! the heap, which also keeps each large buffer in its own mapping. glibc's own variables
 //! `MALLOC_ARENA_MAX` and `MALLOC_TRIM_THRESHOLD_`, when set, win.
 //!
-//! The Mac and Windows apps keep their system allocator and [`tune`] does nothing there.
+//! The Windows app keeps its system allocator and [`tune`] does nothing there.
 
 /// Sets the delay by hand, in ms (0 to [`MAX_RETURN_DELAY_MS`]), whatever the RAM.
 pub const RETURN_DELAY_ENV: &str = "CARAMEL_MEMORY_RETURN_MS";
@@ -86,13 +95,14 @@ pub fn glibc_settings(arena_env_set: bool, trim_env_set: bool) -> Tuning {
     }
 }
 
-/// Starts jemalloc's background purge thread and sets the return delay for this machine.
-/// Call it once, before the async runtime starts.
+/// Starts a background purge thread (jemalloc's own, or Caramel's on macOS where jemalloc has
+/// none) and sets the return delay for this machine. Call it once, before the async runtime starts.
 ///
 /// # Errors
 ///
-/// A jemalloc control call failed; the allocator then keeps its defaults.
-#[cfg(target_env = "musl")]
+/// A jemalloc control call failed; the settings made before it stay, so the allocator may
+/// be only partly tuned.
+#[cfg(any(target_env = "musl", target_os = "macos"))]
 pub fn tune() -> Result<Option<Tuning>, String> {
     let delay = delay_from_env(std::env::var(RETURN_DELAY_ENV).ok().as_deref())
         .unwrap_or_else(|| return_delay_ms(crate::hardware::total_memory_bytes()));
@@ -124,12 +134,16 @@ pub fn tune() -> Result<Option<Tuning>, String> {
     Ok(Some(tuning))
 }
 
-/// The system allocator is left alone on the Mac and Windows apps.
+/// The system allocator is left alone on the Windows app.
 ///
 /// # Errors
 ///
 /// Never.
-#[cfg(not(any(target_env = "musl", all(target_os = "linux", target_env = "gnu"))))]
+#[cfg(not(any(
+    target_env = "musl",
+    target_os = "macos",
+    all(target_os = "linux", target_env = "gnu")
+)))]
 pub fn tune() -> Result<Option<Tuning>, String> {
     Ok(None)
 }
@@ -196,7 +210,12 @@ mod tests {
                 matches!(tuning, Ok(Some(Tuning::Glibc { .. }))),
                 "{tuning:?}"
             );
-        } else if cfg!(not(target_env = "musl")) {
+        } else if cfg!(any(target_env = "musl", target_os = "macos")) {
+            assert!(
+                matches!(tuning, Ok(Some(Tuning::Jemalloc { .. }))),
+                "{tuning:?}"
+            );
+        } else {
             assert_eq!(tuning, Ok(None));
         }
     }

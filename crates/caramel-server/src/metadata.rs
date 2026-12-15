@@ -634,6 +634,13 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         0
     };
 
+    // Other titles: titles enriched before they were stored get theirs here (CAR-349).
+    let alt_titled_count = if tmdb_configured {
+        backfill_alt_titles(db, &resolver, library).await
+    } else {
+        0
+    };
+
     // Genres: titles enriched before genres were stored get theirs here.
     let genres_count = backfill_missing_genres(db, &resolver, library).await.added;
 
@@ -654,6 +661,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
         || photos_count > 0
         || translated_count > 0
         || languages_count > 0
+        || alt_titled_count > 0
     {
         info!(
             library = %library.name,
@@ -667,6 +675,7 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
             photos_converted = photos_count,
             texts_translated = translated_count,
             original_languages_added = languages_count,
+            other_titles_added = alt_titled_count,
             "metadata enrichment complete"
         );
     }
@@ -745,8 +754,8 @@ async fn translate_titles(db: &Database, resolver: &MetadataResolver, library: &
 
 /// Stores the original language of every movie and series of `library` matched on TMDB before
 /// it was kept (`CAR-313`): one TMDB request per title, once. A title TMDB gives no language
-/// for is stored as `""` so it is not asked again. Stops at the first TMDB failure (tried again
-/// next scan). Returns how many titles got one.
+/// for, or no longer knows (404), is stored as `""` so it is not asked again. Stops at the first
+/// other TMDB failure (tried again next scan). Returns how many titles got one.
 async fn backfill_original_languages(
     db: &Database,
     resolver: &MetadataResolver,
@@ -775,6 +784,8 @@ async fn backfill_original_languages(
             .await
         {
             Ok(language) => language,
+            // The title is gone from TMDB: an answer, with no language (like `backfill_genres`).
+            Err(CaramelError::NotFound(_)) => None,
             Err(err) => {
                 warn!(
                     media_id = %item.id,
@@ -796,6 +807,75 @@ async fn backfill_original_languages(
         }
     }
     added
+}
+
+/// The other titles TMDB gives for `item`, without its own title and original title.
+fn other_titles(item: &MediaItem, titles: &[String]) -> Vec<String> {
+    let own: Vec<String> = [Some(item.title.as_str()), item.original_title.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::to_lowercase)
+        .collect();
+    titles
+        .iter()
+        .filter(|t| !own.contains(&t.trim().to_lowercase()))
+        .cloned()
+        .collect()
+}
+
+/// Asks TMDB once for the other titles of every movie and series of `library` matched
+/// before they were stored (one light request each), for search. A title TMDB no longer has
+/// gets none; any other TMDB failure stops the pass (tried again next scan). Returns how
+/// many titles were looked up.
+async fn backfill_alt_titles(
+    db: &Database,
+    resolver: &MetadataResolver,
+    library: &Library,
+) -> usize {
+    let Some(client) = resolver.tmdb() else {
+        return 0;
+    };
+    let ids = match db.list_titles_without_alt_titles(library.id).await {
+        Ok(ids) => ids,
+        Err(err) => {
+            warn!(library = %library.name, error = %err, "failed to list titles without other titles");
+            return 0;
+        }
+    };
+    let mut done = 0usize;
+    for id in ids {
+        let Ok(Some(item)) = db.get_media_item(id).await else {
+            continue;
+        };
+        let Some(tmdb_id) = item.tmdb_id else {
+            continue;
+        };
+        let titles = match client
+            .get_alt_titles(tmdb_id, item.kind == MediaKind::Series)
+            .await
+        {
+            Ok(titles) => titles,
+            // Gone from TMDB: an answer for good, not a failure to retry.
+            Err(CaramelError::NotFound(_)) => Vec::new(),
+            Err(err) => {
+                warn!(
+                    media_id = %item.id,
+                    tmdb_id,
+                    error = %redact_secrets(&err.to_string()),
+                    "TMDB other titles lookup failed; the other titles are looked up next scan"
+                );
+                break;
+            }
+        };
+        match db
+            .set_alt_titles(item.id, &other_titles(&item, &titles))
+            .await
+        {
+            Ok(()) => done += 1,
+            Err(err) => warn!(media_id = %item.id, error = %err, "failed to save other titles"),
+        }
+    }
+    done
 }
 
 /// The `.nfo` of a movie (next to its first file) or a series (in its folder), if any.
@@ -1111,6 +1191,37 @@ pub async fn translate_all_libraries(db: &Database, data_dir: &Path) {
         let translated = translate_titles(db, &resolver, &library).await;
         if translated > 0 {
             info!(library = %library.name, translated, "metadata texts translated");
+        }
+    }
+}
+
+/// At start-up: the other titles of every library matched before they were stored
+/// (CAR-349), one library at a time under its scan lock. Nothing to do once each title
+/// has been looked up.
+pub async fn backfill_alt_titles_for_all_libraries(db: &Database, data_dir: &Path) {
+    if !is_tmdb_configured(data_dir) {
+        return;
+    }
+    let resolver = match build_metadata_resolver(data_dir) {
+        Ok(r) => r,
+        Err(err) => {
+            warn!(error = %redact_secrets(&err.to_string()), "failed to initialize MetadataResolver; skipping the other titles");
+            return;
+        }
+    };
+    let libraries = match db.list_libraries().await {
+        Ok(list) => list,
+        Err(err) => {
+            warn!(error = %err, "failed to list libraries for the other titles");
+            return;
+        }
+    };
+    for library in libraries {
+        let lock = caramel_scanner::library_scan_lock(library.id);
+        let _guard = lock.lock().await;
+        let added = backfill_alt_titles(db, &resolver, &library).await;
+        if added > 0 {
+            info!(library = %library.name, other_titles_added = added, "other titles looked up");
         }
     }
 }
@@ -1890,8 +2001,11 @@ async fn persist_resolved_metadata(
     item.updated_at = Utc::now();
 
     db.upsert_media_item(&item).await?;
-    if let Some(language) = resolved.original_language.as_deref() {
-        db.set_original_language(item.id, Some(language)).await?;
+    // Not worth losing the cast and the collection below: the backfill tries it again.
+    if let Some(language) = resolved.original_language.as_deref()
+        && let Err(err) = db.set_original_language(item.id, Some(language)).await
+    {
+        warn!(media_id = %item.id, error = %err, "failed to save the original language");
     }
 
     // A re-enriched title gets a `_logo_v2` file: its pre-v2 logo is now unused.
@@ -1920,6 +2034,12 @@ async fn persist_resolved_metadata(
     if !resolved.credits.is_empty() {
         let credits = resolved.to_person_credits(item.id);
         db.replace_media_credits(item.id, &credits).await?;
+    }
+
+    // Other titles for search (CAR-349): only TMDB knows them.
+    if tmdb_answered {
+        let others = other_titles(&item, &resolved.alt_titles);
+        db.set_alt_titles(item.id, &others).await?;
     }
 
     if let Some(col) = resolved.collection {
@@ -2542,6 +2662,107 @@ mod tests {
             axum::serve(listener, app).await.expect("serve");
         });
         (format!("http://{addr}/3"), calls)
+    }
+
+    #[tokio::test]
+    async fn other_titles_are_looked_up_once_and_found_by_search() {
+        use axum::extract::Path as AxumPath;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&calls);
+        let app = axum::Router::new().route(
+            "/3/movie/{id}/alternative_titles",
+            axum::routing::get(move |AxumPath(id): AxumPath<i64>| {
+                let counter = std::sync::Arc::clone(&counter);
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    // A title removed from TMDB: 404, answered for good.
+                    if id == 99 {
+                        return Err(axum::http::StatusCode::NOT_FOUND);
+                    }
+                    Ok(axum::Json(serde_json::json!({
+                        "id": 1,
+                        "titles": [
+                            {"iso_3166_1": "US", "title": "Spirited Away", "type": ""},
+                            {"iso_3166_1": "FR", "title": "Le Voyage de Chihiro", "type": ""},
+                            {"iso_3166_1": "GB", "title": " ", "type": ""}
+                        ]
+                    })))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let db = Database::connect_in_memory().await.expect("db");
+        let library = db
+            .create_library(
+                "Films",
+                caramel_core::LibraryKind::Movies,
+                tmp.path().to_str().expect("utf-8 path"),
+            )
+            .await
+            .expect("library");
+        let client = TmdbClient::new(
+            TmdbConfig::new("k")
+                .with_base_url(format!("http://{addr}/3"))
+                .with_min_request_interval(std::time::Duration::ZERO),
+        )
+        .expect("client");
+        let resolver = MetadataResolver::new(tmp.path().join("cache"), Some(client));
+        let now = Utc::now();
+        let film = MediaItem {
+            id: Uuid::new_v4(),
+            library_id: library.id,
+            parent_id: None,
+            kind: MediaKind::Movie,
+            title: "Le Voyage de Chihiro".to_owned(),
+            sort_title: "Le Voyage de Chihiro".to_owned(),
+            original_title: None,
+            year: None,
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            rating_votes: None,
+            tmdb_id: Some(1),
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: now,
+            updated_at: now,
+        };
+        db.upsert_media_item(&film).await.expect("film");
+        let removed = MediaItem {
+            id: Uuid::new_v4(),
+            title: "Removed".to_owned(),
+            sort_title: "Removed".to_owned(),
+            tmdb_id: Some(99),
+            ..film.clone()
+        };
+        db.upsert_media_item(&removed).await.expect("removed film");
+
+        // The 404 does not stop the pass: both titles are answered.
+        assert_eq!(backfill_alt_titles(&db, &resolver, &library).await, 2);
+        let found = db
+            .search_media_fts("spirited away", 10)
+            .await
+            .expect("search");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, film.id);
+        // Looked up once: the next scan asks nothing.
+        assert_eq!(backfill_alt_titles(&db, &resolver, &library).await, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

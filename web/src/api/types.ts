@@ -292,6 +292,20 @@ export interface HardwareInfo {
   };
 }
 
+/** Memory of the TV app lists (Jellyfin API), Settings › Playback (CAR-352). */
+export interface ListCacheSettings {
+  /** `chosen` in Settings, or set by `CARAMEL_LIST_CACHE_MB` (`environment`, locked). */
+  source: 'auto' | 'chosen' | 'environment';
+  /** Ceiling in force. Nothing is reserved. */
+  limitBytes: number;
+  /** What Auto gives on this server. */
+  autoBytes: number;
+  /** Held right now; 0 after 5 minutes without a request. */
+  usedBytes: number;
+  /** Memory Auto counts (a container's limit inside Docker), when known. */
+  memoryBytes: number | null;
+}
+
 /** Update channel of the desktop app (CAR-209). */
 export interface UpdateSettings {
   /** `true` only when this server is the Mac/Windows app, which updates itself. */
@@ -547,4 +561,14 @@ export interface StreamHeartbeat {
   /** Subtitle track shown: its id, `''` for none. */
   subtitleTrackId?: string;
   ended: boolean;
+}
+
+/** The addresses that open Caramel on the home network (CAR-360), `GET /settings/network`. */
+export interface NetworkAddresses {
+  /** `http://caramel.local`, with the port unless Caramel also answers on port 80. */
+  nameUrl: string | null;
+  /** `http://<home network IP>:<port>`, for TVs and players that do not know `.local` names. */
+  ipUrl: string | null;
+  /** Caramel also answers on port 80. */
+  port80: boolean;
 }

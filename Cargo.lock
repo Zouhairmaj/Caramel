@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-core"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "chrono",
  "serde",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-db"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "argon2",
  "caramel-core",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-hwcodec"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "cudarc",
  "kodecs-nvenc",
@@ -554,19 +554,20 @@ dependencies = [
  "objc2-core-video",
  "objc2-video-toolbox",
  "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
  "windows",
 ]
 
 [[package]]
 name = "caramel-macos-menu"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "tray-icon",
 ]
 
 [[package]]
 name = "caramel-metadata"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "axum",
  "blurhash",
@@ -585,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-probe"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "caramel-core",
  "criterion",
@@ -597,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-scanner"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "caramel-core",
  "caramel-db",
@@ -617,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-server"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -631,6 +632,7 @@ dependencies = [
  "caramel-scanner",
  "caramel-streamer",
  "chrono",
+ "dhat",
  "dolby_vision",
  "flate2",
  "futures-core",
@@ -666,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "caramel-streamer"
-version = "0.5.0-beta.7"
+version = "0.5.0-beta.8"
 dependencies = [
  "axum",
  "base64 0.23.1",

@@ -5,7 +5,8 @@ import { seo } from "../lib/seo";
 
 // Checked against the scanner (title/year/season/episode parsing, multi-episode
 // files, year from the folder), external subtitles (CAR-96, CAR-210), .nfo and search
-// (CAR-348: typos, sequel numbers, connectors, joined words, years).
+// (CAR-348: typos, sequel numbers, connectors, joined words, years; CAR-349: names,
+// genres and other titles from TMDB).
 
 const PATH = "/docs/libraries";
 const page = docPage(PATH);
@@ -122,8 +123,9 @@ function LibrariesPage() {
 
       <H2 id="search">Search</H2>
       <P>
-        The search button finds films and series by title, original title, description or tagline, across every library. A word in
-        the title counts more than the same word in a description. It forgives what people usually get wrong when typing:
+        The search button finds films and series by title, by their titles in other countries and languages, by the names of their
+        actors and directors, by genre, and by description or tagline, across every library. A word in the title counts more than the
+        same word in a name or a description. It forgives what people usually get wrong when typing:
       </P>
       <CodeBlock
         label="Examples of searches"
@@ -133,11 +135,14 @@ function LibrariesPage() {
           "fast and furious → Fast & Furious",
           "spiderman        → Spider-Man",
           "dune 2021        → the 2021 Dune",
+          "spirited away    → Le Voyage de Chihiro",
+          "tom hanks        → his films",
         ]}
       />
       <P>
-        A typo is corrected only when the words as typed find nothing, and not in the first two letters, except two swapped letters.
-        Infuse and the Jellyfin apps use the same search. Names of actors and genres are not searched yet.
+        A typo is corrected only when the words as typed find nothing, and not in the first two letters, except two swapped letters. It is corrected only to a word of 4 letters or more, found in a title, a name or a genre: a typo close to no title finds nothing.
+        Infuse and the Jellyfin apps use the same search. Other titles come from TMDB: titles added before 0.5.0-beta.8 get theirs in
+        the background after the update.
       </P>
 
       <H2 id="your-own-details">Your own details and artwork</H2>

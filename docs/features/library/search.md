@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.1.0-beta.1
-tickets: [CAR-348]
+tickets: [CAR-348, CAR-349, CAR-370]
 docs: 
 depends_on: [search-index]
 related: [sort-and-filter]
@@ -16,7 +16,7 @@ platforms: [web app, Jellyfin apps]
 
 ## In one line
 
-Find a film or series by title from anywhere in the app, even with a typo.
+Find a film or series by title, other title, actor, director or genre from anywhere in the app, even with a typo.
 
 ## What it does
 
@@ -31,9 +31,11 @@ Since 0.5.0-beta.8 (CAR-348), in the web app and the Jellyfin apps alike:
 - One or two letters only look at titles: about 4 times faster on a large library.
 - The web search lists films and series only (it used to list every season for "season").
 
+Since 0.5.0-beta.8 (CAR-349), search also finds a title by the names of its actors, directors and creators ("tom hanks"), by genre ("science fiction") and by its other titles from TMDB, in other countries and languages ("spirited away" finds *Le Voyage de Chihiro* when the metadata language is French). A typo in a name is corrected like a typo in a title.
+
 ## How it works
 
-SQLite FTS5 (`0005_fts5_indexed_updates.sql`, `crates/caramel-db`), `web/src/components/SearchModal.tsx`. The words typed are first searched as they are, each as a prefix, ranked with `bm25` weights (title 10, original title 8, tagline 2, summary 1). Only when that finds nothing are they read again: the year as a release year, then each missing word corrected from the title words of the index (`media_items_fts_vocab`, migration 0022, a view that stores nothing). Nothing stays in memory between searches.
+SQLite FTS5 (`0005_fts5_indexed_updates.sql`, `crates/caramel-db`), `web/src/components/SearchModal.tsx`. The words typed are first searched as they are, each as a prefix, ranked with `bm25` weights (title 10, original title 8, other titles 6, names 4, tagline and genres 2, summary 1). Only when that finds nothing are they read again: the year as a release year, then each missing word corrected from the words of titles, other titles, names and genres in the index (`media_items_fts_vocab`, migration 0022, a view that stores nothing). Nothing stays in memory between searches.
 
 Measured on 80 000 synthetic titles (20 000 films, 60 000 episodes), release build in the cloud: one letter 225 ms before, 54 ms after; a whole word under 1 ms; a corrected typo about 30 ms, only when the word as typed finds nothing.
 
@@ -41,7 +43,8 @@ Measured on 80 000 synthetic titles (20 000 films, 60 000 episodes), release bui
 
 - `crates/caramel-db/migrations/0005_fts5_indexed_updates.sql`
 - `crates/caramel-db/src/search.rs`
-- `crates/caramel-db/migrations/0022_search_vocabulary.sql`
+- `crates/caramel-db/migrations/0022_search_vocabulary.sql`, `0023_search_names_and_other_titles.sql`
+- `crates/caramel-metadata/src/tmdb.rs` (`alternative_titles`), `crates/caramel-server/src/metadata.rs` (`backfill_alt_titles`)
 - `crates/caramel-server/src/routes/media.rs` (`/api/v1/search`)
 - `web/src/components/SearchModal.tsx`
 - Tests: `crates/caramel-db/tests/search_quality.rs`, `crates/caramel-db/tests/database_integration.rs`, `crates/caramel-server/tests/jellyfin_compat.rs`, `crates/caramel-server/tests/e2e_server.rs`
@@ -52,7 +55,7 @@ Not compared yet.
 
 ## Limits
 
-Searches titles, original titles, summaries and taglines, not cast names or genres yet (CAR-349). A typo in the first two letters is not corrected, except two swapped letters ("dnue"); a corrected word is one letter away (two for words of 8 letters or more). Titles in another language than the metadata language are not searched yet (CAR-349). Speed on ZouNAS not measured yet.
+Character names are not searched. Genre names are the English ones ("Science Fiction"), whatever the metadata language. Other titles need TMDB: a title known only from a `.nfo` has none. A typo in the first two letters is not corrected, except two swapped letters ("dnue"); a corrected word is one letter away (two for words of 8 letters or more), has at least 4 letters, and is matched as a whole word in titles, other titles, names and genres only, never in summaries (CAR-370: "dnue" with no Dune in the library found "due" in the Italian title of Rush Hour, then "Duel" in Samurai II; it now finds nothing). Speed on ZouNAS not measured yet.
 
 ## Verified
 

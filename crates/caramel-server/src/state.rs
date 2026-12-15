@@ -257,6 +257,7 @@ impl AppState {
         watcher: Option<Arc<Mutex<LibraryWatcher>>>,
     ) -> Self {
         let streams = Arc::new(crate::streams::ActiveStreams::load(&data_dir));
+        let catalog_cache = Arc::new(crate::catalog_cache::CatalogCache::for_server(&data_dir));
         Self {
             db,
             secret: Arc::new(secret),
@@ -276,7 +277,7 @@ impl AppState {
             )),
             scan_job: Arc::new(std::sync::Mutex::new(None)),
             showcase: Arc::new(crate::showcase::Showcase::default()),
-            catalog_cache: Arc::default(),
+            catalog_cache,
             play_sessions: Arc::default(),
             jellyfin_chapters: Arc::default(),
             quick_connect: Arc::default(),

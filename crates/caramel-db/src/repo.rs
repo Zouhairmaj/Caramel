@@ -10,7 +10,7 @@ use uuid::Uuid;
 use caramel_core::{
     CaramelError, CaramelResult, Collection, CreditRole, HdrFormat, Library, LibraryKind,
     MediaFile, MediaItem, MediaKind, MediaTrack, MkvCuePoint, PersonCredit, TrackKind, User,
-    UserPreferences, UserRole, WatchProgress, decode_mkv_cues, encode_mkv_cues,
+    UserPreferencesPatch, UserRole, WatchProgress, decode_mkv_cues, encode_mkv_cues,
 };
 
 use crate::Database;
@@ -1472,6 +1472,7 @@ impl Database {
             .execute(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
+        crate::search::reindex_search_row(&mut tx, media_item_id).await?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(())
@@ -1872,6 +1873,7 @@ impl Database {
             .await
             .map_err(map_sqlx_err)?;
         }
+        crate::search::reindex_search_row(&mut tx, media_item_id).await?;
 
         tx.commit().await.map_err(map_sqlx_err)?;
         Ok(())
@@ -3111,27 +3113,30 @@ impl Database {
     }
 
     /// Update per-user playback preferences (Night Mode tracks, Settings › Playback and
-    /// Subtitles & Audio switches). Returns the updated [`User`], or `None` if the user does
-    /// not exist.
+    /// Subtitles & Audio switches): only the ones `patch` sets, in SQL, so two changes at the
+    /// same time both stay. Returns the updated [`User`], or `None` if the user does not exist.
     pub async fn update_user_preferences(
         &self,
         user_id: Uuid,
-        preferences: UserPreferences,
+        patch: UserPreferencesPatch,
     ) -> CaramelResult<Option<User>> {
         let res = self
             .account_write(move |db| async move {
                 sqlx::query(
                     r#"
                     UPDATE users
-                    SET show_night_mode_tracks = ?1, prefer_direct_play = ?2,
-                        prefer_original_audio = ?3, auto_subtitles = ?4, updated_at = ?5
+                    SET show_night_mode_tracks = COALESCE(?1, show_night_mode_tracks),
+                        prefer_direct_play = COALESCE(?2, prefer_direct_play),
+                        prefer_original_audio = COALESCE(?3, prefer_original_audio),
+                        auto_subtitles = COALESCE(?4, auto_subtitles),
+                        updated_at = ?5
                     WHERE id = ?6
                     "#,
                 )
-                .bind(i64::from(preferences.show_night_mode_tracks))
-                .bind(i64::from(preferences.prefer_direct_play))
-                .bind(i64::from(preferences.prefer_original_audio))
-                .bind(i64::from(preferences.auto_subtitles))
+                .bind(patch.show_night_mode_tracks.map(i64::from))
+                .bind(patch.prefer_direct_play.map(i64::from))
+                .bind(patch.prefer_original_audio.map(i64::from))
+                .bind(patch.auto_subtitles.map(i64::from))
                 .bind(fmt_ts(Utc::now()))
                 .bind(user_id.to_string())
                 .execute(&db.pool)

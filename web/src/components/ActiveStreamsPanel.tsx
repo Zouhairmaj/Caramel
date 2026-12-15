@@ -54,6 +54,7 @@ import {
 } from '@/lib/activeStreams';
 import { useDialogFocus } from '@/lib/useDialogFocus';
 import type { StreamsDemo } from './activeStreamsDemo';
+import { copyText } from '@/lib/copyText';
 
 type DemoModule = typeof import('./activeStreamsDemo');
 
@@ -84,33 +85,6 @@ function useDevDemo(): { wanted: boolean; demo: Demo | null } {
     if (import.meta.env.DEV && kind) void import('./activeStreamsDemo').then(setData);
   }, [kind]);
   return { wanted: kind !== null, demo: kind && data ? { kind, data } : null };
-}
-
-/** Copies text, also on a plain `http://` address where the Clipboard API is missing. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall back below.
-  }
-  const area = document.createElement('textarea');
-  area.value = text;
-  area.setAttribute('readonly', '');
-  area.style.position = 'fixed';
-  area.style.opacity = '0';
-  document.body.appendChild(area);
-  area.select();
-  let ok = false;
-  try {
-    ok = document.execCommand('copy');
-  } catch {
-    ok = false;
-  }
-  area.remove();
-  return ok;
 }
 
 function downloadText(text: string, name: string, type: string) {

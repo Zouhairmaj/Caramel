@@ -26,13 +26,27 @@ const ALL_KINDS: &[MediaKind] = &[
     MediaKind::Episode,
 ];
 
-/// Rank: a word in the title counts ten times a word in the summary, the original title
-/// eight times, the tagline twice. The first weight is the unindexed `media_item_id`.
-const RANK: &str = "bm25(media_items_fts, 0.0, 10.0, 8.0, 1.0, 2.0)";
+/// Rank, by the column a word is found in: title 10, original title 8, other titles 6,
+/// names of cast and crew 4, tagline and genres 2, summary 1. The first weight is the
+/// unindexed `media_item_id`; the others follow the columns of migration 0023.
+const RANK: &str = "bm25(media_items_fts, 0.0, 10.0, 8.0, 1.0, 2.0, 4.0, 2.0, 6.0)";
 
 /// Columns searched when only one or two letters are typed: a summary holds so many words
-/// starting with "d" that searching it is slow and its matches are noise.
+/// starting with "d" that searching it is slow and its matches are noise. Other titles
+/// are left out too: with them one letter took 92 ms instead of 64 in 80 000 titles.
 const TITLE_COLUMNS: &str = "{title original_title}";
+
+/// Columns whose words a typo is corrected to: titles and names, not the summaries.
+const CORRECTION_COLUMNS: &str = "('title', 'original_title', 'alt_titles', 'people', 'genres')";
+
+/// The same columns, as an FTS5 column filter: a corrected word is looked for only where
+/// it was found, so a title word is not matched in a summary.
+const CORRECTION_FILTER: &str = "{title original_title alt_titles people genres}";
+
+/// Shortest word a typo is corrected to. Three-letter words ("due", "man", "war") are so
+/// many, in every language of the other titles, that one letter away from almost anything
+/// typed is one of them: "dnue" found "due", the Italian title of Rush Hour (CAR-370).
+const MIN_CORRECTION_CHARS: usize = 4;
 
 /// Words that join two names in a title ("Fast & Furious", "Pirates and Kings"): the `&`
 /// is not a word for the index, so these are dropped from the query when other words remain.
@@ -47,6 +61,9 @@ const ROMAN: [&str; 19] = [
 /// Most index words read for one start of word, so a huge library cannot make one
 /// search slow.
 const MAX_CANDIDATE_WORDS: i64 = 20_000;
+
+/// Other titles kept for one film or series.
+const MAX_ALT_TITLES: usize = 20;
 
 /// Corrections kept for one word, best first.
 const MAX_CORRECTIONS: usize = 3;
@@ -294,6 +311,55 @@ impl Database {
         Ok(0)
     }
 
+    /// Save the other titles of a film or series (other countries and languages, from
+    /// TMDB) for search, and remember they were looked up, even when there are none.
+    /// Blank and repeated titles are dropped, and at most 20 are kept (`MAX_ALT_TITLES`).
+    pub async fn set_alt_titles(
+        &self,
+        media_item_id: Uuid,
+        titles: &[String],
+    ) -> CaramelResult<()> {
+        let mut seen = HashSet::new();
+        let kept: Vec<&str> = titles
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty() && seen.insert(t.to_lowercase()))
+            .take(MAX_ALT_TITLES)
+            .collect();
+        let joined = (!kept.is_empty()).then(|| kept.join("\n"));
+        sqlx::query("UPDATE media_items SET alt_titles = ?2, alt_titles_synced = 1 WHERE id = ?1")
+            .bind(media_item_id.to_string())
+            .bind(joined)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    /// Movies and series of `library` matched on TMDB whose other titles were never looked
+    /// up (added before 0.5.0-beta.8).
+    pub async fn list_titles_without_alt_titles(
+        &self,
+        library_id: Uuid,
+    ) -> CaramelResult<Vec<Uuid>> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM media_items
+             WHERE library_id = ?1 AND kind IN ('movie', 'series') AND tmdb_id IS NOT NULL
+               AND alt_titles_synced = 0",
+        )
+        .bind(library_id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        ids.iter()
+            .map(|raw| {
+                Uuid::parse_str(raw).map_err(|err| {
+                    caramel_core::CaramelError::Database(format!("invalid media item id: {err}"))
+                })
+            })
+            .collect()
+    }
+
     /// The reading of `typed` tried at `stage`, or `None` when that stage has nothing new.
     async fn plan(&self, typed: &Typed, stage: u8) -> CaramelResult<Option<Plan>> {
         let short = typed.is_short();
@@ -339,17 +405,19 @@ impl Database {
                 continue;
             }
             let mut options = self.joined_word_splits(word).await?;
+            // A correction is a whole word of the index, not the start of one: `"due"*`
+            // would also find "duel".
             options.extend(
                 self.typo_corrections(word)
                     .await?
                     .into_iter()
-                    .map(|term| format!("\"{term}\"*")),
+                    .map(|term| format!("\"{term}\"")),
             );
             if options.is_empty() {
                 return Ok(None);
             }
             corrected = true;
-            parts.push(format!("({})", options.join(" OR ")));
+            parts.push(format!("{CORRECTION_FILTER} : ({})", options.join(" OR ")));
         }
         if !corrected {
             return Ok(None);
@@ -380,10 +448,10 @@ impl Database {
         } else {
             prefix_end(term)
         };
-        let found: Option<i64> = sqlx::query_scalar(
+        let found: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT 1 FROM media_items_fts_vocab
-             WHERE term >= ?1 AND term < ?2 AND col IN ('title', 'original_title') LIMIT 1",
-        )
+                 WHERE term >= ?1 AND term < ?2 AND col IN {CORRECTION_COLUMNS} LIMIT 1"
+        )))
         .bind(term)
         .bind(end)
         .fetch_optional(&self.pool)
@@ -434,11 +502,11 @@ impl Database {
         let mut seen = HashSet::new();
         let mut scored: Vec<((usize, usize), String)> = Vec::new();
         for start in starts {
-            let terms: Vec<String> = sqlx::query_scalar(
+            let terms: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT term FROM media_items_fts_vocab
-                 WHERE term >= ?1 AND term < ?2 AND col IN ('title', 'original_title')
-                 LIMIT ?3",
-            )
+                     WHERE term >= ?1 AND term < ?2 AND col IN {CORRECTION_COLUMNS}
+                     LIMIT ?3"
+            )))
             .bind(&start)
             .bind(prefix_end(&start))
             .bind(MAX_CANDIDATE_WORDS)
@@ -447,6 +515,9 @@ impl Database {
             .map_err(map_sqlx_err)?;
             for term in terms {
                 if !seen.insert(term.clone()) {
+                    continue;
+                }
+                if term.chars().count() < MIN_CORRECTION_CHARS {
                     continue;
                 }
                 if let Some(score) = distance_to(&typed, &term, max) {
@@ -552,6 +623,51 @@ fn kind_placeholders(count: usize, first: usize) -> String {
         .map(|i| format!("?{}", i + first))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Build again the search row of one title from its texts, credits, genres and other
+/// titles, inside the transaction that changed them (the triggers of migration 0023 only
+/// see changes to `media_items`).
+pub(crate) async fn reindex_search_row(
+    conn: &mut sqlx::SqliteConnection,
+    media_item_id: Uuid,
+) -> CaramelResult<()> {
+    let id = media_item_id.to_string();
+    sqlx::query(
+        "DELETE FROM media_items_fts
+         WHERE rowid = (SELECT fts_rowid FROM media_items_fts_map WHERE media_item_id = ?1)",
+    )
+    .bind(&id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_err)?;
+    sqlx::query("DELETE FROM media_items_fts_map WHERE media_item_id = ?1")
+        .bind(&id)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_err)?;
+    let inserted = sqlx::query(
+        "INSERT INTO media_items_fts(media_item_id, title, original_title, overview, tagline, people, genres, alt_titles)
+         SELECT m.id, m.title, m.original_title, m.overview, m.tagline,
+                (SELECT group_concat(c.person_name, ' ') FROM media_credits c WHERE c.media_item_id = m.id),
+                (SELECT group_concat(g.name, ' ') FROM media_genres g WHERE g.media_item_id = m.id),
+                m.alt_titles
+         FROM media_items m WHERE m.id = ?1",
+    )
+    .bind(&id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_err)?;
+    if inserted.rows_affected() > 0 {
+        sqlx::query(
+            "INSERT INTO media_items_fts_map(media_item_id, fts_rowid) VALUES (?1, last_insert_rowid())",
+        )
+        .bind(&id)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_err)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

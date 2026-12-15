@@ -72,3 +72,34 @@ export function defaultSubtitleTrackId(
   const full = tracks.filter((t) => !t.isForced && sameLanguage(t.languageCode, prefs.viewer));
   return (full.find((t) => t.isDefault) ?? full[0])?.id ?? fileDefault();
 }
+
+/**
+ * The tracks to switch to once the ones last picked in the series are known (CAR-111):
+ * `undefined` keeps the current choice. A track named in the address or picked by hand stays
+ * (`keep`), and so does a remembered one the file does not have. With a remembered sound but no
+ * remembered subtitles, the subtitles are chosen again for that sound (CAR-353): they were
+ * chosen for the sound the episode started with.
+ */
+export function tracksAfterRemembered(
+  audioTracks: readonly AudioTrack[],
+  subtitleTracks: readonly SubtitleTrack[],
+  remembered: { audioTrackId: string | null; subtitleTrackId: string | null },
+  keep: { audio: boolean; sub: boolean },
+  prefs: { autoSubtitles: boolean; viewer?: string },
+): { audioId?: string; subId?: string } {
+  const audio = keep.audio ? undefined : audioTracks.find((a) => a.id === remembered.audioTrackId);
+  if (keep.sub) return { audioId: audio?.id, subId: undefined };
+  const sub = remembered.subtitleTrackId;
+  if (sub && (sub === 'off' || subtitleTracks.some((t) => t.id === sub))) {
+    return { audioId: audio?.id, subId: sub };
+  }
+  if (!audio) return { audioId: undefined, subId: undefined };
+  return {
+    audioId: audio.id,
+    subId: defaultSubtitleTrackId(subtitleTracks, {
+      autoSubtitles: prefs.autoSubtitles,
+      audioLanguage: audio.languageCode,
+      viewer: prefs.viewer,
+    }),
+  };
+}

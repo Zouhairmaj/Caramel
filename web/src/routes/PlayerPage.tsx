@@ -33,7 +33,19 @@ import { ScrubPreview } from '@/components/ScrubPreview';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
 import { shownSubtitleId, subtitleRenderKind } from '@/lib/subtitleRender';
 import { useGoBack } from '@/lib/backNavigation';
-import { defaultAudioTrackId, defaultSubtitleTrackId, viewerLanguage } from '@/lib/trackDefaults';
+import {
+  bufferAheadSeconds,
+  droppedFrames,
+  formatBuffer,
+  formatDropped,
+  formatRam,
+} from '@/lib/playbackStats';
+import {
+  defaultAudioTrackId,
+  defaultSubtitleTrackId,
+  tracksAfterRemembered,
+  viewerLanguage,
+} from '@/lib/trackDefaults';
 import { DolbyAtmosLogo, DolbyVisionLogo } from '@/components/FormatLogos';
 import { MediaArtwork } from '@/components/MediaArtwork';
 import { caramelApi } from '@/api/client';
@@ -211,6 +223,21 @@ export function PlayerPage() {
       window.location.search.includes('stats=1'),
   );
   const [subOffset, setSubOffset] = useState<number>(0);
+  // Real buffer and dropped-frame figures, read once a second while the stats are open (CAR-366).
+  const [liveStats, setLiveStats] = useState<{ bufferSeconds?: number; droppedFrames?: number }>({});
+  useEffect(() => {
+    if (!showStats) return undefined;
+    const sample = () => {
+      const video = videoRef.current;
+      setLiveStats({
+        bufferSeconds: video ? bufferAheadSeconds(video.buffered, video.currentTime) : undefined,
+        droppedFrames: droppedFrames(video),
+      });
+    };
+    sample();
+    const timer = window.setInterval(sample, 1000);
+    return () => window.clearInterval(timer);
+  }, [showStats]);
 
   const [selectedAudioId, setSelectedAudioId] = useState<string>(search.audio ?? '');
   useEffect(() => {
@@ -224,7 +251,7 @@ export function PlayerPage() {
 
   // Settings › Playback and Subtitles & Audio of this account (CAR-313): the language switches
   // pick the tracks a film starts with.
-  const { data: session } = useSession();
+  const { data: session, isPending: sessionPending } = useSession();
   const prefs = playbackPreferences(session);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
@@ -242,7 +269,11 @@ export function PlayerPage() {
     Boolean(activeEpisode?.id) && !(search.audio && search.sub) && trackPrefsSettledKey !== initKey;
 
   useEffect(() => {
-    if (!media || !playable || !initKey || initializedKeyRef.current === initKey) return;
+    // The tracks wait for the account's switches (CAR-353): a film loaded before the session
+    // (slow reload) would otherwise start with the defaults and keep them.
+    if (!media || !playable || !initKey || sessionPending || initializedKeyRef.current === initKey) {
+      return;
+    }
     initializedKeyRef.current = initKey;
     pickedRef.current = { audio: false, sub: false };
     setCurrentTime(activeEpisode?.progressSeconds ?? media.progressSeconds ?? 102);
@@ -271,27 +302,23 @@ export function PlayerPage() {
     // unless the address names the tracks.
     const episodeId = activeEpisode?.id;
     if (!episodeId || (search.audio && search.sub)) return;
-    const applyPrefs = (prefs: { audioTrackId: string | null; subtitleTrackId: string | null }) => {
+    const applyPrefs = (remembered: { audioTrackId: string | null; subtitleTrackId: string | null }) => {
       if (initializedKeyRef.current !== initKey) return;
-      const audioId = prefs.audioTrackId;
-      if (
-        !search.audio &&
-        !pickedRef.current.audio &&
-        audioId &&
-        playable.audioTracks.some((a) => a.id === audioId)
-      ) {
+      const { audioId, subId } = tracksAfterRemembered(
+        playable.audioTracks,
+        playable.subtitleTracks,
+        remembered,
+        {
+          audio: Boolean(search.audio) || pickedRef.current.audio,
+          sub: Boolean(search.sub) || pickedRef.current.sub,
+        },
+        { autoSubtitles: prefsRef.current.autoSubtitles, viewer },
+      );
+      if (audioId) {
         keepPositionForAudioRef.current(audioId);
         setSelectedAudioId(audioId);
       }
-      const subId = prefs.subtitleTrackId;
-      if (
-        !search.sub &&
-        !pickedRef.current.sub &&
-        subId &&
-        (subId === 'off' || playable.subtitleTracks.some((t) => t.id === subId))
-      ) {
-        setSelectedSubId(subId);
-      }
+      if (subId) setSelectedSubId(subId);
     };
     // No cleanup: a refetch of `media` re-runs this effect, which must not drop the answer;
     // the key check above ignores it once another episode is playing.
@@ -304,7 +331,7 @@ export function PlayerPage() {
     });
     // An answer that comes after the wait still applies, as it did before.
     request.then(applyPrefs).catch(() => undefined);
-  }, [initKey, media, playable, activeEpisode, search.audio, search.sub]);
+  }, [initKey, media, playable, activeEpisode, search.audio, search.sub, sessionPending]);
 
   // Remember a track the viewer picks, for the next episodes of the series.
   const rememberTracks = (prefs: { audioTrackId?: string; subtitleTrackId?: string }) => {
@@ -324,7 +351,7 @@ export function PlayerPage() {
     (transcodeFor === playable.id ||
       (!prefs.preferDirectPlay && getMediaTranscodeUrl(playable) !== undefined));
   const resolvedSource: PlaybackSource =
-    playable && !waitingForTrackPrefs
+    playable && !sessionPending && !waitingForTrackPrefs
       ? getPlaybackSource(playable, { forceTranscode, audioTrackId: selectedAudioId })
       : { isHls: false, transcoding: false };
   const unplayableReason = resolvedSource.message;
@@ -902,25 +929,24 @@ export function PlayerPage() {
                   {audioConvertedToOpus
                     ? 'Remux · Audio → Opus'
                     : playable.specs.directPlay
-                      ? 'Direct Play · 0% GPU'
-                      : 'Hardware Transcode'}
+                      ? 'Direct Play'
+                      : 'Transcode'}
                 </span>
               </div>
               <div className="mt-2.5 space-y-1 font-mono text-[11.5px] leading-[1.6] text-white/75">
                 <p>
-                  Video: {playable.specs.videoCodec} Main 10 · {playable.specs.width}×{playable.specs.height}{' '}
-                  @ 23.976
+                  Video: {playable.specs.videoCodec} · {playable.specs.width}×{playable.specs.height}
                 </p>
-                <p>
-                  HDR: {playable.specs.hdr}
-                  {playable.specs.hdr === 'Dolby Vision' ? ' P8.1 (RPU active)' : ''}
-                </p>
+                <p>HDR: {playable.specs.hdr}</p>
                 <p>
                   Audio: {playable.specs.audioFormat} {playable.specs.audioChannels} ·{' '}
                   {playable.specs.bitrateMbps.toFixed(1)} Mbps
                 </p>
-                <p>Buffer: 18.4 s · Dropped frames: 0</p>
-                <p>Server: {serverStatus?.ramUsageMb ?? 18.2} MB RAM · 0.3% CPU</p>
+                <p>
+                  Buffer: {formatBuffer(liveStats.bufferSeconds)} · Dropped frames:{' '}
+                  {formatDropped(liveStats.droppedFrames)}
+                </p>
+                <p>Server: {formatRam(serverStatus?.ramUsageMb)}</p>
               </div>
             </div>
           )}

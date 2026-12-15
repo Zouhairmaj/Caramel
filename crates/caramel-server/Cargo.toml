@@ -67,8 +67,9 @@ tray-icon = { version = "0.28.0", optional = true, default-features = false }
 
 # Static musl builds (Synology .spk, Linux arm64, Docker arm64): jemalloc instead of musl's
 # allocator, which maps and unmaps every large buffer (CAR-342: HLS segments 3x faster).
-# Mac, Windows and glibc Linux keep their system allocator.
-[target.'cfg(target_env = "musl")'.dependencies]
+# Mac app too: macOS's allocator kept about 250 MB after 4 HLS players, jemalloc 40 MB
+# (CAR-363). Windows and glibc Linux keep their system allocator.
+[target.'cfg(any(target_env = "musl", target_os = "macos"))'.dependencies]
 tikv-jemallocator = "0.8.0"
 
 # Windows tray panel (CAR-147): system webview (WebView2), nothing bundled.
@@ -87,6 +88,8 @@ caramel-macos-menu = { path = "../caramel-macos-menu", optional = true }
 winresource = "0.1.34"
 
 [dev-dependencies]
+# Allocation budget of a cached list answer (CAR-361), as in caramel-streamer (CAR-346).
+dhat = "0.3.3"
 dolby_vision.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true

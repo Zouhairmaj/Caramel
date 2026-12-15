@@ -136,7 +136,7 @@ pub struct TmdbSearchTv {
     pub backdrop_path: Option<String>,
 }
 
-/// Normalized movie details fetched from TMDB (`/movie/{id}?append_to_response=credits,external_ids,images,keywords`).
+/// Normalized movie details fetched from TMDB (`/movie/{id}?append_to_response=credits,external_ids,images,keywords,alternative_titles`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TmdbMovieDetails {
     pub tmdb_id: i64,
@@ -167,9 +167,12 @@ pub struct TmdbMovieDetails {
     /// Genres under the names shared by movies and series (see [`crate::genres`]).
     pub genres: Vec<String>,
     pub credits: Vec<MetadataCredit>,
+    /// Other titles in other countries and languages, for search (CAR-349).
+    #[serde(default)]
+    pub alt_titles: Vec<String>,
 }
 
-/// Normalized TV series details fetched from TMDB (`/tv/{id}?append_to_response=credits,external_ids,images,keywords`).
+/// Normalized TV series details fetched from TMDB (`/tv/{id}?append_to_response=credits,external_ids,images,keywords,alternative_titles`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TmdbTvDetails {
     pub tmdb_id: i64,
@@ -199,6 +202,9 @@ pub struct TmdbTvDetails {
     /// Genres under the names shared by movies and series (see [`crate::genres`]).
     pub genres: Vec<String>,
     pub credits: Vec<MetadataCredit>,
+    /// Other titles in other countries and languages, for search (CAR-349).
+    #[serde(default)]
+    pub alt_titles: Vec<String>,
 }
 
 /// One episode of a TMDB season (`/tv/{id}/season/{n}`), reduced to what Caramel shows.
@@ -361,6 +367,20 @@ impl TmdbClient {
         }
     }
 
+    /// Other titles of a movie (`tv = false`) or a show (`tv = true`) in other countries
+    /// and languages (`/movie/{id}/alternative_titles` or `/tv/{id}/alternative_titles`): one
+    /// light request, for search.
+    pub async fn get_alt_titles(&self, tmdb_id: i64, tv: bool) -> CaramelResult<Vec<String>> {
+        let kind = if tv { "tv" } else { "movie" };
+        let url = format!(
+            "{}/{kind}/{tmdb_id}/alternative_titles",
+            self.config.base_url
+        );
+        let params = vec![("api_key", self.config.api_key.clone())];
+        let raw: RawAltTitles = self.get_json(&url, &params).await?;
+        Ok(raw.into_titles())
+    }
+
     /// The trailer of a movie (`tv = false`) or a show (`tv = true`) to play in the web app:
     /// a YouTube trailer or teaser in the configured language, else in English (CAR-312).
     /// `Ok(None)` when TMDB lists none.
@@ -415,7 +435,7 @@ impl TmdbClient {
             ("language", self.config.language.clone()),
             (
                 "append_to_response",
-                "credits,external_ids,images,keywords".to_owned(),
+                "credits,external_ids,images,keywords,alternative_titles".to_owned(),
             ),
             (
                 "include_image_language",
@@ -482,6 +502,10 @@ impl TmdbClient {
             collection: raw.belongs_to_collection,
             genres: genres_from_raw(raw.genres, raw.keywords.map(|k| k.keywords)),
             credits: normalize_credits(credits),
+            alt_titles: raw
+                .alternative_titles
+                .map(RawAltTitles::into_titles)
+                .unwrap_or_default(),
         })
     }
 
@@ -514,7 +538,7 @@ impl TmdbClient {
             ("language", self.config.language.clone()),
             (
                 "append_to_response",
-                "credits,external_ids,images,keywords".to_owned(),
+                "credits,external_ids,images,keywords,alternative_titles".to_owned(),
             ),
             (
                 "include_image_language",
@@ -598,6 +622,10 @@ impl TmdbClient {
             logo_candidates,
             genres: genres_from_raw(raw.genres, raw.keywords.map(|k| k.results)),
             credits: normalize_credits(credits),
+            alt_titles: raw
+                .alternative_titles
+                .map(RawAltTitles::into_titles)
+                .unwrap_or_default(),
         })
     }
 
@@ -1028,6 +1056,7 @@ struct RawTmdbMovie {
     external_ids: Option<RawExternalIds>,
     images: Option<RawImages>,
     keywords: Option<RawMovieKeywords>,
+    alternative_titles: Option<RawAltTitles>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1053,6 +1082,33 @@ struct RawTmdbTv {
     external_ids: Option<RawExternalIds>,
     images: Option<RawImages>,
     keywords: Option<RawTvKeywords>,
+    alternative_titles: Option<RawAltTitles>,
+}
+
+/// Other titles: `{"titles": [...]}` for a movie, `{"results": [...]}` for a series.
+#[derive(Debug, Default, Deserialize)]
+struct RawAltTitles {
+    #[serde(default)]
+    titles: Vec<RawAltTitle>,
+    #[serde(default)]
+    results: Vec<RawAltTitle>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawAltTitle {
+    title: Option<String>,
+}
+
+impl RawAltTitles {
+    fn into_titles(self) -> Vec<String> {
+        self.titles
+            .into_iter()
+            .chain(self.results)
+            .filter_map(|t| t.title)
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1107,5 +1163,26 @@ mod poster_tests {
             pick_best_poster(&[entry("/x.jpg", None, 9.0, 9)], "en"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod alt_title_tests {
+    use super::*;
+
+    #[test]
+    fn other_titles_are_read_for_movies_and_series() {
+        let movie: RawAltTitles = serde_json::from_value(serde_json::json!({
+            "id": 129,
+            "titles": [{"iso_3166_1": "US", "title": "Spirited Away", "type": ""}, {"title": "  "}]
+        }))
+        .expect("movie");
+        assert_eq!(movie.into_titles(), ["Spirited Away"]);
+        let series: RawAltTitles = serde_json::from_value(serde_json::json!({
+            "id": 1396,
+            "results": [{"iso_3166_1": "FR", "title": "Breaking Bad : Le Chimiste", "type": ""}]
+        }))
+        .expect("series");
+        assert_eq!(series.into_titles(), ["Breaking Bad : Le Chimiste"]);
     }
 }

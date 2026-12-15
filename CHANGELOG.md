@@ -3,6 +3,40 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 8 — 2026-12-15 — Smarter search, caramel.local and a lot less memory
+
+The eighth 0.5 beta: search finds what you mean, Caramel opens at `caramel.local` on your home network, the playback switches in Settings now work, and a busy server hands its memory back much sooner.
+
+### New
+
+- Search forgives typos (`dnue` finds Dune), sequel numbers, joined words and years, and finds titles by actor, director, genre or another title. It is the same search in the web app, Infuse and the Jellyfin apps. (#340, #344)
+- On the home network, open Caramel at `http://caramel.local` instead of its IP address. The Mac and Windows apps also answer on port 80 when it is free, so no port is needed there. On Linux and Docker the address is `http://caramel.local:8096` (`:8098` on Synology); set `CARAMEL_PORT_80=1` to drop the port. In Docker, the name only works when the container uses `--network host` (caramel.video/docs/install/docker#apps). Admins find both addresses, with a Copy button, in Settings › About. The Mac menu and the Windows panel open the name. (#347, #361, #364)
+- Jellyfin apps show a soft blurred preview while a poster loads (BlurHash). (#338)
+- Settings › Playback lets admins choose how much memory the lists of the TV apps may use, see what they hold and clear them. (#362)
+
+### Improved
+
+- A busy server uses much less memory and gives it back much sooner after the films stop (within about a second on the static builds): one segment is prepared ahead instead of two, segments already sent are no longer kept, the Synology, Linux arm64, Docker arm64 and Mac builds use jemalloc, and the glibc Linux builds hand freed memory back. Measured on a static Linux build: 8 HLS players peak at 238 MB instead of 350 MB, and a minute later the server is back near 70 MB instead of 200 MB. (#335, #346, #350, #352, #358)
+- The database keeps a smaller pool at rest: about 20 MB less once a large library has been listed. (#351)
+- The lists kept in memory now have a ceiling in bytes. The TV app lists get 15 MiB per 2 GB of RAM (up to 120 MiB), and `CARAMEL_LIST_CACHE_MB` sets them by hand; the web app lists keep to 10 MiB, and the Active Streams history and the scrubbing thumbnails to a fixed 5 MiB each. (#341, #342, #343)
+- Posters, backdrops and episode images are cached as JPEG: 5 to 6 times lighter, so the home page loads faster on a NAS. (#332)
+- MKV files without an index (`Cues`) open faster: only the start of each cluster is read. (#356)
+- Settings shows the memory Caramel really uses on Mac, Windows and Linux kernels with 16K or 64K pages. (#355)
+
+### Fixed
+
+- The playback switches in Settings (Prefer Direct Play, Prefer original audio, Enable subtitles automatically) are now saved per account and change how a film starts in the web app. The original language comes from TMDB. (#339, #359)
+- A fifth player at the same time no longer fills the memory: HLS sessions in use are kept, idle ones go first. (#334)
+- An episode with a remembered audio language starts once, in that language, instead of starting twice. (#330)
+- HDR10+ films converted to Dolby Vision keep correct scene starts when a player asks for two segments at once. (#331)
+- Active Streams names the subtitle really on screen and the Dolby Vision 7 rewrite in HLS. (#337)
+
+### Good to know
+
+- On Linux and Docker, port 80 stays off unless you set `CARAMEL_PORT_80=1`: on a server, port 80 is often open to the Internet. On Synology, DSM keeps port 80; the docs explain the reverse proxy rule (caramel.video/docs/install#without-the-port), not tried on DSM yet.
+- The playback switches apply to the web app. Infuse and the Jellyfin apps keep their own settings.
+- Posters, backdrops and episode images already cached are converted to JPEG during the next library scan, and cast photos the first time they are shown. Old image addresses keep working.
+
 ## 0.5.0 Beta 7 — 2026-12-14 — Watch the trailer from a film or series page
 
 The seventh 0.5 beta: the trailer button on film and series pages now plays the trailer, and Dolby Vision direct play and fonts inside MKV files are read with less work.
