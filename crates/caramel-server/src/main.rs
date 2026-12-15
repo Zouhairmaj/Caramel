@@ -290,7 +290,7 @@ async fn serve_until_shutdown(
     let (asked_tx, asked_rx) = oneshot::channel::<()>();
     let stopping = tokio_util::sync::CancellationToken::new();
     // Port 80 serves the same app and stops with the main port (CAR-360).
-    if let Some(port80) = server.port80 {
+    let port80_task = server.port80.map(|port80| {
         let app = server
             .app
             .clone()
@@ -304,8 +304,8 @@ async fn serve_until_shutdown(
             if let Err(err) = served {
                 warn!(error = %err, "port 80 stopped answering");
             }
-        });
-    }
+        })
+    });
     let serve = axum::serve(
         server.listener,
         server
@@ -329,8 +329,18 @@ async fn serve_until_shutdown(
         }
     };
 
+    // Both ports finish their open requests within the same grace period: the runtime is
+    // dropped right after this returns, which would cut a port 80 answer short.
+    let both = async {
+        let result = std::future::IntoFuture::into_future(serve).await;
+        if let Some(task) = port80_task {
+            let _ = task.await;
+        }
+        result
+    };
+
     tokio::select! {
-        result = std::future::IntoFuture::into_future(serve) => {
+        result = both => {
             result?;
             info!("Caramel Media Server shut down cleanly");
         }
