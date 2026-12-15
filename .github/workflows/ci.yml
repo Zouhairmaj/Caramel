@@ -546,8 +546,10 @@ jobs:
           fi
           echo "Jobs not green: $bad"
           # Only rust-os (the macOS and Windows matrix) may be excused, and only on a PR into alpha.
+          # A matrix job GitHub never gave a machine shows as `abandoned` in `needs` (seen on PR 375),
+          # though the jobs API calls it `cancelled`; the check on the jobs below decides either way.
           case "$EVENT/$BASE_REF/$bad" in
-            pull_request/alpha/rust-os=cancelled | pull_request/alpha/rust-os=failure) ;;
+            pull_request/alpha/rust-os=cancelled | pull_request/alpha/rust-os=failure | pull_request/alpha/rust-os=abandoned) ;;
             *) echo "::error::A CI job did not pass: $bad"; exit 1 ;;
           esac
           # Every matrix job that is not green must be a macOS job that never started: cancelled,
