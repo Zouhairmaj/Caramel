@@ -50,6 +50,7 @@ import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPa
 import { HardwareCard } from '@/components/HardwareCard';
 import { ListCacheCard } from '@/components/ListCacheCard';
 import { ToggleSwitch } from '@/components/ToggleSwitch';
+import { formatRam, orDash } from '@/lib/playbackStats';
 import { NetworkAddressesCard } from '@/components/NetworkAddressesCard';
 
 type SettingsTab =
@@ -994,7 +995,7 @@ export function SettingsPage() {
                     <div>
                       <p className="text-[16px] font-semibold text-white">Caramel Media Server</p>
                       <p className="text-[13px] text-white/50">
-                        Version {status?.version ?? '0.1.0'} · Uptime {status?.uptime ?? '4d 12h'}
+                        Version {orDash(status?.version)} · Uptime {orDash(status?.uptime)}
                       </p>
                     </div>
                   </div>
@@ -1005,7 +1006,7 @@ export function SettingsPage() {
                         Memory Footprint
                       </p>
                       <p className="mt-1.5 font-mono text-[15px] font-semibold text-[#5BC883]">
-                        {status?.ramUsageMb ?? 18.4} MB RAM
+                        {formatRam(status?.ramUsageMb)}
                       </p>
                     </div>
                     <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">

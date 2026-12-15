@@ -117,6 +117,12 @@ impl ResolvedMetadata {
     }
 }
 
+/// Episode stills downloaded at once on the first scan of a season (CAR-339). Measured with
+/// a fake TMDB answering in 100 to 300 ms (release build): 20 stills took 4.7 s one by one,
+/// 1.8 s three at a time, 1.5 s four at a time. Three keeps at most three decoded images in
+/// memory on a small NAS.
+const EPISODE_STILLS_AT_ONCE: usize = 3;
+
 /// High-level metadata resolver combining local `.nfo` / artwork (priority #1),
 /// optional TMDB enrichment, and local artwork caching.
 #[derive(Debug, Clone)]
@@ -610,16 +616,44 @@ impl MetadataResolver {
             }
         };
 
-        for (media_id, episode_number) in missing {
-            let still = season
-                .iter()
-                .find(|ep| ep.episode_number == episode_number)
-                .and_then(|ep| ep.still_path.as_deref());
-            if let Some(path) = self
-                .resolve_artwork_slot(media_id, ArtworkKind::Still, None, still, TMDB_STILL_SIZE)
-                .await
-            {
-                resolved.push((media_id, path));
+        // A few stills at a time (CAR-339): each one waits on the network, then on its
+        // conversion. The TMDB client still spaces the start of two calls by its pause.
+        let mut wanted = missing
+            .into_iter()
+            .filter_map(|(media_id, episode_number)| {
+                season
+                    .iter()
+                    .find(|ep| ep.episode_number == episode_number)
+                    .and_then(|ep| ep.still_path.clone())
+                    .map(|still| (media_id, still))
+            });
+        let mut running = tokio::task::JoinSet::new();
+        loop {
+            while running.len() < EPISODE_STILLS_AT_ONCE {
+                let Some((media_id, still)) = wanted.next() else {
+                    break;
+                };
+                let resolver = self.clone();
+                running.spawn(async move {
+                    resolver
+                        .resolve_artwork_slot(
+                            media_id,
+                            ArtworkKind::Still,
+                            None,
+                            Some(&still),
+                            TMDB_STILL_SIZE,
+                        )
+                        .await
+                        .map(|path| (media_id, path))
+                });
+            }
+            let Some(done) = running.join_next().await else {
+                break;
+            };
+            match done {
+                Ok(Some(found)) => resolved.push(found),
+                Ok(None) => {}
+                Err(err) => warn!(error = %err, "episode still task failed"),
             }
         }
 

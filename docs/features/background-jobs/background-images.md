@@ -24,7 +24,7 @@ Posters, backdrops and episode images are resized, stored as light JPEG files an
 
 ## How it works
 
-SIMD ARMv8 NEON / x86 AVX resizing (`fast_image_resize`, `CatmullRom` filter), then JPEG quality 85 for photographs (5 to 6 times lighter than lossless WebP: a 600 px poster goes from about 410 KB to 70 KB) and lossless WebP for transparent title logos, off the async thread (`spawn_blocking`), 24 h TMDB negative cache, O(E) episode thumbnails (`crates/caramel-metadata`)
+SIMD ARMv8 NEON / x86 AVX resizing (`fast_image_resize`, `CatmullRom` filter), then JPEG quality 85 for photographs (5 to 6 times lighter than lossless WebP: a 600 px poster goes from about 410 KB to 70 KB) and lossless WebP for transparent title logos, off the async thread (`spawn_blocking`), 24 h TMDB negative cache, O(E) episode thumbnails (`crates/caramel-metadata`). On the first scan of a season, the TMDB episode images download three at a time (`EPISODE_STILLS_AT_ONCE`), still one season request and one download per episode, with the client's 50 ms pause between the start of two calls: 20 episodes against a fake TMDB answering in 100 to 300 ms went from 4.7 s to 1.8 s (CAR-339)
 
 ## Where in the code
 
