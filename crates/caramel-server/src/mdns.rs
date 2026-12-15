@@ -32,6 +32,31 @@ pub const DISABLE_ENV: &str = "CARAMEL_DISABLE_MDNS";
 /// The running responder, kept so [`stop`] can say goodbye on shutdown.
 static DAEMON: Mutex<Option<ServiceDaemon>> = Mutex::new(None);
 
+/// The name Caramel answers for while the responder runs (`caramel.local`, or
+/// `caramel-2.local` after a conflict), shown in the menu and the web app (CAR-360).
+static NAME: Mutex<Option<String>> = Mutex::new(None);
+
+/// The name this server answers for on the home network (`caramel.local`, `caramel-2.local`
+/// after a conflict), or `None` while it announces nothing.
+#[must_use]
+pub fn local_name() -> Option<String> {
+    NAME.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn set_name(name: Option<String>) {
+    *NAME.lock().unwrap_or_else(PoisonError::into_inner) = name;
+}
+
+/// `http://<name>` when Caramel also answers on port 80, else `http://<name>:<port>`.
+#[must_use]
+pub fn name_url(name: &str, port: u16, on_port_80: bool) -> String {
+    if on_port_80 || port == 80 {
+        format!("http://{name}")
+    } else {
+        format!("http://{name}:{port}")
+    }
+}
+
 /// What gets announced for a server listening on `listen_addr`, or `None` when nothing
 /// should be: a server only reachable from this machine has nothing to announce.
 pub fn service_info(listen_addr: SocketAddr) -> Option<ServiceInfo> {
@@ -86,9 +111,14 @@ pub fn spawn(listen_addr: SocketAddr) {
         return;
     }
     info!(
-        url = %format!("http://caramel.local:{}", listen_addr.port()),
+        url = %name_url(
+            HOST_NAME.trim_end_matches('.'),
+            listen_addr.port(),
+            crate::port80::is_listening()
+        ),
         "announcing caramel.local on the local network"
     );
+    set_name(Some(HOST_NAME.trim_end_matches('.').to_owned()));
     *DAEMON.lock().unwrap_or_else(PoisonError::into_inner) = Some(daemon);
 }
 
@@ -96,6 +126,7 @@ pub fn spawn(listen_addr: SocketAddr) {
 /// rather than after their cache expires. Does nothing when [`spawn`] did not start.
 pub fn stop() {
     let daemon = DAEMON.lock().unwrap_or_else(PoisonError::into_inner).take();
+    set_name(None);
     if let Some(daemon) = daemon {
         // `shutdown` unregisters every service first, which sends the goodbye packets.
         if let Err(err) = daemon.shutdown() {
@@ -126,6 +157,7 @@ fn log_name_changes(daemon: &ServiceDaemon) {
                 }
                 if matches!(change.rr_type, RRType::A | RRType::AAAA) {
                     let url = change.new_name.trim_end_matches('.');
+                    set_name(Some(url.to_owned()));
                     warn!(
                         new_name = %url,
                         "caramel.local is already used by another device on this network, \
@@ -177,5 +209,22 @@ mod tests {
     #[test]
     fn stop_without_start_does_nothing() {
         stop();
+        assert_eq!(local_name(), None);
+    }
+
+    #[test]
+    fn the_name_address_leaves_the_port_out_only_on_port_80() {
+        assert_eq!(
+            name_url("caramel.local", 8096, false),
+            "http://caramel.local:8096"
+        );
+        assert_eq!(
+            name_url("caramel.local", 8096, true),
+            "http://caramel.local"
+        );
+        assert_eq!(
+            name_url("caramel-2.local", 80, false),
+            "http://caramel-2.local"
+        );
     }
 }

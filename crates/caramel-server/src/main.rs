@@ -175,6 +175,8 @@ fn run_server(
 struct BootstrappedServer {
     db: Database,
     listener: TcpListener,
+    /// Port 80 as well, when free and allowed: `http://caramel.local` without the port.
+    port80: Option<TcpListener>,
     local_addr: SocketAddr,
     app: axum::Router,
     initial_media_count: i64,
@@ -248,6 +250,8 @@ async fn bootstrap_server(
 
     let listener = TcpListener::bind(config.listen_addr).await?;
     let local_addr = listener.local_addr()?;
+    // Port 80 too when nothing else holds it (CAR-360); the main port stays for the apps.
+    let port80 = caramel_server::port80::bind(local_addr).await;
 
     // Jellyfin apps find Caramel on the local network by themselves (CAR-223).
     caramel_server::discovery::spawn(caramel_server::discovery::DiscoveryInfo {
@@ -268,6 +272,7 @@ async fn bootstrap_server(
     Ok(BootstrappedServer {
         db,
         listener,
+        port80,
         local_addr,
         app,
         initial_media_count,
@@ -283,6 +288,24 @@ async fn serve_until_shutdown(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Connect info gives the request log the client's IP address.
     let (asked_tx, asked_rx) = oneshot::channel::<()>();
+    let stopping = tokio_util::sync::CancellationToken::new();
+    // Port 80 serves the same app and stops with the main port (CAR-360).
+    if let Some(port80) = server.port80 {
+        let app = server
+            .app
+            .clone()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let stopping = stopping.clone();
+        tokio::spawn(async move {
+            let served = axum::serve(port80, app)
+                .with_graceful_shutdown(stopping.cancelled_owned())
+                .await;
+            caramel_server::port80::stopped();
+            if let Err(err) = served {
+                warn!(error = %err, "port 80 stopped answering");
+            }
+        });
+    }
     let serve = axum::serve(
         server.listener,
         server
@@ -293,6 +316,7 @@ async fn serve_until_shutdown(
         shutdown_signal(external_shutdown).await;
         // Other devices forget caramel.local now, not when their cache runs out.
         caramel_server::mdns::stop();
+        stopping.cancel();
         let _ = asked_tx.send(());
     });
     // A graceful shutdown waits for every open connection, and a film being streamed (or an

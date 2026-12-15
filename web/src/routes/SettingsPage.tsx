@@ -50,6 +50,7 @@ import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPa
 import { HardwareCard } from '@/components/HardwareCard';
 import { ListCacheCard } from '@/components/ListCacheCard';
 import { ToggleSwitch } from '@/components/ToggleSwitch';
+import { NetworkAddressesCard } from '@/components/NetworkAddressesCard';
 
 type SettingsTab =
   | 'library'
@@ -1033,6 +1034,8 @@ export function SettingsPage() {
                     </div>
                   </div>
                 </div>
+
+                {isAdmin && <NetworkAddressesCard />}
 
                 {updateSettings?.available && (
                   <div>

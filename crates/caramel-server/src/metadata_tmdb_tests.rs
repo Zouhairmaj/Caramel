@@ -583,6 +583,42 @@ async fn later_scans_fill_what_older_versions_did_not_store() {
 }
 
 #[tokio::test]
+async fn a_title_gone_from_tmdb_does_not_stop_the_original_language_backfill() {
+    let fake = start_fake_tmdb(false).await;
+    let lib = library_with_titles().await;
+    enrich_library_metadata(&lib.db, &lib.library, &lib.data_dir).await;
+
+    // Titles matched by an older Caramel: TMDB now answers 404 for all but the last one.
+    for n in 0..3 {
+        let mut film = item(&lib.library, MediaKind::Movie, &format!("Gone {n}"), None);
+        film.tmdb_id = Some(9_000 + n);
+        film.overview = Some("Matched long ago.".to_owned());
+        lib.db.upsert_media_item(&film).await.expect("film");
+    }
+    let mut kept = item(&lib.library, MediaKind::Movie, "Still there", None);
+    kept.tmdb_id = Some(157_336);
+    kept.overview = Some("Matched long ago.".to_owned());
+    lib.db.upsert_media_item(&kept).await.expect("film");
+
+    enrich_library_metadata(&lib.db, &lib.library, &lib.data_dir).await;
+
+    // The titles after them still get theirs.
+    assert_eq!(
+        lib.db
+            .get_original_language(kept.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("en")
+    );
+
+    // A 404 is an answer with no language: stored, so the next scan does not ask again.
+    let before = fake.count("/3/movie/900");
+    enrich_library_metadata(&lib.db, &lib.library, &lib.data_dir).await;
+    assert_eq!(fake.count("/3/movie/900"), before);
+}
+
+#[tokio::test]
 async fn changing_the_language_translates_the_texts() {
     let fake = start_fake_tmdb(false).await;
     let lib = library_with_titles().await;

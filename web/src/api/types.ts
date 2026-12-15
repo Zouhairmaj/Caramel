@@ -562,3 +562,13 @@ export interface StreamHeartbeat {
   subtitleTrackId?: string;
   ended: boolean;
 }
+
+/** The addresses that open Caramel on the home network (CAR-360), `GET /settings/network`. */
+export interface NetworkAddresses {
+  /** `http://caramel.local`, with the port unless Caramel also answers on port 80. */
+  nameUrl: string | null;
+  /** `http://<home network IP>:<port>`, for TVs and players that do not know `.local` names. */
+  ipUrl: string | null;
+  /** Caramel also answers on port 80. */
+  port80: boolean;
+}
