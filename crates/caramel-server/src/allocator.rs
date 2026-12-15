@@ -18,8 +18,10 @@
 //!
 //! The Mac app uses jemalloc too (CAR-363): macOS's allocator kept about 250 MB one minute
 //! after 4 HLS players, jemalloc 40 MB, with a lower peak (253 → 201 MB). jemalloc has no
-//! background thread on macOS, so [`tune`] only sets the delay; freed pages go back when the
-//! server next allocates.
+//! background thread on macOS, and an arena purges only when a thread using it allocates
+//! again: the idle threads of a scan kept about 35 MB at rest with 3 000 titles. So [`tune`]
+//! starts Caramel's own purge thread there, which asks every arena once per delay to hand
+//! back the pages freed longer ago than the delay (CAR-372).
 //!
 //! ## glibc (Linux x86_64 download, Docker amd64, x86_64 Synology video chip build)
 //!
@@ -93,8 +95,8 @@ pub fn glibc_settings(arena_env_set: bool, trim_env_set: bool) -> Tuning {
     }
 }
 
-/// Starts jemalloc's background purge thread (not on macOS, where jemalloc has none) and sets
-/// the return delay for this machine. Call it once, before the async runtime starts.
+/// Starts a background purge thread (jemalloc's own, or Caramel's on macOS where jemalloc has
+/// none) and sets the return delay for this machine. Call it once, before the async runtime starts.
 ///
 /// # Errors
 ///

@@ -3,7 +3,9 @@
 //! - total RAM of the machine on Windows (`CAR-354`): one Win32 call. Linux and macOS read it
 //!   without FFI in caramel-server's `hardware.rs`;
 //! - how fast jemalloc hands freed memory back on the static musl builds (`CAR-355`): the
-//!   decay keys have no safe wrapper in `tikv-jemalloc-ctl`;
+//!   decay keys have no safe wrapper in `tikv-jemalloc-ctl`; on the Mac app, the purge
+//!   thread jemalloc lacks there (`CAR-372`): a key that takes no value, which
+//!   `tikv-jemalloc-ctl` cannot call;
 //! - glibc's malloc settings on the glibc Linux builds (`CAR-357`): `mallopt` is a C call;
 //! - the memory Caramel itself uses on macOS and Windows (`CAR-365`), shown in Settings: one
 //!   system call each. Linux reads `/proc/self/status` in caramel-server.
@@ -38,11 +40,10 @@ pub fn total_memory_bytes() -> Option<u64> {
     None
 }
 
-/// Starts jemalloc's background purge thread (one for all arenas) and sets how long freed
-/// pages wait before going back to the system, in ms (0: at once). Muzzy pages, a second and
-/// lazier stage, are skipped. Static musl builds and the Mac app, where jemalloc is the
-/// allocator. jemalloc has no background thread on macOS: there, freed pages go back when
-/// the server next allocates, which a running server does all the time.
+/// Starts a background purge thread (one for all arenas) and sets how long freed pages wait
+/// before going back to the system, in ms (0: at once). Muzzy pages, a second and lazier
+/// stage, are skipped. Static musl builds and the Mac app, where jemalloc is the allocator.
+/// jemalloc has no background thread on macOS, so Caramel runs its own there (`CAR-372`).
 ///
 /// # Errors
 ///
@@ -78,25 +79,75 @@ pub fn tune_jemalloc(return_delay_ms: isize) -> Result<(), String> {
         );
         let _ = set(format!("arena.{index}.muzzy_decay_ms\0").as_bytes(), 0);
     }
-    start_background_thread()
+    start_background_thread(return_delay_ms)
 }
 
 /// One thread purges every arena; jemalloc's default is one per CPU.
 #[cfg(target_env = "musl")]
-fn start_background_thread() -> Result<(), String> {
+fn start_background_thread(_return_delay_ms: isize) -> Result<(), String> {
     use tikv_jemalloc_ctl::{background_thread, max_background_threads};
     max_background_threads::write(1).map_err(|err| format!("max_background_threads: {err}"))?;
     background_thread::write(true).map_err(|err| format!("background_thread: {err}"))
 }
 
-/// jemalloc is built without background threads on macOS.
+/// jemalloc is built without background threads on macOS, and without one an arena only
+/// purges when a thread that uses it allocates or frees again. The threads of a scan then go
+/// idle and their arenas kept about 35 MB at rest with 3 000 titles (`CAR-372`). This thread
+/// asks every arena, once per delay, to hand back the pages freed longer ago than the delay.
+/// With no delay an arena purges as it frees, so no thread is needed.
 #[cfg(target_os = "macos")]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "same signature as the musl version"
-)]
-fn start_background_thread() -> Result<(), String> {
-    Ok(())
+fn start_background_thread(return_delay_ms: isize) -> Result<(), String> {
+    let Ok(period_ms) = u64::try_from(return_delay_ms) else {
+        return Ok(());
+    };
+    if period_ms == 0 {
+        return Ok(());
+    }
+    // Fail now, while the caller can still log it, rather than in the thread.
+    return_freed_memory()?;
+    std::thread::Builder::new()
+        .name("caramel-memory-return".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(period_ms));
+                // Checked once above; the same call cannot start failing later.
+                let _ = return_freed_memory();
+            }
+        })
+        .map(drop)
+        .map_err(|err| format!("memory return thread: {err}"))
+}
+
+/// Asks every jemalloc arena to hand back to the system the freed pages older than its delay:
+/// the work jemalloc's background thread does on Linux (`arena.<MALLCTL_ARENAS_ALL>.decay`).
+///
+/// # Errors
+///
+/// jemalloc refused the call.
+#[cfg(target_os = "macos")]
+pub fn return_freed_memory() -> Result<(), String> {
+    /// `MALLCTL_ARENAS_ALL` (4096): every arena at once.
+    const KEY: &[u8] = b"arena.4096.decay\0";
+    #[expect(
+        unsafe_code,
+        reason = "jemalloc control call that takes and returns no value; tikv-jemalloc-ctl cannot make it"
+    )]
+    // SAFETY: KEY is a NUL-terminated jemalloc key of type void (jemalloc manual, "MALLCTL
+    // NAMESPACE"); such a key must get null old/new pointers and lengths, which it does.
+    let code = unsafe {
+        tikv_jemalloc_sys::mallctl(
+            KEY.as_ptr().cast(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("arena.4096.decay: error {code}"))
+    }
 }
 
 /// `mallopt` parameters, from glibc's `malloc.h`.
@@ -251,6 +302,52 @@ mod tests {
         let bytes = super::process_memory_bytes().expect("the system answers");
         // A test binary holds at least a megabyte and far less than 4 GB.
         assert!((1024 * 1024..4 << 30).contains(&bytes), "{bytes}");
+    }
+
+    /// The threads of a scan go idle, and their arenas used to keep what they freed until
+    /// the program stopped (CAR-372). With the purge thread it goes back after the delay.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_freed_by_a_thread_that_went_idle_goes_back() {
+        // Small blocks, like a scan's: jemalloc hands blocks above 8 MiB back at once.
+        const BLOCKS: usize = 16 * 1024;
+        const BLOCK: usize = 4 * 1024;
+        super::tune_jemalloc(1000).expect("jemalloc answers");
+        let (freed_tx, freed_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        // The thread stays alive but idle while we measure, as a scan's threads do.
+        let worker = std::thread::spawn(move || {
+            #[expect(unsafe_code, reason = "jemalloc's malloc and free, called directly")]
+            // SAFETY: each block of BLOCK bytes is checked, written within its bounds and
+            // freed once. Straight to jemalloc: this test binary uses the system allocator.
+            unsafe {
+                let blocks: Vec<*mut u8> = (0..BLOCKS)
+                    .map(|_| {
+                        let block = tikv_jemalloc_sys::malloc(BLOCK).cast::<u8>();
+                        assert!(!block.is_null(), "jemalloc gave no memory");
+                        std::ptr::write_bytes(block, 1, BLOCK);
+                        block
+                    })
+                    .collect();
+                for block in blocks {
+                    tikv_jemalloc_sys::free(block.cast());
+                }
+            }
+            freed_tx.send(()).expect("the test waits");
+            done_rx.recv().expect("the test answers");
+        });
+        freed_rx.recv().expect("the thread frees");
+        let held = super::process_memory_bytes().expect("macOS answers");
+        // Delay of 1 s, purge once per second: everything is back well within 3 s.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let after = super::process_memory_bytes().expect("macOS answers");
+        done_tx.send(()).expect("the thread waits");
+        worker.join().expect("the thread ends");
+        let total = (BLOCKS * BLOCK) as u64;
+        assert!(
+            held.saturating_sub(after) >= total / 2,
+            "held {held} B after the free, still {after} B 3 s later"
+        );
     }
 
     #[cfg(not(target_os = "windows"))]
