@@ -534,8 +534,13 @@ pub fn local_url(listen_addr: SocketAddr, lan: Option<IpAddr>) -> Option<String>
 /// also answers on port 80; else the IP address, as [`local_url`] gives it.
 #[must_use]
 pub fn home_url(listen_addr: SocketAddr, lan: Option<IpAddr>) -> Option<String> {
+    let home_ip = if listen_addr.ip().is_unspecified() {
+        lan
+    } else {
+        Some(listen_addr.ip())
+    };
     if lan.is_some()
-        && let Some(name) = crate::mdns::local_name()
+        && let Some(name) = crate::mdns::local_name_for(home_ip)
     {
         return Some(crate::mdns::name_url(
             &name,

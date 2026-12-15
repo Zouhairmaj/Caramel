@@ -1,14 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Info } from 'lucide-react';
 import { useNetworkAddresses } from '@/api/queries';
 import { copyText } from '@/lib/copyText';
+import { hasPort, withoutPort } from '@/lib/urlPort';
 
 /** Where the docs explain how to drop the port on each install (CAR-360). */
 const WITHOUT_PORT_DOCS = 'https://caramel.video/docs/install#without-the-port';
 
 /**
- * « Open Caramel on this network » in Settings › About Caramel (CAR-360, Kite page
- * « caramel.local — adresse »): the `caramel.local` name and the IP address, each with Copy.
+ * « Open Caramel on this network » in Settings › About Caramel (CAR-360, Kite mockup
+ * of the caramel.local address): the `caramel.local` name and the IP address, each with Copy.
  * Admins only; left out when the server announces nothing and has no home network address.
  */
 export function NetworkAddressesCard() {
@@ -29,7 +30,7 @@ export function NetworkAddressesCard() {
         {data.ipUrl && (
           <AddressRow title="IP address" hint="For TVs and players that do not know .local names." url={data.ipUrl} />
         )}
-        {data.nameUrl && !data.port80 && (
+        {data.nameUrl && !data.port80 && hasPort(data.nameUrl) && (
           <div className="flex items-center gap-3 px-5 py-3">
             <Info className="h-4 w-4 shrink-0 text-white/45" aria-hidden />
             <p className="min-w-0 flex-1 text-[12.5px] text-white/50">
@@ -51,17 +52,16 @@ export function NetworkAddressesCard() {
   );
 }
 
-/** `http://caramel.local:8098` → `http://caramel.local`. */
-function withoutPort(url: string): string {
-  return url.replace(/:\d+$/, '');
-}
-
 function AddressRow({ title, hint, url, accent = false }: { title: string; hint: string; url: string; accent?: boolean }) {
   const [copied, setCopied] = useState<boolean | null>(null);
+  // One reset at a time: a second copy keeps its label for the full 1.5 s.
+  const resetTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(resetTimer.current), []);
   const copy = () => {
     void copyText(url).then((ok) => {
       setCopied(ok);
-      window.setTimeout(() => setCopied(null), 1500);
+      window.clearTimeout(resetTimer.current);
+      resetTimer.current = window.setTimeout(() => setCopied(null), 1500);
     });
   };
   return (

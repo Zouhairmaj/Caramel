@@ -11,7 +11,8 @@
 //! container on the default bridge network (multicast does not cross it). Nothing here can
 //! fail the server: without a usable network interface, Caramel just stays silent.
 
-use std::net::SocketAddr;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Mutex, PoisonError};
 
 use mdns_sd::{DaemonEvent, RRType, ServiceDaemon, ServiceInfo};
@@ -32,19 +33,71 @@ pub const DISABLE_ENV: &str = "CARAMEL_DISABLE_MDNS";
 /// The running responder, kept so [`stop`] can say goodbye on shutdown.
 static DAEMON: Mutex<Option<ServiceDaemon>> = Mutex::new(None);
 
-/// The name Caramel answers for while the responder runs (`caramel.local`, or
-/// `caramel-2.local` after a conflict), shown in the menu and the web app (CAR-360).
-static NAME: Mutex<Option<String>> = Mutex::new(None);
-
-/// The name this server answers for on the home network (`caramel.local`, `caramel-2.local`
-/// after a conflict), or `None` while it announces nothing.
-#[must_use]
-pub fn local_name() -> Option<String> {
-    NAME.lock().unwrap_or_else(PoisonError::into_inner).clone()
+/// The names Caramel answers for (CAR-360), shown in the menu and the web app.
+///
+/// `caramel.local` while the responder runs, except on the interfaces where a conflict made
+/// it pick another name (`caramel-2.local`): `mdns-sd` renames per interface.
+struct Names {
+    /// The responder is running. Set before it can report a rename, cleared by [`stop`]
+    /// under the same lock as the renames, so a late report cannot bring a name back.
+    active: bool,
+    /// Interface name → the host name taken on it after a conflict.
+    renamed: BTreeMap<String, String>,
 }
 
-fn set_name(name: Option<String>) {
-    *NAME.lock().unwrap_or_else(PoisonError::into_inner) = name;
+static NAMES: Mutex<Names> = Mutex::new(Names {
+    active: false,
+    renamed: BTreeMap::new(),
+});
+
+fn names() -> std::sync::MutexGuard<'static, Names> {
+    NAMES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The name this server answers for on the home network reached through `home_ip`
+/// (`caramel.local`, or `caramel-2.local` after a conflict there), or `None` while it
+/// announces nothing, or when a rename happened and the interface of `home_ip` is unknown.
+#[must_use]
+pub fn local_name_for(home_ip: Option<IpAddr>) -> Option<String> {
+    let names = names();
+    if !names.active {
+        return None;
+    }
+    if names.renamed.is_empty() {
+        return Some(default_name().to_owned());
+    }
+    let renamed = names.renamed.clone();
+    drop(names);
+    let interface = home_ip.and_then(interface_of);
+    pick_name(&renamed, interface.as_deref())
+}
+
+/// `caramel.local`, without the trailing dot.
+fn default_name() -> &'static str {
+    HOST_NAME.trim_end_matches('.')
+}
+
+/// The name answered on `interface` once some interfaces were renamed: the rename there,
+/// else `caramel.local`. `None` when the interface is unknown: the IP address is shown
+/// rather than a name that may not answer on the home network.
+#[must_use]
+pub fn pick_name(renamed: &BTreeMap<String, String>, interface: Option<&str>) -> Option<String> {
+    let interface = interface?;
+    Some(
+        renamed
+            .get(interface)
+            .cloned()
+            .unwrap_or_else(|| default_name().to_owned()),
+    )
+}
+
+/// The name of the network interface that holds `ip`.
+fn interface_of(ip: IpAddr) -> Option<String> {
+    if_addrs::get_if_addrs()
+        .ok()?
+        .into_iter()
+        .find(|interface| interface.ip() == ip)
+        .map(|interface| interface.name)
 }
 
 /// `http://<name>` when Caramel also answers on port 80, else `http://<name>:<port>`.
@@ -104,21 +157,27 @@ pub fn spawn(listen_addr: SocketAddr) {
             return;
         }
     };
+    // Before `register`: a rename reported right after it must not be overwritten.
+    {
+        let mut names = names();
+        names.active = true;
+        names.renamed.clear();
+    }
     log_name_changes(&daemon);
     if let Err(err) = daemon.register(info) {
         warn!(error = %err, "caramel.local off: mDNS announcement failed");
+        names().active = false;
         let _ = daemon.shutdown();
         return;
     }
     info!(
         url = %name_url(
-            HOST_NAME.trim_end_matches('.'),
+            default_name(),
             listen_addr.port(),
             crate::port80::is_listening()
         ),
         "announcing caramel.local on the local network"
     );
-    set_name(Some(HOST_NAME.trim_end_matches('.').to_owned()));
     *DAEMON.lock().unwrap_or_else(PoisonError::into_inner) = Some(daemon);
 }
 
@@ -126,7 +185,11 @@ pub fn spawn(listen_addr: SocketAddr) {
 /// rather than after their cache expires. Does nothing when [`spawn`] did not start.
 pub fn stop() {
     let daemon = DAEMON.lock().unwrap_or_else(PoisonError::into_inner).take();
-    set_name(None);
+    {
+        let mut names = names();
+        names.active = false;
+        names.renamed.clear();
+    }
     if let Some(daemon) = daemon {
         // `shutdown` unregisters every service first, which sends the goodbye packets.
         if let Err(err) = daemon.shutdown() {
@@ -151,19 +214,28 @@ fn log_name_changes(daemon: &ServiceDaemon) {
                 let DaemonEvent::NameChange(change) = event else {
                     continue;
                 };
-                // The same change is reported per record and per interface.
-                if !logged.insert(change.new_name.clone()) {
-                    continue;
-                }
                 if matches!(change.rr_type, RRType::A | RRType::AAAA) {
                     let url = change.new_name.trim_end_matches('.');
-                    set_name(Some(url.to_owned()));
+                    {
+                        let mut names = names();
+                        if !names.active {
+                            continue;
+                        }
+                        names
+                            .renamed
+                            .insert(change.intf_name.clone(), url.to_owned());
+                    }
+                    // The same change is reported per record and per interface.
+                    if !logged.insert(change.new_name.clone()) {
+                        continue;
+                    }
                     warn!(
+                        interface = %change.intf_name,
                         new_name = %url,
                         "caramel.local is already used by another device on this network, \
                          Caramel answers on this name instead"
                     );
-                } else {
+                } else if logged.insert(change.new_name.clone()) {
                     debug!(new_name = %change.new_name, "mDNS service name changed");
                 }
             }
@@ -176,7 +248,25 @@ fn log_name_changes(daemon: &ServiceDaemon) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn a_rename_on_one_interface_only_changes_the_name_shown_for_that_interface() {
+        let renamed = BTreeMap::from([("eth1".to_owned(), "caramel-2.local".to_owned())]);
+        assert_eq!(
+            pick_name(&renamed, Some("eth1")).as_deref(),
+            Some("caramel-2.local")
+        );
+        assert_eq!(
+            pick_name(&renamed, Some("eth0")).as_deref(),
+            Some("caramel.local")
+        );
+        assert_eq!(
+            pick_name(&renamed, None),
+            None,
+            "unknown interface: show the IP"
+        );
+    }
 
     #[test]
     fn a_server_listening_everywhere_announces_caramel_local_on_its_port() {
@@ -209,7 +299,7 @@ mod tests {
     #[test]
     fn stop_without_start_does_nothing() {
         stop();
-        assert_eq!(local_name(), None);
+        assert_eq!(local_name_for(None), None);
     }
 
     #[test]
