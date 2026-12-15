@@ -6,7 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { ApiHttpError, caramelApi } from './client';
+import { ApiHttpError, ApiUnavailableError, caramelApi } from './client';
 import { isUserScopedQuery } from './queryClient';
 import type {
   CreateLibraryPayload,
@@ -332,6 +332,8 @@ export function useUpdateSettings(enabled = true) {
 
 /** Retries a failed read twice, except when the server has no such route. */
 export function retryUnlessMissingRoute(failures: number, error: unknown): boolean {
+  // The client reports a missing route (404) as the API being unavailable.
+  if (error instanceof ApiUnavailableError && error.status === 404) return false;
   if (error instanceof ApiHttpError && error.status === 404) return false;
   return failures < 2;
 }
