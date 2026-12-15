@@ -1,7 +1,8 @@
 /**
  * Outside services the server may contact, from its settings (CAR-371). Caramel sends no
  * telemetry, but it is not silent: posters and details come from TMDB, skip times can come
- * from TheIntroDB, and the Mac/Windows app asks caramel.video for new versions.
+ * from TheIntroDB, and the Mac/Windows app asks caramel.video for new versions (GitHub if
+ * the site is down) and downloads them from GitHub.
  */
 export interface OutboundSettings {
   /** `metadataSettings.tmdbEnabled` (older servers: always on). */
@@ -27,14 +28,15 @@ export function outboundServices(settings: OutboundSettings): string[] | null {
     services.push('TMDB');
   }
   if (settings.onlineSkipTimes) services.push('TheIntroDB');
-  if (settings.appUpdates) services.push('caramel.video');
+  if (settings.appUpdates) services.push('caramel.video', 'GitHub');
   return services;
 }
 
 const PURPOSE: Record<string, string> = {
   TMDB: 'TMDB (posters, details)',
   TheIntroDB: 'TheIntroDB (skip times)',
-  'caramel.video': 'caramel.video (app updates)',
+  'caramel.video': 'caramel.video (update check)',
+  GitHub: 'GitHub (app updates)',
 };
 
 /** One line for Settings › About, or `null` when the services are unknown. */

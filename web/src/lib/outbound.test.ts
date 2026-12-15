@@ -14,7 +14,7 @@ describe('outboundServices', () => {
         onlineSkipTimes: true,
         appUpdates: true,
       }),
-    ).toEqual(['TMDB', 'TheIntroDB', 'caramel.video']);
+    ).toEqual(['TMDB', 'TheIntroDB', 'caramel.video', 'GitHub']);
   });
 
   it('leaves TMDB out when it is off or has no key', () => {
@@ -43,8 +43,8 @@ describe('describeOutbound', () => {
     expect(describeOutbound([])).toBe('Contacts no outside service.');
   });
   it('names each service with what it is for', () => {
-    expect(describeOutbound(['TMDB', 'caramel.video'])).toBe(
-      'Contacts only TMDB (posters, details), caramel.video (app updates).',
+    expect(describeOutbound(['TMDB', 'caramel.video', 'GitHub'])).toBe(
+      'Contacts only TMDB (posters, details), caramel.video (update check), GitHub (app updates).',
     );
   });
 });

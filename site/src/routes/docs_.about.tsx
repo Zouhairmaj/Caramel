@@ -123,7 +123,8 @@ function AboutPage() {
       <Callout title="Free, open source, yours">
         MIT licence. The server sends nothing about you anywhere: no telemetry, no crash report. Your library, your accounts and your history
         stay on your machine. It only contacts TMDB for posters and details (you can turn it off), TheIntroDB if you turn it on, and the Mac
-        and Windows apps ask caramel.video for new versions. Settings › About lists what your server contacts.
+        and Windows apps ask caramel.video for new versions (GitHub if the site is down) and download them from GitHub. Settings › About
+        lists what your server contacts.
       </Callout>
     </DocsLayout>
   );

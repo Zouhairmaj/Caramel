@@ -22,7 +22,7 @@ The server sends nothing about you or your library anywhere.
 
 The only outgoing calls are TMDB (can be turned off), TheIntroDB (off by default) and, in the Mac and Windows apps, the release check.
 
-Settings › About shows "Telemetry: None" and, for an admin, the services this server contacts with its current settings (for example "Contacts only TMDB (posters, details), caramel.video (app updates)."). It used to say "0 outbound requests", which was false (CAR-371).
+Settings › About shows "Telemetry: None" and, for an admin, the services this server contacts with its current settings (for example "Contacts only TMDB (posters, details), caramel.video (update check), GitHub (app updates)."). It used to say "0 outbound requests", which was false (CAR-371).
 
 ## How it works
 
