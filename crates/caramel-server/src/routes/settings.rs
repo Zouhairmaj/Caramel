@@ -1,12 +1,15 @@
 //! Settings endpoints: metadata (`GET/PUT /api/v1/settings/metadata`), hardware
-//! (`GET/PUT /api/v1/settings/hardware`), app updates (`GET/PUT /api/v1/settings/updates`)
-//! and the home network addresses (`GET /api/v1/settings/network`).
+//! (`GET/PUT /api/v1/settings/hardware`), memory of the TV app lists
+//! (`GET/PUT /api/v1/settings/list-cache`, `POST /api/v1/settings/list-cache/clear`),
+//! app updates (`GET/PUT /api/v1/settings/updates`) and the home network addresses
+//! (`GET /api/v1/settings/network`).
 
 use axum::Json;
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AdminUser;
+use crate::catalog_cache::{LIST_CACHE_ENV, ListBudget, ListBudgetSource, save_list_budget};
 use crate::error::{ApiError, ApiResult};
 use crate::hardware::{HardwareInfo, hardware_info, save_video_chip_preference};
 use crate::metadata::{
@@ -178,6 +181,92 @@ pub async fn update_hardware_settings(
     }
     save_video_chip_preference(&state.data_dir, payload.video_chip_enabled)?;
     read_hardware(&state).await
+}
+
+/// Memory of the TV app lists (`CAR-352`): the Jellyfin lists' budget and what they hold.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListCacheSettingsResponse {
+    /// `auto`, `chosen` (in Settings) or `environment` (`CARAMEL_LIST_CACHE_MB`, which
+    /// Settings cannot change).
+    pub source: ListBudgetSource,
+    /// The ceiling in force, in bytes. Nothing is reserved.
+    pub limit_bytes: usize,
+    /// What Auto gives on this machine: 15 MiB per 2 GiB of memory, from 15 to 120 MiB.
+    pub auto_bytes: usize,
+    /// Bytes the lists hold right now (0 after 5 minutes without a request).
+    pub used_bytes: usize,
+    /// Memory Auto counts (a container's limit inside Docker), when known.
+    pub memory_bytes: Option<u64>,
+}
+
+impl From<ListBudget> for ListCacheSettingsResponse {
+    fn from(budget: ListBudget) -> Self {
+        Self {
+            source: budget.source,
+            limit_bytes: budget.limit_bytes,
+            auto_bytes: budget.auto_bytes,
+            used_bytes: budget.used_bytes,
+            memory_bytes: budget.memory_bytes,
+        }
+    }
+}
+
+/// Body of `PUT /api/v1/settings/list-cache`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateListCacheRequest {
+    /// The ceiling in MiB, 1 to 1024. `null` or absent: back to Auto.
+    #[serde(default, alias = "limit_mb")]
+    pub limit_mb: Option<u32>,
+}
+
+/// `GET /api/v1/settings/list-cache` — the memory of the TV app lists. Admin only.
+pub async fn get_list_cache_settings(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Json<ListCacheSettingsResponse> {
+    Json(state.catalog_cache.list_budget().into())
+}
+
+/// `PUT /api/v1/settings/list-cache` — choose the ceiling of the TV app lists, or go back to
+/// Auto. Applied at once and kept across restarts. Refused while `CARAMEL_LIST_CACHE_MB`
+/// decides.
+pub async fn update_list_cache_settings(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+    Json(payload): Json<UpdateListCacheRequest>,
+) -> ApiResult<Json<ListCacheSettingsResponse>> {
+    if state.catalog_cache.list_budget().source == ListBudgetSource::Environment {
+        return Err(ApiError::bad_request(format!(
+            "{LIST_CACHE_ENV} decides the memory of the TV app lists on this server: remove it, then restart Caramel"
+        )));
+    }
+    if let Some(mib) = payload.limit_mb
+        && !(1..=1024).contains(&mib)
+    {
+        return Err(ApiError::bad_request(
+            "the memory of the TV app lists goes from 1 to 1024 MB",
+        ));
+    }
+    save_list_budget(&state.data_dir, payload.limit_mb)
+        .map_err(caramel_core::CaramelError::from)?;
+    let bytes = payload
+        .limit_mb
+        .and_then(|mib| usize::try_from(mib).ok())
+        .map(|mib| mib * 1024 * 1024);
+    state.catalog_cache.choose_list_budget(bytes);
+    Ok(Json(state.catalog_cache.list_budget().into()))
+}
+
+/// `POST /api/v1/settings/list-cache/clear` — let go of the TV app lists now. Nothing is
+/// lost: each list is read from the database again the next time a TV app asks for it.
+pub async fn clear_list_cache(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> Json<ListCacheSettingsResponse> {
+    state.catalog_cache.clear_lists();
+    Json(state.catalog_cache.list_budget().into())
 }
 
 /// « Receive Beta Updates » of the desktop app (CAR-209).

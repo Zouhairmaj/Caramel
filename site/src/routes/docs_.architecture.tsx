@@ -18,7 +18,9 @@ import { seo } from "../lib/seo";
 // played in the last 30 s, CARAMEL_LOAD_GUARD=off.
 // Memory of the lists: caramel-server catalog_cache.rs (CAR-351): Jellyfin app
 // lists 15 MiB per 2 GiB of RAM (15 to 120 MiB), CARAMEL_LIST_CACHE_MB (1 to
-// 1024); web app lists 10 MiB; emptied after 5 min without use.
+// 1024); web app lists 10 MiB; emptied after 5 min without use. Settings ›
+// Playback › Lists for TV apps (CAR-352): Auto, 64/256/512 MB or 1 GB, saved in
+// <data>/.list_cache_mb, the variable wins; "In use now" and Clear.
 // Freed memory: caramel-server allocator.rs (CAR-355), static builds (Synology,
 // Linux arm64, Docker arm64) only: back after 1 s, at once with 2 GiB of RAM or
 // less, CARAMEL_MEMORY_RETURN_MS (0 to 60000). glibc builds (Linux x86_64,
@@ -224,8 +226,10 @@ function ArchitecturePage() {
       <P>
         Lists of titles are kept in memory while the library does not change, and given back after five minutes without use. The lists the
         Jellyfin apps ask for get 15 MB of memory per 2 GB of RAM, from 15 MB on a 1 GB NAS to 120 MB. On a 1 GB NAS, past about 5,000
-        films they no longer fit and are read again for each request, which is slower. Set another amount in MB with{" "}
-        <Code>CARAMEL_LIST_CACHE_MB</Code> (1 to 1024).
+        films they no longer fit and are read again for each request, which is slower. An admin can pick another amount in Settings ›
+        Playback › Lists for TV apps (Auto, 64 MB, 256 MB, 512 MB or 1 GB), see how much the lists hold right now, and clear them: nothing is
+        lost, each list is only read again the next time an app asks for it. On a server you start yourself, <Code>CARAMEL_LIST_CACHE_MB</Code>{" "}
+        (1 to 1024) sets the amount instead, and Settings then shows it locked.
       </P>
       <P>
         Memory freed after a film goes back to the system after about one second on the static Synology package (not the video chip

@@ -35,6 +35,7 @@ export const queryKeys = {
   metadataSettings: ['settings', 'metadata'] as const,
   updateSettings: ['settings', 'updates'] as const,
   hardware: ['settings', 'hardware'] as const,
+  listCache: ['settings', 'list-cache'] as const,
   network: ['settings', 'network'] as const,
   users: ['users'] as const,
   streams: ['streams'] as const,
@@ -356,6 +357,38 @@ export function useSetVideoChipEnabled() {
     mutationFn: (enabled: boolean) => caramelApi.setVideoChipEnabled(enabled),
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.hardware, data);
+    },
+  });
+}
+
+/** Memory of the TV app lists, read again every 10 s while Settings is open (CAR-352). */
+export function useListCache(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.listCache,
+    queryFn: () => caramelApi.getListCache(),
+    refetchInterval: 10_000,
+    enabled,
+    // An older server has no such route: the card is left out.
+    retry: false,
+  });
+}
+
+export function useSetListCacheLimit() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (limitMb: number | null) => caramelApi.setListCacheLimit(limitMb),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.listCache, data);
+    },
+  });
+}
+
+export function useClearListCache() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => caramelApi.clearListCache(),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.listCache, data);
     },
   });
 }

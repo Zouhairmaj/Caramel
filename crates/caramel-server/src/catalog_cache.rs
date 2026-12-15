@@ -11,12 +11,15 @@
 //! to a byte budget (`CAR-351`): a value bigger than its budget is not kept, and the request
 //! after it reads the database again, as before the cache existed.
 
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use caramel_core::{MediaItem, MediaKind};
 use caramel_db::ChangeCounters;
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::dto::MediaSummaryDto;
@@ -37,6 +40,9 @@ const MIB: usize = 1024 * 1024;
 const JELLYFIN_LISTS_BYTES: usize = 15 * MIB;
 /// `CARAMEL_LIST_CACHE_MB` sets the Jellyfin lists' budget by hand, in MiB (1 to 1024).
 pub const LIST_CACHE_ENV: &str = "CARAMEL_LIST_CACHE_MB";
+/// The budget chosen in Settings › Playback (`CAR-352`), in MiB, in the data folder. Absent:
+/// Auto. The variable above wins over it.
+const LIST_CACHE_FILENAME: &str = ".list_cache_mb";
 /// Lists of the web app (cards, then the gzip bodies per account): 10 MiB together.
 const CARDS_BYTES: usize = 9 * MIB;
 const CARD_BODIES_BYTES: usize = MIB;
@@ -65,7 +71,8 @@ struct Entry<K, V, T> {
 /// computed at. Only values of the newest counter seen are kept.
 pub struct Versioned<K, V, T> {
     max_entries: usize,
-    max_bytes: usize,
+    /// Settings can change it while the server runs (`CAR-352`).
+    max_bytes: AtomicUsize,
     entries: Mutex<Vec<Entry<K, V, T>>>,
     /// One load at a time: the requests of a burst wait for the first one's work instead
     /// of each doing it again (on a small NAS, side by side would only be slower).
@@ -77,7 +84,7 @@ impl<K: PartialEq, V: Ord + Copy, T: HeapSize> Versioned<K, V, T> {
     pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
-            max_bytes,
+            max_bytes: AtomicUsize::new(max_bytes),
             entries: Mutex::new(Vec::new()),
             loading: tokio::sync::Mutex::new(()),
         }
@@ -114,7 +121,8 @@ impl<K: PartialEq, V: Ord + Copy, T: HeapSize> Versioned<K, V, T> {
         // Counters only grow: an older one will never be asked again.
         entries.retain(|e| e.version == version && e.key != key);
         let bytes = std::mem::size_of::<T>() + value.heap_size();
-        if bytes > self.max_bytes {
+        let max_bytes = self.max_bytes();
+        if bytes > max_bytes {
             // Too big for its budget: the next request reads the database again.
             return;
         }
@@ -125,18 +133,38 @@ impl<K: PartialEq, V: Ord + Copy, T: HeapSize> Versioned<K, V, T> {
             bytes,
             value,
         });
-        let mut total: usize = entries.iter().map(|e| e.bytes).sum();
-        while entries.len() > self.max_entries || total > self.max_bytes {
-            let Some(oldest) = entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.last_used)
-                .map(|(i, _)| i)
-            else {
-                break;
-            };
-            total -= entries.remove(oldest).bytes;
-        }
+        trim(&mut entries, self.max_entries, max_bytes);
+    }
+
+    /// The most bytes its values may hold together.
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Hold at most `max_bytes` from now on: the least recently used values that no longer
+    /// fit are let go at once.
+    pub fn set_max_bytes(&self, max_bytes: usize) {
+        self.max_bytes.store(max_bytes, Ordering::Relaxed);
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        trim(&mut entries, self.max_entries, max_bytes);
+    }
+
+    /// Bytes its values hold right now (what [`HeapSize`] counts).
+    pub fn used_bytes(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|e| e.bytes)
+            .sum()
+    }
+
+    /// Let go of every value: the next request reads the database again.
+    pub fn clear(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// The value for `key` at `version`, computed with `load` when it is not there.
@@ -170,6 +198,22 @@ impl<K: PartialEq, V: Ord + Copy, T: HeapSize> Versioned<K, V, T> {
     }
 }
 
+/// Let go of the least recently used values until `entries` fit both bounds.
+fn trim<K, V, T>(entries: &mut Vec<Entry<K, V, T>>, max_entries: usize, max_bytes: usize) {
+    let mut total: usize = entries.iter().map(|e| e.bytes).sum();
+    while entries.len() > max_entries || total > max_bytes {
+        let Some(oldest) = entries
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, e)| e.last_used)
+            .map(|(i, _)| i)
+        else {
+            break;
+        };
+        total -= entries.remove(oldest).bytes;
+    }
+}
+
 /// Which light list of titles (`GET /api/v1/media?fields=card`) is asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CardListKey {
@@ -195,6 +239,65 @@ pub struct CatalogCache {
     pub jellyfin_titles: Versioned<(), i64, Vec<MediaItem>>,
     /// Genres of every movie and series, for the Jellyfin API.
     pub jellyfin_genres: Versioned<(), i64, std::collections::HashMap<Uuid, Vec<String>>>,
+    /// Memory of the machine (a container's limit inside Docker), when known.
+    memory_bytes: Option<u64>,
+    /// The Jellyfin lists' budget the memory gives: Auto.
+    lists_auto_bytes: usize,
+    /// Set by `CARAMEL_LIST_CACHE_MB`, which Settings cannot change.
+    lists_env_bytes: Option<usize>,
+    /// Chosen in Settings (`None`: Auto).
+    lists_chosen_bytes: Mutex<Option<usize>>,
+}
+
+/// Who decides the Jellyfin lists' budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListBudgetSource {
+    /// 15 MiB per 2 GiB of memory, from 15 to 120 MiB.
+    Auto,
+    /// A value chosen in Settings › Playback.
+    Chosen,
+    /// `CARAMEL_LIST_CACHE_MB`.
+    Environment,
+}
+
+/// The Jellyfin lists' budget and what they hold now, for Settings › Playback (`CAR-352`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListBudget {
+    pub source: ListBudgetSource,
+    /// The ceiling in force. Nothing is reserved.
+    pub limit_bytes: usize,
+    /// What Auto gives on this machine.
+    pub auto_bytes: usize,
+    /// Bytes the lists hold right now.
+    pub used_bytes: usize,
+    /// Memory of the machine (a container's limit inside Docker), when known.
+    pub memory_bytes: Option<u64>,
+}
+
+/// The budget chosen in Settings, saved in `data_dir` (`None`: Auto, or nothing valid saved).
+#[must_use]
+pub fn saved_list_budget(data_dir: &Path) -> Option<usize> {
+    let raw = std::fs::read_to_string(data_dir.join(LIST_CACHE_FILENAME)).ok()?;
+    list_cache_override(Some(&raw))
+}
+
+/// Save the budget chosen in Settings, in MiB (`None`: back to Auto).
+///
+/// # Errors
+/// When the data folder cannot be written.
+pub fn save_list_budget(data_dir: &Path, mib: Option<u32>) -> std::io::Result<()> {
+    let path = data_dir.join(LIST_CACHE_FILENAME);
+    match mib {
+        Some(mib) => {
+            std::fs::create_dir_all(data_dir)?;
+            std::fs::write(path, format!("{mib}\n"))
+        }
+        None => match std::fs::remove_file(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        },
+    }
 }
 
 /// The Jellyfin lists' budget set by hand: `value` in MiB, between 1 and 1024.
@@ -208,16 +311,6 @@ pub fn list_cache_override(value: Option<&str>) -> Option<usize> {
         .map(|mib| mib * MIB)
 }
 
-impl Default for CatalogCache {
-    fn default() -> Self {
-        let set = std::env::var(LIST_CACHE_ENV).ok();
-        Self::for_memory(
-            crate::hardware::total_memory_bytes(),
-            list_cache_override(set.as_deref()),
-        )
-    }
-}
-
 impl CatalogCache {
     /// The caches of a machine with `total_ram_bytes` of RAM (`None` when unknown), or with
     /// the Jellyfin lists' budget set by hand (`lists_bytes`).
@@ -226,8 +319,8 @@ impl CatalogCache {
         let boot_id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos() as u64);
-        let lists = lists_bytes
-            .unwrap_or_else(|| JELLYFIN_LISTS_BYTES * jellyfin_lists_scale(total_ram_bytes));
+        let lists_auto_bytes = JELLYFIN_LISTS_BYTES * jellyfin_lists_scale(total_ram_bytes);
+        let lists = lists_bytes.unwrap_or(lists_auto_bytes);
         Self {
             boot_id,
             cards: Versioned::new(3, CARDS_BYTES),
@@ -235,7 +328,82 @@ impl CatalogCache {
             jellyfin_titles: Versioned::new(1, lists / 15 * 7),
             jellyfin_tv: Versioned::new(1, lists / 15 * 6),
             jellyfin_genres: Versioned::new(1, lists / 15 * 2),
+            memory_bytes: total_ram_bytes,
+            lists_auto_bytes,
+            lists_env_bytes: lists_bytes,
+            lists_chosen_bytes: Mutex::new(None),
         }
+    }
+
+    /// The caches of the server whose data folder is `data_dir`: as [`Self::for_memory`],
+    /// with the budget chosen in Settings, if any.
+    #[must_use]
+    pub fn for_data_dir(
+        data_dir: &Path,
+        total_ram_bytes: Option<u64>,
+        lists_bytes: Option<usize>,
+    ) -> Self {
+        let cache = Self::for_memory(total_ram_bytes, lists_bytes);
+        cache.choose_list_budget(saved_list_budget(data_dir));
+        cache
+    }
+
+    /// [`Self::for_data_dir`] with this machine's memory and `CARAMEL_LIST_CACHE_MB`.
+    #[must_use]
+    pub fn for_server(data_dir: &Path) -> Self {
+        let set = std::env::var(LIST_CACHE_ENV).ok();
+        Self::for_data_dir(
+            data_dir,
+            crate::hardware::total_memory_bytes(),
+            list_cache_override(set.as_deref()),
+        )
+    }
+
+    /// The Jellyfin lists' budget, who sets it, and what they hold now.
+    pub fn list_budget(&self) -> ListBudget {
+        let chosen = *self
+            .lists_chosen_bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (source, limit_bytes) = match (self.lists_env_bytes, chosen) {
+            (Some(bytes), _) => (ListBudgetSource::Environment, bytes),
+            (None, Some(bytes)) => (ListBudgetSource::Chosen, bytes),
+            (None, None) => (ListBudgetSource::Auto, self.lists_auto_bytes),
+        };
+        ListBudget {
+            source,
+            limit_bytes,
+            auto_bytes: self.lists_auto_bytes,
+            used_bytes: self.jellyfin_titles.used_bytes()
+                + self.jellyfin_tv.used_bytes()
+                + self.jellyfin_genres.used_bytes(),
+            memory_bytes: self.memory_bytes,
+        }
+    }
+
+    /// Use `bytes` for the Jellyfin lists from now on (`None`: Auto). `false`, and nothing
+    /// changes, while `CARAMEL_LIST_CACHE_MB` decides.
+    pub fn choose_list_budget(&self, bytes: Option<usize>) -> bool {
+        if self.lists_env_bytes.is_some() {
+            return false;
+        }
+        *self
+            .lists_chosen_bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = bytes;
+        let lists = bytes.unwrap_or(self.lists_auto_bytes);
+        self.jellyfin_titles.set_max_bytes(lists / 15 * 7);
+        self.jellyfin_tv.set_max_bytes(lists / 15 * 6);
+        self.jellyfin_genres.set_max_bytes(lists / 15 * 2);
+        true
+    }
+
+    /// Let go of the Jellyfin lists: each is read from the database again the next time a
+    /// TV app asks for it.
+    pub fn clear_lists(&self) {
+        self.jellyfin_titles.clear();
+        self.jellyfin_tv.clear();
+        self.jellyfin_genres.clear();
     }
 
     /// Drop what nobody used for `max_idle` (called once a minute by the server).
@@ -378,16 +546,20 @@ mod tests {
         assert_eq!(jellyfin_lists_scale(Some(64 * GIB)), 8, "120 MiB at most");
         let nas = CatalogCache::for_memory(Some(GIB), None);
         let pc = CatalogCache::for_memory(Some(8 * GIB), None);
-        assert_eq!(nas.jellyfin_titles.max_bytes, 7 * MIB);
+        assert_eq!(nas.jellyfin_titles.max_bytes(), 7 * MIB);
         assert_eq!(
             (
-                pc.jellyfin_titles.max_bytes,
-                pc.jellyfin_tv.max_bytes,
-                pc.jellyfin_genres.max_bytes
+                pc.jellyfin_titles.max_bytes(),
+                pc.jellyfin_tv.max_bytes(),
+                pc.jellyfin_genres.max_bytes()
             ),
             (28 * MIB, 24 * MIB, 8 * MIB)
         );
-        assert_eq!(pc.cards.max_bytes, CARDS_BYTES, "the web lists do not grow");
+        assert_eq!(
+            pc.cards.max_bytes(),
+            CARDS_BYTES,
+            "the web lists do not grow"
+        );
     }
 
     #[test]
@@ -398,10 +570,87 @@ mod tests {
         }
         let set = CatalogCache::for_memory(Some(1024 * 1024 * 1024), Some(30 * MIB));
         assert_eq!(
-            set.jellyfin_titles.max_bytes,
+            set.jellyfin_titles.max_bytes(),
             14 * MIB,
             "the variable wins over the RAM"
         );
+    }
+
+    #[test]
+    fn a_smaller_budget_lets_go_of_what_no_longer_fits() {
+        let cache = Versioned::<u32, i64, String>::new(8, 1_000);
+        cache.put(0, 1, Arc::new("a".repeat(400)));
+        cache.put(1, 1, Arc::new("b".repeat(400)));
+        let both = cache.used_bytes();
+        assert!(both >= 800, "{both}");
+        cache.set_max_bytes(500);
+        assert_eq!(cache.max_bytes(), 500);
+        assert!(cache.get(&0, 1).is_none(), "the oldest one went");
+        assert!(cache.get(&1, 1).is_some());
+        assert!(cache.used_bytes() <= 500);
+        cache.clear();
+        assert_eq!(cache.used_bytes(), 0);
+        assert!(cache.get(&1, 1).is_none());
+    }
+
+    #[test]
+    fn settings_choose_the_budget_unless_the_variable_decides() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let cache = CatalogCache::for_memory(Some(16 * GIB), None);
+        let auto = cache.list_budget();
+        assert_eq!(auto.source, ListBudgetSource::Auto);
+        assert_eq!((auto.limit_bytes, auto.auto_bytes), (120 * MIB, 120 * MIB));
+        assert_eq!(auto.used_bytes, 0);
+
+        assert!(cache.choose_list_budget(Some(256 * MIB)));
+        let chosen = cache.list_budget();
+        assert_eq!(chosen.source, ListBudgetSource::Chosen);
+        assert_eq!(
+            (chosen.limit_bytes, chosen.auto_bytes),
+            (256 * MIB, 120 * MIB)
+        );
+        assert_eq!(cache.jellyfin_titles.max_bytes(), 256 * MIB / 15 * 7);
+
+        assert!(cache.choose_list_budget(None), "back to Auto");
+        assert_eq!(cache.list_budget().source, ListBudgetSource::Auto);
+        assert_eq!(cache.jellyfin_titles.max_bytes(), 56 * MIB);
+
+        let set = CatalogCache::for_memory(Some(16 * GIB), Some(64 * MIB));
+        assert!(
+            !set.choose_list_budget(Some(256 * MIB)),
+            "the variable wins"
+        );
+        let locked = set.list_budget();
+        assert_eq!(locked.source, ListBudgetSource::Environment);
+        assert_eq!(
+            (locked.limit_bytes, locked.auto_bytes),
+            (64 * MIB, 120 * MIB)
+        );
+    }
+
+    #[test]
+    fn clearing_the_lists_empties_them_and_counts_zero() {
+        let cache = CatalogCache::for_memory(None, None);
+        cache
+            .jellyfin_genres
+            .put((), 1, Arc::new(std::collections::HashMap::new()));
+        assert!(cache.list_budget().used_bytes > 0);
+        cache.clear_lists();
+        assert_eq!(cache.list_budget().used_bytes, 0);
+        assert!(cache.jellyfin_genres.get(&(), 1).is_none());
+    }
+
+    #[test]
+    fn the_choice_is_saved_in_the_data_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(saved_list_budget(dir.path()), None);
+        save_list_budget(dir.path(), Some(256)).unwrap();
+        assert_eq!(saved_list_budget(dir.path()), Some(256 * MIB));
+        let cache = CatalogCache::for_data_dir(dir.path(), Some(16 * 1024 * 1024 * 1024), None);
+        assert_eq!(cache.list_budget().source, ListBudgetSource::Chosen);
+        save_list_budget(dir.path(), None).unwrap();
+        assert_eq!(saved_list_budget(dir.path()), None);
+        save_list_budget(dir.path(), None).unwrap();
     }
 
     #[test]

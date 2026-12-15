@@ -292,6 +292,20 @@ export interface HardwareInfo {
   };
 }
 
+/** Memory of the TV app lists (Jellyfin API), Settings › Playback (CAR-352). */
+export interface ListCacheSettings {
+  /** `chosen` in Settings, or set by `CARAMEL_LIST_CACHE_MB` (`environment`, locked). */
+  source: 'auto' | 'chosen' | 'environment';
+  /** Ceiling in force. Nothing is reserved. */
+  limitBytes: number;
+  /** What Auto gives on this server. */
+  autoBytes: number;
+  /** Held right now; 0 after 5 minutes without a request. */
+  usedBytes: number;
+  /** Memory Auto counts (a container's limit inside Docker), when known. */
+  memoryBytes: number | null;
+}
+
 /** Update channel of the desktop app (CAR-209). */
 export interface UpdateSettings {
   /** `true` only when this server is the Mac/Windows app, which updates itself. */
