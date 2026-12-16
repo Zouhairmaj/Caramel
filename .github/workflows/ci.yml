@@ -18,6 +18,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels the PR's older run: it tested a commit that no longer matters and
+# would hold scarce hosted macOS machines. Pushes and manual runs are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -507,18 +513,62 @@ jobs:
 
   # Single required check for the alpha ruleset (GitHub auto-merge). Green when every job
   # above passed or was skipped by the `changes` filter; red if one failed or was cancelled.
+  # One exception, on pull requests into alpha only: GitHub has been short of hosted macOS
+  # arm64 machines since November 2026 and cancels a macOS job after ~15 min when no machine
+  # takes it ("not acquired by Runner of type hosted"). Such a job never started, so it tested
+  # nothing and proved nothing wrong: it does not block the PR. A macOS job that started and
+  # failed still blocks, and pushes to alpha, beta and main stay strict (CAR-374).
   ci-ok:
     name: CI OK
     if: always()
     needs: [changes, site, web, rust, rust-os, msrv, docs, deny, jellyfin-compat, perf, policy]
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    # Lists this run's jobs to tell a macOS job that never got a machine from a real failure.
+    permissions:
+      actions: read
     steps:
       - name: Check the results of the other jobs
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          echo "Results: $RESULTS"
-          for r in $RESULTS; do
-            case "$r" in success|skipped) ;; *) echo "::error::A CI job ended with: $r"; exit 1 ;; esac
-          done
+          set -euo pipefail
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"' <<<"$RESULTS")
+          if [ -z "$bad" ]; then
+            echo "Every job passed or was skipped."
+            exit 0
+          fi
+          echo "Jobs not green: $bad"
+          # Only rust-os (the macOS and Windows matrix) may be excused, and only on a PR into alpha.
+          # A matrix job GitHub never gave a machine shows as `abandoned` in `needs` (seen on PR 375),
+          # though the jobs API calls it `cancelled`; the check on the jobs below decides either way.
+          case "$EVENT/$BASE_REF/$bad" in
+            pull_request/alpha/rust-os=cancelled | pull_request/alpha/rust-os=failure | pull_request/alpha/rust-os=abandoned) ;;
+            *) echo "::error::A CI job did not pass: $bad"; exit 1 ;;
+          esac
+          # Every matrix job that is not green must be a macOS job that never started: cancelled,
+          # no runner, no step.
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100")
+          blocking=$(jq -r '.jobs[]
+            | select(.name | startswith("Clippy & Test ("))
+            | select(.conclusion != "success" and .conclusion != "skipped")
+            | select((.name | test("macos"; "i")) and .conclusion == "cancelled"
+                     and ((.runner_name // "") == "") and ((.steps // []) | length) == 0 | not)
+            | "\(.name)=\(.conclusion)"' <<<"$jobs")
+          if [ -n "$blocking" ]; then
+            echo "::error::A CI job did not pass: $blocking"
+            exit 1
+          fi
+          # Fail closed if no job was excused (a renamed job or matrix would otherwise slip through).
+          excused=$(jq '[.jobs[] | select(.name | startswith("Clippy & Test (")) | select(.conclusion == "cancelled")] | length' <<<"$jobs")
+          if [ "$excused" -eq 0 ]; then
+            echo "::error::A CI job did not pass ($bad) and no macOS job without a machine was found"
+            exit 1
+          fi
+          echo "::warning::GitHub found no macOS machine for this PR (capacity shortage), so the macOS tests did not run. They run again after the merge into alpha and stay required for beta and main."

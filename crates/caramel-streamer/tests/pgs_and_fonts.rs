@@ -638,3 +638,37 @@ fn a_font_that_no_longer_parses_is_not_served() {
 
     assert!(read_embedded_font(&path, 0).unwrap().is_none());
 }
+
+#[test]
+fn fonts_with_very_long_names_are_served_with_their_listing_meta() {
+    // 17 fonts named with 62 KiB each: more than the 1 MiB the font cache keeps for names,
+    // so only where the fonts are is remembered (CAR-373).
+    let dir = tempdir().unwrap();
+    let fonts: Vec<(String, Vec<u8>)> = (0..17)
+        .map(|i| {
+            let name = format!("{}{i:02}.ttf", "n".repeat(62 * 1024));
+            let style = if i % 2 == 0 { "Regular" } else { "Bold" };
+            (name, build_minimal_ttf(&format!("Caramel {i}"), style))
+        })
+        .collect();
+    let borrowed: Vec<(&str, &[u8])> = fonts
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let path = dir.path().join("long_names.mkv");
+    fs::write(&path, mkv_with_attachments(&borrowed)).unwrap();
+
+    // The last font first, then the listing, then every font by its index.
+    let last = read_embedded_font(&path, 16).unwrap().unwrap();
+    assert_eq!(last.bytes, fonts[16].1);
+    let listed = list_embedded_fonts(&path).unwrap();
+    assert_eq!(listed.len(), 17);
+    assert_eq!(last.meta, listed[16]);
+    for (font, (name, bytes)) in listed.iter().zip(&fonts) {
+        assert_eq!(&font.filename, name);
+        let served = read_embedded_font(&path, font.index).unwrap().unwrap();
+        assert_eq!(&served.bytes, bytes);
+        assert_eq!(&served.meta, font);
+    }
+    assert!(read_embedded_font(&path, 17).unwrap().is_none());
+}

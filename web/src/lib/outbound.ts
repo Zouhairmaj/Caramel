@@ -11,7 +11,10 @@ export interface OutboundSettings {
   tmdbKeySource?: string;
   /** `metadataSettings.onlineSkipTimes`. */
   onlineSkipTimes?: boolean;
-  /** `updateSettings.available`: only the Mac/Windows app checks for updates. */
+  /**
+   * `updateSettings.available`: only the Mac/Windows app checks for updates. Unknown while
+   * the update settings load or when they could not be read.
+   */
   appUpdates?: boolean;
 }
 
@@ -19,10 +22,11 @@ const TMDB_KEYS = new Set(['own', 'builtIn', 'environment']);
 
 /**
  * The services contacted with these settings, in a fixed order, or `null` when the settings
- * could not be read (only an admin can read them).
+ * are not known yet or could not be read (only an admin can read them): a missing setting
+ * must not read as a service that is never contacted.
  */
 export function outboundServices(settings: OutboundSettings): string[] | null {
-  if (settings.tmdbKeySource === undefined) return null;
+  if (settings.tmdbKeySource === undefined || settings.appUpdates === undefined) return null;
   const services: string[] = [];
   if (settings.tmdbEnabled !== false && TMDB_KEYS.has(settings.tmdbKeySource)) {
     services.push('TMDB');

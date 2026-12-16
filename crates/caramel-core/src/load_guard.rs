@@ -46,6 +46,8 @@ pub const PLAYBACK_WINDOW: Duration = Duration::from_secs(30);
 const SWAP_SAMPLE_MAX_AGE: Duration = Duration::from_secs(5);
 /// Shortest span between two swap readings.
 const SWAP_SAMPLE_MIN_SPAN: Duration = Duration::from_millis(500);
+/// How often swap is read while a film is being watched (well within [`SWAP_SAMPLE_MAX_AGE`]).
+const SWAP_SAMPLE_EVERY: Duration = Duration::from_secs(2);
 
 const MIB: u64 = 1024 * 1024;
 
@@ -363,6 +365,7 @@ pub fn room_to_prefetch(segment_bytes: Option<u64>) -> bool {
         need_bytes: segment_bytes.unwrap_or(HLS_PREFETCH.need_bytes),
         ..HLS_PREFETCH
     };
+    keep_swap_sampled();
     let hold = hold_reason(task);
     let was_held = HELD.swap(hold.is_some(), Ordering::Relaxed);
     match (&hold, was_held) {
@@ -375,6 +378,47 @@ pub fn room_to_prefetch(segment_bytes: Option<u64>) -> bool {
         _ => {}
     }
     hold.is_none()
+}
+
+/// Keeps swap read every [`SWAP_SAMPLE_EVERY`] while a film is being watched, on the tokio
+/// runtime and off the playback path. HLS segments are asked for every 6 s or so: readings
+/// taken only on that path are more than [`SWAP_SAMPLE_MAX_AGE`] apart, so the rate stays
+/// unknown and a machine that swaps all along never stops preparing ahead (CAR-373).
+fn keep_swap_sampled() {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    runtime.spawn(async {
+        sample_swap_while(
+            || {
+                if let Some(pages) = read_swap_pages() {
+                    let _ = record_swap(Instant::now(), pages);
+                }
+            },
+            playback_active,
+            SWAP_SAMPLE_EVERY,
+        )
+        .await;
+        RUNNING.store(false, Ordering::Release);
+    });
+}
+
+/// Calls `sample` now and every `every` after that, as long as `keep_going` says so.
+async fn sample_swap_while(sample: impl Fn(), keep_going: impl Fn() -> bool, every: Duration) {
+    loop {
+        sample();
+        tokio::time::sleep(every).await;
+        if !keep_going() {
+            break;
+        }
+    }
 }
 
 /// Whether background work should go one piece at a time: a film is being watched, or
@@ -541,6 +585,27 @@ mod tests {
         );
         // A minute later: too diluted to trust.
         assert_eq!(record_swap(t0 + Duration::from_secs(62), 3_000), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn swap_is_sampled_every_two_seconds_while_a_film_plays() {
+        let samples = std::sync::atomic::AtomicU32::new(0);
+        let playing_for = Duration::from_secs(9);
+        let started = tokio::time::Instant::now();
+        sample_swap_while(
+            || {
+                samples.fetch_add(1, Ordering::Relaxed);
+            },
+            || started.elapsed() < playing_for,
+            SWAP_SAMPLE_EVERY,
+        )
+        .await;
+        // At 0, 2, 4, 6 and 8 s; the check at 10 s stops it.
+        assert_eq!(samples.load(Ordering::Relaxed), 5);
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        // Each reading is close enough to the last for a rate to be measured.
+        assert!(SWAP_SAMPLE_EVERY <= SWAP_SAMPLE_MAX_AGE);
+        assert!(SWAP_SAMPLE_EVERY >= SWAP_SAMPLE_MIN_SPAN);
     }
 
     #[test]

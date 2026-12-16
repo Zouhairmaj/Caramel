@@ -313,9 +313,11 @@ mod tests {
         const BLOCKS: usize = 16 * 1024;
         const BLOCK: usize = 4 * 1024;
         super::tune_jemalloc(1000).expect("jemalloc answers");
-        let (freed_tx, freed_rx) = std::sync::mpsc::channel::<()>();
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        // The thread stays alive but idle while we measure, as a scan's threads do.
+        let (step_tx, step_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        // The thread stays alive but idle while we measure, as a scan's threads do. It waits
+        // at each step, so « held » is read while the blocks are surely still in use: read
+        // after the free, the purge could already have handed them back (CAR-373).
         let worker = std::thread::spawn(move || {
             #[expect(unsafe_code, reason = "jemalloc's malloc and free, called directly")]
             // SAFETY: each block of BLOCK bytes is checked, written within its bounds and
@@ -329,24 +331,28 @@ mod tests {
                         block
                     })
                     .collect();
+                step_tx.send(()).expect("the test waits");
+                go_rx.recv().expect("the test answers");
                 for block in blocks {
                     tikv_jemalloc_sys::free(block.cast());
                 }
             }
-            freed_tx.send(()).expect("the test waits");
-            done_rx.recv().expect("the test answers");
+            step_tx.send(()).expect("the test waits");
+            go_rx.recv().expect("the test answers");
         });
-        freed_rx.recv().expect("the thread frees");
+        step_rx.recv().expect("the thread allocates");
         let held = super::process_memory_bytes().expect("macOS answers");
+        go_tx.send(()).expect("the thread waits");
+        step_rx.recv().expect("the thread frees");
         // Delay of 1 s, purge once per second: everything is back well within 3 s.
         std::thread::sleep(std::time::Duration::from_secs(3));
         let after = super::process_memory_bytes().expect("macOS answers");
-        done_tx.send(()).expect("the thread waits");
+        go_tx.send(()).expect("the thread waits");
         worker.join().expect("the thread ends");
         let total = (BLOCKS * BLOCK) as u64;
         assert!(
             held.saturating_sub(after) >= total / 2,
-            "held {held} B after the free, still {after} B 3 s later"
+            "held {held} B before the free, still {after} B 3 s later"
         );
     }
 
