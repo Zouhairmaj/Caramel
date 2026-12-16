@@ -2,6 +2,7 @@ import type { EmbeddedFont, PgsCue } from '@/lib/subtitleRender';
 import { pickDiscoverItems } from '@/lib/discover';
 import { pickPreviewHeroItems } from '@/lib/heroSelection';
 import type {
+  ActiveStreams,
   Collection,
   HeroItem,
   CreateLibraryPayload,
@@ -11,6 +12,7 @@ import type {
   MediaItem,
   MediaType,
   MetadataSettings,
+  PlaybackPreferences,
   OnboardingPayload,
   PosterWall,
   QuickConnectDevice,
@@ -18,8 +20,15 @@ import type {
   ServerStatus,
   SessionUser,
   SkipSegment,
+  StreamGraph,
+  StreamHeartbeat,
+  StreamLogs,
   SubtitleCue,
+  Trailer,
   UpdateSettings,
+  HardwareInfo,
+  ListCacheSettings,
+  NetworkAddresses,
   VideoCount,
 } from './types';
 
@@ -34,10 +43,14 @@ const STORAGE_KEY_STATUS = 'caramel.preview.status.v1';
 const STORAGE_KEY_PROGRESS = 'caramel.preview.progress.v1';
 const STORAGE_KEY_TMDB = 'caramel.settings.tmdb_key.v1';
 
-class ApiUnavailableError extends Error {
-  constructor(message: string) {
+export class ApiUnavailableError extends Error {
+  /** The HTTP status that made the API look missing (404, 502…), when there was a response. */
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
     super(message);
     this.name = 'ApiUnavailableError';
+    this.status = status;
   }
 }
 
@@ -152,7 +165,7 @@ async function fetchJson<T>(
       response.status === 503 ||
       response.status === 504
     ) {
-      throw new ApiUnavailableError(`API unavailable (${response.status})`);
+      throw new ApiUnavailableError(`API unavailable (${response.status})`, response.status);
     }
 
     if (!response.ok) {
@@ -654,6 +667,16 @@ export const caramelApi = {
     }
   },
 
+  /** The title's trailer; `null` when it has none or when the server is offline. */
+  async getMediaTrailer(mediaId: string): Promise<Trailer | null> {
+    try {
+      return await fetchJson<Trailer | null>(`/media/${encodeURIComponent(mediaId)}/trailer`);
+    } catch (err) {
+      if (isUnavailableError(err)) return null;
+      throw err;
+    }
+  },
+
   /** "Skip Intro" / "Skip Credits" times; empty when unknown or when the server is offline. */
   async getMediaSegments(mediaId: string): Promise<SkipSegment[]> {
     try {
@@ -855,11 +878,50 @@ export const caramelApi = {
     }
   },
 
+  /** Saves some of the signed-in account's playback preferences (CAR-313). */
+  async updatePlaybackPreferences(prefs: Partial<PlaybackPreferences>): Promise<SessionUser> {
+    return await fetchJson<SessionUser>('/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(prefs),
+    });
+  },
+
   async setOnlineSkipTimes(enabled: boolean): Promise<MetadataSettings> {
     return await fetchJson<MetadataSettings>('/settings/metadata', {
       method: 'PUT',
       body: JSON.stringify({ onlineSkipTimes: enabled }),
     });
+  },
+
+  async getNetworkAddresses(): Promise<NetworkAddresses> {
+    return await fetchJson<NetworkAddresses>('/settings/network');
+  },
+
+  async getHardware(): Promise<HardwareInfo> {
+    return await fetchJson<HardwareInfo>('/settings/hardware');
+  },
+
+  async setVideoChipEnabled(enabled: boolean): Promise<HardwareInfo> {
+    return await fetchJson<HardwareInfo>('/settings/hardware', {
+      method: 'PUT',
+      body: JSON.stringify({ videoChipEnabled: enabled }),
+    });
+  },
+
+  async getListCache(): Promise<ListCacheSettings> {
+    return await fetchJson<ListCacheSettings>('/settings/list-cache');
+  },
+
+  /** `null`: back to Auto. */
+  async setListCacheLimit(limitMb: number | null): Promise<ListCacheSettings> {
+    return await fetchJson<ListCacheSettings>('/settings/list-cache', {
+      method: 'PUT',
+      body: JSON.stringify({ limitMb }),
+    });
+  },
+
+  async clearListCache(): Promise<ListCacheSettings> {
+    return await fetchJson<ListCacheSettings>('/settings/list-cache/clear', { method: 'POST' });
   },
 
   async getUpdateSettings(): Promise<UpdateSettings> {
@@ -909,6 +971,54 @@ export const caramelApi = {
         // Ignore storage errors in private browsing.
       }
       return { tmdbConfigured: trimmed.length > 0 };
+    }
+  },
+
+  /** Films being watched right now (admin only, `CAR-114`). */
+  async listStreams(): Promise<ActiveStreams> {
+    return fetchJson<ActiveStreams>('/streams');
+  },
+
+  async streamLogs(id: string): Promise<StreamLogs> {
+    return fetchJson<StreamLogs>(`/streams/${encodeURIComponent(id)}/logs`);
+  },
+
+  async streamGraph(id: string): Promise<StreamGraph> {
+    return fetchJson<StreamGraph>(`/streams/${encodeURIComponent(id)}/graph`);
+  },
+
+  /** Stops a stream for 10 minutes; the message shows in the Caramel web player. */
+  async stopStream(id: string, message: string): Promise<void> {
+    await fetchJson<void>(`/streams/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+      body: JSON.stringify({ message: message.trim() || null }),
+    });
+  },
+
+  async setStreamsPerAccount(streamsPerAccount: number): Promise<void> {
+    await fetchJson<void>('/settings/streams', {
+      method: 'PUT',
+      body: JSON.stringify({ streamsPerAccount }),
+    });
+  },
+
+  /**
+   * The web player says where it is. Resolves to the admin's message when the stream
+   * was stopped (`403 stream_stopped`), else `null`.
+   */
+  async sendHeartbeat(beat: StreamHeartbeat): Promise<string | null> {
+    try {
+      await fetchJson<void>('/streams/heartbeat', {
+        method: 'POST',
+        body: JSON.stringify(beat),
+      });
+      return null;
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 403) {
+        return apiErrorMessage(err, "The server's owner stopped this stream.");
+      }
+      // Offline preview, older server or a network hiccup: nothing to say.
+      return null;
     }
   },
 };

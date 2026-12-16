@@ -1,5 +1,5 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
-import { AltHero, AlsoCompared, CompareTable, Fit, Steps, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
+import { AltHero, AlsoCompared, CompareTable, CompetitorBench, Fit, Steps, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
 import { FaqSection, FinalCall, Players } from "../components/Sections";
 import { COMPARED_ON, COMPETITORS, type Competitor } from "../lib/alternatives";
 import { seo } from "../lib/seo";
@@ -54,9 +54,10 @@ function ComparisonPage() {
   return (
       <main id="main">
         <AltHero crumb={c.name} pill={`Caramel vs ${c.name}`} h1={c.h1}>
-          {c.intro} <strong className="font-bold text-ink">Under 30 MB of RAM at rest.</strong>
+          {c.intro} <strong className="font-bold text-ink">Under 50 MB of RAM at rest.</strong>
         </AltHero>
         <Fit c={c} />
+        <CompetitorBench c={c} />
         {c.showPlayers && <Players />}
         <CompareTable c={c} />
         <Steps

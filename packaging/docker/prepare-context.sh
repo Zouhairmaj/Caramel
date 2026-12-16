@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Prepares the Docker build context of packaging/docker/Dockerfile (CAR-174).
 # Usage: prepare-context.sh <context-dir> <amd64-binary> <arm64-binary>
+# The amd64 binary is the glibc build (it runs on the image's Debian and loads the video chip
+# libraries, CAR-295), the arm64 one the static musl build.
 # Either binary may be "-" to build an image for one architecture only.
 set -euo pipefail
 

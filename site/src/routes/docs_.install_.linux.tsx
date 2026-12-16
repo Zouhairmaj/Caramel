@@ -20,12 +20,13 @@ import {
 import { docPage } from "../lib/docs";
 import { LINUX_INSTALL, LINUX_INSTALL_PHONE, UNIX_INSTALL, UNIX_INSTALL_PHONE } from "../lib/install-commands";
 import { seo } from "../lib/seo";
-import { GITHUB_URL } from "../lib/site";
+import { GITHUB_URL, ISSUES_URL } from "../lib/site";
 
 // Checked against site/src/install.sh (install_linux, write_unit) and its CI test
 // packaging/linux/test-install.sh (CAR-176). Linux downloads are in the betas since
 // v0.4.0-beta.5, not in a stable release yet: without --beta the installer says so and takes
-// the newest beta (CAR-256).
+// the newest beta (CAR-256). The x86_64 download is linked to glibc 2.28+ and loads the video
+// chip drivers at run time; arm64 is static (CAR-295, .github/workflows/build-spk.yml).
 
 const PATH = "/docs/install/linux";
 const page = docPage(PATH);
@@ -55,6 +56,7 @@ const toc = [
   { id: "install", label: "Install" },
   { id: "without-sudo", label: "Without sudo" },
   { id: "service", label: "The service" },
+  { id: "video-chip", label: "Video chip" },
   { id: "updates", label: "Updates" },
   { id: "uninstall", label: "Uninstall" },
 ];
@@ -64,7 +66,9 @@ function LinuxPage() {
     <DocsLayout path={PATH} toc={toc}>
       <H1>Install Caramel on Linux</H1>
       <Lead>
-        On 64-bit Intel and AMD (x86_64) or ARM (arm64) machines with systemd. Caramel is one static program: nothing else to install.
+        On 64-bit Intel and AMD (x86_64) or ARM (arm64) machines with systemd. Caramel is one program: nothing else to install. On
+        x86_64 it needs glibc 2.28 or newer, which Debian 10, Ubuntu 18.10, RHEL 8 and everything after them have; on Alpine, use the{" "}
+        <DocLink to="/docs/install/docker">Docker image</DocLink>.
       </Lead>
       <Callout title="Beta" warn>
         Linux builds are in the betas since 0.4.0-beta.5 and not in a stable release yet. Until one is, the install line says so and
@@ -128,6 +132,42 @@ function LinuxPage() {
       />
       <P>
         For the user service (installed without sudo), use <Code>systemctl --user</Code> and <Code>journalctl --user -u caramel</Code>.
+      </P>
+
+      <H2 id="video-chip">Video chip (experimental)</H2>
+      <Callout title="Not tested on a real chip yet" warn>
+        Converting video with an Intel, AMD or NVIDIA chip is new in 0.5.0-beta.5, on x86_64 only. It could not be tried on a real chip
+        before release, so it stays off until you turn it on. When no chip answers, Caramel converts with the processor as before.
+      </Callout>
+      <P>
+        Caramel only converts a video when the player cannot read it (see <DocLink to="/docs/formats">Formats</DocLink>). It uses the
+        drivers your system already has: the NVIDIA driver for an NVIDIA card (NVENC), or VA-API for Intel and AMD (the{" "}
+        <Code>intel-media-va-driver</Code> or <Code>mesa-va-drivers</Code> package on Debian and Ubuntu). First ask Caramel what it
+        finds:
+      </P>
+      <CodeBlock label="Check what Caramel found" lines={["caramel --video-chip"]} />
+      <P>
+        Then turn on <B>Convert video with the chip</B> in <B>Settings › Playback › This server</B>. It applies from the next
+        conversion, no restart needed, and the card says which chip Caramel found or why it found none. Or set it for the service
+        (the variable wins, and Settings then shows the switch locked):
+      </P>
+      <CodeBlock
+        label="Turn the video chip on, without Settings"
+        lines={[
+          "sudo systemctl edit caramel",
+          "# in the editor, add these two lines, then save:",
+          "#   [Service]",
+          "#   Environment=CARAMEL_TRANSCODE_HW=1",
+          "sudo systemctl restart caramel",
+        ]}
+      />
+      <P>
+        For the user service (installed without sudo), the same with <Code>systemctl --user</Code> and no <Code>sudo</Code>.
+      </P>
+      <P>
+        The user Caramel runs as must be allowed to open the chip (on most systems: be in the <Code>render</Code> or{" "}
+        <Code>video</Code> group). If it works for you, or does not, please <ExtLink href={ISSUES_URL}>tell us on GitHub</ExtLink> with
+        the output of <Code>caramel --video-chip</Code>.
       </P>
 
       <H2 id="updates">Updates</H2>

@@ -90,6 +90,12 @@ impl AdminAccountDto {
 pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,
+    /// Always `true`: the server sends no telemetry (no crash report, no data about the
+    /// user or the library). It is not « no outgoing request »: the server may contact TMDB
+    /// (a lookup sends the TMDB ID when it is known, otherwise a search sends the film or
+    /// series title, plus its year when known) and TheIntroDB, and the Mac/Windows app asks
+    /// caramel.video for new versions, which the site counts anonymously (CAR-282). The name is kept so that scripts and apps
+    /// reading it keep working (CAR-288); Settings › About lists what is contacted.
     pub zero_telemetry: bool,
     pub direct_play: bool,
 }
@@ -102,6 +108,7 @@ pub struct ServerStatusDto {
     pub direct_play: bool,
     #[serde(rename = "directPlayReady")]
     pub direct_play_ready: bool,
+    /// Same meaning as [`HealthResponse::zero_telemetry`].
     pub zero_telemetry: bool,
     #[serde(rename = "telemetryEnabled")]
     pub telemetry_enabled: bool,
@@ -283,7 +290,7 @@ pub struct CastMemberDto {
     pub is_director_or_creator: bool,
     pub initials: String,
     pub tone: &'static str,
-    /// Cached photo URL (`/api/v1/artwork/person_….webp`), fetched from TMDB on first view.
+    /// Cached photo URL (`/api/v1/artwork/person_….jpg`), fetched from TMDB on first view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub photo_url: Option<String>,
 }
@@ -388,6 +395,9 @@ pub struct MediaDetailDto {
     pub watch_progress: Option<WatchProgress>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub episodes: Vec<EpisodeDto>,
+    /// Original language (ISO 639-1) of a movie or series, when known (`CAR-313`).
+    #[serde(rename = "originalLanguage", skip_serializing_if = "Option::is_none")]
+    pub original_language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -691,15 +701,17 @@ pub fn build_media_summary_with_options(
 
     // Matroska always goes through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3 /
     // DTS / TrueHD sound needs the HLS remux (with Opus conversion) in browsers that can't decode
-    // it: the web player picks HLS for those only.
+    // it, and that a browser only plays its first audio track: another track needs the HLS
+    // remux, which plays the track the player names. The web player picks HLS for those only.
     let is_mkv = primary_file.is_some_and(crate::playback::is_hls_container);
     let mp4_needs_hls_audio = primary_file.is_some_and(crate::playback::is_mp4_container)
         && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
-        && audio_track.is_some_and(|t| {
-            crate::playback::is_dolby_audio_codec(&t.codec)
-                || crate::playback::is_dts_audio_codec(&t.codec)
-                || crate::playback::is_truehd_audio_codec(&t.codec)
-        });
+        && (audio_tracks_iter().count() > 1
+            || audio_track.is_some_and(|t| {
+                crate::playback::is_dolby_audio_codec(&t.codec)
+                    || crate::playback::is_dts_audio_codec(&t.codec)
+                    || crate::playback::is_truehd_audio_codec(&t.codec)
+            }));
     let hls_url =
         (is_mkv || mp4_needs_hls_audio).then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
     // The streamer transcodes the default decodable video track of a Matroska, WebM or MP4 file
@@ -717,15 +729,10 @@ pub fn build_media_summary_with_options(
             caramel_streamer::remux::video_transcode::max_source_height(),
         )
     });
-    let transcode_url = (transcode_track.is_some()
-        && transcode_refusal.is_none()
-        && primary_file.is_some_and(|f| {
-            let mkv = crate::playback::is_hls_container(f)
-                || f.container.trim().eq_ignore_ascii_case("webm");
-            let mpeg2 =
-                transcode_track.is_some_and(|t| !crate::playback::is_hls_video_codec(&t.codec));
-            mkv || (crate::playback::is_mp4_container(f) && !mpeg2)
-        }))
+    let transcode_url = (transcode_refusal.is_none()
+        && primary_file
+            .zip(transcode_track)
+            .is_some_and(|(f, t)| crate::playback::transcode_container_supports(f, t)))
     .then(|| format!("/api/v1/hls/{}/master.m3u8?video=h264", item.id));
     let poster_url = item
         .poster_path
@@ -766,7 +773,12 @@ pub fn build_media_summary_with_options(
         poster_url,
         backdrop_url,
         logo_url,
-        stream_url: format!("/api/v1/stream/{}", item.id),
+        // The version the player gets, by its file id: Direct Play then reads it in one query
+        // at the start and at each seek (`CAR-309`). The item id still works (older links).
+        stream_url: format!(
+            "/api/v1/stream/{}",
+            primary_file.map_or(item.id, |file| file.id)
+        ),
         hls_url,
         transcode_url,
         transcode_refusal,
@@ -1099,6 +1111,16 @@ mod tests {
         ];
         let summary = build_media_summary(&item, &[aac], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_none());
+
+        // Two AAC tracks: the browser plays only the first one, HLS plays the other.
+        let two = file(&item, "/m/two.mp4");
+        let tracks = vec![
+            track(&two, TrackKind::Video, "h264", true),
+            track(&two, TrackKind::Audio, "aac", true),
+            track(&two, TrackKind::Audio, "aac", false),
+        ];
+        let summary = build_media_summary(&item, &[two], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_some(), "a second audio track needs HLS");
     }
 
     #[test]

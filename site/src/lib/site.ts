@@ -1,6 +1,7 @@
 // Content and settings of caramel.video (CAR-213). Texts come from the Kite page
 // « Site simple — caramel.video », checked against README.md and docs/FEATURES.md.
-// No made-up numbers: < 30 MB of RAM at rest and 14 MB were measured on a DS223j.
+// No made-up numbers: the RAM figure is the < 50 MB budget at rest (CLAUDE.md §4, checked in CI;
+// a DS223j measured under 30 MB on 9/12, before jemalloc; not measured again since), and 14 MB was measured on a DS223j.
 
 export const SITE_URL = "https://caramel.video";
 export const SITE_NAME = "Caramel";
@@ -80,7 +81,7 @@ export const FEATURES: { title: string; text: string }[] = [
   },
   {
     title: "Plays almost anything",
-    text: "AV1 and VP9 films play as they are. When a browser can't read the video, such as DVD MPEG-2 or 10-bit H.264, Caramel converts it on the fly.",
+    text: "AV1 and VP9 films play as they are. When a browser or a Jellyfin app can't read the video, such as DVD MPEG-2 or 10-bit H.264, Caramel converts it on the fly.",
   },
   {
     title: "Skip Intro",
@@ -164,7 +165,7 @@ export const FAQ: { question: string; answer: string }[] = [
   {
     question: "Does Caramel transcode video?",
     answer:
-      "Only when it has to. When a browser can't read the video, Caramel converts it to H.264 in software, up to 720p. There is no hardware transcoding yet.",
+      "Only when it has to. When a browser or a Jellyfin app can't read the video, Caramel converts it to H.264: up to 720p on a PC and 480p on an ARM NAS, in software. On a Mac the video chip encodes, and films up to 1080p stay in 1080p. On Linux, an NVIDIA, Intel or AMD chip (in Docker, NVIDIA or Intel) can do the same as an experiment you turn on.",
   },
   {
     question: "Can I watch away from home?",

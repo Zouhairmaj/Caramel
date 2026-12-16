@@ -529,6 +529,28 @@ pub fn local_url(listen_addr: SocketAddr, lan: Option<IpAddr>) -> Option<String>
     })
 }
 
+/// Address shown as « On This Network » (CAR-360): `http://caramel.local` (or the name
+/// Caramel took after a conflict) while Caramel announces it, without the port when Caramel
+/// also answers on port 80; else the IP address, as [`local_url`] gives it.
+#[must_use]
+pub fn home_url(listen_addr: SocketAddr, lan: Option<IpAddr>) -> Option<String> {
+    let home_ip = if listen_addr.ip().is_unspecified() {
+        lan
+    } else {
+        Some(listen_addr.ip())
+    };
+    if lan.is_some()
+        && let Some(name) = crate::mdns::local_name_for(home_ip)
+    {
+        return Some(crate::mdns::name_url(
+            &name,
+            listen_addr.port(),
+            crate::port80::is_listening(),
+        ));
+    }
+    local_url(listen_addr, lan)
+}
+
 /// Libraries whose root folder does not exist any more.
 #[must_use]
 pub fn missing_folders<'a, I>(libraries: I) -> Vec<MissingFolder>

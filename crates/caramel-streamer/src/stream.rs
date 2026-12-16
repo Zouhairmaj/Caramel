@@ -1,15 +1,15 @@
 //! Zero-copy constant-memory HTTP Range Direct Play streaming engine.
 
-use std::io::{ErrorKind, SeekFrom};
-use std::path::Path;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::CaramelResult;
+use caramel_core::{CaramelError, CaramelResult, TrackedReader};
 use futures_core::Stream;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -22,6 +22,7 @@ use crate::headers::{
 };
 use crate::path::resolve_safe_media_path;
 use crate::range::parse_byte_range;
+use crate::remux::{DvDirectPlan, DvDirectReader};
 
 /// Fixed chunk buffer size (64 KiB) for small Range / probe requests.
 pub const STREAM_CHUNK_SIZE: usize = 64 * 1024;
@@ -150,6 +151,17 @@ impl<S: Stream + Unpin> Stream for NotePlayback<S> {
     }
 }
 
+/// How the bytes of a Direct Play response are produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DirectPlayBytes {
+    /// The file exactly as it is on disk.
+    #[default]
+    AsOnDisk,
+    /// A Dolby Vision Profile 7 Matroska file served as Profile 8.1, at the same size
+    /// (`CAR-36`, [`DvDirectReader`]). A file that turns out not to need it is sent as it is.
+    DolbyVisionP7To81,
+}
+
 /// Resolves `path` safely inside `library_root` and streams the media file with
 /// full HTTP Range, ETag, `If-None-Match`, `If-Range`, and `HEAD` support.
 pub async fn stream_media_file_in_library(
@@ -158,8 +170,183 @@ pub async fn stream_media_file_in_library(
     headers: &HeaderMap,
     is_head: bool,
 ) -> CaramelResult<Response> {
-    let safe_path = resolve_safe_media_path(library_root, path)?;
-    Ok(stream_media_file(&safe_path, headers, is_head).await)
+    stream_media_file_in_library_as(
+        library_root,
+        path,
+        headers,
+        is_head,
+        DirectPlayBytes::AsOnDisk,
+    )
+    .await
+}
+
+/// Like [`stream_media_file_in_library`], with the bytes produced as `bytes` says.
+pub async fn stream_media_file_in_library_as(
+    library_root: &Path,
+    path: &Path,
+    headers: &HeaderMap,
+    is_head: bool,
+    bytes: DirectPlayBytes,
+) -> CaramelResult<Response> {
+    // `canonicalize` and `metadata` are blocking calls, made at every range request (start and
+    // each seek): on a NAS whose disk is waking up they can take long, so not on the async
+    // worker that serves the other requests (`CAR-309`).
+    let (root, candidate) = (library_root.to_path_buf(), path.to_path_buf());
+    let safe_path = tokio::task::spawn_blocking(move || resolve_safe_media_path(&root, &candidate))
+        .await
+        .map_err(|err| CaramelError::Internal(format!("path check task failed: {err}")))??;
+    Ok(stream_media_file_as(&safe_path, headers, is_head, bytes).await)
+}
+
+/// The `ETag` of the converted bytes: not the one of the file, so that no cache or `If-Range`
+/// ever mixes bytes of the two versions.
+fn converted_etag(etag: &str) -> String {
+    match etag.strip_suffix('"') {
+        Some(open) => format!("{open}-dv81\""),
+        None => format!("{etag}-dv81"),
+    }
+}
+
+/// Plans of the Profile 7 files played lately: a player sends a new range request at each
+/// seek, and reading the header and `Cues` of an 80 GB file again each time would be wasted.
+const DV_PLAN_CACHE_SIZE: usize = 4;
+
+type PlanKey = (PathBuf, u64, Option<std::time::SystemTime>);
+type PlanCache = Mutex<Vec<(PlanKey, Option<Arc<DvDirectPlan>>)>>;
+
+fn dv_plan_cache() -> &'static PlanCache {
+    static CACHE: OnceLock<PlanCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// The plan of the file open as `file` (at `path`), read once per version of the file. `None`
+/// when the file has nothing to convert or cannot be read as Matroska: it is then sent as it
+/// is, and that answer is kept, since it holds for this version of the file. A read error is
+/// returned and not kept: the next request plans again, so one failed read never decides which
+/// bytes go out under the converted `ETag`.
+fn cached_dv_plan(
+    file: &std::fs::File,
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> std::io::Result<Option<Arc<DvDirectPlan>>> {
+    let key: PlanKey = (path.to_path_buf(), metadata.len(), metadata.modified().ok());
+    if let Ok(cache) = dv_plan_cache().lock()
+        && let Some((_, plan)) = cache.iter().find(|(k, _)| *k == key)
+    {
+        return Ok(plan.as_ref().map(Arc::clone));
+    }
+    let plan = match DvDirectPlan::from_file(file, metadata.len()) {
+        Ok(plan) => plan.map(Arc::new),
+        Err(CaramelError::Io(err)) => return Err(err),
+        Err(_) => None,
+    };
+    if let Ok(mut cache) = dv_plan_cache().lock() {
+        cache.retain(|(k, _)| k.0 != key.0);
+        if cache.len() >= DV_PLAN_CACHE_SIZE {
+            cache.remove(0);
+        }
+        cache.push((key, plan.as_ref().map(Arc::clone)));
+    }
+    Ok(plan)
+}
+
+/// Sends `remaining` bytes of `reader` as chunks of [`READAHEAD_CHUNK_SIZE`].
+fn pump<R: Read>(mut reader: R, mut remaining: u64, tx: &mpsc::Sender<std::io::Result<Bytes>>) {
+    while remaining > 0 {
+        let target = usize::try_from(remaining.min(READAHEAD_CHUNK_SIZE as u64))
+            .unwrap_or(READAHEAD_CHUNK_SIZE);
+        let mut buf = vec![0u8; target];
+        let mut filled = 0;
+        while filled < target {
+            match reader.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                Err(err) => {
+                    let _ = tx.blocking_send(Err(err));
+                    return;
+                }
+            }
+        }
+        if filled == 0 {
+            return;
+        }
+        buf.truncate(filled);
+        remaining = remaining.saturating_sub(filled as u64);
+        caramel_core::load_guard::note_playback();
+        if tx.blocking_send(Ok(Bytes::from(buf))).is_err() {
+            return;
+        }
+    }
+}
+
+/// The body of a Profile 7 file served as Profile 8.1: read and converted on a blocking
+/// thread, handed over through the same bounded channel as the read-ahead. `file` is the handle
+/// the response headers were computed from: a file replaced at the same path meanwhile is not
+/// read.
+fn build_dv_body(
+    mut file: std::fs::File,
+    plan: Option<Arc<DvDirectPlan>>,
+    start: u64,
+    remaining: u64,
+) -> Body {
+    caramel_core::load_guard::note_playback();
+    let slots = (configured_readahead_bytes() / READAHEAD_CHUNK_SIZE).max(2);
+    let (tx, rx) = mpsc::channel(slots);
+    tokio::task::spawn_blocking(move || match plan {
+        Some(plan) => {
+            // The plan was read from this handle, which is no longer at byte 0, where
+            // `TrackedReader` (no system call to know where it is) must start.
+            if let Err(err) = std::io::Seek::seek(&mut file, SeekFrom::Start(0)) {
+                let _ = tx.blocking_send(Err(err));
+                return;
+            }
+            let inner = TrackedReader::with_capacity(READAHEAD_CHUNK_SIZE, file);
+            let mut reader = DvDirectReader::new(inner, plan);
+            if let Err(err) = reader.seek(SeekFrom::Start(start)) {
+                let _ = tx.blocking_send(Err(err));
+                return;
+            }
+            pump(reader, remaining, &tx);
+        }
+        None => {
+            if let Err(err) = std::io::Seek::seek(&mut file, SeekFrom::Start(start)) {
+                let _ = tx.blocking_send(Err(err));
+                return;
+            }
+            pump(file, remaining, &tx);
+        }
+    });
+    Body::from_stream(ReadAheadStream { rx })
+}
+
+/// Where the body of a response comes from.
+enum BodySource {
+    /// `HEAD`: no body.
+    Empty,
+    /// The file as it is on disk.
+    Disk(File),
+    /// The file converted to Dolby Vision Profile 8.1 when `plan` says how.
+    Converted(std::fs::File, Option<Arc<DvDirectPlan>>),
+}
+
+impl BodySource {
+    async fn into_body(self, start: u64, remaining: u64) -> Result<Body, std::io::Error> {
+        match self {
+            Self::Empty => Ok(Body::empty()),
+            Self::Disk(mut file) => {
+                if start > 0 {
+                    file.seek(SeekFrom::Start(start)).await?;
+                }
+                Ok(build_stream_body(
+                    file,
+                    remaining,
+                    configured_readahead_bytes(),
+                ))
+            }
+            Self::Converted(file, plan) => Ok(build_dv_body(file, plan, start, remaining)),
+        }
+    }
 }
 
 /// Streams a local media file at `path` using a constant-memory 64 KiB chunked
@@ -172,7 +359,18 @@ pub async fn stream_media_file_in_library(
 /// - `416 Range Not Satisfiable` (invalid or out-of-bounds range)
 /// - `HEAD` requests (exact headers, empty body)
 pub async fn stream_media_file(path: &Path, headers: &HeaderMap, is_head: bool) -> Response {
-    let mut file = match File::open(path).await {
+    stream_media_file_as(path, headers, is_head, DirectPlayBytes::AsOnDisk).await
+}
+
+/// Like [`stream_media_file`], with the bytes produced as `bytes` says. The converted bytes
+/// keep the size of the file, so ranges, `Content-Length` and `HEAD` are the same.
+pub async fn stream_media_file_as(
+    path: &Path,
+    headers: &HeaderMap,
+    is_head: bool,
+    bytes: DirectPlayBytes,
+) -> Response {
+    let file = match File::open(path).await {
         Ok(file) => file,
         Err(err) => return map_io_error_response(&err),
     };
@@ -188,11 +386,37 @@ pub async fn stream_media_file(path: &Path, headers: &HeaderMap, is_head: bool) 
 
     let file_size = metadata.len();
     let content_type = content_type_for_path(path);
-    let etag = compute_etag(&metadata);
+    let converts = bytes == DirectPlayBytes::DolbyVisionP7To81;
+    let etag = if converts {
+        converted_etag(&compute_etag(&metadata))
+    } else {
+        compute_etag(&metadata)
+    };
 
     if if_none_match_matches(headers, &etag) {
         return build_not_modified_response(&etag);
     }
+
+    // The plan and the body read the handle the headers above came from.
+    let source = if is_head {
+        BodySource::Empty
+    } else if converts {
+        let std_file = file.into_std().await;
+        let owned = path.to_path_buf();
+        let meta = metadata.clone();
+        let planned = tokio::task::spawn_blocking(move || {
+            let plan = cached_dv_plan(&std_file, &owned, &meta);
+            (std_file, plan)
+        })
+        .await;
+        match planned {
+            Ok((std_file, Ok(plan))) => BodySource::Converted(std_file, plan),
+            Ok((_, Err(err))) => return map_io_error_response(&err),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else {
+        BodySource::Disk(file)
+    };
 
     if let Some(range_header) = headers.get(header::RANGE)
         && if_range_allows_range(headers, &etag)
@@ -207,15 +431,9 @@ pub async fn stream_media_file(path: &Path, headers: &HeaderMap, is_head: bool) 
         };
 
         let content_length = byte_range.len();
-        let body = if is_head {
-            Body::empty()
-        } else {
-            if byte_range.start > 0
-                && let Err(err) = file.seek(SeekFrom::Start(byte_range.start)).await
-            {
-                return map_io_error_response(&err);
-            }
-            build_stream_body(file, content_length, configured_readahead_bytes())
+        let body = match source.into_body(byte_range.start, content_length).await {
+            Ok(body) => body,
+            Err(err) => return map_io_error_response(&err),
         };
 
         return build_partial_content_response(
@@ -227,10 +445,13 @@ pub async fn stream_media_file(path: &Path, headers: &HeaderMap, is_head: bool) 
         );
     }
 
-    let body = if is_head || file_size == 0 {
+    let body = if file_size == 0 {
         Body::empty()
     } else {
-        build_stream_body(file, file_size, configured_readahead_bytes())
+        match source.into_body(0, file_size).await {
+            Ok(body) => body,
+            Err(err) => return map_io_error_response(&err),
+        }
     };
 
     build_full_content_response(body, content_type, &etag, file_size)

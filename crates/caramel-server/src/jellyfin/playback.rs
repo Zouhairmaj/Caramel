@@ -1,11 +1,16 @@
 //! Jellyfin playback: `PlaybackInfo`, Direct Play streams and progress reporting.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, WatchProgress};
+use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, User, WatchProgress};
+use caramel_db::MediaPlaybackTarget;
 use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::hls::{
     MIME_HLS_PLAYLIST, serve_hls_init_session, serve_hls_segment_session,
@@ -18,16 +23,19 @@ use super::auth::{JellyfinSession, JellyfinUser, extract_jellyfin_token, percent
 use super::dto::{MediaSourceDto, TICKS_PER_SECOND, UserItemDataDto, jf_id, order_files};
 use super::items::load_media;
 use super::parse_id;
+use super::video_profile::field as body_field;
 use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticket};
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_dts_audio_codec,
     is_hls_audio_codec, is_hls_container, is_mp4_container, is_truehd_audio_codec,
-    supports_night_mode_track,
+    supports_night_mode_track, transcode_container_supports, transcode_video_track,
+    video_transcode_refusal,
 };
 use crate::routes::hls::is_truthy_query;
-use crate::routes::stream::stream_impl;
+use crate::routes::stream::{resolve_playback_target, serve_playback_target};
 use crate::state::{AppState, DvHlsMode};
+use caramel_streamer::remux::video_transcode::max_source_height;
 
 /// Like Jellyfin, an item is marked played once a report is past 90 % of its duration.
 const PLAYED_PERCENT: i64 = 90;
@@ -42,13 +50,6 @@ fn query_value(uri: &Uri, name: &str) -> Option<String> {
         let (k, v) = pair.split_once('=')?;
         (k.eq_ignore_ascii_case(name) && !v.is_empty()).then(|| percent_decode(v))
     })
-}
-
-fn body_field<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
-    body.as_object()?
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v)
 }
 
 /// Formats (lowercase) the `DeviceProfile.SubtitleProfiles` of a `PlaybackInfo` body take
@@ -152,8 +153,16 @@ pub(crate) fn device_profile_rejects_dv_p7(body: &Value) -> bool {
     false
 }
 
+/// Query added to the HLS `TranscodingUrl` of a film whose video the app cannot decode: the
+/// fallback H.264 conversion (`CAR-173`, see `video_profile`).
+const VIDEO_H264_QUERY: &str = "&video=h264";
+
 /// Query added to the HLS `TranscodingUrl` of an HDR10+ film served as Dolby Vision 8.1.
 const HDR10PLUS_TO_DV_QUERY: &str = "&dv=hdr10plus";
+
+/// Query added to the HLS `TranscodingUrl` of a Dolby Vision film (P7 or P8.1) served as
+/// HDR10+ to a screen that reads HDR10+ but not Dolby Vision (`CAR-91`, Samsung TVs).
+const DV_TO_HDR10PLUS_QUERY: &str = "&dv=dv2hdr10plus";
 
 /// Query added to the HLS `TranscodingUrl` of a Dolby Vision film (P7 or P8.1) stripped to
 /// clean HDR10 for clients that support HDR10 but not Dolby Vision (`CAR-87`).
@@ -364,6 +373,44 @@ pub(crate) fn device_profile_wants_hdr10plus_as_dv(body: &Value) -> bool {
     wanted
 }
 
+/// Whether every HEVC `VideoRangeType` condition of the client's `DeviceProfile` lets `range`
+/// through (listed by `EqualsAny` / `Equals`, absent from `NotEquals`). `false` without any
+/// such condition: a client that says nothing is not assumed to read HDR10+.
+fn device_profile_accepts_range(conditions: &[(String, Vec<String>)], range: &str) -> bool {
+    !conditions.is_empty()
+        && conditions.iter().all(|(op, tokens)| {
+            let listed = tokens.iter().any(|t| t == range);
+            match op.as_str() {
+                "notequals" => !listed,
+                "equalsany" | "equals" => listed,
+                _ => true,
+            }
+        })
+}
+
+/// Whether the request comes from a Samsung TV (Tizen): its Jellyfin client (jellyfin-web)
+/// lists `DOVIWithHDR10` and the other Dolby Vision ranges although Tizen has no Dolby Vision,
+/// because the TV shows their HDR10 base layer (`browserDeviceProfile.js`, "Tizen TV does not
+/// support Dolby Vision at all"). Only the `User-Agent` tells it from an LG TV, which sends the
+/// same list.
+fn is_tizen_user_agent(user_agent: Option<&str>) -> bool {
+    user_agent.is_some_and(|ua| ua.to_ascii_lowercase().contains("tizen"))
+}
+
+/// Whether a Dolby Vision film with an HDR10 base layer should reach this client as HDR10+
+/// (`CAR-91`): its screen reads HDR10 and HDR10+ but not Dolby Vision. That is a Samsung TV
+/// (Tizen), or any client whose `DeviceProfile` accepts `HDR10Plus` and would otherwise get
+/// the plain HDR10 fallback ([`device_profile_wants_hdr10_fallback`]).
+pub(crate) fn device_profile_wants_dv_as_hdr10plus(body: &Value, user_agent: Option<&str>) -> bool {
+    let conditions = hevc_video_range_conditions(body);
+    if !device_profile_accepts_range(&conditions, "hdr10plus")
+        || !device_profile_accepts_range(&conditions, "hdr10")
+    {
+        return false;
+    }
+    is_tizen_user_agent(user_agent) || device_profile_wants_hdr10_fallback(body)
+}
+
 /// Whether the client's `DeviceProfile` explicitly declares HEVC `VideoRangeType` support for
 /// `HDR10` while rejecting/omitting all `DOVI*` ranges (`CAR-87`).
 ///
@@ -401,8 +448,9 @@ pub(crate) fn device_profile_wants_hdr10_fallback(body: &Value) -> bool {
     wanted
 }
 
-/// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item: Direct Play, or the
-/// HLS remux for a Dolby Vision Profile 7 file the client cannot decode.
+/// `GET|POST /Items/{id}/PlaybackInfo` — every version of the item: Direct Play, the HLS remux
+/// (Dolby Vision, DTS core, Night Mode…), or the H.264 conversion of a video the app cannot
+/// decode (`CAR-173`).
 pub async fn playback_info(
     State(state): State<AppState>,
     JellyfinSession {
@@ -411,6 +459,7 @@ pub async fn playback_info(
     }: JellyfinSession,
     AxumPath(id): AxumPath<String>,
     uri: Uri,
+    headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let item_id = parse_id(&id)?;
@@ -441,6 +490,10 @@ pub async fn playback_info(
     let rejects_dv_p7 = device_profile_rejects_dv_p7(&body);
     let wants_hdr10_fallback = device_profile_wants_hdr10_fallback(&body);
     let wants_hdr10plus_as_dv = device_profile_wants_hdr10plus_as_dv(&body);
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    let wants_dv_as_hdr10plus = device_profile_wants_dv_as_hdr10plus(&body, user_agent);
     let wants_dts_core = device_profile_wants_dts_core(&body);
     let prefers_aac_audio = device_profile_prefers_aac_over_opus(&body);
     let requested_audio_index: Option<i32> = query_value(&uri, "AudioStreamIndex")
@@ -562,18 +615,117 @@ pub async fn playback_info(
                     && t.dv_profile.is_none()
                     && matches!(t.codec.to_ascii_lowercase().as_str(), "hevc" | "h265")
             });
-            let strip_to_hdr10 = wants_hdr10_fallback && has_dv_hdr10_base;
-            let convert_p7 = !strip_to_hdr10 && rejects_dv_p7 && is_dv_p7;
+            // A video the app cannot decode, by its `DeviceProfile`, is converted to H.264
+            // (`CAR-173`), when this server can convert it; otherwise the file is sent as
+            // before. The conversion replaces the Dolby Vision handling below: its picture is
+            // SDR H.264.
+            let file_tracks = || tracks.iter().filter(|t| t.media_file_id == f.id);
+            let played_video = file_tracks()
+                .find(|t| t.kind == TrackKind::Video && t.is_default)
+                .or_else(|| file_tracks().find(|t| t.kind == TrackKind::Video));
+            let video_refusal = played_video
+                .and_then(|t| super::video_profile::video_refusal(&body, t, &f.container));
+            // The sound of the converted stream: the track the remux copies, else the DTS or
+            // TrueHD track the streamer converts when the film has nothing else
+            // (`opus_conversion_fallback_track`).
+            let converted_audio = remux_audio.or_else(|| {
+                let convertible = |t: &&caramel_core::MediaTrack| {
+                    t.kind == TrackKind::Audio
+                        && (is_dts_audio_codec(&t.codec) || is_truehd_audio_codec(&t.codec))
+                };
+                file_tracks()
+                    .find(|t| convertible(t) && t.is_default)
+                    .or_else(|| file_tracks().find(convertible))
+            });
+            // Only when the streamer converts the very track the app was refused (a file with
+            // several video tracks may make it pick another one), and when the stream can
+            // carry the sound: a converted film without sound is no better than a failure.
+            let kept_because = if converted_audio.is_none() && has_audio {
+                Some("no audio track can go through HLS")
+            } else {
+                match transcode_video_track(file_tracks(), is_mp4_container(f)) {
+                    None => Some("this video cannot be decoded by the server"),
+                    Some(t) if played_video.is_none_or(|p| p.id != t.id) => {
+                        Some("the conversion would use another video track")
+                    }
+                    Some(t) if !transcode_container_supports(f, t) => {
+                        Some("this video cannot be read from its container for conversion")
+                    }
+                    Some(t) => video_transcode_refusal(t, max_source_height()).or_else(|| {
+                        // The conversion only helps if the app decodes what comes out of it.
+                        let (width, height) = h264_output_size(t);
+                        super::video_profile::h264_output_refusal(&body, width, height)
+                            .map(|_| "the app cannot decode the H.264 conversion either")
+                    }),
+                }
+            };
+            let transcode_video = video_refusal.is_some() && kept_because.is_none();
+            if let Some(reason) = video_refusal {
+                tracing::info!(
+                    item = %jf_id(item.id),
+                    file = %jf_id(f.id),
+                    reason,
+                    converted = transcode_video,
+                    kept_because = kept_because.unwrap_or("-"),
+                    "jellyfin playback: the app cannot decode this video"
+                );
+            }
+            // A screen that reads HDR10+ gets the Dolby Vision brightness as HDR10+ (`CAR-91`)
+            // rather than the plain HDR10 base layer.
+            let dv_to_hdr10plus = wants_dv_as_hdr10plus && has_dv_hdr10_base;
+            let strip_to_hdr10 = !dv_to_hdr10plus && wants_hdr10_fallback && has_dv_hdr10_base;
+            let convert_p7 = !strip_to_hdr10 && !dv_to_hdr10plus && rejects_dv_p7 && is_dv_p7;
+            // Direct Play already rewrites a Profile 7 MKV to Profile 8.1 on the fly, at the
+            // same size (`CAR-36`, `routes::stream`). An app that takes that file plays it
+            // straight from the disk: no segments for the server to prepare, and the player
+            // keeps its own buffer ahead (`CAR-298`). Only when nothing else needs the remux.
+            let played_audio = requested_audio_index
+                .filter(|&idx| idx < NIGHT_MODE_STREAM_INDEX_OFFSET)
+                .or(dto.default_audio_stream_index)
+                .and_then(|idx| {
+                    file_tracks().find(|t| t.kind == TrackKind::Audio && t.stream_index == idx)
+                })
+                .or(primary_audio);
+            let p7_direct_play = convert_p7
+                && is_mkv
+                && video_refusal.is_none()
+                && night_mode_real_track.is_none()
+                && !extract_dts_core
+                && played_video.is_some_and(|v| {
+                    super::video_profile::dv81_direct_play_refusal(
+                        &body,
+                        v,
+                        &f.container,
+                        played_audio.map(|t| t.codec.as_str()),
+                    )
+                    .is_none()
+                });
+            let convert_p7 = convert_p7 && !p7_direct_play;
+            if p7_direct_play {
+                // What the app receives: Profile 8.1 on an HDR10 base layer.
+                for stream in &mut dto.media_streams {
+                    if stream.kind == "Video" && stream.dv_profile == Some(7) {
+                        stream.video_range_type = "DOVIWithHDR10";
+                        stream.dv_profile = Some(8);
+                    }
+                }
+            }
             let convert_hdr10plus = wants_hdr10plus_as_dv && is_hdr10plus;
-            let needs_dv_remux = (strip_to_hdr10 || convert_p7 || convert_hdr10plus)
+            let needs_dv_remux = !transcode_video
+                && (dv_to_hdr10plus || strip_to_hdr10 || convert_p7 || convert_hdr10plus)
                 && is_mkv
                 && (remux_audio.is_some() || !has_audio);
             let needs_dts_remux =
                 extract_dts_core && is_mkv && (remux_audio.is_some() || !has_audio);
             let needs_night_remux = night_mode_real_track.is_some() && is_remux_container;
-            if needs_dv_remux || needs_dts_remux || needs_night_remux {
+            let remux_audio = if transcode_video {
+                converted_audio
+            } else {
+                remux_audio
+            };
+            if transcode_video || needs_dv_remux || needs_dts_remux || needs_night_remux {
                 // Serve our zero-video-transcode pure-Rust CMAF/HLS remux (clean HDR10 RPU strip,
-                // DV P7 -> 8.1 + L5 sanitize, HDR10+ -> DV 8.1, DTS Core EXSS strip, and/or Night
+                // DV P7 -> 8.1 + L5 sanitize, HDR10+ -> DV 8.1, DV -> HDR10+, DTS Core EXSS strip, and/or Night
                 // Mode Opus 2.0 DSP) instead of raw Direct Play.
                 //
                 // Announced exactly as Jellyfin 10.11 announces an HLS stream
@@ -583,7 +735,9 @@ pub async fn playback_info(
                 // play that pair: it treats the stream as a file, fails to find the audio
                 // track it wants among the HLS tracks and restarts playback, forever.
                 let dv_query = if needs_dv_remux {
-                    if strip_to_hdr10 {
+                    if dv_to_hdr10plus {
+                        DV_TO_HDR10PLUS_QUERY
+                    } else if strip_to_hdr10 {
                         HDR10_FALLBACK_QUERY
                     } else if convert_hdr10plus {
                         HDR10PLUS_TO_DV_QUERY
@@ -612,11 +766,16 @@ pub async fn playback_info(
                 } else {
                     ""
                 };
+                let video_query = if transcode_video {
+                    VIDEO_H264_QUERY
+                } else {
+                    ""
+                };
                 dto.supports_direct_play = false;
                 dto.supports_direct_stream = false;
                 dto.supports_transcoding = true;
                 dto.transcoding_url = Some(format!(
-                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{dv_query}{dts_query}{night_query}{audio_codec_query}",
+                    "/Videos/{}/hls/master.m3u8?tag={stream_ticket}&MediaSourceId={}{video_query}{dv_query}{dts_query}{night_query}{audio_codec_query}",
                     jf_id(item.id),
                     jf_id(f.id),
                 ));
@@ -649,17 +808,80 @@ pub async fn playback_info(
     })))
 }
 
-/// Resolve the id handed to the Direct Play streamer: the requested version when it
-/// belongs to the item, otherwise the item itself (Caramel then picks its preferred file).
+/// The largest picture the fallback conversion can make of `track` (`?video=h264`), with the
+/// server's size budget (`routes::hls::video_transcode_target`): as tall as the source, at most
+/// the budget, and as wide as the budget's 16:9 box. The budget is the video chip's taller box
+/// (`CAR-171`) when the chip encodes and the source is 1080p or less. Caramel does not store the
+/// sample aspect ratio the encoder uses (a DVD's 720 pixels come out 1024 wide), so the width is
+/// the bound, not a guess: an app limited below it keeps the original file.
+fn h264_output_size(track: &caramel_core::MediaTrack) -> (u32, u32) {
+    let source_height = track.height.and_then(|h| u32::try_from(h).ok());
+    let target = crate::routes::hls::video_transcode_target();
+    // Only asked when the chip box applies: the first call opens a test session on the chip.
+    let hardware_box = target
+        .hardware_max_height
+        .filter(|_| {
+            source_height.is_none_or(|h| {
+                h <= caramel_streamer::remux::video_transcode::HARDWARE_FULL_SIZE_SOURCE
+            })
+        })
+        .filter(|_| caramel_streamer::remux::video_transcode::hardware_encoder_available());
+    output_bound(source_height, target.max_height, hardware_box)
+}
+
+/// [`h264_output_size`] once the encoder is known: `hardware_box` is the chip's box height when
+/// it encodes this source. An unknown source height takes the whole box.
+fn output_bound(
+    source_height: Option<u32>,
+    max_height: u32,
+    hardware_box: Option<u32>,
+) -> (u32, u32) {
+    let box_height = hardware_box.map_or(max_height, |h| h.max(max_height));
+    // Rounded up to even sizes, so the bound is never below what the encoder makes.
+    let even_up = |v: u32| v.div_ceil(2).max(1) * 2;
+    let height = even_up(source_height.unwrap_or(box_height).min(box_height));
+    let width = even_up(box_height.saturating_mul(16).div_ceil(9));
+    (width, height)
+}
+
+/// The version `MediaSourceId` names when it belongs to the item `item_id` (or is that id),
+/// read in one query with what Direct Play needs (`CAR-309`). `None` otherwise: Caramel then
+/// picks its preferred file for the item.
+async fn requested_version(
+    state: &AppState,
+    item_id: Uuid,
+    uri: &Uri,
+) -> ApiResult<Option<MediaPlaybackTarget>> {
+    if let Some(source) = query_value(uri, "MediaSourceId").and_then(|r| Uuid::parse_str(&r).ok())
+        && let Some(target) = state.db.get_playback_target(source).await?
+        && (target.file.media_item_id == item_id || target.file.id == item_id)
+    {
+        return Ok(Some(target));
+    }
+    Ok(None)
+}
+
+/// Resolve the id handed to the HLS remuxer: the requested version when it belongs to the
+/// item, otherwise the item itself (Caramel then picks its preferred file).
 async fn stream_target(state: &AppState, id: &str, uri: &Uri) -> ApiResult<Uuid> {
     let item_id = parse_id(id)?;
-    if let Some(source) = query_value(uri, "MediaSourceId").and_then(|r| Uuid::parse_str(&r).ok())
-        && let Some(file) = state.db.get_media_file(source).await?
-        && (file.media_item_id == item_id || file.id == item_id)
-    {
-        return Ok(file.id);
+    Ok(requested_version(state, item_id, uri)
+        .await?
+        .map_or(item_id, |target| target.file.id))
+}
+
+/// [`stream_target`] for Direct Play, with what serving the file needs: the requested version
+/// costs one query, which every range request (start, seek) pays.
+async fn direct_play_target(
+    state: &AppState,
+    id: &str,
+    uri: &Uri,
+) -> ApiResult<MediaPlaybackTarget> {
+    let item_id = parse_id(id)?;
+    match requested_version(state, item_id, uri).await? {
+        Some(target) => Ok(target),
+        None => resolve_playback_target(state, item_id).await,
     }
-    Ok(item_id)
 }
 
 async fn video_impl(
@@ -669,6 +891,7 @@ async fn video_impl(
     uri: &Uri,
     headers: &HeaderMap,
     is_head: bool,
+    viewer: &User,
 ) -> ApiResult<Response> {
     // `stream`, `stream.mkv`, `stream.mp4`… are all the same static file.
     if !file.starts_with("stream") {
@@ -676,8 +899,8 @@ async fn video_impl(
             "only static Direct Play streams are available",
         ));
     }
-    let target = stream_target(state, id, uri).await?;
-    stream_impl(state, target, headers, is_head).await
+    let target = direct_play_target(state, id, uri).await?;
+    serve_playback_target(target, headers, is_head, false, Some(viewer)).await
 }
 
 /// Authorize a `/Videos/{id}/stream` request (also its subtitles and HLS files) via a
@@ -690,16 +913,14 @@ async fn authorize_video_stream(
     id: &str,
     uri: &Uri,
     headers: &HeaderMap,
-) -> ApiResult<()> {
+) -> ApiResult<User> {
     if let Some(token) = extract_jellyfin_token(headers, uri.query()) {
-        resolve_session_user(state, &token).await?;
-        return Ok(());
+        return resolve_session_user(state, &token).await;
     }
 
     if let Some(tag) = query_value(uri, "tag") {
         let item_id = parse_id(id)?;
-        verify_stream_ticket(state, &tag, item_id).await?;
-        return Ok(());
+        return verify_stream_ticket(state, &tag, item_id).await;
     }
 
     // JellyCon (Kodi) sends only the `PlaySessionId` from `PlaybackInfo` (Jellyfin serves
@@ -710,8 +931,7 @@ async fn authorize_video_stream(
         && let Ok(requested) = parse_id(id)
         && let Some((item_id, ticket)) = state.play_sessions.ticket_for(session, requested)
     {
-        verify_stream_ticket(state, &ticket, item_id).await?;
-        return Ok(());
+        return verify_stream_ticket(state, &ticket, item_id).await;
     }
 
     Err(ApiError::unauthorized("authentication required"))
@@ -724,8 +944,8 @@ pub async fn video_stream(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    authorize_video_stream(&state, &id, &uri, &headers).await?;
-    video_impl(&state, &id, &file, &uri, &headers, false).await
+    let viewer = authorize_video_stream(&state, &id, &uri, &headers).await?;
+    video_impl(&state, &id, &file, &uri, &headers, false, &viewer).await
 }
 
 /// `HEAD /Videos/{id}/stream[.{container}]`
@@ -735,8 +955,8 @@ pub async fn video_stream_head(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    authorize_video_stream(&state, &id, &uri, &headers).await?;
-    video_impl(&state, &id, &file, &uri, &headers, true).await
+    let viewer = authorize_video_stream(&state, &id, &uri, &headers).await?;
+    video_impl(&state, &id, &file, &uri, &headers, true, &viewer).await
 }
 
 /// `GET|HEAD /Videos/{id}/hls/{file}` — pure-Rust CMAF/HLS remux (used for DV Profile 7 → 8.1
@@ -749,9 +969,9 @@ pub async fn video_hls(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let raw_query = carried_hls_query(&uri)?;
-    authorize_video_stream(&state, &id, &uri, &headers).await?;
+    let viewer = authorize_video_stream(&state, &id, &uri, &headers).await?;
     let target = stream_target(&state, &id, &uri).await?;
-    // `dv=p81|cm29|hdr10|hdr10plus`, `dv_fix_l5=1`, `dv_cm29=1`, `night=1`, and `audio_track=N`
+    // `dv=p81|cm29|hdr10|hdr10plus|dv2hdr10plus`, `dv_fix_l5=1`, `dv_cm29=1`, `night=1`, and `audio_track=N`
     // come from the `TranscodingUrl` of `PlaybackInfo` or an explicit request and are carried by
     // every playlist line below, so the whole playback stays in the same mode.
     let dv_param = query_value(&uri, "dv");
@@ -767,7 +987,7 @@ pub async fn video_hls(
     let audio_track = query_value(&uri, "audio_track").and_then(|s| s.parse::<u32>().ok());
     let video_transcode =
         query_value(&uri, "video").is_some_and(|v| v.eq_ignore_ascii_case("h264"));
-    let session = crate::routes::hls::resolve_or_open_session(
+    let (session, file_id) = crate::routes::hls::resolve_or_open_session_with_file(
         &state,
         target,
         audio_to_opus,
@@ -780,8 +1000,22 @@ pub async fn video_hls(
     )
     .await?;
     let suffix = raw_query.map(|q| format!("?{q}")).unwrap_or_default();
+    let note = crate::streams::StreamNote::Media {
+        user_id: viewer.id,
+        user_name: viewer.username.clone(),
+        item_id: None,
+        file_id,
+        kind: crate::streams::hls_request(
+            &session,
+            crate::streams::HlsOptionsNote {
+                dv: crate::streams::dv_label(dv_mode),
+                audio_track,
+            },
+            crate::routes::hls::parse_segment_index(&file).ok(),
+        ),
+    };
 
-    match file.as_str() {
+    let mut response = match file.as_str() {
         "master.m3u8" => {
             let playlist = session.build_master_playlist(&format!("media.m3u8{suffix}"));
             Ok(hls_playlist_response(playlist))
@@ -817,7 +1051,9 @@ pub async fn video_hls(
                 .await
                 .map_err(crate::routes::hls::map_hls_error)
         }
-    }
+    }?;
+    response.extensions_mut().insert(note);
+    Ok(response)
 }
 
 /// Longest query string an HLS request may carry. The media playlist repeats the query on
@@ -839,6 +1075,65 @@ fn carried_hls_query(uri: &Uri) -> ApiResult<Option<&str>> {
 #[cfg(test)]
 mod hls_query_tests {
     use super::*;
+
+    #[test]
+    fn the_h264_output_size_bounds_an_anamorphic_dvd() {
+        // A PAL DVD (720x576, SAR 64:45) comes out 1024x576 on a 720p budget and 854x480 on
+        // 480p (`video_transcode_e2e.rs`): the bound must never be smaller.
+        let dvd = caramel_core::MediaTrack {
+            id: Uuid::nil(),
+            media_file_id: Uuid::nil(),
+            stream_index: 0,
+            kind: TrackKind::Video,
+            codec: "mpeg2video".to_owned(),
+            language: None,
+            title: None,
+            is_default: true,
+            is_forced: false,
+            width: Some(720),
+            height: Some(576),
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+            atmos: false,
+            external_path: None,
+        };
+        let (width, height) = h264_output_size(&dvd);
+        let (real_width, real_height) = caramel_streamer::remux::video_transcode::output_size(
+            &caramel_streamer::remux::video_transcode::SourcePicture {
+                width: 720,
+                height: 576,
+                bit_depth: 8,
+                sar: (64, 45),
+                interlaced: true,
+            },
+            crate::routes::hls::video_transcode_target().max_height,
+        );
+        assert!(width >= real_width, "{width} < {real_width}");
+        assert_eq!(height, real_height);
+    }
+
+    #[test]
+    fn the_h264_output_bound_follows_the_video_chip_box() {
+        use caramel_streamer::remux::video_transcode::{SourcePicture, output_size};
+        let hevc_1080 = SourcePicture {
+            width: 1920,
+            height: 1080,
+            bit_depth: 10,
+            sar: (1, 1),
+            interlaced: false,
+        };
+        // The chip encodes a 1080p source in its 1080 box: the bound must cover it.
+        assert_eq!(output_bound(Some(1080), 720, Some(1080)), (1920, 1080));
+        assert_eq!(output_size(&hevc_1080, 1080), (1920, 1080));
+        // Software encoding keeps the 720p budget.
+        assert_eq!(output_bound(Some(1080), 720, None), (1280, 720));
+        assert_eq!(output_size(&hevc_1080, 720), (1280, 720));
+        // A box set below the budget never shrinks it, and an unknown height takes the box.
+        assert_eq!(output_bound(Some(1080), 720, Some(480)), (1280, 720));
+        assert_eq!(output_bound(None, 480, None), (854, 480));
+    }
 
     #[test]
     fn a_normal_query_is_carried_and_a_padded_one_is_refused() {
@@ -1036,8 +1331,8 @@ pub async fn download(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let target = stream_target(&state, &id, &uri).await?;
-    stream_impl(&state, target, &headers, false).await
+    let target = direct_play_target(&state, &id, &uri).await?;
+    serve_playback_target(target, &headers, false, true, None).await
 }
 
 /// `HEAD /Items/{id}/Download`
@@ -1048,8 +1343,8 @@ pub async fn download_head(
     uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let target = stream_target(&state, &id, &uri).await?;
-    stream_impl(&state, target, &headers, true).await
+    let target = direct_play_target(&state, &id, &uri).await?;
+    serve_playback_target(target, &headers, true, true, None).await
 }
 
 /// Duration of a playable item in seconds (catalog runtime, else file duration).
@@ -1249,18 +1544,82 @@ async fn remember_tracks(state: &AppState, user_id: Uuid, body: &Value) -> ApiRe
     crate::track_prefs::remember(state, user_id, &item, audio, subtitle).await
 }
 
+/// A `204 No Content` answer to a playback report, telling Settings › Active Streams where
+/// the player is (`CAR-114`).
+fn reported(user: &User, body: &Value, ended: bool) -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let item_id = body_field(body, "ItemId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    if let Some(item_id) = item_id {
+        let ticks = body_field(body, "PositionTicks")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a film position in ticks fits an f64"
+        )]
+        let position_secs = ticks.max(0) as f64 / 10_000_000.0;
+        response
+            .extensions_mut()
+            .insert(crate::streams::StreamNote::Position {
+                user_id: user.id,
+                user_name: user.username.clone(),
+                item_id,
+                position_secs,
+                paused: body_field(body, "IsPaused")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                buffered_ahead_secs: None,
+                subtitle: body_field(body, "SubtitleStreamIndex")
+                    .and_then(Value::as_i64)
+                    .and_then(|n| i32::try_from(n).ok())
+                    .map(crate::streams::SubtitleShown::from_jellyfin_index),
+                ended,
+            });
+    }
+    response
+}
+
 /// `POST /Sessions/Playing` — a playback starts.
 pub async fn playing_started(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     body: Bytes,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     save_position(&state, user.id, &body, Report::Start).await?;
     if let Err(err) = remember_tracks(&state, user.id, &body).await {
         tracing::debug!(error = ?err, "could not remember the tracks of a playback");
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(reported(&user, &body, false))
+}
+
+/// Shortest time between two saved progress reports of one person for one title.
+///
+/// Jellyfin apps report every 10 s or so, but Wholphin was seen sending up to 16 reports a
+/// second while buffering: each one was a database write, which on a small NAS slowed the
+/// film down and ended in "database is locked". Start and stop are always saved.
+const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Last saved progress report per (person, title), to apply [`PROGRESS_SAVE_INTERVAL`].
+fn progress_save_due(user_id: Uuid, item_id: Uuid, now: Instant) -> bool {
+    static LAST: OnceLock<Mutex<HashMap<(Uuid, Uuid), Instant>>> = OnceLock::new();
+    let mut last = LAST
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let due = last.get(&(user_id, item_id)).is_none_or(|at| {
+        now.checked_duration_since(*at).unwrap_or_default() >= PROGRESS_SAVE_INTERVAL
+    });
+    if due {
+        // Forget titles nobody reported on for a while, so the map stays small.
+        last.retain(|_, at| {
+            now.checked_duration_since(*at).unwrap_or_default() < PROGRESS_SAVE_INTERVAL * 12
+        });
+        last.insert((user_id, item_id), now);
+    }
+    due
 }
 
 /// `POST /Sessions/Playing/Progress`
@@ -1268,10 +1627,15 @@ pub async fn playing(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     body: Bytes,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    save_position(&state, user.id, &body, Report::Progress).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let item_id = body_field(&body, "ItemId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    if item_id.is_none_or(|item| progress_save_due(user.id, item, Instant::now())) {
+        save_position(&state, user.id, &body, Report::Progress).await?;
+    }
+    Ok(reported(&user, &body, false))
 }
 
 /// `POST /Sessions/Playing/Stopped` — saves the position and writes what was done with
@@ -1280,7 +1644,7 @@ pub async fn playing_stopped(
     State(state): State<AppState>,
     JellyfinUser(user): JellyfinUser,
     body: Bytes,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let saved = save_position(&state, user.id, &body, Report::Progress).await?;
     if let Err(err) = remember_tracks(&state, user.id, &body).await {
@@ -1292,7 +1656,7 @@ pub async fn playing_stopped(
         .and_then(|raw| Uuid::parse_str(raw).ok())
         .map_or_else(|| "invalid".to_owned(), jf_id);
     tracing::info!(%item, user = %jf_id(user.id), result = ?saved, "playback stopped");
-    Ok(StatusCode::NO_CONTENT)
+    Ok(reported(&user, &body, true))
 }
 
 /// Mark an item (or every episode of a series / season) played or unplayed.
@@ -1394,4 +1758,36 @@ pub async fn user_mark_unplayed(
     AxumPath((_user_id, id)): AxumPath<(String, String)>,
 ) -> ApiResult<Json<UserItemDataDto>> {
     set_played(&state, user.id, &id, false).await
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn progress_is_saved_at_most_every_interval_per_title() {
+        let (user, film, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let t0 = Instant::now();
+        assert!(progress_save_due(user, film, t0));
+        // A burst of reports while buffering: only the first is written.
+        for ms in [50, 250, 1_000, 4_900] {
+            assert!(!progress_save_due(
+                user,
+                film,
+                t0 + Duration::from_millis(ms)
+            ));
+        }
+        // Another title, or another person, is not held back.
+        assert!(progress_save_due(
+            user,
+            other,
+            t0 + Duration::from_millis(60)
+        ));
+        assert!(progress_save_due(
+            Uuid::new_v4(),
+            film,
+            t0 + Duration::from_millis(70)
+        ));
+        assert!(progress_save_due(user, film, t0 + PROGRESS_SAVE_INTERVAL));
+    }
 }

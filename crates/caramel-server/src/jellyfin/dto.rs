@@ -33,7 +33,7 @@ pub fn jf_date(date: DateTime<Utc>) -> String {
     date.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Artwork cache filename (`<hash>.webp`) behind a persisted poster/backdrop/logo path.
+/// Artwork cache filename (`<id>_poster.jpg`, `<id>_logo_v2.webp`…) behind a persisted poster/backdrop/logo path.
 #[must_use]
 pub fn artwork_filename(raw: Option<&str>) -> Option<String> {
     let url = normalize_artwork_url(raw?)?;
@@ -48,7 +48,7 @@ pub fn image_tag(raw: Option<&str>, updated_at: DateTime<Utc>) -> Option<String>
     artwork_filename(raw).map(|f| {
         format!(
             "{}-{}",
-            f.trim_end_matches(".webp"),
+            crate::metadata::artwork_stem(&f),
             updated_at.timestamp_micros()
         )
     })
@@ -708,7 +708,9 @@ pub struct BaseItemDto {
     pub lock_data: bool,
     pub local_trailer_count: i32,
     pub special_feature_count: i32,
-    pub image_blur_hashes: BTreeMap<String, String>,
+    /// BlurHash of each picture, by image type then image tag, as Jellyfin sends it:
+    /// `{"Primary": {"<tag>": "<hash>"}}` (`CAR-343`).
+    pub image_blur_hashes: BTreeMap<&'static str, BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub production_locations: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -814,6 +816,8 @@ pub struct ItemContext<'a> {
     pub genres: &'a [String],
     /// Whether virtual Night Mode audio tracks should be appended to `MediaStreams`.
     pub show_night_mode_tracks: bool,
+    /// BlurHashes of the cached pictures, for `ImageBlurHashes` (`None`: none sent).
+    pub blur_hashes: Option<&'a crate::blurhash::BlurHashes>,
 }
 
 #[must_use]
@@ -835,6 +839,57 @@ pub fn premiere_date(item: &MediaItem) -> Option<String> {
         .filter(|d| !d.is_empty())
         .map(|d| format!("{d}T00:00:00.000Z"))
         .or_else(|| item.year.map(|y| format!("{y:04}-01-01T00:00:00.000Z")))
+}
+
+/// Fill `ImageBlurHashes` for every picture whose tag the item carries: its poster, its
+/// backdrop (an episode's own image, sent as its Primary and Thumb) and its series' poster
+/// and backdrop. Logos get none. A picture not hashed yet is left out: the apps then show
+/// their usual placeholder.
+fn add_blur_hashes(
+    dto: &mut BaseItemDto,
+    hashes: &crate::blurhash::BlurHashes,
+    item: &MediaItem,
+    series: Option<&MediaItem>,
+) {
+    let backdrop_types: &[&'static str] = if item.kind == MediaKind::Episode {
+        &["Primary", "Thumb"]
+    } else {
+        &["Backdrop"]
+    };
+    let mut pictures: Vec<(&[&'static str], Option<&str>, DateTime<Utc>)> = vec![
+        (&["Primary"], item.poster_path.as_deref(), item.updated_at),
+        (
+            backdrop_types,
+            item.backdrop_path.as_deref(),
+            item.updated_at,
+        ),
+    ];
+    if let Some(series) = series {
+        pictures.push((
+            &["Primary"],
+            series.poster_path.as_deref(),
+            series.updated_at,
+        ));
+        pictures.push((
+            &["Backdrop"],
+            series.backdrop_path.as_deref(),
+            series.updated_at,
+        ));
+    }
+    for (types, raw, updated_at) in pictures {
+        let Some(hash) = artwork_filename(raw).and_then(|file| hashes.get(&file)) else {
+            continue;
+        };
+        let Some(tag) = image_tag(raw, updated_at) else {
+            continue;
+        };
+        for kind in types {
+            dto.image_blur_hashes
+                .entry(kind)
+                .or_default()
+                .insert(tag.clone(), hash.clone());
+        }
+    }
 }
 
 #[must_use]
@@ -928,6 +983,9 @@ pub fn build_item(ctx: &ItemContext<'_>) -> BaseItemDto {
         {
             dto.image_tags.insert("Primary", tag);
         }
+    }
+    if let Some(hashes) = ctx.blur_hashes {
+        add_blur_hashes(&mut dto, hashes, item, ctx.series);
     }
     if let Some(season) = ctx.season {
         dto.season_id = Some(jf_id(season.id));

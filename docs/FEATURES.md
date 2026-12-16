@@ -1,85 +1,279 @@
-# Caramel — Audio, Video & Performance capability matrix
+# Caramel features
 
-> **Single source of truth** for the [caramel.video](https://caramel.video) site, the `README.md`, the release notes and product communication.
->
-> **Absolute rule:** everything listed in part **1. Shipped capabilities** really exists in the code and is covered by tests. Upcoming features stay strictly in part **2. In progress & Roadmap** until they are merged into `alpha` (so that we never repeat a phantom promise).
+Everything the Caramel app does, one line per feature: first what you see and use, then what runs inside it (engine, APIs, data, security, the desktop app shell). Each name links to its detailed page (what it does, how it works, where it lives in the code, its limits; for user features, how it compares with Plex and Jellyfin). The project's tooling, CI and release pipelines are not app features: see `CLAUDE.md` and `CONTRIBUTING.md`.
 
----
+Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-## 1. Shipped & verified capabilities (up to `v0.3.0`, betas in progress)
+129 features (83 for users, 46 inside the app): 105 stable, 21 beta, 3 planned; verified on a device 3, by tests 118, not checked 8. Last checked against the code: 2026-12-13 (`alpha`@e13f696).
 
-### Picture & HDR *(zero video transcoding)*
+How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
-| Feature (product promise) | Technical proof (code) | Vs Plex / Jellyfin / Emby | Shipped since |
-| :--- | :--- | :--- | :--- |
-| **On-the-fly MKV/MP4 → HLS fMP4 remux, 0 % video transcoding** | Pure Rust remuxer (HEVC, H.264), zero FFmpeg (`crates/caramel-streamer/src/remux/hls.rs`, `fmp4.rs`) | Plex/Jellyfin call FFmpeg for every remux, use CPU/RAM and write temporary files to disk | `v0.1.0` |
-| **AV1 and VP9 in HLS without transcoding (MKV and MP4; WebM played directly) + a clear message when the device cannot play them** | `av01` + `av1C` and `vp09` + `vpcC` entries (`vpcC` rebuilt from the header of the first VP9 key frame: profile, bit depth, subsampling, colour space), exact RFC 6381 `CODECS` strings (`crates/caramel-streamer/src/remux/av1_vp9.rs`, `fmp4.rs`, `hls.rs`, `mp4_reader.rs`); tests `tests/av1_vp9_hls.rs` (AV1 8/10-bit, VP9 profile 0/2, each segment decoded by `ffmpeg`); web player: `unplayableVideoReason` tests `MediaSource.isTypeSupported` and shows the reason instead of a black screen (`web/src/lib/viewModel.ts`, `PlayerPage.tsx`); an H.264/HEVC version stays preferred when a film has both (`playback::hls_rank`) | Plex/Jellyfin often transcode AV1/VP9 through FFmpeg; Caramel copies them as they are when the device can play them | `v0.3.0` (`CAR-18`, step 1) |
-| **Pure Rust fallback video transcoding, without FFmpeg: DVD MPEG-2 (interlaced, anamorphic), 10-bit H.264, HEVC, AV1, VP9 → H.264** | Decoding with `craft-video` (storytold/craft-libs, pinned commit) and `rust_h264` for 10-bit H.264, light deinterlacing, square pixels, SIMD scaling with `fast_image_resize`, `craft-video` H.264 High encoder (speed preset, CRF 23, one IDR per segment) frame by frame (one conversion at a time; a waiting request opens no file and leaves the queue as soon as the player moves elsewhere or closes, and a running conversion stops at the next frame) (`crates/caramel-streamer/src/remux/video_transcode.rs`, `hls.rs`); `?video=h264` + `transcodeUrl` (`crates/caramel-server/src/routes/hls.rs`, `dto.rs`, also on the Jellyfin routes); size capped at 720p (PC/Mac) or 480p (ARM NAS), set with `CARAMEL_TRANSCODE_MAX_HEIGHT`; conversion refused by the server itself (400) for Dolby Vision Profile 5 and, on an ARM NAS, above 1080p (the memory of a 1 GB NAS is not enough), even if the `?video=h264` address is typed by hand (`playback::video_transcode_refusal`); web player: converts right away if the browser cannot play the format, otherwise switches automatically after a decoding error, at the same position (`web/src/lib/viewModel.ts`, `PlayerPage.tsx`); tests `tests/video_transcode_hls.rs` (each frame comes out once, decoded by `ffmpeg`) and `video_transcode_e2e.rs`; measured on a 4 vCPU Xeon: DVD → 480p 4.6x real time, 10-bit HEVC 1080p → 720p 1.8x | Plex/Jellyfin start FFmpeg (an external ~80 MB binary); Caramel stays a single binary | `v0.3.0` (`CAR-18`, step 2) |
-| **On-the-fly Dolby Vision Profile 7 (UHD Blu-ray) → Profile 8.1 conversion** | Pure Rust rewrite of the RPU NALUs with `dolby_vision` (`crates/caramel-streamer/src/remux/dolby_vision.rs`), zero video re-encoding | On most Android TV sets/boxes, a DV P7 remux shows a green/purple screen or forces an SDR fallback; Plex/Jellyfin do not convert P7 → 8.1 on the fly | `v0.1.0` / auto `v0.2.0-beta.5` |
-| **Automatic detection of the TV player's Dolby Vision profile** | Inspection of `DeviceProfile.CodecProfiles` (`DOVIWithEL`) in `PlaybackInfo` (`crates/caramel-server/src/jellyfin/playback.rs`): automatic switch to DV 8.1 HLS when the player does not handle P7, Direct Play untouched on Infuse/compatible boxes | Other servers leave the user to diagnose the problem and switch track or player by hand | `v0.2.0-beta.5` |
-| **Live HDR10+ → Dolby Vision 8.1 conversion** | Reads the ST 2094-40 dynamic metadata and builds a DV 8.1 RPU frame by frame in pure Rust (`crates/caramel-streamer/src/remux/hdr10plus_dv.rs`) | A feature almost nowhere to be found in Plex/Jellyfin/Emby: on Dolby Vision screens without HDR10+ (Sony TVs, for example), HDR10+ films fall back to static HDR10. The Apple TV 4K plays HDR10+ itself from the 3rd generation on | `v0.2.0-beta.6` |
-| **On-the-fly Dolby Vision cleaner (L5 crop, CMv4.0 → CMv2.9 & clean HDR10 fallback)** | Pure Rust RPU sanitizer (`crates/caramel-streamer/src/remux/dolby_vision.rs`, `hls.rs`) and automatic detection of HDR10-only TVs in `PlaybackInfo` (`crates/caramel-server/src/jellyfin/playback.rs`, `routes/hls.rs`): L5 offsets reset to zero, CMv4.0 → CMv2.9 downgrade (`?dv=cm29`) and clean removal of the RPU/EL NALUs + `dvcC`/`dvvC` (`?dv=hdr10`) | Removes grey letterbox bars (L5), CMv4.0 bugs on older DV TVs and green/purple screens on HDR10 TVs, without ever transcoding the video | `v0.2.0` |
-| **Native detection of HDR10, HDR10+, Dolby Vision (P5/P7/P8) & HLG at scan time** | Pure Rust MKV/MP4 binary parser + HEVC/RPU bitstream (`crates/caramel-probe/src/bitstream.rs`, `mkv.rs`, `mp4.rs`), validated by differential tests against `ffprobe` | Zero `ffprobe` call: instant scan even on a 1 GB RAM ARM NAS, exact HDR10+ and DV badges from the first scan | `v0.1.0` / HDR10+ `v0.2.0-beta.6` |
-| **Preview thumbnails when hovering the playback bar (Trickplay), HDR10 → SDR, zero FFmpeg** | One thumbnail every 10 s: reads a single I-frame through MKV `Cues` / SQLite (`CAR-90`) or MP4 `stss`/`stco`, pure Rust 8 & 10-bit H.264/HEVC decoding (`rust_h264`, `rust_h265`), YUV downscale before conversion, ST 2084 PQ + BT.2020 → BT.709 Hable → sRGB tone mapping (`crates/caramel-streamer/src/trickplay.rs`). 128-entry RAM cache + disk cache `<data>/cache/trickplay` (~10 KB per thumbnail, ~7 MB per 2 h film), the film being played is prepared in the background, 1 background decode + 2 on demand (`crates/caramel-server/src/routes/trickplay.rs`, `GET /api/v1/media/{id}/thumbnail`). Hover preview in the web player (`web/src/components/ScrubPreview.tsx`) | No FFmpeg and no heavy sprite generation: thumbnails arrive on demand from the first hover, and HDR10 films are not washed out | `v0.2.0` |
-| **Chapters and preview thumbnails in Jellyfin apps (Swiftfin, Streamyfin, Findroid, Jellyfin web)** | `Chapters` in the details of a film or episode, read from the file's headers (kept in memory per file version); `Trickplay` describes Caramel's 10 s thumbnails as 10 × 10 sheets like Jellyfin, `GET /Videos/{id}/Trickplay/{width}/{n}.jpg` assembles a sheet from the thumbnails already on disk (once, kept next to them), `tiles.m3u8` too. Opening a film's details in an app starts preparing its thumbnails in the background; they are offered once all of them are ready. Both wait at most 400 ms so as not to slow the details down when the disk is asleep (`crates/caramel-server/src/jellyfin/trickplay.rs`). Compared with a real Jellyfin 12.4 (`tools/jellyfin-compat`, test film with 3 chapters and thumbnails on both sides) | Jellyfin apps used to get an empty chapter list and no thumbnails although Caramel already has them | `v0.4.0-beta.3` |
-| **Quick Connect: sign a TV in with a 6-digit code** | Jellyfin routes `/QuickConnect/Enabled`, `Initiate`, `Connect`, `Authorize` and `/Users/AuthenticateWithQuickConnect` (`crates/caramel-server/src/jellyfin/quick_connect.rs`): the TV asks for a code, an account already signed in to another Jellyfin app approves it, the TV gets a normal Caramel session. In memory only: 10 min per request, 32 requests at most, a 32-byte secret usable once, 5 unknown codes per account then a 10 min wait; an administrator can approve for another account. Compared with a real Jellyfin 12.4 (`tools/jellyfin-compat`) | No more typing a password with the remote | `v0.4.0-beta.3` |
+## Contents
 
-### Audio *(pure Rust, zero FFmpeg)*
+**What you use**
 
-| Feature (product promise) | Technical proof (code) | Vs Plex / Jellyfin / Emby | Shipped since |
-| :--- | :--- | :--- | :--- |
-| **On-the-fly AC-3 / E-AC-3 → Opus 5.1 decoding in the browser** | Pure Rust `filmcraft-ac3` + `opus-pure` pipeline, zero `unsafe` (`crates/caramel-streamer/src/remux/audio_transcode.rs`), video untouched | Chrome/Firefox/Safari are silent with AC-3/E-AC-3; Plex/Jellyfin start a full FFmpeg process | `v0.1.0` |
-| **Dolby Digital Plus + Atmos (E-AC-3 JOC) kept in HLS** | Detection of the `complexity_index_type_a` / JOC flag at scan time (`crates/caramel-probe/src/bitstream.rs`) and E-AC-3/Atmos passthrough in HLS fMP4 (`crates/caramel-streamer/src/remux/ac3.rs`, `fmp4.rs`) | Keeps Atmos in HLS without starting an audio transcode, with a Dolby Atmos badge on the details page | `v0.2.0-beta.6` |
-| **DTS and TrueHD sound in the browser (converted to Opus 5.1 on the fly)** | Pure Rust decoding of the DTS 5.1 Core (also the one inside DTS-HD MA / DTS:X) with `oxideav-dts` and of the 5.1 presentation of TrueHD / TrueHD Atmos with `truehd`, then `opus-pure` (`crates/caramel-streamer/src/remux/audio_transcode.rs`, `hls.rs`); segment joins aligned on the exact frame grid (Matroska timestamps rounded to the ms); tests `dts_51_converts_to_seamless_opus_51` and `truehd_51_converts_to_seamless_opus_51` | No browser plays DTS or TrueHD: Plex/Jellyfin start FFmpeg to transcode the audio | `v0.2.0` |
-| **Full Direct Play of lossless tracks (TrueHD Atmos, DTS-HD MA, DTS:X)** | Pure zero-copy HTTP Range streaming with HMAC-SHA256 signed tickets (`crates/caramel-server/src/routes/stream.rs`, `crates/caramel-streamer/src/stream.rs`) | Raw, untouched bitstream on Infuse, Kodi, Android TV / Shield and Wholphin | `v0.1.0` |
-| **On-the-fly DTS 5.1 Core extraction from DTS-HD MA / DTS:X (0 % CPU)** | Pure Rust DTS Coherent Acoustics parser + `EXSS` splitting (`0x64582025`) and ISO BMFF `ddts` / `dtsc` box (`crates/caramel-streamer/src/remux/dts.rs`, `fmp4.rs`, `hls.rs`), automatic `DeviceProfile` detection (`dts` without `dtshd`) in `PlaybackInfo` (`crates/caramel-server/src/jellyfin/playback.rs`, `routes/hls.rs`) | Lets TVs / soundbars over HDMI ARC & optical play pure DTS 5.1 at 0 % CPU with zero audio transcoding, where Plex/Jellyfin start FFmpeg | `v0.2.0` |
-| **Night Mode / Clear Voice per session (100 % of the library: AC-3, E-AC-3, DTS, TrueHD, AAC 2.0/5.1/7.1/HE-AAC, FLAC, MP3, Vorbis, PCM, Opus — Web + Jellyfin)** | Pure Rust multi-codec pipeline, zero `unsafe` (`filmcraft-ac3` + `oxideav-dts` + `truehd` + `rusty_aac` 1..8 ch + `symphonia` + `opus-pure` / `rusty_aac` / `rusty_flac` + cubic resampling 44.1/96 → 48 kHz + `NightModeDsp`: 2.0 downmix with a +4.5 dB centre channel boost, lowered surrounds/LFE, 4:1 DRC dynamic compression + soft limiter) in `crates/caramel-streamer/src/remux/audio_transcode.rs` & `hls.rs`, one unified virtual track on the Web (`routes/media.rs`, `routes/hls.rs`) & Jellyfin (`jellyfin/dto.rs`, `jellyfin/playback.rs`), per-account preference (`0009_user_night_mode.sql`, `PATCH /api/v1/users/me`) | Applies when that track is picked, since Caramel then converts the sound (not in lossless passthrough or direct play of the original track). Shows up natively in the audio track picker of Infuse, Android TV, Wholphin, Apple TV and the web player for every codec including AAC 5.1/7.1 (0 custom UI, 0 video transcoding, 0 bytes on disk) | `v0.2.0` / AAC 5.1–7.1 `v0.2.0-beta.10` |
-| **Universal HLS audio transcoding to AAC-LC (`mp4a.40.2`, zero FFmpeg)** | Pure Rust AAC-LC encoder (`rusty_aac`, `AudioOutputCodec::Aac`, `?audio_codec=aac`, `mp4a` + `esds` boxes) in `crates/caramel-streamer/src/remux/audio_transcode.rs`, `hls.rs` & `routes/hls.rs`; automatic routing in `PlaybackInfo` (`crates/caramel-server/src/jellyfin/playback.rs`) to `&audio_codec=aac` as soon as the `DeviceProfile` declares `aac` without `opus` | Safari, Apple TV, Samsung Tizen, LG webOS and Roku get an AAC-LC HLS stream (normal 5.1 or Night Mode 2.0) without Opus-in-HLS and without ever starting FFmpeg | `v0.2.0-beta.10` |
-| **Lossless HLS audio bridge in FLAC (`fLaC` + `dfLa`, zero FFmpeg)** | Pure Rust lossless FLAC encoder (`rusty_flac`, `AudioOutputCodec::Flac`, `?audio_codec=flac`, ISO BMFF `fLaC` + `dfLa` `STREAMINFO` boxes) in `crates/caramel-streamer/src/remux/audio_transcode.rs`, `fmp4.rs` & `hls.rs`; converts TrueHD / DTS-HD / PCM to 16/24-bit FLAC without loss, validated against `ffprobe`/`ffmpeg` (`tests/aac_flac_hls.rs`) | Lets AV receivers and Hi-Fi clients that support FLAC-in-fMP4 receive a 100 % lossless stream without FFmpeg or disk writes | `v0.2.0-beta.10` |
+- [Playback & formats](#playback--formats)
+- [Picture & HDR](#picture--hdr)
+- [Sound](#sound)
+- [Subtitles](#subtitles)
+- [Library & metadata](#library--metadata)
+- [Web app](#web-app)
+- [TV & phone apps](#tv--phone-apps)
+- [Accounts, privacy & security](#accounts-privacy--security)
+- [Install & updates](#install--updates)
+- [Speed & small NAS](#speed--small-nas)
 
-### Subtitles
+**Inside Caramel**
 
-| Feature (product promise) | Technical proof (code) | Vs Plex / Jellyfin / Emby | Shipped since |
-| :--- | :--- | :--- | :--- |
-| **Instant extraction of embedded MKV text subtitles (SRT, ASS/SSA, WebVTT)** | Reads through the file's cue points: the `Cues` list of an MKV made by mkvmerge or FFmpeg has one entry per subtitle block, with its place in the cluster (`CueRelativePosition`); the server goes straight to each line instead of walking through the picture and sound of the window (`MkvIndex::open_for_subtitle_track`, `read_sparse_blocks`, `crates/caramel-streamer/src/remux/mkv_reader.rs`); same path for a whole ASS track and for PGS. Cue points are only used if the file comes from mkvmerge (libmatroska) or FFmpeg (`MuxingApp`), if the list was read in full and if each entry of the track gives its place; each entry followed must lead to a block of the track carrying the same time, further in the file than anything already read, and a block of the track right behind must have its own entry. Otherwise the old block-by-block walk is used, as before; 8-entry LRU cache in memory (`crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`). Measured on a test server, 10 min film at 12 Mbit/s made with mkvmerge 82 and FFmpeg 6.1: a whole track read in 5 windows of 2 min, 859 to 917 MB read → 2.2 to 3.1 MB, same blocks as a walk through the whole file (`examples/subtitle_bench.rs`). On a DS223j, before: 16 to 20 s at the first start of a 4K episode; after: not measured yet. Known limits: through the cue points, a file made by FFmpeg with `-avoid_negative_ts disabled` does not return the lines placed before 0 s (FFmpeg does not index them), and an entry with a wrong time is only caught if it falls in the requested window; through the fallback walk, a line that starts just before the cluster holding it can be missed if a window ends between the two (`CAR-189`) | No `ffmpeg` started to extract subtitles, zero temporary disk writes; subtitles arrive without reading the film again | `v0.2.0-beta.1` / opt. `beta.3` / `v0.3.0` (`CAR-188`) |
-| **External `.srt` / `.vtt` subtitles placed next to the film** | Detected at scan time (`Film.fr.srt`, `Film.eng.forced.srt`, `Subs/` folder, `Subs/<episode>/`), language and "forced" read from the name, an added/removed `.srt` is picked up without probing the video again (`crates/caramel-scanner/src/sidecar.rs`, `0012_external_subtitles.sql`), UTF-8/UTF-16/Windows-1252 reading (`read_external_subtitle_cues`, `crates/caramel-streamer/src/subtitles.rs`) | Shown right away in the web player without remuxing the video; in Jellyfin apps (Infuse, Swiftfin…) since `CAR-210`: `IsExternal` track in `PlaybackInfo` with a signed `DeliveryUrl`, served by `GET /Videos/{id}/{source}/Subtitles/{index}/Stream.srt\|vtt` (`jellyfin/playback.rs`), compared with the real Jellyfin 12.4 (`tools/jellyfin-compat`); external `.ass` to come | `v0.2.0-beta.8` (web), `v0.4.0-beta.2` (Jellyfin) |
-| **Styled Blu-ray PGS & ASS/SSA subtitles in the web player, with the MKV's fonts (0 % video transcoding)** | `S_HDMV/PGS` PGS extraction (`.sup` + pure Rust RLE/YCbCr→RGBA PNG decoding with `libpgs`), MKV `Attachments` extraction without scanning the Clusters, validated by `ttf-parser`, and raw ASS serving (`crates/caramel-streamer/src/subtitles.rs`, `remux/mkv_reader.rs`, `crates/caramel-server/src/routes/subtitles.rs`: `/api/v1/media/{id}/fonts`, `/subtitles/{track_id}.sup`, `/pgs`, `.ass`); web player: ASS rendered by JASSUB 2.5.38 (libass WebAssembly, MKV fonts loaded on demand, no font downloaded from the Internet, text fallback if the browser cannot) and PGS drawn on a `<canvas>` in 2 min windows (`web/src/components/GraphicSubtitles.tsx`, `web/src/lib/subtitleRender.ts`) | Plex/Jellyfin often burn PGS/ASS in through video transcoding; Caramel serves the PGS bitmaps and embedded fonts directly in pure Rust at 0 % video transcoding | `v0.3.0-beta.1` |
-| **Audio and subtitle language remembered per series and per account** | `series_track_prefs` table (migration `0015`), languages stored rather than track numbers (`fre`/`fra`/`fr` recognized as the same language), choice read in `/Sessions/Playing` and `/Sessions/Playing/Stopped` from Jellyfin apps and applied by `PlaybackInfo` (`DefaultAudioStreamIndex`, `DefaultSubtitleStreamIndex`); web player through `GET/PUT /api/v1/media/{id}/track-prefs` (`crates/caramel-server/src/track_prefs.rs`, `routes/track_prefs.rs`, `PlayerPage.tsx`); subtitles off: only a forced track in the spoken language stays; external `.srt` files also count for Jellyfin apps since `CAR-210`; limit: a file the server remuxes to HLS for a Jellyfin app (Dolby Vision, DTS) keeps its default audio track; tests `tests/series_track_prefs.rs` | An anime in original version with French subtitles and a family series dubbed in French each start in the right language, on the web as in Jellyfin apps, with no per-device setting | `v0.3.0` (`CAR-111`) |
+- [Engine](#engine)
+- [Background jobs](#background-jobs)
+- [APIs](#apis)
+- [Data](#data)
+- [Security](#security)
+- [Desktop app shell](#desktop-app-shell)
 
-### Performance, footprint & NAS *(built for a 1 GB RAM ARM64 Synology)*
+## Playback & formats
 
-| Feature (product promise) | Technical proof (code) | Vs Plex / Jellyfin / Emby | Shipped since |
-| :--- | :--- | :--- | :--- |
-| **Low memory footprint (internal target < 30 MB at rest, varies with the library and usage), a single self-contained binary** | 100 % Rust (`unsafe_code = "forbid"` across the whole server; the only exception is the small `caramel-macos-menu` crate that talks to the Swift menu of the Mac app and does not exist in the Linux/NAS binaries), React web UI embedded through `rust-embed`, zero OpenSSL, zero Node.js, zero .NET, zero FFmpeg at runtime | Jellyfin (.NET) uses 250–600 MB of RAM; Plex 200–500 MB + side processes | `v0.1.0` |
-| **Zero `ffprobe` at scan time** | Native Rust MKV (EBML) and MP4 (ISOBMFF) binary parsers (`crates/caramel-probe`) | A Jellyfin/Plex scan starts one `ffprobe` process per file, saturating the CPU and disks of a small NAS | `v0.1.0` |
-| **O(log N) indexed SQLite + FTS5 & grouped SQL queries (zero N+1)** | Migration `0005_fts5_indexed_updates.sql`, hydration in batches of 500 IDs on REST and Jellyfin (`crates/caramel-db/src/repo.rs`), gzip compression (`tower-http`); guarded by `crates/caramel-server/tests/sql_query_budget.rs` (20 web and Jellyfin routes: a fixed number of queries whatever the size of the library, a budget per route, `CAR-225`) | Smooth catalogue even with several thousand films/episodes on a Cortex-A55 | `v0.2.0-beta.3` |
-| **Catalogue served from memory as long as nothing changes** | Change counters kept by SQLite triggers (`0013_list_indexes_and_versions.sql`, never stale: every write moves them forward in its own transaction), light lists `GET /api/v1/media?fields=card` kept gzipped with `ETag`/`304`, series/seasons/episodes tree shared between Jellyfin requests, in-memory session, composite indexes + `PRAGMA optimize` (`crates/caramel-server/src/catalog_cache.rs`). Measured on 1,500 films + 10,000 episodes (4 vCPU test server, musl binary like the NAS package, not on a NAS): home list 11 MB / 0.9 s → 2.4 MB (245 KB gzipped) / 5 ms once in memory (0.05 s after a saved playback position, 0.4 s after a scan), Jellyfin series screens 240–280 ms → 6–9 ms per request. Memory given back after 5 min without use | Plex and Jellyfin read the database again for every screen | `v0.3.0-beta.5` |
-| **Files read without needless system calls, batched scan, subtitles kept on disk** | A reader that knows its position (`TrackedReader`, `crates/caramel-core/src/io.rs`) in the analysis, the MKV/MP4 reader, HLS, thumbnails and subtitles; MKV blocks of other tracks skipped without being loaded into memory; scan sorted by path, in batches of 64 on a small separate thread pool (half of the cores, 1 to 4, `CARAMEL_SCAN_PROBE_THREADS`); whole `.ass`/`.sup` tracks kept in `<data_dir>/cache/subtitles` (256 MB max) with `ETag`. Measured on a 4 vCPU test server, not on a NAS: analysis of an MKV 10,024 `lseek` + 1,272 `read` → 1 + 7 (1.25 → 0.08 ms), 150 HLS segments 657,005 `lseek` → 316 (2.3 → 1.6 ms per segment), whole ASS track 451,854 `lseek` → 1,694 then read again from disk. Scanning 3,000 films takes the same time (3.6 → 3.4 s) but no longer keeps every result in memory, and films show up as they go | A small NAS spends its CPU time reading films, not asking where it is; picking an ASS or PGS track a second time no longer reads the film again | `v0.3.0-beta.5` |
-| **HLS segments and direct play without needless copies (less memory for a 4K remux)** | An fMP4 segment is allocated only once, at its exact size, and each frame is copied into it only once and then freed (`build_media_segment`, `crates/caramel-streamer/src/remux/fmp4.rs`): the bytes produced are identical (checksum of every segment of 4 test films, one of them also with audio conversion). Direct play: the 256 KiB blocks read ahead are handed as they are to the HTTP layer, without zeroing or a second copy (`ReadAheadStream`, `crates/caramel-streamer/src/stream.rs`). Measured with a musl binary like the NAS one, on a 4-core cloud machine, not on the NAS: film at 70 Mbit/s, 34 MB segment built in 30 ms instead of 43, peak memory 44 MB instead of 81 (54 instead of 84 with audio conversion); direct play 1,270 MB/s instead of 1,000, CPU time −17 % | Less memory taken during a 4K remux on a 1 GB NAS | `v0.3.0-beta.6` |
-| **Memory guard for background tasks (the film comes first)** | Before each batch of analysed files, each preview thumbnail made in advance and each TMDB record, `caramel_core::load_guard::wait_turn` reads the free memory (`MemAvailable` from `/proc/meminfo`, capped by the container limit `memory.max` under Docker, reclaimable page cache deducted) and the current swap (`pswpin` + `pswpout` from `/proc/vmstat`, two reads 0.5 s apart). Less memory than the task needs plus a 64 MB reserve, or more than 1 MB/s of swap: the task waits and checks again every 3 s, at most 60 s, then goes ahead anyway (an analysis always finishes); after that, for 5 min, waits are cut to 3 s, so that a NAS that is always tight does not pay 60 s per file. Also guarded: episode images (one season at a time) and catching up on old logos. During a film (a direct play block or an HLS segment served less than 30 s ago), the analysis reads its files one by one and each task pauses (0.5 s, 2 s for thumbnails) between two pieces of work (`crates/caramel-core/src/load_guard.rs`). Linux only for memory (NAS, Docker); on Mac and Windows only the pause during playback applies. `CARAMEL_LOAD_GUARD=off` turns everything off, `CARAMEL_LOAD_GUARD_RESERVE_MB` changes the reserve. Playback itself is never slowed down. Not measured on a DS223j yet | On a 1 GB NAS, a background task that makes the machine swap makes the running film stutter; Caramel holds it back while memory is short | `v0.4.0-beta.3` (`CAR-224`) |
-| **Non-blocking image & NFO processing** | SIMD ARMv8 NEON / x86 AVX WebP resizing (`fast_image_resize`, `CatmullRom` filter) off the async thread (`spawn_blocking`), 24 h TMDB negative cache, O(E) episode thumbnails (`crates/caramel-metadata`) | The interface and streaming stay smooth during a full scan or enrichment | `v0.2.0-beta.3` |
-| **Ultra-light web interface (-63 % initial JS)** | Per-route code splitting + dynamic loading of `hls.js` (~123 KB gzipped at start-up) | Near-instant loading on mobile and slow LAN | `v0.2.0-beta.3` |
-| **Fast home page and Films / Series grids with a large library** | New Movies, New Series and Collections rows on the home page limited to 24 cards ("See All" opens the whole list); Films, Series and category grids split into blocks of 210 cards that the browser only lays out and paints near the screen (`content-visibility: auto`, reserved height computed from the grid width: `web/src/components/PosterGrid.tsx`, `.poster-block` in `app.css`), every loaded title stays in the page (a list loads 2,000 at most, a limit that already existed). Measured in Chromium only (CPU slowed down 4×, 1,500 films + 200 series, not on a NAS): home page shown in 0.9 s instead of 2.3 s (13,200 → 2,550 elements in the page), Films grid shown in 1.0 s instead of 2.2 s, sort change 0.56 s instead of 0.9 s, 30 late frames instead of 240 out of 1,222 during fast scrolling; same page height, same position when going back, browser search and Tab key checked | The whole list scrolls in one piece, with no pages to load and no "next" button | `v0.3.0-beta.5` |
-| **Native Synology DSM 7 package (`.spk` ARMv8 & x86_64) + official package source** | Zero Docker needed on modest NAS units (`DS223j`, etc.), updates straight from the DSM Package Center | Jellyfin and Plex push more and more towards Docker, too heavy on 1 GB RAM NAS units | `v0.1.0` |
-| **Mac app (`Caramel.app`) with a native menu in the menu bar, and a panel in the Windows 11 notification area** | macOS: `NSMenu` + SwiftUI views (`crates/caramel-macos-menu`), server status, addresses, now playing, scan, "Launch at Login", restart; Windows: Windows 11-style WebView2 panel (`crates/caramel-server/src/tray_native.rs`, `assets/tray/panel.html`), captured in CI on a Windows machine (`.github/workflows/windows-panel.yml`); Quit / Restart never freeze the menu (server shutdown capped at 3 s even during playback); Linux/NAS binaries unchanged (none of this is compiled into them) | Plex and Jellyfin only have an icon that opens the browser | `v0.3.0-beta.4` (not tried by hand on a real Windows 11 PC yet) |
-| **Linux install in one line and Docker image (`amd64` & `arm64`)** | Linux: `curl -fsSL https://caramel.video/install \| sudo sh` downloads `caramel-<version>-linux-<x86_64\|arm64>.tar.gz` from the GitHub release, checks its SHA-256, installs the static binary in `/usr/local/bin` with data in `/var/lib/caramel` and a systemd service run by the calling user (else a `caramel` system user); without `sudo`, `~/.local/bin` + a systemd user service (`site/src/install.sh`; the user install on x86_64 is tested end to end in CI by `packaging/linux/test-install.sh`, the `sudo` path and arm64 are not). Docker: `ghcr.io/zouhairmaj/caramel` (`FROM scratch`: the same static binary + a CA bundle, `/config` volume, ports 8096/tcp and 7359/udp), built for both architectures and started (amd64) in CI for every release (`packaging/docker/Dockerfile`, `.github/workflows/build-spk.yml`); tags `beta`, `<version>`, and `latest` once a stable release has it | Jellyfin and Plex ship Linux packages and images built on a full distribution; Caramel's image holds one program, a CA bundle and an empty `/tmp` | `v0.4.0-beta.5` (betas only so far; the Docker image has only run in CI) |
-| **Zero server telemetry** | No crash report and no personal or library data sent, no mandatory cloud account, no ads or third-party content pushed. The only outgoing calls: TMDB for posters and details (built-in Caramel key, on by default, including the poster wall of the first launch), which can be turned off entirely with the "Get posters and details from TMDB" switch in Settings or with `CARAMEL_TMDB_DISABLED=1` from the first launch (`crates/caramel-server/src/metadata.rs`: only local `.nfo` files and images are then used), TheIntroDB, off by default, and in the Mac/Windows app only, reading the public list of GitHub releases to offer updates (at start-up then every 4 hours, through `caramel.video/api/updates/v1/<os>/<arch>/<version>` (plus `?daily=1` on the first check of each day, the same for every app), which returns GitHub's list unchanged. **That request is counted anonymously**: the site keeps the system, processor, version, channel and the daily flag, with no identifier, no IP address and no crash report, so the project knows about how many apps run each day; GitHub directly if the site is down; skipped when offline or with `CARAMEL_UPDATE_CHECK_DISABLED=1`, `crates/caramel-server/src/updates.rs`, `site/src/updates.ts`) | Plex requires a cloud account, collects telemetry and pushes its own ad-funded content | `v0.1.0` |
-| **NAS Zero-Spinup mode (predictive HDD pre-wake, SQLite MKV `Cues` cache & 4K ring buffer)** | Deduplicated 4 KB HDD pre-wake on film/episode details pages only (`crates/caramel-server/src/prewake.rs`, `routes/media.rs`, `jellyfin/items.rs`), MKV `Cues` binary index in SQLite (`0008_mkv_cues.sql`, `crates/caramel-probe/src/mkv.rs`, `crates/caramel-streamer/src/remux/mkv_reader.rs`), 4 MB bounded ring buffer (`CARAMEL_STREAM_READAHEAD_BYTES`, `crates/caramel-streamer/src/stream.rs`) | The NAS disks stay asleep while browsing, wake up as soon as a details page opens, and 4K HLS start/seek avoids any seek to the end of an 80 GB file | `v0.2.0` |
+How Caramel gets a film from the disk to a screen: the original file when the device can play it, a light remux when it needs another container, and a conversion only as a last resort.
 
-### TV clients & compatibility
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Direct Play of the original file](features/playback/direct-play.md) | Devices that can read the file get it exactly as it is, with seeking, over signed links. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
+| [MKV/MP4 → HLS remux without re-encoding](features/playback/hls-remux.md) | Films a browser or TV cannot open as they are play over HLS, with the video copied, never re-encoded, and no FFmpeg. | stable | tests | 0.1.0-beta.2 | web app, Jellyfin apps |
+| [AV1 and VP9 without conversion](features/playback/av1-vp9-hls.md) | AV1 and VP9 films play as they are when the device can decode them, with a clear message when it cannot. | stable | tests | 0.3.0-beta.2 | web app, Jellyfin apps |
+| [Fallback video conversion to H.264, without FFmpeg](features/playback/fallback-video-conversion.md) | When a device cannot decode a film's video (DVD MPEG-2, 10-bit H.264, HEVC in Firefox…), Caramel converts it to H.264 on the fly. | stable | tests | 0.3.0-beta.2 | web app |
+| [A clear reason when a film cannot play](features/playback/unplayable-reason.md) | When a device cannot play a video and the server cannot convert it, the player says why, with the codec and the resolution. | stable | tests | 0.4.0-beta.7 | web app |
+| [Conversion on the Mac's video chip](features/playback/mac-video-chip-encoding.md) | On a Mac, converted video is encoded by the video chip: about twice as fast, far less CPU, and 1080p stays 1080p. | beta | tests | 0.5.0-beta.3 | Mac |
+| [Video conversion for Jellyfin apps](features/playback/conversion-for-jellyfin-apps.md) | Jellyfin apps that say they cannot decode a film's video get it converted to H.264, like the web player. | beta | tests | 0.5.0-beta.3 | Jellyfin apps |
+| [Conversion on NVIDIA, Intel and AMD video chips (Linux, Docker)](features/playback/linux-video-chip-encoding.md) | Experimental: on a Linux PC or in the x86-64 Docker image, converted video can be encoded by an NVIDIA, Intel or AMD video chip, once you turn it on. | beta | tests | 0.5.0-beta.5 | Linux, Docker |
+| [Intel video chip in the Synology package](features/playback/synology-video-chip-encoding.md) | Experimental: on a Synology NAS with an Intel video chip and DSM 7.2 or newer, the chip can encode converted video, once you turn it on. | beta | tests | 0.5.0-beta.5 | Synology |
+| [Conversion on NVIDIA, Intel and AMD video chips (Windows)](features/playback/windows-video-chip-encoding.md) | Experimental: on a Windows PC, converted video can be encoded by the NVIDIA, Intel or AMD video chip, once you turn it on. | beta | tests | 0.5.0-beta.5 | Windows |
+| [Conversion on PC and NAS video chips](features/playback/gpu-conversion.md) | Planned. Video chips used without a setting on PCs and NAS, an AMD driver pack for Docker, and hardware decoding. | planned | none | — | Windows, Linux, Docker, Synology, Mac |
 
-| Feature (product promise) | Technical proof (code) | Vs Plex / Jellyfin / Emby | Shipped since |
-| :--- | :--- | :--- | :--- |
-| **Jellyfin 12.4-compatible API checked in CI (older 10.11 routes kept)** | Automated compatibility suite (`tools/jellyfin-compat/`, `crates/caramel-server/src/jellyfin/`) | Works out of the box with **Infuse, Jellyfin Android TV, Wholphin, Swiftfin, Streamyfin, Fladder, Kodi** without a paid proprietary app | `v0.1.0` / hardened `v0.2.0-beta.4–beta.5` / Jellyfin 12.4 `v0.2.0-beta.10` |
-| **Simple multi-user (separate history, favourites, languages)** | Secure local accounts (Argon2, login rate limiting, HMAC-SHA256 stream tickets) | Free and without a cloud account (unlike Plex Pass / Plex Home) | `v0.2.0-beta.1` |
-| **"Skip Intro / Recap / Credits / Preview" without audio analysis (`CAR-26`)** | Titled MKV chapters read from the headers (`crates/caramel-probe/src/mkv.rs`, differential test `ffprobe -show_chapters`), French/English title recognition (`crates/caramel-core/src/segments.rs`), free TheIntroDB complement that can be turned off (`crates/caramel-metadata/src/introdb.rs`), per-file SQLite cache (`0011_media_segments.sql`, `crates/caramel-server/src/skip_segments.rs`), `GET /api/v1/media/{id}/segments` + Jellyfin `/MediaSegments/{id}` | Jellyfin needs a plugin: the official Chapter Segments Provider for chapters, or Intro Skipper, which decodes the audio of the whole series (hours on an ARM NAS); here built in, 0 % CPU, with the button also in Jellyfin 10.10+ apps that read `MediaSegments` (Swiftfin, Jellyfin web) | `v0.2.0` |
+## Picture & HDR
 
----
+Dolby Vision, HDR10+, HDR10 and HLG: detected at scan time and adapted on the fly to what each TV or browser can show, without re-encoding the video.
 
-## 2. In progress & Roadmap *(DO NOT announce as shipped on the site)*
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [HDR, Dolby Vision and HLG detected at scan time](features/picture-hdr/hdr-detection.md) | HDR10, HDR10+, Dolby Vision (Profiles 5, 7, 8) and HLG are read from the file at scan time and shown as badges. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
+| [Dolby Vision Profile 7 → 8.1 over HLS](features/picture-hdr/dolby-vision-7-to-8-hls.md) | UHD Blu-ray rips (Dolby Vision Profile 7) play in Dolby Vision on Android TV boxes instead of a green or purple picture. | stable | device | 0.1.0-beta.2 | web app, Jellyfin apps |
+| [Dolby Vision profile picked for each TV](features/picture-hdr/dolby-vision-auto-profile.md) | Caramel reads what the TV app says about Dolby Vision and sends Profile 8.1, the original, or HLS without anyone choosing. | stable | tests | 0.2.0-beta.5 | Jellyfin apps |
+| [HDR10+ → Dolby Vision 8.1](features/picture-hdr/hdr10plus-to-dolby-vision.md) | On Dolby Vision screens without HDR10+ (Sony TVs, for example), HDR10+ films play in Dolby Vision instead of static HDR10. | stable | tests | 0.2.0-beta.6 | web app, Jellyfin apps |
+| [Dolby Vision clean-up for older and HDR10 TVs](features/picture-hdr/dolby-vision-cleaner.md) | Grey bars, Dolby Vision bugs on older TVs and green or purple pictures on HDR10 TVs are fixed on the fly. | stable | tests | 0.2.0-beta.7 | web app, Jellyfin apps |
+| [Dolby Vision Profile 7 → 8.1 in Direct Play](features/picture-hdr/dolby-vision-7-direct-play.md) | Profile 7 films are served as Profile 8.1 in Direct Play too, at exactly the same file size, with seeking and every track intact. | beta | tests | 0.5.0-beta.1 | Jellyfin apps |
+| [Dolby Vision → HDR10+ for Samsung TVs](features/picture-hdr/dolby-vision-to-hdr10plus-samsung.md) | Samsung TVs, which have no Dolby Vision, get Dolby Vision films as HDR10+ with each frame's brightness, instead of plain HDR10. | beta | tests | 0.5.0-beta.1 | Jellyfin apps |
+| [HDR → SDR with true colours](features/picture-hdr/hdr-to-sdr.md) | When a film must be converted, HDR10, HDR10+, HLG and Dolby Vision come out in SDR with their real colours and brightness. | beta | tests | 0.5.0-beta.2 | web app, Jellyfin apps |
 
-### Planned for `0.3.0`
-- **`CAR-18` (continued) — Mac video chip (VideoToolbox) + HDR → SDR**: software transcoding is shipped in Section 1; what remains is hardware encoding on the Mac, HDR → SDR tone mapping (today a converted HDR film keeps its HDR labels in 8 bits), and conversion for Jellyfin apps (`PlaybackInfo`). DS223j NAS: H.264 encoder measured on 2026-12-08 at 24 fps in 480p, 9 fps in 720p; the full conversion (decoding + encoding) is not measured there yet. 10-bit H.264: single-core `rust_h264` decoder, slow in 1080p (0.6x real time on a Xeon).
-- **`CAR-16` (continued) — Subtitle download by hash (OpenSubtitles / SubDL)**: replaces Bazarr (PGS/ASS display in the web player is shipped in Section 1).
-- **`CAR-69` — Pure Rust lossless audio bridge (continued)**: DTS / TrueHD → Opus 5.1, AAC-LC (`mp4a.40.2`) and lossless FLAC (`fLaC` + `dfLa`) are shipped; LPCM and Opus 7.1 remain.
-- **`CAR-91` — Live Dolby Vision (L1) → HDR10+ (ST 2094-40) conversion**: mirror of `CAR-86` for Samsung TVs.
+## Sound
+
+Dolby, DTS, TrueHD, Atmos and lossless tracks: passed through untouched when the device can play them, converted in pure Rust when it cannot.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Dolby Digital and Dolby Digital Plus in the browser](features/sound/dolby-in-browser.md) | AC-3 and E-AC-3 sound, silent in browsers, is converted to Opus 5.1 on the fly while the video stays untouched. | stable | tests | 0.1.0-beta.7 | web app |
+| [Dolby Atmos kept over HLS](features/sound/atmos-passthrough-hls.md) | Dolby Digital Plus with Atmos is sent as it is over HLS, with a Dolby Atmos badge on the title page. | stable | tests | 0.2.0-beta.6 | web app, Jellyfin apps |
+| [DTS and TrueHD in the browser](features/sound/dts-truehd-in-browser.md) | DTS, DTS-HD MA, DTS:X, TrueHD and Atmos films play with sound in the web player, converted on the fly. | stable | tests | 0.2.0-beta.8 | web app, Jellyfin apps |
+| [Lossless tracks untouched in Direct Play](features/sound/lossless-passthrough.md) | TrueHD Atmos, DTS-HD MA and DTS:X reach Infuse, Kodi, Android TV and Shield bit for bit. | stable | tests | 0.1.0-beta.1 | Jellyfin apps |
+| [DTS core for TVs and sound bars](features/sound/dts-core-extraction.md) | TVs and sound bars that only decode plain DTS get the DTS 5.1 core of DTS-HD MA and DTS:X, at 0 % CPU. | stable | tests | 0.2.0-beta.7 | Jellyfin apps |
+| [Night mode (clear voices)](features/sound/night-mode.md) | An extra stereo track with louder dialogue and evened-out loud scenes, for every sound format, set per account. | stable | tests | 0.2.0-beta.7 | web app, Jellyfin apps |
+| [AAC sound for Apple and smart TVs](features/sound/aac-output.md) | Safari, Apple TV, Samsung, LG and Roku get AAC sound over HLS when they do not take Opus. | stable | tests | 0.2.0-beta.10 | web app, Jellyfin apps |
+| [Lossless FLAC bridge](features/sound/flac-bridge.md) | Players that take FLAC get TrueHD, DTS-HD or PCM converted to FLAC without any loss. | stable | tests | 0.2.0-beta.10 | Jellyfin apps |
+| [Lossless LPCM bridge](features/sound/lpcm-bridge.md) | Players that read PCM but not FLAC get the sound uncompressed and untouched. | beta | tests | 0.5.0-beta.2 | Jellyfin apps |
+| [7.1 kept as 7.1](features/sound/seven-one.md) | When Caramel converts sound, 7.1 tracks (TrueHD, Atmos, PCM, FLAC…) keep their 8 channels instead of being folded to 5.1. | beta | tests | 0.5.0-beta.2 | web app, Jellyfin apps |
+| [Sound in step with the picture](features/sound/audio-sync.md) | Converted sound no longer plays a few milliseconds late, and joins between pieces no longer shift. | beta | tests | 0.5.0-beta.5 | web app, Jellyfin apps |
+| [Pick another audio track in the web player](features/sound/web-audio-track-switch.md) | Choosing another language in the player's Audio menu switches the sound from the current position. | beta | none | 0.5.0-beta.1 | web app |
+
+## Subtitles
+
+Text, styled and Blu-ray subtitles, inside the file or next to it, shown in the web player and in Jellyfin apps.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Subtitles inside the MKV, fast](features/subtitles/embedded-text-subtitles.md) | Text subtitles stored in the film (SRT, ASS/SSA, WebVTT) appear in about 2 seconds, without reading the whole film. | stable | tests | 0.2.0-beta.1 | web app, Jellyfin apps |
+| [Subtitle files next to the film](features/subtitles/external-subtitles.md) | `.srt` and `.vtt` files next to the film or in a `Subs/` folder show up, with language and "forced" read from the name. | stable | tests | 0.2.0-beta.8 | web app, Jellyfin apps |
+| [Blu-ray PGS and styled ASS subtitles](features/subtitles/pgs-ass-styled.md) | The web player shows Blu-ray PGS subtitles and styled ASS/SSA subtitles with the fonts stored in the MKV, without burning them in. | stable | tests | 0.3.0-beta.1 | web app |
+| [Languages remembered per series](features/subtitles/languages-per-series.md) | The audio and subtitle languages picked in one episode are used for the next ones, per account. | stable | tests | 0.3.0-beta.6 | web app, Jellyfin apps |
+| [Subtitle timing offset](features/subtitles/subtitle-sync-offset.md) | Subtitles can be moved earlier or later by half a second at a time from the player. | stable | tests | 0.1.0-beta.10 | web app |
+| [Subtitle download](features/subtitles/subtitle-download.md) | Planned. Download missing subtitles from OpenSubtitles or SubDL by file hash. | planned | none | — | web app, Jellyfin apps |
+
+## Library & metadata
+
+Adding folders, recognising titles, posters and details, collections, categories, search and watch history.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Library folders and automatic rescan](features/library/library-folders.md) | Add film and series folders; Caramel scans them and notices files you add, rename or delete. | stable | tests | 0.1.0-beta.1 | web app |
+| [An unplugged disk deletes nothing](features/library/missing-folder-keeps-titles.md) | A scan while a disk or share is unplugged keeps its titles and their watch history. | stable | tests | 0.3.1-beta.1 | all |
+| [Moved or renamed files keep their history](features/library/moved-files-keep-history.md) | Films and episodes moved or renamed on the disk keep "Watched", their progress and their collections. | stable | tests | 0.3.0-beta.6 | all |
+| [Posters and details from .nfo files and TMDB](features/library/metadata-nfo-tmdb.md) | Titles, summaries, posters, title logos, cast photos and episode images come from local .nfo files first, then TMDB, with nothing to set up. | stable | tests | 0.1.0-beta.2 | web app, Jellyfin apps |
+| [TMDB switch and own TMDB key](features/library/tmdb-switch-and-key.md) | An admin can use their own TMDB key, or turn TMDB off so the server never contacts it. | stable | tests | 0.3.0-beta.3 | web app |
+| [Details in your language](features/library/metadata-language.md) | Titles, summaries and taglines from TMDB come in the language picked in Settings › Metadata. | stable | tests | 0.4.0-beta.3 | web app, Jellyfin apps |
+| [TMDB rating in stars](features/library/tmdb-rating.md) | The home banner and each film page show TMDB's own score in stars with its number of votes. | stable | tests | 0.3.0-beta.6 | web app |
+| [Collections (sagas)](features/library/collections.md) | Films of the same saga are grouped in collections, on the home page and in their own page. | stable | tests | 0.1.0-beta.5 | web app, Jellyfin apps |
+| [Categories by genre and theme](features/library/categories.md) | Browse by genre and by theme (Samurai, Superheroes, True Story, Space…) from Home, Movies and TV Shows, each card with its own poster. | stable | tests | 0.2.0-beta.6 | web app |
+| [Search the whole library](features/library/search.md) | Find a film or series by title, other title, actor, director or genre from anywhere in the app, even with a typo. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
+| [Watched status and progress](features/library/watched-status.md) | Each account has its own "Watched" badges and resume positions, shared between the web app and Jellyfin apps. | stable | tests | 0.1.0-beta.8 | web app, Jellyfin apps |
+| [Sort and filter Movies and Series](features/library/sort-and-filter.md) | Sort by recently added, title, release date or rating, and filter by unwatched, in progress, 4K Dolby Vision or your top genres. | stable | tests | 0.1.0-beta.3 | web app |
+
+## Web app
+
+The app built into the server, on a computer and on a phone: home page, title pages, player and settings.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [A home banner for each account](features/web-app/home-banner.md) | The banner at the top of Home is chosen for each account and changes every day: what you are watching, the latest addition, your favourite genres, one random title. | stable | tests | 0.1.0-beta.6 | web app |
+| [Home rows](features/web-app/home-rows.md) | Home shows Continue Watching, Discover (best rated unwatched), New Movies, New Series, Collections and Genres. | stable | tests | 0.1.0-beta.12 | web app |
+| [Film and series pages](features/web-app/title-pages.md) | Each title has a page with its backdrop, logo, rating, cast, seasons and episodes, and the real quality, sound and size of its files. | stable | none | 0.1.0-beta.1 | web app |
+| [Web player](features/web-app/player.md) | A cinema-style player with resume, 10-second jumps, volume, the Audio & Subtitles panel and a Playback Stats overlay. | stable | tests | 0.1.0-beta.1 | web app |
+| [Preview thumbnails on the progress bar](features/web-app/scrub-preview.md) | Hovering the progress bar shows a picture of the film at that point, HDR included. | stable | tests | 0.2.0-beta.8 | web app |
+| [Skip Intro, Recap, Credits and Preview](features/web-app/skip-intro.md) | Buttons to skip the intro, recap, credits or preview, from the file's chapter names, with no audio analysis. | stable | tests | 0.2.0-beta.8 | web app, Jellyfin apps |
+| [First launch in 3 steps](features/web-app/first-launch.md) | On a wall of posters: create the admin account, pick your folders with "Browse…", and the library fills in. | stable | tests | 0.3.0-beta.3 | web app |
+| [Phone layout](features/web-app/phone-layout.md) | On a phone, a bottom tab bar (Home, Movies, Series, Collections, Search), 3-column grids and Play first on title pages. | stable | none | 0.4.0-beta.7 | web app |
+| [Fast pages with thousands of titles](features/web-app/fast-grids.md) | Home, Movies, Series and category pages stay fast with thousands of titles, in one scroll, with no "next page". | stable | tests | 0.3.0-beta.5 | web app |
+| [Light web app](features/web-app/light-web-app.md) | The web app loads fast on a phone or a slow network: each page loads only its own code. | stable | none | 0.2.0-beta.3 | web app |
+| [Active Streams (who is watching now)](features/web-app/active-streams.md) | Admins see every film playing right now, how it is sent, the subtitle track on screen and whether the server keeps up (what is sent, in Direct play), with Stop, a log and a graph per stream. | beta | tests | 0.5.0-beta.5 | web app |
+| [Hardware found, in Settings](features/web-app/hardware-card.md) | Admins see the video chip, processor and memory Caramel found, whether it uses each, why a chip is not used and how to fix it, and can turn the chip on or off. | beta | tests | 0.5.0-beta.5 | web app, Mac, Windows, Linux, Docker, Synology |
+| [Title and episode menus: My List, collections, playlists, edit, share, delete](features/web-app/title-menu-actions.md) | Planned. Add a title to My List, a collection or a playlist, edit or fix its details, refresh them, share it or delete it, from the ••• menus of a title page and of an episode. | planned | none | — | web app |
+| [Trailer button](features/web-app/trailer-button.md) | Watch a film's or a series' trailer from its page, in a small window, in your metadata language when TMDB has one. | beta | tests | 0.5.0-beta.6 | web app |
+| [Playback preference switches](features/web-app/playback-preference-switches.md) | Each account chooses how a film starts in the web app: original or own language, automatic subtitles, Direct Play or conversion. | beta | tests | 0.5.0-beta.8 | web app |
+| [caramel.local address on the home network](features/web-app/caramel-local.md) | On the home network, open Caramel at `http://caramel.local` (no port on the Mac and Windows apps, or once port 80 is turned on) instead of the server's IP address. | beta | tests | 0.5.0-beta.8 | web app, Mac, Windows, Linux, Synology |
+
+## TV & phone apps
+
+Caramel answers Jellyfin apps (Infuse, Swiftfin, Findroid, Wholphin, Jellyfin for Android TV, Kodi…) like a Jellyfin server, so they work without anything to install on the server.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Works with Jellyfin apps](features/tv-and-phone-apps/jellyfin-api.md) | Infuse, Swiftfin, Findroid, Streamyfin, Wholphin, Jellyfin for Android TV and Kodi connect to Caramel as to a Jellyfin 12.4 server. | stable | tests | 0.1.0-beta.6 | Jellyfin apps |
+| [Apps find Caramel by themselves](features/tv-and-phone-apps/local-discovery.md) | Jellyfin apps on the home network find Caramel without typing its address. | stable | tests | 0.4.0-beta.3 | Jellyfin apps |
+| [Quick Connect](features/tv-and-phone-apps/quick-connect.md) | Sign a TV in without a password: type the 6-digit code it shows in Settings › Account, or approve it from another Jellyfin app. | stable | tests | 0.4.0-beta.3 | web app, Jellyfin apps |
+| [Chapters and thumbnails in apps](features/tv-and-phone-apps/chapters-thumbnails-in-apps.md) | Jellyfin apps get the film's chapters and the same preview thumbnails as the web player. | stable | tests | 0.4.0-beta.3 | Jellyfin apps |
+| [Kodi with JellyCon](features/tv-and-phone-apps/kodi-jellycon.md) | Films and episodes start in Kodi's JellyCon add-on. | stable | tests | 0.4.0-beta.3 | Jellyfin apps |
+| [Blurred previews while posters load](features/tv-and-phone-apps/blurred-poster-previews.md) | Jellyfin apps show a blurred version of each poster and backdrop while the real picture loads, instead of an empty box. | beta | tests | 0.5.0-beta.8 | Jellyfin apps |
+
+## Accounts, privacy & security
+
+Accounts for the family, how sign-in is protected, and what the server never sends anywhere.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Accounts for the family](features/accounts-security/family-accounts.md) | Admins add accounts in Settings › Users & Family; each person has their own progress, watched badges and languages. | stable | tests | 0.2.0-beta.1 | web app, Jellyfin apps |
+| [Protected sign-in](features/accounts-security/sign-in-protection.md) | Every page, API call and stream needs a signed-in account; passwords are hashed and repeated wrong passwords pause sign-in. | stable | tests | 0.1.0-beta.1 | web app, Jellyfin apps |
+| [Zero telemetry](features/accounts-security/zero-telemetry.md) | The server sends no telemetry about you or your library; Settings › About says "Telemetry: None" and lists, for an admin, the outside services it contacts once both settings are read. | stable | none | 0.1.0-beta.1 | all |
+
+## Install & updates
+
+Where Caramel runs (Synology, Mac, Windows, Linux, Docker), the apps around the server, and how updates arrive.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Synology package](features/install-updates/synology-package.md) | A native DSM 7 package for ARM and x86, with updates in Package Center from caramel.video/synology. | stable | device | 0.1.0-beta.3 | Synology |
+| [Mac app in the menu bar](features/install-updates/mac-app.md) | Caramel.app shows the server status, local addresses, what is playing, scans and Launch at Login in a native menu. | stable | device | 0.3.0-beta.3 | Mac |
+| [Windows app](features/install-updates/windows-app.md) | A per-user installer without administrator rights, and a Windows 11-style panel in the notification area. | stable | tests | 0.4.0-beta.4 | Windows |
+| [Linux in one line, and Docker](features/install-updates/linux-docker.md) | `curl -fsSL https://caramel.video/install \| sh` installs Caramel as a service; a Docker image runs on amd64 and arm64. | stable | tests | 0.4.0-beta.5 | Linux, Docker |
+| [Updates in one click on the Mac](features/install-updates/app-updates.md) | The Mac app finds new versions every 4 hours and installs them in one click, only if signed by Caramel. | stable | tests | 0.3.0-beta.5 | Mac, Windows |
+
+## Speed & small NAS
+
+What keeps Caramel fast and light, down to a 1 GB ARM Synology.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Small memory footprint, one binary](features/performance/small-footprint.md) | One self-contained program with the web app inside; no FFmpeg, Node.js or .NET at runtime. | stable | tests | 0.1.0-beta.1 | all |
+| [Scans without ffprobe](features/performance/no-ffprobe-scan.md) | Caramel reads MKV and MP4 headers itself, so scans stay fast on a small NAS. | stable | tests | 0.1.0-beta.1 | all |
+| [Playback first on a small NAS](features/performance/memory-guard.md) | Scans, thumbnails and TMDB downloads wait when memory is short and slow down while a film plays; HLS pieces are no longer prepared ahead when memory is short or the machine swaps. | stable | tests | 0.4.0-beta.3 | all |
+| [NAS disks stay asleep while browsing](features/performance/nas-disk-sleep.md) | Disks are woken only when a film page opens, so playback starts without waiting. | stable | tests | 0.2.0-beta.7 | all |
+
+# Inside Caramel
+
+What runs inside the app to make the features above work or keep them safe. Not visible to users.
+
+## Engine
+
+The media pipeline inside the server: reading MKV and MP4, building HLS, converting sound and video, Dolby Vision metadata, thumbnails and subtitles.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Catalogue served from memory](features/engine/catalog-in-memory.md) | Lists are kept ready in memory as long as nothing changes. | stable | tests | 0.3.0-beta.5 | server |
+| [Fewer disk calls](features/engine/fewer-disk-calls.md) | Files are read with far fewer system calls, and scans run in batches. | stable | tests | 0.3.0-beta.5 | server |
+| [Memory handed back on the glibc Linux builds](features/engine/glibc-malloc.md) | The glibc Linux builds (Linux x86_64, Docker amd64) cap the system allocator to 2 memory pools and return free memory above 1 MB, so a server no longer keeps half a gigabyte after a few 4K players. | beta | tests | 0.5.0-beta.8 | Linux, Docker, Synology |
+| [Faster memory allocator on the static builds](features/engine/musl-allocator.md) | The static Linux builds (Synology package, Linux arm64, Docker arm64) and the Mac app use jemalloc instead of the system allocator, which makes HLS pieces about 3 times faster on Linux, and hand unused memory back after about 1 s, sooner with 2 GB of RAM or less. | beta | tests | 0.5.0-beta.8 | Synology, Linux, Docker, Mac |
+| [Half the memory for a 4K remux](features/engine/no-needless-copies.md) | HLS pieces and Direct Play avoid needless copies. | stable | tests | 0.3.0-beta.6 | server |
+| [MKV and MP4 reader (probe)](features/engine/media-probe.md) | Reads tracks, codecs, HDR, Dolby Vision, Atmos and chapters from MKV and MP4 headers in pure Rust, without ffprobe. | stable | tests | 0.1.0-beta.1 | server |
+| [MKV block reader with its index](features/engine/mkv-reader.md) | Finds any moment of an MKV through its Cues index, and reads only the blocks of the tracks it needs. | stable | tests | 0.1.0-beta.2 | server |
+| [fMP4 and HLS writer](features/engine/fmp4-hls-writer.md) | Builds HLS playlists and fMP4 init and media segments, with exact codec strings, from frames read in the source. | stable | tests | 0.1.0-beta.2 | server |
+| [Audio conversion pipeline](features/engine/audio-conversion-pipeline.md) | Decodes AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC, MP3, Vorbis, PCM and Opus, mixes channels, and encodes Opus, AAC, FLAC or LPCM, in pure Rust. | stable | tests | 0.1.0-beta.7 | server |
+| [Video conversion pipeline](features/engine/video-conversion-pipeline.md) | Decodes, deinterlaces, scales, tone-maps and encodes video to H.264 frame by frame, one conversion at a time. | stable | tests | 0.3.0-beta.2 | server |
+| [Dolby Vision and HDR10+ metadata toolkit](features/engine/dolby-vision-toolkit.md) | Rewrites Dolby Vision RPUs (7 → 8.1, CM v4.0 → v2.9, L5 reset), builds RPUs from HDR10+, and writes HDR10+ from Dolby Vision. | stable | tests | 0.1.0-beta.2 | server |
+| [Range streaming with read-ahead](features/engine/range-streaming.md) | Serves a file by byte ranges inside its library folder, with a bounded read-ahead buffer and no needless copies. | stable | tests | 0.1.0-beta.1 | server |
+| [Thumbnail decoder](features/engine/thumbnail-engine.md) | Decodes one keyframe every 10 s of H.264 or HEVC, 8 or 10-bit, and tone-maps HDR to SDR, without FFmpeg. | stable | tests | 0.2.0-beta.8 | server |
+| [Subtitle extraction and cache](features/engine/subtitle-engine.md) | Extracts text, ASS and PGS subtitles and the MKV's fonts (where they are kept in at most 1 MiB, each font checked again when served), reads external .srt/.vtt files, and keeps whole tracks on disk. | stable | tests | 0.2.0-beta.1 | server |
+| [Playback decision](features/engine/playback-decision.md) | Chooses for each playback between Direct Play, remux, sound conversion and video conversion, from the file and what the player can do. | stable | tests | 0.1.0-beta.2 | server |
+| [Each HLS piece prepared once](features/engine/segment-once.md) | When a player asks again for a piece still being prepared, Caramel finishes it once and sends it to both requests. | beta | tests | 0.5.0-beta.2 | web app, Jellyfin apps |
+| [Next HLS piece prepared ahead](features/engine/segment-prefetch.md) | While the player downloads one piece, the server prepares the next one, so a slow NAS no longer adds its time to the network's. | beta | tests | 0.5.0-beta.3 | web app, Jellyfin apps |
+
+## Background jobs
+
+Work the server does on its own: scanning folders, fetching details and artwork, detecting intros, waking disks.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Images processed in the background](features/background-jobs/background-images.md) | Resizing posters and reading .nfo files never slows the interface or a film. | stable | tests | 0.2.0-beta.3 | server |
+| [Library scanner and file watcher](features/background-jobs/library-scanner.md) | Walks library folders in batches, recognises films and episodes from names, and rescans when a folder changes. | stable | tests | 0.1.0-beta.1 | server |
+| [Details and artwork fetching](features/background-jobs/metadata-enrichment.md) | Reads .nfo files and local images, asks TMDB for the rest, and stores resized, compressed artwork on the server. | stable | tests | 0.1.0-beta.2 | server |
+| [Intro and credits detection](features/background-jobs/intro-detection.md) | Finds intro, recap, credits and preview times from chapter names, and from TheIntroDB when an admin allows it. | stable | tests | 0.2.0-beta.8 | server |
+| [Disk pre-wake](features/background-jobs/disk-prewake.md) | Wakes a sleeping NAS disk with a 4 KB read as soon as a title page opens, not while browsing. | stable | tests | 0.2.0-beta.7 | server |
+| [Poster wall of the first launch](features/background-jobs/poster-wall-showcase.md) | Prepares the wall of posters shown behind the first-launch steps. | stable | tests | 0.3.0-beta.3 | server |
+
+## APIs
+
+What the server answers: its own REST API, the Jellyfin-compatible API, local discovery, the embedded web app, logs and configuration.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Caramel REST API](features/apis/rest-api.md) | The `/api/v1` API the web app and the desktop apps use: library, media, playback, subtitles, settings, users, system. | stable | tests | 0.1.0-beta.1 | server |
+| [Jellyfin-compatible API layer](features/apis/jellyfin-api-layer.md) | Answers Jellyfin routes (users, items, playback info, sessions, chapters, trickplay, Quick Connect) as Jellyfin 12.4. | stable | tests | 0.1.0-beta.6 | server |
+| [Local discovery responder](features/apis/udp-discovery.md) | Answers Jellyfin's discovery question on UDP 7359, only to devices on the local network. | stable | tests | 0.4.0-beta.3 | server |
+| [Embedded web app](features/apis/embedded-web-app.md) | Serves the React web app from inside the binary, compressed, with no Node.js at runtime. | stable | tests | 0.1.0-beta.1 | server |
+| [Logs](features/apis/logs.md) | Writes one line per request and a rotating log file, readable by admins and from the Mac/Windows menu. | stable | tests | 0.1.0-beta.10 | server |
+| [Configuration](features/apis/configuration.md) | Reads settings from an optional TOML file and `CARAMEL_*` environment variables, with command-line overrides. | stable | tests | 0.1.0-beta.1 | server |
+
+## Data
+
+The SQLite database: schema, migrations, search index and the caches kept in it.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Indexed database, no N+1 queries](features/data/indexed-database.md) | Lists and search stay fast with thousands of titles on a small ARM CPU. | stable | tests | 0.2.0-beta.3 | server |
+| [SQLite database and migrations](features/data/database-schema.md) | One SQLite file holds the library, accounts, progress and caches, upgraded in place by numbered migrations. | stable | tests | 0.1.0-beta.1 | server |
+| [Full-text search index](features/data/search-index.md) | An FTS5 index over titles, other titles, summaries, taglines, cast and crew names and genres, kept in step by triggers. | stable | tests | 0.1.0-beta.1 | server |
+| [Change counters](features/data/change-counters.md) | SQLite triggers count every change to the catalogue, so cached lists know when they are stale. | stable | tests | 0.3.0-beta.5 | server |
+| [History kept across moves](features/data/moved-file-history.md) | Remembers a vanished file long enough to match it with the same file at a new path. | stable | tests | 0.3.0-beta.6 | server |
+| [Per-account preferences](features/data/per-account-preferences.md) | Stores each account's night mode, languages per series and metadata language. | stable | tests | 0.2.0-beta.7 | server |
+
+## Security
+
+Guards inside the server: sessions, passwords, sign-in limits, forged requests, file paths, untrusted files and update signatures.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Sessions and passwords](features/security/sessions-passwords.md) | Hashes passwords with Argon2 and signs session tokens and stream links with the server's own secret. | stable | tests | 0.1.0-beta.1 | server |
+| [Sign-in limiter](features/security/login-limiter.md) | Pauses sign-in after repeated wrong passwords, with a bounded memory and an honest wait time. | stable | tests | 0.2.0-beta.2 | server |
+| [Forged request guard](features/security/forged-request-guard.md) | Refuses writes that another website sends through the user's browser. | stable | tests | 0.4.0-beta.7 | server |
+| [First run reachable from the home network only](features/security/first-run-local-only.md) | Before the first account exists, folder browsing and account creation answer only the local computer or the home network. | stable | tests | 0.3.0-beta.3 | server |
+| [Safe file paths](features/security/path-containment.md) | Every file served stays inside its library folder, and folder browsing cannot escape where it is allowed. | stable | tests | 0.1.0-beta.1 | server |
+| [Bounded parsing of untrusted files](features/security/bounded-parsing.md) | A damaged or crafted media, image, NFO or subtitle file cannot make the server reserve unbounded memory or work. | stable | tests | 0.4.0-beta.7 | server |
+| [Signed updates only](features/security/update-signature-check.md) | The Mac app installs an update only if its checksum file carries Caramel's Ed25519 signature, comes from GitHub over HTTPS and has a safe file name. | stable | tests | 0.3.0-beta.6 | Mac |
+| [No unsafe code in the server](features/security/no-unsafe-code.md) | The whole server forbids `unsafe` Rust, except the two small bridges to the Mac's menu and video chip. | stable | tests | 0.1.0-beta.1 | server |
+
+## Desktop app shell
+
+What wraps the server on a Mac or a Windows PC: the menu bridge, the notification area panel, start at login and the update checker.
+
+| Feature | In one line | Status | Verified | Since | Platforms |
+| --- | --- | --- | --- | --- | --- |
+| [Mac menu bridge](features/app-shell/mac-menu-bridge.md) | Connects the server to the native Swift menu of Caramel.app: status, addresses, now playing, scans, alerts. | stable | tests | 0.3.0-beta.3 | Mac |
+| [Windows notification area panel](features/app-shell/windows-panel.md) | A borderless WebView2 panel in the Windows 11 style, fed by the same state as the Mac menu. | stable | tests | 0.3.0-beta.4 | Windows |
+| [Start at login](features/app-shell/launch-at-login.md) | Starts Caramel when the user signs in to the Mac or the PC, when the switch is on. | stable | tests | 0.3.0-beta.3 | Mac, Windows |
+| [Update checker](features/app-shell/update-checker.md) | Checks for a new release every 4 hours on the chosen channel, through caramel.video with GitHub as a fallback. | stable | tests | 0.3.0-beta.5 | Mac, Windows |

@@ -75,7 +75,7 @@ pub fn load_or_create_secret(data_dir: &Path) -> CaramelResult<[u8; 32]> {
     let secret_path = data_dir.join(SECRET_FILENAME);
 
     if secret_path.exists() {
-        let raw = fs::read_to_string(&secret_path)?;
+        let raw = read_secret_file(&secret_path)?;
         let decoded = URL_SAFE_NO_PAD
             .decode(raw.trim())
             .map_err(|err| CaramelError::Config(format!("invalid session secret file: {err}")))?;
@@ -91,6 +91,36 @@ pub fn load_or_create_secret(data_dir: &Path) -> CaramelResult<[u8; 32]> {
     write_secret_file(&secret_path, encoded.as_bytes())?;
 
     Ok(secret)
+}
+
+/// Reads an existing session secret and makes the file private again (0600) on Unix.
+///
+/// Installs from before 0.4.0-beta.7 wrote the file with the default umask, often 0644,
+/// and an update keeps the file as it was (CAR-289). The mode is changed through the
+/// handle already opened for reading, so it applies to the file whose key is used. A
+/// failure to change it (a file owned by another account, a read-only volume) is logged
+/// and does not stop the server: the key itself is still valid.
+fn read_secret_file(path: &Path) -> CaramelResult<String> {
+    use std::io::Read;
+
+    let mut file = fs::File::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.metadata()?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0
+            && let Err(err) = file.set_permissions(fs::Permissions::from_mode(0o600))
+        {
+            tracing::warn!(
+                path = %path.display(),
+                mode = format_args!("{mode:o}"),
+                "the session secret file is readable by other accounts and could not be made private: {err}"
+            );
+        }
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)?;
+    Ok(raw)
 }
 
 /// Writes the session secret so that no other local user can ever open it: the file is
@@ -610,6 +640,23 @@ mod secret_file_tests {
         fs::set_permissions(&leftover, fs::Permissions::from_mode(0o644)).unwrap();
 
         load_or_create_secret(dir.path()).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "mode {mode:o}");
+    }
+
+    /// CAR-289: an install updated from before 0.4.0-beta.7 keeps a secret file written with
+    /// the default umask (often 0644). Loading it must make it private again, and keep the key.
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_secret_left_readable_by_others_is_made_private_again_on_load() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let created = load_or_create_secret(dir.path()).unwrap();
+        let path = dir.path().join(SECRET_FILENAME);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert_eq!(load_or_create_secret(dir.path()).unwrap(), created);
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "mode {mode:o}");
     }

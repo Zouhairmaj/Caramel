@@ -19,6 +19,10 @@ export interface AudioTrack {
   title: string;
   isDefault?: boolean;
   directPlay: boolean;
+  /** The track's index in the file, which the HLS routes take as `audio_track`. */
+  streamIndex?: number;
+  /** A Night Mode entry (dialogue boost, stereo): `streamIndex` is 1000 + the real track's. */
+  nightMode?: boolean;
 }
 
 export interface SubtitleTrack {
@@ -140,6 +144,8 @@ export interface MediaItem {
   transcodeUrl?: string;
   art: ArtPalette;
   specs: TechnicalSpecs;
+  /** The film or series' original language (ISO 639-1, from TMDB), when known. */
+  originalLanguage?: string;
   audioTracks: AudioTrack[];
   subtitleTracks: SubtitleTrack[];
   cast: CastMember[];
@@ -192,8 +198,20 @@ export interface SessionUser {
   username: string;
   display_name: string;
   role: 'admin' | 'member';
+  /** Playback preferences of the account (CAR-313); missing from older servers (= on). */
+  show_night_mode_tracks?: boolean;
+  prefer_direct_play?: boolean;
+  prefer_original_audio?: boolean;
+  auto_subtitles?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+/** The switches of Settings › Playback and Subtitles & Audio, kept per account (CAR-313). */
+export interface PlaybackPreferences {
+  preferDirectPlay: boolean;
+  preferOriginalAudio: boolean;
+  autoSubtitles: boolean;
 }
 
 /** The device waiting behind a Quick Connect code (`GET /quick-connect/{code}`). */
@@ -244,6 +262,50 @@ export interface MetadataSettings {
   metadataLanguage?: string;
 }
 
+/** Why the video chip is not used, when the server can tell (CAR-320). */
+export type ChipProblem = 'containerWithoutDevice' | 'noChip' | 'notInThisBuild' | 'driverFailed';
+
+/** What the server found on its machine and whether it uses it (CAR-320). */
+export interface HardwareInfo {
+  videoChip: {
+    /** `VideoToolbox`, `NVENC`, `VA-API`, `Media Foundation`, when an encoder opened. */
+    backend: string | null;
+    /** `Apple M2 Pro`, `Intel`, `AMD`, `NVIDIA`, when the server can tell. */
+    name: string | null;
+    inUse: boolean;
+    onByDefault: boolean;
+    /** Position of the switch. */
+    enabled: boolean;
+    /** `CARAMEL_TRANSCODE_HW` decides: the switch is locked. */
+    setByEnvironment: boolean;
+    /** The switch applies when Caramel starts again (Synology Intel). */
+    appliesAfterRestart: boolean;
+    problem: ChipProblem | null;
+    failures: string[];
+  };
+  processor: { model: string | null; threads: number };
+  memory: {
+    totalBytes: number | null;
+    availableBytes: number | null;
+    caramelBytes: number | null;
+    guarded: boolean;
+  };
+}
+
+/** Memory of the TV app lists (Jellyfin API), Settings › Playback (CAR-352). */
+export interface ListCacheSettings {
+  /** `chosen` in Settings, or set by `CARAMEL_LIST_CACHE_MB` (`environment`, locked). */
+  source: 'auto' | 'chosen' | 'environment';
+  /** Ceiling in force. Nothing is reserved. */
+  limitBytes: number;
+  /** What Auto gives on this server. */
+  autoBytes: number;
+  /** Held right now; 0 after 5 minutes without a request. */
+  usedBytes: number;
+  /** Memory Auto counts (a container's limit inside Docker), when known. */
+  memoryBytes: number | null;
+}
+
 /** Update channel of the desktop app (CAR-209). */
 export interface UpdateSettings {
   /** `true` only when this server is the Mac/Windows app, which updates itself. */
@@ -252,6 +314,14 @@ export interface UpdateSettings {
   receiveBetaUpdates: boolean;
   /** The version that runs is a beta (the default of the switch until it is changed). */
   installedIsBeta: boolean;
+}
+
+/** Trailer of a film or a series, a YouTube video found on TMDB (CAR-312). */
+export interface Trailer {
+  youtubeKey: string;
+  name: string;
+  /** Two-letter language of the video (`fr`, `en`…), when known. */
+  language: string | null;
 }
 
 /** A skippable part of a movie or episode (CAR-26). */
@@ -383,4 +453,122 @@ export interface ScanJobStatus {
   currentFile: string | null;
   libraries: LibraryScanStatus[];
   recent: { id: string; title: string; posterUrl: string | null }[];
+}
+
+/** Settings › Active Streams (`/api/v1/streams`, `CAR-114`). */
+export type StreamNetwork = 'this_computer' | 'local' | 'tailscale' | 'internet';
+export type StreamEventLevel = 'info' | 'warning' | 'problem';
+
+export interface ActiveStream {
+  id: string;
+  userId: string;
+  userName: string;
+  avatarColor: string;
+  itemId: string;
+  title: string;
+  /** `S1 · E3 · Episode title` for an episode. */
+  subtitle: string | null;
+  posterUrl: string | null;
+  durationSecs: number | null;
+  startedAt: string;
+  client: {
+    app: string;
+    version: string | null;
+    device: string | null;
+    os: string | null;
+    /** `browser`: read from the browser; `detected`: guessed from the app. */
+    osSource: 'browser' | 'detected' | null;
+  };
+  network: StreamNetwork;
+  address: string;
+  delivery: {
+    mode: 'direct' | 'remux' | 'conversion' | null;
+    videoConvertedTo: string | null;
+    dolbyVision: string | null;
+    audioConvertedTo: string | null;
+    nightMode: boolean;
+    dtsCore: boolean;
+    audioTrack: number | null;
+  };
+  source: {
+    video: string | null;
+    audio: string | null;
+    subtitleTracks: number;
+    /** Subtitle track the player says it shows (`Off` for none); `null` when it never said. */
+    subtitle: string | null;
+    /** Average bitrate of the file. */
+    fileBitrateMbps: number | null;
+  };
+  positionSecs: number | null;
+  paused: boolean;
+  bufferAheadSecs: number | null;
+  /** `player`: the web player says it; `server`: worked out from what was sent. */
+  bufferSource: 'player' | 'server' | null;
+  preparationSpeed: number | null;
+  bitrateMbps: number;
+  /** Bytes of film sent since the start. */
+  sentBytes: number;
+  fallingBehind: boolean;
+  problems: number;
+}
+
+export interface ActiveStreams {
+  streams: ActiveStream[];
+  streamsPerAccount: number;
+}
+
+export interface StreamEvent {
+  at: string;
+  level: StreamEventLevel;
+  text: string;
+  detail?: string;
+}
+
+export interface StreamSample {
+  at: string;
+  positionSecs: number | null;
+  bufferAheadSecs: number | null;
+  preparationSpeed: number | null;
+  bitrateMbps: number;
+  segment: number | null;
+}
+
+export interface StreamLogs {
+  stream: ActiveStream;
+  events: StreamEvent[];
+}
+
+export interface StreamServer {
+  version: string;
+  os: string;
+  arch: string;
+  /** Other films playing now. */
+  otherStreams: number;
+}
+
+export interface StreamGraph {
+  stream: ActiveStream;
+  samples: StreamSample[];
+  events: StreamEvent[];
+  server: StreamServer;
+}
+
+export interface StreamHeartbeat {
+  mediaId: string;
+  positionSeconds: number;
+  bufferedAheadSeconds: number | null;
+  paused: boolean;
+  /** Subtitle track shown: its id, `''` for none. */
+  subtitleTrackId?: string;
+  ended: boolean;
+}
+
+/** The addresses that open Caramel on the home network (CAR-360), `GET /settings/network`. */
+export interface NetworkAddresses {
+  /** `http://caramel.local`, with the port unless Caramel also answers on port 80. */
+  nameUrl: string | null;
+  /** `http://<home network IP>:<port>`, for TVs and players that do not know `.local` names. */
+  ipUrl: string | null;
+  /** Caramel also answers on port 80. */
+  port80: boolean;
 }

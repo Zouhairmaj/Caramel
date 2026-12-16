@@ -24,7 +24,10 @@ pub use remux::{
     serve_hls_media_session, serve_hls_media_with_options, serve_hls_segment,
     serve_hls_segment_session, serve_hls_segment_with_options,
 };
-pub use stream::{STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_in_library};
+pub use stream::{
+    DirectPlayBytes, STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_as,
+    stream_media_file_in_library, stream_media_file_in_library_as,
+};
 pub use subtitles::{
     EmbeddedFont, EmbeddedFontData, PgsSubtitleCue, SubtitleCue, cue_text_without_references,
     decode_pgs_display_sets, list_embedded_fonts, read_ass_subtitle_script, read_embedded_font,

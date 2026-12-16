@@ -5,7 +5,7 @@ import { handleWellKnown, isWellKnownPath, serveAsset } from "./agents";
 import { handleUpdates, isUpdatesPath, recordUsage, cleanField, type UsageDataset } from "./updates";
 
 interface Env {
-  /** Prerendered pages and public files (wrangler.jsonc, "assets"). */
+  /** Prerendered pages and public files (cloudflare.config.ts, "assets"). */
   ASSETS?: { fetch(request: Request): Promise<Response> };
   /** Count of update checks, feed reads and installs (updates.ts, CAR-282). */
   USAGE?: UsageDataset;

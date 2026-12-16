@@ -2,7 +2,7 @@
 //! - Local Kodi / Jellyfin / Plex `.nfo` XML parsing (always highest priority)
 //! - Local sidecar artwork discovery (`poster.*`, `fanart.*`, `backdrop.*`, `<stem>-*`)
 //! - Optional TMDB API v3 enrichment (100% `rustls`, zero OpenSSL, works cleanly offline)
-//! - Pure-Rust local WebP artwork cache with atomic writes
+//! - Pure-Rust local artwork cache (JPEG photographs, WebP logos) with atomic writes
 
 pub mod cache;
 pub mod genres;
@@ -11,6 +11,7 @@ pub mod local;
 pub mod logo_tone;
 pub mod nfo;
 pub mod tmdb;
+pub mod trailer;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ use uuid::Uuid;
 
 pub use cache::{
     ArtworkCache, ArtworkKind, BACKDROP_MAX_WIDTH, LOGO_MAX_WIDTH, POSTER_MAX_WIDTH, PreparedLogo,
-    STILL_MAX_WIDTH,
+    STILL_MAX_WIDTH, blurhash_of_image,
 };
 pub use introdb::{DEFAULT_INTRODB_BASE_URL, IntroDbClient, IntroDbQuery};
 pub use local::{
@@ -38,6 +39,7 @@ pub use tmdb::{
     TMDB_POSTER_SIZE, TMDB_STILL_SIZE, TmdbClient, TmdbCollectionInfo, TmdbConfig, TmdbEpisode,
     TmdbMovieDetails, TmdbSearchMovie, TmdbSearchTv, TmdbTexts, TmdbTvDetails,
 };
+pub use trailer::TmdbTrailer;
 
 /// Provenance of the fields in a [`ResolvedMetadata`] record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +70,9 @@ pub struct ResolvedMetadata {
     pub title: String,
     pub sort_title: String,
     pub original_title: Option<String>,
+    /// Original language (ISO 639-1) from TMDB, `None` without a TMDB match.
+    #[serde(default)]
+    pub original_language: Option<String>,
     pub year: Option<i32>,
     /// Full release / first-air date, ISO `YYYY-MM-DD` (local `.nfo` first, then TMDB).
     pub release_date: Option<String>,
@@ -82,9 +87,9 @@ pub struct ResolvedMetadata {
     pub rating_votes: Option<i64>,
     pub tmdb_id: Option<i64>,
     pub imdb_id: Option<String>,
-    /// Local cached WebP poster path (`<cache_dir>/artwork/<media_id>_poster.webp`).
+    /// Local cached poster path (`<cache_dir>/artwork/<media_id>_poster.jpg`).
     pub poster_path: Option<PathBuf>,
-    /// Local cached WebP backdrop path (`<cache_dir>/artwork/<media_id>_backdrop.webp`).
+    /// Local cached backdrop path (`<cache_dir>/artwork/<media_id>_backdrop.jpg`).
     pub backdrop_path: Option<PathBuf>,
     /// Local cached transparent WebP title logo path (`<cache_dir>/artwork/<media_id>_logo_v2.webp`).
     pub logo_path: Option<PathBuf>,
@@ -93,6 +98,9 @@ pub struct ResolvedMetadata {
     pub genres: Vec<String>,
     /// Cast and crew credits, ALWAYS ordered with Director / Creator first, then Actors.
     pub credits: Vec<MetadataCredit>,
+    /// Other titles of the film or series from TMDB (other countries and languages), for
+    /// search (CAR-349). Empty without a TMDB answer.
+    pub alt_titles: Vec<String>,
     pub source: MetadataSource,
 }
 
@@ -109,8 +117,14 @@ impl ResolvedMetadata {
     }
 }
 
+/// Episode stills downloaded at once on the first scan of a season (CAR-339). Measured with
+/// a fake TMDB answering in 100 to 300 ms (release build): 20 stills took 4.7 s one by one,
+/// 1.8 s three at a time, 1.5 s four at a time. Three keeps at most three decoded images in
+/// memory on a small NAS.
+const EPISODE_STILLS_AT_ONCE: usize = 3;
+
 /// High-level metadata resolver combining local `.nfo` / artwork (priority #1),
-/// optional TMDB enrichment, and local WebP artwork caching.
+/// optional TMDB enrichment, and local artwork caching.
 #[derive(Debug, Clone)]
 pub struct MetadataResolver {
     artwork_cache: ArtworkCache,
@@ -151,7 +165,7 @@ impl MetadataResolver {
     /// 2. Discovers local sidecar poster / fanart / backdrop files.
     /// 3. If TMDB is configured, fetches movie details (by local `tmdb_id` or search) to fill
     ///    any fields missing from local `.nfo`. Local values ALWAYS win over TMDB.
-    /// 4. Caches poster and backdrop as resized WebP files under `<cache_dir>/artwork/`.
+    /// 4. Caches poster and backdrop as resized JPEG files under `<cache_dir>/artwork/`.
     pub async fn resolve_movie(
         &self,
         media_id: Uuid,
@@ -317,6 +331,9 @@ impl MetadataResolver {
             title,
             sort_title,
             original_title,
+            original_language: tmdb_movie
+                .as_ref()
+                .and_then(|t| t.original_language.clone()),
             year,
             release_date,
             season_number: None,
@@ -334,6 +351,10 @@ impl MetadataResolver {
             collection,
             genres,
             credits,
+            alt_titles: tmdb_movie
+                .as_ref()
+                .map(|t| t.alt_titles.clone())
+                .unwrap_or_default(),
             source,
         })
     }
@@ -343,7 +364,7 @@ impl MetadataResolver {
     /// 2. Discovers local sidecar poster / fanart / backdrop files inside `series_dir`.
     /// 3. If TMDB is configured, fetches TV details (`created_by` → [`CreditRole::Creator`](caramel_core::CreditRole::Creator) first)
     ///    to enrich missing fields while keeping local `.nfo` values authoritative.
-    /// 4. Caches poster and backdrop as resized WebP files under `<cache_dir>/artwork/`.
+    /// 4. Caches poster and backdrop as resized JPEG files under `<cache_dir>/artwork/`.
     pub async fn resolve_series(
         &self,
         media_id: Uuid,
@@ -502,6 +523,7 @@ impl MetadataResolver {
             title,
             sort_title,
             original_title,
+            original_language: tmdb_tv.as_ref().and_then(|t| t.original_language.clone()),
             year,
             release_date,
             season_number: None,
@@ -519,6 +541,10 @@ impl MetadataResolver {
             collection: None,
             genres,
             credits,
+            alt_titles: tmdb_tv
+                .as_ref()
+                .map(|t| t.alt_titles.clone())
+                .unwrap_or_default(),
             source,
         })
     }
@@ -555,7 +581,7 @@ impl MetadataResolver {
                         cache
                             .cache_from_file(media_id, ArtworkKind::Still, &src)
                             .map_err(|err| {
-                                warn!(path = %src.display(), error = %err, "failed to convert local episode thumbnail to WebP");
+                                warn!(path = %src.display(), error = %err, "failed to convert local episode thumbnail");
                             })
                             .ok()
                     });
@@ -590,16 +616,44 @@ impl MetadataResolver {
             }
         };
 
-        for (media_id, episode_number) in missing {
-            let still = season
-                .iter()
-                .find(|ep| ep.episode_number == episode_number)
-                .and_then(|ep| ep.still_path.as_deref());
-            if let Some(path) = self
-                .resolve_artwork_slot(media_id, ArtworkKind::Still, None, still, TMDB_STILL_SIZE)
-                .await
-            {
-                resolved.push((media_id, path));
+        // A few stills at a time (CAR-339): each one waits on the network, then on its
+        // conversion. The TMDB client still spaces the start of two calls by its pause.
+        let mut wanted = missing
+            .into_iter()
+            .filter_map(|(media_id, episode_number)| {
+                season
+                    .iter()
+                    .find(|ep| ep.episode_number == episode_number)
+                    .and_then(|ep| ep.still_path.clone())
+                    .map(|still| (media_id, still))
+            });
+        let mut running = tokio::task::JoinSet::new();
+        loop {
+            while running.len() < EPISODE_STILLS_AT_ONCE {
+                let Some((media_id, still)) = wanted.next() else {
+                    break;
+                };
+                let resolver = self.clone();
+                running.spawn(async move {
+                    resolver
+                        .resolve_artwork_slot(
+                            media_id,
+                            ArtworkKind::Still,
+                            None,
+                            Some(&still),
+                            TMDB_STILL_SIZE,
+                        )
+                        .await
+                        .map(|path| (media_id, path))
+                });
+            }
+            let Some(done) = running.join_next().await else {
+                break;
+            };
+            match done {
+                Ok(Some(found)) => resolved.push(found),
+                Ok(None) => {}
+                Err(err) => warn!(error = %err, "episode still task failed"),
             }
         }
 
@@ -794,14 +848,14 @@ impl MetadataResolver {
                     warn!(
                         path = %src.display(),
                         error = %err,
-                        "failed to convert local artwork to WebP"
+                        "failed to convert local artwork"
                     );
                 }
                 Err(err) => {
                     warn!(
                         path = %src.display(),
                         error = %err,
-                        "local artwork WebP conversion task panicked"
+                        "local artwork conversion task panicked"
                     );
                 }
             }
@@ -824,7 +878,7 @@ impl MetadataResolver {
                         warn!(
                             remote_path,
                             error = %err,
-                            "failed to convert downloaded TMDB artwork to WebP"
+                            "failed to convert downloaded TMDB artwork"
                         );
                         None
                     }
@@ -832,7 +886,7 @@ impl MetadataResolver {
                         warn!(
                             remote_path,
                             error = %err,
-                            "TMDB artwork WebP conversion task panicked"
+                            "TMDB artwork conversion task panicked"
                         );
                         None
                     }

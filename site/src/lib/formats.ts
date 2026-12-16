@@ -44,26 +44,30 @@ export const FORMAT_GROUPS: FormatGroup[] = [
     title: "Video",
     rows: [
       { name: "H.264", detail: "AVC, 8 bit", web: works(), apps: works() },
-      { name: "HEVC", detail: "H.265, 8 and 10 bit", web: works("When the browser plays HEVC. Otherwise converted to H.264."), apps: works() },
+      { name: "HEVC", detail: "H.265, 8 and 10 bit", web: works("When the browser plays HEVC. Otherwise converted to H.264."), apps: works("Sent as is. An app that says it can't decode it gets it converted to H.264.") },
       {
         name: "AV1, VP9",
         web: works("Copied as is when the browser plays it. Otherwise converted to H.264, or a clear message instead of a black screen."),
-        apps: works(),
+        apps: works("Sent as is. An app that says it can't decode it gets it converted to H.264."),
       },
       { name: "H.264 10 bit", web: converted("To H.264 8 bit. Browsers don't play 10 bit H.264."), apps: works("If the app decodes it.") },
-      { name: "MPEG-2", detail: "DVD rips in MKV", web: converted("To H.264, interlacing and wide pixels fixed."), apps: works("If the app decodes it.") },
+      { name: "MPEG-2", detail: "DVD rips in MKV", web: converted("To H.264, interlacing and wide pixels fixed."), apps: works("Sent as is. An app that says it can't decode it gets it converted to H.264.") },
       { name: "VC-1, Xvid, DivX", detail: "inside an MKV", web: notYet(), apps: { verdict: "Not tested", note: "Sent as is." } },
     ],
     box: {
       title: "Limits of video conversion",
-      text: "Up to 720p on a Mac or PC and 480p on an ARM NAS. On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films are not tone-mapped to SDR yet.",
+      text: "Up to 720p on a PC and 480p on an ARM NAS. On a Mac, the video chip encodes: films up to 1080p stay in 1080p, 4K films come out in 720p. The same goes for an NVIDIA, Intel or AMD chip on a Linux or Windows PC, for an NVIDIA or Intel chip in the x86-64 Docker image and for the Intel chip of a Synology NAS, once you turn it on (experimental, see the Linux, Windows, Docker and Synology install pages). On an ARM NAS, films above 1080p are not converted. Dolby Vision Profile 5 is never converted. HDR films (HDR10, HDR10+, HLG, Dolby Vision 7 and 8) come out in SDR, with their colours kept. Apps only get a conversion when they say what they can't decode; one that says nothing gets the original file.",
     },
   },
   {
     id: "hdr",
     title: "HDR and Dolby Vision",
     rows: [
-      { name: "HDR10, HLG", web: works("When the browser and screen handle HDR."), apps: works() },
+      {
+        name: "HDR10, HLG",
+        web: works("When the browser and screen handle HDR. When the video has to be converted, it comes out in SDR with its colours kept."),
+        apps: works(),
+      },
       {
         name: "HDR10+",
         web: works("Plays as HDR10."),
@@ -74,7 +78,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         name: "Dolby Vision Profile 7",
         detail: "UHD Blu-ray remux",
         web: works("When the browser plays HEVC."),
-        apps: works("As is in Infuse. Players that can't read Profile 7 get Profile 8.1, without re-encoding."),
+        apps: works("Sent as Profile 8.1, without re-encoding. Infuse and apps such as Wholphin play the file directly; the others through a repackaged stream."),
       },
       { name: "Dolby Vision Profile 5", web: notYet(), apps: works("If the app and TV do Dolby Vision.") },
     ],
@@ -102,7 +106,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       },
       {
         name: "Dolby TrueHD, TrueHD Atmos",
-        web: converted("To Opus 5.1. Checked with test files, not a full Blu-ray yet."),
+        web: converted("To Opus 7.1, or 5.1 for a 5.1 track. Checked with test files, not a full Blu-ray yet."),
         apps: works("Sent bit for bit to the app and your amplifier."),
       },
       {
@@ -110,7 +114,11 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         web: converted("The DTS 5.1 core, to Opus 5.1."),
         apps: works("As is. A TV or soundbar that reads DTS but not DTS-HD gets the DTS 5.1 core."),
       },
-      { name: "7.1 in the browser", web: notYet("Converted sound is 5.1 at most."), apps: works() },
+      {
+        name: "7.1 in the browser",
+        web: converted("TrueHD and Atmos stay 7.1, in Opus 7.1. DTS-HD MA 7.1 and Dolby Digital Plus 7.1 still become 5.1. A 6.1 track keeps its back centre channel, in 7.1 or folded into 5.1 and stereo."),
+        apps: works(),
+      },
     ],
     box: {
       title: "Night mode",

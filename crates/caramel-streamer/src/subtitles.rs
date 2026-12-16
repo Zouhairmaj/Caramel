@@ -624,34 +624,261 @@ pub fn list_embedded_fonts(path: &Path) -> CaramelResult<Vec<EmbeddedFont>> {
     if looks_like_mp4(path) {
         return Ok(Vec::new());
     }
-    let (fonts, _) = scan_embedded_fonts(path, None)?;
-    Ok(fonts)
+    let file = File::open(path)?;
+    Ok(font_layout(path, &file)?
+        .iter()
+        .map(|f| f.meta.clone())
+        .collect())
 }
 
 /// Reads a single embedded font by its `index` (matching [`list_embedded_fonts`]).
+///
+/// Only that font is read from the file: where the valid fonts are is remembered from the
+/// listing (`font_layout`), so serving the fonts of a film one by one reads each once
+/// instead of reading every font before it again.
+///
+/// The cache key, the layout and the font bytes all come from one opened file, so a file
+/// replaced at the same path in between cannot mix two films (CAR-340).
 pub fn read_embedded_font(path: &Path, index: usize) -> CaramelResult<Option<EmbeddedFontData>> {
     if looks_like_mp4(path) {
         return Ok(None);
     }
-    let (mut fonts, bytes) = scan_embedded_fonts(path, Some(index))?;
-    let Some(bytes) = bytes else {
+    let file = File::open(path)?;
+    let layout = match known_fonts(path, &file)? {
+        KnownFonts::Whole(layout) => layout,
+        KnownFonts::Spots(spots) => {
+            return match spots.get(index) {
+                Some(spot) => read_font_at_spot(&file, index, *spot),
+                None => Ok(None),
+            };
+        }
+    };
+    let Some(located) = layout.get(index) else {
         return Ok(None);
     };
-    let Some(meta) = fonts.pop() else {
+    let mut reader = reader_at_start(&file)?;
+    let bytes = read_attachment_data(&mut reader, &located.attachment())?;
+    // The file changed under the same size and date: these are not the bytes that were
+    // checked. Check them the way the listing did, signature and then font tables (CAR-340).
+    if sniff_font_mime(&bytes) != Some(located.meta.mime_type.as_str()) {
         return Ok(None);
-    };
-    Ok(Some(EmbeddedFontData { meta, bytes }))
+    }
+    if is_sfnt_mime(&located.meta.mime_type) && Face::parse(&bytes, 0).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(EmbeddedFontData {
+        meta: located.meta.clone(),
+        bytes,
+    }))
 }
 
-/// Walks the font attachments in order. With `want = Some(i)`, stops at the `i`-th valid
-/// font and returns its bytes too; otherwise returns every font's metadata only.
-fn scan_embedded_fonts(
-    path: &Path,
-    want: Option<usize>,
-) -> CaramelResult<(Vec<EmbeddedFont>, Option<Vec<u8>>)> {
-    let file = File::open(path)?;
+/// Reads the font at `spot` when only the positions of a file's fonts are remembered
+/// (see [`KnownFonts::Spots`]): the attachment headers are read again for its names, then
+/// this one font, checked the way the listing checked it. Only one font's bytes are read,
+/// not every font of the file (CAR-373).
+fn read_font_at_spot(
+    file: &File,
+    index: usize,
+    spot: FontSpot,
+) -> CaramelResult<Option<EmbeddedFontData>> {
     let size = file.metadata()?.len();
-    let mut reader = TrackedReader::with_capacity(64 * 1024, file);
+    let mut reader = reader_at_start(file)?;
+    let Some(att) = parse_mkv_attachments(&mut reader, size)?
+        .into_iter()
+        .find(|a| a.data_offset == spot.data_offset && a.data_len == spot.data_len)
+    else {
+        return Ok(None);
+    };
+    let Some(kind) = classify_font_attachment(&att.filename, &att.mime_type) else {
+        return Ok(None);
+    };
+    let bytes = read_attachment_data(&mut reader, &att)?;
+    let Some((mime_type, face_info)) = check_font(kind, &bytes) else {
+        return Ok(None);
+    };
+    Ok(Some(EmbeddedFontData {
+        meta: font_meta(index, &att, mime_type, face_info),
+        bytes,
+    }))
+}
+
+/// One valid embedded font and where its bytes are in the file. The file name lives in
+/// `meta` only, so a long name is kept once.
+#[derive(Debug)]
+struct LocatedFont {
+    meta: EmbeddedFont,
+    data_offset: u64,
+    data_len: u64,
+}
+
+impl LocatedFont {
+    fn attachment(&self) -> MkvAttachment {
+        MkvAttachment {
+            filename: String::new(),
+            mime_type: String::new(),
+            data_offset: self.data_offset,
+            data_len: self.data_len,
+        }
+    }
+
+    /// Bytes this entry holds in memory, strings included.
+    fn heap_bytes(&self) -> usize {
+        let m = &self.meta;
+        std::mem::size_of::<Self>()
+            + m.filename.len()
+            + m.mime_type.len()
+            + m.family.as_ref().map_or(0, String::len)
+            + m.subfamily.as_ref().map_or(0, String::len)
+    }
+}
+
+/// The file a font layout was read from: a changed size or date reads it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FontLayoutKey {
+    path: std::path::PathBuf,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// Files whose font layout is remembered.
+const FONT_LAYOUTS_KEPT: usize = 8;
+
+/// Most bytes all remembered layouts may hold together. A layout is usually a few hundred
+/// bytes per font, but a file can carry 512 attachments with 64 KiB names (CAR-340): of
+/// such a layout only the positions of its fonts are kept (CAR-373).
+const FONT_LAYOUTS_MAX_BYTES: usize = 1024 * 1024;
+
+type FontLayout = std::sync::Arc<Vec<LocatedFont>>;
+
+/// Where a valid font's bytes are in the file, without its names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FontSpot {
+    data_offset: u64,
+    data_len: u64,
+}
+
+/// What is remembered of the fonts of one file.
+#[derive(Debug, Clone)]
+enum KnownFonts {
+    /// Every valid font with its names, as listed.
+    Whole(FontLayout),
+    /// Only where each valid font is, in listing order: the whole layout was too big to
+    /// keep. A font asked for reads the attachment names again, but no other font (CAR-373).
+    Spots(std::sync::Arc<[FontSpot]>),
+}
+
+/// The last font layouts asked for, oldest first, bounded in count and in bytes.
+#[derive(Debug, Default)]
+struct FontLayoutCache {
+    entries: std::collections::VecDeque<(FontLayoutKey, KnownFonts, usize)>,
+    bytes: usize,
+}
+
+impl FontLayoutCache {
+    const fn new() -> Self {
+        Self {
+            entries: std::collections::VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    fn get(&self, key: &FontLayoutKey) -> Option<KnownFonts> {
+        self.entries
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .map(|(_, known, _)| known.clone())
+    }
+
+    fn insert(&mut self, key: FontLayoutKey, layout: &FontLayout) {
+        let key_size = std::mem::size_of::<FontLayoutKey>() + key.path.as_os_str().len();
+        let whole_size = key_size + layout.iter().map(LocatedFont::heap_bytes).sum::<usize>();
+        let (known, size) = if whole_size <= FONT_LAYOUTS_MAX_BYTES {
+            (KnownFonts::Whole(std::sync::Arc::clone(layout)), whole_size)
+        } else {
+            let spots: Vec<FontSpot> = layout
+                .iter()
+                .map(|f| FontSpot {
+                    data_offset: f.data_offset,
+                    data_len: f.data_len,
+                })
+                .collect();
+            let size = key_size + spots.len() * std::mem::size_of::<FontSpot>();
+            (KnownFonts::Spots(std::sync::Arc::from(spots)), size)
+        };
+        let bytes = &mut self.bytes;
+        self.entries.retain(|(k, _, s)| {
+            let keep = k.path != key.path;
+            if !keep {
+                *bytes -= s;
+            }
+            keep
+        });
+        if size > FONT_LAYOUTS_MAX_BYTES {
+            return;
+        }
+        while self.entries.len() >= FONT_LAYOUTS_KEPT || self.bytes + size > FONT_LAYOUTS_MAX_BYTES
+        {
+            let Some((_, _, s)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= s;
+        }
+        self.entries.push_back((key, known, size));
+        self.bytes += size;
+    }
+}
+
+static FONT_LAYOUTS: std::sync::Mutex<FontLayoutCache> =
+    std::sync::Mutex::new(FontLayoutCache::new());
+
+fn font_layouts() -> std::sync::MutexGuard<'static, FontLayoutCache> {
+    FONT_LAYOUTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The cache key of `file`, opened from `path`.
+fn font_layout_key(path: &Path, file: &File) -> CaramelResult<FontLayoutKey> {
+    let metadata = file.metadata()?;
+    Ok(FontLayoutKey {
+        path: path.to_path_buf(),
+        size: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+/// Reads the valid fonts of `file` and remembers them (see [`FontLayoutCache`]).
+fn scan_and_remember(key: FontLayoutKey, file: &File) -> CaramelResult<FontLayout> {
+    // Read outside the lock: fonts can weigh hundreds of MiB and other films must not wait.
+    let layout: FontLayout = std::sync::Arc::new(scan_embedded_fonts(file, key.size)?);
+    font_layouts().insert(key, &layout);
+    Ok(layout)
+}
+
+/// The valid fonts of `file` (opened from `path`) with their names, in listing order, read
+/// once per file version and remembered for the files asked for last.
+fn font_layout(path: &Path, file: &File) -> CaramelResult<FontLayout> {
+    let key = font_layout_key(path, file)?;
+    if let Some(KnownFonts::Whole(layout)) = font_layouts().get(&key) {
+        return Ok(layout);
+    }
+    scan_and_remember(key, file)
+}
+
+/// What is known of the fonts of `file` (opened from `path`): the remembered layout or
+/// positions, else a fresh read of the file.
+fn known_fonts(path: &Path, file: &File) -> CaramelResult<KnownFonts> {
+    let key = font_layout_key(path, file)?;
+    if let Some(known) = font_layouts().get(&key) {
+        return Ok(known);
+    }
+    Ok(KnownFonts::Whole(scan_and_remember(key, file)?))
+}
+
+/// Walks the font attachments in order and keeps the valid ones. Fonts are read and
+/// validated one at a time, so peak memory is the largest font, not the sum of all of them.
+fn scan_embedded_fonts(file: &File, size: u64) -> CaramelResult<Vec<LocatedFont>> {
+    let mut reader = reader_at_start(file)?;
     let attachments = parse_mkv_attachments(&mut reader, size)?;
 
     let mut fonts = Vec::new();
@@ -661,41 +888,55 @@ fn scan_embedded_fonts(
         };
         let index = fonts.len();
         let data = read_attachment_data(&mut reader, &att)?;
-        // The served Content-Type comes from the payload's own magic bytes, never from the
-        // file-declared FileMimeType, and anything that is not really a font is skipped.
-        let Some(mime_type) = sniff_font_mime(&data) else {
+        let Some((mime_type, face_info)) = check_font(kind, &data) else {
             continue;
         };
-        let is_sfnt = !matches!(mime_type, "font/woff" | "font/woff2");
-        if is_sfnt != (kind == FontKind::Sfnt) {
-            continue;
-        }
-        let face_info = match kind {
-            FontKind::Sfnt => {
-                // Validate TTF/OTF/TTC binary with ttf-parser and extract metadata.
-                let Ok(face) = Face::parse(&data, 0) else {
-                    continue;
-                };
-                Some((
-                    extract_face_name(&face, name_id::TYPOGRAPHIC_FAMILY)
-                        .or_else(|| extract_face_name(&face, name_id::FAMILY)),
-                    extract_face_name(&face, name_id::TYPOGRAPHIC_SUBFAMILY)
-                        .or_else(|| extract_face_name(&face, name_id::SUBFAMILY)),
-                    Some(face.weight().to_number()),
-                    Some(face.is_italic()),
-                ))
-            }
-            FontKind::Woff => None,
-        };
-        fonts.push(font_meta(index, &att, mime_type, face_info));
-        if want == Some(index) {
-            return Ok((fonts, Some(data)));
-        }
+        fonts.push(LocatedFont {
+            meta: font_meta(index, &att, mime_type, face_info),
+            data_offset: att.data_offset,
+            data_len: att.data_len,
+        });
     }
-    if want.is_some() {
-        return Ok((Vec::new(), None));
+    Ok(fonts)
+}
+
+/// The served MIME type and the face names of a font attachment of `kind`, or `None` when
+/// its bytes are not really a font of that kind. The served Content-Type comes from the
+/// payload's own magic bytes, never from the file-declared `FileMimeType`.
+fn check_font(kind: FontKind, data: &[u8]) -> Option<(&'static str, Option<FaceInfo>)> {
+    let mime_type = sniff_font_mime(data)?;
+    if is_sfnt_mime(mime_type) != (kind == FontKind::Sfnt) {
+        return None;
     }
-    Ok((fonts, None))
+    let face_info = match kind {
+        FontKind::Sfnt => {
+            // Validate TTF/OTF/TTC binary with ttf-parser and extract metadata.
+            let face = Face::parse(data, 0).ok()?;
+            Some((
+                extract_face_name(&face, name_id::TYPOGRAPHIC_FAMILY)
+                    .or_else(|| extract_face_name(&face, name_id::FAMILY)),
+                extract_face_name(&face, name_id::TYPOGRAPHIC_SUBFAMILY)
+                    .or_else(|| extract_face_name(&face, name_id::SUBFAMILY)),
+                Some(face.weight().to_number()),
+                Some(face.is_italic()),
+            ))
+        }
+        FontKind::Woff => None,
+    };
+    Some((mime_type, face_info))
+}
+
+/// A buffered reader over `file` from its start. `TrackedReader` needs its inner reader at
+/// offset 0, and the same opened file serves the listing and then the font bytes.
+fn reader_at_start(file: &File) -> CaramelResult<TrackedReader<&File>> {
+    let mut inner = file;
+    std::io::Seek::rewind(&mut inner)?;
+    Ok(TrackedReader::with_capacity(64 * 1024, inner))
+}
+
+/// TrueType, OpenType or a collection: the formats `ttf-parser` checks (not WOFF).
+fn is_sfnt_mime(mime_type: &str) -> bool {
+    !matches!(mime_type, "font/woff" | "font/woff2")
 }
 
 type FaceInfo = (Option<String>, Option<String>, Option<u16>, Option<bool>);
@@ -1169,6 +1410,103 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layout_named(name_len: usize, fonts: usize) -> FontLayout {
+        std::sync::Arc::new(
+            (0..fonts)
+                .map(|index| LocatedFont {
+                    meta: EmbeddedFont {
+                        index,
+                        filename: "n".repeat(name_len),
+                        mime_type: "font/ttf".into(),
+                        family: None,
+                        subfamily: None,
+                        weight: None,
+                        is_italic: None,
+                    },
+                    data_offset: 0,
+                    data_len: 0,
+                })
+                .collect(),
+        )
+    }
+
+    fn key(name: &str) -> FontLayoutKey {
+        FontLayoutKey {
+            path: name.into(),
+            size: 1,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn the_font_layout_cache_is_bounded_in_bytes() {
+        let mut cache = FontLayoutCache::new();
+        // 512 attachments with 64 KiB names: 32 MiB for one file. Only where its fonts
+        // are is kept, so serving them one by one does not read every font again (CAR-373).
+        cache.insert(key("huge.mkv"), &layout_named(64 * 1024, 512));
+        match cache.get(&key("huge.mkv")) {
+            Some(KnownFonts::Spots(spots)) => assert_eq!(spots.len(), 512),
+            other => panic!("expected the font positions, got {other:?}"),
+        }
+        assert!(cache.bytes < 16 * 1024, "{}", cache.bytes);
+
+        // Layouts of 300 KiB each: only three fit in 1 MiB, the oldest goes first.
+        for name in ["a.mkv", "b.mkv", "c.mkv", "d.mkv"] {
+            cache.insert(key(name), &layout_named(3 * 1024, 100));
+        }
+        assert!(cache.get(&key("a.mkv")).is_none());
+        for name in ["b.mkv", "c.mkv", "d.mkv"] {
+            assert!(cache.get(&key(name)).is_some(), "{name}");
+        }
+        assert!(cache.bytes <= FONT_LAYOUTS_MAX_BYTES);
+        let counted: usize = cache.entries.iter().map(|(_, _, s)| s).sum();
+        assert_eq!(cache.bytes, counted);
+    }
+
+    #[test]
+    fn the_font_layout_cache_keeps_eight_small_files_and_one_version_per_path() {
+        let mut cache = FontLayoutCache::new();
+        for i in 0..10 {
+            cache.insert(key(&format!("{i}.mkv")), &layout_named(8, 3));
+        }
+        assert_eq!(cache.entries.len(), FONT_LAYOUTS_KEPT);
+        assert!(cache.get(&key("1.mkv")).is_none());
+        assert!(cache.get(&key("9.mkv")).is_some());
+
+        let newer = FontLayoutKey {
+            size: 2,
+            ..key("9.mkv")
+        };
+        cache.insert(newer.clone(), &layout_named(8, 1));
+        assert!(cache.get(&key("9.mkv")).is_none());
+        assert!(matches!(cache.get(&newer), Some(KnownFonts::Whole(l)) if l.len() == 1));
+        let counted: usize = cache.entries.iter().map(|(_, _, s)| s).sum();
+        assert_eq!(cache.bytes, counted);
+    }
+
+    // Windows refuses to replace a file that is open.
+    #[cfg(unix)]
+    #[test]
+    fn the_layout_key_comes_from_the_opened_file_not_the_path() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("film.mkv");
+        std::fs::write(&path, b"first film").expect("write");
+        let file = File::open(&path).expect("open");
+        // Another film lands at the same path after the open.
+        let other = dir.path().join("other.mkv");
+        std::fs::write(&other, b"a longer second film").expect("write");
+        std::fs::rename(&other, &path).expect("rename");
+
+        // Not an MKV: the layout is empty, but it is the first file's size that is cached.
+        assert!(font_layout(&path, &file).expect("layout").is_empty());
+        let first = FontLayoutKey {
+            path,
+            size: 10,
+            modified: file.metadata().expect("meta").modified().ok(),
+        };
+        assert!(FONT_LAYOUTS.lock().expect("lock").get(&first).is_some());
+    }
 
     #[test]
     fn a_cue_full_of_unclosed_brackets_is_escaped_in_one_pass() {

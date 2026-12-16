@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { DocLink, DocsLayout, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
+import { Callout, Code, Definitions, DocLink, DocsLayout, H1, H2, Lead, P, docJsonLd } from "../components/docs/Docs";
 import { OsLogo, type OsLogoName } from "../components/docs/OsLogos";
 import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
@@ -79,6 +79,7 @@ const PILL: Record<Status, string> = {
 const toc = [
   { id: "pick-your-machine", label: "Pick your machine" },
   { id: "after-installing", label: "After installing" },
+  { id: "without-the-port", label: "Without the port" },
 ];
 
 function InstallOverview() {
@@ -118,6 +119,78 @@ function InstallOverview() {
         Caramel opens on its first-run setup: create the admin account and pick your folders. See{" "}
         <DocLink to="/docs/first-launch">First launch</DocLink>, then <DocLink to="/docs/players">connect your apps</DocLink>.
       </P>
+      <P>
+        From 0.5.0-beta.8, a computer or phone on the same home network can open Caramel at{" "}
+        <Code>http://caramel.local:8096</Code> (<Code>:8098</Code> on Synology) instead of the machine's IP address. If another
+        device already uses that name, Caramel takes <Code>caramel-2.local</Code> and writes it in its log. The name does not work
+        through Tailscale, nor from a Docker container on the default bridge network (see{" "}
+        <DocLink to="/docs/install/docker">Docker</DocLink>). To turn it off, set <Code>CARAMEL_DISABLE_MDNS=1</Code>. An admin
+        finds both addresses, with a Copy button, in <Code>Settings › About Caramel</Code>; the Mac menu shows the name.
+      </P>
+
+      <H2 id="without-the-port">Without the port</H2>
+      <P>
+        A browser given no port goes to port 80. When Caramel also answers on port 80, <Code>http://caramel.local</Code> works
+        as it is. Its main port (<Code>8096</Code>) stays: Infuse and the Jellyfin apps keep using it.
+      </P>
+      <Callout title="Port 80 and the Internet" warn>
+        On a server, port 80 is the port firewalls most often leave open to the Internet. So Caramel only takes it on its own in the
+        Mac and Windows apps, where the firewall already treats both ports the same. On Linux and in Docker, turn it on yourself,
+        and only on a machine that the Internet cannot reach on port 80.
+      </Callout>
+      <Definitions
+        items={[
+          {
+            term: "Mac",
+            text: (
+              <>
+                Works on its own: any app may answer on port 80 since macOS 10.14, as long as no other app does. To leave port 80
+                alone, set <Code>CARAMEL_DISABLE_PORT_80=1</Code>.
+              </>
+            ),
+          },
+          {
+            term: "Windows",
+            text: (
+              <>
+                Works on its own when port 80 is free (IIS, or another web server, can hold it). To leave port 80 alone, set{" "}
+                <Code>CARAMEL_DISABLE_PORT_80=1</Code>.
+              </>
+            ),
+          },
+          {
+            term: "Linux",
+            text: (
+              <>
+                Off until you ask: run <Code>sudo systemctl edit caramel</Code>, add <Code>[Service]</Code> and{" "}
+                <Code>Environment=CARAMEL_PORT_80=1</Code>, then <Code>sudo systemctl restart caramel</Code>. The service set up by
+                the install command already has the right to answer on port 80 (<Code>AmbientCapabilities=CAP_NET_BIND_SERVICE</Code>).
+                Installed for your user only, it cannot take the port.
+              </>
+            ),
+          },
+          {
+            term: "Docker",
+            text: (
+              <>
+                Off until you ask: with <Code>--network host</Code> (needed for <Code>caramel.local</Code> anyway), add{" "}
+                <Code>-e CARAMEL_PORT_80=1</Code> and keep port 80 of the machine free. The image runs as root, which may use port
+                80; with <Code>--user</Code>, it cannot. See <DocLink to="/docs/install/docker">Docker</DocLink>.
+              </>
+            ),
+          },
+          {
+            term: "Synology",
+            text: (
+              <>
+                DSM already answers on port 80, so Caramel cannot. Add a rule instead: <Code>Control Panel › Login Portal ›
+                Advanced › Reverse Proxy › Create</Code>. Source: HTTP, host name <Code>caramel.local</Code>, port 80.
+                Destination: HTTP, <Code>localhost</Code>, port <Code>8098</Code>.
+              </>
+            ),
+          },
+        ]}
+      />
     </DocsLayout>
   );
 }

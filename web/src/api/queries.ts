@@ -1,11 +1,12 @@
 import {
+  type QueryClient,
   keepPreviousData,
   queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { caramelApi } from './client';
+import { ApiHttpError, ApiUnavailableError, caramelApi } from './client';
 import { isUserScopedQuery } from './queryClient';
 import type {
   CreateLibraryPayload,
@@ -13,6 +14,8 @@ import type {
   MediaItem,
   MediaType,
   OnboardingPayload,
+  PlaybackPreferences,
+  SessionUser,
 } from './types';
 
 export const queryKeys = {
@@ -24,13 +27,20 @@ export const queryKeys = {
   mediaItem: (id: string) => ['media', 'item', id] as const,
   mediaRelated: (id: string) => ['media', 'related', id] as const,
   mediaSegments: (id: string) => ['media', 'segments', id] as const,
+  mediaTrailer: (id: string) => ['media', 'trailer', id] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
   homeDiscover: ['media', 'home-discover'] as const,
   libraries: ['libraries'] as const,
   metadataSettings: ['settings', 'metadata'] as const,
   updateSettings: ['settings', 'updates'] as const,
+  hardware: ['settings', 'hardware'] as const,
+  listCache: ['settings', 'list-cache'] as const,
+  network: ['settings', 'network'] as const,
   users: ['users'] as const,
+  streams: ['streams'] as const,
+  streamLogs: (id: string) => ['streams', 'logs', id] as const,
+  streamGraph: (id: string) => ['streams', 'graph', id] as const,
 };
 
 export const statusQueryOptions = queryOptions({
@@ -285,6 +295,17 @@ export function useUpdateMetadataSettings() {
   });
 }
 
+/** Trailer of a film or a series; `null` hides the trailer button. */
+export function useMediaTrailer(id: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.mediaTrailer(id ?? ''),
+    queryFn: () => caramelApi.getMediaTrailer(id ?? ''),
+    enabled: enabled && Boolean(id),
+    staleTime: 60 * 60_000,
+    retry: false,
+  });
+}
+
 /** "Skip Intro" / "Skip Credits" times of a movie or episode (computed once, then cached). */
 export function useMediaSegments(id: string | undefined, enabled = true) {
   return useQuery({
@@ -302,8 +323,83 @@ export function useUpdateSettings(enabled = true) {
     queryFn: () => caramelApi.getUpdateSettings(),
     staleTime: 30_000,
     enabled,
-    // An older server has no such route: nothing to show, nothing to retry.
+    // An older server has no such route (404): nothing to show, nothing to retry. Any other
+    // failure is retried twice, so a passing error does not leave Settings › About without
+    // its list of outside services (CAR-373).
+    retry: retryUnlessMissingRoute,
+  });
+}
+
+/** Retries a failed read twice, except when the server has no such route. */
+export function retryUnlessMissingRoute(failures: number, error: unknown): boolean {
+  // The client reports a missing route (404) as the API being unavailable.
+  if (error instanceof ApiUnavailableError && error.status === 404) return false;
+  if (error instanceof ApiHttpError && error.status === 404) return false;
+  return failures < 2;
+}
+
+/** The home network addresses of the server (CAR-360), for admins. */
+export function useNetworkAddresses(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.network,
+    queryFn: () => caramelApi.getNetworkAddresses(),
+    staleTime: 30_000,
+    enabled,
+    // An older server has no such route: the card is left out.
     retry: false,
+  });
+}
+
+export function useHardware(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.hardware,
+    queryFn: () => caramelApi.getHardware(),
+    staleTime: 30_000,
+    enabled,
+    // An older server has no such route: the card is left out.
+    retry: false,
+  });
+}
+
+export function useSetVideoChipEnabled() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => caramelApi.setVideoChipEnabled(enabled),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.hardware, data);
+    },
+  });
+}
+
+/** Memory of the TV app lists, read again every 10 s while Settings is open (CAR-352). */
+export function useListCache(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.listCache,
+    queryFn: () => caramelApi.getListCache(),
+    refetchInterval: 10_000,
+    enabled,
+    // An older server has no such route: the card is left out.
+    retry: false,
+  });
+}
+
+export function useSetListCacheLimit() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (limitMb: number | null) => caramelApi.setListCacheLimit(limitMb),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.listCache, data);
+    },
+  });
+}
+
+export function useClearListCache() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => caramelApi.clearListCache(),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.listCache, data);
+    },
   });
 }
 
@@ -346,6 +442,72 @@ export function useSetOnlineSkipTimes() {
       void queryClient.invalidateQueries({ queryKey: ['media', 'segments'] });
     },
   });
+}
+
+/** The account's playback switches (CAR-313); on when the server does not say (older server). */
+export function playbackPreferences(user: SessionUser | null | undefined): PlaybackPreferences {
+  return {
+    preferDirectPlay: user?.prefer_direct_play ?? true,
+    preferOriginalAudio: user?.prefer_original_audio ?? true,
+    autoSubtitles: user?.auto_subtitles ?? true,
+  };
+}
+
+const PREFERENCE_FIELDS = {
+  preferDirectPlay: 'prefer_direct_play',
+  preferOriginalAudio: 'prefer_original_audio',
+  autoSubtitles: 'auto_subtitles',
+} as const satisfies Record<keyof PlaybackPreferences, keyof SessionUser>;
+
+/** Saves of the Settings playback switches, counted to know when the last one ends. */
+const PLAYBACK_PREFERENCES_MUTATION_KEY = ['auth', 'session', 'preferences'] as const;
+
+/**
+ * Saves one playback switch; the switch moves at once. When the last save ends, the session is
+ * read again from the server, which keeps every switch it saved (CAR-353): a failed save then
+ * shows its switch back as it was without undoing another one saved meanwhile. A save that ends
+ * after another account signed in leaves that account's session alone.
+ */
+export function playbackPreferencesMutationOptions(
+  queryClient: QueryClient,
+  save: (prefs: Partial<PlaybackPreferences>) => Promise<SessionUser> = (prefs) =>
+    caramelApi.updatePlaybackPreferences(prefs),
+) {
+  const sessionUser = () => queryClient.getQueryData<SessionUser | null>(queryKeys.session);
+  return {
+    mutationKey: PLAYBACK_PREFERENCES_MUTATION_KEY,
+    networkMode: 'always' as const,
+    mutationFn: save,
+    onMutate: async (prefs: Partial<PlaybackPreferences>) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.session });
+      const before = sessionUser();
+      if (before) {
+        const next = { ...before };
+        for (const key of Object.keys(prefs) as (keyof PlaybackPreferences)[]) {
+          next[PREFERENCE_FIELDS[key]] = prefs[key];
+        }
+        queryClient.setQueryData(queryKeys.session, next);
+      }
+      return { userId: before?.id };
+    },
+    onSettled: async (
+      _user: SessionUser | undefined,
+      _error: unknown,
+      _prefs: Partial<PlaybackPreferences>,
+      context: { userId?: string } | undefined,
+    ) => {
+      if (sessionUser()?.id !== context?.userId) return;
+      // This save is still counted: another one is pending when the count is above 1.
+      if (queryClient.isMutating({ mutationKey: PLAYBACK_PREFERENCES_MUTATION_KEY }) > 1) return;
+      await queryClient.invalidateQueries({ queryKey: queryKeys.session });
+    },
+  };
+}
+
+/** Saves one playback switch (see [`playbackPreferencesMutationOptions`]). */
+export function useUpdatePlaybackPreferences() {
+  const queryClient = useQueryClient();
+  return useMutation(playbackPreferencesMutationOptions(queryClient));
 }
 
 export function useUsers(enabled: boolean) {
@@ -408,5 +570,58 @@ export function useUpdatePassword() {
     networkMode: 'always',
     mutationFn: ({ current, next }: { current: string; next: string }) =>
       caramelApi.updatePassword(current, next),
+  });
+}
+
+/** Settings › Active Streams: refreshed every 2 s while shown, every 15 s for the tab's count. */
+export function useActiveStreams(enabled: boolean, live: boolean) {
+  return useQuery({
+    networkMode: 'always',
+    queryKey: queryKeys.streams,
+    queryFn: () => caramelApi.listStreams(),
+    enabled,
+    refetchInterval: live ? 2000 : 15_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useStreamLogs(id: string | null) {
+  return useQuery({
+    networkMode: 'always',
+    queryKey: queryKeys.streamLogs(id ?? ''),
+    queryFn: () => caramelApi.streamLogs(id ?? ''),
+    enabled: id !== null,
+    refetchInterval: 2000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useStreamGraph(id: string | null) {
+  return useQuery({
+    networkMode: 'always',
+    queryKey: queryKeys.streamGraph(id ?? ''),
+    queryFn: () => caramelApi.streamGraph(id ?? ''),
+    enabled: id !== null,
+    refetchInterval: 5000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useStopStream() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: ({ id, message }: { id: string; message: string }) =>
+      caramelApi.stopStream(id, message),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.streams }),
+  });
+}
+
+export function useSetStreamsPerAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (count: number) => caramelApi.setStreamsPerAccount(count),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.streams }),
   });
 }

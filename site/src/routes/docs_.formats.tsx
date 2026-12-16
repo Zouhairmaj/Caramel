@@ -11,7 +11,7 @@ const faq = [
   {
     question: "Does Caramel play Dolby Vision Profile 7 from UHD Blu-ray remuxes?",
     answer:
-      "Yes. Infuse gets the file as is. Players that can't read Profile 7, such as Android TV apps, get Profile 8.1, without re-encoding the picture.",
+      "Yes. Caramel turns Profile 7 into Profile 8.1 on the fly, without re-encoding the picture. Infuse and Jellyfin apps that take the file as is, such as Wholphin, play it straight from the disk. The others get the same picture in a stream the server repackages.",
   },
   {
     question: "Does Caramel keep Dolby Atmos?",
@@ -24,7 +24,8 @@ const faq = [
   },
   {
     question: "Does Caramel do hardware transcoding or HDR to SDR tone mapping?",
-    answer: "Not yet. Video conversion is done in software, up to 720p on a Mac or PC and 480p on an ARM NAS, and HDR is not tone-mapped to SDR yet.",
+    answer:
+      "HDR to SDR, yes: when the web app or a Jellyfin app needs a film converted, HDR10, HDR10+, HLG and Dolby Vision 7 and 8 come out in SDR with their colours kept. Hardware transcoding, on a Mac: the video chip encodes the converted video, so films up to 1080p stay in 1080p. On a PC or NAS it is done in software, up to 720p on a PC and 480p on an ARM NAS. On a Linux or Windows PC an NVIDIA, Intel or AMD chip can encode too (in the x86-64 Docker image, NVIDIA or Intel; in the Synology package, Intel), but this is experimental: off until you turn it on in Settings › Playback (or set CARAMEL_TRANSCODE_HW=1), and not tried on a real chip yet. That Settings card also shows the chip, processor and memory Caramel found, and whether it uses each.",
   },
 ];
 
@@ -101,7 +102,8 @@ function FormatsPage() {
       <P>
         Two columns, because it depends on where you watch. <B>Web app</B> is Caramel in a browser. <B>Apps</B> are Infuse, the Jellyfin
         apps and Kodi (see <DocLink to="/docs/players">Players</DocLink>): Caramel sends them the original file and the app decodes it, so
-        what they show also depends on the app and the TV.
+        what they show also depends on the app and the TV. When a Jellyfin app says it can't decode the video, Caramel converts it to
+        H.264 instead.
       </P>
       <aside className="mt-[22px] flex flex-col gap-2 rounded-[14px] border border-line-2 bg-soft px-5 py-[18px]">
         <p className="text-sm font-bold text-ink">How to read the badges</p>

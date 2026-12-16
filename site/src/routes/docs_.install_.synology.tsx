@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   B,
   Callout,
+  CodeBlock,
   Code,
   Command,
   DocLink,
@@ -31,6 +32,9 @@ import { GITHUB_URL } from "../lib/site";
 
 const PATH = "/docs/install/synology";
 const page = docPage(PATH);
+
+// Video chip (CAR-317): checked against build-spk.sh (chip/ build, caramel.env, conf/resource
+// "video-driver") and routes/hls.rs (the one-time log line). Never run on an Intel Synology.
 
 const FAQ = [
   {
@@ -77,6 +81,7 @@ export const Route = createFileRoute("/docs_/install_/synology")({
 const toc = [
   { id: "install", label: "Install" },
   { id: "folder-access", label: "Give Caramel access to your folders" },
+  { id: "video-chip", label: "Video chip" },
   { id: "manual-install", label: "Manual install" },
   { id: "questions", label: "Questions" },
 ];
@@ -132,6 +137,33 @@ function SynologyPage() {
       <P>
         Without this access, the folder browser of the first launch says <B>Caramel is not allowed to open this folder</B>, and a scan
         finds no titles in it. Give the access, then scan the library again from Settings.
+      </P>
+
+      <H2 id="video-chip">Video chip on Intel models (experimental)</H2>
+      <Callout title="Not tested on a real NAS yet" warn>
+        New in 0.5.0-beta.5. No Intel Synology was available to try it, so it stays off until you turn it on. When the chip does not
+        open, Caramel converts with the processor as before.
+      </Callout>
+      <P>
+        Caramel only converts a video when the player cannot read it (see <DocLink to="/docs/formats">Formats</DocLink>). On a model
+        with an Intel video chip (DS224+, DS423+, DS920+, DS918+ and the like) and DSM 7.2 or newer, the chip can do the encoding.
+        The x86_64 package brings the Intel drivers with it and asks DSM for access to the chip: nothing else to install. ARM models
+        such as the DS223j have no chip Caramel can use.
+      </P>
+      <P>
+        To turn it on, open <B>Settings › Playback</B> in Caramel: the <B>This server</B> card shows the chip it found. Turn on{" "}
+        <B>Convert video with the chip</B>, then stop and start Caramel in Package Center: the package starts the build that loads
+        the chip drivers only at start-up.
+      </P>
+      <P>
+        After the restart, the same card says whether the chip is used, and at the first conversion Caramel's log (
+        <Code>/var/packages/Caramel/var/caramel.log</Code>) says which chip it uses, or why none opened. If it works for you, or does
+        not, please <ExtLink href={`${GITHUB_URL}/issues`}>tell us on GitHub</ExtLink> with that line and your model. To turn it off
+        again, use the same switch.
+      </P>
+      <P>
+        Over SSH, <Code>echo CARAMEL_TRANSCODE_HW=1 | sudo tee /var/packages/Caramel/var/caramel.env</Code> (or <Code>=0</Code>)
+        does the same and wins over the switch, which Settings then shows locked.
       </P>
 
       <H2 id="manual-install">Manual install</H2>

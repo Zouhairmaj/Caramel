@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Folder,
+  Activity,
   Info,
   KeyRound,
   Library,
@@ -21,6 +22,7 @@ import {
 import { useEffect, useState } from 'react';
 import { useRouterState, useSearch } from '@tanstack/react-router';
 import {
+  playbackPreferences,
   useAddLibrary,
   useLibraries,
   useMediaList,
@@ -34,15 +36,23 @@ import {
   useSetReceiveBetaUpdates,
   useSetTmdbEnabled,
   useUpdateMetadataSettings,
+  useUpdatePlaybackPreferences,
   useUpdateSettings,
 } from '@/api/queries';
 import type { MediaType } from '@/api/types';
 import { ChangePasswordCard, UsersPanel } from '@/components/UsersPanel';
 import { QuickConnectCard } from '@/components/QuickConnectCard';
+import { describeOutbound, outboundServices } from '@/lib/outbound';
 import { readAutoSkipIntro, writeAutoSkipIntro } from '@/lib/skipSegments';
 import { AlertCard } from '@/components/AlertCard';
 import { CaramelIcon } from '@/components/BrandMarks';
 import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
+import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPanel';
+import { HardwareCard } from '@/components/HardwareCard';
+import { ListCacheCard } from '@/components/ListCacheCard';
+import { ToggleSwitch } from '@/components/ToggleSwitch';
+import { formatRam, orDash } from '@/lib/playbackStats';
+import { NetworkAddressesCard } from '@/components/NetworkAddressesCard';
 
 type SettingsTab =
   | 'library'
@@ -50,38 +60,10 @@ type SettingsTab =
   | 'playback'
   | 'subtitles'
   | 'appearance'
+  | 'streams'
   | 'users'
   | 'account'
   | 'about';
-
-function ToggleSwitch({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[26px] w-[46px] shrink-0 items-center rounded-full transition-colors ${
-        checked ? 'bg-[#E25B13]' : 'bg-white/[0.16]'
-      }`}
-    >
-      <span
-        className={`inline-block h-[20px] w-[20px] rounded-full bg-white shadow-sm transition-transform ${
-          checked ? 'translate-x-[23px]' : 'translate-x-[3px]'
-        }`}
-      />
-    </button>
-  );
-}
 
 /** Languages offered for titles and descriptions (TMDB language codes). */
 const METADATA_LANGUAGES: { code: string; label: string }[] = [
@@ -133,7 +115,7 @@ export function SettingsPage() {
   useEffect(() => {
     if (search.tab === 'account') setSelectedTab('account');
   }, [search.tab, linkedCode, quickConnectAt]);
-  const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'users'];
+  const adminOnlyTabs: SettingsTab[] = ['library', 'metadata', 'streams', 'users'];
   // `null` while the session loads: show no pane rather than one the user may not be allowed.
   const activeTab: SettingsTab | null = sessionPending
     ? null
@@ -168,15 +150,21 @@ export function SettingsPage() {
   const [artworkQuality, setArtworkQuality] = useState<'Standard' | 'High' | 'Original'>('High');
 
   // Playback / Subtitles / Appearance toggles
-  const [preferDirectPlay, setPreferDirectPlay] = useState(true);
+  // Kept per account on the server (CAR-313), read by the web player.
+  const { preferDirectPlay, preferOriginalAudio, autoSubtitles } = playbackPreferences(session);
+  const updatePlaybackPreferences = useUpdatePlaybackPreferences();
+  const setPreferDirectPlay = (enabled: boolean) =>
+    updatePlaybackPreferences.mutate({ preferDirectPlay: enabled });
+  const setPreferOriginalAudio = (enabled: boolean) =>
+    updatePlaybackPreferences.mutate({ preferOriginalAudio: enabled });
+  const setAutoSubtitles = (enabled: boolean) =>
+    updatePlaybackPreferences.mutate({ autoSubtitles: enabled });
   const [skipIntroAuto, setSkipIntroAutoState] = useState(readAutoSkipIntro);
   const setSkipIntroAuto = (enabled: boolean) => {
     writeAutoSkipIntro(enabled);
     setSkipIntroAutoState(enabled);
   };
   const onlineSkipTimes = metadataSettings?.onlineSkipTimes ?? false;
-  const [preferOriginalAudio, setPreferOriginalAudio] = useState(true);
-  const [autoSubtitles, setAutoSubtitles] = useState(true);
 
   const tmdbConfigured = metadataSettings?.tmdbConfigured ?? false;
   // Older servers don't say where the key comes from: a configured key was always the user's own.
@@ -196,6 +184,16 @@ export function SettingsPage() {
   const tmdbEnabled = metadataSettings?.tmdbEnabled ?? true;
   const tmdbLockedOff = metadataSettings?.tmdbDisabledByEnvironment ?? false;
   const canToggleTmdb = metadataSettings?.tmdbEnabled !== undefined && !tmdbLockedOff;
+  // What the server really contacts (CAR-371): no telemetry, but not zero requests.
+  const outboundLine = describeOutbound(
+    outboundServices({
+      tmdbEnabled,
+      tmdbKeySource: metadataSettings ? tmdbKeySource : undefined,
+      onlineSkipTimes,
+      // Unknown until read: never « Contacts no outside service » by default (CAR-373).
+      appUpdates: updateSettings?.available,
+    }),
+  );
   // Older servers always fetch English: the menu is then shown but cannot change.
   const metaLang = metadataSettings?.metadataLanguage ?? 'en-US';
   const canChooseLanguage = metadataSettings?.metadataLanguage !== undefined && tmdbEnabled;
@@ -256,6 +254,8 @@ export function SettingsPage() {
 
   const accountName = session?.display_name || session?.username || status?.account.username || '';
 
+  const streamCount = useStreamCount(isAdmin, activeTab === 'streams');
+
   const movieCount = media.filter((m) => m.type === 'movie').length;
   const showCount = media.filter((m) => m.type === 'show').length;
 
@@ -266,6 +266,7 @@ export function SettingsPage() {
       { id: 'playback', label: 'Playback', icon: PlayCircle },
       { id: 'subtitles', label: 'Subtitles & Audio', icon: Subtitles },
       { id: 'appearance', label: 'Appearance', icon: Paintbrush },
+      { id: 'streams', label: 'Active Streams', icon: Activity },
     ] as { id: SettingsTab; label: string; icon: typeof Library }[]
   ).filter((tab) => isAdmin || !adminOnlyTabs.includes(tab.id));
 
@@ -306,6 +307,14 @@ export function SettingsPage() {
                     strokeWidth={1.9}
                   />
                   <span>{tab.label}</span>
+                  {tab.id === 'streams' && streamCount > 0 && (
+                    <span
+                      aria-label={`${streamCount} playing`}
+                      className="ml-auto flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#E25B13] px-1.5 text-[11px] font-semibold tabular-nums text-white"
+                    >
+                      {streamCount > 99 ? '99+' : streamCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -800,6 +809,9 @@ export function SettingsPage() {
                   </p>
                 </div>
 
+                {isAdmin && <HardwareCard />}
+                {isAdmin && <ListCacheCard />}
+
                 <div className="kite-settings-card divide-y divide-white/[0.07]">
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
@@ -807,8 +819,8 @@ export function SettingsPage() {
                         Prefer Direct Play whenever supported
                       </p>
                       <p className="mt-0.5 text-[12.5px] text-white/45">
-                        Stream original HEVC / Dolby Vision / Atmos bitstreams with 0% CPU
-                        transcoding.
+                        Play the file as it is when the browser can. Off, the web player asks
+                        the server to convert the video to H.264.
                       </p>
                     </div>
                     <ToggleSwitch
@@ -873,7 +885,8 @@ export function SettingsPage() {
                         Prefer original audio language
                       </p>
                       <p className="mt-0.5 text-[12.5px] text-white/45">
-                        Automatically select the original language track on every film and series.
+                        Start in the film&apos;s original language when the file has it. Off, start
+                        in your browser&apos;s language.
                       </p>
                     </div>
                     <ToggleSwitch
@@ -888,8 +901,8 @@ export function SettingsPage() {
                         Enable subtitles automatically
                       </p>
                       <p className="mt-0.5 text-[12.5px] text-white/45">
-                        Load matching SRT / WebVTT subtitles when audio differs from your UI
-                        language.
+                        Show subtitles in your browser&apos;s language when the sound is in
+                        another one. Off, only forced subtitles show.
                       </p>
                     </div>
                     <ToggleSwitch
@@ -930,6 +943,8 @@ export function SettingsPage() {
             )}
 
             {/* 8.1 USERS & FAMILY (admin) */}
+            {activeTab === 'streams' && <ActiveStreamsPanel />}
+
             {activeTab === 'users' && <UsersPanel currentUserId={session?.id} />}
 
             {/* 5.6 ACCOUNT */}
@@ -991,7 +1006,7 @@ export function SettingsPage() {
                     <div>
                       <p className="text-[16px] font-semibold text-white">Caramel Media Server</p>
                       <p className="text-[13px] text-white/50">
-                        Version {status?.version ?? '0.1.0'} · Uptime {status?.uptime ?? '4d 12h'}
+                        Version {orDash(status?.version)} · Uptime {orDash(status?.uptime)}
                       </p>
                     </div>
                   </div>
@@ -1002,7 +1017,7 @@ export function SettingsPage() {
                         Memory Footprint
                       </p>
                       <p className="mt-1.5 font-mono text-[15px] font-semibold text-[#5BC883]">
-                        {status?.ramUsageMb ?? 18.4} MB RAM
+                        {formatRam(status?.ramUsageMb)}
                       </p>
                     </div>
                     <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">
@@ -1010,8 +1025,11 @@ export function SettingsPage() {
                         Telemetry
                       </p>
                       <p className="mt-1.5 font-mono text-[15px] font-semibold text-white">
-                        Disabled (0 outbound requests)
+                        None
                       </p>
+                      {outboundLine && (
+                        <p className="mt-1 text-[12px] leading-snug text-white/45">{outboundLine}</p>
+                      )}
                     </div>
                     <div className="rounded-[12px] border border-white/[0.06] bg-white/[0.02] p-4">
                       <p className="text-[11px] font-semibold tracking-wider text-white/45 uppercase">
@@ -1031,6 +1049,8 @@ export function SettingsPage() {
                     </div>
                   </div>
                 </div>
+
+                {isAdmin && <NetworkAddressesCard />}
 
                 {updateSettings?.available && (
                   <div>

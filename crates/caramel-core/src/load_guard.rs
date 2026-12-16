@@ -20,7 +20,7 @@
 //! Windows the memory check always says yes, and only the slowdown during playback applies.
 //! `CARAMEL_LOAD_GUARD=off` turns the whole guard off.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,8 @@ pub const PLAYBACK_WINDOW: Duration = Duration::from_secs(30);
 const SWAP_SAMPLE_MAX_AGE: Duration = Duration::from_secs(5);
 /// Shortest span between two swap readings.
 const SWAP_SAMPLE_MIN_SPAN: Duration = Duration::from_millis(500);
+/// How often swap is read while a film is being watched (well within [`SWAP_SAMPLE_MAX_AGE`]).
+const SWAP_SAMPLE_EVERY: Duration = Duration::from_secs(2);
 
 const MIB: u64 = 1024 * 1024;
 
@@ -80,6 +82,16 @@ pub const METADATA: BackgroundTask = BackgroundTask {
     name: "metadata enrichment",
     need_bytes: 32 * MIB,
     pause_while_playing: Duration::from_millis(500),
+};
+
+/// One HLS segment prepared ahead of the player (CAR-362), when its size is unknown: a 4K
+/// remux segment is about 40 MB. The streamer asks with the size of the actual segment.
+/// Not a background task: it is skipped, not delayed, when memory is short (the player then
+/// asks for the segment and it is prepared at that moment).
+pub const HLS_PREFETCH: BackgroundTask = BackgroundTask {
+    name: "HLS segment prepared ahead",
+    need_bytes: 48 * MIB,
+    pause_while_playing: Duration::ZERO,
 };
 
 /// Why a task is held back.
@@ -172,6 +184,13 @@ fn window_ms() -> u64 {
 // ---------------------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------------------
+
+/// `false` when `CARAMEL_LOAD_GUARD=0` turned the guard off: background work then starts
+/// whatever the memory.
+#[must_use]
+pub fn guard_enabled() -> bool {
+    enabled()
+}
 
 fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -335,6 +354,73 @@ pub fn hold_reason(task: BackgroundTask) -> Option<Hold> {
     judge(snapshot(), task.need_bytes, reserve_bytes())
 }
 
+/// Whether the next HLS segment, of about `segment_bytes` (unknown: [`HLS_PREFETCH`]'s
+/// size), may be prepared ahead of the player (CAR-362): room for it plus the reserve, and no
+/// swapping. Logs once when preparing ahead stops and once when it starts again, so the log
+/// of a small NAS shows how often it happens.
+#[must_use]
+pub fn room_to_prefetch(segment_bytes: Option<u64>) -> bool {
+    static HELD: AtomicBool = AtomicBool::new(false);
+    let task = BackgroundTask {
+        need_bytes: segment_bytes.unwrap_or(HLS_PREFETCH.need_bytes),
+        ..HLS_PREFETCH
+    };
+    keep_swap_sampled();
+    let hold = hold_reason(task);
+    let was_held = HELD.swap(hold.is_some(), Ordering::Relaxed);
+    match (&hold, was_held) {
+        (Some(reason), false) => info!(
+            %reason,
+            segment_mb = task.need_bytes / MIB,
+            "HLS: next segments no longer prepared ahead, memory is short"
+        ),
+        (None, true) => info!("HLS: next segments prepared ahead again"),
+        _ => {}
+    }
+    hold.is_none()
+}
+
+/// Keeps swap read every [`SWAP_SAMPLE_EVERY`] while a film is being watched, on the tokio
+/// runtime and off the playback path. HLS segments are asked for every 6 s or so: readings
+/// taken only on that path are more than [`SWAP_SAMPLE_MAX_AGE`] apart, so the rate stays
+/// unknown and a machine that swaps all along never stops preparing ahead (CAR-373).
+fn keep_swap_sampled() {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    runtime.spawn(async {
+        sample_swap_while(
+            || {
+                if let Some(pages) = read_swap_pages() {
+                    let _ = record_swap(Instant::now(), pages);
+                }
+            },
+            playback_active,
+            SWAP_SAMPLE_EVERY,
+        )
+        .await;
+        RUNNING.store(false, Ordering::Release);
+    });
+}
+
+/// Calls `sample` now and every `every` after that, as long as `keep_going` says so.
+async fn sample_swap_while(sample: impl Fn(), keep_going: impl Fn() -> bool, every: Duration) {
+    loop {
+        sample();
+        tokio::time::sleep(every).await;
+        if !keep_going() {
+            break;
+        }
+    }
+}
+
 /// Whether background work should go one piece at a time: a film is being watched, or
 /// memory is short.
 #[must_use]
@@ -431,6 +517,24 @@ mod tests {
         assert_eq!(cgroup_v2_room("max\n", "1\n", ""), None);
     }
 
+    /// CAR-362: on a 1 GB NAS with 100 MB left, no segment is prepared ahead.
+    #[test]
+    fn hls_prefetch_waits_for_room() {
+        let short = MemorySnapshot {
+            available_bytes: Some(100 * MIB),
+            swap_pages_per_sec: Some(0),
+        };
+        assert!(judge(short, HLS_PREFETCH.need_bytes, DEFAULT_RESERVE_MB * MIB).is_some());
+        let roomy = MemorySnapshot {
+            available_bytes: Some(300 * MIB),
+            swap_pages_per_sec: Some(0),
+        };
+        assert_eq!(
+            judge(roomy, HLS_PREFETCH.need_bytes, DEFAULT_RESERVE_MB * MIB),
+            None
+        );
+    }
+
     #[test]
     fn judges_memory_and_swap() {
         let roomy = MemorySnapshot {
@@ -481,6 +585,27 @@ mod tests {
         );
         // A minute later: too diluted to trust.
         assert_eq!(record_swap(t0 + Duration::from_secs(62), 3_000), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn swap_is_sampled_every_two_seconds_while_a_film_plays() {
+        let samples = std::sync::atomic::AtomicU32::new(0);
+        let playing_for = Duration::from_secs(9);
+        let started = tokio::time::Instant::now();
+        sample_swap_while(
+            || {
+                samples.fetch_add(1, Ordering::Relaxed);
+            },
+            || started.elapsed() < playing_for,
+            SWAP_SAMPLE_EVERY,
+        )
+        .await;
+        // At 0, 2, 4, 6 and 8 s; the check at 10 s stops it.
+        assert_eq!(samples.load(Ordering::Relaxed), 5);
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        // Each reading is close enough to the last for a rate to be measured.
+        assert!(SWAP_SAMPLE_EVERY <= SWAP_SAMPLE_MAX_AGE);
+        assert!(SWAP_SAMPLE_EVERY >= SWAP_SAMPLE_MIN_SPAN);
     }
 
     #[test]

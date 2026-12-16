@@ -4,7 +4,9 @@ import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
 // Checked against the scanner (title/year/season/episode parsing, multi-episode
-// files, year from the folder), external subtitles (CAR-96, CAR-210) and .nfo.
+// files, year from the folder), external subtitles (CAR-96, CAR-210), .nfo and search
+// (CAR-348: typos, sequel numbers, connectors, joined words, years; CAR-349: names,
+// genres and other titles from TMDB).
 
 const PATH = "/docs/libraries";
 const page = docPage(PATH);
@@ -24,6 +26,11 @@ const faq = [
       "Yes. Choose a language in Settings › Metadata › Language. Caramel asks TMDB again in that language in the background, and keeps English when TMDB has no translation. Your .nfo files are never changed.",
   },
   {
+    question: "Can I watch a film's trailer?",
+    answer:
+      "Yes. Film and series pages show a trailer button when TMDB knows a trailer for the title. It plays from YouTube in a small window, in your metadata language when there is one.",
+  },
+  {
     question: "Does Caramel use my .nfo files?",
     answer: "Yes. Local .nfo files (the Kodi, Jellyfin and Plex format) always win over TMDB.",
   },
@@ -39,6 +46,8 @@ const toc = [
   { id: "name-your-files", label: "Name your files" },
   { id: "subtitle-files", label: "Subtitle files" },
   { id: "language", label: "Language of titles" },
+  { id: "trailers", label: "Trailers" },
+  { id: "search", label: "Search" },
   { id: "your-own-details", label: "Your own details" },
   { id: "questions", label: "Questions" },
 ];
@@ -102,6 +111,38 @@ function LibrariesPage() {
         language under <B>Language</B>: English, French, Spanish, German, Italian, Portuguese (Brazil or Portugal), Dutch, Japanese or Arabic.
         The whole library is updated in the background, a title at a time. When TMDB has no translation for a title, Caramel keeps the English
         text. Titles from your .nfo files stay as you wrote them. The setting needs TMDB turned on.
+      </P>
+
+      <H2 id="trailers">Trailers</H2>
+      <P>
+        Film and series pages show a trailer button when TMDB lists a trailer for the title. It opens the trailer in a small window over the
+        page, in your metadata language when TMDB has one, else in English. The video plays from YouTube in your browser, so it needs Internet
+        access there; nothing is stored on your server. There is no button when TMDB is turned off, when the title is not found on TMDB, or when
+        no trailer is listed. Trailer files kept next to your films are not shown yet.
+      </P>
+
+      <H2 id="search">Search</H2>
+      <P>
+        The search button finds films and series by title, by their titles in other countries and languages, by the names of their
+        actors and directors, by genre, and by description or tagline, across every library. A word in the title counts more than the
+        same word in a name or a description. It forgives what people usually get wrong when typing:
+      </P>
+      <CodeBlock
+        label="Examples of searches"
+        lines={[
+          "dnue             → Dune",
+          "rocky 2          → Rocky II",
+          "fast and furious → Fast & Furious",
+          "spiderman        → Spider-Man",
+          "dune 2021        → the 2021 Dune",
+          "spirited away    → Le Voyage de Chihiro",
+          "tom hanks        → his films",
+        ]}
+      />
+      <P>
+        A typo is corrected only when the words as typed find nothing, and not in the first two letters, except two swapped letters. It is corrected only to a word of 4 letters or more, found in a title, a name or a genre: a typo close to no title finds nothing.
+        Infuse and the Jellyfin apps use the same search. Other titles come from TMDB: titles added before 0.5.0-beta.8 get theirs in
+        the background after the update.
       </P>
 
       <H2 id="your-own-details">Your own details and artwork</H2>

@@ -11,8 +11,8 @@ use std::path::Path;
 use caramel_core::{CaramelError, CaramelResult, MkvCuePoint, TrackKind, TrackedReader};
 
 // Top-level & Segment EBML IDs
-const ID_EBML: u32 = 0x1A45_DFA3;
-const ID_SEGMENT: u32 = 0x1853_8067;
+pub(crate) const ID_EBML: u32 = 0x1A45_DFA3;
+pub(crate) const ID_SEGMENT: u32 = 0x1853_8067;
 const ID_SEEK_HEAD: u32 = 0x114D_9B74;
 const ID_SEEK: u32 = 0x4DBB;
 const ID_SEEK_ID: u32 = 0x53AB;
@@ -21,21 +21,22 @@ const ID_INFO: u32 = 0x1549_A966;
 const ID_TIMESTAMP_SCALE: u32 = 0x002A_D7B1;
 const ID_DURATION: u32 = 0x4489;
 const ID_MUXING_APP: u32 = 0x4D80;
-const ID_TRACKS: u32 = 0x1654_AE6B;
+pub(crate) const ID_TRACKS: u32 = 0x1654_AE6B;
 const ID_CUES: u32 = 0x1C53_BB6B;
 const ID_ATTACHMENTS: u32 = 0x1941_A469;
 const ID_ATTACHED_FILE: u32 = 0x61A7;
 const ID_FILE_NAME: u32 = 0x466E;
 const ID_FILE_MIME_TYPE: u32 = 0x4660;
 const ID_FILE_DATA: u32 = 0x465C;
-const ID_CLUSTER: u32 = 0x1F43_B675;
+pub(crate) const ID_CLUSTER: u32 = 0x1F43_B675;
 
 // TrackEntry & children IDs
-const ID_TRACK_ENTRY: u32 = 0xAE;
-const ID_TRACK_NUMBER: u32 = 0xD7;
+pub(crate) const ID_TRACK_ENTRY: u32 = 0xAE;
+pub(crate) const ID_TRACK_NUMBER: u32 = 0xD7;
 const ID_TRACK_TYPE: u32 = 0x83;
 const ID_FLAG_DEFAULT: u32 = 0x88;
 const ID_DEFAULT_DURATION: u32 = 0x0023_E383;
+const ID_CODEC_DELAY: u32 = 0x56AA;
 const ID_NAME: u32 = 0x536E;
 const ID_LANGUAGE: u32 = 0x0022_B59C;
 const ID_LANGUAGE_BCP47: u32 = 0x0022_B59D;
@@ -54,13 +55,13 @@ const ID_CONTENT_ENCODING: u32 = 0x6240;
 const ID_CONTENT_COMPRESSION: u32 = 0x5034;
 const ID_CONTENT_COMP_ALGO: u32 = 0x4254;
 const ID_CONTENT_COMP_SETTINGS: u32 = 0x4255;
-const ID_BLOCK_ADDITION_MAPPING: u32 = 0x41E4;
-const ID_BLOCK_ADD_ID_TYPE: u32 = 0x41E7;
-const ID_BLOCK_ADD_ID_EXTRA_DATA: u32 = 0x41ED;
+pub(crate) const ID_BLOCK_ADDITION_MAPPING: u32 = 0x41E4;
+pub(crate) const ID_BLOCK_ADD_ID_TYPE: u32 = 0x41E7;
+pub(crate) const ID_BLOCK_ADD_ID_EXTRA_DATA: u32 = 0x41ED;
 
 // Dolby Vision BlockAddIDType fourccs
-const DV_BLOCK_ADD_DVCC: u64 = 0x6476_6343; // "dvcC"
-const DV_BLOCK_ADD_DVVC: u64 = 0x6476_7643; // "dvvC"
+pub(crate) const DV_BLOCK_ADD_DVCC: u64 = 0x6476_6343; // "dvcC"
+pub(crate) const DV_BLOCK_ADD_DVVC: u64 = 0x6476_7643; // "dvvC"
 
 // Cues & children IDs
 const ID_CUE_POINT: u32 = 0xBB;
@@ -75,14 +76,14 @@ const ID_CUE_CODEC_STATE: u32 = 0xEA;
 const ID_CUE_REFERENCE: u32 = 0xDB;
 
 // Elements allowed anywhere
-const ID_VOID: u32 = 0xEC;
-const ID_CRC32: u32 = 0xBF;
+pub(crate) const ID_VOID: u32 = 0xEC;
+pub(crate) const ID_CRC32: u32 = 0xBF;
 
 // Cluster & Block IDs
-const ID_CLUSTER_TIMESTAMP: u32 = 0xE7;
-const ID_SIMPLE_BLOCK: u32 = 0xA3;
-const ID_BLOCK_GROUP: u32 = 0xA0;
-const ID_BLOCK: u32 = 0xA1;
+pub(crate) const ID_CLUSTER_TIMESTAMP: u32 = 0xE7;
+pub(crate) const ID_SIMPLE_BLOCK: u32 = 0xA3;
+pub(crate) const ID_BLOCK_GROUP: u32 = 0xA0;
+pub(crate) const ID_BLOCK: u32 = 0xA1;
 const ID_BLOCK_DURATION: u32 = 0x9B;
 const ID_REFERENCE_BLOCK: u32 = 0xFB;
 
@@ -91,13 +92,13 @@ const MAX_LEAF_BYTES: u64 = 64 * 1024;
 /// Maximum bytes for `CodecPrivate` (e.g., `avcC`, `hvcC`, `AudioSpecificConfig`).
 const MAX_CODEC_PRIVATE_BYTES: u64 = 1024 * 1024;
 /// Maximum bytes for a single compressed video/audio block payload (32 MiB).
-const MAX_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_BLOCK_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum sibling elements scanned in header containers.
-const MAX_HEADER_ELEMENTS: usize = 8192;
+pub(crate) const MAX_HEADER_ELEMENTS: usize = 8192;
 /// Maximum cue points parsed from `Cues`.
 const MAX_CUE_POINTS: usize = 200_000;
 /// Maximum clusters scanned when reading a segment range or building fallback index.
-const MAX_CLUSTERS_SCAN: usize = 200_000;
+pub(crate) const MAX_CLUSTERS_SCAN: usize = 200_000;
 /// Maximum number of `AttachedFile` entries parsed from `Attachments`.
 const MAX_ATTACHMENTS: usize = 512;
 /// Maximum bytes for a single embedded attachment (64 MiB).
@@ -260,6 +261,10 @@ pub struct MkvTrack {
     pub zlib_compressed: bool,
     /// Optional raw `DOVIDecoderConfigurationRecord` (`dvcC`/`dvvC`) from `BlockAdditionMapping`.
     pub dv_config: Option<Vec<u8>>,
+    /// `CodecDelay`, in nanoseconds: how much decoded audio the encoder put before the real
+    /// start (its priming samples), to drop when decoding. Every frame plays this much earlier
+    /// than its timestamp. 0 when absent (and for MP4, whose edit list says it instead).
+    pub codec_delay_ns: u64,
 }
 
 /// Single seekable keyframe cluster entry from `Cues` (or fallback cluster scan).
@@ -2040,14 +2045,14 @@ fn read_slice_vint(buf: &[u8]) -> CaramelResult<(u64, usize)> {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct EbmlHeader {
-    id: u32,
-    size: Option<u64>,
-    data_start: u64,
+pub(crate) struct EbmlHeader {
+    pub(crate) id: u32,
+    pub(crate) size: Option<u64>,
+    pub(crate) data_start: u64,
 }
 
 impl EbmlHeader {
-    fn data_end(self, parent_end: u64) -> Option<u64> {
+    pub(crate) fn data_end(self, parent_end: u64) -> Option<u64> {
         self.size
             .map(|sz| self.data_start.saturating_add(sz).min(parent_end))
     }
@@ -2173,6 +2178,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
     let mut header_strip_bytes: Vec<u8> = Vec::new();
     let mut zlib_compressed = false;
     let mut dv_config: Option<Vec<u8>> = None;
+    let mut codec_delay_ns = 0u64;
 
     for _ in 0..MAX_HEADER_ELEMENTS {
         let pos = reader.stream_position()?;
@@ -2195,6 +2201,9 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
             }
             ID_DEFAULT_DURATION if len <= 8 => {
                 default_duration_ns = Some(read_uint(reader, len)?);
+            }
+            ID_CODEC_DELAY if len <= 8 => {
+                codec_delay_ns = read_uint(reader, len)?;
             }
             ID_CODEC_ID => {
                 codec_id = Some(read_string(reader, len)?);
@@ -2304,6 +2313,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
         header_strip_bytes,
         zlib_compressed,
         dv_config,
+        codec_delay_ns,
     }))
 }
 
@@ -3086,7 +3096,7 @@ fn peek_cluster_timestamp_ticks<R: Read + Seek>(
 /// An absolute `seek` on a `BufReader` always throws its buffer away, so skipping over each
 /// small EBML element that way reads 64 KiB again per element. A relative seek keeps the
 /// buffer whenever the target is still inside it.
-fn seek_to<R: Read + Seek>(reader: &mut R, target: u64) -> std::io::Result<()> {
+pub(crate) fn seek_to<R: Read + Seek>(reader: &mut R, target: u64) -> std::io::Result<()> {
     let pos = reader.stream_position()?;
     if target == pos {
         return Ok(());
@@ -3102,7 +3112,10 @@ fn seek_to<R: Read + Seek>(reader: &mut R, target: u64) -> std::io::Result<()> {
     }
 }
 
-fn read_element_header<R: Read + Seek>(reader: &mut R, limit: u64) -> CaramelResult<EbmlHeader> {
+pub(crate) fn read_element_header<R: Read + Seek>(
+    reader: &mut R,
+    limit: u64,
+) -> CaramelResult<EbmlHeader> {
     let id = read_element_id(reader, limit)?;
     let size = read_vint_size(reader, limit)?;
     let data_start = reader.stream_position()?;
@@ -3190,7 +3203,7 @@ fn read_vint_size<R: Read + Seek>(reader: &mut R, limit: u64) -> CaramelResult<O
     }
 }
 
-fn read_uint<R: Read>(reader: &mut R, len: u64) -> CaramelResult<u64> {
+pub(crate) fn read_uint<R: Read>(reader: &mut R, len: u64) -> CaramelResult<u64> {
     if len > 8 {
         return Err(CaramelError::Validation(
             "EBML unsigned integer exceeds 8 bytes".into(),
@@ -3325,6 +3338,56 @@ mod tests {
         assert!(
             bytes_read.get() <= file_size * 2,
             "read {} bytes to index a {file_size}-byte file",
+            bytes_read.get()
+        );
+    }
+
+    /// Without `Cues`, the index comes from a scan that stops at every cluster to read its
+    /// timestamp and first block. It must read those few bytes, not a 64 KiB buffer per
+    /// cluster: on a film muxed with ffmpeg that read 472 MB of a 641 MB file before the
+    /// first piece could be served (`CAR-350`).
+    #[test]
+    fn scanning_clusters_without_cues_reads_only_their_starts() {
+        const CLUSTERS: u64 = 200;
+        const PAYLOAD: usize = 64 * 1024;
+
+        let mut info = ebml_uint(ID_TIMESTAMP_SCALE, 1_000_000);
+        info.extend(ebml(ID_DURATION, &(CLUSTERS as f64 * 1000.0).to_be_bytes()));
+
+        let mut entry = ebml_uint(ID_TRACK_NUMBER, 1);
+        entry.extend(ebml_uint(ID_TRACK_TYPE, 1));
+        entry.extend(ebml(ID_CODEC_ID, b"V_MPEG4/ISO/AVC"));
+        let tracks = ebml(ID_TRACK_ENTRY, &entry);
+
+        let mut segment = ebml(ID_INFO, &info);
+        segment.extend(ebml(ID_TRACKS, &tracks));
+        // Track 1, relative timestamp 0, keyframe, then the picture.
+        let mut block = vec![0x81, 0x00, 0x00, 0x80];
+        block.resize(4 + PAYLOAD, 0x55);
+        for i in 0..CLUSTERS {
+            let mut cluster = ebml_uint(ID_CLUSTER_TIMESTAMP, i * 1000);
+            cluster.extend(ebml(ID_SIMPLE_BLOCK, &block));
+            segment.extend(ebml(ID_CLUSTER, &cluster));
+        }
+
+        let mut file = ebml(ID_EBML, &[]);
+        file.extend(ebml(ID_SEGMENT, &segment));
+        let file_size = file.len() as u64;
+
+        let bytes_read = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let counting = CountingReader {
+            inner: std::io::Cursor::new(file),
+            bytes_read: std::rc::Rc::clone(&bytes_read),
+        };
+        let mut reader = TrackedReader::with_capacity(64 * 1024, counting);
+        let index = MkvIndex::parse(&mut reader, file_size).expect("index");
+
+        assert!(!index.has_native_cues);
+        assert_eq!(index.cues.len() as u64, CLUSTERS);
+        assert_eq!(index.cues[7].timestamp_ms, 7000);
+        assert!(
+            bytes_read.get() <= CLUSTERS * 8 * 1024,
+            "read {} bytes of a {file_size}-byte file to index {CLUSTERS} clusters",
             bytes_read.get()
         );
     }
@@ -3834,9 +3897,12 @@ mod tests {
             all[1],
             (100_000_000, Some(801_000_000), b"line 0.1".to_vec())
         );
+        // The walk skips the picture blocks it does not want. It used to pull them from the
+        // file anyway, a 64 KiB buffer at a time; it now reads little more than their
+        // headers (`CAR-350`).
         let (_, walked_bytes) = read_subtitles(&film, false, 2, 0, u64::MAX);
         assert!(
-            walked_bytes > SUB_CLUSTERS * 2 * SUB_VIDEO_FRAME_BYTES as u64 * 9 / 10,
+            walked_bytes < SUB_CLUSTERS * 2 * SUB_VIDEO_FRAME_BYTES as u64 / 8,
             "the walk read {walked_bytes} bytes"
         );
         assert!(
@@ -4178,6 +4244,7 @@ mod car254_tests {
             header_strip_bytes: Vec::new(),
             zlib_compressed: false,
             dv_config: None,
+            codec_delay_ns: 0,
         }
     }
 

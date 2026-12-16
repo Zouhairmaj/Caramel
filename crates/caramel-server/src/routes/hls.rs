@@ -26,13 +26,41 @@ use caramel_streamer::resolve_safe_media_path;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::auth::OptionalAuthUser;
+use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     is_mp4_container, night_mode_display_title, preferred_playback_file, transcode_video_track,
     video_transcode_refusal,
 };
 use crate::state::{AppState, DvHlsMode, HlsSessionKey};
+use crate::streams::{HlsOptionsNote, StreamNote, dv_label, hls_request};
+
+/// Tags an HLS answer (or its error) for Settings › Active Streams.
+fn noted(
+    result: ApiResult<Response>,
+    viewer: &caramel_core::User,
+    file_id: Uuid,
+    session: &Arc<HlsSession>,
+    query: &HlsQuery,
+    segment: Option<u32>,
+) -> ApiResult<Response> {
+    let mut response = result.unwrap_or_else(IntoResponse::into_response);
+    response.extensions_mut().insert(StreamNote::Media {
+        user_id: viewer.id,
+        user_name: viewer.username.clone(),
+        item_id: None,
+        file_id,
+        kind: hls_request(
+            session,
+            HlsOptionsNote {
+                dv: dv_label(query.dv_mode()),
+                audio_track: query.audio_track,
+            },
+            segment,
+        ),
+    });
+    Ok(response)
+}
 
 /// Query parameters shared by every HLS endpoint.
 #[derive(Debug, Default, Deserialize)]
@@ -42,8 +70,9 @@ pub struct HlsQuery {
     #[serde(default)]
     audio: Option<String>,
     /// Target audio output codec for pure-Rust HLS transcoding: `opus` (default), `aac`
-    /// (universal AAC-LC `mp4a.40.2` for Apple TV / Safari / Tizen / webOS), or `flac`
-    /// (lossless `fLaC` + `dfLa` bridge for Hi-Fi / AVR clients).
+    /// (universal AAC-LC `mp4a.40.2` for Apple TV / Safari / Tizen / webOS), `flac`
+    /// (lossless `fLaC` + `dfLa` bridge for Hi-Fi / AVR clients), or `lpcm` (uncompressed
+    /// `ipcm` + `pcmC` bridge for clients that play PCM but not FLAC).
     #[serde(default)]
     audio_codec: Option<String>,
     /// `1` / `true`: enable Night Mode / Clear Dialogue DSP (`CAR-89`) — center-boosted 2.0
@@ -53,7 +82,7 @@ pub struct HlsQuery {
     /// Optional 0-based container stream index of the audio track to remux/transcode.
     #[serde(default)]
     audio_track: Option<u32>,
-    /// Dolby Vision transform mode: `p81`, `cm29`, `hdr10`, or `hdr10plus`.
+    /// Dolby Vision transform mode: `p81`, `cm29`, `hdr10`, `hdr10plus`, or `dv2hdr10plus`.
     #[serde(default)]
     dv: Option<String>,
     /// `1` / `true`: zero out L5 active area crop offsets to prevent grey/tinted letterbox bars.
@@ -76,7 +105,8 @@ pub struct HlsQuery {
 pub(crate) const VIDEO_TRANSCODE_QUERY: &str = "video=h264";
 
 /// Size budget of fallback video transcoding: `CARAMEL_TRANSCODE_MAX_HEIGHT` (240 to 2160),
-/// else 720p on a desktop-class CPU and 480p on ARM boards and NAS.
+/// else 720p on a desktop-class CPU and 480p on ARM boards and NAS, raised to 1080p when the
+/// video chip encodes a source of 1080p or less (`CAR-171`).
 pub(crate) fn video_transcode_target() -> VideoTranscodeTarget {
     static TARGET: std::sync::OnceLock<VideoTranscodeTarget> = std::sync::OnceLock::new();
     *TARGET.get_or_init(|| {
@@ -85,7 +115,11 @@ pub(crate) fn video_transcode_target() -> VideoTranscodeTarget {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .filter(|h| (240..=2160).contains(h))
             .map_or_else(VideoTranscodeTarget::default, |max_height| {
-                VideoTranscodeTarget { max_height }
+                // Set by hand: the same size whichever encoder runs.
+                VideoTranscodeTarget {
+                    max_height,
+                    hardware_max_height: None,
+                }
             })
     })
 }
@@ -243,8 +277,21 @@ pub async fn hls_master(
             dv_mode = ?dv_mode,
             dts_core,
             video_h264 = query.video_transcode(),
+            video_encoder = session.video_encoder().unwrap_or("none"),
             "playback start"
         );
+        if session.transcodes_video() {
+            // Once, the first time the video chip is on by hand (CARAMEL_TRANSCODE_HW=1 or
+            // the Settings switch): what it gave.
+            static CHIP_NOTICE_LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !CHIP_NOTICE_LOGGED.load(std::sync::atomic::Ordering::Relaxed)
+                && let Some(notice) = caramel_streamer::remux::video_transcode::hardware_notice()
+                && !CHIP_NOTICE_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                tracing::info!("{notice}");
+            }
+        }
     }
     let show_night_mode = user.as_ref().is_none_or(|u| u.show_night_mode_tracks);
     let night_lang = session
@@ -279,18 +326,29 @@ pub async fn hls_master(
     if query.video_transcode() {
         playlist = append_playlist_query_param(playlist, VIDEO_TRANSCODE_QUERY);
     }
-    Ok(playlist_response(playlist))
+    match user.as_ref() {
+        Some(viewer) => noted(
+            Ok(playlist_response(playlist)),
+            viewer,
+            file_id,
+            &session,
+            &query,
+            None,
+        ),
+        None => Ok(playlist_response(playlist)),
+    }
 }
 
 /// `GET /api/v1/hls/{id}/media.m3u8`
 pub async fn hls_media(
     State(state): State<AppState>,
+    AuthUser(viewer): AuthUser,
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let dv_mode = query.dv_mode();
     let audio_output_codec = query.audio_output_codec();
-    let session = resolve_or_open_session(
+    let (session, file_id) = resolve_or_open_session_with_file(
         &state,
         id,
         query.audio_to_opus(),
@@ -306,7 +364,7 @@ pub async fn hls_media(
     let extra_dv = dv_mode.query_param();
     let extra_audio_codec = audio_output_codec.query_param();
     let extra_video = query.video_transcode().then_some(VIDEO_TRANSCODE_QUERY);
-    if extra_track.is_some()
+    let response = if extra_track.is_some()
         || extra_dv.is_some()
         || extra_audio_codec.is_some()
         || extra_video.is_some()
@@ -324,19 +382,21 @@ pub async fn hls_media(
         if let Some(param) = extra_video {
             playlist = append_playlist_query_param(playlist, param);
         }
-        Ok(playlist_response(playlist))
+        playlist_response(playlist)
     } else {
-        Ok(serve_hls_media_session(&session))
-    }
+        serve_hls_media_session(&session)
+    };
+    noted(Ok(response), &viewer, file_id, &session, &query, None)
 }
 
 /// `GET /api/v1/hls/{id}/init.mp4`
 pub async fn hls_init(
     State(state): State<AppState>,
+    AuthUser(viewer): AuthUser,
     AxumPath(id): AxumPath<Uuid>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
-    let session = resolve_or_open_session(
+    let (session, file_id) = resolve_or_open_session_with_file(
         &state,
         id,
         query.audio_to_opus(),
@@ -348,17 +408,21 @@ pub async fn hls_init(
         query.video_transcode(),
     )
     .await?;
-    serve_hls_init_session(session).await.map_err(map_hls_error)
+    let result = serve_hls_init_session(Arc::clone(&session))
+        .await
+        .map_err(map_hls_error);
+    noted(result, &viewer, file_id, &session, &query, None)
 }
 
 /// `GET /api/v1/hls/{id}/{segment}` — Serves `seg_0.m4s`, `seg_1.m4s`, etc.
 pub async fn hls_segment(
     State(state): State<AppState>,
+    AuthUser(viewer): AuthUser,
     AxumPath((id, segment)): AxumPath<(Uuid, String)>,
     Query(query): Query<HlsQuery>,
 ) -> ApiResult<Response> {
     let segment_index = parse_segment_index(&segment)?;
-    let session = resolve_or_open_session(
+    let (session, file_id) = resolve_or_open_session_with_file(
         &state,
         id,
         query.audio_to_opus(),
@@ -370,9 +434,17 @@ pub async fn hls_segment(
         query.video_transcode(),
     )
     .await?;
-    serve_hls_segment_session(session, segment_index)
+    let result = serve_hls_segment_session(Arc::clone(&session), segment_index)
         .await
-        .map_err(map_hls_error)
+        .map_err(map_hls_error);
+    noted(
+        result,
+        &viewer,
+        file_id,
+        &session,
+        &query,
+        Some(segment_index),
+    )
 }
 
 pub(crate) fn parse_segment_index(segment: &str) -> ApiResult<u32> {
@@ -387,41 +459,11 @@ pub(crate) fn parse_segment_index(segment: &str) -> ApiResult<u32> {
         .map_err(|_| ApiError::bad_request(format!("invalid HLS segment index '{segment}'")))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared by the HLS and Jellyfin routes, each passing its own request options"
-)]
-pub(crate) async fn resolve_or_open_session(
-    state: &AppState,
-    id: Uuid,
-    audio_to_opus: bool,
-    audio_output_codec: AudioOutputCodec,
-    night_mode: bool,
-    audio_track: Option<u32>,
-    dv_mode: DvHlsMode,
-    dts_core: bool,
-    video_transcode: bool,
-) -> ApiResult<Arc<HlsSession>> {
-    resolve_or_open_session_with_file(
-        state,
-        id,
-        audio_to_opus,
-        audio_output_codec,
-        night_mode,
-        audio_track,
-        dv_mode,
-        dts_core,
-        video_transcode,
-    )
-    .await
-    .map(|(session, _)| session)
-}
-
-/// Like [`resolve_or_open_session`], with the id of the media file the session plays
+/// Finds or opens the HLS session of a request, with the id of the media file it plays
 /// (`id` itself when it already names a file).
 #[expect(
     clippy::too_many_arguments,
-    reason = "same request options as resolve_or_open_session"
+    reason = "shared by the HLS and Jellyfin routes, each passing its own request options"
 )]
 pub(crate) async fn resolve_or_open_session_with_file(
     state: &AppState,
@@ -502,6 +544,13 @@ pub(crate) async fn resolve_or_open_session_with_file(
             && t.dv_profile.is_none()
     });
 
+    // Dolby Vision with an HDR10 base layer (profile 7 or 8): the only kind that can become
+    // HDR10+ (the session checks the configuration record again).
+    let has_dv_hdr10_base = tracks
+        .iter()
+        .any(|t| t.kind == TrackKind::Video && matches!(t.dv_profile, Some(7 | 8)));
+    let dv_to_hdr10plus = dv_mode == DvHlsMode::DvToHdr10Plus && has_dv_hdr10_base;
+
     let (effective_dv_mode, dv_sanitize, hdr10plus_to_dv81) = match dv_mode {
         DvHlsMode::Auto => {
             if is_dv_p7 {
@@ -530,6 +579,13 @@ pub(crate) async fn resolve_or_open_session_with_file(
             // frames again and stays a plain remux if they carry no HDR10+ statistics.
             if is_hdr10plus {
                 (DvHlsMode::Hdr10PlusToDv, None, true)
+            } else {
+                (DvHlsMode::Auto, None, false)
+            }
+        }
+        DvHlsMode::DvToHdr10Plus => {
+            if dv_to_hdr10plus {
+                (DvHlsMode::DvToHdr10Plus, None, false)
             } else {
                 (DvHlsMode::Auto, None, false)
             }
@@ -565,6 +621,7 @@ pub(crate) async fn resolve_or_open_session_with_file(
         night_mode,
         audio_track,
         hdr10plus_to_dv81,
+        dv_to_hdr10plus,
         dts_core_passthrough: dts_core,
         video_transcode: video_transcode.then(video_transcode_target),
         ..HlsOptions::default()
@@ -612,10 +669,14 @@ pub(crate) async fn resolve_or_open_session_with_file(
         .map_err(|err| ApiError::internal(format!("HLS open task panicked: {err}")))?
         .map_err(map_hls_error)?;
         let session = Arc::new(opened);
-        sessions
-            .lock()
-            .await
-            .insert(cache_key, Arc::clone(&session));
+        let sweep = {
+            let mut cache = sessions.lock().await;
+            cache.insert(cache_key, Arc::clone(&session));
+            cache.claim_sweep()
+        };
+        if sweep {
+            spawn_session_sweep(sessions);
+        }
         Ok(session)
     })
     .await
@@ -630,4 +691,20 @@ pub(crate) fn map_hls_error(err: CaramelError) -> ApiError {
         }
         other => ApiError::from(other),
     }
+}
+
+/// Drops idle sessions every minute while more than the usual few are kept, so players
+/// that all stopped do not leave theirs in memory (`CAR-341`).
+fn spawn_session_sweep(sessions: Arc<tokio::sync::Mutex<crate::state::HlsSessionCache>>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(crate::state::HLS_SESSION_ACTIVE_WINDOW).await;
+            let mut cache = sessions.lock().await;
+            cache.sweep();
+            if !cache.needs_sweep() {
+                cache.end_sweep();
+                break;
+            }
+        }
+    });
 }

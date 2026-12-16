@@ -98,6 +98,7 @@ fn source(channels: u16, format: Format) -> AudioSourceConfig {
         channels,
         bit_depth: Some(format.bits()),
         timeline_origin_ns: None,
+        codec_delay_ns: 0,
     }
 }
 
@@ -165,6 +166,13 @@ fn surround_pcm_channels_land_on_the_right_side_of_the_stereo_mix() {
     assert_side(6, 2, Side::Both);
     assert_side(6, 4, Side::Left);
     assert_side(6, 5, Side::Right);
+    // 6.1: L R C LFE BC SL SR (CAR-278), the back centre on both sides.
+    assert_side(7, 0, Side::Left);
+    assert_side(7, 1, Side::Right);
+    assert_side(7, 2, Side::Both);
+    assert_side(7, 4, Side::Both);
+    assert_side(7, 5, Side::Left);
+    assert_side(7, 6, Side::Right);
     // 7.1: L R C LFE RL RR SL SR, side and back surrounds folded on their own side.
     assert_side(8, 4, Side::Left);
     assert_side(8, 5, Side::Right);
@@ -175,7 +183,7 @@ fn surround_pcm_channels_land_on_the_right_side_of_the_stereo_mix() {
 
 #[test]
 fn the_lfe_channel_is_left_out_of_the_stereo_mix() {
-    for channels in [6, 8] {
+    for channels in [6, 7, 8] {
         let (l, r) = stereo_energy(channels, 3, Format::S16Le);
         assert!(l < 0.01 && r < 0.01, "{channels} ch: L={l} R={r}");
     }
@@ -238,6 +246,7 @@ fn unsupported_pcm_bit_depths_are_refused() {
             channels: 2,
             bit_depth: Some(bits),
             timeline_origin_ns: None,
+            codec_delay_ns: 0,
         };
         let err = transcode_segment(
             &pcm_frames(2, 0, Format::S16Le),
@@ -266,6 +275,7 @@ fn flac_and_vorbis_tracks_without_their_headers_are_refused() {
             channels: 2,
             bit_depth: None,
             timeline_origin_ns: None,
+            codec_delay_ns: 0,
         };
         let err = transcode_segment(
             &pcm_frames(2, 0, Format::S16Le),

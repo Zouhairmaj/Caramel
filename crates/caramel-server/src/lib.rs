@@ -1,21 +1,27 @@
 //! Caramel HTTP server library: Axum REST API v0.1, HMAC-SHA256 sessions, Direct Play streaming,
 //! and embedded `web/` SPA via `rust-embed`.
 
+pub mod allocator;
 pub mod auth;
 pub mod autostart;
 pub mod avatar;
+pub mod blurhash;
 pub mod catalog_cache;
 pub mod cli;
 pub mod csrf;
 pub mod discovery;
 pub mod dto;
 pub mod error;
+pub mod hardware;
+pub mod heap_size;
 pub mod jellyfin;
 pub mod logfile;
 pub mod login_limit;
 pub mod macos_app;
+pub mod mdns;
 pub mod metadata;
 pub mod playback;
+pub mod port80;
 pub mod prewake;
 pub mod request_log;
 pub mod routes;
@@ -23,6 +29,7 @@ pub mod scan_job;
 pub mod showcase;
 pub mod skip_segments;
 pub mod state;
+pub mod streams;
 pub mod track_prefs;
 pub mod tray;
 #[cfg(all(feature = "tray", any(target_os = "macos", target_os = "windows")))]
@@ -84,11 +91,39 @@ pub fn build_router(state: AppState) -> Router {
     // anonymously. Admin-only handlers additionally check the role (`AdminUser`).
     let private_v1 = Router::new()
         .route("/system/logs", get(routes::system::logs))
+        // Active Streams (CAR-114): admin views, plus the web player's heartbeat.
+        .route("/streams", get(routes::streams::list))
+        .route("/streams/heartbeat", post(routes::streams::heartbeat))
+        .route("/streams/{id}/logs", get(routes::streams::logs))
+        .route("/streams/{id}/graph", get(routes::streams::graph))
+        .route("/streams/{id}/stop", post(routes::streams::stop))
+        .route(
+            "/settings/streams",
+            get(routes::streams::get_settings).put(routes::streams::put_settings),
+        )
         // Settings
         .route(
             "/settings/metadata",
             get(routes::settings::get_metadata_settings)
                 .put(routes::settings::update_metadata_settings),
+        )
+        .route(
+            "/settings/hardware",
+            get(routes::settings::get_hardware_settings)
+                .put(routes::settings::update_hardware_settings),
+        )
+        .route(
+            "/settings/list-cache",
+            get(routes::settings::get_list_cache_settings)
+                .put(routes::settings::update_list_cache_settings),
+        )
+        .route(
+            "/settings/list-cache/clear",
+            post(routes::settings::clear_list_cache),
+        )
+        .route(
+            "/settings/network",
+            get(routes::settings::get_network_addresses),
         )
         .route(
             "/settings/updates",
@@ -142,6 +177,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/media/{id}/segments",
             get(routes::media::get_media_segments),
+        )
+        .route(
+            "/media/{id}/trailer",
+            get(routes::trailer::get_media_trailer),
         )
         .route("/progress/{id}", post(routes::media::update_progress))
         .route("/home", get(routes::media::home))
@@ -203,12 +242,14 @@ pub fn build_router(state: AppState) -> Router {
         // Its writes never use the web session cookie on behalf of another website.
         .merge(jellyfin::router().layer(from_fn(csrf::drop_cookies_on_forged_browser_writes)))
         .fallback(routes::spa::serve_spa)
-        .with_state(state);
+        .with_state(state.clone());
 
     // Jellyfin paths are case-insensitive: lowercase them *before* routing, which a
     // layer on `app` itself could not do (router layers run after route matching).
     Router::new()
         .fallback_service(app)
+        // Settings › Active Streams: sees every film answer (Caramel and Jellyfin routes).
+        .layer(from_fn_with_state(state, streams::observe))
         .layer(map_request(jellyfin_path_layer))
         .layer(CompressionLayer::new().compress_when(CaramelCompressionPredicate::default()))
         .layer(CorsLayer::permissive())

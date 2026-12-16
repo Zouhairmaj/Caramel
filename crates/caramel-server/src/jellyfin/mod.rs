@@ -22,6 +22,7 @@ pub mod play_sessions;
 mod playback;
 pub mod quick_connect;
 mod system;
+mod video_profile;
 pub use system::SERVER_NAME;
 pub mod trickplay;
 

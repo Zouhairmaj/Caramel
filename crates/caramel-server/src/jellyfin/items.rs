@@ -109,6 +109,12 @@ pub struct Tv {
     children: HashMap<Uuid, Vec<Uuid>>,
 }
 
+impl crate::heap_size::HeapSize for Tv {
+    fn heap_size(&self) -> usize {
+        self.items.heap_size() + self.children.heap_size()
+    }
+}
+
 impl Tv {
     fn new(list: Vec<MediaItem>) -> Self {
         let items: HashMap<Uuid, MediaItem> = list.into_iter().map(|i| (i.id, i)).collect();
@@ -496,6 +502,7 @@ impl<'s> Catalog<'s> {
             credits: detail.then_some(&credits[..]),
             genres: &genres,
             show_night_mode_tracks: self.show_night_mode_tracks,
+            blur_hashes: Some(self.state.blur_hashes.as_ref()),
         }))
     }
 
@@ -1230,7 +1237,7 @@ async fn image_impl(
         if let Some(found) = image_path(&item, &image_type) {
             current_tag = Some(format!(
                 "{}-{}",
-                found.trim_end_matches(".webp"),
+                crate::metadata::artwork_stem(&found),
                 item.updated_at.timestamp_micros()
             ));
             filename = Some(found);
@@ -1282,7 +1289,10 @@ async fn image_impl(
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(crate::metadata::artwork_content_type(&filename)),
+    );
     // The artwork file keeps its name when refreshed: only a URL carrying the current
     // tag is tied to this exact image and may be cached for long.
     headers.insert(header::CACHE_CONTROL, cache_control);

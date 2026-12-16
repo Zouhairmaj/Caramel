@@ -39,7 +39,7 @@ const TODAY: { term: string; text: string }[] = [
   },
   {
     term: "Sound",
-    text: "Dolby Digital, Dolby Digital Plus, DTS and TrueHD play in the browser, converted to Opus 5.1. Atmos kept. Lossless tracks passed through untouched.",
+    text: "Dolby Digital, Dolby Digital Plus, DTS and TrueHD play in the browser, converted to Opus (7.1 for TrueHD 7.1 and Atmos, 5.1 otherwise). Atmos kept. Lossless tracks passed through untouched.",
   },
   { term: "Subtitles", text: "Embedded SRT, ASS and PGS, external .srt files next to the film, styled subtitles with the film's own fonts." },
   {
@@ -55,7 +55,7 @@ const TODAY: { term: string; text: string }[] = [
 
 const NOT_YET = [
   "Films and series only: no music, no photos, no live TV.",
-  "No video conversion with a graphics chip, no HDR to SDR for converted films, no conversion for the Jellyfin apps yet.",
+  "Video conversion with an NVIDIA, Intel or AMD chip is experimental: Linux and Windows PCs, the x86-64 Docker image (no AMD driver in the image) and Synology models with an Intel chip, off until you turn it on, and not tried on a real chip yet (on a Mac the video chip encodes).",
   "Linux, Docker and Windows builds are in the betas, not in a stable release yet. The Windows installer is not signed with a Microsoft certificate.",
   "Remote access is not built in: use a reverse proxy or Tailscale.",
   "No subtitle download, no Trakt, no import from Plex or Jellyfin.",
@@ -79,7 +79,7 @@ function AboutPage() {
       </P>
       <P>
         Caramel takes the other road. It keeps the file exactly as it is whenever the player can take it, and does the rest itself, in Rust,
-        inside one program: no FFmpeg, no Node.js, no .NET. It uses under 30 MB of memory at rest and runs on a 1 GB Synology DS223j.{" "}
+        inside one program: no FFmpeg, no Node.js, no .NET. It uses under 50 MB of memory at rest and runs on a 1 GB Synology DS223j.{" "}
         <DocLink to="/docs/architecture">How Caramel is built</DocLink>.
       </P>
 
@@ -121,7 +121,10 @@ function AboutPage() {
       </P>
 
       <Callout title="Free, open source, yours">
-        MIT licence. The server sends nothing about you anywhere. Your library, your accounts and your history stay on your machine.
+        MIT licence. The server sends nothing about you anywhere: no telemetry, no crash report. Your library, your accounts and your history
+        stay on your machine. It only contacts TMDB for posters and details (you can turn it off), TheIntroDB if you turn it on, and the Mac
+        and Windows apps ask caramel.video for new versions (GitHub if the site is down) and download them from GitHub. Settings › About
+        lists what your server contacts.
       </Callout>
     </DocsLayout>
   );

@@ -2,13 +2,13 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { InstallButton } from "./InstallButton";
 import { SectionHead } from "./Sections";
-import { COMPARED_LABEL, COMPARED_ON, COMPETITORS, type Competitor, type Source } from "../lib/alternatives";
+import { BENCH, COMPARED_LABEL, COMPARED_ON, COMPETITORS, SERVER_NAMES, type Competitor, type Metric, type Server, type Source } from "../lib/alternatives";
 import { SITE_URL } from "../lib/site";
 
 // Building blocks of the /alternative pages (CAR-215), from the Kite mock-ups.
 
 /** Verdict words shown in bold at the start of a table cell, as in Kite. */
-const VERDICT = /^(Yes, free:|Yes[.,]|No\.|Not yet\.|Not built in yet\.|Not built in\.|Free\.|Under 30 MB)/;
+const VERDICT = /^(Yes, free:|Yes[.,]|No\.|Not yet\.|Not built in yet\.|Not built in\.|Free\.|Under 50 MB)/;
 
 export function Cell({ text }: { text: string }) {
   const m = VERDICT.exec(text);
@@ -154,10 +154,133 @@ export function CompareTable({ c }: { c: Competitor }) {
               ))}
             </tbody>
           ))}
+          <MeasuredRows c={c} />
         </table>
       </div>
       <Sources items={c.sources} note={c.sourcesNote} />
+      <p className="mt-3 w-full max-w-[1100px] text-[13px] leading-[1.65] text-muted">
+        <BenchConditions servers={["caramel", c.slug]} /> The better result is in bold. Transcoding, a NAS as the server and real TV apps were not measured.
+      </p>
     </section>
+  );
+}
+
+/** "Measured on the same iMac" rows at the end of a comparison table, faster value in bold. */
+function MeasuredRows({ c }: { c: Competitor }) {
+  return (
+    <tbody>
+      <tr>
+        <th colSpan={3} scope="colgroup" className="px-5 pt-[30px] pb-2.5 font-mono text-xs font-semibold tracking-[0.8px] text-muted uppercase sm:px-8">
+          Measured on the same iMac
+        </th>
+      </tr>
+      {BENCH.metrics.map((m) => {
+        const mine = m.values.caramel;
+        const theirs = m.values[c.slug];
+        const best = Math.min(mine, theirs);
+        return (
+          <tr key={m.title} className="grid grid-cols-2 gap-x-4 gap-y-1.5 border-t border-line px-5 py-4 align-top sm:table-row sm:px-0">
+            <th scope="row" className="col-span-2 font-semibold sm:w-[280px] sm:py-[15px] sm:pr-6 sm:pl-8 sm:align-top">
+              {m.rowLabel ?? m.title}
+            </th>
+            <td className={`sm:py-[15px] sm:pr-6 sm:align-top ${mine === best ? "font-bold" : ""}`}>
+              {m.format(mine)}
+            </td>
+            <td className={`text-body sm:py-[15px] sm:pr-8 sm:align-top ${theirs === best ? "font-bold text-ink" : ""}`}>
+              {m.format(theirs)}
+            </td>
+          </tr>
+        );
+      })}
+    </tbody>
+  );
+}
+
+function listNames(names: string[]) {
+  return names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** Where and how the numbers were measured, in one sentence or two. */
+export function BenchConditions({ servers }: { servers: Server[] }) {
+  return (
+    <>
+      Measured <time dateTime={BENCH.measuredOn}>{BENCH.measuredLabel}</time> on {BENCH.machine}: {listNames(servers.map((s) => BENCH.versions[s]))}. {BENCH.method}
+    </>
+  );
+}
+
+function BenchCard({ m, servers }: { m: Metric; servers: Server[] }) {
+  const max = Math.max(...servers.map((s) => m.values[s]));
+  const best = Math.min(...servers.map((s) => m.values[s]));
+  const ahead = servers.filter((s) => s !== "caramel" && m.values[s] < m.values.caramel);
+  return (
+    <figure className="rounded-[20px] border border-line-2 bg-white px-5 py-[22px] sm:px-7 sm:py-7">
+      <figcaption className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
+        <span className="text-[17px] font-bold tracking-[-0.2px] text-ink">{m.title}</span>
+        <span className="font-mono text-[11px] tracking-[0.6px] text-muted uppercase">Lower is better · {m.unit}</span>
+      </figcaption>
+      <dl className="mt-4 flex flex-col gap-2.5">
+        {servers.map((s) => {
+          const v = m.values[s];
+          return (
+            <div key={s} className="grid grid-cols-[64px_1fr] items-center gap-3 text-[14px]">
+              <dt className="text-body">{SERVER_NAMES[s]}</dt>
+              <dd className="flex min-w-0 items-center gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className={`h-3 shrink-0 rounded-[3px] ${s === "caramel" ? "bg-caramel" : "bg-[#b3a79e]"}`}
+                  style={{ width: `max(4px, ${((v / max) * 62).toFixed(2)}%)` }}
+                />
+                <span className={`whitespace-nowrap tabular-nums ${v === best ? "font-bold text-ink" : "text-body"}`}>{m.format(v)}</span>
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+      {ahead.length > 0 && (
+        <p className="mt-3.5 text-[13px] leading-normal text-muted">
+          {listNames(ahead.map((s) => SERVER_NAMES[s]))} {ahead.length > 1 ? "are" : "is"} ahead here.
+        </p>
+      )}
+    </figure>
+  );
+}
+
+/** Bar charts of the side-by-side measurements, from the Kite mock-ups (CAR-263). */
+export function BenchCharts({ servers, compact }: { servers: Server[]; compact?: boolean }) {
+  return (
+    <div className={`${compact ? "mt-9" : "mt-12 sm:mt-14"} grid w-full max-w-[1100px] gap-3.5 md:grid-cols-2 md:gap-6`}>
+      {BENCH.metrics.map((m) => (
+        <BenchCard key={m.title} m={m} servers={servers} />
+      ))}
+    </div>
+  );
+}
+
+/** A "Measured" section: title, lead, the charts and how they were measured. */
+export function BenchSection({ title, lead, servers, footer }: { title: string; lead: string; servers: Server[]; footer: string }) {
+  return (
+    <section aria-labelledby="measured" className="flex flex-col items-center border-t border-line px-5 py-20 sm:px-10 sm:py-24 xl:px-[120px]">
+      <SectionHead id="measured" eyebrow="Measured" title={title}>
+        Each server ran alone on the same iMac, with the same 3,000 titles and the same films. Shorter bars are better. {lead}
+      </SectionHead>
+      <BenchCharts servers={servers} />
+      <p className="mt-[22px] w-full max-w-[1100px] text-[13px] leading-[1.65] text-muted">
+        <BenchConditions servers={servers} /> {footer}
+      </p>
+    </section>
+  );
+}
+
+/** The measured section of /alternative/{plex,jellyfin,emby}. */
+export function CompetitorBench({ c }: { c: Competitor }) {
+  return (
+    <BenchSection
+      title={`Caramel and ${c.name} on the same Mac.`}
+      lead={c.benchLead}
+      servers={["caramel", c.slug]}
+      footer="Caramel's under 50 MB is its memory budget at rest, checked on every change, not a figure from this chart; a Synology DS223j measured under 30 MB. Every number is also in the table below."
+    />
   );
 }
 

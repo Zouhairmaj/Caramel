@@ -1,11 +1,16 @@
 name: Build Linux packages (Synology, Linux, Docker)
 
-# One static musl binary per architecture, shipped three ways:
-#   - Synology DSM 7 .spk (armv8, x86_64)
+# Three binaries, shipped three ways:
+#   - Synology DSM 7 .spk (armv8, x86_64): static musl binaries; the x86_64 package also
+#     holds a glibc build and the Intel VA-API libraries, started only when the video chip
+#     is turned on, on Intel models with DSM 7.2 or newer (CAR-317)
 #   - Linux download caramel-<version>-linux-<arm64|x86_64>.tar.gz, used by the one-line
-#     installer caramel.video/install (CAR-176)
-#   - Docker image for linux/amd64 + linux/arm64 (CAR-174), pushed to ghcr.io only when the
-#     repository variable CARAMEL_DOCKER_PUBLISH is "true"
+#     installer caramel.video/install (CAR-176): static musl on arm64, glibc (2.28 or newer)
+#     on x86_64, where the binary loads the video chip drivers of the system at run time
+#     (NVENC, VA-API, CAR-295), which a static binary cannot do
+#   - Docker image for linux/amd64 + linux/arm64 (CAR-174), built from the two Linux
+#     downloads, pushed to ghcr.io only when the repository variable CARAMEL_DOCKER_PUBLISH
+#     is "true"
 
 on:
   # The Release workflow starts this one on the release tag for every new release (see
@@ -62,7 +67,7 @@ jobs:
           retention-days: 1
 
   build-spk:
-    name: Build SPK (${{ matrix.arch }})
+    name: Build ${{ matrix.name }}
     needs: build-web
     # Only this job attests the release files (GitHub artifact attestations, CAR-241).
     permissions:
@@ -74,12 +79,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: armv8
+          # `arch`: the Synology package to build ('' = none). `linux`: the Linux download
+          # to build ('' = none). `zig_target`: what cargo-zigbuild compiles for.
+          # `chip_target`: a second, glibc build put in the package beside the static one,
+          # with the Intel video chip libraries ('' = none, CAR-317).
+          - name: SPK + Linux (armv8, static)
+            arch: armv8
             linux: arm64
             target: aarch64-unknown-linux-musl
-          - arch: x86_64
-            linux: x86_64
+            zig_target: aarch64-unknown-linux-musl
+            # jemalloc fixes its page size at build time (CAR-342): 64 KiB pages run on
+            # 4K, 16K (Raspberry Pi 5, Asahi) and 64K (RHEL arm64) kernels alike.
+            jemalloc_lg_page: "16"
+          - name: SPK (x86_64, static + video chip build)
+            arch: x86_64
+            linux: ""
             target: x86_64-unknown-linux-musl
+            zig_target: x86_64-unknown-linux-musl
+            chip_target: x86_64-unknown-linux-gnu
+          # glibc build for PCs: it can load the video chip drivers (CAR-295). The suffix
+          # is the oldest glibc it runs on (Debian 10, RHEL 8, Ubuntu 18.10).
+          - name: Linux (x86_64, glibc)
+            arch: ""
+            linux: x86_64
+            target: x86_64-unknown-linux-gnu
+            zig_target: x86_64-unknown-linux-gnu.2.28
     env:
       # Release tag to attach the files to (set by the Release workflow).
       RELEASE_TAG: ${{ inputs.tag || '' }}
@@ -117,19 +141,66 @@ jobs:
         with:
           version: 0.14.0
 
-      - name: Install cargo-zigbuild
+      # cargo-auditable writes the exact dependency list into the binary (`.dep-v0`
+      # section, a few KB), so `cargo audit bin`, Trivy, Grype or Syft can check a
+      # shipped caramel for known vulnerabilities (CAR-345).
+      - name: Install cargo-zigbuild and cargo-auditable
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-zigbuild
+          tool: cargo-zigbuild,cargo-auditable@0.7.8
 
-      - name: Cross-compile static Linux musl binary (${{ matrix.target }})
+      - name: Cross-compile the Linux binary (${{ matrix.zig_target }})
         env:
           # Caramel's own TMDB key, built into the binary (empty without the secret: no built-in key).
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
-        run: cargo zigbuild --release --target ${{ matrix.target }} -p caramel-server
+          LG_PAGE: ${{ matrix.jemalloc_lg_page || '' }}
+        run: |
+          # An empty JEMALLOC_SYS_WITH_LG_PAGE would reach jemalloc's configure: set it only when given.
+          if [ -n "$LG_PAGE" ]; then export JEMALLOC_SYS_WITH_LG_PAGE="$LG_PAGE"; fi
+          cargo auditable zigbuild --release --target ${{ matrix.zig_target }} -p caramel-server
 
-      - name: Package Synology DSM 7 .spk
-        id: spk
+      # The glibc binary must not ask for a newer glibc than the one named in its target,
+      # and must need nothing beyond the C library (the video chip drivers are loaded at
+      # run time, never linked).
+      - name: Check the glibc binary's requirements
+        if: endsWith(matrix.target, '-gnu')
+        run: |
+          BIN="target/${{ matrix.target }}/release/caramel"
+          NEWEST="$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
+          echo "newest glibc symbol: $NEWEST"
+          [ "$(printf '%s\n' GLIBC_2.28 "$NEWEST" | sort -V | tail -n 1)" = "GLIBC_2.28" ] \
+            || { echo "::error::the binary needs $NEWEST, newer than glibc 2.28"; exit 1; }
+          NEEDED="$(objdump -p "$BIN" | awk '/NEEDED/ {print $2}' | sort | tr '\n' ' ')"
+          echo "needs: $NEEDED"
+          for lib in $NEEDED; do
+            case "$lib" in
+              libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | librt.so.1 | libgcc_s.so.1 | ld-linux-x86-64.so.2) ;;
+              *) echo "::error::the binary links $lib: only the C library is allowed"; exit 1 ;;
+            esac
+          done
+          "$BIN" --version
+
+      # The x86_64 Synology package also carries a glibc build, the only kind that can load
+      # a video chip driver, and the Intel VA-API libraries from Debian 12 (the glibc of
+      # DSM 7.2). The package starts it only when the chip is turned on (CAR-317).
+      - name: Cross-compile the video chip build for the package (glibc 2.28)
+        if: matrix.chip_target
+        env:
+          CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+        run: |
+          rustup target add ${{ matrix.chip_target }}
+          cargo auditable zigbuild --release --target ${{ matrix.chip_target }}.2.28 -p caramel-server
+          NEWEST="$(objdump -T "target/${{ matrix.chip_target }}/release/caramel" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
+          echo "newest glibc symbol: $NEWEST"
+          [ "$(printf '%s\n' GLIBC_2.28 "$NEWEST" | sort -V | tail -n 1)" = "GLIBC_2.28" ] \
+            || { echo "::error::the chip build needs $NEWEST, newer than glibc 2.28"; exit 1; }
+
+      - name: Collect the Intel video chip libraries (Debian 12)
+        if: matrix.chip_target
+        run: bash packaging/synology/fetch-video-drivers.sh dist/chip-libs
+
+      - name: Version
+        id: version
         run: |
           VERSION="${{ inputs.version }}"
           if [ -z "$VERSION" ]; then
@@ -139,6 +210,16 @@ jobs:
             VERSION="$(cat VERSION)"
           fi
           VERSION="${VERSION#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Package Synology DSM 7 .spk
+        id: spk
+        if: matrix.arch != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CARAMEL_SPK_CHIP_BINARY: ${{ matrix.chip_target && format('target/{0}/release/caramel', matrix.chip_target) || '' }}
+          CARAMEL_SPK_CHIP_LIBS: ${{ matrix.chip_target && 'dist/chip-libs' || '' }}
+        run: |
           bash packaging/synology/build-spk.sh \
             "${{ matrix.arch }}" \
             "$VERSION" \
@@ -147,15 +228,70 @@ jobs:
           SPK_FILE="dist/spk/caramel-${VERSION}-${{ matrix.arch }}.spk"
           md5sum "$SPK_FILE" | awk '{print $1}' > "${SPK_FILE}.md5"
           ls -lh "$SPK_FILE" "${SPK_FILE}.md5"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "spk_file=$SPK_FILE" >> "$GITHUB_OUTPUT"
           echo "md5_file=${SPK_FILE}.md5" >> "$GITHUB_OUTPUT"
+
+      # No Intel Synology in the CI: this proves what can be proven without one. In a bare
+      # Debian 12 (the glibc of DSM 7.2, no video library installed) the package's own
+      # libraries must be complete, libva must load from them, and the start script must
+      # pick the chip build only when the chip is turned on and the machine has one.
+      - name: Test the package's video chip build (Debian 12, no chip)
+        if: matrix.chip_target
+        env:
+          SPK_FILE: ${{ steps.spk.outputs.spk_file }}
+        run: |
+          mkdir -p spk-test/target
+          tar -xf "$SPK_FILE" -C spk-test
+          tar -xzf spk-test/package.tgz -C spk-test/target
+          grep -q '"video-driver"' spk-test/conf/resource
+          du -sh spk-test/target/bin spk-test/target/chip/caramel spk-test/target/chip/lib
+          docker run --rm --platform linux/amd64 -v "$PWD/spk-test:/spk" debian:12-slim sh -euc '
+            cd /spk/target/chip
+            export LD_LIBRARY_PATH="$PWD/lib" LIBVA_DRIVERS_PATH="$PWD/lib/dri"
+
+            echo "--- every shipped library finds what it needs"
+            for lib in lib/*.so* lib/dri/*.so; do
+              if ldd "$lib" | grep "not found"; then
+                echo "::error::$lib misses a library"; exit 1
+              fi
+            done
+
+            echo "--- libva loads from the package (no chip here: the reason must be the device)"
+            OUT="$(CARAMEL_TRANSCODE_HW=1 ./caramel --video-chip || true)"
+            echo "$OUT"
+            echo "$OUT" | grep -q "VA-API: "
+            if echo "$OUT" | grep -q "could not be loaded"; then
+              echo "::error::libva did not load from the package"; exit 1
+            fi
+
+            echo "--- start script: the chip build only when turned on, on a machine with a chip"
+            # The script must set the library paths itself.
+            unset LD_LIBRARY_PATH LIBVA_DRIVERS_PATH
+            export SYNOPKG_PKGDEST=/spk/target SYNOPKG_PKGVAR=/tmp/var
+            mkdir -p /tmp/var
+            started() {
+              sh /spk/scripts/start-stop-status start
+              EXE="$(readlink "/proc/$(cat /tmp/var/caramel.pid)/exe")"
+              sh /spk/scripts/start-stop-status stop
+              echo "started ($1): $EXE"
+              [ "$EXE" = "$2" ]
+            }
+            started "default, no chip" /spk/target/bin/caramel
+            echo CARAMEL_TRANSCODE_HW=1 > /tmp/var/caramel.env
+            started "turned on, no chip" /spk/target/bin/caramel
+            mkdir -p /dev/dri && : > /dev/dri/renderD128
+            started "turned on, chip" /spk/target/chip/caramel
+            rm /tmp/var/caramel.env
+            started "default, chip" /spk/target/bin/caramel
+          '
 
       # Linux download (CAR-176): the bare binary and the license, plus its checksum.
       - name: Package Linux download
         id: linux
+        if: matrix.linux != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${{ steps.spk.outputs.version }}"
           NAME="caramel-${VERSION}-linux-${{ matrix.linux }}"
           mkdir -p "dist/linux/$NAME"
           cp "target/${{ matrix.target }}/release/caramel" LICENSE "dist/linux/$NAME/"
@@ -165,6 +301,7 @@ jobs:
           echo "tar=dist/linux/$NAME.tar.gz" >> "$GITHUB_OUTPUT"
 
       - name: Upload Linux binary for the Docker image and the installer test
+        if: matrix.linux != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: caramel-linux-${{ matrix.linux }}
@@ -174,6 +311,7 @@ jobs:
           retention-days: 7
 
       - name: Upload SPK artifact
+        if: matrix.arch != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: caramel-synology-${{ matrix.arch }}
@@ -182,24 +320,29 @@ jobs:
             ${{ steps.spk.outputs.md5_file }}
           retention-days: 14
 
-      # Signed statement, stored by GitHub, that this .spk was built by this workflow from
-      # this commit: `gh attestation verify <file> --repo Zouhairmaj/caramel` checks it.
+      # Signed statement, stored by GitHub, that these files were built by this workflow
+      # from this commit: `gh attestation verify <file> --repo Zouhairmaj/caramel` checks it.
+      # A matrix entry builds a .spk, a Linux download, or both: the globs match what is there.
       - name: Attest build provenance
         if: env.RELEASE_TAG != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            ${{ steps.spk.outputs.spk_file }}
-            ${{ steps.linux.outputs.tar }}
+            dist/spk/*.spk
+            dist/linux/*.tar.gz
 
-      - name: Attach SPK to GitHub Release
+      - name: Attach the files to the GitHub Release
         if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPK_FILE: ${{ steps.spk.outputs.spk_file }}
+          MD5_FILE: ${{ steps.spk.outputs.md5_file }}
+          LINUX_TAR: ${{ steps.linux.outputs.tar }}
         run: |
-          gh release upload "$RELEASE_TAG" --clobber \
-            "${{ steps.spk.outputs.spk_file }}" "${{ steps.spk.outputs.md5_file }}" \
-            "${{ steps.linux.outputs.tar }}" "${{ steps.linux.outputs.tar }}.sha256"
+          FILES=()
+          if [ -n "$SPK_FILE" ]; then FILES+=("$SPK_FILE" "$MD5_FILE"); fi
+          if [ -n "$LINUX_TAR" ]; then FILES+=("$LINUX_TAR" "$LINUX_TAR.sha256"); fi
+          gh release upload "$RELEASE_TAG" --clobber "${FILES[@]}"
 
   # The one-line installer on a real Linux machine (CAR-176): install.sh downloads the
   # x86_64 build from a local copy of the GitHub releases API, checks its SHA-256,
@@ -259,7 +402,7 @@ jobs:
             "$(ls "$RUNNER_TEMP"/linux/caramel-*-linux-arm64/caramel)"
       - name: Buildx builder (multi-platform)
         run: docker buildx create --use --name caramel --driver docker-container
-      - name: Test the amd64 image (starts, answers, runs as a static binary)
+      - name: Test the amd64 image (starts, answers, holds the video chip libraries)
         run: |
           docker buildx build --load --platform linux/amd64 -t caramel:test "$RUNNER_TEMP/docker"
           docker image ls caramel:test
@@ -274,6 +417,18 @@ jobs:
           # /tmp must be writable by any user (`--user` runs): sticky, mode 1777.
           docker export caramel-test | tar -tvf - | grep -E ' tmp/?$' | tee /dev/stderr | grep -q '^drwxrwxrwt'
           echo "/tmp is drwxrwxrwt"
+          # No video chip on the runner, so no encoder opens (exit 3) and VA-API stops before
+          # it loads libva: the report only shows the diagnostic runs in the image.
+          REPORT="$(docker run --rm --entrypoint /usr/local/bin/caramel caramel:test --video-chip || [ $? -eq 3 ])"
+          echo "$REPORT"
+          echo "$REPORT" | grep -q 'VA-API: '
+          # The libraries VA-API loads at run time and the drivers they load in turn.
+          docker run --rm --entrypoint /bin/sh caramel:test -ec '
+            ldconfig -p | grep -q "libva\.so\.2 "
+            ldconfig -p | grep -q "libva-drm\.so\.2 "
+            for driver in iHD i965; do
+              ls /usr/lib/x86_64-linux-gnu/dri/${driver}_drv_video.so
+            done'
       # The tag-picking script from this workflow's own commit: an older release tag
       # rebuilt by hand may predate it.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

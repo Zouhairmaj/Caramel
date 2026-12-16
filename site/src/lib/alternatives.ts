@@ -39,6 +39,8 @@ export interface Competitor {
   pickCaramel: string[];
   stay: string[];
   tableLead: string;
+  /** Last sentence of the lead of the measured section. */
+  benchLead: string;
   groups: { title: string; rows: Row[] }[];
   sources: Source[];
   sourcesNote: string;
@@ -58,13 +60,89 @@ const INSTALL_STEP = {
 
 const NOT_YET_HISTORY = "Not yet. Caramel starts with a fresh history.";
 
+// Side-by-side measurements (CAR-263, CAR-297), drawn in Kite (page "Site caramel.video",
+// section 7). One server ran at a time on the same iMac. When the benchmark is run
+// again, change the numbers, versions and dates here only: the charts, the table rows,
+// the conditions and the sentences that quote a number (through bench()) read BENCH. Sentences that
+// name a winner or a tie in words ("they are level") must be reread after a new run.
+
+export type Server = "caramel" | "plex" | "jellyfin" | "emby";
+
+export interface Metric {
+  key: "memRest" | "memPlay" | "scan" | "memScan" | "startup" | "size" | "open" | "jump";
+  title: string;
+  /** Title of the table row, when it differs from the chart's. */
+  rowLabel?: string;
+  unit: string;
+  values: Record<Server, number>;
+  /** How a value is written in a chart, e.g. 3.5 → "3.5 s". */
+  format: (v: number) => string;
+}
+
+const mb = (v: number) => `${v} MB`;
+const ms = (v: number) => `${v} ms`;
+
+export const BENCH = {
+  measuredOn: "2026-12",
+  measuredLabel: "in December 2026",
+  machine: "an iMac M1 with 16 GB of memory (macOS 27.0.1)",
+  versions: { caramel: "Caramel 0.4.0", plex: "Plex Media Server 1.43.6", jellyfin: "Jellyfin 12.4", emby: "Emby Server 4.10.3" } satisfies Record<Server, string>,
+  method:
+    "One server running at a time, online metadata and thumbnails turned off. Playback was measured warm: each server read the files once before the clock started. Memory includes helper processes such as FFmpeg. Installed size is the Apple Silicon build.",
+  metrics: [
+    { key: "memRest", title: "Memory at rest", unit: "MB", values: { caramel: 52, plex: 143, jellyfin: 332, emby: 296 }, format: mb },
+    {
+      key: "memPlay",
+      title: "Memory while playing a remux",
+      rowLabel: "Memory while playing a 90 Mb/s remux",
+      unit: "MB",
+      values: { caramel: 60, plex: 156, jellyfin: 347, emby: 272 },
+      format: mb,
+    },
+    { key: "scan", title: "Scanning 3,000 titles", unit: "s", values: { caramel: 3.5, plex: 304, jellyfin: 165, emby: 168 }, format: (v: number) => `${v} s` },
+    { key: "memScan", title: "Peak memory while scanning", unit: "MB", values: { caramel: 66, plex: 386, jellyfin: 479, emby: 305 }, format: mb },
+    { key: "startup", title: "Start-up", unit: "s", values: { caramel: 0.15, plex: 0.35, jellyfin: 5.8, emby: 1.9 }, format: (v: number) => `${v} s` },
+    { key: "size", title: "Installed size", unit: "MB", values: { caramel: 32.6, plex: 312, jellyfin: 355, emby: 312 }, format: mb },
+    {
+      key: "open",
+      title: "First image of a remux",
+      rowLabel: "First image of a 90 Mb/s remux",
+      unit: "ms",
+      values: { caramel: 44, plex: 44, jellyfin: 160, emby: 109 },
+      format: ms,
+    },
+    {
+      key: "jump",
+      title: "Jumping one hour ahead",
+      rowLabel: "Jumping one hour ahead in a 74 Mb/s remux",
+      unit: "ms",
+      values: { caramel: 127, plex: 126, jellyfin: 242, emby: 262 },
+      format: ms,
+    },
+  ] satisfies Metric[] as Metric[],
+};
+
+export const SERVER_NAMES: Record<Server, string> = { caramel: "Caramel", plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
+
+function metric(key: Metric["key"]): Metric {
+  const m: Metric | undefined = BENCH.metrics.find((x) => x.key === key);
+  if (!m) throw new Error(`unknown benchmark metric ${key}`);
+  return m;
+}
+
+/** One measured value as written in a sentence, e.g. bench("scan", "plex") → "304 s". */
+export function bench(key: Metric["key"], server: Server): string {
+  const m = metric(key);
+  return m.format(m.values[server]);
+}
+
 export const COMPETITORS: Competitor[] = [
   {
     slug: "plex",
     name: "Plex",
     title: "The lightweight Plex alternative: Caramel vs Plex",
     description:
-      "Caramel is a free, open-source Plex alternative: no Plex account, no subscription, Dolby Vision and Atmos intact, under 30 MB of RAM at rest.",
+      "Caramel is a free, open-source Plex alternative: no Plex account, no subscription, Dolby Vision and Atmos intact, under 50 MB of RAM at rest.",
     h1: ["The lightweight ", "Plex alternative."],
     intro:
       "Caramel is a free, open-source media server for films and shows. It needs no Plex account and no subscription, and plays Dolby Vision, HDR10+ and Atmos files as they were made.",
@@ -76,7 +154,7 @@ export const COMPETITORS: Competitor[] = [
     pickCaramel: [
       "You watch films and shows, and care most about picture and sound.",
       "You don't want a cloud account, a subscription or usage data leaving your server.",
-      "Your server is a small NAS or an old computer.",
+      `Your server is a small NAS or an old computer. On the same iMac, Caramel scanned 3,000 titles in ${bench("scan", "caramel")}, Plex in ${bench("scan", "plex")}.`,
       "Your TV shows Dolby Vision but stumbles on Blu-ray profile 7 or HDR10+ files.",
     ],
     stay: [
@@ -85,7 +163,8 @@ export const COMPETITORS: Competitor[] = [
       "You want watching away from home set up for you, and accept paying for it.",
       "Your family watches on a TV where Caramel has no working app yet, such as an LG TV.",
     ],
-    tableLead: "Checked against Plex's own support pages in December 2026. Where Plex is ahead, it says so.",
+    tableLead: "Checked against Plex's own support pages, then measured side by side on one Mac, in December 2026. Where Plex is ahead, it says so.",
+    benchLead: "Where Plex is ahead, the chart shows it.",
     groups: [
       {
         title: "Price and account",
@@ -106,8 +185,8 @@ export const COMPETITORS: Competitor[] = [
           { label: "Video sent untouched", caramel: "Yes. Rewrapped for your device in Rust, without FFmpeg.", other: "Yes. Direct Play and Direct Stream." },
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No. Asked for on the Plex forum since 2024." },
           { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
-          { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, with Plex Pass." },
-          { label: "HDR to SDR", caramel: "Not yet.", other: "Yes, with Plex Pass." },
+          { label: "Hardware transcoding", caramel: "On a Mac (Apple video chip). Experimental on Linux and Windows (NVIDIA, Intel or AMD chip), Docker (NVIDIA or Intel) and Synology (Intel). Elsewhere, software conversion to H.264, up to 720p.", other: "Yes, with Plex Pass." },
+          { label: "HDR to SDR", caramel: "Yes, when Caramel converts a film for the web app or a Jellyfin app, in software.", other: "Yes, with Plex Pass." },
         ],
       },
       {
@@ -137,7 +216,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“4GB of RAM is typically more than sufficient”, says Plex." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. No Caramel app yet.", other: "Plex apps on almost every device." },
@@ -189,7 +268,12 @@ export const COMPETITORS: Competitor[] = [
       },
       {
         question: "Why does Caramel use so little memory?",
-        answer: "It is one program written in Rust. It reads video files itself instead of calling FFmpeg, and keeps no background services running.",
+        answer: `It is one program written in Rust. It reads video files itself instead of calling FFmpeg, and keeps no background services running. On the same iMac it used ${bench("memRest", "caramel")} at rest against ${bench("memRest", "plex")} for Plex, and ${bench("memPlay", "caramel")} against ${bench("memPlay", "plex")} while playing a 90 Mb/s remux.`,
+      },
+      {
+        question: "Is Caramel faster than Plex?",
+        answer:
+          `At scanning and starting, yes: on the same iMac, Caramel scanned 3,000 titles in ${bench("scan", "caramel")} where Plex took ${bench("scan", "plex")}, and started in ${bench("startup", "caramel")} against ${bench("startup", "plex")}. Playing a film, they are close: both showed the first image of a 90 Mb/s remux in ${bench("open", "caramel")}, and Plex jumped one hour ahead in ${bench("jump", "plex")} against ${bench("jump", "caramel")}.`,
       },
     ],
   },
@@ -208,7 +292,7 @@ export const COMPETITORS: Competitor[] = [
     },
     fitLead: "Jellyfin does far more than Caramel. Caramel does less, on smaller machines, with more care for the picture.",
     pickCaramel: [
-      "Your server is a small NAS where Jellyfin feels slow.",
+      `Your server is a small NAS where Jellyfin feels slow. On the same iMac, Caramel started in ${bench("startup", "caramel")}, Jellyfin in ${bench("startup", "jellyfin")}.`,
       "You want a Synology package, not a Docker container.",
       "Your TV shows Dolby Vision but stumbles on Blu-ray profile 7 or HDR10+ files.",
       "You want intro skipping built in, without installing a plugin.",
@@ -219,7 +303,8 @@ export const COMPETITORS: Competitor[] = [
       "You rely on plugins, or on SyncPlay to watch together.",
       "You watch on an LG TV: the Jellyfin app there doesn't work with Caramel yet.",
     ],
-    tableLead: "Checked against Jellyfin's documentation in December 2026. Where Jellyfin is ahead, it says so.",
+    tableLead: "Checked against Jellyfin's documentation, then measured side by side on one Mac, in December 2026. Where Jellyfin is ahead, it says so.",
+    benchLead: "Transcoding, where Jellyfin can use the graphics chip, was not measured.",
     groups: [
       {
         title: "The project",
@@ -236,8 +321,8 @@ export const COMPETITORS: Competitor[] = [
           { label: "Video sent untouched", caramel: "Yes. Rewrapped for your device in Rust.", other: "Yes. FFmpeg rewraps it when needed." },
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "No profile conversion." },
           { label: "HDR10+ on a Dolby Vision TV", caramel: "Yes, in Jellyfin for Android TV and Wholphin, on Dolby Vision TVs without HDR10+ such as Sony.", other: "No. Falls back to HDR10." },
-          { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, free: Intel, NVIDIA, AMD, Apple and Rockchip." },
-          { label: "HDR to SDR", caramel: "Not yet.", other: "Yes, free." },
+          { label: "Hardware transcoding", caramel: "On a Mac (Apple video chip). Experimental on Linux and Windows (NVIDIA, Intel or AMD chip), Docker (NVIDIA or Intel) and Synology (Intel). Elsewhere, software conversion to H.264, up to 720p.", other: "Yes, free: Intel, NVIDIA, AMD, Apple and Rockchip." },
+          { label: "HDR to SDR", caramel: "Yes, when Caramel converts a film for the web app or a Jellyfin app, in software.", other: "Yes, free." },
         ],
       },
       {
@@ -267,7 +352,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“At least 8GB is recommended for the average deployment”, says Jellyfin." },
           { label: "Scanning a library", caramel: "Reads file headers itself, in Rust.", other: "Runs ffprobe on each file." },
           { label: "Synology NAS", caramel: "Yes. Own package source, no Docker.", other: "Through Docker, per Jellyfin's guide." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three, plus Docker." },
@@ -314,6 +399,11 @@ export const COMPETITORS: Competitor[] = [
       },
       { question: "Is my watch history copied from Jellyfin?", answer: NOT_YET_HISTORY },
       { question: "Does Caramel support Jellyfin plugins?", answer: "No. What plugins often add, like skipping intros, is built in." },
+      {
+        question: "How much lighter than Jellyfin is it?",
+        answer:
+          `On the same iMac, Caramel used ${bench("memRest", "caramel")} of memory at rest against ${bench("memRest", "jellyfin")} for Jellyfin, scanned 3,000 titles in ${bench("scan", "caramel")} against ${bench("scan", "jellyfin")} and started in ${bench("startup", "caramel")} against ${bench("startup", "jellyfin")}. Transcoding, where Jellyfin can use the graphics chip, was not measured.`,
+      },
     ],
     showPlayers: true,
   },
@@ -335,7 +425,7 @@ export const COMPETITORS: Competitor[] = [
       "You want everything included, with nothing to unlock.",
       "You want a server whose code you can read.",
       "Your TV shows Dolby Vision but stumbles on Blu-ray profile 7 or HDR10+ files.",
-      "You already watch in Infuse, or your server is a small NAS.",
+      `You already watch in Infuse, or your server is a small NAS. On the same iMac, Caramel used ${bench("memRest", "caramel")} of memory at rest, Emby ${bench("memRest", "emby")}.`,
     ],
     stay: [
       "You also keep music, photos or live TV recordings in it.",
@@ -343,7 +433,8 @@ export const COMPETITORS: Competitor[] = [
       "Your family uses the Emby apps. They don't connect to Caramel.",
       "You already paid for Emby Premiere Lifetime.",
     ],
-    tableLead: "Checked against Emby's own pages in December 2026. Where Emby is ahead, it says so.",
+    tableLead: "Checked against Emby's own pages, then measured side by side on one Mac, in December 2026. Where Emby is ahead, it says so.",
+    benchLead: "Transcoding, which Emby does with the graphics chip under Premiere, was not measured.",
     groups: [
       {
         title: "Price and project",
@@ -358,7 +449,7 @@ export const COMPETITORS: Competitor[] = [
         rows: [
           { label: "Video sent untouched", caramel: "Yes. Rewrapped for your device in Rust.", other: "Yes. Direct Play and Direct Stream." },
           { label: "Dolby Vision profile 7 to 8.1", caramel: "Yes, on the fly, so Android TV and Fire TV show it.", other: "Not described in Emby's documentation." },
-          { label: "Hardware transcoding", caramel: "Not yet. Software conversion to H.264, up to 720p.", other: "Yes, with Premiere." },
+          { label: "Hardware transcoding", caramel: "On a Mac (Apple video chip). Experimental on Linux and Windows (NVIDIA, Intel or AMD chip), Docker (NVIDIA or Intel) and Synology (Intel). Elsewhere, software conversion to H.264, up to 720p.", other: "Yes, with Premiere." },
           { label: "Dolby, DTS and TrueHD in a browser", caramel: "Yes. Converted to Opus 5.1 in Rust, picture untouched.", other: "Yes. The server transcodes the audio." },
           { label: "Night mode, clearer voices", caramel: "Yes, free. Pick the Night mode audio track and Caramel converts the sound.", other: "Not compared." },
         ],
@@ -382,7 +473,7 @@ export const COMPETITORS: Competitor[] = [
       {
         title: "Running it",
         rows: [
-          { label: "Memory", caramel: "Under 30 MB at rest, measured on a DS223j.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
+          { label: "Memory", caramel: "Under 50 MB at rest: Caramel's budget. A DS223j measured under 30 MB.", other: "“At least 2GB RAM” to transcode HD, 512 MB minimum on Linux, says Emby." },
           { label: "Synology NAS", caramel: "Yes. Own package source, ARMv8 and x86_64.", other: "Yes. Official package." },
           { label: "Mac, Windows, Linux", caramel: "Mac app. Windows, Linux and Docker in beta.", other: "All three, plus Docker." },
           { label: "TV and phone apps", caramel: "Infuse and Jellyfin apps. Emby apps don't connect.", other: "Emby apps: free on TVs (Android TV and Fire TV: up to 5 devices), phone apps need App Unlock or Premiere. And Infuse." },
@@ -423,6 +514,11 @@ export const COMPETITORS: Competitor[] = [
       },
       { question: "Is my watch history copied from Emby?", answer: NOT_YET_HISTORY },
       { question: "Does Caramel record live TV?", answer: "No. Caramel is for films and shows you already have." },
+      {
+        question: "How much lighter than Emby is it?",
+        answer:
+          `On the same iMac, Caramel used ${bench("memRest", "caramel")} of memory at rest against ${bench("memRest", "emby")} for Emby, scanned 3,000 titles in ${bench("scan", "caramel")} against ${bench("scan", "emby")} and started in ${bench("startup", "caramel")} against ${bench("startup", "emby")}. Transcoding, which Emby does with the graphics chip under Premiere, was not measured.`,
+      },
     ],
   },
 ];
@@ -458,7 +554,7 @@ export const HUB = {
     },
     { title: "Cinema sound in a browser", text: "Dolby, DTS and TrueHD tracks are turned into Opus 5.1 while you watch, so Chrome and Firefox play them in surround." },
     { title: "Your Jellyfin apps, unchanged", text: "Caramel speaks the Jellyfin API. Infuse, Jellyfin for Android TV and Wholphin are tested with it." },
-    { title: "Made for small NAS", text: "Under 30 MB of RAM at rest, its own Synology package source, and disks left asleep while you browse." },
+    { title: "Made for small NAS", text: "Under 50 MB of RAM at rest, its own Synology package source, and disks left asleep while you browse." },
     {
       title: "Nothing to pay, nothing sent",
       text: "No paid tier and no cloud account. The server sends no usage data. Posters come from TMDB, which you can turn off.",
@@ -469,9 +565,9 @@ export const HUB = {
     rows: [
       ["Price", "Free", "Free, Plex Pass from $6.99 a month", "Free", "Free, Premiere from $4.99 a month"],
       ["Open source", "Yes, MIT", "No", "Yes, GPL-2.0", "No, since 2018"],
-      ["Memory, per its makers", "Under 30 MB at rest", "4 GB is typically enough", "8 GB recommended", "2 GB to transcode HD"],
+      ["Memory, per its makers", "Under 50 MB at rest", "4 GB is typically enough", "8 GB recommended", "2 GB to transcode HD"],
       ["Dolby Vision profile 7 to 8.1", "Yes, on the fly", "No", "No", "Not documented"],
-      ["Hardware transcoding", "Not yet", "With Plex Pass", "Yes, free", "With Premiere"],
+      ["Hardware transcoding", "Mac only, free", "With Plex Pass", "Yes, free", "With Premiere"],
       ["Music and photos", "No", "Yes", "Yes", "Yes"],
       ["Live TV recording", "No", "With Plex Pass", "Yes, free", "With Premiere"],
       ["Synology package", "Yes", "Yes", "Docker", "Yes"],
@@ -481,7 +577,7 @@ export const HUB = {
   notYet: [
     ["Music, photos, books", "Caramel is for films and shows only."],
     ["Live TV and recording", "No tuner support."],
-    ["Hardware transcoding", "Conversion is done in software, to H.264, up to 720p. HDR to SDR isn't there yet."],
+    ["Hardware transcoding", "On a Mac, the video chip encodes. On Linux and Windows, an NVIDIA, Intel or AMD chip can too, as an experiment you turn on (in Docker: NVIDIA or Intel; on a Synology NAS: Intel). Elsewhere conversion is done in software, to H.264, up to 720p. HDR films come out in SDR."],
     ["Watching away from home", "Not built in. It works through a reverse proxy or Tailscale Funnel."],
     ["Offline downloads", "Not in the web app yet."],
     ["Watch history import", "History from Plex, Jellyfin or Emby isn't copied over."],
@@ -515,7 +611,7 @@ export const HUB = {
     {
       question: "Will my 4K HDR files play without transcoding?",
       answer:
-        "When your device can read the video, yes: Caramel sends it as it is, or rewraps it, without re-encoding the picture. When a browser can't read it, Caramel converts it to H.264 in software, up to 720p on a computer and 480p on an ARM NAS.",
+        "When your device can read the video, yes: Caramel sends it as it is, or rewraps it, without re-encoding the picture. When a browser or a Jellyfin app can't read it, Caramel converts it to H.264 in software, up to 720p on a computer and 480p on an ARM NAS.",
     },
   ] as FaqItem[],
   sources: [
@@ -531,3 +627,4 @@ export function competitor(slug: Competitor["slug"]): Competitor {
   if (!c) throw new Error(`unknown competitor ${slug}`);
   return c;
 }
+

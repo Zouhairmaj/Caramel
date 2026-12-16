@@ -1,0 +1,73 @@
+[package]
+name = "caramel-hwcodec"
+description = "Hardware video encoding for Caramel's fallback transcode (VideoToolbox, NVENC, VA-API, Media Foundation)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+# Talking to the video chip means FFI calls (`unsafe`). They live here, in their own crate, so
+# that caramel-streamer and caramel-server stay `unsafe`-free (`unsafe_code = "forbid"`).
+# On an OS without a backend yet, every encoder reports `Unsupported` and Caramel keeps the
+# software encoder.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-core-video = "0.3.2"
+objc2-video-toolbox = "0.3.2"
+# The purge thread jemalloc lacks on macOS calls a key that takes no value, which
+# tikv-jemalloc-ctl cannot (CAR-372, `memory.rs`). Already built in, as a dependency of
+# tikv-jemallocator and tikv-jemalloc-ctl.
+tikv-jemalloc-sys = "0.8.0"
+
+# PC and NAS video chips (`CAR-295`), x86-64 Linux with glibc only: the vendor drivers are
+# glibc libraries loaded at run time (dlopen), which a static musl binary cannot do. Nothing
+# here links at build time: without the libraries the encoders report why and Caramel keeps the
+# software encoder.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
+# Intel Quick Sync and AMD through VA-API (libva loaded at run time).
+kodecs-vaapi = "0.4.2"
+# NVIDIA NVENC (libnvidia-encode loaded at run time).
+kodecs-nvenc = "0.4.1"
+# The CUDA context NVENC encodes on: the version and features kodecs-nvenc itself uses.
+cudarc = { version = "0.19.10", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
+# Looks for libcuda before cudarc does: cudarc panics when the library is missing.
+libloading = "0.9.1"
+
+# Windows video chips (`CAR-318`): the hardware H.264 encoder the NVIDIA, Intel or AMD driver
+# registers with Media Foundation. `windows` gives the COM interfaces and constants (0.62: the
+# version `wry` and `tao` already compile); the few functions of mfplat.dll are looked up at run
+# time with `libloading`, because that DLL is missing on the "N" editions of Windows and a
+# program that imports it does not start there. `Win32_System_SystemInformation` reads the
+# machine's RAM (`memory.rs`, `CAR-354`); `Win32_System_ProcessStatus` and `Win32_System_Threading`
+# the memory Caramel itself uses (`CAR-365`).
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant"] }
+libloading = "0.9.1"
+
+# Static musl builds (Synology .spk, Linux arm64, Docker arm64) and the Mac app, whose
+# allocator is jemalloc (CAR-342, CAR-363): sets how fast freed memory goes back to the system
+# (CAR-355, `memory.rs`).
+[target.'cfg(any(target_env = "musl", target_os = "macos"))'.dependencies]
+tikv-jemalloc-ctl = "0.8.0"
+
+# Same rules as [workspace.lints] (CLAUDE.md § 5), except `unsafe_code`: "deny" rather than
+# "forbid" so that each backend module can allow it once, with a reason. Keep the clippy
+# list in sync with the workspace (a [lints] table cannot inherit part of it).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+# BeautifulRust (github.com/morganlinton/BeautifulRust), rules adopted on 2026-12-10 (CAR-222).
+allow_attributes_without_reason = "warn" # every #[allow]/#[expect] says why
+dbg_macro = "warn"                       # no forgotten dbg!
+todo = "warn"                            # no todo! panicking in production
+redundant_clone = "warn"                 # clone whose original is no longer used
+clone_on_ref_ptr = "warn"                # Arc::clone(&x): the cheap copy is visible
+rc_buffer = "warn"                       # Arc<str> / Arc<[T]> rather than Arc<String> / Arc<Vec<T>>
+string_add = "warn"                      # format! or push_str, not +
+unchecked_time_subtraction = "warn"      # Instant/Duration - … can panic: checked_/saturating_

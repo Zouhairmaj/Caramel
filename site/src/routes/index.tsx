@@ -100,7 +100,7 @@ function Hero() {
       </h1>
       <p className="mt-7 max-w-[640px] text-center text-[17px] leading-relaxed text-body text-pretty sm:text-xl">
         Caramel plays your films and shows at full quality. Dolby Vision, HDR10+ and Atmos arrive intact, nothing is re-encoded unless
-        it must be. <strong className="font-bold text-ink">Under 30 MB of RAM at rest.</strong> No cloud account.
+        it must be. <strong className="font-bold text-ink">Under 50 MB of RAM at rest.</strong> No cloud account.
       </p>
       <div className="mt-10 flex flex-col items-center gap-3.5">
         <InstallButton />
@@ -152,7 +152,7 @@ function Features() {
   return (
     <section id="features" aria-labelledby="features-title" className="flex flex-col items-center border-t border-line px-5 py-16 sm:px-10 sm:py-[60px] xl:px-[120px]">
       <SectionHead id="features-title" eyebrow="What it does" title="Your films, the way they were made.">
-        Caramel sends each file as it is, or rewraps it for your device. It only converts when a browser cannot read the video.
+        Caramel sends each file as it is, or rewraps it for your device. It only converts when your browser or app cannot read the video.
       </SectionHead>
       <ul className="mt-12 grid w-full max-w-[1200px] grid-cols-1 gap-4 sm:mt-14 md:grid-cols-2 md:gap-6 lg:grid-cols-3">
         {FEATURES.map((f) => (

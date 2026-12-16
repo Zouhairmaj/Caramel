@@ -1,27 +1,25 @@
 import { Link, useParams } from '@tanstack/react-router';
 import {
-  BookmarkPlus,
   Check,
   CheckCheck,
   Clapperboard,
   EyeOff,
   FileText,
-  FolderPlus,
-  ListPlus,
   MoreHorizontal,
-  Pencil,
   Play,
-  RefreshCw,
   RotateCcw,
-  Share2,
   Shuffle,
-  Trash2,
-  Unlink,
   X,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useMediaItem, useRelatedMedia, useSetWatched, type WatchedTarget } from '@/api/queries';
+import {
+  useMediaItem,
+  useMediaTrailer,
+  useRelatedMedia,
+  useSetWatched,
+  type WatchedTarget,
+} from '@/api/queries';
 import { formatRemaining, formatRuntime, type Episode } from '@/api/types';
 import {
   DolbyAtmosLogo,
@@ -34,6 +32,7 @@ import { MediaArtwork } from '@/components/MediaArtwork';
 import { MediaCard } from '@/components/MediaCard';
 import { MediaRail } from '@/components/MediaRail';
 import { TmdbRating } from '@/components/TmdbRating';
+import { TrailerModal } from '@/components/TrailerModal';
 import { WatchedBadge } from '@/components/WatchedBadge';
 import {
   getDirectorOrCreator,
@@ -64,6 +63,10 @@ export function MediaDetailPage() {
   const { data: media, isLoading } = useMediaItem(id);
   // Asked to the server: this page no longer needs the whole catalog to fill one row.
   const { data: related = [] } = useRelatedMedia(id, Boolean(media));
+  // `null` (no trailer, TMDB off or unreachable) hides the trailer button.
+  const { data: trailer } = useMediaTrailer(id, Boolean(media));
+  const [trailerOpen, setTrailerOpen] = useState(false);
+  const closeTrailer = useCallback(() => setTrailerOpen(false), []);
 
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
@@ -308,14 +311,17 @@ export function MediaDetailPage() {
                 </Link>
               )}
 
-              <button
-                type="button"
-                aria-label="Play trailer"
-                title="Trailer"
-                className="kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full text-white"
-              >
-                <Clapperboard className="h-[17px] w-[17px]" />
-              </button>
+              {trailer && (
+                <button
+                  type="button"
+                  aria-label="Play trailer"
+                  title="Trailer"
+                  onClick={() => setTrailerOpen(true)}
+                  className="kite-glass-btn flex h-[46px] w-[46px] items-center justify-center rounded-full text-white"
+                >
+                  <Clapperboard className="h-[17px] w-[17px]" />
+                </button>
+              )}
 
               {/* More Actions (•••) Popover — exact Kite 3.1 / 3.2 Actions menu */}
               <div className="relative" onClick={(e) => e.stopPropagation()}>
@@ -364,57 +370,6 @@ export function MediaDetailPage() {
 
                     <button
                       type="button"
-                      onClick={() => setActionsMenuOpen(false)}
-                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
-                    >
-                      <BookmarkPlus className="h-4 w-4 text-white/70" />
-                      <span>Add to My List</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActionsMenuOpen(false)}
-                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
-                    >
-                      <FolderPlus className="h-4 w-4 text-white/70" />
-                      <span>Add to Collection</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActionsMenuOpen(false)}
-                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
-                    >
-                      <ListPlus className="h-4 w-4 text-white/70" />
-                      <span>Add to Playlist</span>
-                    </button>
-
-                    <div className="my-1.5 h-px bg-white/[0.08]" />
-
-                    <button
-                      type="button"
-                      onClick={() => setActionsMenuOpen(false)}
-                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
-                    >
-                      <Pencil className="h-4 w-4 text-white/70" />
-                      <span>Edit Info</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActionsMenuOpen(false)}
-                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
-                    >
-                      <Unlink className="h-4 w-4 text-white/70" />
-                      <span>Fix Match</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActionsMenuOpen(false)}
-                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
-                    >
-                      <RefreshCw className="h-4 w-4 text-white/70" />
-                      <span>Refresh Metadata</span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => {
                         setFileInfoOpen(true);
                         setActionsMenuOpen(false);
@@ -423,25 +378,6 @@ export function MediaDetailPage() {
                     >
                       <FileText className="h-4 w-4 text-white/70" />
                       <span>File Info</span>
-                    </button>
-
-                    <div className="my-1.5 h-px bg-white/[0.08]" />
-
-                    <button
-                      type="button"
-                      onClick={() => setActionsMenuOpen(false)}
-                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left transition hover:bg-white/10"
-                    >
-                      <Share2 className="h-4 w-4 text-white/70" />
-                      <span>Share</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActionsMenuOpen(false)}
-                      className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-left text-[#FF6B5E] transition hover:bg-[#FF6B5E]/10"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                      <span>Delete from Server…</span>
                     </button>
                   </div>
                 )}
@@ -554,7 +490,7 @@ export function MediaDetailPage() {
                           }
                           const rect = e.currentTarget.getBoundingClientRect();
                           const menuWidth = 264;
-                          const menuHeight = 260;
+                          const menuHeight = 131; // 3 rows of 36 px, 1 divider (9), padding (12), border (2)
                           const margin = 12;
                           const left = Math.max(
                             margin,
@@ -649,14 +585,6 @@ export function MediaDetailPage() {
               <div className="my-1 h-px bg-white/[0.08]" />
               <button
                 type="button"
-                onClick={() => setEpisodeMenu(null)}
-                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
-              >
-                <ListPlus className="h-3.5 w-3.5 text-white/70" />
-                <span>Add to Playlist</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => {
                   setFileInfoOpen(true);
                   setEpisodeMenu(null);
@@ -665,23 +593,6 @@ export function MediaDetailPage() {
               >
                 <FileText className="h-3.5 w-3.5 text-white/70" />
                 <span>File Info</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setEpisodeMenu(null)}
-                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left transition hover:bg-white/10"
-              >
-                <RefreshCw className="h-3.5 w-3.5 text-white/70" />
-                <span>Refresh Metadata</span>
-              </button>
-              <div className="my-1 h-px bg-white/[0.08]" />
-              <button
-                type="button"
-                onClick={() => setEpisodeMenu(null)}
-                className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-3 text-left text-[#FF6B5E] transition hover:bg-[#FF6B5E]/10"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>Delete Episode…</span>
               </button>
             </div>,
             document.body,
@@ -847,6 +758,10 @@ export function MediaDetailPage() {
           </div>
         </section>
       </div>
+
+      {trailerOpen && trailer && (
+        <TrailerModal trailer={trailer} title={media.title} onClose={closeTrailer} />
+      )}
 
       {/* File Info Modal (Kite 3.7 File Info) */}
       {fileInfoOpen && (

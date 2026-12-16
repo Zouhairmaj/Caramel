@@ -68,6 +68,15 @@ pub fn transcode_video_track<'a>(
         .or_else(|| tracks.into_iter().find(usable))
 }
 
+/// Whether the streamer can read `track` out of `file` to convert it (`?video=h264`): any
+/// decodable track of a Matroska or WebM file, and of an MP4 file except MPEG-2 (the MP4 reader
+/// does not know it). Used by the web media DTO and by the Jellyfin `PlaybackInfo` alike.
+#[must_use]
+pub fn transcode_container_supports(file: &MediaFile, track: &MediaTrack) -> bool {
+    let mkv = is_hls_container(file) || file.container.trim().eq_ignore_ascii_case("webm");
+    mkv || (is_mp4_container(file) && is_hls_video_codec(&track.codec))
+}
+
 /// Why this server must not transcode `track`, in words for the player; `None` when it may.
 ///
 /// - Dolby Vision Profile 5 (IPT colours, no HDR10 base): the picture would come out wrong.

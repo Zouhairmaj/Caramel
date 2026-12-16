@@ -39,7 +39,7 @@ Read each ticket with the Linear connector: `get_issue` (title, description, sta
 
 Always on the list, read from the PR's base branch:
 
-- `CLAUDE.md`: branches and commit types (§2), strict agent rules (§3: `docs/FEATURES.md` update, differential tests for `crates/probe`, zero telemetry, Kite before any new UI screen…), architecture budget (§4), **Rust rules (§5, BeautifulRust lints)**;
+- `CLAUDE.md`: branches and commit types (§2), strict agent rules (§3: feature catalog `docs/FEATURES.md` + `docs/features/` updated for any app feature the diff adds, changes or removes, its *Where in the code* paths still existing, differential tests for `crates/probe`, zero telemetry, Kite before any new UI screen…), architecture budget (§4), **Rust rules (§5, BeautifulRust lints)**;
 - `REVIEW.md`: the review checklist (resource budget, security and privacy, scope, tests, English everywhere);
 - `CONTRIBUTING.md` when it exists, and any other file that says how code is written here (`clippy.toml`, `[workspace.lints]` in `Cargo.toml`, `web/` or `site/` lint configs).
 

@@ -25,7 +25,8 @@ const PASSWORD: &str = "super-secret-password";
 struct Fixture {
     app: Router,
     db: Database,
-    _data_dir: TempDir,
+    blur_hashes: std::sync::Arc<caramel_server::blurhash::BlurHashes>,
+    data_dir: TempDir,
     _library_dir: TempDir,
     movies_library: Uuid,
     shows_library: Uuid,
@@ -137,11 +138,12 @@ async fn fixture() -> Fixture {
 
     let artwork_dir = data_dir.path().join("cache").join("artwork");
     fs::create_dir_all(&artwork_dir).unwrap();
-    fs::write(artwork_dir.join("dune_poster.webp"), b"RIFF0000WEBPVP8 ").unwrap();
+    // A photograph cached today (JPEG) and one an older version cached (WebP).
+    fs::write(artwork_dir.join("dune_poster.jpg"), b"\xFF\xD8\xFF0000").unwrap();
     fs::write(artwork_dir.join("show_poster.webp"), b"RIFF1111WEBPVP8 ").unwrap();
 
     let mut movie = item(movies.id, None, MediaKind::Movie, "Dune Part Two");
-    movie.poster_path = Some("/api/v1/artwork/dune_poster.webp".to_owned());
+    movie.poster_path = Some("/api/v1/artwork/dune_poster.jpg".to_owned());
     db.upsert_media_item(&movie).await.unwrap();
     let movie_file = add_file(&db, &library_dir.path().join("movies"), &movie, "Dune.mkv").await;
 
@@ -168,10 +170,12 @@ async fn fixture() -> Fixture {
     }
 
     let state = AppState::for_tests_with_data_dir(db.clone(), data_dir.path().to_path_buf());
+    let blur_hashes = std::sync::Arc::clone(&state.blur_hashes);
     Fixture {
         app: build_router(state),
         db,
-        _data_dir: data_dir,
+        blur_hashes,
+        data_dir,
         _library_dir: library_dir,
         movies_library: movies.id,
         shows_library: shows.id,
@@ -557,8 +561,9 @@ async fn browse_libraries_and_shows() {
             .unwrap()
             .contains("immutable")
     );
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "image/jpeg");
     let body = res.into_body().collect().await.unwrap().to_bytes();
-    assert!(body.starts_with(b"RIFF0000"));
+    assert!(body.starts_with(b"\xFF\xD8\xFF0000"));
     // Without the current tag the image must be revalidated.
     let res = fx
         .app
@@ -607,6 +612,49 @@ async fn browse_libraries_and_shows() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn hashed_pictures_come_with_their_blurhash_like_in_jellyfin() {
+    let fx = fixture().await;
+    let (token, user_id) = sign_in(&fx.app).await;
+    let artwork_dir = fx.data_dir.path().join("cache").join("artwork");
+    // The movie's poster is a real picture; the series' one cannot be decoded.
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        60,
+        90,
+        image::Rgb([200, 40, 20]),
+    ))
+    .save_with_format(
+        artwork_dir.join("dune_poster.jpg"),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let report = fx.blur_hashes.refresh(&fx.db, &artwork_dir).await;
+    assert_eq!((report.computed, report.failed), (1, 1));
+
+    let movie = get_json(
+        &fx.app,
+        &format!("/Users/{user_id}/Items/{}", jf(fx.movie)),
+        &token,
+    )
+    .await;
+    let tag = movie["ImageTags"]["Primary"].as_str().unwrap();
+    let hash = movie["ImageBlurHashes"]["Primary"][tag].as_str().unwrap();
+    assert!(
+        hash.starts_with('T'),
+        "portrait poster, 3 by 4 waves: {hash}"
+    );
+
+    // A picture without a hash is left out, so the app shows its usual placeholder.
+    let series = get_json(
+        &fx.app,
+        &format!("/Users/{user_id}/Items/{}", jf(fx.series)),
+        &token,
+    )
+    .await;
+    assert!(series["ImageTags"]["Primary"].is_string());
+    assert_eq!(series["ImageBlurHashes"], json!({}));
 }
 
 #[tokio::test]
@@ -1650,6 +1698,134 @@ async fn dv_profile_7_mkv_switches_to_hls_remux_when_device_profile_excludes_el(
     assert!(src.get("TranscodingUrl").is_none());
 }
 
+/// Wholphin's `DeviceProfile` (1.1.2, `DeviceProfileUtils.kt`) on a TV that decodes Dolby Vision
+/// Profile 8 but not 7: it plays the MKV straight from the disk, as the Profile 8.1 file Direct
+/// Play makes of it (`CAR-298`), instead of the HLS remux whose segments a small NAS cannot
+/// prepare in time.
+fn wholphin_profile(audio_codecs: &str) -> Value {
+    json!({
+        "DeviceProfile": {
+            "DirectPlayProfiles": [
+                {
+                    "Type": "Video",
+                    "Container": "asf,hls,m4v,mkv,mov,mp4,ts,webm",
+                    "VideoCodec": "av1,h264,hevc,mpeg2video,vp9",
+                    "AudioCodec": audio_codecs
+                },
+                { "Type": "Audio", "AudioCodec": audio_codecs }
+            ],
+            "CodecProfiles": [
+                {
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": "NotEquals",
+                        "Property": "VideoRangeType",
+                        "Value": "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"
+                    }],
+                    "ApplyConditions": [{
+                        "Condition": "EqualsAny",
+                        "Property": "VideoRangeType",
+                        "Value": "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus"
+                    }]
+                }
+            ]
+        }
+    })
+}
+
+#[tokio::test]
+async fn dv_profile_7_mkv_plays_directly_as_profile_8_1_when_the_app_takes_the_file() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    // Project Hail Mary: Dolby Vision Profile 7, TrueHD 7.1 by default, then AC-3 5.1.
+    let mut tracks = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for t in &mut tracks {
+        if t.kind == TrackKind::Video {
+            t.hdr_format = Some(HdrFormat::DolbyVision);
+            t.dv_profile = Some(7);
+        }
+        if t.kind == TrackKind::Audio {
+            t.codec = "truehd".to_owned();
+            t.is_default = true;
+        }
+        if t.kind == TrackKind::Subtitle {
+            t.stream_index = 3;
+        }
+    }
+    let mut ac3 = track(fx.movie_file, 2, TrackKind::Audio, "ac3");
+    ac3.is_default = false;
+    tracks.push(ac3);
+    fx.db
+        .replace_media_tracks(fx.movie_file, &tracks)
+        .await
+        .unwrap();
+
+    let playback_info = |profile: Value, audio_index: Option<i32>| {
+        let mut body = profile;
+        if let Some(index) = audio_index {
+            body["AudioStreamIndex"] = json!(index);
+        }
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{}/PlaybackInfo", jf(fx.movie)))
+            .header("X-Emby-Token", &token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    // 1. The app takes MKV, HEVC and TrueHD: Direct Play, the video shown as Profile 8.1.
+    let (status, body) = send(
+        &fx.app,
+        playback_info(wholphin_profile("aac,ac3,eac3,dts,truehd,opus,flac"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], true, "{src}");
+    assert_eq!(src["SupportsTranscoding"], false);
+    assert!(src.get("TranscodingUrl").is_none());
+    assert_eq!(src["MediaStreams"][0]["VideoRangeType"], "DOVIWithHDR10");
+    assert_eq!(src["MediaStreams"][0]["DvProfile"], 8);
+
+    // 2. An app that does not take TrueHD (the default sound) keeps the HLS remux.
+    let (status, body) = send(
+        &fx.app,
+        playback_info(wholphin_profile("aac,ac3,eac3,opus"), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    let src = &info["MediaSources"][0];
+    assert_eq!(src["SupportsDirectPlay"], false);
+    assert_eq!(src["SupportsTranscoding"], true);
+    assert_eq!(src["MediaStreams"][0]["VideoRangeType"], "DOVIWithEL");
+
+    // 3. ...unless it picks the AC-3 track itself, which it does take.
+    let (status, body) = send(
+        &fx.app,
+        playback_info(wholphin_profile("aac,ac3,eac3,opus"), Some(2)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
+
+    // 4. A screen that refuses Profile 8.1 too keeps the HLS remux.
+    let mut no_dv = wholphin_profile("aac,ac3,eac3,dts,truehd,opus,flac");
+    no_dv["DeviceProfile"]["CodecProfiles"][0]["Conditions"][0]["Value"] =
+        json!("DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10");
+    no_dv["DeviceProfile"]["CodecProfiles"][0]["ApplyConditions"][0]["Value"] =
+        json!("DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10");
+    let (status, body) = send(&fx.app, playback_info(no_dv, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], false);
+}
+
 #[tokio::test]
 async fn genres_are_listed_filtered_and_shown_on_items() {
     let fx = fixture().await;
@@ -1918,15 +2094,10 @@ async fn dv_hdr10_fallback_routes_hdr10_only_clients_to_clean_hdr10_hls() {
             true,
         ),
         (
-            "HDR10 + HDR10+ allow-list without DV",
-            profile("EqualsAny", "SDR|HDR10|HDR10Plus|HLG"),
-            true,
-        ),
-        (
-            "Android TV rejecting all Dolby Vision (HDR10 supported)",
+            "Android TV rejecting all Dolby Vision and HDR10+ (HDR10 supported)",
             profile(
                 "NotEquals",
-                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10",
+                "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10|HDR10Plus",
             ),
             true,
         ),
@@ -2024,6 +2195,170 @@ async fn dv_hdr10_fallback_routes_hdr10_only_clients_to_clean_hdr10_hls() {
     let info: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(info["MediaSources"][0]["SupportsDirectPlay"], true);
     assert!(info["MediaSources"][0].get("TranscodingUrl").is_none());
+}
+
+/// Dolby Vision films with an HDR10 base layer are served as HDR10+ (`&dv=dv2hdr10plus`,
+/// `CAR-91`) to screens that read HDR10+ but not Dolby Vision: a `DeviceProfile` that accepts
+/// HDR10+ and no Dolby Vision, or a Samsung TV (Tizen). The Jellyfin web client on Tizen lists
+/// `DOVIWithHDR10` only because the TV can show the HDR10 base layer (checked in
+/// jellyfin-web `browserDeviceProfile.js`): the same list from another browser (LG webOS
+/// without Dolby Vision) keeps Direct Play.
+#[tokio::test]
+async fn dv_films_become_hdr10plus_for_hdr10plus_screens_without_dolby_vision() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_video = |hdr_format: HdrFormat, dv_profile: Option<i32>| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Video {
+                    t.codec = "hevc".to_owned();
+                    t.hdr_format = Some(hdr_format);
+                    t.dv_profile = dv_profile;
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+    let profile = |condition: &str, value: &str| {
+        json!({
+            "DeviceProfile": {
+                "CodecProfiles": [{
+                    "Type": "Video",
+                    "Codec": "hevc",
+                    "Conditions": [{
+                        "Condition": condition,
+                        "Property": "VideoRangeType",
+                        "Value": value
+                    }]
+                }]
+            }
+        })
+        .to_string()
+    };
+    // What jellyfin-web sends from a Samsung TV (Tizen 3+) or an LG TV without Dolby Vision.
+    let web_tv_profile = profile(
+        "EqualsAny",
+        "SDR|DOVIWithSDR|HDR10|HDR10Plus|DOVIWithHDR10|DOVIWithHDR10Plus|DOVIWithEL|DOVIWithELHDR10Plus|DOVIInvalid|HLG|DOVIWithHLG",
+    );
+    const TIZEN: &str = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36";
+    const WEBOS: &str = "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.79 Safari/537.36 WebAppManager";
+
+    let playback = |body: String, user_agent: Option<&'static str>| {
+        let app = fx.app.clone();
+        let token = token.clone();
+        let movie = fx.movie;
+        async move {
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{}/PlaybackInfo", jf(movie)))
+                .header("X-Emby-Token", &token)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(ua) = user_agent {
+                req = req.header(header::USER_AGENT, ua);
+            }
+            let (status, bytes) = send(&app, req.body(Body::from(body)).unwrap()).await;
+            assert_eq!(status, StatusCode::OK);
+            let info: Value = serde_json::from_slice(&bytes).unwrap();
+            info["MediaSources"][0].clone()
+        }
+    };
+
+    for dv_profile in [7, 8] {
+        set_video(HdrFormat::DolbyVision, Some(dv_profile)).await;
+        for (client, body, user_agent, expected) in [
+            (
+                "Samsung TV (Tizen)",
+                web_tv_profile.clone(),
+                Some(TIZEN),
+                Some("&dv=dv2hdr10plus"),
+            ),
+            (
+                "LG TV without Dolby Vision",
+                web_tv_profile.clone(),
+                Some(WEBOS),
+                None,
+            ),
+            (
+                "same list, no User-Agent",
+                web_tv_profile.clone(),
+                None,
+                None,
+            ),
+            (
+                "HDR10+ screen without Dolby Vision",
+                profile("EqualsAny", "SDR|HDR10|HDR10Plus|HLG"),
+                None,
+                Some("&dv=dv2hdr10plus"),
+            ),
+            (
+                "Android TV with HDR10+ but no Dolby Vision",
+                profile(
+                    "NotEquals",
+                    "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10",
+                ),
+                None,
+                Some("&dv=dv2hdr10plus"),
+            ),
+            (
+                "HDR10-only screen",
+                profile("EqualsAny", "SDR|HDR10|HLG"),
+                None,
+                Some("&dv=hdr10"),
+            ),
+            (
+                "Tizen without HDR10 at all",
+                profile("EqualsAny", "SDR"),
+                Some(TIZEN),
+                None,
+            ),
+        ] {
+            let src = playback(body, user_agent).await;
+            let url = src["TranscodingUrl"].as_str();
+            match expected {
+                Some(query) => {
+                    assert_eq!(src["SupportsDirectPlay"], false, "P{dv_profile} {client}");
+                    assert_eq!(
+                        src["TranscodingSubProtocol"], "hls",
+                        "P{dv_profile} {client}"
+                    );
+                    let url = url.unwrap_or_default();
+                    assert!(url.ends_with(query), "P{dv_profile} {client}: {url}");
+                }
+                None => {
+                    // No HDR10+; a Profile 7 film still follows the usual P7 rules.
+                    assert!(
+                        !url.unwrap_or_default().contains("dv2hdr10plus"),
+                        "P{dv_profile} {client}: {url:?}"
+                    );
+                    if dv_profile == 8 {
+                        assert_eq!(src["SupportsDirectPlay"], true, "P8 {client}: {url:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    // Profile 5 has no HDR10 picture, and an HDR10+ film needs nothing: Direct Play on Tizen.
+    for (hdr_format, dv_profile) in [
+        (HdrFormat::DolbyVision, Some(5)),
+        (HdrFormat::Hdr10Plus, None),
+        (HdrFormat::Hdr10, None),
+    ] {
+        set_video(hdr_format, dv_profile).await;
+        let src = playback(web_tv_profile.clone(), Some(TIZEN)).await;
+        assert_eq!(
+            src["SupportsDirectPlay"], true,
+            "{hdr_format:?} {dv_profile:?}"
+        );
+        assert!(
+            src.get("TranscodingUrl").is_none(),
+            "{hdr_format:?} {dv_profile:?}"
+        );
+    }
 }
 
 /// DTS-HD MA / DTS:X MKV films automatically route to pure-Rust HLS with `&dts_core=1` (0 % CPU
@@ -2827,4 +3162,159 @@ async fn search_counts_and_pages_past_200_matches() {
 
     let all = get_json(&fx.app, "/Search/Hints?searchTerm=Zebra", &token).await;
     assert_eq!(all["SearchHints"].as_array().unwrap().len(), 230);
+}
+
+/// A video the app cannot decode, by its `DeviceProfile`, reaches it as the H.264 conversion
+/// (`&video=h264` on the HLS `TranscodingUrl`), instead of a file it would fail on; an app that
+/// decodes it, or sends no profile (Infuse), keeps Direct Play (`CAR-173`).
+#[tokio::test]
+async fn playback_info_offers_h264_conversion_to_apps_that_cannot_decode_the_video() {
+    let fx = fixture().await;
+    let (token, _user_id) = sign_in(&fx.app).await;
+
+    let set_video = |codec: &str, hdr_format: Option<HdrFormat>, dv_profile: Option<i32>| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        let codec = codec.to_owned();
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Video {
+                    t.codec.clone_from(&codec);
+                    t.hdr_format = hdr_format;
+                    t.dv_profile = dv_profile;
+                    t.width = Some(1920);
+                    t.height = Some(1080);
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+    let playback = |body: Value| {
+        let app = fx.app.clone();
+        let token = token.clone();
+        let movie = fx.movie;
+        async move {
+            let (status, bytes) = send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/Items/{}/PlaybackInfo", jf(movie)))
+                    .header("X-Emby-Token", &token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let info: Value = serde_json::from_slice(&bytes).unwrap();
+            info["MediaSources"][0].clone()
+        }
+    };
+    let h264_only = json!({ "DeviceProfile": {
+        "DirectPlayProfiles": [{ "Type": "Video", "Container": "mkv,mp4", "VideoCodec": "h264" }]
+    }});
+    // Jellyfin for Android TV on a device without HEVC: every codec listed, HEVC refused by
+    // `VideoProfile equals none`; HDR10 refused in its range list.
+    let android_tv_without_hevc = json!({ "DeviceProfile": {
+        "DirectPlayProfiles": [{ "Type": "Video", "Container": "mkv,mp4",
+                                 "VideoCodec": "av1,h264,hevc,vp9" }],
+        "CodecProfiles": [
+            { "Type": "Video", "Codec": "hevc", "Conditions": [
+                { "Condition": "Equals", "Property": "VideoProfile", "Value": "none" }] },
+            { "Type": "Video", "Codec": "hevc", "Conditions": [
+                { "Condition": "NotEquals", "Property": "VideoRangeType",
+                  "Value": "DOVIWithEL|DOVI|DOVIWithHDR10|HDR10Plus|HDR10" }],
+              "ApplyConditions": [
+                { "Condition": "EqualsAny", "Property": "VideoRangeType",
+                  "Value": "DOVIWithEL|DOVI|DOVIWithHDR10|HDR10Plus|HDR10" }] }
+        ]
+    }});
+    let converted = |src: &Value, case: &str| {
+        assert_eq!(src["SupportsDirectPlay"], false, "{case}");
+        assert_eq!(src["SupportsDirectStream"], false, "{case}");
+        assert_eq!(src["SupportsTranscoding"], true, "{case}");
+        assert_eq!(src["TranscodingSubProtocol"], "hls", "{case}");
+        let url = src["TranscodingUrl"].as_str().expect("TranscodingUrl");
+        assert!(
+            url.starts_with(&format!("/Videos/{}/hls/master.m3u8?tag=", jf(fx.movie)))
+                && url.contains("&video=h264")
+                && !url.contains("&dv="),
+            "{case}: {url}"
+        );
+        url.to_owned()
+    };
+    let direct = |src: &Value, case: &str| {
+        assert_eq!(src["SupportsDirectPlay"], true, "{case}");
+        assert!(src.get("TranscodingUrl").is_none(), "{case}");
+    };
+
+    set_video("hevc", None, None).await;
+    converted(&playback(h264_only.clone()).await, "HEVC, H.264-only app");
+    converted(
+        &playback(android_tv_without_hevc.clone()).await,
+        "HEVC, Android TV without HEVC",
+    );
+    direct(
+        &playback(json!({})).await,
+        "HEVC, no DeviceProfile (Infuse)",
+    );
+
+    set_video("h264", None, None).await;
+    direct(&playback(h264_only.clone()).await, "H.264, H.264-only app");
+    direct(
+        &playback(android_tv_without_hevc.clone()).await,
+        "H.264, Android TV",
+    );
+
+    // The conversion wins over the Dolby Vision remux: an app without HEVC gets H.264 (SDR),
+    // not Profile 8.1, which it could not decode either.
+    set_video("hevc", Some(HdrFormat::DolbyVision), Some(7)).await;
+    converted(
+        &playback(android_tv_without_hevc.clone()).await,
+        "DV P7, Android TV without HEVC",
+    );
+
+    // Dolby Vision Profile 5 cannot be converted (wrong colours): the file is sent as before.
+    set_video("hevc", Some(HdrFormat::DolbyVision), Some(5)).await;
+    direct(
+        &playback(android_tv_without_hevc.clone()).await,
+        "DV P5, Android TV without HEVC",
+    );
+
+    // The sound must survive the conversion: TrueHD alone is converted with the picture (the
+    // streamer turns it into Opus), a track HLS cannot carry at all keeps Direct Play rather
+    // than a silent film.
+    let set_audio = |codec: &str| {
+        let db = fx.db.clone();
+        let file_id = fx.movie_file;
+        let codec = codec.to_owned();
+        async move {
+            let mut tracks = db.list_media_tracks(file_id).await.unwrap();
+            for t in &mut tracks {
+                if t.kind == TrackKind::Audio {
+                    t.codec.clone_from(&codec);
+                }
+            }
+            db.replace_media_tracks(file_id, &tracks).await.unwrap();
+        }
+    };
+    set_video("hevc", None, None).await;
+    set_audio("truehd").await;
+    let truehd = playback(h264_only.clone()).await;
+    converted(&truehd, "HEVC + TrueHD only, H.264-only app");
+    assert_eq!(
+        truehd["DefaultAudioStreamIndex"], 1,
+        "the converted track is named"
+    );
+    set_audio("vorbis").await;
+    direct(
+        &playback(h264_only.clone()).await,
+        "HEVC + Vorbis only, H.264-only app",
+    );
+    set_audio("eac3").await;
+
+    // The stream itself is checked end to end in `video_transcode_e2e.rs`.
+    set_video("hevc", None, None).await;
+    converted(&playback(h264_only).await, "HEVC, H.264-only app");
 }

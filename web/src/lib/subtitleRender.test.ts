@@ -3,6 +3,7 @@ import {
   activePgsCues,
   jassubFontOptions,
   parseSubfamily,
+  shownSubtitleId,
   pgsCueKey,
   pgsCueRect,
   subtitleRenderKind,
@@ -159,5 +160,15 @@ describe('windowsAround', () => {
   it('keeps one window back and two ahead', () => {
     expect(windowsAround(0, 120_000)).toEqual([0, 1, 2]);
     expect(windowsAround(250_000, 120_000)).toEqual([1, 2, 3, 4]);
+  });
+});
+
+describe('shownSubtitleId', () => {
+  it('names the track drawn, or none', () => {
+    expect(shownSubtitleId({ pgs: 'p1' })).toBe('p1');
+    expect(shownSubtitleId({ text: 't1' })).toBe('t1');
+    expect(shownSubtitleId({ ass: 'a1' })).toBe('a1');
+    // Off, a failed PGS track or a format the browser cannot show: nothing drawn.
+    expect(shownSubtitleId({})).toBe('');
   });
 });

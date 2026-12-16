@@ -1,7 +1,7 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { AltHero, Sources, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
+import { AltHero, BenchSection, Sources, breadcrumbJsonLd, faqJsonLd } from "../components/Comparison";
 import { FaqSection, FinalCall, Footprint, Players, SectionHead } from "../components/Sections";
-import { COMPARED_ON, COMPETITORS, HUB } from "../lib/alternatives";
+import { COMPARED_ON, COMPETITORS, HUB, type Server } from "../lib/alternatives";
 import { seo } from "../lib/seo";
 import { SITE_URL } from "../lib/site";
 
@@ -50,11 +50,25 @@ function AlternativesPage() {
         <Different />
         <Overview />
         <Footprint />
+        <Measured />
         <Players />
         <NotYet />
         <FaqSection id="faq" title="Questions people ask." items={HUB.faq} />
         <FinalCall />
       </main>
+  );
+}
+
+const ALL_SERVERS: Server[] = ["caramel", "plex", "jellyfin", "emby"];
+
+function Measured() {
+  return (
+    <BenchSection
+      title="Four servers on the same Mac."
+      lead="Where another server is ahead, the chart says so."
+      servers={ALL_SERVERS}
+      footer="Transcoding was not measured. Caramel's under 50 MB is its memory budget at rest, checked on every change, not a figure from this chart; a Synology DS223j measured under 30 MB. Each comparison page has the full table."
+    />
   );
 }
 

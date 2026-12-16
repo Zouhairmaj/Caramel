@@ -216,6 +216,19 @@ async fn admin_manages_accounts_and_members_cannot() {
             Some(json!({ "name": "X", "type": "movie", "path": "/tmp" })),
         ),
         (Method::GET, "/api/v1/settings/metadata", None),
+        (Method::GET, "/api/v1/settings/hardware", None),
+        (
+            Method::PUT,
+            "/api/v1/settings/hardware",
+            Some(json!({ "videoChipEnabled": true })),
+        ),
+        (Method::GET, "/api/v1/settings/list-cache", None),
+        (
+            Method::PUT,
+            "/api/v1/settings/list-cache",
+            Some(json!({ "limitMb": 256 })),
+        ),
+        (Method::POST, "/api/v1/settings/list-cache/clear", None),
     ] {
         let (status, _) = send(&app, method, uri, Some(&member), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
@@ -261,6 +274,128 @@ async fn admin_manages_accounts_and_members_cannot() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admin_sees_the_hardware_and_turns_the_video_chip_on_and_off() {
+    let (app, _) = setup().await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
+
+    let (status, body) = send(
+        &app,
+        Method::GET,
+        "/api/v1/settings/hardware",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["processor"]["threads"].as_u64().unwrap() >= 1);
+    assert!(body["memory"]["guarded"].is_boolean());
+    let chip = &body["videoChip"];
+    assert!(chip["enabled"].is_boolean());
+    // A machine without a chip says why, a machine with one names it.
+    assert!(
+        chip["backend"].is_string() || chip["problem"].is_string(),
+        "{chip}"
+    );
+
+    if std::env::var_os("CARAMEL_TRANSCODE_HW").is_some() {
+        // The variable decides: Settings may not change it.
+        return;
+    }
+    for enabled in [true, false] {
+        let (status, body) = send(
+            &app,
+            Method::PUT,
+            "/api/v1/settings/hardware",
+            Some(&admin),
+            Some(json!({ "videoChipEnabled": enabled })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["videoChip"]["setByEnvironment"], false);
+        // Without a chip, the switch only matters once one is found; with one, it follows.
+        if body["videoChip"]["backend"].is_string() {
+            assert_eq!(body["videoChip"]["enabled"], enabled);
+        }
+    }
+    caramel_streamer::remux::video_transcode::set_video_chip_preference(None);
+}
+
+#[tokio::test]
+async fn admin_chooses_the_memory_of_the_tv_app_lists_and_clears_it() {
+    let (app, _) = setup().await;
+    let admin = token_for(&app, "owner", ADMIN_PASSWORD).await;
+    let uri = "/api/v1/settings/list-cache";
+
+    let (status, body) = send(&app, Method::GET, uri, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["usedBytes"], 0, "nothing asked yet");
+    let auto = body["autoBytes"].as_u64().unwrap();
+    assert!((15..=120).contains(&(auto / (1024 * 1024))), "{body}");
+    if std::env::var_os("CARAMEL_LIST_CACHE_MB").is_some() {
+        assert_eq!(body["source"], "environment");
+        let (status, _) = send(
+            &app,
+            Method::PUT,
+            uri,
+            Some(&admin),
+            Some(json!({ "limitMb": 256 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "the variable decides");
+        return;
+    }
+    assert_eq!(body["source"], "auto");
+    assert_eq!(body["limitBytes"], auto);
+
+    let (status, body) = send(
+        &app,
+        Method::PUT,
+        uri,
+        Some(&admin),
+        Some(json!({ "limitMb": 256 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["source"], "chosen");
+    assert_eq!(body["limitBytes"], 256 * 1024 * 1024);
+
+    for wrong in [json!({ "limitMb": 0 }), json!({ "limitMb": 2048 })] {
+        let (status, _) = send(&app, Method::PUT, uri, Some(&admin), Some(wrong)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // A TV app asks for the movies: the list is kept, and Clear lets it go.
+    let (_, signed) = jellyfin_sign_in(&app, "owner", ADMIN_PASSWORD).await;
+    let tv = signed["AccessToken"].as_str().unwrap().to_owned();
+    let (status, _) = jellyfin_get(&app, "/Items?IncludeItemTypes=Movie&Recursive=true", &tv).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = send(&app, Method::GET, uri, Some(&admin), None).await;
+    assert!(body["usedBytes"].as_u64().unwrap() > 0, "{body}");
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{uri}/clear"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["usedBytes"], 0);
+
+    let (status, body) = send(
+        &app,
+        Method::PUT,
+        uri,
+        Some(&admin),
+        Some(json!({ "limitMb": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["source"], "auto");
+    assert_eq!(body["limitBytes"], auto);
 }
 
 #[tokio::test]

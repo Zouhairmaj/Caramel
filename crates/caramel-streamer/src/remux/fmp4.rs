@@ -12,6 +12,7 @@
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use std::fmt::Write as _;
 
+use crate::remux::audio_transcode::MAX_CODEC_DELAY_NS;
 use crate::remux::av1_vp9::{av1_codec_string, is_valid_av1c, is_valid_vpcc, vp9_codec_string};
 use crate::remux::mkv_reader::{MkvCodec, MkvFrame, MkvTrack};
 
@@ -47,6 +48,16 @@ pub trait FrameTransform: Send + Sync {
     ) -> CaramelResult<Vec<u8>> {
         Ok(config)
     }
+
+    /// The transform to use for the pictures of one media segment, when it must remember
+    /// something from one picture to the next (a scene change, for instance).
+    ///
+    /// Each segment build asks for its own, so two segments prepared at the same time, or the
+    /// same segment prepared twice, never read each other's memory. `None` (the default) for a
+    /// transform that treats every picture on its own: `self` is then used directly.
+    fn for_segment(&self) -> Option<Box<dyn FrameTransform + '_>> {
+        None
+    }
 }
 
 /// Default no-op [`FrameTransform`] that passes frames and codec configs through unchanged.
@@ -78,6 +89,12 @@ pub struct Fmp4TrackConfig {
     pub height: u16,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Encoder priming at the start of an audio track sent as is, in `timescale` ticks: the
+    /// Matroska `CodecDelay` of an AC-3, E-AC-3 or AAC track. Written as the track's edit list
+    /// (`elst` media time) so players drop it, or the sound would lag the picture by as much
+    /// (CAR-293). 0 for video, for converted audio (the converter already drops it) and for
+    /// Opus, whose `dOps` pre-skip says it instead.
+    pub priming_ticks: u32,
 }
 
 impl Fmp4TrackConfig {
@@ -148,6 +165,7 @@ impl Fmp4TrackConfig {
             height: track.height.unwrap_or(1080).min(u32::from(u16::MAX)) as u16,
             sample_rate: track.sample_rate.unwrap_or(48_000),
             channels: track.channels.unwrap_or(2),
+            priming_ticks: priming_ticks(track, timescale),
         })
     }
 
@@ -189,7 +207,9 @@ impl Fmp4TrackConfig {
             MkvCodec::Flac => "fLaC".to_string(),
             MkvCodec::Mp3 => "mp4a.40.34".to_string(),
             MkvCodec::Vorbis => "vorbis".to_string(),
-            MkvCodec::PcmIntLe | MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe => "lpcm".to_string(),
+            // Only the LPCM bridge output reaches fMP4 (ISO/IEC 23003-5 `ipcm`).
+            MkvCodec::PcmIntLe => "ipcm".to_string(),
+            MkvCodec::PcmIntBe | MkvCodec::PcmFloatLe => "lpcm".to_string(),
             MkvCodec::Mpeg2 => "mp2v".to_string(),
             MkvCodec::Other(ref s) => s.clone(),
         }
@@ -371,6 +391,10 @@ pub fn build_media_segment(
             bucket.push(frame);
         }
     }
+
+    // A transform that remembers the previous picture gets a memory of its own for this build.
+    let per_segment = transform.for_segment();
+    let transform = per_segment.as_deref().unwrap_or(transform);
 
     // Prepare per-track sample timing & transformed payloads.
     struct PreparedTrack {
@@ -622,6 +646,19 @@ fn compute_dts_and_cto(pts_ticks: &[u64]) -> (Vec<u64>, Vec<i32>, bool) {
     (dts, cto, has_cto)
 }
 
+/// [`Fmp4TrackConfig::priming_ticks`] of a Matroska track.
+fn priming_ticks(track: &MkvTrack, timescale: u32) -> u32 {
+    let primed = track.kind == TrackKind::Audio
+        && matches!(track.codec, MkvCodec::Ac3 | MkvCodec::Eac3 | MkvCodec::Aac);
+    if !primed {
+        return 0;
+    }
+    // Rounded to the nearest tick: Matroska stores 256 samples at 48 kHz as 5,333,333 ns.
+    let ns = u128::from(track.codec_delay_ns.min(MAX_CODEC_DELAY_NS));
+    let ticks = (ns * u128::from(timescale) + 500_000_000) / 1_000_000_000;
+    u32::try_from(ticks).unwrap_or(0)
+}
+
 fn ns_to_ticks(ns: u64, timescale: u32) -> u64 {
     ((u128::from(ns) * u128::from(timescale)) / 1_000_000_000u128) as u64
 }
@@ -661,6 +698,21 @@ fn write_trak_box(
         buf.extend_from_slice(&w_fp.to_be_bytes());
         buf.extend_from_slice(&h_fp.to_be_bytes());
     });
+
+    if track.priming_ticks > 0 {
+        // One edit that starts after the priming samples. A duration of 0 in a fragmented
+        // file means "every fragment" (ISO/IEC 14496-12, 8.6.6.3).
+        write_box(&mut trak_body, *b"edts", |buf| {
+            write_full_box(buf, *b"elst", 0, 0, |b| {
+                b.extend_from_slice(&1u32.to_be_bytes()); // entry_count
+                b.extend_from_slice(&0u32.to_be_bytes()); // segment_duration
+                let media_time = i32::try_from(track.priming_ticks).unwrap_or(0);
+                b.extend_from_slice(&media_time.to_be_bytes());
+                b.extend_from_slice(&1i16.to_be_bytes()); // media_rate_integer
+                b.extend_from_slice(&0i16.to_be_bytes()); // media_rate_fraction
+            });
+        });
+    }
 
     // mdia
     let mut mdia_body = Vec::with_capacity(384);
@@ -856,6 +908,16 @@ fn write_stsd_box(
                 });
             });
         }
+        // The LPCM bridge output: `codec_config` is the `pcmC` payload (format flags, bit depth).
+        MkvCodec::PcmIntLe if codec_config.len() == 2 => {
+            let bits = u16::from(codec_config[1]);
+            write_box(&mut entry, *b"ipcm", |buf| {
+                write_audio_sample_entry_header_bits(buf, track.channels, track.sample_rate, bits);
+                write_full_box(buf, *b"pcmC", 0, 0, |b| {
+                    b.extend_from_slice(codec_config);
+                });
+            });
+        }
         MkvCodec::TrueHd
         | MkvCodec::Mp3
         | MkvCodec::Vorbis
@@ -902,11 +964,21 @@ fn write_visual_sample_entry_header(buf: &mut Vec<u8>, width: u16, height: u16) 
 }
 
 fn write_audio_sample_entry_header(buf: &mut Vec<u8>, channels: u16, sample_rate: u32) {
+    write_audio_sample_entry_header_bits(buf, channels, sample_rate, 16);
+}
+
+/// `AudioSampleEntry` fields with an explicit `samplesize` (the PCM bit depth for `ipcm`).
+fn write_audio_sample_entry_header_bits(
+    buf: &mut Vec<u8>,
+    channels: u16,
+    sample_rate: u32,
+    sample_size: u16,
+) {
     buf.extend_from_slice(&[0u8; 6]); // reserved
     buf.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
     buf.extend_from_slice(&[0u8; 8]); // reserved
     buf.extend_from_slice(&channels.to_be_bytes());
-    buf.extend_from_slice(&16u16.to_be_bytes()); // samplesize
+    buf.extend_from_slice(&sample_size.to_be_bytes()); // samplesize
     buf.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
     buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
     let sr_fp = sample_rate.min(u32::from(u16::MAX)) << 16;
@@ -1073,6 +1145,7 @@ mod tests {
             height: 1080,
             sample_rate: 48_000,
             channels: 2,
+            priming_ticks: 0,
         }
     }
 
