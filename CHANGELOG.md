@@ -3,6 +3,21 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 Beta 10 — 2026-12-16 — Small fixes after beta.9
+
+The tenth 0.5 beta: the memory check of beta.9 now really sees a NAS that swaps during a film, files with very many fonts stop reading them all again, and Settings › About no longer shows a wrong line for a moment.
+
+### Fixed
+
+- On Synology, Linux and Docker, the memory check that stops preparing the next HLS segment ahead now reads swap use every 2 seconds while a film plays. In beta.9 it only read it when a segment was asked for, about every 6 seconds, so a machine that was swapping all along could keep preparing ahead. The reading stops 30 seconds after playback ends. (#375)
+- In an MKV file whose list of fonts is over 1 MiB, each font request no longer reads and checks every font again: Caramel keeps where each font is and reads only the one asked for. (#375)
+- Settings › About no longer says "Contacts no outside service" for a moment before the update settings are loaded: the line now waits for them. (#375)
+
+### Good to know
+
+- Corrected notes: in beta.8, `CARAMEL_PORT_80=1` drops the port only when port 80 is free; on Synology, keep `:8098` or use a reverse proxy rule. In beta.5, the stream limit counts streams, not films, and AAC sent as is was about 21 ms late (the 5 ms figure was for Dolby audio). (#375)
+- The `zero_telemetry` field of `/api/v1/health` keeps its name: the server still sends no telemetry. Its documentation now says what it covers. (#375)
+
 ## 0.5.0 Beta 9 — 2026-12-15 — Less memory on Mac, honest stats and a stricter search
 
 The ninth 0.5 beta: the Mac app gives back the memory a scan used, Playback Stats and Settings › About show only what is really measured, and a search typo no longer finds unrelated titles.
