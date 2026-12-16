@@ -3,6 +3,70 @@
 Every public Caramel release (betas and stable), written for users.
 The source notes of each release are in `release-notes/`.
 
+## 0.5.0 — 2026-12-16 — Caramel 0.5: Dolby Vision on more TVs, video chips, Active Streams and a lot less memory
+
+The fifth stable version of Caramel. It gathers everything tested in the ten 0.5 betas: Dolby Vision films play on more TVs, the Mac and the PC or NAS video chips convert films, an Active Streams page shows who is watching, search forgives typos, Caramel opens at `caramel.local`, and a busy server uses much less memory.
+
+### New
+
+- Dolby Vision Profile 7 films (dual-layer UHD Blu-ray remuxes, MKV) are served as Profile 8.1, in Direct Play at exactly the same size and in HLS. Android TV apps such as Wholphin that refuse Profile 7 now get the file directly, rewritten on the fly, instead of HLS. Downloading the film still gives the original file.
+- Samsung TVs get HDR10+ from Dolby Vision films (Profile 7 and 8.1) instead of the plain HDR10 picture.
+- HDR films converted for the web player (HDR10, HDR10+, HLG, the HDR10 base of Dolby Vision) are tone-mapped to SDR with their real colours.
+- 7.1 sound keeps its 8 channels when converted (Opus 7.1), and a lossless LPCM output joins FLAC for players that ask for it.
+- Jellyfin apps (Infuse, Swiftfin, Android TV apps…) that cannot decode a film's video get it converted to H.264, based on the app's own device profile.
+- The video conversion uses the video chip: VideoToolbox on the Mac, on by default. On PCs and NAS it is experimental and off by default: NVIDIA, Intel and AMD on Linux and Windows, Intel and NVIDIA in the amd64 Docker image, Intel in the x86_64 Synology package (DSM 7.2 or newer). Turn it on in Settings › Playback › This server, which also shows the chip, processor and memory Caramel found, or with `CARAMEL_TRANSCODE_HW=1`.
+- Settings › Active Streams, for admins: who is watching what, on which device, how each film is sent, whether the server keeps up, a graph and a log per stream, a Stop button with a message, and an optional per-account limit on streams at once.
+- Search forgives typos, sequel numbers, joined words and years, and finds titles by actor, director, genre or another title, in the web app, Infuse and the Jellyfin apps.
+- On the home network, Caramel opens at `http://caramel.local`. The Mac and Windows apps answer on port 80 when it is free; on Linux and Docker add `:8096` (`:8098` on Synology), or set `CARAMEL_PORT_80=1` to drop the port when port 80 is free.
+- The trailer button on film and series pages plays the TMDB trailer in a small window, from YouTube's privacy-enhanced player, only after you click.
+- Jellyfin apps show a soft blurred preview while a poster loads (BlurHash).
+- The playback switches in Settings (Prefer Direct Play, Prefer original audio, Enable subtitles automatically) are saved per account and apply in the web app.
+
+### Improved
+
+- Much less memory: one HLS segment is prepared ahead instead of two, sent segments are not kept, the static builds and the Mac app use jemalloc and hand freed memory back within about a second, and in-memory lists have ceilings in bytes (`CARAMEL_LIST_CACHE_MB` for the TV app lists). Measured on a static Linux build: 8 HLS players peak at 238 MB instead of 350 MB and the server is back near 70 MB a minute later.
+- HLS on a small NAS: a piece a TV asks for twice is prepared once, the next piece is prepared while the current one downloads, and preparing ahead pauses when the machine is short of memory or swapping (Linux).
+- Posters, backdrops and episode images are cached as JPEG, 5 to 6 times lighter. A new season's episode images download 3 at a time.
+- Direct Play finds the file in one database query instead of six. MKV files without an index open faster, and fonts inside MKV files are read one at a time.
+- Playback position reports from Jellyfin apps are saved at most every 5 seconds per title, so a chatty app no longer locks the database.
+- Playback Stats in the web player and Settings › About show only what is really measured: real buffer, dropped frames and server memory, and the outside services the server really contacts.
+
+### Fixed
+
+- The web player's Audio menu switches the sound for real, and the track you pick in an MP4 with several audio tracks is the one you hear.
+- Converted sound no longer plays a few milliseconds behind the picture, and AAC or Dolby sound sent as is lines up with it too.
+- 6.1 sound keeps all seven channels when converted.
+- A video chip that stops answering no longer freezes a film: after 15 seconds the processor takes over.
+- A fifth player at the same time no longer fills the memory, and an episode with a remembered audio language starts once, in that language.
+- A search typo far from every title finds nothing instead of unrelated titles.
+
+### Security
+
+- The sign-in limit can no longer grow past its bound, and the wait it announces is long enough for the retry to succeed. `SECURITY.md` lists the routes that answer before sign-in.
+- An existing session secret file is made readable by its owner only at start-up (macOS, Linux, NAS, Docker).
+
+### Good to know
+
+- Several of these changes were checked against FFmpeg or on the owner's Mac and NAS, but not yet on every kind of TV: the Samsung HDR10+ conversion, 7.1 TrueHD conversion and the PC and NAS video chips were not tried on real hardware. Feedback is welcome.
+- The Linux x86_64 download needs glibc 2.28 or newer; older or musl systems can use Docker. The amd64 Docker image is 53 MB, to carry the Intel drivers.
+- On Synology, DSM keeps port 80: keep `:8098` or use a reverse proxy rule (caramel.video/docs/install#without-the-port). In Docker, `caramel.local` works only with `--network host`.
+- The `zero_telemetry` field of `/api/v1/health` keeps its name: the server sends no telemetry.
+
+## 0.5.0 Beta 10 — 2026-12-16 — Small fixes after beta.9
+
+The tenth 0.5 beta: the memory check of beta.9 now really sees a NAS that swaps during a film, files with very many fonts stop reading them all again, and Settings › About no longer shows a wrong line for a moment.
+
+### Fixed
+
+- On Synology, Linux and Docker, the memory check that stops preparing the next HLS segment ahead now reads swap use every 2 seconds while a film plays. In beta.9 it only read it when a segment was asked for, about every 6 seconds, so a machine that was swapping all along could keep preparing ahead. The reading stops 30 seconds after playback ends. (#375)
+- In an MKV file whose list of fonts is over 1 MiB, each font request no longer reads and checks every font again: Caramel keeps where each font is and reads only the one asked for. (#375)
+- Settings › About no longer says "Contacts no outside service" for a moment before the update settings are loaded: the line now waits for them. (#375)
+
+### Good to know
+
+- Corrected notes: in beta.8, `CARAMEL_PORT_80=1` drops the port only when port 80 is free; on Synology, keep `:8098` or use a reverse proxy rule. In beta.5, the stream limit counts streams, not films, and AAC sent as is was about 21 ms late (the 5 ms figure was for Dolby audio). (#375)
+- The `zero_telemetry` field of `/api/v1/health` keeps its name: the server still sends no telemetry. Its documentation now says what it covers. (#375)
+
 ## 0.5.0 Beta 9 — 2026-12-15 — Less memory on Mac, honest stats and a stricter search
 
 The ninth 0.5 beta: the Mac app gives back the memory a scan used, Playback Stats and Settings › About show only what is really measured, and a search typo no longer finds unrelated titles.
