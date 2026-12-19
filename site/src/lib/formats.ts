@@ -48,7 +48,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         name: "Blu-ray folders",
         detail: "BDMV",
         web: works(
-          "The film of the disc, since 0.6.0-beta.1: the longest clip of its longest playlist, with the disc's track languages. Not yet: menus, and films cut over several clips.",
+          "The film of the disc, since 0.6.0-beta.1: the longest clip of its longest playlist, with the disc's track languages. Not yet: menus; a film cut over several clips is left out.",
         ),
         apps: { verdict: "Not tested", note: "The film's .m2ts file is sent as is." },
       },

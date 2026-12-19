@@ -4,7 +4,9 @@
 //! A disc folder holds the film cut into `.m2ts` clips (`BDMV/STREAM`) and playlists
 //! (`BDMV/PLAYLIST/*.mpls`) that say which clips play in which order, with the language of
 //! each track (a `.m2ts` file has none). The film is the longest playlist; Caramel plays its
-//! longest clip, which is the whole film on most discs.
+//! longest clip, which is the whole film on most discs. A film cut over several clips (no
+//! clip holds [`MIN_MAIN_CLIP_SHARE`] of it) is reported instead, since playing one clip
+//! would show a part of it.
 //!
 //! The playlist format is the one `libbluray` reads (`src/libbluray/bdnav/mpls_parse.c`):
 //! big-endian fields, times on a 45 kHz clock. Every read is bounded: at most
@@ -210,16 +212,26 @@ fn stream_languages(item: &mut Bytes<'_>) -> Option<HashMap<u16, String>> {
     Some(languages)
 }
 
+/// Whether `name` is the name of a disc folder (`BDMV`, whatever its case).
+#[must_use]
+pub fn is_disc_folder_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.eq_ignore_ascii_case("BDMV"))
+}
+
 /// The child of `dir` whose name is `name`, whatever its case (discs copied from Windows or
-/// by some rippers use lower case).
+/// by some rippers use lower case). A symbolic link is never followed: it could point out
+/// of the library.
 fn child(dir: &Path, name: &str) -> Option<PathBuf> {
+    let real = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink());
     let exact = dir.join(name);
-    if exact.exists() {
+    if real(&exact) {
         return Some(exact);
     }
     fs::read_dir(dir)
         .ok()?
         .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink()))
         .map(|e| e.path())
         .find(|p| {
             p.file_name()
@@ -238,85 +250,142 @@ fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// The playlists of a `BDMV` folder, by file name, sorted.
-fn playlists(bdmv: &Path) -> Vec<(String, Playlist)> {
-    let Some(dir) = child(bdmv, "PLAYLIST") else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
+/// Whether a clip plays three times or more in `playlist`: menus that loop, and the fake
+/// playlists some discs add to hide the film. `libbluray` drops these too
+/// (`TITLES_FILTER_DUP_CLIP`).
+fn repeats_a_clip(playlist: &Playlist) -> bool {
+    let mut plays: HashMap<&str, u32> = HashMap::new();
+    playlist.items.iter().any(|item| {
+        let n = plays.entry(item.clip.as_str()).or_default();
+        *n += 1;
+        *n >= 3
+    })
+}
+
+/// The share of the film its longest clip must hold for Caramel to play that clip alone.
+/// Below it the film is cut over several stream files, which Caramel does not join yet.
+pub const MIN_MAIN_CLIP_SHARE: f64 = 0.9;
+
+/// The film of a disc folder: its longest playlist, and the stream file of its longest clip.
+#[derive(Debug, Clone)]
+pub struct MainTitle {
+    /// File name of the playlist (`00800.mpls`).
+    pub playlist: String,
+    /// Length of the playlist.
+    pub seconds: f64,
+    pub clip_path: PathBuf,
+    /// Language of the clip's streams, by PID.
+    pub languages: HashMap<u16, String>,
+}
+
+/// Why a disc folder gives no film.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoTitle {
+    /// No playlist could be read, or the film's stream file is missing.
+    Unreadable,
+    /// The film is cut over several stream files: its longest clip holds only `share` of it.
+    Split {
+        playlist: String,
+        clips: usize,
+        share: f64,
+    },
+}
+
+/// Finds the film of the `BDMV` folder `bdmv`.
+///
+/// The film is the longest playlist, as `libbluray` and FFmpeg pick it: playlists are read
+/// by file name, at most [`MAX_PLAYLISTS`], those that play a clip three times or more are
+/// left out, and on a tie the one with fewer items, then the first name, wins. Only the best
+/// playlist so far is kept in memory.
+///
+/// # Errors
+/// [`NoTitle::Split`] when the longest clip holds less than [`MIN_MAIN_CLIP_SHARE`] of the
+/// film, [`NoTitle::Unreadable`] when nothing can be played.
+pub fn main_title(bdmv: &Path) -> Result<MainTitle, NoTitle> {
+    let dir = child(bdmv, "PLAYLIST").ok_or(NoTitle::Unreadable)?;
+    let entries = fs::read_dir(dir).map_err(|_| NoTitle::Unreadable)?;
     let mut paths: Vec<PathBuf> = entries
         .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
         .filter(|p| {
             p.extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("mpls"))
         })
-        .take(MAX_PLAYLISTS)
         .collect();
     paths.sort();
-    paths
-        .into_iter()
-        .filter_map(|p| {
-            let name = p.file_name()?.to_string_lossy().into_owned();
-            Some((name, parse_playlist(&read_bounded(&p)?)?))
-        })
-        .collect()
-}
+    paths.truncate(MAX_PLAYLISTS);
 
-/// The film of a disc folder: the longest playlist (fewer items, then the first name, on a
-/// tie), and the stream file of its longest clip.
-#[derive(Debug, Clone)]
-pub struct MainTitle {
-    pub playlist: String,
-    pub seconds: f64,
-    /// Number of play items: more than one clip means the film is cut over several files.
-    pub items: usize,
-    pub clip_path: PathBuf,
-    pub languages: HashMap<u16, String>,
-}
-
-/// Finds the film of the `BDMV` folder `bdmv`; `None` when it has no readable playlist or
-/// the clip file is missing.
-#[must_use]
-pub fn main_title(bdmv: &Path) -> Option<MainTitle> {
-    let (name, playlist) = playlists(bdmv).into_iter().reduce(|best, next| {
-        let longer = next.1.ticks() > best.1.ticks()
-            || (next.1.ticks() == best.1.ticks() && next.1.items.len() < best.1.items.len());
-        if longer { next } else { best }
-    })?;
-    let clip = playlist.main_clip()?;
-    let stream = child(bdmv, "STREAM")?;
-    let clip_path = child(&stream, &format!("{}.m2ts", clip.clip))?;
-    Some(MainTitle {
+    let mut best: Option<(PathBuf, Playlist)> = None;
+    for path in paths {
+        let Some(playlist) = read_bounded(&path).and_then(|d| parse_playlist(&d)) else {
+            continue;
+        };
+        if playlist.items.is_empty() || repeats_a_clip(&playlist) {
+            continue;
+        }
+        let better = best.as_ref().is_none_or(|(_, b)| {
+            playlist.ticks() > b.ticks()
+                || (playlist.ticks() == b.ticks() && playlist.items.len() < b.items.len())
+        });
+        if better {
+            best = Some((path, playlist));
+        }
+    }
+    let (path, playlist) = best.ok_or(NoTitle::Unreadable)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let clip = playlist.main_clip().ok_or(NoTitle::Unreadable)?;
+    let clip_ticks: u64 = playlist
+        .items
+        .iter()
+        .filter(|i| i.clip == clip.clip)
+        .map(PlayItem::ticks)
+        .sum();
+    let share = if playlist.ticks() == 0 {
+        1.0
+    } else {
+        clip_ticks as f64 / playlist.ticks() as f64
+    };
+    if share < MIN_MAIN_CLIP_SHARE {
+        let mut clips: Vec<&str> = playlist.items.iter().map(|i| i.clip.as_str()).collect();
+        clips.sort_unstable();
+        clips.dedup();
+        return Err(NoTitle::Split {
+            playlist: name,
+            clips: clips.len(),
+            share,
+        });
+    }
+    let stream = child(bdmv, "STREAM").ok_or(NoTitle::Unreadable)?;
+    let clip_path = child(&stream, &format!("{}.m2ts", clip.clip)).ok_or(NoTitle::Unreadable)?;
+    Ok(MainTitle {
         seconds: playlist.seconds(),
-        items: playlist.items.len(),
         languages: clip.languages.clone(),
         playlist: name,
         clip_path,
     })
 }
 
-/// For a stream file inside a disc folder (`…/BDMV/STREAM/00800.m2ts`), the languages its
-/// playlists give to its streams, by PID; empty elsewhere.
+/// For a stream file inside a disc folder (`…/BDMV/STREAM/00800.m2ts`), the languages the
+/// disc gives to its streams, by PID, when it is the film's clip; empty otherwise.
 #[must_use]
 pub fn clip_languages(clip_path: &Path) -> HashMap<u16, String> {
     let Some(bdmv) = disc_folder_of(clip_path) else {
         return HashMap::new();
     };
-    let Some(clip) = clip_path.file_stem().and_then(|s| s.to_str()) else {
-        return HashMap::new();
-    };
-    // The longest playlist that plays the clip has the languages of the film.
-    playlists(bdmv)
-        .into_iter()
-        .filter(|(_, p)| p.items.iter().any(|i| i.clip == clip))
-        .max_by_key(|(_, p)| p.ticks())
-        .and_then(|(_, p)| p.items.into_iter().find(|i| i.clip == clip))
-        .map(|i| i.languages)
-        .unwrap_or_default()
+    match main_title(bdmv) {
+        Ok(title)
+            if title.clip_path.file_name().map(|n| n.to_ascii_lowercase())
+                == clip_path.file_name().map(|n| n.to_ascii_lowercase()) =>
+        {
+            title.languages
+        }
+        _ => HashMap::new(),
+    }
 }
 
 /// The `BDMV` folder of a stream file at `…/BDMV/STREAM/<clip>.m2ts`.
@@ -324,97 +393,23 @@ pub fn clip_languages(clip_path: &Path) -> HashMap<u16, String> {
 pub fn disc_folder_of(clip_path: &Path) -> Option<&Path> {
     let stream = clip_path.parent()?;
     let bdmv = stream.parent()?;
-    let named = |p: &Path, n: &str| {
-        p.file_name()
-            .and_then(|f| f.to_str())
-            .is_some_and(|f| f.eq_ignore_ascii_case(n))
-    };
-    (named(stream, "STREAM") && named(bdmv, "BDMV")).then_some(bdmv)
-}
-
-/// One stream of a written play item: PID, coding type and language.
-#[doc(hidden)]
-pub type TestStream<'a> = (u16, u8, &'a str);
-
-/// One written play item: clip, start, end and streams.
-#[doc(hidden)]
-pub type TestItem<'a> = (&'a str, u32, u32, &'a [TestStream<'a>]);
-
-/// Writes a playlist in the layout [`parse_playlist`] reads (tests and fixtures).
-#[doc(hidden)]
-#[must_use]
-pub fn write_playlist(items: &[TestItem<'_>]) -> Vec<u8> {
-    let mut list = Vec::new();
-    list.extend_from_slice(&[0, 0]);
-    list.extend_from_slice(&u16::try_from(items.len()).unwrap_or(u16::MAX).to_be_bytes());
-    list.extend_from_slice(&[0, 0]);
-    for (clip, in_time, out_time, streams) in items {
-        let mut item = Vec::new();
-        item.extend_from_slice(clip.as_bytes());
-        item.extend_from_slice(b"M2TS");
-        item.extend_from_slice(&[0, 1, 0]);
-        item.extend_from_slice(&in_time.to_be_bytes());
-        item.extend_from_slice(&out_time.to_be_bytes());
-        item.extend_from_slice(&[0; 12]);
-        let count = |kind: &dyn Fn(u8) -> bool| {
-            u8::try_from(streams.iter().filter(|s| kind(s.1)).count()).unwrap_or(u8::MAX)
-        };
-        let is_video = |c: u8| matches!(c, 0x02 | 0x1B | 0x24 | 0xEA);
-        let is_pg = |c: u8| matches!(c, 0x90 | 0x92);
-        let mut stn = vec![
-            0,
-            0,
-            count(&is_video),
-            count(&|c| !is_video(c) && !is_pg(c)),
-            count(&is_pg),
-        ];
-        stn.extend_from_slice(&[0; 9]);
-        let mut ordered: Vec<&(u16, u8, &str)> = streams.iter().collect();
-        ordered.sort_by_key(|s| {
-            if is_video(s.1) {
-                0
-            } else if is_pg(s.1) {
-                2
-            } else {
-                1
-            }
-        });
-        for (pid, coding, language) in ordered {
-            stn.extend_from_slice(&[9, 1]);
-            stn.extend_from_slice(&pid.to_be_bytes());
-            stn.extend_from_slice(&[0; 6]);
-            let mut attr = vec![*coding];
-            if is_video(*coding) {
-                attr.push(0x61);
-            } else if *coding == 0x90 {
-                attr.extend_from_slice(language.as_bytes());
-            } else {
-                attr.push(0x31);
-                attr.extend_from_slice(language.as_bytes());
-            }
-            stn.push(u8::try_from(attr.len()).unwrap_or(u8::MAX));
-            stn.extend(attr);
-        }
-        item.extend_from_slice(&u16::try_from(stn.len()).unwrap_or(u16::MAX).to_be_bytes());
-        item.extend(stn);
-        list.extend_from_slice(&u16::try_from(item.len()).unwrap_or(u16::MAX).to_be_bytes());
-        list.extend(item);
-    }
-    let mut out = b"MPLS0200".to_vec();
-    out.extend_from_slice(&40_u32.to_be_bytes());
-    out.extend_from_slice(&0_u32.to_be_bytes());
-    out.extend_from_slice(&0_u32.to_be_bytes());
-    out.resize(40, 0);
-    out.extend_from_slice(&u32::try_from(list.len()).unwrap_or(u32::MAX).to_be_bytes());
-    out.extend(list);
-    out
+    let stream_named = stream
+        .file_name()
+        .and_then(|f| f.to_str())
+        .is_some_and(|f| f.eq_ignore_ascii_case("STREAM"));
+    (stream_named && bdmv.file_name().is_some_and(is_disc_folder_name)).then_some(bdmv)
 }
 
 #[cfg(test)]
+#[path = "../tests/support/bluray_disc.rs"]
+mod disc;
+
+#[cfg(test)]
 mod tests {
+    use super::disc::{CLOCK, Item, Stream, playlist, write_disc};
     use super::*;
 
-    const ENG_FRA: &[(u16, u8, &str)] = &[
+    const ENG_FRA: &[Stream<'_>] = &[
         (0x1011, 0x24, ""),
         (0x1100, 0x83, "eng"),
         (0x1101, 0x81, "fra"),
@@ -423,11 +418,11 @@ mod tests {
 
     #[test]
     fn a_playlist_gives_its_items_and_the_languages_of_its_streams() {
-        let data = write_playlist(&[("00800", 0, 45_000 * 60, ENG_FRA)]);
-        let playlist = parse_playlist(&data).unwrap();
-        assert_eq!(playlist.items.len(), 1);
-        assert!((playlist.seconds() - 60.0).abs() < 1e-9);
-        let item = &playlist.items[0];
+        let data = playlist(&[("00800", 0, CLOCK * 60, ENG_FRA)]);
+        let parsed = parse_playlist(&data).unwrap();
+        assert_eq!(parsed.items.len(), 1);
+        assert!((parsed.seconds() - 60.0).abs() < 1e-9);
+        let item = &parsed.items[0];
         assert_eq!(item.clip, "00800");
         assert_eq!(item.languages.get(&0x1100).map(String::as_str), Some("eng"));
         assert_eq!(item.languages.get(&0x1101).map(String::as_str), Some("fra"));
@@ -437,63 +432,47 @@ mod tests {
 
     #[test]
     fn a_cut_or_foreign_file_is_no_playlist() {
-        let data = write_playlist(&[("00800", 0, 45_000, ENG_FRA)]);
+        let data = playlist(&[("00800", 0, CLOCK, ENG_FRA)]);
         for len in 0..data.len() {
             // Never a panic; a cut file gives no playlist or one with what it holds.
             let _ = parse_playlist(&data[..len]);
         }
         assert!(parse_playlist(b"HDMV0200....").is_none());
         let mut bad = data;
-        bad[52] = b'x';
+        bad[52] = b'x'; // in the clip name
         assert!(parse_playlist(&bad).is_none());
     }
 
     #[test]
     fn the_main_clip_is_the_one_that_plays_longest() {
-        let data = write_playlist(&[
-            ("00001", 0, 45_000 * 10, &[]),
-            ("00002", 0, 45_000 * 50, &[]),
-            ("00001", 0, 45_000 * 20, &[]),
+        let data = playlist(&[
+            ("00001", 0, CLOCK * 10, &[]),
+            ("00002", 0, CLOCK * 50, &[]),
+            ("00001", 0, CLOCK * 20, &[]),
         ]);
-        let playlist = parse_playlist(&data).unwrap();
-        assert_eq!(playlist.main_clip().unwrap().clip, "00002");
+        assert_eq!(
+            parse_playlist(&data).unwrap().main_clip().unwrap().clip,
+            "00002"
+        );
     }
 
-    fn disc(root: &Path, playlists: &[(&str, Vec<u8>)], clips: &[&str]) -> PathBuf {
-        let bdmv = root.join("BDMV");
-        fs::create_dir_all(bdmv.join("PLAYLIST")).unwrap();
-        fs::create_dir_all(bdmv.join("STREAM")).unwrap();
-        for (name, data) in playlists {
-            fs::write(bdmv.join("PLAYLIST").join(name), data).unwrap();
-        }
-        for clip in clips {
-            fs::write(bdmv.join("STREAM").join(format!("{clip}.m2ts")), b"").unwrap();
-        }
-        bdmv
+    fn one(clip: &'static str, seconds: u32) -> Vec<Item<'static>> {
+        vec![(clip, 0, CLOCK * seconds, ENG_FRA)]
     }
 
     #[test]
     fn the_film_of_a_disc_is_its_longest_playlist() {
         let dir = tempfile::tempdir().unwrap();
-        let bdmv = disc(
+        let bdmv = write_disc(
             dir.path(),
             &[
-                (
-                    "00000.mpls",
-                    write_playlist(&[("00010", 0, 45_000 * 30, &[])]),
-                ),
-                (
-                    "00800.mpls",
-                    write_playlist(&[("00055", 0, 45_000 * 5400, ENG_FRA)]),
-                ),
-                (
-                    "00001.mpls",
-                    write_playlist(&[("00012", 0, 45_000 * 120, &[])]),
-                ),
-                ("broken.mpls", b"MPLS0200".to_vec()),
+                ("00000.mpls", &one("00010", 30)),
+                ("00800.mpls", &one("00055", 5400)),
+                ("00001.mpls", &one("00012", 120)),
             ],
-            &["00010", "00012", "00055"],
+            &[],
         );
+        fs::write(bdmv.join("PLAYLIST").join("broken.mpls"), b"MPLS0200").unwrap();
         let title = main_title(&bdmv).unwrap();
         assert_eq!(title.playlist, "00800.mpls");
         assert_eq!(title.clip_path, bdmv.join("STREAM").join("00055.m2ts"));
@@ -502,27 +481,90 @@ mod tests {
             title.languages.get(&0x1101).map(String::as_str),
             Some("fra")
         );
-        assert_eq!(
-            clip_languages(&title.clip_path)
-                .get(&0x1100)
-                .map(String::as_str),
-            Some("eng")
-        );
-        // A clip that no playlist plays, or a file outside a disc, has no languages.
-        assert!(clip_languages(&bdmv.join("STREAM").join("00010x.m2ts")).is_empty());
+        let languages = clip_languages(&title.clip_path);
+        assert_eq!(languages.get(&0x1100).map(String::as_str), Some("eng"));
+        // Another clip of the disc, or a file outside a disc, has no languages.
+        assert!(clip_languages(&bdmv.join("STREAM").join("00010.m2ts")).is_empty());
         assert!(clip_languages(&dir.path().join("film.m2ts")).is_empty());
+    }
+
+    #[test]
+    fn a_playlist_that_plays_a_clip_three_times_is_no_film() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = ("00055", 0, CLOCK * 5400, ENG_FRA);
+        let decoy = [film, film, film];
+        let twice = [
+            ("00001", 0, CLOCK * 4000, &[][..]),
+            ("00001", 0, CLOCK * 4000, &[]),
+        ];
+        let bdmv = write_disc(
+            dir.path(),
+            &[
+                ("00100.mpls", &decoy),
+                ("00800.mpls", &[film]),
+                ("00900.mpls", &twice),
+            ],
+            &[],
+        );
+        // Twice is allowed (libbluray too): the 8000 s playlist wins over the 5400 s one.
+        let title = main_title(&bdmv).unwrap();
+        assert_eq!(title.playlist, "00900.mpls");
+        assert_eq!(title.clip_path, bdmv.join("STREAM").join("00001.m2ts"));
+        fs::remove_file(bdmv.join("PLAYLIST").join("00900.mpls")).unwrap();
+        assert_eq!(main_title(&bdmv).unwrap().playlist, "00800.mpls");
+    }
+
+    #[test]
+    fn a_film_cut_over_several_clips_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = [
+            ("00011", 0, CLOCK * 2000, ENG_FRA),
+            ("00012", 0, CLOCK * 2000, ENG_FRA),
+            ("00013", 0, CLOCK * 2000, ENG_FRA),
+        ];
+        // A short extra clip (a studio logo) still plays the main clip alone.
+        let logo = [
+            ("00001", 0, CLOCK * 20, ENG_FRA),
+            ("00055", 0, CLOCK * 5400, ENG_FRA),
+        ];
+        let bdmv = write_disc(dir.path(), &[("00800.mpls", &logo)], &[]);
+        let title = main_title(&bdmv).unwrap();
+        assert_eq!(title.clip_path, bdmv.join("STREAM").join("00055.m2ts"));
+
+        fs::write(bdmv.join("PLAYLIST").join("00900.mpls"), playlist(&parts)).unwrap();
+        let Err(NoTitle::Split {
+            playlist,
+            clips,
+            share,
+        }) = main_title(&bdmv)
+        else {
+            panic!("a split film is reported");
+        };
+        assert_eq!((playlist.as_str(), clips), ("00900.mpls", 3));
+        assert!((share - 1.0 / 3.0).abs() < 1e-9);
     }
 
     #[test]
     fn a_disc_whose_film_clip_is_missing_has_no_film() {
         let dir = tempfile::tempdir().unwrap();
-        let bdmv = disc(
-            dir.path(),
-            &[("00800.mpls", write_playlist(&[("00055", 0, 45_000, &[])]))],
-            &[],
+        let bdmv = write_disc(dir.path(), &[("00800.mpls", &one("00055", 1))], &[]);
+        fs::remove_file(bdmv.join("STREAM").join("00055.m2ts")).unwrap();
+        assert_eq!(main_title(&bdmv).unwrap_err(), NoTitle::Unreadable);
+        assert_eq!(
+            main_title(&dir.path().join("nothing")).unwrap_err(),
+            NoTitle::Unreadable
         );
-        assert!(main_title(&bdmv).is_none());
-        assert!(main_title(&dir.path().join("nothing")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_stream_folder_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let bdmv = write_disc(dir.path(), &[("00800.mpls", &one("00055", 1))], &[]);
+        fs::rename(bdmv.join("STREAM"), outside.path().join("STREAM")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("STREAM"), bdmv.join("STREAM")).unwrap();
+        assert_eq!(main_title(&bdmv).unwrap_err(), NoTitle::Unreadable);
     }
 
     #[test]
@@ -533,7 +575,7 @@ mod tests {
         fs::create_dir_all(bdmv.join("stream")).unwrap();
         fs::write(
             bdmv.join("playlist").join("00800.MPLS"),
-            write_playlist(&[("00055", 0, 45_000, &[])]),
+            playlist(&one("00055", 1)),
         )
         .unwrap();
         fs::write(bdmv.join("stream").join("00055.M2TS"), b"").unwrap();

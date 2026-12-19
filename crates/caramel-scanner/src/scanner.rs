@@ -15,6 +15,7 @@ use caramel_core::{
     CaramelError, CaramelResult, Library, MediaFile, MediaItem, MediaKind, MediaTrack,
 };
 use caramel_db::Database;
+use caramel_probe::bluray::{NoTitle, is_disc_folder_name as is_disc_folder};
 use caramel_probe::{ProbeResult, probe_file};
 use chrono::{DateTime, SubsecRound, Utc};
 use jwalk::WalkDir;
@@ -722,10 +723,10 @@ impl WalkGaps {
     }
 }
 
-/// Whether a folder is the `BDMV` folder of a Blu-ray disc copy (`CAR-179`).
-fn is_disc_folder(name: &std::ffi::OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|n| n.eq_ignore_ascii_case("bdmv"))
+/// Whether the library folder itself is a `BDMV` folder: the film's name is the folder
+/// above it, out of the library, so nothing in it is added.
+fn root_is_disc_folder(root: &Path) -> bool {
+    root.file_name().is_some_and(is_disc_folder)
 }
 
 /// The folder walk the scanner uses: hidden folders, NAS system folders and extras skipped.
@@ -757,6 +758,9 @@ fn library_walker(root: &Path) -> WalkDir {
 #[must_use]
 pub fn count_video_files(root: &Path, limit: usize, deadline: Option<Instant>) -> (usize, bool) {
     let mut count = 0usize;
+    if root_is_disc_folder(root) {
+        return (0, false);
+    }
     for entry in library_walker(root).into_iter().flatten() {
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return (count, true);
@@ -780,6 +784,22 @@ fn walk_library_files(root: &Path) -> Walk {
     // Device of each folder walked, to find disks mounted inside the library.
     let mut dir_devices: HashMap<PathBuf, u64> = HashMap::new();
     let mut mounts: Vec<PathBuf> = Vec::new();
+
+    if root_is_disc_folder(root) {
+        gaps.add(Some(root));
+        let msg = format!(
+            "{} is the BDMV folder of a Blu-ray disc: add the folder above it to the library",
+            root.display()
+        );
+        warn!(error = %msg, "library folder skipped");
+        errors.push(msg);
+        return Walk {
+            files,
+            errors,
+            gaps,
+            mounts,
+        };
+    }
 
     let walker = library_walker(root);
 
@@ -808,14 +828,30 @@ fn walk_library_files(root: &Path) -> Walk {
             // can be read, what was found under it before is kept.
             let bdmv = entry.path();
             match caramel_probe::bluray::main_title(&bdmv) {
-                Some(title) => match std::fs::metadata(&title.clip_path) {
+                Ok(title) => match std::fs::metadata(&title.clip_path) {
                     Ok(meta) => files.push(discovered(title.clip_path, &meta)),
                     Err(err) => {
                         gaps.add(Some(&bdmv));
                         errors.push(format!("metadata error for {}: {err}", bdmv.display()));
                     }
                 },
-                None => gaps.add(Some(&bdmv)),
+                Err(NoTitle::Split {
+                    playlist,
+                    clips,
+                    share,
+                }) => {
+                    // Playing the longest clip would show a part of the film (`CAR-380`).
+                    gaps.add(Some(&bdmv));
+                    let msg = format!(
+                        "{} not added: its film ({playlist}) is cut over {clips} stream files \
+                         (the longest holds {:.0} %), which Caramel cannot join yet",
+                        bdmv.display(),
+                        share * 100.0
+                    );
+                    warn!(error = %msg, "Blu-ray disc skipped");
+                    errors.push(msg);
+                }
+                Err(NoTitle::Unreadable) => gaps.add(Some(&bdmv)),
             }
             continue;
         }
