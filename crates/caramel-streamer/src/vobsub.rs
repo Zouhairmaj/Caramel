@@ -112,8 +112,42 @@ struct Controls {
     colors: [u8; 4],
     /// Opacity of pixel values 0..=3, 0 (clear) to 15 (solid).
     alpha: [u8; 4],
-    area: Option<(u16, u16, u16, u16)>,
+    area: Option<Area>,
     fields: Option<(u16, u16)>,
+}
+
+/// Where a subpicture sits on the video, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Area {
+    /// Number of pixels a decode of this area allocates.
+    #[must_use]
+    pub fn pixels(self) -> usize {
+        usize::from(self.width) * usize::from(self.height)
+    }
+}
+
+/// What a packet's control sequences say, read without touching its pixels: enough to
+/// decide whether the packet is worth decoding with [`decode_spu_layout`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpuLayout {
+    /// Milliseconds after the packet's time when the picture appears.
+    pub start_delay_ms: u64,
+    /// Milliseconds after the packet's time when it goes away, when the packet says so.
+    pub stop_delay_ms: Option<u64>,
+    pub area: Area,
+    colors: [u8; 4],
+    alpha: [u8; 4],
+    /// Where the control sequences start (the pixel data ends there).
+    control_at: usize,
+    /// Byte offsets of the top and bottom fields.
+    fields: (usize, usize),
 }
 
 fn read_controls(data: &[u8], first: usize) -> Option<Controls> {
@@ -145,7 +179,12 @@ fn read_controls(data: &[u8], first: usize) -> Option<Controls> {
                     let x2 = (u16::from(b[1] & 0x0f) << 8) | u16::from(b[2]);
                     let y1 = (u16::from(b[3]) << 4) | u16::from(b[4] >> 4);
                     let y2 = (u16::from(b[4] & 0x0f) << 8) | u16::from(b[5]);
-                    controls.area = Some((x1, x2, y1, y2));
+                    controls.area = (x2 >= x1 && y2 >= y1).then(|| Area {
+                        x: x1,
+                        y: y1,
+                        width: x2 - x1 + 1,
+                        height: y2 - y1 + 1,
+                    });
                     cmd_at += 6;
                 }
                 0x06 => {
@@ -211,7 +250,7 @@ impl Nibbles<'_> {
                 }
             }
         }
-        Some((usize::from(v >> 2), (v & 0x3) as u8))
+        Some((usize::from(v >> 2), u8::try_from(v & 0x3).ok()?))
     }
 }
 
@@ -251,26 +290,20 @@ fn decode_field(
     }
 }
 
-/// Decodes one SPU packet into its picture with `header`'s palette.
+/// Reads where and when one SPU packet shows, without decoding its pixels.
 ///
-/// Returns `None` for a packet that shows nothing (no picture, a clearing packet) or that
-/// does not hold together.
+/// Returns `None` for a packet without a picture area, larger than any DVD picture, or
+/// whose offsets do not hold together.
 #[must_use]
-pub fn decode_spu(packet: &[u8], header: &VobSubHeader) -> Option<SubPicture> {
-    let size = usize::from(be16(packet, 0)?);
-    let data = packet.get(..size.min(packet.len()))?;
+pub fn read_spu_layout(packet: &[u8]) -> Option<SpuLayout> {
+    let data = spu_data(packet)?;
     let control_at = usize::from(be16(data, 2)?);
     if control_at < 4 || control_at >= data.len() {
         return None;
     }
     let controls = read_controls(data, control_at)?;
-    let (x1, x2, y1, y2) = controls.area?;
-    if x2 < x1 || y2 < y1 {
-        return None;
-    }
-    let width = usize::from(x2 - x1) + 1;
-    let height = usize::from(y2 - y1) + 1;
-    if width.checked_mul(height)? > MAX_PICTURE_PIXELS {
+    let area = controls.area?;
+    if area.pixels() > MAX_PICTURE_PIXELS {
         return None;
     }
     let (top, bottom) = controls.fields?;
@@ -278,35 +311,96 @@ pub fn decode_spu(packet: &[u8], header: &VobSubHeader) -> Option<SubPicture> {
     if top < 4 || bottom < 4 || top >= control_at || bottom >= control_at {
         return None;
     }
+    Some(SpuLayout {
+        start_delay_ms: controls.start.unwrap_or(0),
+        stop_delay_ms: controls.stop,
+        area,
+        colors: controls.colors,
+        alpha: controls.alpha,
+        control_at,
+        fields: (top, bottom),
+    })
+}
 
-    let mut values = vec![0u8; width * height];
+/// The bytes the packet's own size field covers.
+fn spu_data(packet: &[u8]) -> Option<&[u8]> {
+    let size = usize::from(be16(packet, 0)?);
+    packet.get(..size.min(packet.len()))
+}
+
+/// Decodes the pixels of a packet whose `layout` [`read_spu_layout`] returned, with
+/// `header`'s palette. Allocates `layout.area.pixels() * 5` bytes.
+///
+/// Returns `None` when the picture is fully clear (a clearing packet).
+#[must_use]
+pub fn decode_spu_layout(
+    packet: &[u8],
+    layout: &SpuLayout,
+    header: &VobSubHeader,
+) -> Option<SubPicture> {
+    #[cfg(test)]
+    DECODES.with(|count| count.set(count.get() + 1));
+    let data = spu_data(packet)?;
+    let width = usize::from(layout.area.width);
+    let height = usize::from(layout.area.height);
+    let (top, bottom) = layout.fields;
+    let control_at = layout.control_at;
+
+    let mut values = vec![0u8; layout.area.pixels()];
     // Each field runs until the other one starts, or until the control sequences.
     let top_end = if bottom > top { bottom } else { control_at };
     let bottom_end = if top > bottom { top } else { control_at };
     decode_field(data, top, top_end, width, height, 0, &mut values);
     decode_field(data, bottom, bottom_end, width, height, 1, &mut values);
 
-    let mut rgba = Vec::with_capacity(width * height * 4);
+    let mut rgba = Vec::with_capacity(values.len() * 4);
     let mut visible = false;
     for value in values {
         let v = usize::from(value);
-        let alpha = controls.alpha[v] * 17;
+        let alpha = layout.alpha[v] * 17;
         visible |= alpha > 0;
-        let [r, g, b] = header.palette[usize::from(controls.colors[v])];
+        let [r, g, b] = header.palette[usize::from(layout.colors[v])];
         rgba.extend_from_slice(&[r, g, b, alpha]);
     }
     if !visible {
         return None;
     }
     Some(SubPicture {
-        start_delay_ms: controls.start.unwrap_or(0),
-        stop_delay_ms: controls.stop,
-        x: x1,
-        y: y1,
-        width: u16::try_from(width).ok()?,
-        height: u16::try_from(height).ok()?,
+        start_delay_ms: layout.start_delay_ms,
+        stop_delay_ms: layout.stop_delay_ms,
+        x: layout.area.x,
+        y: layout.area.y,
+        width: layout.area.width,
+        height: layout.area.height,
         rgba,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Pixel decodes run on this thread since [`reset_decode_count`] (tests only).
+#[cfg(test)]
+pub(crate) fn decode_count() -> usize {
+    DECODES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_decode_count() {
+    DECODES.with(|count| count.set(0));
+}
+
+/// Decodes one SPU packet into its picture with `header`'s palette:
+/// [`read_spu_layout`] then [`decode_spu_layout`].
+///
+/// Returns `None` for a packet that shows nothing (no picture, a clearing packet) or that
+/// does not hold together.
+#[must_use]
+pub fn decode_spu(packet: &[u8], header: &VobSubHeader) -> Option<SubPicture> {
+    let layout = read_spu_layout(packet)?;
+    decode_spu_layout(packet, &layout, header)
 }
 
 #[cfg(test)]

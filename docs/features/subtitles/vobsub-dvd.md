@@ -25,7 +25,7 @@ A DVD rip keeps its subtitles as pictures (`S_VOBSUB` tracks in an MKV made by M
 ## How it works
 
 - `crates/caramel-streamer/src/vobsub.rs` decodes one subpicture unit (SPU) per MKV block: control sequences (start, stop, the four palette entries and their transparency, the picture's area, the two field offsets) and the 2-bit run-length picture, its two video fields interleaved again. The 16 colours and the picture size come from the track's `CodecPrivate` (the `.idx` header: `size:` and `palette:` lines). zlib-compressed tracks (mkvmerge's default) are inflated by the MKV reader.
-- Every count and offset is checked against the packet; a picture larger than 1920×1080 is refused, and one request decodes at most 64 Mpx, like PGS.
+- Every count and offset is checked against the packet; a picture larger than 1920×1080 is refused. Its time and size are read from the control sequences before its pixels, so pictures outside the requested window are never decoded and one request decodes at most 64 Mpx, like PGS.
 - `read_bitmap_subtitle_cues` (`crates/caramel-streamer/src/subtitles.rs`) reads the packets of the window (30 s before it, 60 s after) and turns each into a PNG cue with the same shape as a PGS cue. A packet with no stop time ends at its block duration or at the next packet, whichever comes first, and lasts one minute at most.
 - The route is the one PGS uses, `GET /api/v1/media/{id}/subtitles/{track_id}/pgs?start_ms&end_ms` (`crates/caramel-server/src/routes/subtitles.rs`); the web player draws the cues on its canvas in 2-minute windows (`web/src/components/GraphicSubtitles.tsx`, `subtitleRenderKind('vobsub')` is `pgs` in `web/src/lib/subtitleRender.ts`).
 - Hardware: the decode is a few kilobytes of run-length data per line, on one CPU core in every install mode; the video chip has nothing to do here.
@@ -49,7 +49,7 @@ Not compared yet.
 
 ## Verified
 
-Automated tests only: unit tests in `crates/caramel-streamer/src/vobsub.rs` and `crates/caramel-streamer/src/subtitles.rs`; `crates/caramel-streamer/tests/pgs_and_fonts.rs` decodes a VobSub track written by FFmpeg 6.1 and checks every pixel against the picture it was made from. Not tried on a real device.
+Automated tests only: unit tests in `crates/caramel-streamer/src/vobsub.rs` and `crates/caramel-streamer/src/subtitles.rs` (including a test that packets outside the window or past the pixel budget are never decoded); `crates/caramel-streamer/tests/pgs_and_fonts.rs` decodes a VobSub track written by FFmpeg 6.1 and checks every pixel against the picture it was made from. Not tried on a real device.
 
 ## Links
 

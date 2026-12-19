@@ -46,7 +46,7 @@ An `.ass` file next to the film uses only the fonts installed on the viewer's de
 
 ## Verified
 
-Automated tests only: unit tests: `crates/caramel-scanner/src/sidecar.rs`, `crates/caramel-streamer/src/subtitles.rs`; `crates/caramel-server/tests/embedded_subtitles.rs` (`.ass` file served whole and as text cues). Not tried on a real device as part of this catalog. Tried on a real device before: Web player against ZouNAS on 2026-12-09 (`.srt` next to a film shown); the code changed since, so that check no longer counts.
+Automated tests only: unit tests: `crates/caramel-scanner/src/sidecar.rs`, `crates/caramel-streamer/src/subtitles.rs`; `crates/caramel-server/tests/embedded_subtitles.rs` (`.ass` file served whole and as text cues), `crates/caramel-server/tests/external_subtitles.rs` (`.ass` file handed to a Jellyfin app as SubRip). Not tried on a real device as part of this catalog. Tried on a real device before: Web player against ZouNAS on 2026-12-09 (`.srt` next to a film shown); the code changed since, so that check no longer counts.
 
 ## Links
 

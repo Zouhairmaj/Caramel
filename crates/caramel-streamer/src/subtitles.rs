@@ -148,10 +148,15 @@ fn subtitle_extension(path: &Path) -> Option<String> {
 
 /// Reads a whole subtitle file next to the video as text, or `None` when it is too large.
 fn read_subtitle_file_text(path: &Path) -> CaramelResult<Option<String>> {
-    if std::fs::metadata(path)?.len() > MAX_EXTERNAL_SUBTITLE_BYTES {
+    use std::io::Read as _;
+    // `take` bounds the read itself, so a file that grows after a size check cannot get past.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_EXTERNAL_SUBTITLE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_EXTERNAL_SUBTITLE_BYTES {
         return Ok(None);
     }
-    let bytes = std::fs::read(path)?;
     Ok(Some(decode_subtitle_file(&bytes)))
 }
 
@@ -1141,9 +1146,9 @@ fn extract_face_name(face: &Face<'_>, target_id: u16) -> Option<String> {
 // Blu-ray PGS (S_HDMV/PGS) Extraction (.sup) & Timed RGBA PNG Cue Decoding
 // =============================================================================
 
-/// One decoded Blu-ray PGS bitmap overlay cue, ready for browser `<canvas>` rendering.
+/// One decoded bitmap subtitle cue (Blu-ray PGS or DVD VobSub), ready for browser `<canvas>` rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PgsSubtitleCue {
+pub struct BitmapSubtitleCue {
     pub start_ms: u64,
     pub end_ms: u64,
     pub canvas_width: u16,
@@ -1183,7 +1188,7 @@ pub fn read_pgs_subtitle_cues(
     ordinal: usize,
     start_ms: u64,
     end_ms: u64,
-) -> CaramelResult<Option<Vec<PgsSubtitleCue>>> {
+) -> CaramelResult<Option<Vec<BitmapSubtitleCue>>> {
     match read_bitmap_subtitle_cues(path, ordinal, start_ms, end_ms)? {
         Some((BitmapSubtitleKind::Pgs, cues)) => Ok(Some(cues)),
         _ => Ok(None),
@@ -1208,7 +1213,7 @@ pub fn read_bitmap_subtitle_cues(
     ordinal: usize,
     start_ms: u64,
     end_ms: u64,
-) -> CaramelResult<Option<(BitmapSubtitleKind, Vec<PgsSubtitleCue>)>> {
+) -> CaramelResult<Option<(BitmapSubtitleKind, Vec<BitmapSubtitleCue>)>> {
     if looks_like_mp4(path) {
         return Ok(None);
     }
@@ -1236,7 +1241,7 @@ pub fn read_bitmap_subtitle_cues(
     let read_from = start_ms.saturating_sub(lookback);
     // Also read a little past the window: the display set (or next packet) after the last
     // visible cue tells when it ends. Nothing past `end_ms` is PNG-encoded.
-    let read_to = end_ms.saturating_add(PGS_LOOKAHEAD_MS);
+    let read_to = end_ms.saturating_add(BITMAP_LOOKAHEAD_MS);
     let mut reader = mkv_subtitle_reader(&index, track.track_number, path)?;
     let blocks = index.read_sparse_blocks(&mut reader, track.track_number, read_from, read_to)?;
     let cues = match kind {
@@ -1275,8 +1280,8 @@ fn decode_vobsub_blocks(
     track_size: Option<(u32, u32)>,
     window_start_ms: u64,
     window_end_ms: u64,
-) -> Vec<PgsSubtitleCue> {
-    let mut pixel_budget = PGS_MAX_DECODED_PIXELS_PER_REQUEST;
+) -> Vec<BitmapSubtitleCue> {
+    let mut pixel_budget = BITMAP_MAX_DECODED_PIXELS_PER_REQUEST;
     let mut cues = Vec::new();
     for (i, (start_ns, duration_ns, data)) in blocks.iter().enumerate() {
         let packet_ms = start_ns / 1_000_000;
@@ -1285,28 +1290,33 @@ fn decode_vobsub_blocks(
         if packet_ms >= window_end_ms {
             break;
         }
-        let Some(picture) = vobsub::decode_spu(data, header) else {
+        // Timing and size come from the control sequences alone, so packets outside the
+        // window or past the budget are never decoded.
+        let Some(layout) = vobsub::read_spu_layout(data) else {
             continue;
         };
-        let start_ms = packet_ms + picture.start_delay_ms;
+        let start_ms = packet_ms + layout.start_delay_ms;
         // A DVD shows one subpicture at a time: the next packet always replaces this one,
         // even when the block claims a longer duration (FFmpeg writes `u32::MAX` ms).
-        let end_ms = match picture.stop_delay_ms {
-            Some(stop) if stop > picture.start_delay_ms => packet_ms + stop,
+        let end_ms = match layout.stop_delay_ms {
+            Some(stop) if stop > layout.start_delay_ms => packet_ms + stop,
             _ => match (duration_ns.map(|d| packet_ms + d / 1_000_000), next_ms) {
                 (Some(own), Some(next)) => own.min(next),
                 (own, next) => own.or(next).unwrap_or(start_ms + DEFAULT_CUE_MS),
             },
         };
-        let end_ms = end_ms.clamp(start_ms + 1, start_ms + 60_000);
+        let end_ms = end_ms.clamp(start_ms + 1, start_ms + BITMAP_MAX_CUE_MS);
         if end_ms <= window_start_ms || start_ms >= window_end_ms {
             continue;
         }
-        let pixels = usize::from(picture.width) * usize::from(picture.height);
+        let pixels = layout.area.pixels();
         if pixels > pixel_budget {
             break;
         }
         pixel_budget -= pixels;
+        let Some(picture) = vobsub::decode_spu_layout(data, &layout, header) else {
+            continue;
+        };
         let Some(png) = encode_rgba_png(
             &picture.rgba,
             u32::from(picture.width),
@@ -1325,7 +1335,10 @@ fn decode_vobsub_blocks(
                 let bottom = u32::from(picture.y) + u32::from(picture.height);
                 (720, if bottom > 480 { 576 } else { 480 })
             });
-        cues.push(PgsSubtitleCue {
+        // A picture that a wrong size line would push off the canvas grows the canvas.
+        let canvas_width = canvas_width.max(picture.x.saturating_add(picture.width));
+        let canvas_height = canvas_height.max(picture.y.saturating_add(picture.height));
+        cues.push(BitmapSubtitleCue {
             start_ms,
             end_ms,
             canvas_width,
@@ -1342,12 +1355,14 @@ fn decode_vobsub_blocks(
 
 /// How far before a requested window PGS blocks are read to rebuild palettes and objects.
 const PGS_LOOKBACK_MS: u64 = 60_000;
-/// How far after a requested window PGS blocks are read to find when the last cue clears.
-const PGS_LOOKAHEAD_MS: u64 = 60_000;
+/// Longest a VobSub picture stays on screen when its packet gives no end.
+const BITMAP_MAX_CUE_MS: u64 = 60_000;
+/// How far after a requested window bitmap subtitle blocks are read to find when the last cue clears.
+const BITMAP_LOOKAHEAD_MS: u64 = 60_000;
 /// Largest PGS object accepted (UHD Blu-ray graphics plane, 3840 x 2160).
 const PGS_MAX_OBJECT_PIXELS: usize = 3840 * 2160;
 /// Total decoded pixels one request may produce, bounding memory and CPU per window.
-const PGS_MAX_DECODED_PIXELS_PER_REQUEST: usize = 64 * 1024 * 1024;
+const BITMAP_MAX_DECODED_PIXELS_PER_REQUEST: usize = 64 * 1024 * 1024;
 
 fn ns_to_90khz(ns: u64) -> u64 {
     ((u128::from(ns) * 90_000) / 1_000_000_000) as u64
@@ -1407,7 +1422,7 @@ struct PartialPgsObject {
 }
 
 /// Decodes a sequence of assembled PGS [`DisplaySet`]s into timed RGBA PNG bitmap cues.
-pub fn decode_pgs_display_sets(display_sets: &[DisplaySet]) -> Vec<PgsSubtitleCue> {
+pub fn decode_pgs_display_sets(display_sets: &[DisplaySet]) -> Vec<BitmapSubtitleCue> {
     decode_pgs_display_sets_in_window(display_sets, 0, u64::MAX)
 }
 
@@ -1417,13 +1432,13 @@ fn decode_pgs_display_sets_in_window(
     display_sets: &[DisplaySet],
     window_start_ms: u64,
     window_end_ms: u64,
-) -> Vec<PgsSubtitleCue> {
+) -> Vec<BitmapSubtitleCue> {
     let mut palettes: HashMap<u8, [[u8; 4]; 256]> = HashMap::new();
     let mut objects: HashMap<u16, PgsObject> = HashMap::new();
-    let mut pixel_budget = PGS_MAX_DECODED_PIXELS_PER_REQUEST;
+    let mut pixel_budget = BITMAP_MAX_DECODED_PIXELS_PER_REQUEST;
     let mut partial_objects: HashMap<u16, PartialPgsObject> = HashMap::new();
 
-    let mut cues: Vec<PgsSubtitleCue> = Vec::new();
+    let mut cues: Vec<BitmapSubtitleCue> = Vec::new();
     let mut open_indices: Vec<usize> = Vec::new();
 
     for (ds_idx, ds) in display_sets.iter().enumerate() {
@@ -1576,7 +1591,7 @@ fn decode_pgs_display_sets_in_window(
             };
 
             let cue_idx = cues.len();
-            cues.push(PgsSubtitleCue {
+            cues.push(BitmapSubtitleCue {
                 start_ms,
                 end_ms: start_ms.saturating_add(DEFAULT_CUE_MS),
                 canvas_width: pcs.video_width,
@@ -1961,6 +1976,11 @@ mod tests {
 
     /// A one-line DVD subpicture: 4×2 white pixels at (10, 500), stopping `stop_ticks` later.
     fn vobsub_packet(stop_ticks: Option<u16>) -> Vec<u8> {
+        // x 10..=13, y 500..=501.
+        vobsub_packet_with_area(stop_ticks, [0x00, 0xa0, 0x0d, 0x1f, 0x41, 0xf5])
+    }
+
+    fn vobsub_packet_with_area(stop_ticks: Option<u16>, area: [u8; 6]) -> Vec<u8> {
         // Each line: one run to the end of the line in pixel value 1 (4 nibbles: 0 0 0 1).
         let mut out = vec![0, 0, 0, 0, 0x00, 0x01, 0x00, 0x01];
         let control_at = out.len() as u16;
@@ -1973,8 +1993,8 @@ mod tests {
         };
         ctrl.extend_from_slice(&last.to_be_bytes());
         ctrl.extend_from_slice(&[0x01, 0x03, 0x00, 0x10, 0x04, 0x00, 0xf0]);
-        // x 10..=13, y 500..=501.
-        ctrl.extend_from_slice(&[0x05, 0x00, 0xa0, 0x0d, 0x1f, 0x41, 0xf5]);
+        ctrl.push(0x05);
+        ctrl.extend_from_slice(&area);
         ctrl.extend_from_slice(&[0x06, 0x00, 0x04, 0x00, 0x06, 0xff]);
         if let Some(stop) = stop_ticks {
             ctrl.extend_from_slice(&stop.to_be_bytes());
@@ -2023,5 +2043,40 @@ mod tests {
         let with_size = vobsub::parse_idx_header(b"size: 720x480\npalette: 000000, ffffff\n");
         let cues = decode_vobsub_blocks(&blocks, &with_size, None, 0, 5_000);
         assert_eq!((cues[0].canvas_width, cues[0].canvas_height), (720, 480));
+        // A size line too small for the picture (it ends at 14 x 502) never cuts it off.
+        let too_small = vobsub::parse_idx_header(b"size: 320x240\npalette: 000000, ffffff\n");
+        let cues = decode_vobsub_blocks(&blocks, &too_small, None, 0, 5_000);
+        assert_eq!((cues[0].canvas_width, cues[0].canvas_height), (320, 502));
+    }
+
+    #[test]
+    fn vobsub_packets_outside_the_window_or_past_the_budget_are_never_decoded() {
+        let header = vobsub::parse_idx_header(b"palette: 000000, ffffff\n");
+        // Full-HD pictures (x 0..=1919, y 0..=1079, about 2 Mpx each), one a second: the
+        // 64 Mi pixel budget holds 32 of them.
+        let full_frame = vobsub_packet_with_area(None, [0x00, 0x07, 0x7f, 0x00, 0x04, 0x37]);
+        let blocks: Vec<SparseBlock> = (0..40u64)
+            .map(|i| (i * 1_000_000_000, None, full_frame.clone()))
+            .collect();
+
+        vobsub::reset_decode_count();
+        let cues = decode_vobsub_blocks(&blocks, &header, None, 0, 120_000);
+        assert_eq!(cues.len(), 32, "the budget stops the request");
+        assert_eq!(
+            vobsub::decode_count(),
+            32,
+            "packets past the budget are not decoded"
+        );
+
+        // A window late in the track: the earlier packets (read as lookback) end before it.
+        vobsub::reset_decode_count();
+        let cues = decode_vobsub_blocks(&blocks, &header, None, 35_000, 120_000);
+        assert_eq!(cues.len(), 5);
+        assert_eq!(cues[0].start_ms, 35_000);
+        assert_eq!(
+            vobsub::decode_count(),
+            5,
+            "lookback packets are not decoded"
+        );
     }
 }

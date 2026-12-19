@@ -570,6 +570,25 @@ fn names_extraction(headers: &HeaderMap, name: &str) -> bool {
         .any(|tag| tag.trim().trim_start_matches("W/").trim_matches('"') == name)
 }
 
+/// A subtitle file answer: privately cached for an hour, tagged with its extraction name.
+fn subtitle_file_response(
+    status: StatusCode,
+    content_type: &'static str,
+    name: &str,
+    body: Body,
+) -> ApiResult<Response> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=3600"),
+        )
+        .header(header::ETAG, format!("\"{name}\""))
+        .body(body)
+        .map_err(|err| ApiError::internal(format!("failed to build subtitle response: {err}")))
+}
+
 /// `GET /api/v1/media/{id}/subtitles/{track_id}.sup` and `.ass`
 pub async fn media_subtitle_file(
     State(state): State<AppState>,
@@ -599,21 +618,14 @@ pub async fn media_subtitle_file(
     };
     let name = extraction_name(&path, track_id, ext).await?;
 
-    let respond = |status: StatusCode, name: &str, body: Body| {
-        Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
-            .header(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=3600"),
-            )
-            .header(header::ETAG, format!("\"{name}\""))
-            .body(body)
-            .map_err(|err| ApiError::internal(format!("failed to build subtitle response: {err}")))
-    };
     // The name says which file and which track: a browser that already has it keeps it.
     if names_extraction(&headers, &name) {
-        return respond(StatusCode::NOT_MODIFIED, &name, Body::empty());
+        return subtitle_file_response(
+            StatusCode::NOT_MODIFIED,
+            content_type,
+            &name,
+            Body::empty(),
+        );
     }
 
     let track = if ext == "sup" {
@@ -629,7 +641,12 @@ pub async fn media_subtitle_file(
         code: "unsupported_subtitle",
         message: format!("subtitle track is not {what}"),
     })?;
-    respond(StatusCode::OK, &track.name, Body::from(track.bytes))
+    subtitle_file_response(
+        StatusCode::OK,
+        content_type,
+        &track.name,
+        Body::from(track.bytes),
+    )
 }
 
 /// Serves an `.ass`/`.ssa` file stored next to the film, as UTF-8, with the same caching
@@ -640,23 +657,9 @@ async fn external_ass_script(
     headers: &HeaderMap,
 ) -> ApiResult<Response> {
     let name = extraction_name(&path, track_id, "ass").await?;
-    let respond = |status: StatusCode, body: Body| {
-        Response::builder()
-            .status(status)
-            .header(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/x-ssa; charset=utf-8"),
-            )
-            .header(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=3600"),
-            )
-            .header(header::ETAG, format!("\"{name}\""))
-            .body(body)
-            .map_err(|err| ApiError::internal(format!("failed to build subtitle response: {err}")))
-    };
+    const ASS: &str = "text/x-ssa; charset=utf-8";
     if names_extraction(headers, &name) {
-        return respond(StatusCode::NOT_MODIFIED, Body::empty());
+        return subtitle_file_response(StatusCode::NOT_MODIFIED, ASS, &name, Body::empty());
     }
     let script = tokio::task::spawn_blocking(move || read_external_ass_script(&path))
         .await
@@ -667,7 +670,7 @@ async fn external_ass_script(
             code: "unsupported_subtitle",
             message: "subtitle file is not ASS/SSA or is too large".into(),
         })?;
-    respond(StatusCode::OK, Body::from(script))
+    subtitle_file_response(StatusCode::OK, ASS, &name, Body::from(script))
 }
 
 /// `GET /api/v1/media/{id}/subtitles/{track_id}/pgs`

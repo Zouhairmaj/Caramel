@@ -30,7 +30,7 @@ pub use stream::{
     stream_media_file_in_library, stream_media_file_in_library_as,
 };
 pub use subtitles::{
-    BitmapSubtitleKind, EmbeddedFont, EmbeddedFontData, PgsSubtitleCue, SubtitleCue,
+    BitmapSubtitleCue, BitmapSubtitleKind, EmbeddedFont, EmbeddedFontData, SubtitleCue,
     cue_text_without_references, decode_pgs_display_sets, list_embedded_fonts,
     read_ass_subtitle_script, read_bitmap_subtitle_cues, read_embedded_font,
     read_external_ass_script, read_external_subtitle_cues, read_pgs_subtitle_cues,

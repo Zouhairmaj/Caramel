@@ -9,7 +9,7 @@ export type SubtitleRenderKind = 'text' | 'ass' | 'pgs' | 'none';
 const TEXT_FORMATS = new Set(['MOV_TEXT', 'TX3G', 'SRT', 'SUBRIP', 'WEBVTT', 'TEXT']);
 const ASS_FORMATS = new Set(['ASS', 'SSA']);
 /** Bitmap formats the server decodes into timed images: Blu-ray PGS and DVD VobSub (MKV). */
-const PGS_FORMATS = new Set(['PGS', 'HDMV_PGS_SUBTITLE', 'VOBSUB']);
+const BITMAP_FORMATS = new Set(['PGS', 'HDMV_PGS_SUBTITLE', 'VOBSUB']);
 
 /**
  * Which renderer shows a track of this format. `pgs` covers every bitmap format drawn on the
@@ -18,7 +18,7 @@ const PGS_FORMATS = new Set(['PGS', 'HDMV_PGS_SUBTITLE', 'VOBSUB']);
 export function subtitleRenderKind(format: string | undefined): SubtitleRenderKind {
   const f = (format ?? '').toUpperCase();
   if (ASS_FORMATS.has(f)) return 'ass';
-  if (PGS_FORMATS.has(f)) return 'pgs';
+  if (BITMAP_FORMATS.has(f)) return 'pgs';
   if (TEXT_FORMATS.has(f)) return 'text';
   return 'none';
 }
