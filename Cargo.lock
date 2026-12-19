@@ -573,6 +573,7 @@ dependencies = [
  "blurhash",
  "caramel-core",
  "fast_image_resize",
+ "flate2",
  "image",
  "quick-xml",
  "reqwest",

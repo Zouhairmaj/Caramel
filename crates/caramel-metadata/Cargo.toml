@@ -12,6 +12,7 @@ publish = false
 caramel-core = { path = "../caramel-core" }
 blurhash.workspace = true
 fast_image_resize.workspace = true
+flate2.workspace = true
 image.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
