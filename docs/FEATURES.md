@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-131 features (85 for users, 46 inside the app): 105 stable, 24 beta, 2 planned; verified on a device 3, by tests 121, not checked 7. Last checked against the code: 2026-12-19 (`alpha`@463271d).
+132 features (86 for users, 46 inside the app): 105 stable, 25 beta, 2 planned; verified on a device 3, by tests 122, not checked 7. Last checked against the code: 2026-12-19 (`alpha`@6847ad3).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -105,6 +105,7 @@ Adding folders, recognising titles, posters and details, collections, categories
 | Feature | In one line | Status | Verified | Since | Platforms |
 | --- | --- | --- | --- | --- | --- |
 | [Library folders and automatic rescan](features/library/library-folders.md) | Add film and series folders; Caramel scans them and notices files you add, rename or delete. | stable | tests | 0.1.0-beta.1 | web app |
+| [Blu-ray disc folders](features/library/blu-ray-folders.md) | A Blu-ray copied as a folder (BDMV) shows up as one film, named by its folder, with the languages of its tracks, and plays like a .m2ts file. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
 | [TS and M2TS files](features/library/ts-m2ts-files.md) | TV recordings, camcorder clips and Blu-ray streams (.ts, .mts, .m2ts) are added to the library with their tracks, languages and length, and play in the web player. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
 | [An unplugged disk deletes nothing](features/library/missing-folder-keeps-titles.md) | A scan while a disk or share is unplugged keeps its titles and their watch history. | stable | tests | 0.3.1-beta.1 | all |
 | [Moved or renamed files keep their history](features/library/moved-files-keep-history.md) | Films and episodes moved or renamed on the disk keep "Watched", their progress and their collections. | stable | tests | 0.3.0-beta.6 | all |

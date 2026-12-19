@@ -44,7 +44,15 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         apps: { verdict: "Not tested", note: "Sent as is to apps that say they play TS." },
       },
       { name: "AVI, MPG, VOB, WMV, FLV", web: notYet(), apps: notYet("The scan sees them but doesn't add them.") },
-      { name: "Disc images", detail: ".iso, Blu-ray and DVD folders", web: notYet(), apps: notYet() },
+      {
+        name: "Blu-ray folders",
+        detail: "BDMV",
+        web: works(
+          "The film of the disc, since 0.6.0-beta.1: the longest clip of its longest playlist, with the disc's track languages. Not yet: menus, and films cut over several clips.",
+        ),
+        apps: { verdict: "Not tested", note: "The film's .m2ts file is sent as is." },
+      },
+      { name: "Disc images", detail: ".iso, DVD folders", web: notYet(), apps: notYet() },
     ],
   },
   {

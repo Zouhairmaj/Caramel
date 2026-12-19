@@ -90,7 +90,6 @@ const SKIPPED_WALK_DIRS: &[&str] = &[
     "@eadir",
     "#recycle",
     ".recycle",
-    "bdmv",
     "certificate",
     "lost+found",
     ".trashes",
@@ -723,7 +722,14 @@ impl WalkGaps {
     }
 }
 
+/// Whether a folder is the `BDMV` folder of a Blu-ray disc copy (`CAR-179`).
+fn is_disc_folder(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.eq_ignore_ascii_case("bdmv"))
+}
+
 /// The folder walk the scanner uses: hidden folders, NAS system folders and extras skipped.
+/// A `BDMV` folder is yielded but not walked: its film is read from its playlists.
 fn library_walker(root: &Path) -> WalkDir {
     WalkDir::new(root).skip_hidden(true).process_read_dir(
         |_depth, _path, _read_dir_state, children| {
@@ -734,6 +740,11 @@ fn library_walker(root: &Path) -> WalkDir {
                 }
                 _ => true,
             });
+            for entry in children.iter_mut().flatten() {
+                if entry.file_type.is_dir() && is_disc_folder(&entry.file_name) {
+                    entry.read_children = None;
+                }
+            }
         },
     )
 }
@@ -750,7 +761,8 @@ pub fn count_video_files(root: &Path, limit: usize, deadline: Option<Instant>) -
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return (count, true);
         }
-        if entry.file_type.is_file() && is_supported_video(&entry.path()) {
+        let disc = entry.file_type.is_dir() && entry.depth > 0 && is_disc_folder(&entry.file_name);
+        if disc || (entry.file_type.is_file() && is_supported_video(&entry.path())) {
             count += 1;
             if count >= limit {
                 return (count, true);
@@ -791,6 +803,22 @@ fn walk_library_files(root: &Path) -> Walk {
             continue;
         }
 
+        if entry.file_type.is_dir() && entry.depth > 0 && is_disc_folder(&entry.file_name) {
+            // A Blu-ray disc copy: one film, the stream file of its main playlist. When none
+            // can be read, what was found under it before is kept.
+            let bdmv = entry.path();
+            match caramel_probe::bluray::main_title(&bdmv) {
+                Some(title) => match std::fs::metadata(&title.clip_path) {
+                    Ok(meta) => files.push(discovered(title.clip_path, &meta)),
+                    Err(err) => {
+                        gaps.add(Some(&bdmv));
+                        errors.push(format!("metadata error for {}: {err}", bdmv.display()));
+                    }
+                },
+                None => gaps.add(Some(&bdmv)),
+            }
+            continue;
+        }
         if entry.file_type.is_dir() {
             if let Some(dev) = device_of(&entry.path()) {
                 let parent_dev = dir_devices.get(entry.parent_path()).copied();
@@ -823,22 +851,7 @@ fn walk_library_files(root: &Path) -> Walk {
             }
         };
 
-        let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-        let modified_at = meta
-            .modified()
-            .map(system_time_to_utc_micros)
-            .unwrap_or_else(|_| Utc::now().trunc_subsecs(6));
-        let added_at = file_added_at(&meta, Utc::now().trunc_subsecs(6));
-        let path_str = path.to_string_lossy().into_owned();
-
-        files.push(DiscoveredFile {
-            path,
-            path_str,
-            size_bytes,
-            modified_at,
-            added_at,
-            sidecars: Vec::new(),
-        });
+        files.push(discovered(path, &meta));
     }
 
     if !subtitles.is_empty() {
@@ -867,6 +880,24 @@ fn walk_library_files(root: &Path) -> Walk {
         errors,
         gaps,
         mounts,
+    }
+}
+
+fn discovered(path: PathBuf, meta: &std::fs::Metadata) -> DiscoveredFile {
+    let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+    let modified_at = meta
+        .modified()
+        .map(system_time_to_utc_micros)
+        .unwrap_or_else(|_| Utc::now().trunc_subsecs(6));
+    let added_at = file_added_at(meta, Utc::now().trunc_subsecs(6));
+    let path_str = path.to_string_lossy().into_owned();
+    DiscoveredFile {
+        path,
+        path_str,
+        size_bytes,
+        modified_at,
+        added_at,
+        sidecars: Vec::new(),
     }
 }
 
