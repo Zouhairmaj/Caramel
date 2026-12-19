@@ -33,9 +33,9 @@ use opus_pure::Application;
 use opus_pure::multistream::{OpusMSDecoder, OpusMSEncoder};
 use symphonia::core::audio::{Channels, Position};
 use symphonia::core::codecs::audio::well_known::{
-    CODEC_ID_FLAC, CODEC_ID_MP3, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE, CODEC_ID_PCM_S16BE,
-    CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32BE,
-    CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
+    CODEC_ID_FLAC, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE,
+    CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24LE,
+    CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
 };
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::packet::PacketRef;
@@ -788,6 +788,7 @@ impl AudioDecoderBackend {
                 })
             }
             MkvCodec::Flac
+            | MkvCodec::Mp2
             | MkvCodec::Mp3
             | MkvCodec::Vorbis
             | MkvCodec::PcmIntLe
@@ -1110,6 +1111,12 @@ fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCode
         }
         MkvCodec::Mp3 => {
             params.for_codec(CODEC_ID_MP3).with_sample_rate(sr);
+        }
+        MkvCodec::Mp2 => {
+            params
+                .for_codec(CODEC_ID_MP2)
+                .with_sample_rate(sr)
+                .with_channels(symphonia_channels_for_count(channels));
         }
         MkvCodec::Vorbis => {
             if source.codec_private.is_empty() {

@@ -508,6 +508,19 @@ pub fn build_media_summary_with_options(
             .collect(),
         None => tracks.iter().collect(),
     };
+    // The TS reader of the HLS remux plays some sound formats only: the others are not
+    // offered, so that picking one never plays another track instead (CAR-104).
+    let tracks: Vec<&MediaTrack> = if primary_file.is_some_and(crate::playback::is_transport_stream)
+    {
+        tracks
+            .into_iter()
+            .filter(|t| {
+                t.kind != TrackKind::Audio || crate::playback::is_ts_remux_audio_codec(&t.codec)
+            })
+            .collect()
+    } else {
+        tracks
+    };
     // Describe the video track the player gets (the HLS remuxer's pick for a Matroska file):
     // the default remuxable track, else the first remuxable one, else the first video track.
     let video_tracks_iter = || {
@@ -648,9 +661,13 @@ pub fn build_media_summary_with_options(
         }
     }
 
+    // The subtitle routes read streams from MKV files only: the ones inside a TS recording
+    // are left out, while a subtitle file next to it still plays (CAR-104).
+    let embedded_subtitles_served = !primary_file.is_some_and(crate::playback::is_transport_stream);
     let subtitle_tracks = tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Subtitle)
+        .filter(|t| embedded_subtitles_served || t.external_path.is_some())
         .map(|t| {
             let lang_code = t.language.clone().unwrap_or_else(|| "und".to_owned());
             SubtitleTrackDto {
@@ -699,11 +716,13 @@ pub fn build_media_summary_with_options(
         MediaKind::Series | MediaKind::Season | MediaKind::Episode => "show",
     };
 
-    // Matroska always goes through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3 /
+    // Matroska and MPEG-TS always go through HLS. An MP4 plays directly, except that its AC-3 / E-AC-3 /
     // DTS / TrueHD sound needs the HLS remux (with Opus conversion) in browsers that can't decode
     // it, and that a browser only plays its first audio track: another track needs the HLS
     // remux, which plays the track the player names. The web player picks HLS for those only.
-    let is_mkv = primary_file.is_some_and(crate::playback::is_hls_container);
+    let is_mkv = primary_file.is_some_and(|f| {
+        crate::playback::is_hls_container(f) || crate::playback::is_transport_stream(f)
+    });
     let mp4_needs_hls_audio = primary_file.is_some_and(crate::playback::is_mp4_container)
         && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
         && (audio_tracks_iter().count() > 1
@@ -1121,6 +1140,73 @@ mod tests {
         ];
         let summary = build_media_summary(&item, &[two], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_some(), "a second audio track needs HLS");
+    }
+
+    #[test]
+    fn a_ts_recording_plays_through_hls_and_its_mpeg2_video_can_be_converted() {
+        let item = item();
+        let ts = file(&item, "/m/recording.ts");
+        let tracks = vec![
+            track(&ts, TrackKind::Video, "h264", true),
+            track(&ts, TrackKind::Audio, "aac", true),
+        ];
+        let summary = build_media_summary(&item, &[ts], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_some(), "browsers do not read TS");
+
+        let dvb = file(&item, "/m/00001.m2ts");
+        let tracks = vec![
+            track(&dvb, TrackKind::Video, "mpeg2video", true),
+            track(&dvb, TrackKind::Audio, "ac3", true),
+        ];
+        let summary = build_media_summary(&item, &[dvb], &tracks, &[], Vec::new(), None);
+        assert!(summary.hls_url.is_some());
+        assert!(
+            summary.transcode_url.is_some(),
+            "MPEG-2 is converted to H.264"
+        );
+    }
+
+    #[test]
+    fn the_subtitles_inside_a_ts_recording_are_not_offered_but_a_file_next_to_it_is() {
+        let item = item();
+        let ts = file(&item, "/m/recording.ts");
+        let mut next_to_it = track(&ts, TrackKind::Subtitle, "subrip", false);
+        next_to_it.external_path = Some("/m/recording.en.srt".to_owned());
+        let tracks = vec![
+            track(&ts, TrackKind::Video, "h264", true),
+            track(&ts, TrackKind::Audio, "aac", true),
+            track(&ts, TrackKind::Subtitle, "dvb_subtitle", true),
+            track(&ts, TrackKind::Subtitle, "hdmv_pgs_subtitle", false),
+            next_to_it,
+        ];
+        let summary = build_media_summary(&item, &[ts], &tracks, &[], Vec::new(), None);
+        let formats: Vec<&str> = summary
+            .subtitle_tracks
+            .iter()
+            .map(|t| t.format.as_str())
+            .collect();
+        assert_eq!(formats, ["SUBRIP"], "the subtitle routes read MKV only");
+    }
+
+    #[test]
+    fn a_ts_recording_offers_only_the_sound_the_remux_plays() {
+        let item = item();
+        let ts = file(&item, "/m/news.ts");
+        let tracks = vec![
+            track(&ts, TrackKind::Video, "mpeg2video", true),
+            track(&ts, TrackKind::Audio, "mp2", true),
+            track(&ts, TrackKind::Audio, "aac_latm", false),
+            track(&ts, TrackKind::Audio, "pcm_bluray", false),
+            track(&ts, TrackKind::Audio, "ac3", false),
+        ];
+        let summary = build_media_summary(&item, &[ts], &tracks, &[], Vec::new(), None);
+        let offered: Vec<&str> = summary
+            .audio_tracks
+            .iter()
+            .filter(|t| !t.night_mode)
+            .map(|t| t.title.as_str())
+            .collect();
+        assert_eq!(offered, ["mp2", "ac3"]);
     }
 
     #[test]

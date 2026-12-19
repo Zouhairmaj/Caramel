@@ -69,11 +69,13 @@ pub fn transcode_video_track<'a>(
 }
 
 /// Whether the streamer can read `track` out of `file` to convert it (`?video=h264`): any
-/// decodable track of a Matroska or WebM file, and of an MP4 file except MPEG-2 (the MP4 reader
+/// decodable track of a Matroska, WebM or MPEG-TS file, and of an MP4 file except MPEG-2 (the MP4 reader
 /// does not know it). Used by the web media DTO and by the Jellyfin `PlaybackInfo` alike.
 #[must_use]
 pub fn transcode_container_supports(file: &MediaFile, track: &MediaTrack) -> bool {
-    let mkv = is_hls_container(file) || file.container.trim().eq_ignore_ascii_case("webm");
+    let mkv = is_hls_container(file)
+        || is_transport_stream(file)
+        || file.container.trim().eq_ignore_ascii_case("webm");
     mkv || (is_mp4_container(file) && is_hls_video_codec(&track.codec))
 }
 
@@ -127,6 +129,28 @@ pub fn is_hls_container(file: &MediaFile) -> bool {
     matches!(
         file.container.trim().to_ascii_lowercase().as_str(),
         "mkv" | "matroska"
+    )
+}
+
+/// Returns `true` for an MPEG transport stream (`.ts`, `.mts`, `.m2ts`, `CAR-104`), which
+/// browsers cannot play directly: the web player plays it through the HLS remuxer. Jellyfin
+/// apps keep playing it directly.
+#[must_use]
+pub fn is_transport_stream(file: &MediaFile) -> bool {
+    matches!(
+        file.container.trim().to_ascii_lowercase().as_str(),
+        "ts" | "m2ts" | "mts"
+    )
+}
+
+/// Returns `true` for a sound format the HLS remux reads from a TS recording (copied, or
+/// converted to Opus): AAC in ADTS, Dolby Digital (Plus), DTS, the AC-3 core of a Blu-ray
+/// TrueHD track, MPEG audio Layer II. LATM AAC, MP3, Blu-ray LPCM are not read yet.
+#[must_use]
+pub fn is_ts_remux_audio_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "aac" | "ac3" | "eac3" | "dts" | "truehd" | "mp2"
     )
 }
 

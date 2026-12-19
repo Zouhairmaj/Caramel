@@ -61,11 +61,42 @@ impl<'a> Bits<'a> {
 
 /// Picture facts read from a video sequence header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct VideoParams {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
+pub struct VideoParams {
+    pub width: u32,
+    pub height: u32,
     /// `transfer_characteristics` of the VUI (ISO/IEC 23091-2), when the stream gives it.
-    pub(crate) transfer: Option<u32>,
+    pub transfer: Option<u32>,
+    /// `chroma_format_idc` (1 is 4:2:0); 1 when the sequence header does not say (H.264
+    /// profiles below High, MPEG-2, VC-1).
+    pub chroma_format_idc: u32,
+    /// Bits per luma and chroma sample; 8 when the sequence header does not say.
+    pub bit_depth_luma: u32,
+    pub bit_depth_chroma: u32,
+}
+
+impl VideoParams {
+    /// 8-bit 4:2:0 and nothing else known, for the fields a sequence header leaves out.
+    const EIGHT_BIT_420: Self = Self {
+        width: 0,
+        height: 0,
+        transfer: None,
+        chroma_format_idc: 1,
+        bit_depth_luma: 8,
+        bit_depth_chroma: 8,
+    };
+}
+
+/// Picture facts of the first sequence header in the start of a video stream; `codec` is the
+/// probe's codec name (`h264`, `hevc`, `mpeg2video`, `vc1`).
+#[must_use]
+pub fn video_params(codec: &str, data: &[u8]) -> Option<VideoParams> {
+    match codec {
+        "h264" => h264_params(data),
+        "hevc" => hevc_params(data),
+        "mpeg2video" => mpeg2_params(data),
+        "vc1" => vc1_params(data),
+        _ => None,
+    }
 }
 
 /// The NAL units of an Annex B byte stream (`00 00 01` start codes), without their start code.
@@ -147,14 +178,15 @@ fn h264_sps(rbsp: &[u8]) -> Option<VideoParams> {
     b.skip(16)?; // constraint flags, level_idc
     b.ue()?; // seq_parameter_set_id
     let mut chroma_format_idc = 1;
+    let (mut bit_depth_luma, mut bit_depth_chroma) = (8, 8);
     let mut separate_colour_plane = false;
     if H264_HIGH_PROFILES.contains(&profile_idc) {
         chroma_format_idc = b.ue()?;
         if chroma_format_idc == 3 {
             separate_colour_plane = b.flag()?;
         }
-        b.ue()?; // bit_depth_luma_minus8
-        b.ue()?; // bit_depth_chroma_minus8
+        bit_depth_luma = b.ue()?.checked_add(8)?;
+        bit_depth_chroma = b.ue()?.checked_add(8)?;
         b.skip(1)?; // qpprime_y_zero_transform_bypass_flag
         if b.flag()? {
             let lists = if chroma_format_idc == 3 { 12 } else { 8 };
@@ -222,6 +254,9 @@ fn h264_sps(rbsp: &[u8]) -> Option<VideoParams> {
         width,
         height,
         transfer: None,
+        chroma_format_idc,
+        bit_depth_luma,
+        bit_depth_chroma,
     };
     if b.flag() == Some(true) {
         params.transfer = vui_transfer(&mut b);
@@ -303,16 +338,23 @@ fn hevc_sps(rbsp: &[u8]) -> Option<VideoParams> {
     let mut params = VideoParams {
         width: width.checked_sub(crop_x)?,
         height: height.checked_sub(crop_y)?,
-        transfer: None,
+        chroma_format_idc,
+        ..VideoParams::EIGHT_BIT_420
     };
+    // An SPS cut short from here on keeps its size, as before the bit depths were read.
+    let mut depth = || b.ue().and_then(|minus8| minus8.checked_add(8));
+    let (Some(luma), Some(chroma)) = (depth(), depth()) else {
+        return Some(params);
+    };
+    params.bit_depth_luma = luma;
+    params.bit_depth_chroma = chroma;
     params.transfer = hevc_sps_transfer(&mut b, max_sub_layers_minus1);
     Some(params)
 }
 
-/// The rest of an HEVC SPS, from `bit_depth_luma_minus8` to the VUI's transfer function.
+/// The rest of an HEVC SPS, from `log2_max_pic_order_cnt_lsb_minus4` to the VUI's transfer
+/// function.
 fn hevc_sps_transfer(b: &mut Bits<'_>, max_sub_layers_minus1: usize) -> Option<u32> {
-    b.ue()?; // bit_depth_luma_minus8
-    b.ue()?; // bit_depth_chroma_minus8
     let log2_max_poc_lsb = b.ue()?.checked_add(4)?;
     if log2_max_poc_lsb > 16 {
         return None;
@@ -419,6 +461,7 @@ pub(crate) fn mpeg2_params(data: &[u8]) -> Option<VideoParams> {
         width,
         height,
         transfer: None,
+        ..VideoParams::EIGHT_BIT_420
     })
 }
 
@@ -436,6 +479,7 @@ pub(crate) fn vc1_params(data: &[u8]) -> Option<VideoParams> {
         width,
         height,
         transfer: None,
+        ..VideoParams::EIGHT_BIT_420
     })
 }
 

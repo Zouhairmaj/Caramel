@@ -206,6 +206,9 @@ impl Fmp4TrackConfig {
             MkvCodec::Opus => "opus".to_string(),
             MkvCodec::Flac => "fLaC".to_string(),
             MkvCodec::Mp3 => "mp4a.40.34".to_string(),
+            // MPEG-1 audio (ISO/IEC 14496-1 object type 0x6B); always converted before it
+            // reaches a playlist.
+            MkvCodec::Mp2 => "mp4a.6B".to_string(),
             MkvCodec::Vorbis => "vorbis".to_string(),
             // Only the LPCM bridge output reaches fMP4 (ISO/IEC 23003-5 `ipcm`).
             MkvCodec::PcmIntLe => "ipcm".to_string(),
@@ -919,6 +922,7 @@ fn write_stsd_box(
             });
         }
         MkvCodec::TrueHd
+        | MkvCodec::Mp2
         | MkvCodec::Mp3
         | MkvCodec::Vorbis
         | MkvCodec::PcmIntLe
