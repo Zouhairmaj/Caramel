@@ -40,7 +40,8 @@ Not compared yet.
 
 ## Limits
 
-- The web player cannot play them yet (browsers do not read TS): a later change repackages them like MKV files.
+- The web player cannot play them yet (browsers do not read TS): it says so instead of trying, and a later change repackages them like MKV files.
+- Blu-ray stream types (DTS-HD, TrueHD, PGS…) count only in 192-byte `.m2ts` packets or under an `HDMV` registration, as in FFmpeg: elsewhere the same numbers mean other things, such as the SCTE-35 cues of cable recordings.
 - Files inside a Blu-ray `BDMV` folder are still skipped; reading the disc's playlists is `CAR-179`.
 - Only the first program of a multi-program recording is read.
 - Blu-ray `.m2ts` files rarely carry track languages (they are in the disc's playlists).
@@ -53,4 +54,4 @@ Automated tests only: `crates/caramel-probe/tests/differential_ffprobe.rs` (FFmp
 ## Links
 
 - Related: [Library folders and automatic rescan](../library/library-folders.md)
-- Depends on: [MKV and MP4 reader (probe)](../engine/media-probe.md)
+- Depends on: [MKV, MP4 and TS reader (probe)](../engine/media-probe.md)

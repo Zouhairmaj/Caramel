@@ -69,30 +69,24 @@ pub(crate) struct VideoParams {
 }
 
 /// The NAL units of an Annex B byte stream (`00 00 01` start codes), without their start code.
+/// Lazy: nothing is stored, and callers stop at the first unit they need.
 fn annex_b_nals(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= data.len() {
-        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            starts.push(i + 3);
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    let ends: Vec<usize> = starts
-        .iter()
-        .skip(1)
-        .map(|s| s - 3)
-        .chain(std::iter::once(data.len()))
-        .collect();
-    starts.into_iter().zip(ends).map(move |(s, e)| {
+    let start_code_after = |from: usize| {
+        data.get(from..)
+            .and_then(|rest| rest.windows(3).position(|w| w == [0, 0, 1]))
+            .map(|at| from + at)
+    };
+    let mut next = start_code_after(0).map(|at| at + 3);
+    std::iter::from_fn(move || {
+        let start = next?;
+        let code = start_code_after(start);
+        next = code.map(|at| at + 3);
         // A 4-byte start code leaves one zero at the end of the previous unit.
-        let mut end = e;
-        while end > s && data[end - 1] == 0 {
+        let mut end = code.unwrap_or(data.len());
+        while end > start && data[end - 1] == 0 {
             end -= 1;
         }
-        &data[s..end]
+        Some(&data[start..end])
     })
 }
 
@@ -217,8 +211,8 @@ fn h264_sps(rbsp: &[u8]) -> Option<VideoParams> {
             2 => (2, frame_factor),
             _ => (1, frame_factor),
         };
-        crop_x = unit_x * left.checked_add(right)?;
-        crop_y = unit_y * top.checked_add(bottom)?;
+        crop_x = left.checked_add(right)?.checked_mul(unit_x)?;
+        crop_y = top.checked_add(bottom)?.checked_mul(unit_y)?;
     }
     let width = width_mbs.checked_mul(16)?.checked_sub(crop_x)?;
     let height = height_units
@@ -303,8 +297,8 @@ fn hevc_sps(rbsp: &[u8]) -> Option<VideoParams> {
         let right = b.ue()?;
         let top = b.ue()?;
         let bottom = b.ue()?;
-        crop_x = unit_x * left.checked_add(right)?;
-        crop_y = unit_y * top.checked_add(bottom)?;
+        crop_x = left.checked_add(right)?.checked_mul(unit_x)?;
+        crop_y = top.checked_add(bottom)?.checked_mul(unit_y)?;
     }
     let mut params = VideoParams {
         width: width.checked_sub(crop_x)?,
@@ -609,6 +603,71 @@ mod tests {
         // TrueHD 7.1: 8-channel assignment L/R, C, LFE, Ls/Rs, Lrs/Rrs → bits 0-3
         let thd = [0xF8, 0x72, 0x6F, 0xBA, 0, 0, 0, 0x0F];
         assert_eq!(truehd_channels(&thd), Some(2 + 1 + 1 + 2));
+    }
+
+    /// Writes bits most significant first, for hand-made parameter sets.
+    #[derive(Default)]
+    struct BitWriter {
+        bytes: Vec<u8>,
+        used: u32,
+    }
+
+    impl BitWriter {
+        fn put(&mut self, value: u64, bits: u32) {
+            for i in (0..bits).rev() {
+                if self.used.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                if (value >> i) & 1 == 1 {
+                    let last = self.bytes.len() - 1;
+                    self.bytes[last] |= 0x80 >> (self.used % 8);
+                }
+                self.used += 1;
+            }
+        }
+
+        fn ue(&mut self, value: u64) {
+            let coded = value + 1;
+            let len = 64 - coded.leading_zeros();
+            self.put(0, len - 1);
+            self.put(coded, len);
+        }
+    }
+
+    /// Baseline H.264 sequence parameter set of 1920 x 1088 with the given crop offsets.
+    fn h264_sps_with_crop(left: u64, right: u64, top: u64, bottom: u64) -> Vec<u8> {
+        let mut w = BitWriter::default();
+        w.put(66, 8); // profile_idc: Baseline
+        w.put(0, 16); // constraint flags, level_idc
+        w.ue(0); // seq_parameter_set_id
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(2); // pic_order_cnt_type
+        w.ue(1); // max_num_ref_frames
+        w.put(0, 1); // gaps_in_frame_num_value_allowed_flag
+        w.ue(119); // pic_width_in_mbs_minus1
+        w.ue(67); // pic_height_in_map_units_minus1
+        w.put(1, 1); // frame_mbs_only_flag
+        w.put(1, 1); // direct_8x8_inference_flag
+        w.put(1, 1); // frame_cropping_flag
+        for offset in [left, right, top, bottom] {
+            w.ue(offset);
+        }
+        w.put(0, 1); // vui_parameters_present_flag
+        w.put(1, 1); // rbsp_stop_one_bit
+        w.bytes
+    }
+
+    #[test]
+    fn h264_crop_is_applied() {
+        let params = h264_sps(&h264_sps_with_crop(0, 0, 0, 4)).unwrap();
+        assert_eq!((params.width, params.height), (1920, 1080));
+    }
+
+    #[test]
+    fn a_huge_crop_offset_gives_nothing_instead_of_overflowing() {
+        // 2^31 × 2 (4:2:0 crop unit) does not fit in 32 bits.
+        assert_eq!(h264_sps(&h264_sps_with_crop(1 << 31, 0, 0, 0)), None);
+        assert_eq!(h264_sps(&h264_sps_with_crop(0, 0, 1 << 31, 0)), None);
     }
 
     #[test]

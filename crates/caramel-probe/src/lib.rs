@@ -136,7 +136,7 @@ pub fn probe_file(path: &Path) -> CaramelResult<ProbeResult> {
     probe_reader_with_size(&mut reader, size_bytes)
 }
 
-/// Probes a seekable binary stream containing an MKV / WebM / MP4 / M4V / MOV container.
+/// Probes a seekable binary stream containing an MKV / WebM / MP4 / M4V / MOV or MPEG transport stream (`.ts`, `.m2ts`) container.
 ///
 /// # Errors
 /// Returns [`CaramelError::Io`] on underlying read/seek failures or
@@ -147,7 +147,7 @@ pub fn probe_reader<R: Read + Seek>(reader: &mut R) -> CaramelResult<ProbeResult
     probe_reader_with_size(reader, size_bytes)
 }
 
-/// Probes an in-memory byte slice containing an MKV / WebM / MP4 / M4V / MOV container.
+/// Probes an in-memory byte slice containing an MKV / WebM / MP4 / M4V / MOV or MPEG transport stream (`.ts`, `.m2ts`) container.
 ///
 /// # Errors
 /// Returns [`CaramelError::Validation`] if the container is unsupported or malformed.

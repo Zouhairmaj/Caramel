@@ -45,7 +45,14 @@ struct Layout {
 /// Recognizes a transport stream from its first bytes: three sync bytes (`0x47`) one packet
 /// apart, at 188 or 192 bytes.
 pub(crate) fn detect(head: &[u8]) -> Option<&'static str> {
-    layout_of(head).map(|l| if l.stride == 192 { "m2ts" } else { "ts" })
+    layout_of(head).map(Layout::container)
+}
+
+impl Layout {
+    /// Container name of the probe result.
+    fn container(self) -> &'static str {
+        if self.stride == 192 { "m2ts" } else { "ts" }
+    }
 }
 
 fn layout_of(head: &[u8]) -> Option<Layout> {
@@ -158,6 +165,8 @@ struct Walk {
     pmt_pid: Option<u16>,
     /// The program's own descriptors (registration `HDMV` on Blu-ray).
     program_descriptors: Vec<u8>,
+    /// Blu-ray stream types apply: 192-byte packets, or an `HDMV`/`HDPR` registration.
+    bluray: bool,
     streams: Vec<Stream>,
     by_pid: HashMap<u16, usize>,
     pmt_done: bool,
@@ -261,6 +270,10 @@ impl Walk {
         let program_info = usize::from(section[10] & 0x0F) << 8 | usize::from(section[11]);
         let mut at = 12 + program_info;
         self.program_descriptors = section.get(12..at).unwrap_or_default().to_vec();
+        self.bluray |= matches!(
+            registration(&self.program_descriptors).as_ref(),
+            Some(b"HDMV" | b"HDPR")
+        );
         while at + 5 <= end && self.streams.len() < MAX_STREAMS {
             let stream_type = section[at];
             let pid = u16::from(section[at + 1] & 0x1F) << 8 | u16::from(section[at + 2]);
@@ -273,7 +286,8 @@ impl Walk {
             if self.by_pid.contains_key(&pid) {
                 continue;
             }
-            let keep = match kind_of_type(stream_type, &descriptors) {
+            let keep = match codec_of(stream_type, &descriptors, self.bluray).map(|(kind, _)| kind)
+            {
                 Some(TrackKind::Video) => VIDEO_KEEP,
                 Some(TrackKind::Audio) => AUDIO_KEEP,
                 _ => 0,
@@ -353,13 +367,18 @@ fn codec_of(stream_type: u8, raw: &[u8], bluray: bool) -> Option<(TrackKind, &'s
         0x03 | 0x04 => (Audio, "mp2"),
         0x0F => (Audio, "aac"),
         0x11 => (Audio, "aac_latm"),
+        // Blu-ray (HDMV) values: the same numbers mean something else elsewhere, such as
+        // 0x86 for the SCTE-35 cues of cable recordings, so they count only on a Blu-ray.
         0x80 if bluray => (Audio, "pcm_bluray"),
+        0x82 | 0x85 | 0x86 | 0xA2 if bluray => (Audio, "dts"),
+        0x83 if bluray => (Audio, "truehd"),
+        0x84 | 0xA1 if bluray => (Audio, "eac3"),
+        0x90 if bluray => (Subtitle, "pgs"),
+        0x92 if bluray => (Subtitle, "hdmv_text_subtitle"),
+        // ATSC values, also read by FFmpeg without a Blu-ray registration.
         0x81 => (Audio, "ac3"),
-        0x82 | 0x85 | 0x86 | 0xA2 => (Audio, "dts"),
-        0x83 => (Audio, "truehd"),
-        0x84 | 0x87 | 0xA1 => (Audio, "eac3"),
-        0x90 => (Subtitle, "pgs"),
-        0x92 => (Subtitle, "hdmv_text_subtitle"),
+        0x87 => (Audio, "eac3"),
+        0x8A => (Audio, "dts"),
         0x06 => {
             if has_descriptor(raw, 0x6A) {
                 (Audio, "ac3")
@@ -402,10 +421,6 @@ fn sniff_audio(data: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn kind_of_type(stream_type: u8, raw: &[u8]) -> Option<TrackKind> {
-    codec_of(stream_type, raw, true).map(|(kind, _)| kind)
-}
-
 /// Language of a stream: ISO 639 descriptor, else the DVB subtitle or teletext descriptor.
 fn language_of(raw: &[u8]) -> Option<String> {
     descriptors(raw)
@@ -426,9 +441,15 @@ fn read_packets<R: Read + Seek>(
     let mut read = 0_u64;
     let mut chunk = vec![0_u8; layout.stride * CHUNK_PACKETS];
     while read < limit {
+        // Never past `limit`: the last chunk is cut to the packets that still fit.
+        let room = usize::try_from(limit - read).unwrap_or(usize::MAX);
+        let want = chunk.len().min(room / layout.stride * layout.stride);
+        if want == 0 {
+            break;
+        }
         let mut filled = 0;
-        while filled < chunk.len() {
-            let n = reader.read(&mut chunk[filled..])?;
+        while filled < want {
+            let n = reader.read(&mut chunk[filled..want])?;
             if n == 0 {
                 break;
             }
@@ -443,11 +464,32 @@ fn read_packets<R: Read + Seek>(
                 return Ok(());
             }
         }
-        if filled < chunk.len() {
+        if filled < want {
             break;
         }
     }
     Ok(())
+}
+
+/// First packet boundary at or after `start`: the packets of the end of the file may not
+/// line up with the first ones (a cut recording, a lost byte), so look for three sync bytes
+/// in a row again.
+fn resync<R: Read + Seek>(reader: &mut R, layout: Layout, start: u64) -> CaramelResult<u64> {
+    reader.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0_u8; 4 * layout.stride];
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = reader.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    let buf = &buf[..filled];
+    let shift = (0..layout.stride)
+        .find(|&at| (0..3).all(|i| buf.get(at + layout.prefix + i * layout.stride) == Some(&0x47)))
+        .unwrap_or(0);
+    Ok(start + u64::try_from(shift).unwrap_or(0))
 }
 
 /// Probes a `.ts` / `.m2ts` file.
@@ -460,9 +502,12 @@ pub(crate) fn parse_ts<R: Read + Seek>(
     let got = reader.read(&mut head)?;
     let layout = layout_of(&head[..got])
         .ok_or_else(|| CaramelError::Validation("not an MPEG transport stream".into()))?;
-    let container = if layout.stride == 192 { "m2ts" } else { "ts" };
+    let container = layout.container();
 
-    let mut walk = Walk::default();
+    let mut walk = Walk {
+        bluray: layout.stride == 192,
+        ..Walk::default()
+    };
     read_packets(reader, layout, 0, HEAD_LIMIT, |packet| {
         walk.packet(packet);
         !walk.has_enough()
@@ -475,8 +520,13 @@ pub(crate) fn parse_ts<R: Read + Seek>(
 
     // Last timestamps, from the packets of the end of the file.
     let stride = layout.stride as u64;
-    let tail_start = size_bytes.saturating_sub(TAIL_BYTES) / stride * stride;
-    read_packets(reader, layout, tail_start, TAIL_BYTES, |packet| {
+    let tail_start = resync(
+        reader,
+        layout,
+        size_bytes.saturating_sub(TAIL_BYTES) / stride * stride,
+    )?;
+    let tail_len = size_bytes.saturating_sub(tail_start);
+    read_packets(reader, layout, tail_start, tail_len, |packet| {
         if let Some((true, pid, payload)) = payload_of(packet)
             && let Some(&index) = walk.by_pid.get(&pid)
             && let Some((Some(pts), _)) = pes_header(payload)
@@ -487,7 +537,7 @@ pub(crate) fn parse_ts<R: Read + Seek>(
     })?;
 
     let duration_seconds = duration_of(&walk.streams);
-    let bluray = layout.stride == 192 || registration(&walk.program_descriptors) == Some(*b"HDMV");
+    let bluray = walk.bluray;
     let mut tracks = Vec::new();
     let (mut first_video, mut first_audio) = (true, true);
     for stream in &walk.streams {
@@ -690,5 +740,128 @@ mod tests {
         assert_eq!(whole.len(), 23);
         // A continuation without a start is ignored.
         assert_eq!(Section::default().push(&[1, 2, 3], false), None);
+    }
+
+    /// One 188-byte packet carrying `payload` on `pid`, padded with 0xFF.
+    fn packet(pid: u16, unit_start: bool, payload: &[u8]) -> Vec<u8> {
+        let [high, low] = pid.to_be_bytes();
+        let mut p = vec![
+            0x47,
+            (if unit_start { 0x40 } else { 0 }) | (high & 0x1F),
+            low,
+            0x10,
+        ];
+        p.extend_from_slice(payload);
+        p.resize(PACKET, 0xFF);
+        p
+    }
+
+    /// An audio PES with a PTS and one stereo AAC (ADTS) frame header.
+    fn aac_pes(pts: u64) -> Vec<u8> {
+        let mut pes = vec![0, 0, 1, 0xC0, 0, 0, 0x80, 0x80, 5];
+        pes.extend_from_slice(&[
+            0x21 | ((pts >> 29) as u8 & 0x0E),
+            (pts >> 22) as u8,
+            ((pts >> 14) as u8 & 0xFE) | 1,
+            (pts >> 7) as u8,
+            ((pts << 1) as u8 & 0xFE) | 1,
+        ]);
+        pes.extend_from_slice(&[0xFF, 0xF1, 0x4C, 0x80, 0x20, 0x1F, 0xFC]);
+        pes
+    }
+
+    /// A cable recording: AAC on PID 0x101 and SCTE-35 cues (type 0x86) on PID 0x102, no
+    /// Blu-ray registration, `filler` null packets between the first seconds and the last one.
+    fn cable_recording(filler: usize) -> Vec<u8> {
+        let pat = [
+            0, 0x00, 0xB0, 13, 0, 1, 0xC1, 0, 0, 0, 1, 0xE1, 0x00, 0, 0, 0, 0,
+        ];
+        let pmt = [
+            0, 0x02, 0xB0, 23, 0, 1, 0xC1, 0, 0, 0xE1, 0x01, 0xF0, 0, // header, no descriptor
+            0x0F, 0xE1, 0x01, 0xF0, 0, // AAC
+            0x86, 0xE1, 0x02, 0xF0, 0, // SCTE-35
+            0, 0, 0, 0, // CRC
+        ];
+        let mut ts = Vec::new();
+        ts.extend(packet(0, true, &pat));
+        ts.extend(packet(0x100, true, &pmt));
+        // A few seconds of sound, enough for the probe to stop reading the head.
+        for frame in 0..256 {
+            ts.extend(packet(0x101, true, &aac_pes(frame * 1920)));
+        }
+        for _ in 0..filler {
+            ts.extend(packet(0x1FFF, false, &[]));
+        }
+        ts.extend(packet(0x101, true, &aac_pes(60 * 90_000)));
+        ts
+    }
+
+    struct Counting<R> {
+        inner: R,
+        read: u64,
+    }
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for Counting<R> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    fn probe_counting(ts: Vec<u8>) -> (ProbeResult, u64) {
+        let size = ts.len() as u64;
+        let mut reader = Counting {
+            inner: std::io::Cursor::new(ts),
+            read: 0,
+        };
+        let probe = parse_ts(&mut reader, size).unwrap();
+        (probe, reader.read)
+    }
+
+    #[test]
+    fn scte_35_cues_of_a_cable_recording_are_not_dts_audio() {
+        assert_eq!(codec_of(0x86, &[], false), None);
+        assert_eq!(codec_of(0x86, &[], true), Some((TrackKind::Audio, "dts")));
+        assert_eq!(codec_of(0x87, &[], false), Some((TrackKind::Audio, "eac3")));
+        assert_eq!(codec_of(0x90, &[], false), None);
+
+        // 12 MiB: the head stops at the first AAC frame, then only the 4 MiB tail is read.
+        let (probe, read) = probe_counting(cable_recording(12 * 1024 * 1024 / PACKET));
+        assert_eq!(probe.tracks.len(), 1);
+        assert_eq!(probe.tracks[0].codec, "aac");
+        assert_eq!(probe.duration_seconds, Some(60.0));
+        assert!(read < 5 << 20, "read {read} bytes");
+    }
+
+    #[test]
+    fn the_head_never_reads_past_its_limit() {
+        let ts = vec![0_u8; 3 * PACKET * CHUNK_PACKETS];
+        let mut reader = Counting {
+            inner: std::io::Cursor::new(ts),
+            read: 0,
+        };
+        let layout = Layout {
+            stride: PACKET,
+            prefix: 0,
+        };
+        let limit = (PACKET * CHUNK_PACKETS + 10 * PACKET + 7) as u64;
+        read_packets(&mut reader, layout, 0, limit, |_| true).unwrap();
+        assert_eq!(reader.read, (PACKET * CHUNK_PACKETS + 10 * PACKET) as u64);
+    }
+
+    #[test]
+    fn the_tail_finds_packets_again_after_a_lost_byte() {
+        // A byte lost in the middle: every later packet is one byte off the 188 grid.
+        let mut ts = cable_recording(8 * 1024 * 1024 / PACKET);
+        ts.remove(2 * 1024 * 1024);
+        let (probe, _) = probe_counting(ts);
+        assert_eq!(probe.duration_seconds, Some(60.0));
     }
 }

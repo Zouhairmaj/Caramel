@@ -99,6 +99,16 @@ export function browserPlaysVideoType(mime: string): boolean {
   return document.createElement('video').canPlayType(mime) !== '';
 }
 
+/** `.ts` / `.m2ts` recordings: browsers do not read the container, and the server does not
+ * repackage it yet, whatever the video codec (CAR-104). */
+function isTransportStream(item: MediaItem): boolean {
+  const container = item.specs?.container;
+  return container === 'TS' || container === 'M2TS';
+}
+
+const TRANSPORT_STREAM_REASON =
+  'This file is a TS recording, which the web player cannot play yet. A Jellyfin app (Infuse, Swiftfin…) can play it meanwhile.';
+
 /**
  * Why this item's video cannot play here as it is, or `undefined` when it can (or when we cannot
  * tell, e.g. HEVC, which browsers report unreliably: a decode error then switches to the
@@ -110,6 +120,7 @@ export function unplayableVideoReason(
   item: MediaItem,
   playsVideoType: (mime: string) => boolean = browserPlaysVideoType,
 ): string | undefined {
+  if (isTransportStream(item)) return TRANSPORT_STREAM_REASON;
   const codec = item.specs?.videoCodec;
   if (!codec) return undefined;
   // Only Matroska always goes through the server's HLS remux; other files (MP4, WebM…) play
@@ -305,6 +316,8 @@ export function getPlaybackSource(
   const transcodeUrl = getMediaTranscodeUrl(item);
   const trackQuery = audioTrackQuery(item, options.audioTrackId);
   const withTrack = (url: string) => (trackQuery ? withQueryParam(url, trackQuery) : url);
+  // The server's conversion cannot read a transport stream either: say so instead of trying.
+  if (reason && isTransportStream(item)) return { isHls: false, transcoding: false, message: reason };
   if ((reason || options.forceTranscode) && transcodeUrl) {
     return {
       url: withTrack(needsOpusAudio ? withOpusAudio(transcodeUrl) : transcodeUrl),
