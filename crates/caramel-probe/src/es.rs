@@ -335,16 +335,19 @@ fn hevc_sps(rbsp: &[u8]) -> Option<VideoParams> {
         crop_x = left.checked_add(right)?.checked_mul(unit_x)?;
         crop_y = top.checked_add(bottom)?.checked_mul(unit_y)?;
     }
-    let bit_depth_luma = b.ue()?.checked_add(8)?;
-    let bit_depth_chroma = b.ue()?.checked_add(8)?;
     let mut params = VideoParams {
         width: width.checked_sub(crop_x)?,
         height: height.checked_sub(crop_y)?,
-        transfer: None,
         chroma_format_idc,
-        bit_depth_luma,
-        bit_depth_chroma,
+        ..VideoParams::EIGHT_BIT_420
     };
+    // An SPS cut short from here on keeps its size, as before the bit depths were read.
+    let mut depth = || b.ue().and_then(|minus8| minus8.checked_add(8));
+    let (Some(luma), Some(chroma)) = (depth(), depth()) else {
+        return Some(params);
+    };
+    params.bit_depth_luma = luma;
+    params.bit_depth_chroma = chroma;
     params.transfer = hevc_sps_transfer(&mut b, max_sub_layers_minus1);
     Some(params)
 }

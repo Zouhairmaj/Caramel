@@ -298,3 +298,35 @@ fn the_mpeg2_video_of_a_dvb_recording_is_converted_to_h264() {
     assert_eq!(video["nb_read_frames"], "150");
     assert_eq!(probe(&out, "a:0", "stream=codec_name")["codec_name"], "ac3");
 }
+
+/// A DVB SD recording: MPEG-2 video and MP2 stereo sound, the only audio track (many European
+/// channels broadcast it that way).
+fn dvb_mp2_ts(dir: &Path) -> PathBuf {
+    let out = dir.join("dvb-mp2.ts");
+    let video = format!("testsrc2=size=320x240:rate={FPS}:duration={SECONDS}");
+    let tone = format!("sine=frequency=440:sample_rate=48000:duration={SECONDS}");
+    ffmpeg(
+        &[
+            "-f", "lavfi", "-i", &video, "-f", "lavfi", "-i", &tone, "-c:v", "libx264", "-g", "25",
+            "-c:a", "mp2", "-b:a", "192k", "-ac", "2", "-f", "mpegts",
+        ],
+        &out,
+    );
+    out
+}
+
+#[test]
+fn the_mp2_sound_of_a_dvb_recording_is_converted_to_opus() {
+    let dir = tempdir().unwrap();
+    let ts = dvb_mp2_ts(dir.path());
+    let session = HlsSession::open(&ts).unwrap();
+    let out = served(&session, dir.path(), "mp2.mp4");
+    let audio = probe(&out, "a:0", "stream=codec_name,channels,duration");
+    assert_eq!(audio["codec_name"], "opus", "{audio}");
+    assert_eq!(audio["channels"], 2);
+    // The sound runs the whole recording, not a few pieces of it.
+    let seconds: f64 = audio["duration"].as_str().unwrap().parse().unwrap();
+    assert!((seconds - f64::from(SECONDS)).abs() < 0.3, "{seconds}");
+    assert_eq!(frames(&out, "v:0"), u64::from(SECONDS * FPS));
+    assert_eq!(decode_errors(&out), "");
+}

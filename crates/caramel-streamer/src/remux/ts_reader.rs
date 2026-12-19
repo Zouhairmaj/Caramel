@@ -8,17 +8,22 @@
 //! To read the frames of a time window, the reader looks for a place in the file a little
 //! before it: a few small reads at places guessed from the timestamps already seen (bisection
 //! by interpolation), each remembered for the next windows. It then reads the packets in
-//! order from there. A window's video starts at its first key frame at or after the window's
-//! start and stops at the first key frame at or after its end; its audio is the frames whose
+//! order from there. A window's video starts at its last key frame at or before the window's
+//! start and stops at its last key frame at or before its end; its audio is the frames whose
 //! time falls inside the window. Consecutive windows therefore join exactly, wherever the
-//! reading started.
+//! reading started. A window gives an error rather than frames of another time when no key
+//! frame shows up until well past its end (`KEY_WAIT_NS`) or when the most bytes one window
+//! may read run out before it starts.
 //!
 //! The frames are returned as [`MkvFrame`]s (video turned from Annex B into 4-byte NAL
 //! lengths, ADTS headers removed from AAC) and the tracks as [`MkvTrack`]s, so the fMP4
 //! writer, the audio conversion and the video transcoder work unchanged.
 //!
+//! MPEG audio Layer II (most DVB recordings) is cut into frames here and converted to Opus by
+//! the HLS session, like DTS and TrueHD.
+//!
 //! Not handled yet: timestamps that restart in the middle of the file (a recording across a
-//! programme change), MPEG-1/2 Layer II audio, LPCM, AAC in LATM, subtitles.
+//! programme change), MP3 and Layer I audio, LPCM, AAC in LATM, subtitles.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -54,6 +59,10 @@ const MAX_GUESSES: usize = 24;
 const MAX_WINDOW_BYTES: u64 = 1024 * 1024 * 1024;
 /// After the video of the window is complete, audio is read this much further at most.
 const AUDIO_TAIL_BYTES: u64 = 16 * 1024 * 1024;
+/// The video is read this far past the window's end, at most, while it waits for a key frame:
+/// a recording without one (or with key frames further apart) stops there instead of reading
+/// up to `MAX_WINDOW_BYTES`.
+const KEY_WAIT_NS: u64 = 10_000_000_000;
 /// Most remembered places of a file.
 const MAX_ANCHORS: usize = 4096;
 /// Packets read at a time.
@@ -76,6 +85,8 @@ enum Framing {
     /// A Blu-ray TrueHD stream, whose AC-3 frames are taken and the TrueHD units dropped.
     Ac3InTrueHd,
     Dts,
+    /// MPEG audio Layer II.
+    Mp2,
 }
 
 /// One track of the index.
@@ -353,7 +364,9 @@ impl TsIndex {
                 None => 0,
             };
             let mut fresh = states.clone();
-            if let Some(frames) = self.read_window(reader, from, start_ns, end_ns, &mut fresh)? {
+            if let Some(frames) =
+                self.read_window(reader, from, start_ns, end_ns, &mut fresh, MAX_WINDOW_BYTES)?
+            {
                 return Ok(frames);
             }
             if from == 0 {
@@ -365,8 +378,11 @@ impl TsIndex {
         ))
     }
 
-    /// One attempt of [`Self::read_frames`] from `from`; `None` when the video's first key
-    /// frame is already past the window's start (the reading must start earlier).
+    /// One attempt of [`Self::read_frames`] from `from`, reading at most `max_bytes`; `None`
+    /// when the video's first key frame is already past the window's start (the reading must
+    /// start earlier). An error when no key frame shows up until well past the window's end, or
+    /// when `max_bytes` runs out before the window starts: what was read is then from another
+    /// time, never the window.
     fn read_window<R: Read + Seek>(
         &self,
         reader: &mut R,
@@ -374,6 +390,7 @@ impl TsIndex {
         start_ns: u64,
         end_ns: u64,
         states: &mut HashMap<u16, StreamState>,
+        max_bytes: u64,
     ) -> CaramelResult<Option<Vec<MkvFrame>>> {
         let mut out = Vec::new();
         let mut kept_bytes = 0_u64;
@@ -381,7 +398,8 @@ impl TsIndex {
         let mut offset = from;
         let mut video_done_at: Option<u64> = None;
         let mut failure: Option<CaramelError> = None;
-        read_packets(reader, self.layout, from, MAX_WINDOW_BYTES, |packet| {
+        let mut no_key = false;
+        read_packets(reader, self.layout, from, max_bytes, |packet| {
             let at = offset;
             offset += stride;
             let Some(p) = ts::packet(packet) else {
@@ -400,7 +418,7 @@ impl TsIndex {
                     return false;
                 }
                 if let Some(header) = ts::pes(p.payload) {
-                    state.open_unit(header.pts, header.dts, p.random_access);
+                    state.open_unit(header.pts, p.random_access);
                     if p.pid == self.clock_pid
                         && let Some(ms) = header.dts.or(header.pts).and_then(|t| self.ms_of(t))
                     {
@@ -410,6 +428,20 @@ impl TsIndex {
                 }
             } else {
                 state.push(p.payload);
+            }
+            // Waiting for a key frame ends some time past the window: with one at or before
+            // the start, the window has no picture of its own; with none at all, it has none.
+            if p.pid == self.clock_pid || state.kind == TrackKind::Video {
+                for video in states.values_mut().filter(|s| s.kind == TrackKind::Video) {
+                    if !video.done && video.last_pts_ns > end_ns.saturating_add(KEY_WAIT_NS) {
+                        if video.seen_key || video.started {
+                            video.done = true;
+                        } else {
+                            no_key = true;
+                            return false;
+                        }
+                    }
+                }
             }
             // Stop once every track is past the window.
             if video_done_at.is_none()
@@ -431,6 +463,24 @@ impl TsIndex {
         })?;
         if let Some(err) = failure {
             return Err(err);
+        }
+        if no_key {
+            return Err(CaramelError::Validation(
+                "no key frame in the recording around the requested time".into(),
+            ));
+        }
+        // `max_bytes` ran out before the end of the file: frames still waiting for the window
+        // to start are from before it.
+        let limit_reached = offset.saturating_sub(from).saturating_add(stride) > max_bytes
+            && offset.saturating_add(stride) <= self.file_size;
+        if limit_reached
+            && states
+                .values()
+                .any(|s| s.kind == TrackKind::Video && !s.started && !s.done)
+        {
+            return Err(CaramelError::Validation(
+                "the requested time is too far from where the reading could start".into(),
+            ));
         }
         // The end of the file closes the last unit of each track.
         for state in states.values_mut() {
@@ -482,6 +532,7 @@ impl TsIndex {
             let Some(pts_ns) = self.ns_of(pts) else {
                 return Ok(());
             };
+            state.last_pts_ns = state.last_pts_ns.max(pts_ns);
             let key = unit.random_access || is_key_unit(state.framing, &unit.data);
             if !state.started {
                 if key && pts_ns <= start_ns {
@@ -575,6 +626,8 @@ struct StreamState {
     video: Vec<MkvFrame>,
     /// Where the window's video ends: at its last key frame at or before the window's end.
     cut: Option<usize>,
+    /// Video: the latest time read, in ns from the start of the file.
+    last_pts_ns: u64,
 }
 
 impl StreamState {
@@ -595,6 +648,7 @@ impl StreamState {
             pending: Vec::new(),
             video: Vec::new(),
             cut: None,
+            last_pts_ns: 0,
         }
     }
 
@@ -602,8 +656,7 @@ impl StreamState {
         self.unit.take()
     }
 
-    fn open_unit(&mut self, pts: Option<u64>, dts: Option<u64>, random_access: bool) {
-        let _ = dts;
+    fn open_unit(&mut self, pts: Option<u64>, random_access: bool) {
         self.unit = Some(Unit {
             pts,
             random_access,
@@ -806,6 +859,21 @@ fn track_of(codec: &str, head: &[u8]) -> Option<(Framing, MkvTrack)> {
                 },
             ))
         }
+        "mp2" => {
+            let at = (0..head.len()).find(|&i| mp2_frame(&head[i..]).is_some())?;
+            let frame = mp2_frame(&head[at..])?;
+            Some((
+                Framing::Mp2,
+                MkvTrack {
+                    kind: TrackKind::Audio,
+                    codec: MkvCodec::Mp2,
+                    codec_id: "A_MPEG/L2".into(),
+                    sample_rate: Some(frame.sample_rate),
+                    channels: Some(frame.channels),
+                    ..base
+                },
+            ))
+        }
         "dts" => {
             let at = head.windows(4).position(|w| w == DTS_SYNC)?;
             let header = dts::parse_core_header(&head[at..])?;
@@ -838,6 +906,58 @@ const AC3_KBPS: [u32; 19] = [
     32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
 ];
 const AC3_RATES: [u32; 3] = [48_000, 44_100, 32_000];
+/// MPEG-1 Layer II bit rates in kbit/s by `bitrate_index` (0 = free format, not supported).
+const MP2_KBPS_MPEG1: [u32; 15] = [
+    0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
+];
+/// MPEG-2 / 2.5 (low sampling frequencies) Layer II bit rates in kbit/s.
+const MP2_KBPS_LSF: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+/// MPEG-1 sample rates by `sampling_frequency`; MPEG-2 halves them, MPEG-2.5 quarters them.
+const MPEG1_RATES: [u32; 3] = [44_100, 48_000, 32_000];
+
+/// One MPEG audio Layer II frame header.
+struct Mp2Frame {
+    len: usize,
+    sample_rate: u32,
+    channels: u16,
+}
+
+/// The MPEG audio Layer II frame starting at `buf[0]` (ISO/IEC 11172-3 §2.4.2.3); `None` for
+/// another layer, free format or a reserved field.
+fn mp2_frame(buf: &[u8]) -> Option<Mp2Frame> {
+    let h = buf.get(..4)?;
+    if h[0] != 0xFF || h[1] & 0xE0 != 0xE0 {
+        return None;
+    }
+    let version = (h[1] >> 3) & 0x03; // 3: MPEG-1, 2: MPEG-2, 0: MPEG-2.5, 1: reserved
+    let layer = (h[1] >> 1) & 0x03; // 2: Layer II
+    if version == 1 || layer != 2 {
+        return None;
+    }
+    let bitrate_index = usize::from(h[2] >> 4);
+    let rate_index = usize::from((h[2] >> 2) & 0x03);
+    let kbps = if version == 3 {
+        MP2_KBPS_MPEG1.get(bitrate_index)?
+    } else {
+        MP2_KBPS_LSF.get(bitrate_index)?
+    };
+    let base_rate = MPEG1_RATES.get(rate_index)?;
+    let sample_rate = match version {
+        3 => *base_rate,
+        2 => base_rate / 2,
+        _ => base_rate / 4,
+    };
+    if *kbps == 0 {
+        return None;
+    }
+    let padding = u32::from((h[2] >> 1) & 0x01);
+    let len = usize::try_from(144 * kbps * 1000 / sample_rate + padding).ok()?;
+    Some(Mp2Frame {
+        len,
+        sample_rate,
+        channels: if h[3] >> 6 == 3 { 1 } else { 2 },
+    })
+}
 
 /// An ADTS frame at the start of `data`: header length, frame length.
 fn adts_frame(data: &[u8]) -> Option<(usize, usize)> {
@@ -925,6 +1045,30 @@ fn next_audio_frame(framing: Framing, buf: &[u8]) -> Option<AudioFrame> {
                 header,
                 len,
                 samples: 1024,
+            })
+        }
+        Framing::Mp2 => {
+            if buf.len() < 4 {
+                return Some(AudioFrame::NeedMore);
+            }
+            let Some(at) = (0..buf.len()).find(|&i| mp2_frame(&buf[i..]).is_some()) else {
+                return Some(AudioFrame::Skip(buf.len().saturating_sub(3).max(1)));
+            };
+            if at > 0 {
+                return Some(AudioFrame::Skip(at));
+            }
+            let Some(frame) = mp2_frame(buf) else {
+                return Some(AudioFrame::NeedMore);
+            };
+            if buf.len() < frame.len {
+                return Some(AudioFrame::NeedMore);
+            }
+            // The decoder reads the header itself: it stays in the frame.
+            Some(AudioFrame::Frame {
+                skip: 0,
+                header: 0,
+                len: frame.len,
+                samples: 1152,
             })
         }
         Framing::Ac3 | Framing::Ac3InTrueHd => {
@@ -1320,6 +1464,89 @@ mod tests {
             got.sort_unstable();
             assert_eq!(got, expected, "window {start}..{end}");
         }
+    }
+
+    /// Counts the bytes read through it.
+    struct Counting<R> {
+        inner: R,
+        read: u64,
+    }
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for Counting<R> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn a_recording_without_key_frames_stops_soon_after_the_window() {
+        // One key frame at the very start, none after it (`keyint=infinite`): no window past
+        // the first seconds can begin.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("no-keys.ts");
+        let status = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=25:duration=60",
+            ])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "1M"])
+            .args(["-x264-params", "keyint=infinite:scenecut=0", "-f", "mpegts"])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg must be installed for tests");
+        assert!(status.success());
+        let index = TsIndex::open(&path).unwrap();
+        let tracks: Vec<u64> = index.tracks.iter().map(|t| t.track_number).collect();
+        let mut file = Counting {
+            inner: File::open(&path).unwrap(),
+            read: 0,
+        };
+        let err = index
+            .read_frames(&mut file, 20_000, 24_000, &tracks)
+            .unwrap_err();
+        assert!(err.to_string().contains("no key frame"), "{err}");
+        // Up to about 34 s of a 60 s file, never the rest of it.
+        assert!(
+            file.read < index.file_size * 3 / 4,
+            "{} of {}",
+            file.read,
+            index.file_size
+        );
+    }
+
+    #[test]
+    fn a_window_beyond_the_read_limit_is_an_error_not_earlier_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = recording(dir.path());
+        let index = TsIndex::open(&path).unwrap();
+        let mut states: HashMap<u16, StreamState> = HashMap::new();
+        for (stream, track) in index.streams.iter().zip(&index.tracks) {
+            states.insert(stream.pid, StreamState::new(stream, track));
+        }
+        let mut file = File::open(&path).unwrap();
+        // From the start of the file, 1 MiB at most: far from 30 s at 3 Mbit/s.
+        let err = index
+            .read_window(
+                &mut file,
+                0,
+                30_000_000_000,
+                34_000_000_000,
+                &mut states,
+                1 << 20,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("too far"), "{err}");
     }
 
     #[test]

@@ -1097,3 +1097,147 @@ fn ts_reads_a_bounded_part_of_a_large_file() {
     assert!(reader.read < 6 * 1024 * 1024, "read {} bytes", reader.read);
     assert_matches_ffprobe(&probe, &run_ffprobe(&path), "ts");
 }
+
+/// Chroma format and bit depths that `es::video_params` reads from the first sequence header
+/// of each video stream, against ffprobe's `pix_fmt` (the TS reader of the HLS remux writes
+/// them into the `avcC` / `hvcC` records, CAR-104).
+#[test]
+fn differential_ts_video_chroma_format_and_bit_depths() {
+    let dir = TempDir::new().unwrap();
+    let cases: [(&str, &[&str]); 4] = [
+        ("h264-420-8.ts", &["-c:v", "libx264", "-pix_fmt", "yuv420p"]),
+        (
+            "h264-422-10.ts",
+            &["-c:v", "libx264", "-pix_fmt", "yuv422p10le"],
+        ),
+        (
+            "hevc-420-10.ts",
+            &[
+                "-c:v",
+                "libx265",
+                "-x265-params",
+                "log-level=none",
+                "-pix_fmt",
+                "yuv420p10le",
+            ],
+        ),
+        (
+            "hevc-444-8.ts",
+            &[
+                "-c:v",
+                "libx265",
+                "-x265-params",
+                "log-level=none",
+                "-pix_fmt",
+                "yuv444p",
+            ],
+        ),
+    ];
+    for (name, codec) in cases {
+        let mut args = vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=25:duration=1",
+        ];
+        args.extend_from_slice(codec);
+        let path = write_ts(&dir, name, false, &args);
+
+        let output = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "stream=pix_fmt", "-of", "csv=p=0"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        // ffprobe prints the stream once per program it is in: the first line is enough.
+        let pix_fmt = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let expected = match pix_fmt.as_str() {
+            "yuv420p" => (1, 8),
+            "yuv420p10le" => (1, 10),
+            "yuv422p10le" => (2, 10),
+            "yuv444p" => (3, 8),
+            other => panic!("{name}: unexpected pix_fmt {other}"),
+        };
+
+        let mut file = std::fs::File::open(&path).unwrap();
+        let size = file.metadata().unwrap().len();
+        let program = caramel_probe::ts::read_program(&mut file, size).unwrap();
+        let video = program
+            .tracks
+            .iter()
+            .find(|t| t.track.kind == TrackKind::Video)
+            .unwrap();
+        let params = caramel_probe::es::video_params(&video.track.codec, &video.head)
+            .unwrap_or_else(|| panic!("{name}: no sequence header read"));
+        assert_eq!(
+            (params.chroma_format_idc, params.bit_depth_luma),
+            expected,
+            "{name} ({pix_fmt})"
+        );
+        assert_eq!(params.bit_depth_chroma, params.bit_depth_luma, "{name}");
+        assert_eq!((params.width, params.height), (320, 240), "{name}");
+    }
+}
+
+/// An HEVC SPS cut short after its size (before or inside the bit depths) still gives the
+/// size, as it did before the bit depths were read.
+#[test]
+fn an_hevc_sps_cut_after_its_size_keeps_the_size() {
+    let dir = TempDir::new().unwrap();
+    let args = [
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x240:rate=25:duration=1",
+        "-c:v",
+        "libx265",
+        "-x265-params",
+        "log-level=none",
+        "-pix_fmt",
+        "yuv420p10le",
+    ];
+    let path = write_ts(&dir, "hevc-cut.ts", false, &args);
+    let mut file = std::fs::File::open(&path).unwrap();
+    let size = file.metadata().unwrap().len();
+    let program = caramel_probe::ts::read_program(&mut file, size).unwrap();
+    let head = &program
+        .tracks
+        .iter()
+        .find(|t| t.track.kind == TrackKind::Video)
+        .unwrap()
+        .head;
+    // The start code of the SPS NAL unit (type 33: first byte 0x42).
+    let sps = head
+        .windows(4)
+        .position(|w| w == [0, 0, 1, 0x42])
+        .expect("an SPS in the first bytes");
+    let full = caramel_probe::es::video_params("hevc", &head[sps..]).unwrap();
+    assert_eq!(
+        (full.width, full.height, full.bit_depth_luma),
+        (320, 240, 10)
+    );
+    let mut sized_without_depth = false;
+    let mut sized = false;
+    for len in 7..=64 {
+        let Some(cut) = head.get(sps..sps + len) else {
+            break;
+        };
+        match caramel_probe::es::video_params("hevc", cut) {
+            Some(p) => {
+                assert_eq!((p.width, p.height), (320, 240), "cut at {len}");
+                sized = true;
+                sized_without_depth |= p.bit_depth_luma == 8;
+            }
+            None => assert!(!sized, "a longer cut ({len}) lost the size"),
+        }
+    }
+    assert!(
+        sized_without_depth,
+        "no cut between the size and the bit depths"
+    );
+}

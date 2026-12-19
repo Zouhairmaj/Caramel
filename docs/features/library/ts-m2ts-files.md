@@ -22,7 +22,7 @@ TV recordings and camcorder clips (`.ts`, `.mts`) and Blu-ray streams (`.m2ts`) 
 
 A scan now reads MPEG transport streams like MKV and MP4 files: the film or episode shows up with its video size and HDR, its audio tracks (AAC, MP2/MP3, Dolby Digital, Dolby Digital Plus, DTS, TrueHD, Blu-ray PCM) with their channels and languages, and its subtitle tracks (Blu-ray PGS, DVB). Apps that play TS files themselves, as Infuse and Kodi do, get the file as is.
 
-Browsers do not read TS, so the web player gets the recording repackaged over HLS, like an MKV: the picture is copied, and the sound is copied too or converted to Opus when the browser cannot play it (Dolby Digital in Chrome, DTS, TrueHD). An MPEG-2 recording (most DVB TV channels) is converted to H.264 like a DVD rip. The audio menu switches between the recording's languages.
+Browsers do not read TS, so the web player gets the recording repackaged over HLS, like an MKV: the picture is copied, and the sound is copied too or converted to Opus when the browser cannot play it (Dolby Digital in Chrome, DTS, TrueHD, and the MP2 sound of most DVB channels). An MPEG-2 recording (most DVB TV channels) is converted to H.264 like a DVD rip. The audio menu switches between the recording's languages.
 
 Before this, the scan saw these files but could not read them, and left them out.
 
@@ -38,7 +38,8 @@ For the web player, `crates/caramel-streamer/src/remux/ts_reader.rs` turns the r
 - `crates/caramel-probe/src/es.rs`: H.264, HEVC, MPEG-2 and VC-1 sequence headers; AAC, AC-3, MPEG audio, DTS, TrueHD and Blu-ray PCM frame headers.
 - `crates/caramel-streamer/src/remux/ts_reader.rs`: frames for the HLS remux (placing a time in the file, PES reassembly, audio frame splitting).
 - `crates/caramel-streamer/src/remux/hls.rs`: `SourceIndex::Ts`, the TS source of the HLS sessions.
-- `crates/caramel-server/src/playback.rs` (`is_transport_stream`), `dto.rs`: `hlsUrl` and `transcodeUrl` for TS files, embedded subtitles left out.
+- `crates/caramel-server/src/playback.rs` (`is_transport_stream`, `is_ts_remux_audio_codec`), `dto.rs`: `hlsUrl` and `transcodeUrl` for TS files, embedded subtitles and the sound formats the remux does not read left out.
+- `crates/caramel-streamer/src/remux/audio_transcode.rs`: MP2 decoded by Symphonia, then converted to Opus.
 - `web/src/lib/viewModel.ts` (`isRemuxedContainer`): the web player picks HLS for TS like for MKV.
 - `crates/caramel-server/src/jellyfin/dto.rs`, `jellyfin/video_profile.rs`: container name for the apps.
 
@@ -49,7 +50,8 @@ Not compared yet.
 ## Limits
 
 - Web player: subtitles inside the recording (DVB, Blu-ray PGS, teletext) are not offered; a subtitle file next to it is.
-- Web player: MP2 sound (many DVB channels), Blu-ray LPCM and LATM AAC are not played yet: picking such a track in the audio menu plays another track of the recording, and a recording with no other track plays without sound.
+- Web player: LATM AAC (DVB-T2 HD channels), MP3 and Layer I audio, and Blu-ray LPCM are not played yet (`CAR-379`): those tracks are left out of the audio menu, and a recording whose only sound is one of them plays without sound.
+- A piece fails, rather than showing pictures of another time, when the recording has no key frame from a few seconds before it to 10 s after it, or when the reading would pass 1 GiB before reaching it.
 - Web player: a clock restart in the middle of a recording (a cut between two programs) breaks seeking past it, and a recording whose key frames are further apart than a piece (about 4 s) gives pieces without pictures.
 - The Jellyfin apps still get the file as is, never the HLS remux.
 - Blu-ray stream types (DTS-HD, TrueHD, PGS…) count only in 192-byte `.m2ts` packets or under an `HDMV` registration, as in FFmpeg: elsewhere the same numbers mean other things, such as the SCTE-35 cues of cable recordings.
@@ -62,7 +64,7 @@ Not compared yet.
 
 ## Verified
 
-Automated tests only. Web playback: `crates/caramel-streamer/tests/ts_hls.rs` (an FFmpeg-written recording with B-frames, AAC and Dolby Digital 5.1 comes out with all 300 pictures and its sound; the track picked in the audio menu is served; pieces read out of order are the same bytes as in order; an HEVC `.m2ts` with Dolby Digital Plus; an MPEG-2 recording converted to H.264 with all 150 pictures), unit tests in `ts_reader.rs` (a piece placed by guessing holds exactly the frames of a full read; TrueHD gives its AC-3 core only), `crates/caramel-server/tests/ts_playback_e2e.rs` (a scanned `.ts` through the HTTP API). Scan: `crates/caramel-probe/tests/differential_ffprobe.rs` (FFmpeg-written `.ts` and `.m2ts` compared with ffprobe: H.264, HEVC HDR10, MPEG-2, interlaced 1080 lines, AAC, AC-3 5.1, E-AC-3, MP2, MP3, DTS, TrueHD, languages, length; a file over 30 MB read in under 6 MiB); unit tests in `ts.rs` and `es.rs`. Not tried on ZouNAS or a real app.
+Automated tests only. Web playback: `crates/caramel-streamer/tests/ts_hls.rs` (an FFmpeg-written recording with B-frames, AAC and Dolby Digital 5.1 comes out with all 300 pictures and its sound; the track picked in the audio menu is served; pieces read out of order are the same bytes as in order; an HEVC `.m2ts` with Dolby Digital Plus; an MPEG-2 recording converted to H.264 with all 150 pictures; an MP2-only recording comes out with Opus sound over its whole length), unit tests in `ts_reader.rs` (a piece placed by guessing holds exactly the frames of a full read; TrueHD gives its AC-3 core only; a recording without key frames fails a piece after reading less than three quarters of the file; a piece past the read limit fails instead of giving earlier frames), `crates/caramel-server/tests/ts_playback_e2e.rs` (a scanned `.ts` through the HTTP API). Scan: `crates/caramel-probe/tests/differential_ffprobe.rs` (FFmpeg-written `.ts` and `.m2ts` compared with ffprobe: H.264, HEVC HDR10, MPEG-2, interlaced 1080 lines, AAC, AC-3 5.1, E-AC-3, MP2, MP3, DTS, TrueHD, languages, length; a file over 30 MB read in under 6 MiB; chroma format and bit depths of H.264 4:2:0 8-bit and 4:2:2 10-bit, HEVC 4:2:0 10-bit and 4:4:4 8-bit against ffprobe's `pix_fmt`; an HEVC header cut after its size keeps the size); unit tests in `ts.rs` and `es.rs`. Not tried on ZouNAS or a real app.
 
 ## Links
 

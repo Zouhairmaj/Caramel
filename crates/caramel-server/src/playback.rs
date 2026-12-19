@@ -143,6 +143,17 @@ pub fn is_transport_stream(file: &MediaFile) -> bool {
     )
 }
 
+/// Returns `true` for a sound format the HLS remux reads from a TS recording (copied, or
+/// converted to Opus): AAC in ADTS, Dolby Digital (Plus), DTS, the AC-3 core of a Blu-ray
+/// TrueHD track, MPEG audio Layer II. LATM AAC, MP3, Blu-ray LPCM are not read yet.
+#[must_use]
+pub fn is_ts_remux_audio_codec(codec: &str) -> bool {
+    matches!(
+        codec.trim().to_ascii_lowercase().as_str(),
+        "aac" | "ac3" | "eac3" | "dts" | "truehd" | "mp2"
+    )
+}
+
 /// Returns `true` for an MP4-family file (`.mp4`, `.m4v`, `.mov`).
 #[must_use]
 pub fn is_mp4_container(file: &MediaFile) -> bool {

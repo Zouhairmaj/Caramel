@@ -508,6 +508,19 @@ pub fn build_media_summary_with_options(
             .collect(),
         None => tracks.iter().collect(),
     };
+    // The TS reader of the HLS remux plays some sound formats only: the others are not
+    // offered, so that picking one never plays another track instead (CAR-104).
+    let tracks: Vec<&MediaTrack> = if primary_file.is_some_and(crate::playback::is_transport_stream)
+    {
+        tracks
+            .into_iter()
+            .filter(|t| {
+                t.kind != TrackKind::Audio || crate::playback::is_ts_remux_audio_codec(&t.codec)
+            })
+            .collect()
+    } else {
+        tracks
+    };
     // Describe the video track the player gets (the HLS remuxer's pick for a Matroska file):
     // the default remuxable track, else the first remuxable one, else the first video track.
     let video_tracks_iter = || {
@@ -1173,6 +1186,27 @@ mod tests {
             .map(|t| t.format.as_str())
             .collect();
         assert_eq!(formats, ["SUBRIP"], "the subtitle routes read MKV only");
+    }
+
+    #[test]
+    fn a_ts_recording_offers_only_the_sound_the_remux_plays() {
+        let item = item();
+        let ts = file(&item, "/m/news.ts");
+        let tracks = vec![
+            track(&ts, TrackKind::Video, "mpeg2video", true),
+            track(&ts, TrackKind::Audio, "mp2", true),
+            track(&ts, TrackKind::Audio, "aac_latm", false),
+            track(&ts, TrackKind::Audio, "pcm_bluray", false),
+            track(&ts, TrackKind::Audio, "ac3", false),
+        ];
+        let summary = build_media_summary(&item, &[ts], &tracks, &[], Vec::new(), None);
+        let offered: Vec<&str> = summary
+            .audio_tracks
+            .iter()
+            .filter(|t| !t.night_mode)
+            .map(|t| t.title.as_str())
+            .collect();
+        assert_eq!(offered, ["mp2", "ac3"]);
     }
 
     #[test]
