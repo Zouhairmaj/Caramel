@@ -16,7 +16,7 @@ platforms: [server]
 
 ## In one line
 
-Reads tracks, codecs, HDR, Dolby Vision, Atmos and chapters from MKV, MP4 and MPEG-TS / M2TS files in pure Rust, without ffprobe.
+Reads tracks, codecs, HDR, Dolby Vision and Atmos from MKV, MP4 and MPEG-TS / M2TS files, and chapters from MKV and MP4, in pure Rust, without ffprobe.
 
 ## What it does
 

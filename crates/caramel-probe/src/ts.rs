@@ -267,6 +267,10 @@ impl Walk {
             return;
         }
         let end = section.len() - 4; // CRC
+        if !pmt_lengths_fit(section, end) {
+            // A damaged table: wait for the next copy (it repeats every fraction of a second).
+            return;
+        }
         let program_info = usize::from(section[10] & 0x0F) << 8 | usize::from(section[11]);
         let mut at = 12 + program_info;
         self.program_descriptors = section.get(12..at).unwrap_or_default().to_vec();
@@ -317,6 +321,25 @@ impl Walk {
                 .filter(|s| s.keep > 0)
                 .all(|s| s.first_pts.is_some() && s.full())
     }
+}
+
+/// Every descriptor length of a Program Map section ends inside the section, before its CRC.
+fn pmt_lengths_fit(section: &[u8], end: usize) -> bool {
+    let program_info = usize::from(section[10] & 0x0F) << 8 | usize::from(section[11]);
+    let mut at = 12 + program_info;
+    if at > end {
+        return false;
+    }
+    while at < end {
+        let Some(info) = section.get(at + 3..at + 5) else {
+            return false;
+        };
+        at += 5 + (usize::from(info[0] & 0x0F) << 8 | usize::from(info[1]));
+        if at > end {
+            return false;
+        }
+    }
+    true
 }
 
 /// PID of the first program's Map Table in a Program Association section.
@@ -429,6 +452,19 @@ fn language_of(raw: &[u8]) -> Option<String> {
         .and_then(normalize_language)
 }
 
+/// Fills `buf` as far as the reader goes: a reader may return fewer bytes than asked.
+pub(crate) fn read_full<R: Read>(reader: &mut R, buf: &mut [u8]) -> CaramelResult<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = reader.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
+
 /// Reads packets from `start` until `limit` bytes are read, the end of the file, or `stop`.
 fn read_packets<R: Read + Seek>(
     reader: &mut R,
@@ -477,14 +513,7 @@ fn read_packets<R: Read + Seek>(
 fn resync<R: Read + Seek>(reader: &mut R, layout: Layout, start: u64) -> CaramelResult<u64> {
     reader.seek(SeekFrom::Start(start))?;
     let mut buf = vec![0_u8; 4 * layout.stride];
-    let mut filled = 0;
-    while filled < buf.len() {
-        let n = reader.read(&mut buf[filled..])?;
-        if n == 0 {
-            break;
-        }
-        filled += n;
-    }
+    let filled = read_full(reader, &mut buf)?;
     let buf = &buf[..filled];
     let shift = (0..layout.stride)
         .find(|&at| (0..3).all(|i| buf.get(at + layout.prefix + i * layout.stride) == Some(&0x47)))
@@ -499,7 +528,7 @@ pub(crate) fn parse_ts<R: Read + Seek>(
 ) -> CaramelResult<ProbeResult> {
     let mut head = [0_u8; 3 * 192 + 4];
     reader.seek(SeekFrom::Start(0))?;
-    let got = reader.read(&mut head)?;
+    let got = read_full(reader, &mut head)?;
     let layout = layout_of(&head[..got])
         .ok_or_else(|| CaramelError::Validation("not an MPEG transport stream".into()))?;
     let container = layout.container();
@@ -531,7 +560,17 @@ pub(crate) fn parse_ts<R: Read + Seek>(
             && let Some(&index) = walk.by_pid.get(&pid)
             && let Some((Some(pts), _)) = pes_header(payload)
         {
-            walk.streams[index].last_pts = Some(pts);
+            let stream = &mut walk.streams[index];
+            // Reordered video sends a later picture before an earlier one: keep the latest.
+            let later = match (stream.first_pts, stream.last_pts) {
+                (Some(first), Some(last)) => {
+                    pts.wrapping_sub(first) & PTS_MASK > last.wrapping_sub(first) & PTS_MASK
+                }
+                _ => true,
+            };
+            if later {
+                stream.last_pts = Some(pts);
+            }
         }
         true
     })?;
@@ -594,7 +633,14 @@ pub(crate) fn parse_ts<R: Read + Seek>(
 
 /// From the earliest first timestamp to the latest last one, over all streams.
 fn duration_of(streams: &[Stream]) -> Option<f64> {
-    let start = streams.iter().filter_map(|s| s.first_pts).min()?;
+    // The earliest start is the one every other start follows: on a clock that wrapped past
+    // 2^33 between two tracks, the smallest number is not the earliest.
+    let firsts: Vec<u64> = streams.iter().filter_map(|s| s.first_pts).collect();
+    let start = firsts.iter().copied().find(|&candidate| {
+        firsts
+            .iter()
+            .all(|&other| other.wrapping_sub(candidate) & PTS_MASK < 1 << 32)
+    })?;
     let span = streams
         .iter()
         .filter_map(|s| s.last_pts)
@@ -862,6 +908,70 @@ mod tests {
         let mut ts = cable_recording(8 * 1024 * 1024 / PACKET);
         ts.remove(2 * 1024 * 1024);
         let (probe, _) = probe_counting(ts);
+        assert_eq!(probe.duration_seconds, Some(60.0));
+    }
+
+    fn stream_with(first: Option<u64>, last: Option<u64>) -> Stream {
+        Stream {
+            stream_type: 0x0F,
+            descriptors: Vec::new(),
+            first_pts: first,
+            last_pts: last,
+            data: Vec::new(),
+            collecting: false,
+            keep: 0,
+            next_check: FIRST_CHECK,
+            ready: false,
+        }
+    }
+
+    #[test]
+    fn duration_across_a_clock_wrap_between_tracks() {
+        // Video starts one second before the 33-bit wrap, audio right after it; the last
+        // timestamp is one second after the wrap: two seconds in all.
+        let streams = [
+            stream_with(Some(PTS_MASK + 1 - 90_000), None),
+            stream_with(Some(0), Some(90_000)),
+        ];
+        assert_eq!(duration_of(&streams), Some(2.0));
+    }
+
+    #[test]
+    fn a_damaged_program_map_waits_for_the_next_copy() {
+        let mut walk = Walk::default();
+        // Program info length 0x0FF runs past the section.
+        let bad = [
+            0x02, 0xB0, 18, 0, 1, 0xC1, 0, 0, 0xE1, 0x01, 0xF0, 0xFF, 0x0F, 0xE1, 0x01, 0xF0, 0, 0,
+            0, 0, 0,
+        ];
+        walk.read_pmt(&bad);
+        assert!(!walk.pmt_done);
+        let good = [
+            0x02, 0xB0, 18, 0, 1, 0xC1, 0, 0, 0xE1, 0x01, 0xF0, 0, 0x0F, 0xE1, 0x01, 0xF0, 0, 0, 0,
+            0, 0,
+        ];
+        walk.read_pmt(&good);
+        assert!(walk.pmt_done);
+        assert_eq!(walk.streams.len(), 1);
+    }
+
+    #[test]
+    fn a_reader_that_returns_little_at_a_time_is_still_recognized() {
+        struct Trickle(std::io::Cursor<Vec<u8>>);
+        impl Read for Trickle {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(100);
+                self.0.read(&mut buf[..n])
+            }
+        }
+        impl Seek for Trickle {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+        let mut reader = Trickle(std::io::Cursor::new(cable_recording(1000)));
+        let probe = crate::probe_reader(&mut reader).unwrap();
+        assert_eq!(probe.container, "ts");
         assert_eq!(probe.duration_seconds, Some(60.0));
     }
 }

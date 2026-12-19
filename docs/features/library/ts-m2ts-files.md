@@ -46,6 +46,8 @@ Not compared yet.
 - Only the first program of a multi-program recording is read.
 - Blu-ray `.m2ts` files rarely carry track languages (they are in the disc's playlists).
 - The channels of a DTS-HD track are those of its DTS core; a 3D Blu-ray's second view is left out.
+- No chapters. The length comes from the first and last timestamps: a clock restart in the middle of a recording, or a recording longer than about 13 hours, gives a wrong or missing length.
+- A PES header split over two packets is skipped, which can lose a timestamp at the very start or end.
 
 ## Verified
 

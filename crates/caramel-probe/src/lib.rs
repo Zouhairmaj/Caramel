@@ -186,7 +186,7 @@ fn probe_reader_with_size<R: Read + Seek>(
     // MPEG-TS: sync byte 0x47 every 188 bytes, or every 192 after a 4-byte timestamp.
     if magic[0] == 0x47 || magic[4] == 0x47 {
         let mut head = [0_u8; 3 * 192 + 4];
-        let got = reader.read(&mut head)?;
+        let got = ts::read_full(reader, &mut head)?;
         reader.seek(SeekFrom::Start(0))?;
         if ts::detect(&head[..got]).is_some() {
             return ts::parse_ts(reader, size_bytes);
