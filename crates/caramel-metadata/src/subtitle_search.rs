@@ -109,6 +109,19 @@ pub struct SubtitleCandidate {
     pub hash_match: bool,
 }
 
+/// Orders candidates as a person would pick: timed for this exact file first, then the
+/// most downloaded; keeps the first [`MAX_CANDIDATES`].
+#[must_use]
+pub fn best_candidates(mut candidates: Vec<SubtitleCandidate>) -> Vec<SubtitleCandidate> {
+    candidates.sort_by(|a, b| {
+        b.hash_match
+            .cmp(&a.hash_match)
+            .then(b.downloads.cmp(&a.downloads))
+    });
+    candidates.truncate(MAX_CANDIDATES);
+    candidates
+}
+
 /// A downloaded subtitle file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadedSubtitle {
@@ -119,12 +132,76 @@ pub struct DownloadedSubtitle {
     pub remaining: Option<i64>,
 }
 
-fn http_client(what: &str) -> CaramelResult<reqwest::Client> {
+/// Where a client may go: HTTPS on the service's own domains, plus the exact origins it was
+/// configured with (its API and download addresses, which tests point at 127.0.0.1).
+#[derive(Debug, Clone)]
+struct HostPolicy {
+    origins: Vec<reqwest::Url>,
+    /// `example.com` allows `example.com` and every `*.example.com`, over HTTPS only.
+    domains: &'static [&'static str],
+}
+
+impl HostPolicy {
+    fn new(bases: &[&str], domains: &'static [&'static str]) -> Self {
+        Self {
+            origins: bases
+                .iter()
+                .filter_map(|base| reqwest::Url::parse(base).ok())
+                .collect(),
+            domains,
+        }
+    }
+
+    fn allows(&self, url: &reqwest::Url) -> bool {
+        if self
+            .origins
+            .iter()
+            .any(|origin| origin.origin() == url.origin())
+        {
+            return true;
+        }
+        url.scheme() == "https"
+            && url.port().is_none()
+            && url.host_str().is_some_and(|host| {
+                self.domains.iter().any(|domain| {
+                    host == *domain
+                        || host
+                            .strip_suffix(domain)
+                            .is_some_and(|rest| rest.ends_with('.'))
+                })
+            })
+    }
+}
+
+/// OpenSubtitles serves its API and its files from its own domains.
+const OPENSUBTITLES_DOMAINS: &[&str] = &["opensubtitles.com", "opensubtitles.org"];
+/// SubDL serves its API and its `.zip` files from `subdl.com`.
+const SUBDL_DOMAINS: &[&str] = &["subdl.com"];
+
+/// A client that follows a redirect only to an address `policy` allows (OpenSubtitles
+/// redirects queries whose parameters are not in its order), at most 5 times.
+fn http_client(what: &str, policy: &HostPolicy) -> CaramelResult<reqwest::Client> {
+    let policy = policy.clone();
+    let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error("too many redirects")
+        } else if policy.allows(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("redirect to an address outside the service")
+        }
+    });
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent(user_agent())
+        .redirect(redirects)
         .build()
         .map_err(|err| CaramelError::Internal(format!("failed to build {what} HTTP client: {err}")))
+}
+
+/// A request error without its URL, which can hold a key (SubDL takes it in the query).
+fn request_error(what: &str, err: reqwest::Error) -> CaramelError {
+    CaramelError::Internal(format!("{what} request failed: {}", err.without_url()))
 }
 
 /// Reads a whole answer, refusing one larger than `limit`.
@@ -141,11 +218,9 @@ async fn read_limited(
         return Err(too_large());
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| CaramelError::Internal(format!("{what} read failed: {err}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        CaramelError::Internal(format!("{what} read failed: {}", err.without_url()))
+    })? {
         if body.len() + chunk.len() > limit {
             return Err(too_large());
         }
@@ -222,20 +297,21 @@ struct OsDownload {
     remaining: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
-struct OsLogin {
-    token: String,
-}
-
 /// Client for OpenSubtitles.com.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenSubtitlesClient {
     http: reqwest::Client,
     base_url: String,
     api_key: String,
-    /// Session token of the owner's own account, when one is set: 10 downloads a day
-    /// instead of 5.
-    token: Option<String>,
+    policy: HostPolicy,
+}
+
+impl std::fmt::Debug for OpenSubtitlesClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenSubtitlesClient")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OpenSubtitlesClient {
@@ -244,35 +320,13 @@ impl OpenSubtitlesClient {
     /// # Errors
     /// Returns [`CaramelError::Internal`] if the HTTP client cannot be built.
     pub fn new(base_url: &str, api_key: &str) -> CaramelResult<Self> {
+        let policy = HostPolicy::new(&[base_url], OPENSUBTITLES_DOMAINS);
         Ok(Self {
-            http: http_client("OpenSubtitles")?,
+            http: http_client("OpenSubtitles", &policy)?,
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key: api_key.to_owned(),
-            token: None,
+            policy,
         })
-    }
-
-    /// Signs in with the owner's OpenSubtitles account; later downloads count against it.
-    ///
-    /// # Errors
-    /// Returns [`CaramelError::Internal`] when the service refuses the account.
-    pub async fn login(&mut self, username: &str, password: &str) -> CaramelResult<()> {
-        let response = self
-            .http
-            .post(format!("{}/login", self.base_url))
-            .header("Api-Key", &self.api_key)
-            .json(&serde_json::json!({ "username": username, "password": password }))
-            .send()
-            .await
-            .map_err(|err| {
-                CaramelError::Internal(format!("OpenSubtitles request failed: {err}"))
-            })?;
-        let body = checked_body(response, MAX_ANSWER_BYTES, "OpenSubtitles").await?;
-        let login: OsLogin = serde_json::from_slice(&body).map_err(|err| {
-            CaramelError::Internal(format!("OpenSubtitles sign-in answer is not valid: {err}"))
-        })?;
-        self.token = Some(login.token);
-        Ok(())
     }
 
     /// Lists the subtitles offered for `query`, files matching the hash first.
@@ -323,14 +377,12 @@ impl OpenSubtitlesClient {
             .query(&params)
             .send()
             .await
-            .map_err(|err| {
-                CaramelError::Internal(format!("OpenSubtitles request failed: {err}"))
-            })?;
+            .map_err(|err| request_error("OpenSubtitles", err))?;
         let body = checked_body(response, MAX_ANSWER_BYTES, "OpenSubtitles").await?;
         let search: OsSearch = serde_json::from_slice(&body).map_err(|err| {
             CaramelError::Internal(format!("OpenSubtitles answer is not valid JSON: {err}"))
         })?;
-        let mut out: Vec<SubtitleCandidate> = search
+        let out: Vec<SubtitleCandidate> = search
             .data
             .into_iter()
             .filter_map(|subtitle| {
@@ -347,14 +399,8 @@ impl OpenSubtitlesClient {
                     hash_match: attributes.moviehash_match,
                 })
             })
-            .take(MAX_CANDIDATES)
             .collect();
-        out.sort_by(|a, b| {
-            b.hash_match
-                .cmp(&a.hash_match)
-                .then(b.downloads.cmp(&a.downloads))
-        });
-        Ok(out)
+        Ok(best_candidates(out))
     }
 
     /// Downloads the file `download_id` names (from [`Self::search`]).
@@ -366,34 +412,32 @@ impl OpenSubtitlesClient {
         let file_id: u64 = download_id
             .parse()
             .map_err(|_| CaramelError::Validation("invalid OpenSubtitles file id".into()))?;
-        let mut request = self
+        let response = self
             .http
             .post(format!("{}/download", self.base_url))
             .header("Api-Key", &self.api_key)
-            .json(&serde_json::json!({ "file_id": file_id }));
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
-        }
-        let response = request.send().await.map_err(|err| {
-            CaramelError::Internal(format!("OpenSubtitles request failed: {err}"))
-        })?;
+            .json(&serde_json::json!({ "file_id": file_id }))
+            .send()
+            .await
+            .map_err(|err| request_error("OpenSubtitles", err))?;
         let body = checked_body(response, MAX_ANSWER_BYTES, "OpenSubtitles").await?;
         let download: OsDownload = serde_json::from_slice(&body).map_err(|err| {
             CaramelError::Internal(format!("OpenSubtitles download answer is not valid: {err}"))
         })?;
         let link = reqwest::Url::parse(&download.link)
             .map_err(|_| CaramelError::Internal("OpenSubtitles gave an invalid link".into()))?;
-        // HTTPS only, except a link back to the API's own host (a test server on 127.0.0.1).
-        let same_host =
-            reqwest::Url::parse(&self.base_url).is_ok_and(|base| base.origin() == link.origin());
-        if link.scheme() != "https" && !same_host {
+        // HTTPS on OpenSubtitles' own domains only (or back to the configured API address).
+        if !self.policy.allows(&link) {
             return Err(CaramelError::Internal(
-                "OpenSubtitles gave a link that is not HTTPS".into(),
+                "OpenSubtitles gave a link outside its own HTTPS addresses".into(),
             ));
         }
-        let response = self.http.get(link).send().await.map_err(|err| {
-            CaramelError::Internal(format!("OpenSubtitles download failed: {err}"))
-        })?;
+        let response = self
+            .http
+            .get(link)
+            .send()
+            .await
+            .map_err(|err| request_error("OpenSubtitles", err))?;
         let bytes = checked_body(response, MAX_SUBTITLE_BYTES, "OpenSubtitles").await?;
         Ok(DownloadedSubtitle {
             file_name: download.file_name.unwrap_or_else(|| "subtitle.srt".into()),
@@ -423,16 +467,36 @@ struct SubDlSubtitle {
     language: Option<String>,
     #[serde(default)]
     hi: bool,
+    /// A `.zip` for the whole season, not this episode.
+    #[serde(default)]
+    full_season: bool,
     url: String,
 }
 
+/// SubDL writes languages as `FR`, `EN` or `BR_PT`; Caramel as `fr`, `en`, `pt-br`.
+fn subdl_language(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.split_once('_') {
+        Some((region, language)) => format!("{language}-{region}"),
+        None => lower,
+    }
+}
+
 /// Client for SubDL.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SubDlClient {
     http: reqwest::Client,
     base_url: String,
     download_base_url: String,
     api_key: String,
+}
+
+impl std::fmt::Debug for SubDlClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubDlClient")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SubDlClient {
@@ -442,8 +506,9 @@ impl SubDlClient {
     /// # Errors
     /// Returns [`CaramelError::Internal`] if the HTTP client cannot be built.
     pub fn new(base_url: &str, download_base_url: &str, api_key: &str) -> CaramelResult<Self> {
+        let policy = HostPolicy::new(&[base_url, download_base_url], SUBDL_DOMAINS);
         Ok(Self {
-            http: http_client("SubDL")?,
+            http: http_client("SubDL", &policy)?,
             base_url: base_url.trim_end_matches('/').to_owned(),
             download_base_url: download_base_url.trim_end_matches('/').to_owned(),
             api_key: api_key.to_owned(),
@@ -486,10 +551,7 @@ impl SubDlClient {
             .query(&params)
             .send()
             .await
-            .map_err(|err| {
-                // The request error names the URL, which holds the key: keep it out.
-                CaramelError::Internal(format!("SubDL request failed: {}", err.without_url()))
-            })?;
+            .map_err(|err| request_error("SubDL", err))?;
         let body = checked_body(response, MAX_ANSWER_BYTES, "SubDL").await?;
         let search: SubDlSearch = serde_json::from_slice(&body).map_err(|err| {
             CaramelError::Internal(format!("SubDL answer is not valid JSON: {err}"))
@@ -502,15 +564,18 @@ impl SubDlClient {
             }
             return Err(CaramelError::Internal(format!("SubDL refused: {error}")));
         }
+        let episode = matches!(query.target, SubtitleTarget::Episode { .. });
         Ok(search
             .subtitles
             .into_iter()
             .filter(|subtitle| is_subdl_download_path(&subtitle.url))
+            // A season pack holds every episode: its first file is rarely this one.
+            .filter(|subtitle| !(episode && subtitle.full_season))
             .filter_map(|subtitle| {
                 Some(SubtitleCandidate {
                     provider: SubtitleProvider::SubDl,
                     download_id: subtitle.url,
-                    language: subtitle.language?.to_ascii_lowercase(),
+                    language: subdl_language(&subtitle.language?),
                     release: subtitle.release_name.unwrap_or_default(),
                     hearing_impaired: subtitle.hi,
                     downloads: None,
@@ -536,7 +601,7 @@ impl SubDlClient {
             .get(format!("{}{download_id}", self.download_base_url))
             .send()
             .await
-            .map_err(|err| CaramelError::Internal(format!("SubDL download failed: {err}")))?;
+            .map_err(|err| request_error("SubDL", err))?;
         let zip = checked_body(response, MAX_SUBTITLE_BYTES, "SubDL").await?;
         let (file_name, bytes) = subtitle_from_zip(&zip, MAX_SUBTITLE_BYTES).ok_or_else(|| {
             CaramelError::Internal("SubDL file holds no subtitle file Caramel reads".into())
@@ -563,8 +628,11 @@ fn is_subdl_download_path(path: &str) -> bool {
 
 // --- .zip ---------------------------------------------------------------------------------
 
-/// Subtitle extensions taken from a `.zip`, best first.
-const ZIP_SUBTITLE_EXTENSIONS: [&str; 4] = ["srt", "ass", "ssa", "vtt"];
+/// Subtitle extensions taken from a `.zip`, best first: the formats every Caramel player
+/// reads from a file next to the video.
+const ZIP_SUBTITLE_EXTENSIONS: [&str; 2] = ["srt", "vtt"];
+/// Most central directory entries read from one `.zip`.
+const MAX_ZIP_ENTRIES: usize = 256;
 
 fn le16(data: &[u8], at: usize) -> Option<usize> {
     let bytes = data.get(at..at.checked_add(2)?)?;
@@ -576,72 +644,116 @@ fn le32(data: &[u8], at: usize) -> Option<usize> {
     usize::try_from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).ok()
 }
 
-/// Takes the first subtitle file (by [`ZIP_SUBTITLE_EXTENSIONS`] order) out of a `.zip`,
-/// stored or deflated, at most `limit` bytes once unpacked. Returns its base name and bytes.
+/// One file listed in a `.zip`'s central directory.
+struct ZipEntry {
+    /// Position of its extension in [`ZIP_SUBTITLE_EXTENSIONS`].
+    rank: usize,
+    /// File name without its folders.
+    name: String,
+    method: usize,
+    compressed: usize,
+    size: usize,
+    local_header: usize,
+}
+
+/// Reads one central directory entry at `at`; returns it (when it is a subtitle file Caramel
+/// takes) and where the next entry starts.
+fn read_zip_entry(zip: &[u8], at: usize, limit: usize) -> Option<(Option<ZipEntry>, usize)> {
+    if zip.get(at..at.checked_add(4)?)? != [0x50, 0x4b, 0x01, 0x02] {
+        return None;
+    }
+    let flags = le16(zip, at.checked_add(8)?)?;
+    let method = le16(zip, at.checked_add(10)?)?;
+    let compressed = le32(zip, at.checked_add(20)?)?;
+    let size = le32(zip, at.checked_add(24)?)?;
+    let name_len = le16(zip, at.checked_add(28)?)?;
+    let extra_len = le16(zip, at.checked_add(30)?)?;
+    let comment_len = le16(zip, at.checked_add(32)?)?;
+    let local_header = le32(zip, at.checked_add(42)?)?;
+    let name_at = at.checked_add(46)?;
+    let name = zip.get(name_at..name_at.checked_add(name_len)?)?;
+    let next = name_at
+        .checked_add(name_len)?
+        .checked_add(extra_len)?
+        .checked_add(comment_len)?;
+    // Encrypted entries cannot be read; larger ones are refused before any unpacking.
+    if flags & 1 != 0 || size > limit {
+        return Some((None, next));
+    }
+    let name = String::from_utf8_lossy(name);
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let entry = base
+        .rsplit_once('.')
+        .and_then(|(_, ext)| {
+            ZIP_SUBTITLE_EXTENSIONS
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(ext))
+        })
+        .map(|rank| ZipEntry {
+            rank,
+            name: base,
+            method,
+            compressed,
+            size,
+            local_header,
+        });
+    Some((entry, next))
+}
+
+/// Unpacks `entry`, refusing more bytes than it declared.
+fn unpack_zip_entry(zip: &[u8], entry: &ZipEntry) -> Option<Vec<u8>> {
+    let local = entry.local_header;
+    if zip.get(local..local.checked_add(4)?)? != [0x50, 0x4b, 0x03, 0x04] {
+        return None;
+    }
+    let data_at = local
+        .checked_add(30)?
+        .checked_add(le16(zip, local.checked_add(26)?)?)?
+        .checked_add(le16(zip, local.checked_add(28)?)?)?;
+    let data = zip.get(data_at..data_at.checked_add(entry.compressed)?)?;
+    let bytes = match entry.method {
+        0 => data.to_vec(),
+        8 => {
+            let mut out = Vec::with_capacity(entry.size);
+            flate2::read::DeflateDecoder::new(data)
+                .take(u64::try_from(entry.size).ok()?.checked_add(1)?)
+                .read_to_end(&mut out)
+                .ok()?;
+            out
+        }
+        _ => return None,
+    };
+    (bytes.len() == entry.size).then_some(bytes)
+}
+
+/// Takes the best subtitle file (by [`ZIP_SUBTITLE_EXTENSIONS`] order, then first listed) out
+/// of a `.zip`, stored or deflated, at most `limit` bytes once unpacked. Returns its base name
+/// and bytes. Only that one file is unpacked.
 fn subtitle_from_zip(zip: &[u8], limit: usize) -> Option<(String, Vec<u8>)> {
     // End of central directory: 22 bytes plus a comment of up to 64 KiB, at the very end.
-    let search_from = zip.len().saturating_sub(22 + 0xffff);
-    let eocd = (search_from..=zip.len().checked_sub(22)?)
+    let last = zip.len().checked_sub(22)?;
+    let eocd = (last.saturating_sub(0xffff)..=last)
         .rev()
         .find(|&at| zip.get(at..at + 4) == Some(&[0x50, 0x4b, 0x05, 0x06]))?;
     let count = le16(zip, eocd + 10)?;
     let mut at = le32(zip, eocd + 16)?;
-    let mut entries = Vec::new();
-    for _ in 0..count.min(256) {
-        if zip.get(at..at.checked_add(4)?)? != [0x50, 0x4b, 0x01, 0x02] {
-            return None;
+    let mut best: Option<ZipEntry> = None;
+    for _ in 0..count.min(MAX_ZIP_ENTRIES) {
+        let (entry, next) = read_zip_entry(zip, at, limit)?;
+        at = next;
+        if let Some(entry) = entry
+            && best.as_ref().is_none_or(|best| entry.rank < best.rank)
+        {
+            best = Some(entry);
         }
-        let flags = le16(zip, at + 8)?;
-        let method = le16(zip, at + 10)?;
-        let compressed = le32(zip, at + 20)?;
-        let size = le32(zip, at + 24)?;
-        let name_len = le16(zip, at + 28)?;
-        let extra_len = le16(zip, at + 30)?;
-        let comment_len = le16(zip, at + 32)?;
-        let local = le32(zip, at + 42)?;
-        let name = String::from_utf8_lossy(zip.get(at + 46..at + 46 + name_len)?).into_owned();
-        at = at + 46 + name_len + extra_len + comment_len;
-        // Encrypted entries cannot be read.
-        if flags & 1 != 0 || size > limit {
-            continue;
-        }
-        let base = name
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        let Some(rank) = base.rsplit_once('.').and_then(|(_, ext)| {
-            ZIP_SUBTITLE_EXTENSIONS
-                .iter()
-                .position(|known| known.eq_ignore_ascii_case(ext))
-        }) else {
-            continue;
-        };
-        entries.push((rank, base, method, compressed, size, local));
     }
-    entries.sort_by_key(|entry| entry.0);
-    entries
-        .into_iter()
-        .find_map(|(_, base, method, compressed, size, local)| {
-            if zip.get(local..local.checked_add(4)?)? != [0x50, 0x4b, 0x03, 0x04] {
-                return None;
-            }
-            let data_at = local + 30 + le16(zip, local + 26)? + le16(zip, local + 28)?;
-            let data = zip.get(data_at..data_at.checked_add(compressed)?)?;
-            let bytes = match method {
-                0 => data.to_vec(),
-                8 => {
-                    let mut out = Vec::with_capacity(size.min(limit));
-                    flate2::read::DeflateDecoder::new(data)
-                        .take(u64::try_from(limit).ok()? + 1)
-                        .read_to_end(&mut out)
-                        .ok()?;
-                    out
-                }
-                _ => return None,
-            };
-            (bytes.len() <= limit).then_some((base, bytes))
-        })
+    let best = best?;
+    let bytes = unpack_zip_entry(zip, &best)?;
+    Some((best.name, bytes))
 }
 
 #[cfg(test)]
@@ -875,7 +987,50 @@ mod tests {
         .await;
         let client = OpenSubtitlesClient::new(&format!("{base}/api/v1"), "k").unwrap();
         let err = client.download("1").await.unwrap_err().to_string();
-        assert!(err.contains("not HTTPS"), "{err}");
+        assert!(err.contains("outside its own HTTPS addresses"), "{err}");
+    }
+
+    #[test]
+    fn only_the_services_own_https_domains_and_configured_origins_are_allowed() {
+        let policy = HostPolicy::new(&["http://127.0.0.1:4000/api/v1"], OPENSUBTITLES_DOMAINS);
+        let allows = |url: &str| policy.allows(&reqwest::Url::parse(url).unwrap());
+        assert!(allows("https://api.opensubtitles.com/api/v1/download"));
+        assert!(allows("https://www.opensubtitles.com/download/x.srt"));
+        assert!(allows("https://dl.opensubtitles.org/en/download/file/1"));
+        assert!(allows("http://127.0.0.1:4000/file/22"));
+        for refused in [
+            "http://dl.opensubtitles.org/file/1",
+            "https://opensubtitles.com.evil.example/x",
+            "https://evilopensubtitles.com/x",
+            "https://192.168.1.1/admin",
+            "https://dl.opensubtitles.org:8443/x",
+            "http://127.0.0.1:4001/file/22",
+        ] {
+            assert!(!allows(refused), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_outside_the_service_is_not_followed() {
+        let target = serve(Router::new().route("/secret", get(|| async { SRT }))).await;
+        let to = format!("{}/secret", target.replace("127.0.0.1", "localhost"));
+        let base = serve(Router::new().route(
+            "/api/v1/download",
+            post(move || {
+                let to = to.clone();
+                async move { (StatusCode::FOUND, [(axum::http::header::LOCATION, to)], "") }
+            }),
+        ))
+        .await;
+        let client = OpenSubtitlesClient::new(&format!("{base}/api/v1"), "k").unwrap();
+        let err = client.download("1").await.unwrap_err().to_string();
+        assert!(err.contains("request failed"), "{err}");
+    }
+
+    #[test]
+    fn subdl_languages_become_caramel_codes() {
+        assert_eq!(subdl_language("FR"), "fr");
+        assert_eq!(subdl_language("BR_PT"), "pt-br");
     }
 
     #[tokio::test]
@@ -902,7 +1057,8 @@ mod tests {
             Json(
                 serde_json::json!({"status": true, "results": [], "subtitles": [
                     {"release_name": "Breaking.Bad.S01E02.720p", "name": "x.zip", "lang": "french", "language": "FR", "hi": false, "url": "/subtitle/100-200.zip"},
-                    {"release_name": "elsewhere", "language": "FR", "url": "https://evil.example/x.zip"}
+                    {"release_name": "elsewhere", "language": "FR", "url": "https://evil.example/x.zip"},
+                {"release_name": "Breaking.Bad.S01.COMPLETE", "language": "FR", "full_season": true, "url": "/subtitle/100-300.zip"}
                 ]}),
             )
         }
@@ -924,7 +1080,11 @@ mod tests {
             languages: vec!["fr".into()],
         };
         let found = client.search(&query).await.unwrap();
-        assert_eq!(found.len(), 1, "a link to another host is dropped");
+        assert_eq!(
+            found.len(),
+            1,
+            "a link to another host and a season pack are dropped"
+        );
         assert_eq!(found[0].language, "fr");
         assert_eq!(found[0].release, "Breaking.Bad.S01E02.720p");
         let file = client.download(&found[0].download_id).await.unwrap();

@@ -13,7 +13,7 @@ use caramel_core::{MediaFile, MediaItem, MediaKind, TrackKind};
 use caramel_metadata::{
     DEFAULT_OPENSUBTITLES_BASE_URL, DEFAULT_SUBDL_BASE_URL, DEFAULT_SUBDL_DOWNLOAD_BASE_URL,
     OpenSubtitlesClient, SubDlClient, SubtitleCandidate, SubtitleProvider, SubtitleQuery,
-    SubtitleTarget, opensubtitles_hash,
+    SubtitleTarget, best_candidates, opensubtitles_hash,
 };
 use caramel_scanner::sidecar::external_subtitle_tracks;
 use caramel_streamer::resolve_safe_media_path;
@@ -34,17 +34,35 @@ const BUILTIN_SUBDL_KEY: Option<&str> = option_env!("CARAMEL_SUBDL_DEFAULT_KEY")
 
 /// Most languages one search may ask for.
 const MAX_LANGUAGES: usize = 5;
-/// Subtitle file extensions Caramel saves, as the scanner reads them.
-const SAVED_EXTENSIONS: [&str; 4] = ["srt", "vtt", "ass", "ssa"];
+/// Subtitle file extensions Caramel saves: those every player reads as text. `.ass`/`.ssa`
+/// wait for the styled subtitles of `CAR-170`.
+const SAVED_EXTENSIONS: [&str; 2] = ["srt", "vtt"];
+/// Names tried next to the video before giving up (`x.fr.opensubtitles.srt`, then `-2`…).
+const MAX_NAME_ATTEMPTS: u32 = 20;
 
 /// Where the two services are and which keys Caramel uses with them.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OnlineSubtitleServices {
     pub opensubtitles_base_url: String,
     pub opensubtitles_key: Option<String>,
     pub subdl_base_url: String,
     pub subdl_download_base_url: String,
     pub subdl_key: Option<String>,
+}
+
+impl std::fmt::Debug for OnlineSubtitleServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnlineSubtitleServices")
+            .field("opensubtitles_base_url", &self.opensubtitles_base_url)
+            .field(
+                "opensubtitles_key",
+                &self.opensubtitles_key.as_ref().map(|_| "<set>"),
+            )
+            .field("subdl_base_url", &self.subdl_base_url)
+            .field("subdl_download_base_url", &self.subdl_download_base_url)
+            .field("subdl_key", &self.subdl_key.as_ref().map(|_| "<set>"))
+            .finish()
+    }
 }
 
 fn key_from(env: &str, builtin: Option<&str>) -> Option<String> {
@@ -274,13 +292,8 @@ pub async fn search_online_subtitles(
         }
     }
     // Hash matches first (OpenSubtitles only), then the most downloaded; SubDL gives no count.
-    candidates.sort_by(|a, b| {
-        b.hash_match
-            .cmp(&a.hash_match)
-            .then(b.downloads.cmp(&a.downloads))
-    });
     Ok(Json(OnlineSearchResponse {
-        candidates,
+        candidates: best_candidates(candidates),
         providers,
         errors,
     }))
@@ -325,14 +338,15 @@ fn saved_extension(file_name: &str, bytes: &[u8]) -> Option<&'static str> {
     head.contains(" --> ").then_some("srt")
 }
 
-/// `<stem>.<lang>[.sdh].<provider>.<ext>` next to the video: never one of the owner's own
-/// files, and a second download of the same language from the same service replaces the first.
+/// `<stem>.<lang>[.sdh].<provider>[-N].<ext>` next to the video, `N` = `attempt + 1` from the
+/// second attempt on.
 fn saved_path(
     video: &Path,
     language: &str,
     hearing_impaired: bool,
     provider: SubtitleProvider,
     ext: &str,
+    attempt: u32,
 ) -> ApiResult<PathBuf> {
     let stem = video
         .file_stem()
@@ -343,18 +357,44 @@ fn saved_path(
         SubtitleProvider::SubDl => "subdl",
     };
     let sdh = if hearing_impaired { ".sdh" } else { "" };
-    let name = format!("{stem}.{language}{sdh}.{provider}.{ext}");
+    let count = if attempt == 0 {
+        String::new()
+    } else {
+        format!("-{}", attempt + 1)
+    };
+    let name = format!("{stem}.{language}{sdh}.{provider}{count}.{ext}");
     Ok(video.with_file_name(name))
 }
 
-/// Writes `bytes` to `path` through a temporary file in the same folder, so a player never
-/// reads half a file.
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("{}.part", Uuid::new_v4().simple()));
+/// Writes `bytes` under the first name of `candidates` that is free, and returns it. The
+/// file is written whole to a temporary name first, then linked in place: a player never
+/// reads half a file, and a file already there (the owner's or an earlier download) is never
+/// replaced.
+fn write_new_file(candidates: &[PathBuf], bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let first = candidates
+        .first()
+        .ok_or_else(|| std::io::Error::other("no file name to try"))?;
+    let tmp = first.with_extension(format!("{}.part", Uuid::new_v4().simple()));
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    let mut result = Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "every subtitle name next to the video is taken",
+    ));
+    for path in candidates {
+        match std::fs::hard_link(&tmp, path) {
+            Ok(()) => {
+                result = Ok(path.clone());
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                result = Err(err);
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
 /// `POST /api/v1/media/{id}/online-subtitles` (admins): downloads one candidate of
@@ -393,15 +433,27 @@ pub async fn download_online_subtitle(
             code: "unsupported_subtitle",
             message: "the downloaded file is not a subtitle format Caramel reads".into(),
         })?;
-    let target = saved_path(&video, &language, body.hearing_impaired, body.provider, ext)?;
+    let names = (0..MAX_NAME_ATTEMPTS)
+        .map(|attempt| {
+            saved_path(
+                &video,
+                &language,
+                body.hearing_impaired,
+                body.provider,
+                ext,
+                attempt,
+            )
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
 
-    let write_to = target.clone();
     let bytes = downloaded.bytes;
-    tokio::task::spawn_blocking(move || write_atomically(&write_to, &bytes))
+    let target = tokio::task::spawn_blocking(move || write_new_file(&names, &bytes))
         .await
         .map_err(|err| ApiError::internal(format!("write task panicked: {err}")))?
         .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::PermissionDenied
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                ApiError::conflict("too many downloaded subtitles in this language already")
+            } else if err.kind() == std::io::ErrorKind::PermissionDenied
                 || err.kind() == std::io::ErrorKind::ReadOnlyFilesystem
             {
                 ApiError::conflict("Caramel cannot write in the film's folder")
@@ -419,8 +471,8 @@ pub async fn download_online_subtitle(
         .into_iter()
         .filter(|t| t.kind == TrackKind::Subtitle)
         .filter_map(|t| t.external_path)
-        .filter(|p| *p != target_str && Path::new(p).is_file())
         .map(PathBuf::from)
+        .filter(|p| p.is_file() && !same_file(p, &target))
         .collect();
     files.push(target.clone());
     let tracks = external_subtitle_tracks(file.id, Path::new(&file.path), &files);
@@ -441,6 +493,14 @@ pub async fn download_online_subtitle(
             .unwrap_or_default(),
         remaining: downloaded.remaining,
     }))
+}
+
+/// Whether two paths name the same file, links and `..` resolved.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 #[cfg(test)]
@@ -464,19 +524,46 @@ mod tests {
     fn saved_files_sit_next_to_the_video_and_name_their_source() {
         let video = Path::new("/films/Inception (2010)/Inception.mkv");
         assert_eq!(
-            saved_path(video, "fr", false, SubtitleProvider::OpenSubtitles, "srt").unwrap(),
+            saved_path(
+                video,
+                "fr",
+                false,
+                SubtitleProvider::OpenSubtitles,
+                "srt",
+                0
+            )
+            .unwrap(),
             Path::new("/films/Inception (2010)/Inception.fr.opensubtitles.srt")
         );
         assert_eq!(
-            saved_path(video, "en", true, SubtitleProvider::SubDl, "ass").unwrap(),
-            Path::new("/films/Inception (2010)/Inception.en.sdh.subdl.ass")
+            saved_path(video, "en", true, SubtitleProvider::SubDl, "vtt", 1).unwrap(),
+            Path::new("/films/Inception (2010)/Inception.en.sdh.subdl-2.vtt")
         );
+    }
+
+    #[test]
+    fn a_file_already_there_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<PathBuf> = ["a.srt", "a-2.srt"]
+            .iter()
+            .map(|n| dir.path().join(n))
+            .collect();
+        std::fs::write(&names[0], b"owner").unwrap();
+        let saved = write_new_file(&names, b"new").unwrap();
+        assert_eq!(saved, names[1]);
+        assert_eq!(std::fs::read(&names[0]).unwrap(), b"owner");
+        assert_eq!(std::fs::read(&names[1]).unwrap(), b"new");
+        let err = write_new_file(&names, b"third").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        // No temporary file is left behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
     fn only_formats_the_players_read_are_saved() {
         assert_eq!(saved_extension("x.SRT", b""), Some("srt"));
-        assert_eq!(saved_extension("x.ass", b""), Some("ass"));
+        assert_eq!(saved_extension("x.vtt", b""), Some("vtt"));
+        assert_eq!(saved_extension("x.ass", b"[Script Info]"), None);
         assert_eq!(
             saved_extension("x.txt", b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"),
             Some("srt")

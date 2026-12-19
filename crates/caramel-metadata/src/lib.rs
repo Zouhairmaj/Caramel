@@ -38,7 +38,7 @@ pub use nfo::{
 pub use subtitle_search::{
     DEFAULT_OPENSUBTITLES_BASE_URL, DEFAULT_SUBDL_BASE_URL, DEFAULT_SUBDL_DOWNLOAD_BASE_URL,
     DownloadedSubtitle, OpenSubtitlesClient, SubDlClient, SubtitleCandidate, SubtitleProvider,
-    SubtitleQuery, SubtitleTarget, opensubtitles_hash,
+    SubtitleQuery, SubtitleTarget, best_candidates, opensubtitles_hash,
 };
 pub use tmdb::{
     DEFAULT_TMDB_BASE_URL, DEFAULT_TMDB_IMAGE_BASE_URL, TMDB_BACKDROP_SIZE, TMDB_LOGO_SIZE,
