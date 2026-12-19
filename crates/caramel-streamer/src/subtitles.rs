@@ -5,8 +5,9 @@
 //! - Raw ASS/SSA script extraction (`S_TEXT/ASS`, `S_TEXT/SSA`) for client-side `jassub`/`libass` Wasm.
 //! - MKV embedded font extraction (`Attachments` -> `AttachedFile`) validated with `ttf-parser`.
 //! - Blu-ray PGS (`S_HDMV/PGS`) raw `.sup` extraction and pure-Rust RGBA PNG cue decoding via `libpgs`.
-//! - Subtitle files stored next to the video (`.srt`, `.vtt`) are read whole by
-//!   [`read_external_subtitle_cues`].
+//! - DVD VobSub (`S_VOBSUB`) RGBA PNG cue decoding ([`crate::vobsub`]).
+//! - Subtitle files stored next to the video (`.srt`, `.vtt`, `.ass`, `.ssa`) are read whole by
+//!   [`read_external_subtitle_cues`] (text cues) and [`read_external_ass_script`] (styled).
 //!
 //! Text cue markup is reduced to WebVTT-safe `<i>`, `<b>` and `<u>`; anything else is escaped.
 
@@ -29,6 +30,7 @@ use crate::remux::mkv_reader::{
     MkvAttachment, MkvIndex, SparseBlock, parse_mkv_attachments, read_attachment_data,
 };
 use crate::remux::mp4_reader::{looks_like_mp4, read_subtitle_samples};
+use crate::vobsub;
 
 /// How long a cue stays up when the container gives no duration.
 const DEFAULT_CUE_MS: u64 = 4_000;
@@ -137,8 +139,25 @@ pub fn read_text_subtitle_cues(
 /// Largest external subtitle file read (a full film's SRT is usually under 200 KB).
 const MAX_EXTERNAL_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Reads the cues of a subtitle file stored next to the video (`.srt` or `.vtt`) that start
-/// in `[start_ms, end_ms)`.
+/// Lowercase extension of a subtitle file.
+fn subtitle_extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+}
+
+/// Reads a whole subtitle file next to the video as text, or `None` when it is too large.
+fn read_subtitle_file_text(path: &Path) -> CaramelResult<Option<String>> {
+    if std::fs::metadata(path)?.len() > MAX_EXTERNAL_SUBTITLE_BYTES {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path)?;
+    Ok(Some(decode_subtitle_file(&bytes)))
+}
+
+/// Reads the cues of a subtitle file stored next to the video (`.srt`, `.vtt`, `.ass` or
+/// `.ssa`) that start in `[start_ms, end_ms)`. ASS styling is dropped (italics stay): the
+/// web player draws the styled script itself from [`read_external_ass_script`].
 ///
 /// Returns `Ok(None)` when the file is not a supported text format or is too large.
 pub fn read_external_subtitle_cues(
@@ -146,22 +165,93 @@ pub fn read_external_subtitle_cues(
     start_ms: u64,
     end_ms: u64,
 ) -> CaramelResult<Option<Vec<SubtitleCue>>> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    if !matches!(ext.as_deref(), Some("srt" | "vtt")) {
+    let ext = subtitle_extension(path);
+    let is_ass = match ext.as_deref() {
+        Some("srt" | "vtt") => false,
+        Some("ass" | "ssa") => true,
+        _ => return Ok(None),
+    };
+    let Some(text) = read_subtitle_file_text(path)? else {
+        return Ok(None);
+    };
+    let cues = if is_ass {
+        parse_ass_events(&text)
+    } else {
+        parse_srt_or_vtt(&text)
+    };
+    Ok(Some(
+        cues.into_iter()
+            .filter(|c| c.start_ms >= start_ms && c.start_ms < end_ms)
+            .collect(),
+    ))
+}
+
+/// The whole script of an `.ass` or `.ssa` file stored next to the video, as UTF-8 text for
+/// the web player's styled renderer (the file may be UTF-16 or Windows-1252 on disk).
+///
+/// Returns `Ok(None)` when the file is not ASS/SSA or is too large.
+pub fn read_external_ass_script(path: &Path) -> CaramelResult<Option<String>> {
+    if !matches!(subtitle_extension(path).as_deref(), Some("ass" | "ssa")) {
         return Ok(None);
     }
-    if std::fs::metadata(path)?.len() > MAX_EXTERNAL_SUBTITLE_BYTES {
-        return Ok(None);
+    read_subtitle_file_text(path)
+}
+
+/// Cues of an ASS/SSA script: every `Dialogue:` line of `[Events]`, with the fields named
+/// by its `Format:` line (the standard order when there is none), sorted by start time.
+fn parse_ass_events(script: &str) -> Vec<SubtitleCue> {
+    let mut in_events = false;
+    // Positions of Start, End and Text; Text is always the last field.
+    let (mut start_at, mut end_at, mut fields) = (1usize, 2usize, 10usize);
+    let mut cues = Vec::new();
+    for line in script.lines() {
+        let line = line.trim_start_matches('\u{feff}').trim();
+        if line.starts_with('[') {
+            in_events = line.eq_ignore_ascii_case("[events]");
+            continue;
+        }
+        if !in_events {
+            continue;
+        }
+        if let Some(format) = line.strip_prefix("Format:") {
+            let names: Vec<String> = format
+                .split(',')
+                .map(|n| n.trim().to_ascii_lowercase())
+                .collect();
+            if let (Some(s), Some(e)) = (
+                names.iter().position(|n| n == "start"),
+                names.iter().position(|n| n == "end"),
+            ) {
+                (start_at, end_at, fields) = (s, e, names.len());
+            }
+            continue;
+        }
+        let Some(event) = line.strip_prefix("Dialogue:") else {
+            continue;
+        };
+        let parts: Vec<&str> = event.splitn(fields, ',').collect();
+        if parts.len() < fields {
+            continue;
+        }
+        let (Some(start), Some(end)) = (
+            parse_timestamp(parts[start_at]),
+            parse_timestamp(parts[end_at]),
+        ) else {
+            continue;
+        };
+        let text = sanitize(&ass_markup_text(parts[fields - 1]), false);
+        let text = text.trim();
+        if text.is_empty() || end <= start {
+            continue;
+        }
+        cues.push(SubtitleCue {
+            start_ms: start,
+            end_ms: end,
+            text: text.to_owned(),
+        });
     }
-    let bytes = std::fs::read(path)?;
-    let cues = parse_srt_or_vtt(&decode_subtitle_file(&bytes))
-        .into_iter()
-        .filter(|c| c.start_ms >= start_ms && c.start_ms < end_ms)
-        .collect();
-    Ok(Some(cues))
+    cues.sort_by_key(|c| c.start_ms);
+    cues
 }
 
 /// Text of a subtitle file: UTF-8 or UTF-16 (with BOM), else Windows-1252 (common for old
@@ -393,7 +483,12 @@ fn wvtt_payload(data: &[u8]) -> Option<String> {
 /// Text field of a Matroska ASS/SSA event (`ReadOrder,Layer,Style,Name,MarginL,MarginR,
 /// MarginV,Effect,Text`), without override tags.
 fn ass_text(event: &str) -> String {
-    let text = event.splitn(9, ',').nth(8).unwrap_or(event);
+    ass_markup_text(event.splitn(9, ',').nth(8).unwrap_or(event))
+}
+
+/// The `Text` field of an ASS event as cue text: override tags dropped but italics, line
+/// breaks (`\N`, `\n`) and hard spaces (`\h`) kept.
+fn ass_markup_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut italic = false;
     let mut in_tag = false;
@@ -1089,30 +1184,160 @@ pub fn read_pgs_subtitle_cues(
     start_ms: u64,
     end_ms: u64,
 ) -> CaramelResult<Option<Vec<PgsSubtitleCue>>> {
-    // Blu-ray PGS refreshes its full state (palettes + objects) at every Epoch Start or
-    // Acquisition Point, i.e. at least once per subtitle in practice. Reading a short
-    // lookback before the window is enough, instead of every block since t=0.
-    let read_from = start_ms.saturating_sub(PGS_LOOKBACK_MS);
-    // Also read a little past the window: the display set that clears the last visible
-    // cue tells when it ends. Display sets past `end_ms` are never PNG-encoded.
-    let read_to = end_ms.saturating_add(PGS_LOOKAHEAD_MS);
-    let Some(blocks) = read_pgs_blocks(path, ordinal, read_from, read_to)? else {
+    match read_bitmap_subtitle_cues(path, ordinal, start_ms, end_ms)? {
+        Some((BitmapSubtitleKind::Pgs, cues)) => Ok(Some(cues)),
+        _ => Ok(None),
+    }
+}
+
+/// Which bitmap format a subtitle track holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitmapSubtitleKind {
+    /// Blu-ray PGS (`S_HDMV/PGS`).
+    Pgs,
+    /// DVD VobSub (`S_VOBSUB`).
+    VobSub,
+}
+
+/// Decodes the bitmap subtitles (Blu-ray PGS or DVD VobSub) of the `ordinal`-th subtitle
+/// track of an MKV file into timed RGBA PNG cues overlapping `[start_ms, end_ms)`.
+///
+/// Returns `Ok(None)` when the file is not an MKV or the track holds neither format.
+pub fn read_bitmap_subtitle_cues(
+    path: &Path,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<(BitmapSubtitleKind, Vec<PgsSubtitleCue>)>> {
+    if looks_like_mp4(path) {
+        return Ok(None);
+    }
+    let index = MkvIndex::open_for_subtitle_track(path, ordinal)?;
+    let Some(track) = index
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle)
+        .nth(ordinal)
+    else {
         return Ok(None);
     };
-    let mut assembler = DisplaySetAssembler::new();
-    let mut display_sets = Vec::new();
-    for (start_ns, _duration_ns, data) in blocks {
-        for seg in PgsSegment::parse_raw_segments(ns_to_90khz(start_ns), 0, &data) {
-            if let Some(ds) = assembler.push(seg) {
-                display_sets.push(ds);
+    let kind = match track.codec_id.trim_end_matches('\0') {
+        "S_HDMV/PGS" => BitmapSubtitleKind::Pgs,
+        "S_VOBSUB" => BitmapSubtitleKind::VobSub,
+        _ => return Ok(None),
+    };
+    // PGS refreshes its full state (palettes + objects) at every Epoch Start or Acquisition
+    // Point, i.e. at least once per subtitle in practice: a short lookback is enough instead
+    // of every block since t=0. A VobSub packet stands alone, only its length matters.
+    let lookback = match kind {
+        BitmapSubtitleKind::Pgs => PGS_LOOKBACK_MS,
+        BitmapSubtitleKind::VobSub => VOBSUB_LOOKBACK_MS,
+    };
+    let read_from = start_ms.saturating_sub(lookback);
+    // Also read a little past the window: the display set (or next packet) after the last
+    // visible cue tells when it ends. Nothing past `end_ms` is PNG-encoded.
+    let read_to = end_ms.saturating_add(PGS_LOOKAHEAD_MS);
+    let mut reader = mkv_subtitle_reader(&index, track.track_number, path)?;
+    let blocks = index.read_sparse_blocks(&mut reader, track.track_number, read_from, read_to)?;
+    let cues = match kind {
+        BitmapSubtitleKind::Pgs => {
+            let mut assembler = DisplaySetAssembler::new();
+            let mut display_sets = Vec::new();
+            for (start_ns, _duration_ns, data) in blocks {
+                for seg in PgsSegment::parse_raw_segments(ns_to_90khz(start_ns), 0, &data) {
+                    if let Some(ds) = assembler.push(seg) {
+                        display_sets.push(ds);
+                    }
+                }
             }
+            decode_pgs_display_sets_in_window(&display_sets, start_ms, end_ms)
         }
+        BitmapSubtitleKind::VobSub => {
+            let header = vobsub::parse_idx_header(&track.codec_private);
+            let fallback = track.width.zip(track.height);
+            decode_vobsub_blocks(&blocks, &header, fallback, start_ms, end_ms)
+        }
+    };
+    Ok(Some((kind, cues)))
+}
+
+/// How far before a requested window VobSub packets are read: a DVD line stays up a few
+/// seconds, never this long.
+const VOBSUB_LOOKBACK_MS: u64 = 30_000;
+
+/// Turns VobSub packets into cues overlapping `[window_start_ms, window_end_ms)`.
+///
+/// A packet with no stop time ends after its block duration or where the next one starts,
+/// whichever comes first, else after [`DEFAULT_CUE_MS`]. A cue lasts one minute at most.
+fn decode_vobsub_blocks(
+    blocks: &[SparseBlock],
+    header: &vobsub::VobSubHeader,
+    track_size: Option<(u32, u32)>,
+    window_start_ms: u64,
+    window_end_ms: u64,
+) -> Vec<PgsSubtitleCue> {
+    let mut pixel_budget = PGS_MAX_DECODED_PIXELS_PER_REQUEST;
+    let mut cues = Vec::new();
+    for (i, (start_ns, duration_ns, data)) in blocks.iter().enumerate() {
+        let packet_ms = start_ns / 1_000_000;
+        let next_ms = blocks.get(i + 1).map(|(ns, _, _)| ns / 1_000_000);
+        // A cheap look before the decode: windows far from this one cost nothing.
+        if packet_ms >= window_end_ms {
+            break;
+        }
+        let Some(picture) = vobsub::decode_spu(data, header) else {
+            continue;
+        };
+        let start_ms = packet_ms + picture.start_delay_ms;
+        // A DVD shows one subpicture at a time: the next packet always replaces this one,
+        // even when the block claims a longer duration (FFmpeg writes `u32::MAX` ms).
+        let end_ms = match picture.stop_delay_ms {
+            Some(stop) if stop > picture.start_delay_ms => packet_ms + stop,
+            _ => match (duration_ns.map(|d| packet_ms + d / 1_000_000), next_ms) {
+                (Some(own), Some(next)) => own.min(next),
+                (own, next) => own.or(next).unwrap_or(start_ms + DEFAULT_CUE_MS),
+            },
+        };
+        let end_ms = end_ms.clamp(start_ms + 1, start_ms + 60_000);
+        if end_ms <= window_start_ms || start_ms >= window_end_ms {
+            continue;
+        }
+        let pixels = usize::from(picture.width) * usize::from(picture.height);
+        if pixels > pixel_budget {
+            break;
+        }
+        pixel_budget -= pixels;
+        let Some(png) = encode_rgba_png(
+            &picture.rgba,
+            u32::from(picture.width),
+            u32::from(picture.height),
+        ) else {
+            continue;
+        };
+        // The picture the subtitles sit on: the `.idx` size, else the video track's size
+        // stored on the subtitle track, else a full DVD frame of the right height.
+        let (canvas_width, canvas_height) = header
+            .size
+            .or_else(|| {
+                track_size.and_then(|(w, h)| Some((u16::try_from(w).ok()?, u16::try_from(h).ok()?)))
+            })
+            .unwrap_or_else(|| {
+                let bottom = u32::from(picture.y) + u32::from(picture.height);
+                (720, if bottom > 480 { 576 } else { 480 })
+            });
+        cues.push(PgsSubtitleCue {
+            start_ms,
+            end_ms,
+            canvas_width,
+            canvas_height,
+            x: picture.x,
+            y: picture.y,
+            width: picture.width,
+            height: picture.height,
+            png_base64: BASE64_STANDARD.encode(&png),
+        });
     }
-    Ok(Some(decode_pgs_display_sets_in_window(
-        &display_sets,
-        start_ms,
-        end_ms,
-    )))
+    cues
 }
 
 /// How far before a requested window PGS blocks are read to rebuild palettes and objects.
@@ -1663,5 +1888,140 @@ mod tests {
         let other = dir.path().join("Movie.sub");
         std::fs::write(&other, "x").unwrap();
         assert_eq!(read_external_subtitle_cues(&other, 0, 1).unwrap(), None);
+    }
+
+    const ASS_SCRIPT: &str = "[Script Info]\r\nScriptType: v4.00+\r\n\r\n[V4+ Styles]\r\n\
+        Format: Name, Fontname\r\nStyle: Default,Arial\r\n\r\n[Events]\r\n\
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n\
+        Comment: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,not shown\r\n\
+        Dialogue: 0,0:02:01.50,0:02:03.00,Default,,0,0,0,,{\\an8}Later, {\\i1}much{\\i0} later\r\n\
+        Dialogue: 0,0:00:01.00,0:00:02.25,Default,,0,0,0,,Hello,\\Nworld\r\n";
+
+    #[test]
+    fn an_ass_file_next_to_the_film_gives_text_cues_and_its_whole_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Movie.fr.ass");
+        std::fs::write(&path, ASS_SCRIPT).unwrap();
+
+        let cues = read_external_subtitle_cues(&path, 0, u64::MAX)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cues,
+            vec![
+                SubtitleCue {
+                    start_ms: 1_000,
+                    end_ms: 2_250,
+                    text: "Hello,\nworld".into()
+                },
+                SubtitleCue {
+                    start_ms: 121_500,
+                    end_ms: 123_000,
+                    text: "Later, <i>much</i> later".into()
+                },
+            ],
+            "sorted, commas in the text kept, tags dropped but italics"
+        );
+        let window = read_external_subtitle_cues(&path, 120_000, 240_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(window.len(), 1);
+
+        assert_eq!(
+            read_external_ass_script(&path).unwrap().as_deref(),
+            Some(ASS_SCRIPT)
+        );
+        let srt = dir.path().join("Movie.srt");
+        std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nA\n").unwrap();
+        assert_eq!(read_external_ass_script(&srt).unwrap(), None);
+    }
+
+    #[test]
+    fn an_ssa_file_with_its_own_field_order_and_a_legacy_encoding_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Movie.SSA");
+        // SSA v4 names Marked first; Windows-1252 "é" (0xE9).
+        let mut bytes = b"[Events]\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: Marked=0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Caf".to_vec();
+        bytes.push(0xE9);
+        bytes.push(b'\n');
+        std::fs::write(&path, bytes).unwrap();
+        let cues = read_external_subtitle_cues(&path, 0, u64::MAX)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!((cues[0].start_ms, cues[0].end_ms), (5_000, 6_000));
+        assert_eq!(cues[0].text, "Café");
+        assert!(
+            read_external_ass_script(&path)
+                .unwrap()
+                .unwrap()
+                .contains("Café")
+        );
+    }
+
+    /// A one-line DVD subpicture: 4×2 white pixels at (10, 500), stopping `stop_ticks` later.
+    fn vobsub_packet(stop_ticks: Option<u16>) -> Vec<u8> {
+        // Each line: one run to the end of the line in pixel value 1 (4 nibbles: 0 0 0 1).
+        let mut out = vec![0, 0, 0, 0, 0x00, 0x01, 0x00, 0x01];
+        let control_at = out.len() as u16;
+        let next_at = control_at + 4 + 1 + 3 + 3 + 7 + 5 + 1;
+        let mut ctrl = vec![0, 0];
+        let last = if stop_ticks.is_some() {
+            next_at
+        } else {
+            control_at
+        };
+        ctrl.extend_from_slice(&last.to_be_bytes());
+        ctrl.extend_from_slice(&[0x01, 0x03, 0x00, 0x10, 0x04, 0x00, 0xf0]);
+        // x 10..=13, y 500..=501.
+        ctrl.extend_from_slice(&[0x05, 0x00, 0xa0, 0x0d, 0x1f, 0x41, 0xf5]);
+        ctrl.extend_from_slice(&[0x06, 0x00, 0x04, 0x00, 0x06, 0xff]);
+        if let Some(stop) = stop_ticks {
+            ctrl.extend_from_slice(&stop.to_be_bytes());
+            ctrl.extend_from_slice(&next_at.to_be_bytes());
+            ctrl.extend_from_slice(&[0x02, 0xff]);
+        }
+        out[2..4].copy_from_slice(&control_at.to_be_bytes());
+        out.extend_from_slice(&ctrl);
+        let size = out.len() as u16;
+        out[..2].copy_from_slice(&size.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn vobsub_packets_become_timed_bitmap_cues_in_their_window() {
+        let header = vobsub::parse_idx_header(b"palette: 000000, ffffff\n");
+        let blocks: Vec<SparseBlock> = vec![
+            // 1 s, stops after 90 ticks (1 024 ms).
+            (1_000_000_000, None, vobsub_packet(Some(90))),
+            // 10 s, no stop: ends when the next packet starts.
+            (10_000_000_000, None, vobsub_packet(None)),
+            (12_000_000_000, Some(500_000_000), vobsub_packet(None)),
+            // Outside the window.
+            (200_000_000_000, None, vobsub_packet(Some(90))),
+        ];
+        let cues = decode_vobsub_blocks(&blocks, &header, None, 0, 120_000);
+        let times: Vec<(u64, u64)> = cues.iter().map(|c| (c.start_ms, c.end_ms)).collect();
+        assert_eq!(
+            times,
+            vec![(1_000, 2_024), (10_000, 12_000), (12_000, 12_500)]
+        );
+        let cue = &cues[0];
+        assert_eq!((cue.x, cue.y, cue.width, cue.height), (10, 500, 4, 2));
+        assert_eq!(
+            (cue.canvas_width, cue.canvas_height),
+            (720, 576),
+            "no size line: a PAL frame since the picture sits below line 480"
+        );
+        let png = BASE64_STANDARD.decode(&cue.png_base64).unwrap();
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(0, 0).0, [255, 255, 255, 255]);
+
+        // A window that starts during the second cue still shows it.
+        let later = decode_vobsub_blocks(&blocks, &header, None, 11_000, 120_000);
+        assert_eq!(later[0].start_ms, 10_000);
+        let with_size = vobsub::parse_idx_header(b"size: 720x480\npalette: 000000, ffffff\n");
+        let cues = decode_vobsub_blocks(&blocks, &with_size, None, 0, 5_000);
+        assert_eq!((cues[0].canvas_width, cues[0].canvas_height), (720, 480));
     }
 }

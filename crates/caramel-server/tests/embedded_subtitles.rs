@@ -140,14 +140,26 @@ struct Fixture {
     srt: MediaTrack,
     ass: MediaTrack,
     external: MediaTrack,
+    external_ass: MediaTrack,
     other_film: MediaItem,
 }
+
+/// A styled script stored next to the film, in UTF-16 as some subtitle tools write it.
+const EXTERNAL_ASS: &str = "[Script Info]\nScriptType: v4.00+\n\n[Events]\n\
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8}Été, {\\i1}là-haut{\\i0}\n";
 
 async fn fixture() -> Fixture {
     let library_dir = TempDir::new().expect("library dir");
     let film_path = make_mkv(library_dir.path());
     let external_path = library_dir.path().join("Film.en.srt");
     std::fs::write(&external_path, SRT).expect("write external srt");
+    let external_ass_path = library_dir.path().join("Film.fr.ass");
+    let utf16: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(EXTERNAL_ASS.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    std::fs::write(&external_ass_path, utf16).expect("write external ass");
 
     let db = Database::connect_in_memory().await.expect("db");
     db.create_user("owner", "Owner", "admin-password-1", UserRole::Admin)
@@ -170,9 +182,17 @@ async fn fixture() -> Fixture {
     let ass = track(file.id, 2, TrackKind::Subtitle, "ass");
     let mut external = track(file.id, 10_000, TrackKind::Subtitle, "srt");
     external.external_path = Some(external_path.to_string_lossy().into_owned());
+    let mut external_ass = track(file.id, 10_001, TrackKind::Subtitle, "ass");
+    external_ass.external_path = Some(external_ass_path.to_string_lossy().into_owned());
     db.replace_media_tracks(
         file.id,
-        &[video.clone(), srt.clone(), ass.clone(), external.clone()],
+        &[
+            video.clone(),
+            srt.clone(),
+            ass.clone(),
+            external.clone(),
+            external_ass.clone(),
+        ],
     )
     .await
     .expect("tracks");
@@ -210,8 +230,71 @@ async fn fixture() -> Fixture {
         srt,
         ass,
         external,
+        external_ass,
         other_film,
     }
+}
+
+#[tokio::test]
+async fn an_ass_file_next_to_the_film_is_served_whole_and_as_text_cues() {
+    if !has_ffmpeg() {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    }
+    let fx = fixture().await;
+    let uri = format!(
+        "/api/v1/media/{}/subtitles/{}.ass",
+        fx.film.id, fx.external_ass.id
+    );
+    let res = fx
+        .app
+        .clone()
+        .oneshot(fx.get(&uri).body(Body::empty()).expect("req"))
+        .await
+        .expect("response");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()[header::CONTENT_TYPE],
+        "text/x-ssa; charset=utf-8"
+    );
+    let etag = res.headers()[header::ETAG]
+        .to_str()
+        .expect("etag")
+        .to_owned();
+    let script = res.into_body().collect().await.expect("body").to_bytes();
+    // UTF-16 on disk, UTF-8 for the player, styling untouched.
+    assert_eq!(String::from_utf8_lossy(&script), EXTERNAL_ASS);
+    // Read as it is: nothing kept in the extraction cache.
+    assert!(!fx.data_dir.join("cache/subtitles").exists());
+
+    let (status, body) = send(
+        &fx.app,
+        fx.get(&uri)
+            .header(header::IF_NONE_MATCH, etag)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+
+    // The plain text cues, for players that cannot draw the styled script.
+    let (status, body) = send(
+        &fx.app,
+        fx.get(&format!(
+            "/api/v1/subtitles/{}?start_ms=0&end_ms=60000",
+            fx.external_ass.id
+        ))
+        .body(Body::empty())
+        .expect("req"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cues: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(
+        cues["cues"],
+        json!([{ "startMs": 1000, "endMs": 2000, "text": "Été, <i>là-haut</i>" }])
+    );
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
@@ -400,9 +483,20 @@ async fn whole_track_files_refuse_the_wrong_kind_of_track() {
             format!("/api/v1/media/{film}/subtitles/not-a-uuid.ass"),
             StatusCode::BAD_REQUEST,
         ),
-        // A file next to the film is not inside it.
+        // An SRT file next to the film is not an ASS script, nor inside the film.
         (
             format!("/api/v1/media/{film}/subtitles/{}.ass", fx.external.id),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            format!("/api/v1/media/{film}/subtitles/{}.sup", fx.external.id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!(
+                "/api/v1/media/{film}/subtitles/{}/pgs?start_ms=0",
+                fx.external_ass.id
+            ),
             StatusCode::BAD_REQUEST,
         ),
         // A track asked through another film.

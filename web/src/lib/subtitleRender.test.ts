@@ -17,9 +17,11 @@ describe('subtitleRenderKind', () => {
     expect(subtitleRenderKind('ssa')).toBe('ass');
     expect(subtitleRenderKind('PGS')).toBe('pgs');
     expect(subtitleRenderKind('HDMV_PGS_SUBTITLE')).toBe('pgs');
+    // DVD subtitles of an MKV: decoded to bitmaps by the server, drawn like PGS.
+    expect(subtitleRenderKind('vobsub')).toBe('pgs');
     for (const f of ['SRT', 'SUBRIP', 'WEBVTT', 'MOV_TEXT', 'TX3G'])
       expect(subtitleRenderKind(f)).toBe('text');
-    for (const f of ['VOBSUB', 'DVD_SUBTITLE', 'DVB_SUBTITLE', '', undefined])
+    for (const f of ['DVD_SUBTITLE', 'DVB_SUBTITLE', '', undefined])
       expect(subtitleRenderKind(f)).toBe('none');
   });
 });

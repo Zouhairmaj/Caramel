@@ -8,7 +8,7 @@ since: 0.3.0-beta.1
 tickets: [CAR-16]
 docs: 
 depends_on: [subtitle-engine]
-related: [embedded-text-subtitles, external-subtitles, subtitle-download, subtitle-sync-offset]
+related: [embedded-text-subtitles, external-subtitles, vobsub-dvd, subtitle-download, subtitle-sync-offset]
 platforms: [web app]
 ---
 
@@ -49,4 +49,4 @@ Automated tests only: unit tests: `crates/caramel-streamer/src/subtitles.rs`, `c
 ## Links
 
 - Depends on: [Subtitle extraction and cache](../engine/subtitle-engine.md)
-- Related: [Subtitles inside the MKV, fast](../subtitles/embedded-text-subtitles.md), [Subtitle files next to the film](../subtitles/external-subtitles.md), [Subtitle download](../subtitles/subtitle-download.md), [Subtitle timing offset](../subtitles/subtitle-sync-offset.md)
+- Related: [Subtitles inside the MKV, fast](../subtitles/embedded-text-subtitles.md), [Subtitle files next to the film](../subtitles/external-subtitles.md), [DVD subtitles (VobSub)](../subtitles/vobsub-dvd.md), [Subtitle download](../subtitles/subtitle-download.md), [Subtitle timing offset](../subtitles/subtitle-sync-offset.md)

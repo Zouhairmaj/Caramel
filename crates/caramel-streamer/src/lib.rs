@@ -7,6 +7,7 @@ pub mod remux;
 pub mod stream;
 pub mod subtitles;
 pub mod trickplay;
+pub mod vobsub;
 
 pub use headers::{
     compute_etag, compute_etag_from_parts, content_type_for_path, if_none_match_matches,
@@ -29,10 +30,11 @@ pub use stream::{
     stream_media_file_in_library, stream_media_file_in_library_as,
 };
 pub use subtitles::{
-    EmbeddedFont, EmbeddedFontData, PgsSubtitleCue, SubtitleCue, cue_text_without_references,
-    decode_pgs_display_sets, list_embedded_fonts, read_ass_subtitle_script, read_embedded_font,
-    read_external_subtitle_cues, read_pgs_subtitle_cues, read_pgs_sup_stream,
-    read_text_subtitle_cues,
+    BitmapSubtitleKind, EmbeddedFont, EmbeddedFontData, PgsSubtitleCue, SubtitleCue,
+    cue_text_without_references, decode_pgs_display_sets, list_embedded_fonts,
+    read_ass_subtitle_script, read_bitmap_subtitle_cues, read_embedded_font,
+    read_external_ass_script, read_external_subtitle_cues, read_pgs_subtitle_cues,
+    read_pgs_sup_stream, read_text_subtitle_cues,
 };
 pub use trickplay::{
     DEFAULT_THUMBNAIL_WIDTH, ExtractedThumbnail, KeyframeReader, MAX_THUMBNAIL_SOURCE_PIXELS,

@@ -1,9 +1,10 @@
-//! Subtitle files stored next to a video (`Movie.en.srt`, `Subs/English.srt`).
+//! Subtitle files stored next to a video (`Movie.en.srt`, `Movie.fr.ass`, `Subs/English.srt`).
 //!
 //! The scanner lists them as subtitle tracks of the video, so the web player can show them
 //! without remuxing. Matching rules, for a video `D/Movie.mp4`:
 //!
-//! - `D/Movie*.srt` (`Movie.srt`, `Movie.en.srt`, `Movie.eng.forced.srt`);
+//! - `D/Movie*.srt` (`Movie.srt`, `Movie.en.srt`, `Movie.eng.forced.srt`), and the same
+//!   for `.vtt`, `.ass` and `.ssa`;
 //! - every subtitle file in `D/` and in `D/Subs/` (or `Subtitles/`, `Sub/`) when `D` holds
 //!   only this video, as release folders do;
 //! - `D/Subs/Movie*.srt` and every file in `D/Subs/Movie/` (episode packs).
@@ -15,7 +16,7 @@ use caramel_core::{MediaTrack, TrackKind};
 use uuid::Uuid;
 
 /// Subtitle file extensions read by the web player.
-const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "vtt"];
+const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "vtt", "ass", "ssa"];
 
 /// Folder names that hold a release's subtitle files.
 const SUBTITLE_DIRS: &[&str] = &["subs", "subtitles", "sub", "subtitle"];
@@ -182,6 +183,8 @@ pub fn external_subtitle_tracks(
                 .as_deref()
             {
                 Some("vtt") => "webvtt",
+                Some("ass") => "ass",
+                Some("ssa") => "ssa",
                 _ => "srt",
             };
             MediaTrack {
@@ -464,9 +467,20 @@ mod tests {
         let tracks = external_subtitle_tracks(
             file_id,
             Path::new("/m/Movie.mkv"),
-            &[p("/m/Movie.en.srt"), p("/m/Movie.fr.vtt")],
+            &[
+                p("/m/Movie.en.srt"),
+                p("/m/Movie.fr.vtt"),
+                p("/m/Movie.ja.ass"),
+                p("/m/Movie.de.SSA"),
+            ],
         );
-        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks.len(), 4);
+        assert_eq!(tracks[2].codec, "ass");
+        assert_eq!(tracks[2].language.as_deref(), Some("jpn"));
+        assert_eq!(tracks[3].codec, "ssa");
+        assert!(is_subtitle_file(Path::new("/m/Movie.ja.ass")));
+        assert!(is_subtitle_file(Path::new("/m/Movie.SSA")));
+        assert!(!is_subtitle_file(Path::new("/m/Movie.idx")));
         assert_eq!(tracks[0].stream_index, EXTERNAL_SUBTITLE_STREAM_INDEX);
         assert_eq!(tracks[0].codec, "srt");
         assert_eq!(tracks[1].codec, "webvtt");
