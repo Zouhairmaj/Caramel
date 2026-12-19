@@ -9,6 +9,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.99%2B-orange?logo=rust" alt="Rust 1.99 or later"></a>
   <a href="https://caramel.video"><img src="https://img.shields.io/badge/website-caramel.video-E25B13" alt="Website: caramel.video"></a>
+  <a href="https://rustyard.store/apps/caramel/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard"></a>
 </p>
 
 <p align="center">
