@@ -1,5 +1,5 @@
 //! Integration tests for MKV embedded font extraction (`ttf-parser`), raw ASS script
-//! extraction, and Blu-ray PGS (`.sup` + decoded RGBA PNG cues via `libpgs`).
+//! extraction, Blu-ray PGS (`.sup` + decoded RGBA PNG cues via `libpgs`) and DVD VobSub.
 
 use std::fs;
 use std::io::Write;
@@ -7,8 +7,8 @@ use std::io::Write;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use caramel_streamer::{
-    list_embedded_fonts, read_ass_subtitle_script, read_embedded_font, read_pgs_subtitle_cues,
-    read_pgs_sup_stream,
+    BitmapSubtitleKind, list_embedded_fonts, read_ass_subtitle_script, read_bitmap_subtitle_cues,
+    read_embedded_font, read_pgs_subtitle_cues, read_pgs_sup_stream,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -671,4 +671,151 @@ fn fonts_with_very_long_names_are_served_with_their_listing_meta() {
         assert_eq!(&served.meta, font);
     }
     assert!(read_embedded_font(&path, 17).unwrap().is_none());
+}
+
+/// A Blu-ray PGS track written by hand, then turned into DVD VobSub by FFmpeg (test-only):
+/// Caramel's VobSub decoder must give back the same picture, place and times.
+#[test]
+fn a_dvd_vobsub_track_written_by_ffmpeg_decodes_to_the_same_bitmap() {
+    let dir = tempdir().unwrap();
+    // 40×10, a white bar with a clear hole: rows 0..=4 white from x 4, rows 5..=9 white
+    // except x 10..=19.
+    let (width, height) = (40u16, 10u16);
+    let pixels: Vec<u8> = (0..height)
+        .flat_map(|y| {
+            (0..width).map(move |x| {
+                let white = if y < 5 {
+                    x >= 4
+                } else {
+                    !(10..20).contains(&x)
+                };
+                u8::from(white)
+            })
+        })
+        .collect();
+    let (mut show, clear) = build_sample_pgs_display_sets();
+    show = DisplaySetBuilder::new(1500 * 90)
+        .pcs(PcsData {
+            video_width: 720,
+            video_height: 576,
+            composition_number: 0,
+            composition_state: CompositionState::EpochStart,
+            palette_only: false,
+            palette_id: 0,
+            objects: vec![CompositionObject {
+                object_id: 0,
+                window_id: 0,
+                x: 100,
+                y: 500,
+                crop: None,
+            }],
+        })
+        .palette(PdsData {
+            id: 0,
+            version: 0,
+            entries: vec![
+                PaletteEntry {
+                    id: 0,
+                    luminance: 16,
+                    cr: 128,
+                    cb: 128,
+                    alpha: 0,
+                },
+                PaletteEntry {
+                    id: 1,
+                    luminance: 235,
+                    cr: 128,
+                    cb: 128,
+                    alpha: 255,
+                },
+            ],
+        })
+        .object(ObjectBitmap {
+            id: 0,
+            version: 0,
+            width,
+            height,
+            pixels: pixels.clone(),
+        })
+        .build()
+        .unwrap_or(show);
+
+    let mut track = Vec::new();
+    track.extend_from_slice(&elem_uint(ID_TRACK_NUMBER, 1));
+    track.extend_from_slice(&elem_uint(ID_TRACK_TYPE, 17));
+    track.extend_from_slice(&elem(ID_CODEC_ID, b"S_HDMV/PGS"));
+    let tracks = elem(ID_TRACKS, &elem(ID_TRACK_ENTRY, &track));
+    let mut info_payload = Vec::new();
+    info_payload.extend_from_slice(&elem_uint(ID_TIMESTAMP_SCALE, 1_000_000));
+    info_payload.extend_from_slice(&elem(ID_DURATION, &10_000.0f64.to_be_bytes()));
+    let info = elem(ID_INFO, &info_payload);
+    let mut cluster_payload = elem_uint(ID_CLUSTER_TIMESTAMP, 0);
+    for (ts, ds) in [(1500, &show), (4000, &clear)] {
+        cluster_payload.extend_from_slice(&elem(
+            ID_SIMPLE_BLOCK,
+            &make_block_payload(1, ts, &display_set_to_raw_mkv_payload(ds)),
+        ));
+    }
+    let cluster = elem(ID_CLUSTER, &cluster_payload);
+    let ebml = elem(ID_EBML, &elem(ID_DOC_TYPE, b"matroska"));
+    let seg = elem(ID_SEGMENT, &[&info[..], &tracks[..], &cluster[..]].concat());
+    let pgs = dir.path().join("pgs.mkv");
+    fs::write(&pgs, [&ebml[..], &seg[..]].concat()).unwrap();
+
+    // From a `.sup` file: FFmpeg reads its times better than those of this hand-made MKV.
+    let sup = dir.path().join("pgs.sup");
+    fs::write(&sup, read_pgs_sup_stream(&pgs, 0).unwrap().unwrap()).unwrap();
+    let vobsub = dir.path().join("vobsub.mkv");
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-copyts", "-i"])
+        .arg(&sup)
+        .args(["-map", "0:s", "-c:s", "dvdsub"])
+        .arg(&vobsub)
+        .status()
+        .expect("ffmpeg must be installed for tests");
+    assert!(status.success());
+
+    let (kind, cues) = read_bitmap_subtitle_cues(&vobsub, 0, 0, 10_000)
+        .unwrap()
+        .expect("a VobSub track");
+    assert_eq!(kind, BitmapSubtitleKind::VobSub);
+    assert_eq!(cues.len(), 1, "{cues:?}");
+    let cue = &cues[0];
+    assert!(cue.start_ms.abs_diff(1500) <= 20, "{cue:?}");
+    // FFmpeg drops the clearing display set and writes no stop time (a block duration of
+    // `u32::MAX` ms instead): the cue is capped at one minute.
+    assert_eq!(cue.end_ms, cue.start_ms + 60_000, "{cue:?}");
+    // FFmpeg may trim the clear border of the picture: compare where the white pixels land
+    // on the full frame.
+    let png = BASE64_STANDARD.decode(&cue.png_base64).unwrap();
+    let img = image::load_from_memory(&png).unwrap().to_rgba8();
+    let mut white_on_frame = std::collections::BTreeSet::new();
+    for (x, y, px) in img.enumerate_pixels() {
+        if px.0[3] > 128 {
+            assert!(px.0[0] > 200 && px.0[1] > 200 && px.0[2] > 200, "{px:?}");
+            white_on_frame.insert((u32::from(cue.x) + x, u32::from(cue.y) + y));
+        }
+    }
+    let expected: std::collections::BTreeSet<(u32, u32)> = pixels
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| **v == 1)
+        .map(|(i, _)| {
+            (
+                100 + (i % usize::from(width)) as u32,
+                500 + (i / usize::from(width)) as u32,
+            )
+        })
+        .collect();
+    assert_eq!(white_on_frame, expected);
+    // Nothing shows before the cue.
+    assert!(
+        read_bitmap_subtitle_cues(&vobsub, 0, 0, 1_000)
+            .unwrap()
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    // The PGS reader leaves the VobSub track alone.
+    assert_eq!(read_pgs_subtitle_cues(&vobsub, 0, 0, 10_000).unwrap(), None);
 }

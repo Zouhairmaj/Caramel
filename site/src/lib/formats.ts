@@ -132,9 +132,10 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       { name: "SRT, WebVTT, MP4 text", detail: "inside the file", web: works(), apps: works("The app reads them from the file.") },
       { name: "ASS, SSA", detail: "styled, often anime", web: works("With their styles and the fonts stored in the MKV."), apps: works("The app draws them.") },
       { name: "PGS", detail: "Blu-ray picture subtitles", web: works("Drawn over the video, without re-encoding it."), apps: works("The app draws them.") },
-      { name: "VobSub, DVB", detail: "DVD, TV recordings", web: notYet(), apps: works("If the app reads them.") },
+      { name: "VobSub", detail: "DVD picture subtitles, in an MKV", web: works("Drawn over the video, since 0.6.0-beta.1."), apps: works("If the app reads them.") },
+      { name: "DVB", detail: "TV recordings", web: notYet(), apps: works("If the app reads them.") },
       { name: ".srt and .vtt files", detail: "next to the film", web: works(), apps: works("Since 0.4.0-beta.2.") },
-      { name: ".ass files", detail: "next to the film", web: notYet(), apps: notYet() },
+      { name: ".ass and .ssa files", detail: "next to the film", web: works("With their styles, since 0.6.0-beta.1."), apps: works("As plain text, since 0.6.0-beta.1.") },
     ],
   },
 ];

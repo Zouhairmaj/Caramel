@@ -318,6 +318,137 @@ async fn web_player_reads_a_srt_file_next_to_the_video() {
     }
 }
 
+#[tokio::test]
+async fn jellyfin_apps_get_an_ass_file_next_to_the_video_as_plain_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let video = root.join("Movie.mp4");
+    let srt = root.join("Movie.fr.ass");
+    std::fs::write(&video, b"not really a video").unwrap();
+    std::fs::write(
+        &srt,
+        "[Script Info]\r\nScriptType: v4.00+\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\i1}Bonjour{\\i0}, toi\r\n",
+    )
+    .unwrap();
+
+    let db = Database::connect_in_memory().await.unwrap();
+    db.create_user("owner", "Owner", "admin-password-1", UserRole::Admin)
+        .await
+        .unwrap();
+    let library = db
+        .create_library("Films", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .unwrap();
+    let now = Utc::now();
+    let movie = MediaItem {
+        id: Uuid::new_v4(),
+        library_id: library.id,
+        parent_id: None,
+        kind: MediaKind::Movie,
+        title: "Movie".to_owned(),
+        sort_title: "movie".to_owned(),
+        original_title: None,
+        year: Some(2016),
+        season_number: None,
+        episode_number: None,
+        overview: None,
+        tagline: None,
+        runtime_seconds: Some(600),
+        rating: None,
+        rating_votes: None,
+        tmdb_id: None,
+        imdb_id: None,
+        poster_path: None,
+        backdrop_path: None,
+        logo_path: None,
+        release_date: None,
+        added_at: now,
+        updated_at: now,
+    };
+    db.upsert_media_item(&movie).await.unwrap();
+    let file = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: movie.id,
+        path: video.to_string_lossy().into_owned(),
+        size_bytes: 18,
+        container: "mp4".to_owned(),
+        duration_seconds: Some(600.0),
+        bitrate_bps: None,
+        modified_at: now,
+        created_at: now,
+    };
+    db.upsert_media_file(&file).await.unwrap();
+    let mut external = track(file.id, 10_000, TrackKind::Subtitle, "ass");
+    external.language = Some("fre".to_owned());
+    external.external_path = Some(srt.to_string_lossy().into_owned());
+    db.replace_media_tracks(
+        file.id,
+        &[
+            track(file.id, 0, TrackKind::Video, "h264"),
+            track(file.id, 1, TrackKind::Audio, "aac"),
+            external.clone(),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let app = build_router(AppState::for_tests(db));
+
+    let (status, auth) = raw(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/Users/AuthenticateByName")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                "X-Emby-Authorization",
+                r#"MediaBrowser Client="Infuse", Device="Apple TV", DeviceId="tv1", Version="8.0""#,
+            )
+            .body(Body::from(
+                json!({"Username": "owner", "Pw": "admin-password-1"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{auth}");
+    let auth: Value = serde_json::from_str(&auth).unwrap();
+    let jf_token = auth["AccessToken"].as_str().unwrap().to_owned();
+    let item = movie.id.simple().to_string();
+    let (status, info) = raw(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/Items/{item}/PlaybackInfo"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-Emby-Token", &jf_token)
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    let info: Value = serde_json::from_str(&info).unwrap();
+    let sub = info["MediaSources"][0]["MediaStreams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["IsExternal"] == true)
+        .unwrap()
+        .clone();
+    assert_eq!(sub["Index"], 10_000);
+    assert_eq!(sub["IsTextSubtitleStream"], true);
+    assert_eq!(sub["DeliveryMethod"], "External");
+    // The script is handed over as plain SubRip: styles are dropped, italics stay.
+    let url = sub["DeliveryUrl"].as_str().unwrap().to_owned();
+    assert!(url.contains("/Subtitles/10000/0/Stream.srt?tag="), "{url}");
+    let get = |uri: String| Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let (status, text) = raw(&app, get(url)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        text,
+        "1\n00:00:01,000 --> 00:00:02,500\n<i>Bonjour</i>, toi\n\n"
+    );
+}
+
 async fn raw(app: &Router, request: Request<Body>) -> (StatusCode, String) {
     let res = app.clone().oneshot(request).await.unwrap();
     let status = res.status();

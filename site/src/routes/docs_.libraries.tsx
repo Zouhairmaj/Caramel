@@ -4,7 +4,7 @@ import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
 // Checked against the scanner (title/year/season/episode parsing, multi-episode
-// files, year from the folder), external subtitles (CAR-96, CAR-210), .nfo and search
+// files, year from the folder), external subtitles (CAR-96, CAR-210, CAR-170), .nfo and search
 // (CAR-348: typos, sequel numbers, connectors, joined words, years; CAR-349: names,
 // genres and other titles from TMDB).
 
@@ -97,11 +97,12 @@ function LibrariesPage() {
 
       <H2 id="subtitle-files">Subtitle files</H2>
       <P>
-        Put .srt or .vtt files next to the film, or in a <Code>Subs/</Code> folder. The language and the forced flag are read from the name:
+        Put .srt, .vtt, .ass or .ssa files next to the film, or in a <Code>Subs/</Code> folder. The language and the forced flag are read from the name:
       </P>
-      <CodeBlock label="Examples of subtitle file names" lines={["Oppenheimer.fr.srt", "Oppenheimer.eng.forced.srt"]} />
+      <CodeBlock label="Examples of subtitle file names" lines={["Oppenheimer.fr.srt", "Oppenheimer.eng.forced.srt", "Perfect Blue.ja.ass"]} />
       <P>
-        They show in the web player and, since 0.4.0-beta.2, in Infuse and Jellyfin apps. Subtitles inside the MKV need nothing. Every
+        They show in the web player and, since 0.4.0-beta.2, in Infuse and Jellyfin apps. Since 0.6.0-beta.1, .ass and .ssa files keep their
+        styles in the web player; Jellyfin apps get them as plain text. Subtitles inside the MKV need nothing. Every
         subtitle format is listed in <DocLink to="/docs/formats" hash="subtitles">Formats and codecs</DocLink>.
       </P>
 

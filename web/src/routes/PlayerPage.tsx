@@ -594,7 +594,7 @@ export function PlayerPage() {
     subtitleKind === 'ass' && subtitleTrack && !assFallbackIds.has(subtitleTrack.id)
       ? subtitleTrack.id
       : undefined;
-  // PGS tracks the server could not deliver: hidden, and marked as such in the track menu.
+  // Bitmap tracks (PGS, VobSub) the server could not deliver: hidden, and marked as such in the track menu.
   const [failedSubIds, setFailedSubIds] = useState<ReadonlySet<string>>(() => new Set());
   const pgsSubtitleId =
     subtitleKind === 'pgs' && subtitleTrack && !failedSubIds.has(subtitleTrack.id)
@@ -875,7 +875,7 @@ export function PlayerPage() {
         }`}
       />
 
-      {/* Styled ASS and Blu-ray PGS subtitles, drawn over the picture above the scrims */}
+      {/* Styled ASS and bitmap (Blu-ray PGS, DVD VobSub) subtitles, drawn over the picture above the scrims */}
       {streamSource.url && assSubtitleId && (
         <AssSubtitles
           key={`ass:${playable.id}:${assSubtitleId}`}
