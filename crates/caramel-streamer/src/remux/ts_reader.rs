@@ -1458,7 +1458,9 @@ mod tests {
                     .next_back()
             };
             let video_start = last_key_at(start).unwrap();
-            let video_end = if end * 1_000_000 >= all.iter().map(|f| f.pts_ns).max().unwrap() {
+            // Only a window past the end of the recording keeps the frames after its last
+            // key frame: the recording's sound can end after its last picture.
+            let video_end = if end > fresh.duration_ms {
                 u64::MAX
             } else {
                 last_key_at(end).unwrap()
