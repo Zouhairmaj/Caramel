@@ -444,19 +444,26 @@ pub async fn download_online_subtitle(
         SubtitleProvider::OpenSubtitles => {
             let client = services
                 .opensubtitles()?
-                .ok_or_else(|| ApiError::service_unavailable("OpenSubtitles is not set up"))?;
+                .ok_or_else(|| provider_failed("OpenSubtitles is not set up"))?;
             client.download(&body.download_id).await
         }
         SubtitleProvider::SubDl => {
             let client = services
                 .subdl()?
-                .ok_or_else(|| ApiError::service_unavailable("SubDL is not set up"))?;
+                .ok_or_else(|| provider_failed("SubDL is not set up"))?;
             client.download(&body.download_id).await
         }
     }
     .map_err(|err| match err {
         caramel_core::CaramelError::Validation(msg) => ApiError::bad_request(msg),
-        other => ApiError::service_unavailable(other.to_string()),
+        // The service's daily quota: the web app says so and offers the other service.
+        caramel_core::CaramelError::Conflict(msg) => ApiError {
+            status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+            code: "download_limit",
+            message: msg,
+        },
+        // Not 503: the web app reads 502-504 as "Caramel itself is down".
+        other => provider_failed(other.to_string()),
     })?;
     let ext =
         saved_extension(&downloaded.file_name, &downloaded.bytes).ok_or_else(|| ApiError {
@@ -524,6 +531,16 @@ pub async fn download_online_subtitle(
             .unwrap_or_default(),
         remaining: downloaded.remaining,
     }))
+}
+
+/// A subtitle service that could not give the file (424 Failed Dependency): Caramel itself
+/// is fine, which a 503 would not say to the web app.
+fn provider_failed(message: impl Into<String>) -> ApiError {
+    ApiError {
+        status: axum::http::StatusCode::FAILED_DEPENDENCY,
+        code: "provider_failed",
+        message: message.into(),
+    }
 }
 
 /// Whether two paths name the same file, links and `..` resolved.

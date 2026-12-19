@@ -572,3 +572,36 @@ export interface NetworkAddresses {
   /** Caramel also answers on port 80. */
   port80: boolean;
 }
+
+/** A subtitle file OpenSubtitles.com or SubDL offers for a video (CAR-169). */
+export interface OnlineSubtitleCandidate {
+  provider: 'opensubtitles' | 'subdl';
+  /** What the server sends back to the service to download this file. */
+  downloadId: string;
+  /** ISO 639-1, lowercase (`fr`). */
+  language: string;
+  /** Release name the file was timed for. */
+  release: string;
+  hearingImpaired: boolean;
+  /** How many times it was downloaded, when the service says (SubDL does not). */
+  downloads: number | null;
+  /** Timed for this exact file (OpenSubtitles hash match). */
+  hashMatch: boolean;
+}
+
+/** `GET /api/v1/media/{id}/online-subtitles` (admins). */
+export interface OnlineSubtitleSearch {
+  candidates: OnlineSubtitleCandidate[];
+  /** Which services this server can ask (a build without keys asks none). */
+  providers: { openSubtitles: boolean; subDl: boolean };
+  /** A service that failed, in plain words; the others still answered. */
+  errors: string[];
+}
+
+/** `POST /api/v1/media/{id}/online-subtitles`: the file saved next to the video. */
+export interface OnlineSubtitleSaved {
+  trackId: string;
+  fileName: string;
+  /** Downloads left today, when the service says. */
+  remaining: number | null;
+}

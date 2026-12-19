@@ -88,9 +88,15 @@ async fn fake_services() -> String {
         )
         .route(
             "/os/download",
-            post(move || {
+            post(move |Json(body): Json<Value>| {
                 let link = link.clone();
-                async move { Json(json!({"link": link, "file_name": "Inception.fr.srt", "remaining": 4})) }
+                async move {
+                    // File 99: the daily quota is spent (OpenSubtitles answers 406).
+                    if body["file_id"] == 99 {
+                        return (StatusCode::NOT_ACCEPTABLE, Json(json!({"message": "quota"})));
+                    }
+                    (StatusCode::OK, Json(json!({"link": link, "file_name": "Inception.fr.srt", "remaining": 4})))
+                }
             }),
         )
         .route("/file/22.srt", get(|| async { SRT }))
@@ -262,6 +268,18 @@ async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
     .await;
     assert_eq!(status, StatusCode::OK, "{cues}");
     assert_eq!(cues["cues"][0]["text"], "Bonjour");
+
+    // A spent quota is its own answer, so the player can offer the other service.
+    let (status, answer) = send(
+        &app,
+        Method::POST,
+        &download,
+        Some(&admin),
+        Some(json!({"provider": "opensubtitles", "downloadId": "99", "language": "fr"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(answer["code"], "download_limit");
 
     // Bad input never reaches a service.
     for body in [
