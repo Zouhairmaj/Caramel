@@ -234,7 +234,11 @@ pub struct PesHeader {
 #[must_use]
 pub fn pes(payload: &[u8]) -> Option<PesHeader> {
     let (pts, payload_start) = pes_header(payload)?;
-    let dts = if pts.is_some() && payload.get(7).is_some_and(|f| f & 0x40 != 0) {
+    // A DTS only follows a PTS ('11' flags) and only counts inside the header's length.
+    let dts = if pts.is_some()
+        && payload.get(7).is_some_and(|f| f & 0xC0 == 0xC0)
+        && payload.get(8).is_some_and(|&len| len >= 10)
+    {
         payload.get(14..19).map(|p| {
             (u64::from(p[0] >> 1) & 0x07) << 30
                 | u64::from(p[1]) << 22
@@ -267,7 +271,7 @@ fn pes_header(payload: &[u8]) -> Option<(Option<u64>, usize)> {
     }
     let flags = *payload.get(7)?;
     let header_len = usize::from(*payload.get(8)?);
-    let pts = if flags & 0x80 != 0 {
+    let pts = if flags & 0x80 != 0 && header_len >= 5 {
         let p = payload.get(9..14)?;
         Some(
             (u64::from(p[0] >> 1) & 0x07) << 30
@@ -847,6 +851,27 @@ mod tests {
         pes.push(0xAA);
         assert_eq!(pes_header(&pes), Some((Some(pts), 14)));
         assert_eq!(pes_header(&[0, 0, 2, 0xE0]), None);
+    }
+
+    #[test]
+    fn timestamps_are_read_only_inside_the_header_length() {
+        // Flags say PTS and DTS, but the header holds 5 bytes: the next 5 are payload.
+        let stamp = [0x31, 0, 1, 0, 1];
+        let mut short = vec![0, 0, 1, 0xE0, 0, 0, 0x80, 0xC0, 5];
+        short.extend_from_slice(&stamp);
+        short.extend_from_slice(&[0x11, 0, 1, 0, 1]);
+        let header = pes(&short).unwrap();
+        assert_eq!(header.pts, Some(0));
+        assert_eq!(header.dts, None);
+        assert_eq!(header.payload_start, 14);
+        // A PTS flag over an empty header is no PTS.
+        let empty = [0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 0, 0x31, 0, 1, 0, 1];
+        assert_eq!(pes(&empty).unwrap().pts, None);
+        // A DTS flag without the PTS flag is not a valid pair.
+        let mut lone = vec![0, 0, 1, 0xE0, 0, 0, 0x80, 0x40, 10];
+        lone.extend_from_slice(&stamp);
+        lone.extend_from_slice(&stamp);
+        assert_eq!(pes(&lone).unwrap().dts, None);
     }
 
     #[test]

@@ -20,7 +20,7 @@ Films a browser or TV cannot open as they are play over HLS, with the video copi
 
 ## What it does
 
-A film in MKV (or a TV recording in TS / M2TS, `CAR-104`) plays in Chrome, Safari or a TV app: Caramel repackages it on the fly into small HLS pieces (fMP4) that the device understands. The picture is the original one, bit for bit.
+A film in MKV (or a TV recording in TS / M2TS, `CAR-104`) plays in Chrome, Safari or a TV app: Caramel repackages it on the fly into small HLS pieces (fMP4) that the device understands. The picture is the original one, bit for bit, except for an MPEG-2 TV recording, whose picture is converted to H.264 (no browser plays MPEG-2).
 
 ## How it works
 

@@ -141,9 +141,13 @@ impl TsIndex {
         let start_pts = program.start_pts.ok_or_else(|| {
             CaramelError::Validation("transport stream without timestamps".into())
         })?;
+        // Without it, the whole recording would be one HLS segment.
         let duration_ms = program
             .duration_seconds
-            .map_or(0, |s| (s * 1000.0).round() as u64);
+            .map(|s| (s * 1000.0).round() as u64)
+            .ok_or_else(|| {
+                CaramelError::Validation("transport stream of unknown length".into())
+            })?;
 
         let mut tracks = Vec::new();
         let mut streams = Vec::new();
@@ -213,25 +217,40 @@ impl TsIndex {
             .and_then(|i| self.tracks.get(i))
     }
 
-    /// The default video track.
+    /// The video track to play: the first one the fMP4 writer takes as is, else the first
+    /// one (the transcoder converts it).
     pub fn primary_video_track(&self) -> Option<&MkvTrack> {
-        self.tracks.iter().find(|t| t.kind == TrackKind::Video)
+        let video = || self.tracks.iter().filter(|t| t.kind == TrackKind::Video);
+        video()
+            .find(|t| t.codec.is_fmp4_compatible())
+            .or_else(|| video().next())
     }
 
     /// The audio track to play: the first one the fMP4 writer takes as is, else the first one
-    /// the server converts (DTS), else (Night Mode) the first decodable one.
+    /// the server converts (DTS) or a TrueHD track's AC-3 core, else (Night Mode) the first
+    /// decodable one. A TrueHD track comes after the tracks played as is, as in a Matroska
+    /// file, where it is converted: the players guess the default from the codec names.
     pub fn primary_audio_track_with_options(
         &self,
         dts_core_passthrough: bool,
         night_mode: bool,
     ) -> Option<&MkvTrack> {
-        let audio = || self.tracks.iter().filter(|t| t.kind == TrackKind::Audio);
-        if night_mode && let Some(track) = audio().find(|t| t.codec.is_night_mode_decodable()) {
+        let audio = || {
+            self.streams
+                .iter()
+                .zip(&self.tracks)
+                .filter(|(_, t)| t.kind == TrackKind::Audio)
+        };
+        if night_mode
+            && let Some((_, track)) = audio().find(|(_, t)| t.codec.is_night_mode_decodable())
+        {
             return Some(track);
         }
+        let core = |s: &TsTrack| s.framing == Framing::Ac3InTrueHd;
         audio()
-            .find(|t| t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough))
-            .or_else(|| audio().find(|t| t.codec.needs_opus_conversion()))
+            .find(|(s, t)| !core(s) && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough))
+            .or_else(|| audio().find(|(s, t)| core(s) || t.codec.needs_opus_conversion()))
+            .map(|(_, t)| t)
     }
 
     /// Milliseconds from the start of the file of a 90 kHz timestamp; `None` before it.
@@ -246,10 +265,12 @@ impl TsIndex {
     }
 
     fn remember(&self, ms: u64, offset: u64) {
+        // The first offset seen for a millisecond stays: it is the earliest packet of it,
+        // and the (0, 0) start of the file is never moved.
         if let Ok(mut anchors) = self.anchors.lock()
-            && (anchors.len() < MAX_ANCHORS || anchors.contains_key(&ms))
+            && anchors.len() < MAX_ANCHORS
         {
-            anchors.insert(ms, offset);
+            anchors.entry(ms).or_insert(offset);
         }
     }
 
@@ -443,12 +464,10 @@ impl TsIndex {
                     }
                 }
             }
-            // Stop once every track is past the window.
-            if video_done_at.is_none()
-                && states
-                    .values()
-                    .filter(|s| s.kind == TrackKind::Video)
-                    .all(|s| s.done)
+            // Stop once every track is past the window. The sound read alone has no video
+            // to wait for, and no tail: it runs until its own tracks are done.
+            let mut video = states.values().filter(|s| s.kind == TrackKind::Video);
+            if video_done_at.is_none() && video.clone().next().is_some() && video.all(|s| s.done)
             {
                 video_done_at = Some(at);
             }
@@ -502,9 +521,12 @@ impl TsIndex {
             }
             let mut video = std::mem::take(&mut state.video);
             // Frames from the last key frame at or before the end belong to the next window,
-            // unless the file ends before the end of this one: then there is no next window.
+            // unless this window runs past the end of the recording: then there is none. A
+            // window that ends after the last picture but before the end of the recording
+            // (longer sound) still has a next one, which starts at that last key frame.
             let past_end = video.iter().any(|f| f.pts_ns >= end_ns);
-            if state.done || past_end {
+            let last_window = end_ns > self.duration_ms.saturating_mul(1_000_000);
+            if state.done || past_end || !last_window {
                 video.truncate(state.cut.unwrap_or(0));
             }
             out.extend(video);
@@ -1362,7 +1384,11 @@ mod tests {
     /// 40 s of H.264 at about 3 Mbit/s (key frame every 2 s) and AAC: big enough for the
     /// guesses to run with the test sizes above.
     fn recording(dir: &Path) -> std::path::PathBuf {
-        let out = dir.join("long.ts");
+        recording_at(dir, "3M")
+    }
+
+    fn recording_at(dir: &Path, bitrate: &str) -> std::path::PathBuf {
+        let out = dir.join(format!("long-{bitrate}.ts"));
         let status = Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args([
@@ -1383,7 +1409,7 @@ mod tests {
                 "-preset",
                 "ultrafast",
                 "-b:v",
-                "3M",
+                bitrate,
                 "-g",
                 "50",
             ])
@@ -1603,5 +1629,145 @@ mod tests {
         let times: Vec<u64> = frames.iter().map(|f| f.pts_ns).collect();
         assert_eq!(times, vec![0, 21_333_333, 42_666_666]);
         assert!(frames.iter().all(|f| f.data.len() == 93));
+    }
+
+    #[test]
+    fn the_sound_read_alone_runs_to_the_end_of_a_long_window() {
+        // About 25 MB: more than the reading allowed past the end of the video.
+        let dir = tempfile::tempdir().unwrap();
+        let path = recording_at(dir.path(), "5M");
+        let index = TsIndex::open(&path).unwrap();
+        assert!(index.file_size > AUDIO_TAIL_BYTES + (4 << 20), "{}", index.file_size);
+        let audio: Vec<u64> = index
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .map(|t| t.track_number)
+            .collect();
+        let all: Vec<u64> = index.tracks.iter().map(|t| t.track_number).collect();
+        let mut file = File::open(&path).unwrap();
+        let expected: Vec<_> = index
+            .read_frames(&mut file, 0, u64::MAX, &all)
+            .unwrap()
+            .iter()
+            .filter(|f| f.kind == TrackKind::Audio)
+            .map(key)
+            .collect();
+        let got: Vec<_> = index
+            .read_frames(&mut file, 0, u64::MAX, &audio)
+            .unwrap()
+            .iter()
+            .map(key)
+            .collect();
+        assert_eq!(got.len(), expected.len());
+        assert_eq!(got, expected);
+    }
+
+    fn two_videos(dir: &Path) -> std::path::PathBuf {
+        // MPEG-2 first (no browser plays it), H.264 second.
+        let out = dir.join("two-videos.ts");
+        let status = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2"])
+            .args(["-map", "0:v", "-map", "0:v"])
+            .args(["-c:v:0", "mpeg2video", "-c:v:1", "libx264", "-f", "mpegts"])
+            .arg(&out)
+            .status()
+            .expect("ffmpeg must be installed for tests");
+        assert!(status.success());
+        out
+    }
+
+    #[test]
+    fn the_video_played_is_one_the_browser_takes_as_is_when_there_is_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = TsIndex::open(&two_videos(dir.path())).unwrap();
+        let video = index.primary_video_track().unwrap();
+        assert_eq!(video.codec, MkvCodec::H264);
+    }
+
+    #[test]
+    fn a_place_already_known_keeps_its_first_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = TsIndex::open(&two_videos(dir.path())).unwrap();
+        index.remember(0, 4096);
+        assert_eq!(index.anchors.lock().unwrap().get(&0), Some(&0));
+    }
+
+    #[test]
+    fn a_recording_of_unknown_length_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = two_videos(dir.path());
+        let mut file = File::open(&path).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mut program = ts::read_program(&mut file, size).unwrap();
+        program.duration_seconds = None;
+        let err = TsIndex::from_program(&program, size).unwrap_err();
+        assert!(err.to_string().contains("length"), "{err}");
+    }
+
+    #[test]
+    fn a_window_that_starts_after_the_last_picture_repeats_none_of_it() {
+        // The sound runs 1.5 s longer than the video: the recording's last window starts
+        // after its last picture.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long-sound.ts");
+        let status = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=10"])
+            .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=11.5"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25"])
+            .args(["-c:a", "aac", "-f", "mpegts"])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg must be installed for tests");
+        assert!(status.success());
+        let index = TsIndex::open(&path).unwrap();
+        assert!(index.duration_ms > 11_000, "{}", index.duration_ms);
+        let video: Vec<u64> = index
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .map(|t| t.track_number)
+            .collect();
+        let mut file = File::open(&path).unwrap();
+        let all = index.read_frames(&mut file, 0, u64::MAX, &video).unwrap();
+        let mut joined = Vec::new();
+        for (start, end) in [(0, 4_000), (4_000, 10_500), (10_500, u64::MAX)] {
+            joined.extend(index.read_frames(&mut file, start, end, &video).unwrap());
+        }
+        assert_eq!(
+            joined.iter().map(key).collect::<Vec<_>>(),
+            all.iter().map(key).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_ac3_core_of_a_truehd_track_comes_after_a_sound_played_as_is() {
+        // A TrueHD track (its AC-3 core served) listed before an AAC track: the AAC track is
+        // the one played by default, as the players guess from the codec names.
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = TsIndex::open(&recording(dir.path())).unwrap();
+        let at = index
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Audio)
+            .unwrap();
+        let aac = index.tracks[at].track_number;
+        let mut core = index.tracks[at].clone();
+        core.codec = MkvCodec::Ac3;
+        core.track_number = 999;
+        index.tracks.insert(at, core);
+        let mut stream = index.streams[at].clone();
+        stream.pid = 999;
+        stream.framing = Framing::Ac3InTrueHd;
+        index.streams.insert(at, stream);
+        let primary = index.primary_audio_track_with_options(false, false).unwrap();
+        assert_eq!(primary.track_number, aac);
+        // Alone, the AC-3 core is played.
+        index.tracks.remove(at + 1);
+        index.streams.remove(at + 1);
+        let primary = index.primary_audio_track_with_options(false, false).unwrap();
+        assert_eq!(primary.track_number, 999);
     }
 }

@@ -39,7 +39,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         name: "TS, M2TS, MTS",
         detail: "TV recordings, camcorders, Blu-ray streams",
         web: works(
-          "Repackaged for the browser like MKV, since 0.6.0-beta.1. MPEG-2 TV channels are converted to H.264, MP2 sound to Opus. Not yet: subtitles inside the recording, and AAC LATM sound (some HD TV channels), which plays without sound.",
+          "Repackaged for the browser like MKV, since 0.6.0-beta.1. MPEG-2 TV channels are converted to H.264, MP2 sound to Opus; a Blu-ray TrueHD track plays as its Dolby Digital core. Not yet: subtitles inside the recording, and AAC LATM sound (some HD TV channels), which plays without sound.",
         ),
         apps: { verdict: "Not tested", note: "Sent as is to apps that say they play TS." },
       },
