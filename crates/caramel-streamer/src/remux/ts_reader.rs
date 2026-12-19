@@ -145,9 +145,7 @@ impl TsIndex {
         let duration_ms = program
             .duration_seconds
             .map(|s| (s * 1000.0).round() as u64)
-            .ok_or_else(|| {
-                CaramelError::Validation("transport stream of unknown length".into())
-            })?;
+            .ok_or_else(|| CaramelError::Validation("transport stream of unknown length".into()))?;
 
         let mut tracks = Vec::new();
         let mut streams = Vec::new();
@@ -467,8 +465,7 @@ impl TsIndex {
             // Stop once every track is past the window. The sound read alone has no video
             // to wait for, and no tail: it runs until its own tracks are done.
             let mut video = states.values().filter(|s| s.kind == TrackKind::Video);
-            if video_done_at.is_none() && video.clone().next().is_some() && video.all(|s| s.done)
-            {
+            if video_done_at.is_none() && video.clone().next().is_some() && video.all(|s| s.done) {
                 video_done_at = Some(at);
             }
             let audio_done = states
@@ -1637,7 +1634,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = recording_at(dir.path(), "5M");
         let index = TsIndex::open(&path).unwrap();
-        assert!(index.file_size > AUDIO_TAIL_BYTES + (4 << 20), "{}", index.file_size);
+        assert!(
+            index.file_size > AUDIO_TAIL_BYTES + (4 << 20),
+            "{}",
+            index.file_size
+        );
         let audio: Vec<u64> = index
             .tracks
             .iter()
@@ -1668,7 +1669,12 @@ mod tests {
         let out = dir.join("two-videos.ts");
         let status = Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y"])
-            .args(["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=25:duration=2",
+            ])
             .args(["-map", "0:v", "-map", "0:v"])
             .args(["-c:v:0", "mpeg2video", "-c:v:1", "libx264", "-f", "mpegts"])
             .arg(&out)
@@ -1714,7 +1720,12 @@ mod tests {
         let path = dir.path().join("long-sound.ts");
         let status = Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y"])
-            .args(["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=10"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=25:duration=10",
+            ])
             .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=11.5"])
             .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25"])
             .args(["-c:a", "aac", "-f", "mpegts"])
@@ -1762,12 +1773,16 @@ mod tests {
         stream.pid = 999;
         stream.framing = Framing::Ac3InTrueHd;
         index.streams.insert(at, stream);
-        let primary = index.primary_audio_track_with_options(false, false).unwrap();
+        let primary = index
+            .primary_audio_track_with_options(false, false)
+            .unwrap();
         assert_eq!(primary.track_number, aac);
         // Alone, the AC-3 core is played.
         index.tracks.remove(at + 1);
         index.streams.remove(at + 1);
-        let primary = index.primary_audio_track_with_options(false, false).unwrap();
+        let primary = index
+            .primary_audio_track_with_options(false, false)
+            .unwrap();
         assert_eq!(primary.track_number, 999);
     }
 }
