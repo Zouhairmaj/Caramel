@@ -93,7 +93,7 @@ pub struct TsIndex {
     pub file_size: u64,
     pub duration_ms: u64,
     pub tracks: Vec<MkvTrack>,
-    /// One cue every [`CUE_STEP_MS`]; `cluster_offset` is 0, places are found when reading.
+    /// One cue every `CUE_STEP_MS`; `cluster_offset` is 0, places are found when reading.
     pub cues: Vec<CueEntry>,
     layout: Layout,
     start_pts: u64,
