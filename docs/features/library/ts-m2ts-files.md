@@ -7,20 +7,22 @@ verified: tests
 since: 0.6.0-beta.1
 tickets: [CAR-104]
 docs: https://caramel.video/docs/formats
-depends_on: [media-probe]
+depends_on: [media-probe, hls-remux]
 related: [library-folders]
-platforms: [Jellyfin apps, server]
+platforms: [web app, Jellyfin apps, server]
 ---
 
 # TS and M2TS files
 
 ## In one line
 
-TV recordings and camcorder clips (`.ts`, `.mts`) and Blu-ray streams (`.m2ts`) are added to the library with their tracks, languages and length.
+TV recordings and camcorder clips (`.ts`, `.mts`) and Blu-ray streams (`.m2ts`) are added to the library with their tracks, languages and length, and play in the web player.
 
 ## What it does
 
 A scan now reads MPEG transport streams like MKV and MP4 files: the film or episode shows up with its video size and HDR, its audio tracks (AAC, MP2/MP3, Dolby Digital, Dolby Digital Plus, DTS, TrueHD, Blu-ray PCM) with their channels and languages, and its subtitle tracks (Blu-ray PGS, DVB). Apps that play TS files themselves, as Infuse and Kodi do, get the file as is.
+
+Browsers do not read TS, so the web player gets the recording repackaged over HLS, like an MKV: the picture is copied, and the sound is copied too or converted to Opus when the browser cannot play it (Dolby Digital in Chrome, DTS, TrueHD). An MPEG-2 recording (most DVB TV channels) is converted to H.264 like a DVD rip. The audio menu switches between the recording's languages.
 
 Before this, the scan saw these files but could not read them, and left them out.
 
@@ -28,10 +30,16 @@ Before this, the scan saw these files but could not read them, and left them out
 
 The probe reads the program tables at the start of the file, the first bytes of each stream for the picture size and the channels, and the last timestamps from the end of the file for the length: at most 16 MiB from the start and 4 MiB from the end, whatever the file size (`crates/caramel-probe/src/ts.rs`, `es.rs`). The Jellyfin apps see the container as `ts`.
 
+For the web player, `crates/caramel-streamer/src/remux/ts_reader.rs` turns the recording into the frames the HLS remuxer already writes for MKV and MP4. A TS file has no index, so the player's timeline is a grid of one-second steps, and the reader finds the place of a step by guessing from the file size and the timestamps it reads, closing in on it (at most 24 guesses, each place it learns kept for the next piece). Each piece holds the pictures from the last key frame at or before its start to the last key frame at or before its end, so pieces read in any order join without a missing or doubled picture. H.264 and HEVC are rewritten from start codes to the length-prefixed form of MP4; AAC loses its ADTS headers; Dolby Digital Plus keeps its 7.1 extension; a Blu-ray TrueHD track gives its Dolby Digital core frames.
+
 ## Where in the code
 
 - `crates/caramel-probe/src/ts.rs`: packets, program tables, timestamps, stream types.
 - `crates/caramel-probe/src/es.rs`: H.264, HEVC, MPEG-2 and VC-1 sequence headers; AAC, AC-3, MPEG audio, DTS, TrueHD and Blu-ray PCM frame headers.
+- `crates/caramel-streamer/src/remux/ts_reader.rs`: frames for the HLS remux (placing a time in the file, PES reassembly, audio frame splitting).
+- `crates/caramel-streamer/src/remux/hls.rs`: `SourceIndex::Ts`, the TS source of the HLS sessions.
+- `crates/caramel-server/src/playback.rs` (`is_transport_stream`), `dto.rs`: `hlsUrl` and `transcodeUrl` for TS files, embedded subtitles left out.
+- `web/src/lib/viewModel.ts` (`isRemuxedContainer`): the web player picks HLS for TS like for MKV.
 - `crates/caramel-server/src/jellyfin/dto.rs`, `jellyfin/video_profile.rs`: container name for the apps.
 
 ## Compared to Plex / Jellyfin
@@ -40,7 +48,10 @@ Not compared yet.
 
 ## Limits
 
-- The web player cannot play them yet (browsers do not read TS): it says so instead of trying, and a later change repackages them like MKV files.
+- Web player: subtitles inside the recording (DVB, Blu-ray PGS, teletext) are not offered; a subtitle file next to it is.
+- Web player: MP2 sound (many DVB channels), Blu-ray LPCM and LATM AAC are not played yet: picking such a track in the audio menu plays another track of the recording, and a recording with no other track plays without sound.
+- Web player: a clock restart in the middle of a recording (a cut between two programs) breaks seeking past it, and a recording whose key frames are further apart than a piece (about 4 s) gives pieces without pictures.
+- The Jellyfin apps still get the file as is, never the HLS remux.
 - Blu-ray stream types (DTS-HD, TrueHD, PGS…) count only in 192-byte `.m2ts` packets or under an `HDMV` registration, as in FFmpeg: elsewhere the same numbers mean other things, such as the SCTE-35 cues of cable recordings.
 - Files inside a Blu-ray `BDMV` folder are still skipped; reading the disc's playlists is `CAR-179`.
 - Only the first program of a multi-program recording is read.
@@ -51,9 +62,9 @@ Not compared yet.
 
 ## Verified
 
-Automated tests only: `crates/caramel-probe/tests/differential_ffprobe.rs` (FFmpeg-written `.ts` and `.m2ts` compared with ffprobe: H.264, HEVC HDR10, MPEG-2, interlaced 1080 lines, AAC, AC-3 5.1, E-AC-3, MP2, MP3, DTS, TrueHD, languages, length; a file over 30 MB read in under 6 MiB); unit tests in `ts.rs` and `es.rs`. Not tried on ZouNAS or a real app.
+Automated tests only. Web playback: `crates/caramel-streamer/tests/ts_hls.rs` (an FFmpeg-written recording with B-frames, AAC and Dolby Digital 5.1 comes out with all 300 pictures and its sound; the track picked in the audio menu is served; pieces read out of order are the same bytes as in order; an HEVC `.m2ts` with Dolby Digital Plus; an MPEG-2 recording converted to H.264 with all 150 pictures), unit tests in `ts_reader.rs` (a piece placed by guessing holds exactly the frames of a full read; TrueHD gives its AC-3 core only), `crates/caramel-server/tests/ts_playback_e2e.rs` (a scanned `.ts` through the HTTP API). Scan: `crates/caramel-probe/tests/differential_ffprobe.rs` (FFmpeg-written `.ts` and `.m2ts` compared with ffprobe: H.264, HEVC HDR10, MPEG-2, interlaced 1080 lines, AAC, AC-3 5.1, E-AC-3, MP2, MP3, DTS, TrueHD, languages, length; a file over 30 MB read in under 6 MiB); unit tests in `ts.rs` and `es.rs`. Not tried on ZouNAS or a real app.
 
 ## Links
 
 - Related: [Library folders and automatic rescan](../library/library-folders.md)
-- Depends on: [MKV, MP4 and TS reader (probe)](../engine/media-probe.md)
+- Depends on: [MKV, MP4 and TS reader (probe)](../engine/media-probe.md), [MKV/MP4 → HLS remux without re-encoding](../playback/hls-remux.md)

@@ -39,14 +39,17 @@ use crate::remux::hdr10plus_dv::{
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvIndex, MkvTrack};
 use crate::remux::mp4_reader::{Mp4Index, looks_like_mp4};
 use crate::remux::segment_jobs::{JobControl, SegmentJobs};
+use crate::remux::ts_reader::{TsIndex, looks_like_ts};
 use crate::remux::video_transcode::{
     VideoTranscodeTarget, VideoTranscoder, decoder_codec, transcode_turn,
 };
 
-/// Container index behind an [`HlsSession`]: Matroska (Cues + clusters) or MP4 (sample tables).
+/// Container index behind an [`HlsSession`]: Matroska (Cues + clusters), MP4 (sample tables)
+/// or MPEG-TS (a time grid, places found while reading).
 enum SourceIndex {
     Mkv(MkvIndex),
     Mp4(Mp4Index),
+    Ts(TsIndex),
 }
 
 impl SourceIndex {
@@ -60,6 +63,8 @@ impl SourceIndex {
     ) -> CaramelResult<Self> {
         if looks_like_mp4(path) {
             Ok(Self::Mp4(Mp4Index::open(path)?))
+        } else if looks_like_ts(path) {
+            Ok(Self::Ts(TsIndex::open(path)?))
         } else {
             Ok(Self::Mkv(MkvIndex::open_with_cached_cues(
                 path,
@@ -72,6 +77,7 @@ impl SourceIndex {
         match self {
             Self::Mkv(i) => i.primary_video_track(),
             Self::Mp4(i) => i.primary_video_track(),
+            Self::Ts(i) => i.primary_video_track(),
         }
     }
 
@@ -80,6 +86,7 @@ impl SourceIndex {
         let tracks = match self {
             Self::Mkv(i) => i.tracks.as_slice(),
             Self::Mp4(i) => i.tracks.as_slice(),
+            Self::Ts(i) => i.tracks.as_slice(),
         };
         let usable = |t: &&MkvTrack| {
             t.kind == caramel_core::TrackKind::Video && decoder_codec(&t.codec).is_some()
@@ -99,6 +106,7 @@ impl SourceIndex {
         match self {
             Self::Mkv(i) => i.primary_audio_track_with_options(dts_core_passthrough, night_mode),
             Self::Mp4(i) => i.primary_audio_track_with_options(dts_core_passthrough, night_mode),
+            Self::Ts(i) => i.primary_audio_track_with_options(dts_core_passthrough, night_mode),
         }
     }
 
@@ -114,6 +122,7 @@ impl SourceIndex {
             let track = match self {
                 Self::Mkv(i) => i.tracks.get(idx as usize),
                 Self::Mp4(i) => i.track_by_stream_index(idx),
+                Self::Ts(i) => i.track_by_stream_index(idx),
             };
             if let Some(track) = track
                 && track.kind == caramel_core::TrackKind::Audio
@@ -131,6 +140,7 @@ impl SourceIndex {
         match self {
             Self::Mkv(i) => &i.cues,
             Self::Mp4(i) => &i.cues,
+            Self::Ts(i) => &i.cues,
         }
     }
 
@@ -138,7 +148,7 @@ impl SourceIndex {
     fn first_cluster_offset(&self) -> Option<u64> {
         match self {
             Self::Mkv(i) => i.first_cluster_offset,
-            Self::Mp4(_) => Some(0),
+            Self::Mp4(_) | Self::Ts(_) => Some(0),
         }
     }
 
@@ -146,6 +156,7 @@ impl SourceIndex {
         match self {
             Self::Mkv(i) => i.duration_ms,
             Self::Mp4(i) => i.duration_ms,
+            Self::Ts(i) => i.duration_ms,
         }
     }
 
@@ -153,13 +164,14 @@ impl SourceIndex {
         match self {
             Self::Mkv(i) => i.file_size,
             Self::Mp4(i) => i.file_size,
+            Self::Ts(i) => i.file_size,
         }
     }
 
     fn seek_offset_for_ms(&self, ms: u64) -> Option<u64> {
         match self {
             Self::Mkv(i) => i.seek_offset_for_ms(ms),
-            Self::Mp4(_) => Some(0),
+            Self::Mp4(_) | Self::Ts(_) => Some(0),
         }
     }
 
@@ -176,6 +188,7 @@ impl SourceIndex {
         match self {
             Self::Mkv(i) => i.read_frames_from_offset(reader, offset, start_ms, end_ms, tracks),
             Self::Mp4(i) => i.read_frames(reader, start_ms, end_ms, tracks),
+            Self::Ts(i) => i.read_frames(reader, start_ms, end_ms, tracks),
         }
     }
 }
@@ -783,11 +796,11 @@ impl HlsSession {
         });
     }
 
-    /// Returns the underlying parsed [`MkvIndex`] (`None` for an MP4 source).
+    /// Returns the underlying parsed [`MkvIndex`] (`None` for an MP4 or MPEG-TS source).
     pub fn mkv_index(&self) -> Option<&MkvIndex> {
         match &self.index {
             SourceIndex::Mkv(i) => Some(i),
-            SourceIndex::Mp4(_) => None,
+            SourceIndex::Mp4(_) | SourceIndex::Ts(_) => None,
         }
     }
 
@@ -1325,7 +1338,7 @@ fn first_cue(index: &SourceIndex) -> Option<(u64, u64)> {
     let cue = index.cues().first()?;
     let offset = match index {
         SourceIndex::Mkv(_) => cue.cluster_offset,
-        SourceIndex::Mp4(_) => 0,
+        SourceIndex::Mp4(_) | SourceIndex::Ts(_) => 0,
     };
     Some((offset, cue.timestamp_ms))
 }

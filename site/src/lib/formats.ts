@@ -38,7 +38,9 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       {
         name: "TS, M2TS, MTS",
         detail: "TV recordings, camcorders, Blu-ray streams",
-        web: notYet("Added to the library, but the browser can't play them yet."),
+        web: works(
+          "Repackaged for the browser like MKV, since 0.6.0-beta.1. MPEG-2 TV channels are converted to H.264. Not yet: subtitles inside the recording and MP2 sound.",
+        ),
         apps: { verdict: "Not tested", note: "Sent as is to apps that say they play TS." },
       },
       { name: "AVI, MPG, VOB, WMV, FLV", web: notYet(), apps: notYet("The scan sees them but doesn't add them.") },

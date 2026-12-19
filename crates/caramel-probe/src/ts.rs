@@ -28,18 +28,18 @@ const AUDIO_KEEP: usize = 64 * 1024;
 /// Most streams taken from one Program Map Table.
 const MAX_STREAMS: usize = 64;
 /// PTS and DTS are 33-bit counters of a 90 kHz clock.
-const PTS_MASK: u64 = (1 << 33) - 1;
+pub const PTS_MASK: u64 = (1 << 33) - 1;
 const PTS_CLOCK: f64 = 90_000.0;
 
 const PACKET: usize = 188;
 
 /// Where the 188-byte packets sit in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Layout {
+pub struct Layout {
     /// 188 for `.ts`, 192 for `.m2ts`.
-    stride: usize,
+    pub stride: usize,
     /// Bytes before the sync byte of each packet (4 in `.m2ts`).
-    prefix: usize,
+    pub prefix: usize,
 }
 
 /// Recognizes a transport stream from its first bytes: three sync bytes (`0x47`) one packet
@@ -55,7 +55,9 @@ impl Layout {
     }
 }
 
-fn layout_of(head: &[u8]) -> Option<Layout> {
+/// The packet layout of a transport stream, from its first bytes.
+#[must_use]
+pub fn layout_of(head: &[u8]) -> Option<Layout> {
     [
         Layout {
             stride: 188,
@@ -168,8 +170,35 @@ struct Walk {
     /// Blu-ray stream types apply: 192-byte packets, or an `HDMV`/`HDPR` registration.
     bluray: bool,
     streams: Vec<Stream>,
+    /// PID of each entry of `streams`.
+    pids: Vec<u16>,
     by_pid: HashMap<u16, usize>,
     pmt_done: bool,
+}
+
+/// One 188-byte packet, read by [`packet`].
+#[derive(Debug, Clone, Copy)]
+pub struct Packet<'a> {
+    /// A PES packet or a table section starts in this packet.
+    pub unit_start: bool,
+    pub pid: u16,
+    /// The adaptation field's `random_access_indicator`: the stream can be decoded from here.
+    pub random_access: bool,
+    pub payload: &'a [u8],
+}
+
+/// Reads a 188-byte packet (from its sync byte); `None` for a damaged packet, one marked as
+/// carrying errors, or one without payload.
+#[must_use]
+pub fn packet(packet: &[u8]) -> Option<Packet<'_>> {
+    let (unit_start, pid, payload) = payload_of(packet)?;
+    let random_access = packet[3] & 0x20 != 0 && packet[4] > 0 && packet[5] & 0x40 != 0;
+    Some(Packet {
+        unit_start,
+        pid,
+        random_access,
+        payload,
+    })
 }
 
 /// Payload of a 188-byte packet: unit start flag, PID, payload bytes.
@@ -189,6 +218,38 @@ fn payload_of(packet: &[u8]) -> Option<(bool, u16, &[u8])> {
         4
     };
     Some((unit_start, pid, packet.get(start..PACKET)?))
+}
+
+/// The timestamps of a PES header (90 kHz) and where its payload starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PesHeader {
+    pub pts: Option<u64>,
+    /// Decode timestamp; `None` when the PES gives only a PTS (then DTS = PTS).
+    pub dts: Option<u64>,
+    /// Offset of the elementary stream bytes in the payload.
+    pub payload_start: usize,
+}
+
+/// Reads the PES header at the start of a payload whose packet has the unit start flag.
+#[must_use]
+pub fn pes(payload: &[u8]) -> Option<PesHeader> {
+    let (pts, payload_start) = pes_header(payload)?;
+    let dts = if pts.is_some() && payload.get(7).is_some_and(|f| f & 0x40 != 0) {
+        payload.get(14..19).map(|p| {
+            (u64::from(p[0] >> 1) & 0x07) << 30
+                | u64::from(p[1]) << 22
+                | u64::from(p[2] >> 1) << 15
+                | u64::from(p[3]) << 7
+                | u64::from(p[4] >> 1)
+        })
+    } else {
+        None
+    };
+    Some(PesHeader {
+        pts,
+        dts,
+        payload_start,
+    })
 }
 
 /// PTS of a PES header and where its payload starts.
@@ -297,6 +358,7 @@ impl Walk {
                 _ => 0,
             };
             self.by_pid.insert(pid, self.streams.len());
+            self.pids.push(pid);
             self.streams.push(Stream {
                 stream_type,
                 descriptors,
@@ -453,7 +515,7 @@ fn language_of(raw: &[u8]) -> Option<String> {
 }
 
 /// Fills `buf` as far as the reader goes: a reader may return fewer bytes than asked.
-pub(crate) fn read_full<R: Read>(reader: &mut R, buf: &mut [u8]) -> CaramelResult<usize> {
+pub fn read_full<R: Read>(reader: &mut R, buf: &mut [u8]) -> CaramelResult<usize> {
     let mut filled = 0;
     while filled < buf.len() {
         let n = reader.read(&mut buf[filled..])?;
@@ -510,7 +572,7 @@ fn read_packets<R: Read + Seek>(
 /// First packet boundary at or after `start`: the packets of the end of the file may not
 /// line up with the first ones (a cut recording, a lost byte), so look for three sync bytes
 /// in a row again.
-fn resync<R: Read + Seek>(reader: &mut R, layout: Layout, start: u64) -> CaramelResult<u64> {
+pub fn resync<R: Read + Seek>(reader: &mut R, layout: Layout, start: u64) -> CaramelResult<u64> {
     reader.seek(SeekFrom::Start(start))?;
     let mut buf = vec![0_u8; 4 * layout.stride];
     let filled = read_full(reader, &mut buf)?;
@@ -521,17 +583,53 @@ fn resync<R: Read + Seek>(reader: &mut R, layout: Layout, start: u64) -> Caramel
     Ok(start + u64::try_from(shift).unwrap_or(0))
 }
 
+/// One track of a [`Program`].
+#[derive(Debug, Clone)]
+pub struct ProgramTrack {
+    /// The track as the probe reports it (its `stream_index` is the scanner's).
+    pub track: ProbedTrack,
+    pub pid: u16,
+    /// The first bytes of its elementary stream (up to a few MB for video, 64 KiB for audio):
+    /// the sequence headers and the first audio frame headers are in them.
+    pub head: Vec<u8>,
+}
+
+/// What the start and the end of a transport stream say: packet layout, tracks and times.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub layout: Layout,
+    /// The earliest first PTS of the tracks (90 kHz): time 0 of the file.
+    pub start_pts: Option<u64>,
+    pub duration_seconds: Option<f64>,
+    pub tracks: Vec<ProgramTrack>,
+}
+
 /// Probes a `.ts` / `.m2ts` file.
 pub(crate) fn parse_ts<R: Read + Seek>(
     reader: &mut R,
     size_bytes: u64,
 ) -> CaramelResult<ProbeResult> {
+    let program = read_program(reader, size_bytes)?;
+    let duration_seconds = program.duration_seconds;
+    Ok(ProbeResult {
+        container: program.layout.container().to_owned(),
+        size_bytes,
+        duration_seconds,
+        bitrate_bps: compute_bitrate_bps(size_bytes, duration_seconds),
+        tracks: program.tracks.into_iter().map(|t| t.track).collect(),
+        cues: Vec::new(),
+        chapters: Vec::new(),
+    })
+}
+
+/// Reads the tables and the stream headers at the start of a `.ts` / `.m2ts` file and the
+/// timestamps at its end: at most a few tens of MB, whatever the file size.
+pub fn read_program<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelResult<Program> {
     let mut head = [0_u8; 3 * 192 + 4];
     reader.seek(SeekFrom::Start(0))?;
     let got = read_full(reader, &mut head)?;
     let layout = layout_of(&head[..got])
         .ok_or_else(|| CaramelError::Validation("not an MPEG transport stream".into()))?;
-    let container = layout.container();
 
     let mut walk = Walk {
         bluray: layout.stride == 192,
@@ -575,11 +673,12 @@ pub(crate) fn parse_ts<R: Read + Seek>(
         true
     })?;
 
+    let start_pts = start_of(&walk.streams);
     let duration_seconds = duration_of(&walk.streams);
     let bluray = walk.bluray;
     let mut tracks = Vec::new();
     let (mut first_video, mut first_audio) = (true, true);
-    for stream in &walk.streams {
+    for (stream, pid) in walk.streams.iter().zip(&walk.pids) {
         let Some((kind, mut codec)) = codec_of(stream.stream_type, &stream.descriptors, bluray)
         else {
             continue;
@@ -617,30 +716,35 @@ pub(crate) fn parse_ts<R: Read + Seek>(
             }
             TrackKind::Subtitle => {}
         }
-        tracks.push(track);
+        tracks.push(ProgramTrack {
+            track,
+            pid: *pid,
+            head: stream.data.clone(),
+        });
     }
 
-    Ok(ProbeResult {
-        container: container.to_owned(),
-        size_bytes,
+    Ok(Program {
+        layout,
+        start_pts,
         duration_seconds,
-        bitrate_bps: compute_bitrate_bps(size_bytes, duration_seconds),
         tracks,
-        cues: Vec::new(),
-        chapters: Vec::new(),
+    })
+}
+
+/// The earliest first timestamp of the streams: the one every other start follows. On a
+/// clock that wrapped past 2^33 between two tracks, the smallest number is not the earliest.
+fn start_of(streams: &[Stream]) -> Option<u64> {
+    let firsts: Vec<u64> = streams.iter().filter_map(|s| s.first_pts).collect();
+    firsts.iter().copied().find(|&candidate| {
+        firsts
+            .iter()
+            .all(|&other| other.wrapping_sub(candidate) & PTS_MASK < 1 << 32)
     })
 }
 
 /// From the earliest first timestamp to the latest last one, over all streams.
 fn duration_of(streams: &[Stream]) -> Option<f64> {
-    // The earliest start is the one every other start follows: on a clock that wrapped past
-    // 2^33 between two tracks, the smallest number is not the earliest.
-    let firsts: Vec<u64> = streams.iter().filter_map(|s| s.first_pts).collect();
-    let start = firsts.iter().copied().find(|&candidate| {
-        firsts
-            .iter()
-            .all(|&other| other.wrapping_sub(candidate) & PTS_MASK < 1 << 32)
-    })?;
+    let start = start_of(streams)?;
     let span = streams
         .iter()
         .filter_map(|s| s.last_pts)

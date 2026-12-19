@@ -5,10 +5,10 @@
 //! `mdat`) so local header probing completes in sub-millisecond time even on multi-gigabyte remuxes.
 
 pub mod bitstream;
-mod es;
+pub mod es;
 pub mod mkv;
 pub mod mp4;
-mod ts;
+pub mod ts;
 
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};

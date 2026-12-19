@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-131 features (85 for users, 46 inside the app): 105 stable, 24 beta, 2 planned; verified on a device 3, by tests 121, not checked 7. Last checked against the code: 2026-12-19 (`alpha`@7432689).
+131 features (85 for users, 46 inside the app): 105 stable, 24 beta, 2 planned; verified on a device 3, by tests 121, not checked 7. Last checked against the code: 2026-12-19 (`alpha`@463271d).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -105,7 +105,7 @@ Adding folders, recognising titles, posters and details, collections, categories
 | Feature | In one line | Status | Verified | Since | Platforms |
 | --- | --- | --- | --- | --- | --- |
 | [Library folders and automatic rescan](features/library/library-folders.md) | Add film and series folders; Caramel scans them and notices files you add, rename or delete. | stable | tests | 0.1.0-beta.1 | web app |
-| [TS and M2TS files](features/library/ts-m2ts-files.md) | TV recordings, camcorder clips and Blu-ray streams (.ts, .mts, .m2ts) are added to the library with their tracks, languages and length. | beta | tests | 0.6.0-beta.1 | Jellyfin apps, server |
+| [TS and M2TS files](features/library/ts-m2ts-files.md) | TV recordings, camcorder clips and Blu-ray streams (.ts, .mts, .m2ts) are added to the library with their tracks, languages and length, and play in the web player. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
 | [An unplugged disk deletes nothing](features/library/missing-folder-keeps-titles.md) | A scan while a disk or share is unplugged keeps its titles and their watch history. | stable | tests | 0.3.1-beta.1 | all |
 | [Moved or renamed files keep their history](features/library/moved-files-keep-history.md) | Films and episodes moved or renamed on the disk keep "Watched", their progress and their collections. | stable | tests | 0.3.0-beta.6 | all |
 | [Posters and details from .nfo files and TMDB](features/library/metadata-nfo-tmdb.md) | Titles, summaries, posters, title logos, cast photos and episode images come from local .nfo files first, then TMDB, with nothing to set up. | stable | tests | 0.1.0-beta.2 | web app, Jellyfin apps |

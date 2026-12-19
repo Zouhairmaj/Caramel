@@ -69,11 +69,13 @@ pub fn transcode_video_track<'a>(
 }
 
 /// Whether the streamer can read `track` out of `file` to convert it (`?video=h264`): any
-/// decodable track of a Matroska or WebM file, and of an MP4 file except MPEG-2 (the MP4 reader
+/// decodable track of a Matroska, WebM or MPEG-TS file, and of an MP4 file except MPEG-2 (the MP4 reader
 /// does not know it). Used by the web media DTO and by the Jellyfin `PlaybackInfo` alike.
 #[must_use]
 pub fn transcode_container_supports(file: &MediaFile, track: &MediaTrack) -> bool {
-    let mkv = is_hls_container(file) || file.container.trim().eq_ignore_ascii_case("webm");
+    let mkv = is_hls_container(file)
+        || is_transport_stream(file)
+        || file.container.trim().eq_ignore_ascii_case("webm");
     mkv || (is_mp4_container(file) && is_hls_video_codec(&track.codec))
 }
 
@@ -127,6 +129,17 @@ pub fn is_hls_container(file: &MediaFile) -> bool {
     matches!(
         file.container.trim().to_ascii_lowercase().as_str(),
         "mkv" | "matroska"
+    )
+}
+
+/// Returns `true` for an MPEG transport stream (`.ts`, `.mts`, `.m2ts`, `CAR-104`), which
+/// browsers cannot play directly: the web player plays it through the HLS remuxer. Jellyfin
+/// apps keep playing it directly.
+#[must_use]
+pub fn is_transport_stream(file: &MediaFile) -> bool {
+    matches!(
+        file.container.trim().to_ascii_lowercase().as_str(),
+        "ts" | "m2ts" | "mts"
     )
 }
 
