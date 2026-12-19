@@ -614,8 +614,13 @@ pub(crate) fn parse_ts<R: Read + Seek>(
     size_bytes: u64,
 ) -> CaramelResult<ProbeResult> {
     let program = read_program(reader, size_bytes)?;
+    Ok(result_of(program, size_bytes))
+}
+
+/// The probe result of a program read by [`read_program`].
+pub(crate) fn result_of(program: Program, size_bytes: u64) -> ProbeResult {
     let duration_seconds = program.duration_seconds;
-    Ok(ProbeResult {
+    ProbeResult {
         container: program.layout.container().to_owned(),
         size_bytes,
         duration_seconds,
@@ -623,7 +628,7 @@ pub(crate) fn parse_ts<R: Read + Seek>(
         tracks: program.tracks.into_iter().map(|t| t.track).collect(),
         cues: Vec::new(),
         chapters: Vec::new(),
-    })
+    }
 }
 
 /// Reads the tables and the stream headers at the start of a `.ts` / `.m2ts` file and the

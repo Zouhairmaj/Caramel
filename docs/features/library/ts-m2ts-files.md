@@ -57,9 +57,9 @@ Not compared yet.
 - A TrueHD track plays as its Dolby Digital core in the web player: the lossless TrueHD sound is not served.
 - A recording whose length cannot be read (one timestamp only, or longer than about 13 hours) does not play in the web player.
 - Blu-ray stream types (DTS-HD, TrueHD, PGS…) count only in 192-byte `.m2ts` packets or under an `HDMV` registration, as in FFmpeg: elsewhere the same numbers mean other things, such as the SCTE-35 cues of cable recordings.
-- Files inside a Blu-ray `BDMV` folder are still skipped; reading the disc's playlists is `CAR-179`.
+- A Blu-ray `BDMV` folder is one film, read from its playlists: see [Blu-ray disc folders](blu-ray-folders.md).
 - Only the first program of a multi-program recording is read.
-- Blu-ray `.m2ts` files rarely carry track languages (they are in the disc's playlists).
+- Blu-ray `.m2ts` files rarely carry track languages: inside a disc folder, they come from its playlists; a loose `.m2ts` has none.
 - The channels of a DTS-HD track are those of its DTS core; a 3D Blu-ray's second view is left out.
 - No chapters. The length comes from the first and last timestamps: a clock restart in the middle of a recording, or a recording longer than about 13 hours, gives a wrong or missing length.
 - A PES header split over two packets is skipped, which can lose a timestamp at the very start or end.

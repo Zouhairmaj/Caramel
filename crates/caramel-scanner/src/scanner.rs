@@ -15,6 +15,7 @@ use caramel_core::{
     CaramelError, CaramelResult, Library, MediaFile, MediaItem, MediaKind, MediaTrack,
 };
 use caramel_db::Database;
+use caramel_probe::bluray::{NoTitle, is_disc_folder_name as is_disc_folder};
 use caramel_probe::{ProbeResult, probe_file};
 use chrono::{DateTime, SubsecRound, Utc};
 use jwalk::WalkDir;
@@ -90,7 +91,6 @@ const SKIPPED_WALK_DIRS: &[&str] = &[
     "@eadir",
     "#recycle",
     ".recycle",
-    "bdmv",
     "certificate",
     "lost+found",
     ".trashes",
@@ -723,7 +723,14 @@ impl WalkGaps {
     }
 }
 
+/// Whether the library folder itself is a `BDMV` folder: the film's name is the folder
+/// above it, out of the library, so nothing in it is added.
+fn root_is_disc_folder(root: &Path) -> bool {
+    root.file_name().is_some_and(is_disc_folder)
+}
+
 /// The folder walk the scanner uses: hidden folders, NAS system folders and extras skipped.
+/// A `BDMV` folder is yielded but not walked: its film is read from its playlists.
 fn library_walker(root: &Path) -> WalkDir {
     WalkDir::new(root).skip_hidden(true).process_read_dir(
         |_depth, _path, _read_dir_state, children| {
@@ -734,6 +741,11 @@ fn library_walker(root: &Path) -> WalkDir {
                 }
                 _ => true,
             });
+            for entry in children.iter_mut().flatten() {
+                if entry.file_type.is_dir() && is_disc_folder(&entry.file_name) {
+                    entry.read_children = None;
+                }
+            }
         },
     )
 }
@@ -746,11 +758,15 @@ fn library_walker(root: &Path) -> WalkDir {
 #[must_use]
 pub fn count_video_files(root: &Path, limit: usize, deadline: Option<Instant>) -> (usize, bool) {
     let mut count = 0usize;
+    if root_is_disc_folder(root) {
+        return (0, false);
+    }
     for entry in library_walker(root).into_iter().flatten() {
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return (count, true);
         }
-        if entry.file_type.is_file() && is_supported_video(&entry.path()) {
+        let disc = entry.file_type.is_dir() && entry.depth > 0 && is_disc_folder(&entry.file_name);
+        if disc || (entry.file_type.is_file() && is_supported_video(&entry.path())) {
             count += 1;
             if count >= limit {
                 return (count, true);
@@ -768,6 +784,22 @@ fn walk_library_files(root: &Path) -> Walk {
     // Device of each folder walked, to find disks mounted inside the library.
     let mut dir_devices: HashMap<PathBuf, u64> = HashMap::new();
     let mut mounts: Vec<PathBuf> = Vec::new();
+
+    if root_is_disc_folder(root) {
+        gaps.add(Some(root));
+        let msg = format!(
+            "{} is the BDMV folder of a Blu-ray disc: add the folder above it to the library",
+            root.display()
+        );
+        warn!(error = %msg, "library folder skipped");
+        errors.push(msg);
+        return Walk {
+            files,
+            errors,
+            gaps,
+            mounts,
+        };
+    }
 
     let walker = library_walker(root);
 
@@ -791,6 +823,38 @@ fn walk_library_files(root: &Path) -> Walk {
             continue;
         }
 
+        if entry.file_type.is_dir() && entry.depth > 0 && is_disc_folder(&entry.file_name) {
+            // A Blu-ray disc copy: one film, the stream file of its main playlist. When none
+            // can be read, what was found under it before is kept.
+            let bdmv = entry.path();
+            match caramel_probe::bluray::main_title(&bdmv) {
+                Ok(title) => match std::fs::metadata(&title.clip_path) {
+                    Ok(meta) => files.push(discovered(title.clip_path, &meta)),
+                    Err(err) => {
+                        gaps.add(Some(&bdmv));
+                        errors.push(format!("metadata error for {}: {err}", bdmv.display()));
+                    }
+                },
+                Err(NoTitle::Split {
+                    playlist,
+                    clips,
+                    share,
+                }) => {
+                    // Playing the longest clip would show a part of the film (`CAR-380`).
+                    gaps.add(Some(&bdmv));
+                    let msg = format!(
+                        "{} not added: its film ({playlist}) is cut over {clips} stream files \
+                         (the longest holds {:.0} %), which Caramel cannot join yet",
+                        bdmv.display(),
+                        share * 100.0
+                    );
+                    warn!(error = %msg, "Blu-ray disc skipped");
+                    errors.push(msg);
+                }
+                Err(NoTitle::Unreadable) => gaps.add(Some(&bdmv)),
+            }
+            continue;
+        }
         if entry.file_type.is_dir() {
             if let Some(dev) = device_of(&entry.path()) {
                 let parent_dev = dir_devices.get(entry.parent_path()).copied();
@@ -823,22 +887,7 @@ fn walk_library_files(root: &Path) -> Walk {
             }
         };
 
-        let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-        let modified_at = meta
-            .modified()
-            .map(system_time_to_utc_micros)
-            .unwrap_or_else(|_| Utc::now().trunc_subsecs(6));
-        let added_at = file_added_at(&meta, Utc::now().trunc_subsecs(6));
-        let path_str = path.to_string_lossy().into_owned();
-
-        files.push(DiscoveredFile {
-            path,
-            path_str,
-            size_bytes,
-            modified_at,
-            added_at,
-            sidecars: Vec::new(),
-        });
+        files.push(discovered(path, &meta));
     }
 
     if !subtitles.is_empty() {
@@ -867,6 +916,24 @@ fn walk_library_files(root: &Path) -> Walk {
         errors,
         gaps,
         mounts,
+    }
+}
+
+fn discovered(path: PathBuf, meta: &std::fs::Metadata) -> DiscoveredFile {
+    let size_bytes = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+    let modified_at = meta
+        .modified()
+        .map(system_time_to_utc_micros)
+        .unwrap_or_else(|_| Utc::now().trunc_subsecs(6));
+    let added_at = file_added_at(meta, Utc::now().trunc_subsecs(6));
+    let path_str = path.to_string_lossy().into_owned();
+    DiscoveredFile {
+        path,
+        path_str,
+        size_bytes,
+        modified_at,
+        added_at,
+        sidecars: Vec::new(),
     }
 }
 

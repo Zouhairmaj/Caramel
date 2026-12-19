@@ -276,6 +276,18 @@ pub fn parse_filename(filename: &str) -> ParsedMedia {
 /// TV/anime episode, or [`ParsedMedia::Unrecognized`].
 #[must_use]
 pub fn parse_media_path(path: &Path) -> ParsedMedia {
+    // The film of a Blu-ray disc copy (`Film (2026)/BDMV/STREAM/00055.m2ts`) is named by the
+    // folder that holds `BDMV` (`CAR-179`).
+    if let Some(bdmv) = caramel_probe::bluray::disc_folder_of(path) {
+        let Some(disc) = bdmv.parent().filter(|d| !d.as_os_str().is_empty()) else {
+            return ParsedMedia::Unrecognized;
+        };
+        let Some(name) = disc.file_name().and_then(|n| n.to_str()) else {
+            return ParsedMedia::Unrecognized;
+        };
+        let named = disc.with_file_name(format!("{name}.m2ts"));
+        return parse_media_path(&named);
+    }
     // Reject files located inside excluded directories (samples, trailers, extras, NAS recycle).
     if let Some(parent) = path.parent() {
         for comp in parent.components() {
@@ -1261,5 +1273,29 @@ mod tests {
         assert_unrecognized("Silicon Valley/Sample/Silicon.Valley.S01E07.sample.mkv");
         assert_unrecognized("Silicon.Valley.S01E07.sample.mkv");
         assert_unrecognized("Show.S01E01.Trailer.1080p.mkv");
+    }
+
+    #[test]
+    fn a_blu_ray_disc_copy_is_named_by_its_folder() {
+        assert_movie(
+            "Films/Project Hail Mary (2026)/BDMV/STREAM/00055.m2ts",
+            "Project Hail Mary",
+            "Project Hail Mary",
+            Some(2026),
+            None,
+            None,
+        );
+        assert_movie(
+            "The Matrix (1999)/bdmv/stream/00800.M2TS",
+            "The Matrix",
+            "Matrix",
+            Some(1999),
+            None,
+            None,
+        );
+        // A disc copied straight into the library folder has no name to read.
+        assert_unrecognized("BDMV/STREAM/00055.m2ts");
+        // Other files of a disc folder are still left out.
+        assert_unrecognized("The Matrix (1999)/BDMV/BACKUP/STREAM/00800.m2ts");
     }
 }

@@ -5,6 +5,7 @@
 //! `mdat`) so local header probing completes in sub-millisecond time even on multi-gigabyte remuxes.
 
 pub mod bitstream;
+pub mod bluray;
 pub mod es;
 pub mod mkv;
 pub mod mp4;
@@ -133,6 +134,19 @@ pub fn probe_file(path: &Path) -> CaramelResult<ProbeResult> {
     // The parsers ask their position before every element: counted in memory, not by a
     // system call each time (see `TrackedReader`).
     let mut reader = TrackedReader::new(file);
+    // A Blu-ray stream file has no languages: the disc's playlists hold them (`CAR-179`).
+    if bluray::disc_folder_of(path).is_some() {
+        let languages = bluray::clip_languages(path);
+        let mut program = ts::read_program(&mut reader, size_bytes)?;
+        for item in &mut program.tracks {
+            if item.track.language.is_none()
+                && let Some(language) = languages.get(&item.pid)
+            {
+                item.track.language = Some(language.clone());
+            }
+        }
+        return Ok(ts::result_of(program, size_bytes));
+    }
     probe_reader_with_size(&mut reader, size_bytes)
 }
 
