@@ -2040,9 +2040,9 @@ mod tests {
         // A window that starts during the second cue still shows it.
         let later = decode_vobsub_blocks(&blocks, &header, None, 11_000, 120_000);
         assert_eq!(later[0].start_ms, 10_000);
-        let with_size = vobsub::parse_idx_header(b"size: 720x480\npalette: 000000, ffffff\n");
+        let with_size = vobsub::parse_idx_header(b"size: 704x576\npalette: 000000, ffffff\n");
         let cues = decode_vobsub_blocks(&blocks, &with_size, None, 0, 5_000);
-        assert_eq!((cues[0].canvas_width, cues[0].canvas_height), (720, 480));
+        assert_eq!((cues[0].canvas_width, cues[0].canvas_height), (704, 576));
         // A size line too small for the picture (it ends at 14 x 502) never cuts it off.
         let too_small = vobsub::parse_idx_header(b"size: 320x240\npalette: 000000, ffffff\n");
         let cues = decode_vobsub_blocks(&blocks, &too_small, None, 0, 5_000);
