@@ -5,7 +5,7 @@
 //! The probe reads the Program Association and Program Map tables at the start of the file,
 //! then the first bytes of each stream (SPS, audio frame headers, see [`crate::es`]), and the
 //! last presentation timestamps from the end of the file for the duration. It reads at most
-//! [`HEAD_LIMIT`] bytes from the start and [`TAIL_BYTES`] from the end, whatever the file size.
+//! `HEAD_LIMIT` bytes from the start and `TAIL_BYTES` from the end, whatever the file size.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
