@@ -110,7 +110,7 @@ pub struct SubtitleCandidate {
 }
 
 /// Orders candidates as a person would pick: timed for this exact file first, then the
-/// most downloaded; keeps the first [`MAX_CANDIDATES`].
+/// most downloaded; keeps the first 50.
 #[must_use]
 pub fn best_candidates(mut candidates: Vec<SubtitleCandidate>) -> Vec<SubtitleCandidate> {
     candidates.sort_by(|a, b| {
