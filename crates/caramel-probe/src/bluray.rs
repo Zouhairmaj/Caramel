@@ -130,7 +130,9 @@ pub fn parse_playlist(data: &[u8]) -> Option<Playlist> {
     for _ in 0..item_count {
         let length = usize::from(list.u16()?);
         let start = list.at;
-        let mut item = Bytes::at(data, start);
+        // Reads stay inside the length the item declares.
+        let end = start.checked_add(length)?;
+        let mut item = Bytes::at(data.get(..end)?, start);
         let clip = std::str::from_utf8(item.take(5)?).ok()?.to_owned();
         if !clip.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -158,7 +160,7 @@ pub fn parse_playlist(data: &[u8]) -> Option<Playlist> {
             out_time,
             languages,
         });
-        list = Bytes::at(data, start.checked_add(length)?);
+        list = Bytes::at(data, end);
     }
     Some(Playlist { items })
 }
@@ -220,14 +222,10 @@ pub fn is_disc_folder_name(name: &std::ffi::OsStr) -> bool {
 }
 
 /// The child of `dir` whose name is `name`, whatever its case (discs copied from Windows or
-/// by some rippers use lower case). A symbolic link is never followed: it could point out
-/// of the library.
+/// by some rippers use lower case), under the name it has on disk: on a case-insensitive
+/// disk (macOS, Windows) `dir.join(name)` would exist under the wrong case. A symbolic link
+/// is never followed: it could point out of the library.
 fn child(dir: &Path, name: &str) -> Option<PathBuf> {
-    let real = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink());
-    let exact = dir.join(name);
-    if real(&exact) {
-        return Some(exact);
-    }
     fs::read_dir(dir)
         .ok()?
         .flatten()
