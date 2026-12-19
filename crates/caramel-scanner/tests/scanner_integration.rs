@@ -1300,3 +1300,76 @@ async fn files_of_an_unreadable_folder_are_kept() {
         4
     );
 }
+
+/// One 188-byte transport packet: header, then `payload` padded with stuffing bytes.
+fn ts_packet(pid: u16, unit_start: bool, payload: &[u8]) -> Vec<u8> {
+    let mut packet = vec![
+        0x47,
+        (if unit_start { 0x40 } else { 0 }) | ((pid >> 8) as u8 & 0x1F),
+        pid as u8,
+        0x10,
+    ];
+    packet.extend_from_slice(payload);
+    packet.resize(188, 0xFF);
+    packet
+}
+
+/// An audio PES with a PTS (90 kHz) and one stereo AAC ADTS frame header.
+fn aac_pes(pts: u64) -> Vec<u8> {
+    let mut pes = vec![0, 0, 1, 0xC0, 0, 0, 0x80, 0x80, 5];
+    pes.extend_from_slice(&[
+        0x21 | ((pts >> 29) as u8 & 0x0E),
+        (pts >> 22) as u8,
+        ((pts >> 14) as u8 & 0xFE) | 1,
+        (pts >> 7) as u8,
+        ((pts << 1) as u8 & 0xFE) | 1,
+    ]);
+    // ADTS: MPEG-4, AAC LC, 48 kHz, channel configuration 2.
+    pes.extend_from_slice(&[0xFF, 0xF1, 0x4C, 0x80, 0x20, 0x1F, 0xFC]);
+    pes
+}
+
+#[tokio::test]
+async fn a_transport_stream_film_is_added_with_its_tracks() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    // PAT: program 1 → PMT on PID 0x100. PMT: AAC (type 0x0F) on PID 0x101, French.
+    let pat = [
+        0, 0x00, 0xB0, 13, 0, 1, 0xC1, 0, 0, 0, 1, 0xE1, 0x00, 0, 0, 0, 0,
+    ];
+    let pmt = [
+        0, 0x02, 0xB0, 24, 0, 1, 0xC1, 0, 0, 0xE1, 0x01, 0xF0, 0, 0x0F, 0xE1, 0x01, 0xF0, 6, 0x0A,
+        4, b'f', b'r', b'a', 0, 0, 0, 0, 0,
+    ];
+    let mut ts = Vec::new();
+    ts.extend(ts_packet(0, true, &pat));
+    ts.extend(ts_packet(0x100, true, &pmt));
+    for second in 0..=60 {
+        ts.extend(ts_packet(0x101, true, &aac_pes(second * 90_000)));
+    }
+    write_fixture(root, "Le Samouraï (1967).ts", &ts);
+
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("Films", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    let report = scan_library(&db, &library).await.expect("scan");
+    assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+    assert_eq!(report.added, 1);
+
+    let files = db.list_library_files(library.id).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].container, "ts");
+    let tracks = db.list_media_tracks(files[0].id).await.unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].kind, TrackKind::Audio);
+    assert_eq!(tracks[0].codec, "aac");
+    assert_eq!(tracks[0].language.as_deref(), Some("fra"));
+    assert_eq!(tracks[0].channels, Some(2));
+    let duration = files[0]
+        .duration_seconds
+        .expect("duration from the timestamps");
+    assert!((duration - 60.0).abs() < 0.01, "{duration}");
+}

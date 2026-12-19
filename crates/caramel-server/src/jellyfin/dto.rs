@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 use crate::metadata::normalize_artwork_url;
 use crate::playback::{
-    NIGHT_MODE_STREAM_INDEX_OFFSET, night_mode_display_title, supports_night_mode_track,
+    NIGHT_MODE_STREAM_INDEX_OFFSET, is_hls_container, is_mp4_container, night_mode_display_title,
+    supports_night_mode_track,
 };
 
 /// Jellyfin durations are expressed in 100-nanosecond ticks.
@@ -439,6 +440,8 @@ fn jf_container(container: &str) -> String {
     match container.trim().to_ascii_lowercase().as_str() {
         "matroska" => "mkv".to_owned(),
         "mp4" | "m4v" | "mov" => "mp4".to_owned(),
+        // Jellyfin names both MPEG-TS and Blu-ray M2TS `ts` (FFmpeg's `mpegts`).
+        "ts" | "m2ts" => "ts".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -536,7 +539,8 @@ impl MediaSourceDto {
             .copied()
             .map(MediaStreamDto::from_track)
             .collect();
-        if show_night_mode_tracks {
+        // The virtual Night Mode track needs the server's remux, which reads MKV and MP4 only.
+        if show_night_mode_tracks && (is_hls_container(file) || is_mp4_container(file)) {
             media_streams.extend(
                 file_tracks
                     .iter()
@@ -1258,5 +1262,54 @@ mod atmos_tests {
         );
         let json = serde_json::to_value(&eac3).unwrap();
         assert!(json.get("Profile").is_none());
+    }
+
+    #[test]
+    fn night_mode_is_offered_only_where_the_server_can_remux() {
+        let item = MediaItem {
+            id: Uuid::new_v4(),
+            library_id: Uuid::nil(),
+            parent_id: None,
+            kind: caramel_core::MediaKind::Movie,
+            title: "Film".to_owned(),
+            sort_title: "film".to_owned(),
+            original_title: None,
+            year: None,
+            season_number: None,
+            episode_number: None,
+            overview: None,
+            tagline: None,
+            runtime_seconds: None,
+            rating: None,
+            rating_votes: None,
+            tmdb_id: None,
+            imdb_id: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            release_date: None,
+            added_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let streams = |container: &str| {
+            let file = MediaFile {
+                id: Uuid::new_v4(),
+                media_item_id: item.id,
+                path: format!("/films/Film.{container}"),
+                size_bytes: 1,
+                container: container.to_owned(),
+                duration_seconds: None,
+                bitrate_bps: None,
+                modified_at: chrono::Utc::now(),
+                created_at: chrono::Utc::now(),
+            };
+            let mut aac = audio("aac", 6, false);
+            aac.media_file_id = file.id;
+            MediaSourceDto::from_file_with_night_mode(&item, &file, &[aac], true)
+                .media_streams
+                .len()
+        };
+        assert_eq!(streams("mkv"), 2, "the real track and the Night Mode one");
+        assert_eq!(streams("ts"), 1, "no remux for TS yet: the real track only");
     }
 }

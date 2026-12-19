@@ -236,6 +236,12 @@ describe('unplayableVideoReason', () => {
     expect(unplayableVideoReason(withCodec('MPEG4', 'MP4'), plays([]))).toBeUndefined();
   });
 
+  it('says a TS recording cannot play yet, whatever its codec (not a decoding problem)', () => {
+    expect(unplayableVideoReason(withCodec('H.264', 'TS'), plays(['avc1']))).toContain('TS recording');
+    expect(unplayableVideoReason(withCodec('HEVC', 'M2TS'), plays([]))).toContain('TS recording');
+    expect(unplayableVideoReason(withCodec('H.264', 'MKV'), plays([]))).toBeUndefined();
+  });
+
   it('says nothing when the codec is unknown', () => {
     expect(unplayableVideoReason({} as MediaItem, plays([]))).toBeUndefined();
   });
@@ -285,6 +291,18 @@ describe('getPlaybackSource', () => {
       playsVideoType: plays([]),
     });
     expect(source).toMatchObject({ url: convert, transcoding: true });
+  });
+
+  it('does not try the conversion for a TS recording, which it cannot read either', () => {
+    for (const forceTranscode of [false, true]) {
+      const source = getPlaybackSource(item('H.264', convert, 'TS'), {
+        forceTranscode,
+        needsOpusAudio: false,
+        playsVideoType: plays(['avc1']),
+      });
+      expect(source.url).toBeUndefined();
+      expect(source.message).toContain('TS recording');
+    }
   });
 
   it('explains when the server cannot convert the video either', () => {

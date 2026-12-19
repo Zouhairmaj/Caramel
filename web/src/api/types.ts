@@ -8,7 +8,7 @@ export type VideoCodec = 'HEVC' | 'AV1' | 'H.264' | 'VP9' | (string & {});
 
 export type AudioFormat = 'Dolby Atmos' | 'DTS-HD MA' | 'TrueHD 7.1' | 'EAC3 5.1' | 'AAC 5.1';
 
-export type ContainerFormat = 'MKV' | 'MP4' | 'MOV';
+export type ContainerFormat = 'MKV' | 'MP4' | 'MOV' | 'TS' | 'M2TS';
 
 export interface AudioTrack {
   id: string;

@@ -1,22 +1,22 @@
 ---
-name: MKV and MP4 reader (probe)
+name: MKV, MP4 and TS reader (probe)
 category: engine
 audience: internal
 status: stable
 verified: tests
 since: 0.1.0-beta.1
-tickets: []
+tickets: [CAR-104]
 docs: 
 depends_on: []
-related: []
+related: [ts-m2ts-files]
 platforms: [server]
 ---
 
-# MKV and MP4 reader (probe)
+# MKV, MP4 and TS reader (probe)
 
 ## In one line
 
-Reads tracks, codecs, HDR, Dolby Vision, Atmos and chapters from MKV and MP4 headers in pure Rust, without ffprobe.
+Reads tracks, codecs, HDR, Dolby Vision and Atmos from MKV, MP4 and MPEG-TS / M2TS files, and chapters from MKV and MP4, in pure Rust, without ffprobe.
 
 ## What it does
 
@@ -24,11 +24,12 @@ Runs for every file at scan time and whenever a file's details are needed. Its r
 
 ## How it works
 
-Entry points `probe_file` and `probe_reader` return a `ProbeResult` with `ProbedTrack` and `ProbedChapter` (`crates/caramel-probe/src/lib.rs`); EBML in `mkv.rs`, ISO BMFF in `mp4.rs`, HEVC / Dolby Vision RPU / E-AC-3 JOC bitstream reading in `bitstream.rs`. Checked against ffprobe by `crates/caramel-probe/tests/differential_ffprobe.rs`; fuzz targets in `crates/caramel-probe/fuzz/fuzz_targets/mkv.rs` and `bitstream.rs`.
+Entry points `probe_file` and `probe_reader` return a `ProbeResult` with `ProbedTrack` and `ProbedChapter` (`crates/caramel-probe/src/lib.rs`); EBML in `mkv.rs`, ISO BMFF in `mp4.rs`, MPEG-TS / M2TS packets and program tables in `ts.rs` with the sequence and frame headers of the streams in `es.rs` (a transport stream has no track header: at most 16 MiB read from the start, 4 MiB from the end), HEVC / Dolby Vision RPU / E-AC-3 JOC bitstream reading in `bitstream.rs`. Checked against ffprobe by `crates/caramel-probe/tests/differential_ffprobe.rs`; fuzz targets in `crates/caramel-probe/fuzz/fuzz_targets/` (`probe_bytes.rs` reaches the TS reader too).
 
 ## Where in the code
 
 - `crates/caramel-probe/src/lib.rs`
+- `crates/caramel-probe/src/ts.rs`, `crates/caramel-probe/src/es.rs`
 - `crates/caramel-probe/fuzz/fuzz_targets/mkv.rs`
 - `crates/caramel-probe/fuzz/fuzz_targets/mp4.rs`
 - `crates/caramel-probe/fuzz/fuzz_targets/bitstream.rs`
@@ -37,8 +38,8 @@ Entry points `probe_file` and `probe_reader` return a `ProbeResult` with `Probed
 
 ## Limits
 
-Containers other than MKV, MP4 and WebM (AVI, TS) are not read.
+Containers other than MKV, MP4, WebM and MPEG-TS / M2TS (AVI, MPG, VOB…) are not read. TS limits are listed in [TS and M2TS files](../library/ts-m2ts-files.md).
 
 ## Verified
 
-Automated tests only: `crates/caramel-probe/tests/differential_ffprobe.rs`; unit tests: `crates/caramel-probe/src/lib.rs`. Not tried on a real device as part of this catalog.
+Automated tests only: `crates/caramel-probe/tests/differential_ffprobe.rs`; unit tests: `crates/caramel-probe/src/lib.rs`, `ts.rs`, `es.rs`. Not tried on a real device as part of this catalog.
