@@ -369,7 +369,8 @@ fn saved_path(
 /// Writes `bytes` under the first name of `candidates` that is free, and returns it. The
 /// file is written whole to a temporary name first, then linked in place: a player never
 /// reads half a file, and a file already there (the owner's or an earlier download) is never
-/// replaced.
+/// replaced. A disk without hard links (exFAT, FAT, some network shares) gets
+/// [`write_create_new`] instead.
 fn write_new_file(candidates: &[PathBuf], bytes: &[u8]) -> std::io::Result<PathBuf> {
     let first = candidates
         .first()
@@ -387,14 +388,44 @@ fn write_new_file(candidates: &[PathBuf], bytes: &[u8]) -> std::io::Result<PathB
                 break;
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => {
-                result = Err(err);
-                break;
+            Err(_) => {
+                let _ = std::fs::remove_file(&tmp);
+                return write_create_new(candidates, bytes);
             }
         }
     }
     let _ = std::fs::remove_file(&tmp);
     result
+}
+
+/// Writes `bytes` to the first name of `candidates` that does not exist yet (`create_new`),
+/// for disks without hard links: never replaces a file, but a player could see the file
+/// before it is whole. A file left half written by an error is removed.
+fn write_create_new(candidates: &[PathBuf], bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    for path in candidates {
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        };
+        return match file.write_all(bytes).and_then(|()| file.sync_all()) {
+            Ok(()) => Ok(path.clone()),
+            Err(err) => {
+                drop(file);
+                let _ = std::fs::remove_file(path);
+                Err(err)
+            }
+        };
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "every subtitle name next to the video is taken",
+    ))
 }
 
 /// `POST /api/v1/media/{id}/online-subtitles` (admins): downloads one candidate of
@@ -557,6 +588,21 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         // No temporary file is left behind.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn without_hard_links_a_file_already_there_is_never_replaced_either() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<PathBuf> = ["a.srt", "a-2.srt"]
+            .iter()
+            .map(|n| dir.path().join(n))
+            .collect();
+        std::fs::write(&names[0], b"owner").unwrap();
+        assert_eq!(write_create_new(&names, b"new").unwrap(), names[1]);
+        assert_eq!(std::fs::read(&names[0]).unwrap(), b"owner");
+        assert_eq!(std::fs::read(&names[1]).unwrap(), b"new");
+        let err = write_create_new(&names, b"third").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
     }
 
     #[test]
