@@ -1,0 +1,694 @@
+//! MPEG transport streams (`CAR-104`): broadcast and camcorder `.ts` files (188-byte
+//! packets) and Blu-ray `.m2ts` files (192 bytes: a 4-byte timestamp, then the same packet).
+//!
+//! A transport stream has no header that lists its tracks with their sizes and durations.
+//! The probe reads the Program Association and Program Map tables at the start of the file,
+//! then the first bytes of each stream (SPS, audio frame headers, see [`crate::es`]), and the
+//! last presentation timestamps from the end of the file for the duration. It reads at most
+//! [`HEAD_LIMIT`] bytes from the start and [`TAIL_BYTES`] from the end, whatever the file size.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+
+use caramel_core::{CaramelError, CaramelResult, TrackKind};
+
+use crate::es;
+use crate::{ProbeResult, ProbedTrack, classify_hdr, compute_bitrate_bps, normalize_language};
+
+/// Most bytes read from the start of the file to find the tables and the stream headers.
+const HEAD_LIMIT: u64 = 16 * 1024 * 1024;
+/// Bytes read from the end of the file for the last timestamps.
+const TAIL_BYTES: u64 = 4 * 1024 * 1024;
+/// Packets read at a time.
+const CHUNK_PACKETS: usize = 2048;
+/// First bytes of a video stream kept to find its sequence header.
+const VIDEO_KEEP: usize = 4 * 1024 * 1024;
+/// First bytes of an audio stream kept to find a frame header.
+const AUDIO_KEEP: usize = 64 * 1024;
+/// Most streams taken from one Program Map Table.
+const MAX_STREAMS: usize = 64;
+/// PTS and DTS are 33-bit counters of a 90 kHz clock.
+const PTS_MASK: u64 = (1 << 33) - 1;
+const PTS_CLOCK: f64 = 90_000.0;
+
+const PACKET: usize = 188;
+
+/// Where the 188-byte packets sit in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    /// 188 for `.ts`, 192 for `.m2ts`.
+    stride: usize,
+    /// Bytes before the sync byte of each packet (4 in `.m2ts`).
+    prefix: usize,
+}
+
+/// Recognizes a transport stream from its first bytes: three sync bytes (`0x47`) one packet
+/// apart, at 188 or 192 bytes.
+pub(crate) fn detect(head: &[u8]) -> Option<&'static str> {
+    layout_of(head).map(|l| if l.stride == 192 { "m2ts" } else { "ts" })
+}
+
+fn layout_of(head: &[u8]) -> Option<Layout> {
+    [
+        Layout {
+            stride: 188,
+            prefix: 0,
+        },
+        Layout {
+            stride: 192,
+            prefix: 4,
+        },
+    ]
+    .into_iter()
+    .find(|l| (0..3).all(|i| head.get(l.prefix + i * l.stride) == Some(&0x47)))
+}
+
+/// A table section being put back together from the packets of one PID.
+#[derive(Default)]
+struct Section {
+    buf: Vec<u8>,
+    open: bool,
+}
+
+impl Section {
+    /// Adds one packet's payload; returns the whole section once it is complete.
+    fn push(&mut self, payload: &[u8], unit_start: bool) -> Option<Vec<u8>> {
+        if unit_start {
+            let pointer = usize::from(*payload.first()?);
+            self.buf.clear();
+            self.buf.extend_from_slice(payload.get(1 + pointer..)?);
+            self.open = true;
+        } else if self.open {
+            self.buf.extend_from_slice(payload);
+        } else {
+            return None;
+        }
+        if self.buf.len() < 3 {
+            return None;
+        }
+        let length = (usize::from(self.buf[1] & 0x0F) << 8 | usize::from(self.buf[2])) + 3;
+        if length > 4096 {
+            self.open = false;
+            return None;
+        }
+        if self.buf.len() < length {
+            return None;
+        }
+        self.open = false;
+        Some(self.buf[..length].to_vec())
+    }
+}
+
+/// One stream listed in the Program Map Table.
+struct Stream {
+    stream_type: u8,
+    /// The stream's descriptors, raw.
+    descriptors: Vec<u8>,
+    first_pts: Option<u64>,
+    last_pts: Option<u64>,
+    /// First bytes of the stream's payload.
+    data: Vec<u8>,
+    /// Payload of the current PES is being kept.
+    collecting: bool,
+    /// Most bytes kept; 0 for a stream whose bytes are not needed (subtitles).
+    keep: usize,
+    /// Kept bytes at which to look for the headers again (doubles each time).
+    next_check: usize,
+    /// The headers were found in the kept bytes: nothing more to keep.
+    ready: bool,
+}
+
+/// First look for a stream's headers after this many bytes.
+const FIRST_CHECK: usize = 2048;
+
+impl Stream {
+    fn full(&self) -> bool {
+        self.ready || self.data.len() >= self.keep
+    }
+
+    /// Looks for the headers once the kept bytes reach the next check.
+    fn check(&mut self) {
+        if self.ready || self.data.len() < self.next_check.min(self.keep) {
+            return;
+        }
+        self.next_check = self.next_check.saturating_mul(2);
+        self.ready = codec_of(self.stream_type, &self.descriptors, true).is_some_and(
+            |(_, codec)| match codec {
+                "h264" => es::h264_params(&self.data).is_some(),
+                "hevc" => es::hevc_params(&self.data).is_some(),
+                "mpeg2video" => es::mpeg2_params(&self.data).is_some(),
+                "vc1" => es::vc1_params(&self.data).is_some(),
+                "aac" => es::adts_channels(&self.data).is_some(),
+                "ac3" | "eac3" => es::ac3_channels(&self.data).is_some(),
+                "dts" => es::dts_channels(&self.data).is_some(),
+                "truehd" => es::truehd_channels(&self.data).is_some(),
+                SNIFF => sniff_audio(&self.data).is_some(),
+                // MP2/MP3, LPCM: their first frame header is enough.
+                _ => self.data.len() >= FIRST_CHECK,
+            },
+        );
+    }
+}
+
+/// The state of the walk over the packets.
+#[derive(Default)]
+struct Walk {
+    pat: Section,
+    pmt: Section,
+    pmt_pid: Option<u16>,
+    /// The program's own descriptors (registration `HDMV` on Blu-ray).
+    program_descriptors: Vec<u8>,
+    streams: Vec<Stream>,
+    by_pid: HashMap<u16, usize>,
+    pmt_done: bool,
+}
+
+/// Payload of a 188-byte packet: unit start flag, PID, payload bytes.
+fn payload_of(packet: &[u8]) -> Option<(bool, u16, &[u8])> {
+    if packet.len() < PACKET || packet[0] != 0x47 || packet[1] & 0x80 != 0 {
+        return None;
+    }
+    let unit_start = packet[1] & 0x40 != 0;
+    let pid = u16::from(packet[1] & 0x1F) << 8 | u16::from(packet[2]);
+    let control = (packet[3] >> 4) & 0x03;
+    if control & 0x01 == 0 {
+        return None;
+    }
+    let start = if control & 0x02 != 0 {
+        5 + usize::from(packet[4])
+    } else {
+        4
+    };
+    Some((unit_start, pid, packet.get(start..PACKET)?))
+}
+
+/// PTS of a PES header and where its payload starts.
+fn pes_header(payload: &[u8]) -> Option<(Option<u64>, usize)> {
+    if payload.get(..3)? != [0, 0, 1] {
+        return None;
+    }
+    let stream_id = *payload.get(3)?;
+    // Streams without the optional PES header (padding, private_stream_2…).
+    if matches!(
+        stream_id,
+        0xBC | 0xBE | 0xBF | 0xF0 | 0xF1 | 0xF2 | 0xF8 | 0xFF
+    ) {
+        return Some((None, 6));
+    }
+    let flags = *payload.get(7)?;
+    let header_len = usize::from(*payload.get(8)?);
+    let pts = if flags & 0x80 != 0 {
+        let p = payload.get(9..14)?;
+        Some(
+            (u64::from(p[0] >> 1) & 0x07) << 30
+                | u64::from(p[1]) << 22
+                | u64::from(p[2] >> 1) << 15
+                | u64::from(p[3]) << 7
+                | u64::from(p[4] >> 1),
+        )
+    } else {
+        None
+    };
+    Some((pts, 9 + header_len))
+}
+
+impl Walk {
+    fn packet(&mut self, packet: &[u8]) {
+        let Some((unit_start, pid, payload)) = payload_of(packet) else {
+            return;
+        };
+        if pid == 0 && self.pmt_pid.is_none() {
+            if let Some(section) = self.pat.push(payload, unit_start) {
+                self.pmt_pid = program_map_pid(&section);
+            }
+            return;
+        }
+        if Some(pid) == self.pmt_pid && !self.pmt_done {
+            if let Some(section) = self.pmt.push(payload, unit_start) {
+                self.read_pmt(&section);
+            }
+            return;
+        }
+        let Some(&index) = self.by_pid.get(&pid) else {
+            return;
+        };
+        let stream = &mut self.streams[index];
+        let mut body = payload;
+        if unit_start {
+            let Some((pts, at)) = pes_header(payload) else {
+                stream.collecting = false;
+                return;
+            };
+            if let Some(pts) = pts {
+                stream.first_pts.get_or_insert(pts);
+            }
+            body = payload.get(at..).unwrap_or_default();
+            stream.collecting = !stream.full();
+        }
+        if stream.collecting {
+            let room = stream.keep.saturating_sub(stream.data.len());
+            stream.data.extend_from_slice(&body[..body.len().min(room)]);
+            stream.check();
+            stream.collecting = !stream.full();
+        }
+    }
+
+    fn read_pmt(&mut self, section: &[u8]) {
+        if section.first() != Some(&0x02) || section.len() < 16 {
+            return;
+        }
+        let end = section.len() - 4; // CRC
+        let program_info = usize::from(section[10] & 0x0F) << 8 | usize::from(section[11]);
+        let mut at = 12 + program_info;
+        self.program_descriptors = section.get(12..at).unwrap_or_default().to_vec();
+        while at + 5 <= end && self.streams.len() < MAX_STREAMS {
+            let stream_type = section[at];
+            let pid = u16::from(section[at + 1] & 0x1F) << 8 | u16::from(section[at + 2]);
+            let info = usize::from(section[at + 3] & 0x0F) << 8 | usize::from(section[at + 4]);
+            let descriptors = section
+                .get(at + 5..(at + 5 + info).min(end))
+                .unwrap_or_default()
+                .to_vec();
+            at += 5 + info;
+            if self.by_pid.contains_key(&pid) {
+                continue;
+            }
+            let keep = match kind_of_type(stream_type, &descriptors) {
+                Some(TrackKind::Video) => VIDEO_KEEP,
+                Some(TrackKind::Audio) => AUDIO_KEEP,
+                _ => 0,
+            };
+            self.by_pid.insert(pid, self.streams.len());
+            self.streams.push(Stream {
+                stream_type,
+                descriptors,
+                first_pts: None,
+                last_pts: None,
+                data: Vec::new(),
+                collecting: false,
+                keep,
+                next_check: FIRST_CHECK,
+                ready: false,
+            });
+        }
+        self.pmt_done = true;
+    }
+
+    /// Every video and audio stream has its first timestamp and its kept bytes.
+    fn has_enough(&self) -> bool {
+        self.pmt_done
+            && self
+                .streams
+                .iter()
+                .filter(|s| s.keep > 0)
+                .all(|s| s.first_pts.is_some() && s.full())
+    }
+}
+
+/// PID of the first program's Map Table in a Program Association section.
+fn program_map_pid(section: &[u8]) -> Option<u16> {
+    if section.first() != Some(&0x00) || section.len() < 12 {
+        return None;
+    }
+    section[8..section.len() - 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .find(|[hi, lo, _, _]| u16::from_be_bytes([*hi, *lo]) != 0)
+        .map(|[_, _, hi, lo]| u16::from(hi & 0x1F) << 8 | u16::from(*lo))
+}
+
+/// Descriptors of a descriptor loop, as (tag, content).
+fn descriptors(raw: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let tag = *raw.get(at)?;
+        let len = usize::from(*raw.get(at + 1)?);
+        let content = raw.get(at + 2..at + 2 + len)?;
+        at += 2 + len;
+        Some((tag, content))
+    })
+}
+
+fn has_descriptor(raw: &[u8], wanted: u8) -> bool {
+    descriptors(raw).any(|(tag, _)| tag == wanted)
+}
+
+fn registration(raw: &[u8]) -> Option<[u8; 4]> {
+    descriptors(raw)
+        .find(|(tag, c)| *tag == 0x05 && c.len() >= 4)
+        .map(|(_, c)| [c[0], c[1], c[2], c[3]])
+}
+
+/// Kind and codec name of a stream, from its type and descriptors; `None` for streams that
+/// are not video, audio or subtitles (data, interactive menus, Blu-ray 3D extension views…).
+fn codec_of(stream_type: u8, raw: &[u8], bluray: bool) -> Option<(TrackKind, &'static str)> {
+    use TrackKind::{Audio, Subtitle, Video};
+    Some(match stream_type {
+        0x01 | 0x02 => (Video, "mpeg2video"),
+        0x10 => (Video, "mpeg4"),
+        0x1B => (Video, "h264"),
+        0x24 => (Video, "hevc"),
+        0xEA => (Video, "vc1"),
+        0x03 | 0x04 => (Audio, "mp2"),
+        0x0F => (Audio, "aac"),
+        0x11 => (Audio, "aac_latm"),
+        0x80 if bluray => (Audio, "pcm_bluray"),
+        0x81 => (Audio, "ac3"),
+        0x82 | 0x85 | 0x86 | 0xA2 => (Audio, "dts"),
+        0x83 => (Audio, "truehd"),
+        0x84 | 0x87 | 0xA1 => (Audio, "eac3"),
+        0x90 => (Subtitle, "pgs"),
+        0x92 => (Subtitle, "hdmv_text_subtitle"),
+        0x06 => {
+            if has_descriptor(raw, 0x6A) {
+                (Audio, "ac3")
+            } else if has_descriptor(raw, 0x7A) {
+                (Audio, "eac3")
+            } else if has_descriptor(raw, 0x7B) {
+                (Audio, "dts")
+            } else if has_descriptor(raw, 0x59) {
+                (Subtitle, "dvb_subtitle")
+            } else if has_descriptor(raw, 0x56) {
+                (Subtitle, "dvb_teletext")
+            } else if registration(raw).is_none() {
+                // Nothing says what it is: FFmpeg writes MP2 like this. The first bytes tell.
+                (Audio, SNIFF)
+            } else {
+                match &registration(raw)? {
+                    b"AC-3" => (Audio, "ac3"),
+                    b"EAC3" => (Audio, "eac3"),
+                    b"DTS1" | b"DTS2" | b"DTS3" => (Audio, "dts"),
+                    b"HEVC" => (Video, "hevc"),
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Codec name of a private stream whose descriptors say nothing: read from its first bytes.
+const SNIFF: &str = "";
+
+/// The audio codec a payload starts with, for [`SNIFF`] streams.
+fn sniff_audio(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [0x0B, 0x77, ..] => es::ac3_channels(data).map(|(_, e)| if e { "eac3" } else { "ac3" }),
+        [0x7F, 0xFE, 0x80, 0x01, ..] => Some("dts"),
+        [0xFF, b, ..] if b & 0xF6 == 0xF0 => Some("aac"),
+        [0xFF, b, ..] if b & 0xE0 == 0xE0 => es::mpeg_audio(data).map(|_| "mp2"),
+        _ => None,
+    }
+}
+
+fn kind_of_type(stream_type: u8, raw: &[u8]) -> Option<TrackKind> {
+    codec_of(stream_type, raw, true).map(|(kind, _)| kind)
+}
+
+/// Language of a stream: ISO 639 descriptor, else the DVB subtitle or teletext descriptor.
+fn language_of(raw: &[u8]) -> Option<String> {
+    descriptors(raw)
+        .find(|(tag, c)| matches!(tag, 0x0A | 0x59 | 0x56) && c.len() >= 3)
+        .and_then(|(_, c)| std::str::from_utf8(&c[..3]).ok())
+        .and_then(normalize_language)
+}
+
+/// Reads packets from `start` until `limit` bytes are read, the end of the file, or `stop`.
+fn read_packets<R: Read + Seek>(
+    reader: &mut R,
+    layout: Layout,
+    start: u64,
+    limit: u64,
+    mut on_packet: impl FnMut(&[u8]) -> bool,
+) -> CaramelResult<()> {
+    reader.seek(SeekFrom::Start(start))?;
+    let mut read = 0_u64;
+    let mut chunk = vec![0_u8; layout.stride * CHUNK_PACKETS];
+    while read < limit {
+        let mut filled = 0;
+        while filled < chunk.len() {
+            let n = reader.read(&mut chunk[filled..])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        if filled < layout.stride {
+            break;
+        }
+        read += filled as u64;
+        for packet in chunk[..filled].chunks_exact(layout.stride) {
+            if !on_packet(&packet[layout.prefix..]) {
+                return Ok(());
+            }
+        }
+        if filled < chunk.len() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Probes a `.ts` / `.m2ts` file.
+pub(crate) fn parse_ts<R: Read + Seek>(
+    reader: &mut R,
+    size_bytes: u64,
+) -> CaramelResult<ProbeResult> {
+    let mut head = [0_u8; 3 * 192 + 4];
+    reader.seek(SeekFrom::Start(0))?;
+    let got = reader.read(&mut head)?;
+    let layout = layout_of(&head[..got])
+        .ok_or_else(|| CaramelError::Validation("not an MPEG transport stream".into()))?;
+    let container = if layout.stride == 192 { "m2ts" } else { "ts" };
+
+    let mut walk = Walk::default();
+    read_packets(reader, layout, 0, HEAD_LIMIT, |packet| {
+        walk.packet(packet);
+        !walk.has_enough()
+    })?;
+    if !walk.pmt_done {
+        return Err(CaramelError::Validation(
+            "transport stream without a program map table".into(),
+        ));
+    }
+
+    // Last timestamps, from the packets of the end of the file.
+    let stride = layout.stride as u64;
+    let tail_start = size_bytes.saturating_sub(TAIL_BYTES) / stride * stride;
+    read_packets(reader, layout, tail_start, TAIL_BYTES, |packet| {
+        if let Some((true, pid, payload)) = payload_of(packet)
+            && let Some(&index) = walk.by_pid.get(&pid)
+            && let Some((Some(pts), _)) = pes_header(payload)
+        {
+            walk.streams[index].last_pts = Some(pts);
+        }
+        true
+    })?;
+
+    let duration_seconds = duration_of(&walk.streams);
+    let bluray = layout.stride == 192 || registration(&walk.program_descriptors) == Some(*b"HDMV");
+    let mut tracks = Vec::new();
+    let (mut first_video, mut first_audio) = (true, true);
+    for stream in &walk.streams {
+        let Some((kind, mut codec)) = codec_of(stream.stream_type, &stream.descriptors, bluray)
+        else {
+            continue;
+        };
+        if codec == SNIFF {
+            let Some(found) = sniff_audio(&stream.data) else {
+                continue;
+            };
+            codec = found;
+        }
+        let mut track = ProbedTrack {
+            stream_index: i32::try_from(tracks.len()).unwrap_or(i32::MAX),
+            kind,
+            codec: codec.to_owned(),
+            language: language_of(&stream.descriptors),
+            title: None,
+            is_default: false,
+            is_forced: false,
+            width: None,
+            height: None,
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+            atmos: false,
+        };
+        match kind {
+            TrackKind::Video => {
+                track.is_default = std::mem::take(&mut first_video);
+                fill_video(&mut track, stream);
+            }
+            TrackKind::Audio => {
+                track.is_default = std::mem::take(&mut first_audio);
+                fill_audio(&mut track, stream);
+            }
+            TrackKind::Subtitle => {}
+        }
+        tracks.push(track);
+    }
+
+    Ok(ProbeResult {
+        container: container.to_owned(),
+        size_bytes,
+        duration_seconds,
+        bitrate_bps: compute_bitrate_bps(size_bytes, duration_seconds),
+        tracks,
+        cues: Vec::new(),
+        chapters: Vec::new(),
+    })
+}
+
+/// From the earliest first timestamp to the latest last one, over all streams.
+fn duration_of(streams: &[Stream]) -> Option<f64> {
+    let start = streams.iter().filter_map(|s| s.first_pts).min()?;
+    let span = streams
+        .iter()
+        .filter_map(|s| s.last_pts)
+        .map(|last| last.wrapping_sub(start) & PTS_MASK)
+        // A "last" timestamp before the start (B-frames, a stream that ended early).
+        .filter(|span| *span < 1 << 32)
+        .max()?;
+    (span > 0).then(|| span as f64 / PTS_CLOCK)
+}
+
+fn fill_video(track: &mut ProbedTrack, stream: &Stream) {
+    let params = match track.codec.as_str() {
+        "h264" => es::h264_params(&stream.data),
+        "hevc" => es::hevc_params(&stream.data),
+        "mpeg2video" => es::mpeg2_params(&stream.data),
+        "vc1" => es::vc1_params(&stream.data),
+        _ => None,
+    };
+    let dv_profile = descriptors(&stream.descriptors)
+        .find(|(tag, _)| *tag == 0xB0)
+        .and_then(|(_, c)| crate::parse_dv_profile(c));
+    if let Some(p) = params {
+        track.width = i32::try_from(p.width).ok();
+        track.height = i32::try_from(p.height).ok();
+    }
+    track.dv_profile = dv_profile;
+    track.hdr_format = Some(classify_hdr(
+        dv_profile,
+        params.and_then(|p| p.transfer).map(u64::from),
+        None,
+    ));
+}
+
+fn fill_audio(track: &mut ProbedTrack, stream: &Stream) {
+    let data = &stream.data;
+    let channels = match track.codec.as_str() {
+        "aac" => es::adts_channels(data),
+        "ac3" | "eac3" => es::ac3_channels(data).map(|(n, _)| n),
+        "mp2" => es::mpeg_audio(data).map(|(layer, n)| {
+            if layer == 3 {
+                track.codec = "mp3".into();
+            }
+            n
+        }),
+        "dts" => es::dts_channels(data),
+        "truehd" => es::truehd_channels(data),
+        "pcm_bluray" => es::bluray_lpcm_channels(data),
+        _ => None,
+    };
+    track.channels = channels.and_then(|n| i32::try_from(n).ok());
+    track.atmos = match track.codec.as_str() {
+        "eac3" => data
+            .windows(2)
+            .position(|w| w == [0x0B, 0x77])
+            .and_then(|at| crate::bitstream::eac3_extension(&data[at..]))
+            .is_some_and(|ext| ext.atmos),
+        "truehd" => data
+            .windows(4)
+            .position(|w| w == [0xF8, 0x72, 0x6F, 0xBA])
+            .and_then(|at| at.checked_sub(4))
+            .and_then(|at| crate::bitstream::truehd_atmos(&data[at..]))
+            .unwrap_or(false),
+        _ => false,
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layouts_by_packet_size() {
+        let mut ts = vec![0_u8; 600];
+        for i in 0..3 {
+            ts[i * 188] = 0x47;
+        }
+        assert_eq!(detect(&ts), Some("ts"));
+        let mut m2ts = vec![0_u8; 600];
+        for i in 0..3 {
+            m2ts[4 + i * 192] = 0x47;
+        }
+        assert_eq!(detect(&m2ts), Some("m2ts"));
+        assert_eq!(detect(&[0x47; 10]), None);
+        assert_eq!(detect(&[0_u8; 600]), None);
+    }
+
+    #[test]
+    fn pes_timestamps() {
+        // PTS 900000 (10 s): '0010' + bits, marker bits set.
+        let pts: u64 = 900_000;
+        let p = [
+            0x21 | ((pts >> 29) as u8 & 0x0E),
+            (pts >> 22) as u8,
+            ((pts >> 14) as u8 & 0xFE) | 1,
+            (pts >> 7) as u8,
+            ((pts << 1) as u8 & 0xFE) | 1,
+        ];
+        let mut pes = vec![0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5];
+        pes.extend_from_slice(&p);
+        pes.push(0xAA);
+        assert_eq!(pes_header(&pes), Some((Some(pts), 14)));
+        assert_eq!(pes_header(&[0, 0, 2, 0xE0]), None);
+    }
+
+    #[test]
+    fn stream_types_and_descriptors() {
+        assert_eq!(codec_of(0x1B, &[], false), Some((TrackKind::Video, "h264")));
+        assert_eq!(codec_of(0x80, &[], false), None);
+        assert_eq!(
+            codec_of(0x80, &[], true),
+            Some((TrackKind::Audio, "pcm_bluray"))
+        );
+        let ac3 = [0x6A, 1, 0];
+        assert_eq!(codec_of(0x06, &ac3, false), Some((TrackKind::Audio, "ac3")));
+        let dvb_sub = [0x59, 8, b'f', b'r', b'a', 0x10, 0, 1, 0, 1];
+        assert_eq!(
+            codec_of(0x06, &dvb_sub, false),
+            Some((TrackKind::Subtitle, "dvb_subtitle"))
+        );
+        assert_eq!(language_of(&dvb_sub).as_deref(), Some("fra"));
+        let lang = [0x0A, 4, b'e', b'n', b'g', 0];
+        assert_eq!(language_of(&lang).as_deref(), Some("eng"));
+        // A descriptor cut short ends the loop instead of reading past it.
+        assert_eq!(language_of(&[0x0A, 9, b'e']), None);
+        assert_eq!(
+            codec_of(0x06, &[0x05, 4, b'X', b'Y', b'Z', b'W'], false),
+            None
+        );
+        assert_eq!(codec_of(0x06, &[], false), Some((TrackKind::Audio, SNIFF)));
+        assert_eq!(sniff_audio(&[0xFF, 0xFD, 0x90, 0x40]), Some("mp2"));
+        assert_eq!(sniff_audio(&[0xFF, 0xF1, 0x51, 0x80]), Some("aac"));
+        assert_eq!(sniff_audio(b"text"), None);
+    }
+
+    #[test]
+    fn sections_across_packets() {
+        let mut section = Section::default();
+        // pointer 0, table 2, length 20 (23 bytes in all), split in two payloads.
+        let mut first = vec![0, 0x02, 0xB0, 20];
+        first.extend_from_slice(&[0xAB; 10]);
+        assert_eq!(section.push(&first, true), None);
+        let whole = section.push(&[0xCD; 30], false).unwrap();
+        assert_eq!(whole.len(), 23);
+        // A continuation without a start is ignored.
+        assert_eq!(Section::default().push(&[1, 2, 3], false), None);
+    }
+}

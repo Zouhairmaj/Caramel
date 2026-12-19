@@ -1,11 +1,14 @@
-//! Native pure-Rust binary header parser for MKV / WebM (EBML) and MP4 / M4V / MOV (ISOBMFF).
+//! Native pure-Rust binary header parser for MKV / WebM (EBML), MP4 / M4V / MOV (ISOBMFF) and
+//! MPEG transport streams (`.ts`, Blu-ray `.m2ts`).
 //!
 //! Zero external process spawning, zero `unsafe` code, and seek-based payload skipping (`Cluster` /
 //! `mdat`) so local header probing completes in sub-millisecond time even on multi-gigabyte remuxes.
 
 pub mod bitstream;
+mod es;
 pub mod mkv;
 pub mod mp4;
+mod ts;
 
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -19,6 +22,8 @@ use serde::{Deserialize, Serialize};
 pub enum ContainerFormat {
     Matroska,
     Mp4,
+    /// MPEG transport stream: `.ts`, `.mts`, Blu-ray `.m2ts`.
+    MpegTs,
     Unknown,
 }
 
@@ -33,6 +38,7 @@ pub fn detect_container_by_ext(path: &Path) -> ContainerFormat {
     {
         Some("mkv" | "webm") => ContainerFormat::Matroska,
         Some("mp4" | "m4v" | "mov") => ContainerFormat::Mp4,
+        Some("ts" | "mts" | "m2ts") => ContainerFormat::MpegTs,
         _ => ContainerFormat::Unknown,
     }
 }
@@ -40,7 +46,8 @@ pub fn detect_container_by_ext(path: &Path) -> ContainerFormat {
 /// Structured metadata extracted from a media container's binary headers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeResult {
-    /// Canonical lowercase container name (`"mkv"`, `"webm"`, `"mp4"`, `"m4v"`, `"mov"`).
+    /// Canonical lowercase container name (`"mkv"`, `"webm"`, `"mp4"`, `"m4v"`, `"mov"`, `"ts"`,
+    /// `"m2ts"`).
     pub container: String,
     /// Total file or stream size in bytes.
     pub size_bytes: u64,
@@ -176,6 +183,16 @@ fn probe_reader_with_size<R: Read + Seek>(
         return mp4::parse_mp4(reader, size_bytes);
     }
 
+    // MPEG-TS: sync byte 0x47 every 188 bytes, or every 192 after a 4-byte timestamp.
+    if magic[0] == 0x47 || magic[4] == 0x47 {
+        let mut head = [0_u8; 3 * 192 + 4];
+        let got = reader.read(&mut head)?;
+        reader.seek(SeekFrom::Start(0))?;
+        if ts::detect(&head[..got]).is_some() {
+            return ts::parse_ts(reader, size_bytes);
+        }
+    }
+
     Err(CaramelError::Validation(
         "unsupported or unrecognized media container magic bytes".into(),
     ))
@@ -301,6 +318,10 @@ mod tests {
         assert_eq!(
             detect_container_by_ext(Path::new("clip.webm")),
             ContainerFormat::Matroska
+        );
+        assert_eq!(
+            detect_container_by_ext(Path::new("00001.M2TS")),
+            ContainerFormat::MpegTs
         );
         assert_eq!(
             detect_container_by_ext(Path::new("notes.txt")),

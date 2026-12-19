@@ -1,5 +1,5 @@
 //! Differential test suite validating `caramel_probe` against `ffprobe` on real
-//! FFmpeg-generated MKV and MP4 files.
+//! FFmpeg-generated MKV, MP4 and MPEG-TS / M2TS files.
 //!
 //! Note: `ffprobe` is strictly confined to this test file and is NEVER invoked in `src/`.
 
@@ -79,6 +79,7 @@ fn run_ffprobe(path: &Path) -> FfprobeOutput {
 fn normalize_ffprobe_codec(codec_name: &str) -> &str {
     match codec_name {
         "subrip" => "srt",
+        "hdmv_pgs_subtitle" => "pgs",
         other => other,
     }
 }
@@ -102,6 +103,7 @@ fn assert_matches_ffprobe(probe: &ProbeResult, ff: &FfprobeOutput, expected_cont
             "ffprobe format_name '{}' should include mp4/mov",
             ff.format.format_name
         ),
+        "ts" | "m2ts" => assert_eq!(ff.format.format_name, "mpegts"),
         other => panic!("unexpected container {other}"),
     }
 
@@ -826,4 +828,272 @@ fn differential_mkv_chapters_match_ffprobe() {
             theirs.tags.as_ref().and_then(|t| t.title.as_deref())
         );
     }
+}
+
+/// Writes a transport stream with FFmpeg: `inputs` then `codecs`, `.m2ts` when `m2ts`.
+fn write_ts(dir: &TempDir, name: &str, m2ts: bool, args: &[&str]) -> std::path::PathBuf {
+    let path = dir.path().join(name);
+    let mut all: Vec<&str> = vec!["-y"];
+    all.extend_from_slice(args);
+    if m2ts {
+        all.extend_from_slice(&["-mpegts_m2ts_mode", "1"]);
+    }
+    all.extend_from_slice(&["-f", "mpegts", path.to_str().unwrap()]);
+    run_ffmpeg(&all);
+    path
+}
+
+#[test]
+fn differential_ts_h264_aac_ac3_with_languages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_ts(
+        &dir,
+        "broadcast.ts",
+        false,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=3:size=320x180:rate=25",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3:sample_rate=48000",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a:0",
+            "aac",
+            "-ac:a:0",
+            "2",
+            "-c:a:1",
+            "ac3",
+            "-ac:a:1",
+            "6",
+            "-metadata:s:a:0",
+            "language=fra",
+            "-metadata:s:a:1",
+            "language=eng",
+        ],
+    );
+    let probe = probe_file(&path).expect("probe TS");
+    assert_matches_ffprobe(&probe, &run_ffprobe(&path), "ts");
+    assert_eq!(probe.tracks[1].codec, "aac");
+    assert_eq!(probe.tracks[2].channels, Some(6));
+}
+
+#[test]
+fn differential_m2ts_hevc_hdr10_eac3_mp2() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_ts(
+        &dir,
+        "00001.m2ts",
+        true,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=640x360:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2:sample_rate=48000",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-x265-params",
+            "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+            "-c:a:0",
+            "eac3",
+            "-ac:a:0",
+            "6",
+            "-c:a:1",
+            "mp2",
+            "-ac:a:1",
+            "2",
+            "-metadata:s:a:1",
+            "language=deu",
+        ],
+    );
+    let probe = probe_file(&path).expect("probe M2TS");
+    assert_matches_ffprobe(&probe, &run_ffprobe(&path), "m2ts");
+    assert_eq!(probe.tracks[0].codec, "hevc");
+    assert_eq!(probe.tracks[0].hdr_format, Some(HdrFormat::Hdr10));
+    assert_eq!(probe.tracks[1].codec, "eac3");
+}
+
+#[test]
+fn differential_ts_mpeg2_mp3_mono_cropped_h264() {
+    let dir = tempfile::tempdir().unwrap();
+    // MPEG-2 video and MP3 (layer III) audio, as on old DVB recordings.
+    let path = write_ts(
+        &dir,
+        "dvb.ts",
+        false,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=720x576:rate=25",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2:sample_rate=48000",
+            "-c:v",
+            "mpeg2video",
+            "-c:a",
+            "libmp3lame",
+            "-ac",
+            "1",
+        ],
+    );
+    let probe = probe_file(&path).expect("probe MPEG-2 TS");
+    assert_matches_ffprobe(&probe, &run_ffprobe(&path), "ts");
+    assert_eq!(probe.tracks[1].codec, "mp3");
+
+    // 1080 lines: the SPS crops 1088 coded lines, interlaced coding doubles the map units.
+    let path = write_ts(
+        &dir,
+        "1080i.ts",
+        false,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=1920x1080:rate=25",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-flags",
+            "+ildct+ilme",
+            "-x264-params",
+            "tff=1",
+        ],
+    );
+    let probe = probe_file(&path).expect("probe 1080i TS");
+    assert_matches_ffprobe(&probe, &run_ffprobe(&path), "ts");
+    assert_eq!(
+        (probe.tracks[0].width, probe.tracks[0].height),
+        (Some(1920), Some(1080))
+    );
+}
+
+#[test]
+fn differential_m2ts_dts_and_truehd() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_ts(
+        &dir,
+        "00002.m2ts",
+        true,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x240:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2:sample_rate=48000",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-strict",
+            "-2",
+            "-c:a:0",
+            "dca",
+            "-ac:a:0",
+            "6",
+            "-c:a:1",
+            "truehd",
+            "-ac:a:1",
+            "6",
+        ],
+    );
+    let probe = probe_file(&path).expect("probe M2TS with DTS and TrueHD");
+    let mut ff = run_ffprobe(&path);
+    // FFmpeg also shows the AC-3 core a Blu-ray TrueHD stream may carry (same PID) as a
+    // fourth stream; Caramel lists the TrueHD track once.
+    assert_eq!(ff.streams.len(), 4);
+    assert_eq!(ff.streams[3].codec_name, "ac3");
+    ff.streams.truncate(3);
+    assert_matches_ffprobe(&probe, &ff, "m2ts");
+    assert_eq!(probe.tracks[1].codec, "dts");
+    assert_eq!(probe.tracks[2].codec, "truehd");
+}
+
+#[test]
+fn ts_reads_a_bounded_part_of_a_large_file() {
+    use std::io::{Read, Seek, SeekFrom};
+
+    struct Counting<R> {
+        inner: R,
+        read: u64,
+    }
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            Ok(n)
+        }
+    }
+    impl<R: Seek> Seek for Counting<R> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    // About 40 MB of video: the probe must not read it all.
+    let path = write_ts(
+        &dir,
+        "big.ts",
+        false,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=12:size=640x360:rate=25",
+            "-vf",
+            "noise=alls=100:allf=t+u",
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "1",
+            "-g",
+            "250",
+        ],
+    );
+    let size = std::fs::metadata(&path).unwrap().len();
+    assert!(size > 30_000_000, "{size}");
+    let mut reader = Counting {
+        inner: std::fs::File::open(&path).unwrap(),
+        read: 0,
+    };
+    let probe = caramel_probe::probe_reader(&mut reader).expect("probe big TS");
+    assert!(reader.read < 6 * 1024 * 1024, "read {} bytes", reader.read);
+    assert_matches_ffprobe(&probe, &run_ffprobe(&path), "ts");
 }

@@ -439,6 +439,8 @@ fn jf_container(container: &str) -> String {
     match container.trim().to_ascii_lowercase().as_str() {
         "matroska" => "mkv".to_owned(),
         "mp4" | "m4v" | "mov" => "mp4".to_owned(),
+        // Jellyfin names both MPEG-TS and Blu-ray M2TS `ts` (FFmpeg's `mpegts`).
+        "ts" | "m2ts" => "ts".to_owned(),
         other => other.to_owned(),
     }
 }
