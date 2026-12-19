@@ -220,6 +220,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/media/{id}/subtitles/{track_id}/pgs",
             get(routes::subtitles::pgs_cues),
+        )
+        // Subtitles found on OpenSubtitles.com / SubDL and saved next to the video (CAR-169)
+        .route(
+            "/media/{id}/online-subtitles",
+            get(routes::online_subtitles::search_online_subtitles)
+                .post(routes::online_subtitles::download_online_subtitle),
         );
 
     let legacy_stream = Router::new().route(

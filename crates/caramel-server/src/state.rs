@@ -245,6 +245,8 @@ pub struct AppState {
     pub streams: Arc<crate::streams::ActiveStreams>,
     /// BlurHash of each cached poster, backdrop and episode image (`CAR-343`).
     pub blur_hashes: Arc<crate::blurhash::BlurHashes>,
+    /// OpenSubtitles.com and SubDL endpoints and keys (`CAR-169`).
+    pub online_subtitles: Arc<crate::routes::online_subtitles::OnlineSubtitleServices>,
 }
 
 impl AppState {
@@ -283,6 +285,9 @@ impl AppState {
             quick_connect: Arc::default(),
             streams,
             blur_hashes: Arc::default(),
+            online_subtitles: Arc::new(
+                crate::routes::online_subtitles::OnlineSubtitleServices::from_environment(),
+            ),
         }
     }
 
@@ -290,6 +295,16 @@ impl AppState {
     #[must_use]
     pub fn with_introdb_url(mut self, url: &str) -> Self {
         self.skip_segments = Arc::new(SkipSegmentsCoordinator::new(url));
+        self
+    }
+
+    /// Use other subtitle services (tests).
+    #[must_use]
+    pub fn with_online_subtitles(
+        mut self,
+        services: crate::routes::online_subtitles::OnlineSubtitleServices,
+    ) -> Self {
+        self.online_subtitles = Arc::new(services);
         self
     }
 
@@ -319,7 +334,11 @@ impl AppState {
     pub fn for_tests_with_data_dir(db: Database, data_dir: PathBuf) -> Self {
         let secret = generate_secret().expect("system CSPRNG must be available");
         // Port 9 (discard) is closed on test machines: lookups fail at once, offline.
-        Self::new(db, secret, data_dir, None).with_introdb_url("http://127.0.0.1:9/v4")
+        Self::new(db, secret, data_dir, None)
+            .with_introdb_url("http://127.0.0.1:9/v4")
+            .with_online_subtitles(
+                crate::routes::online_subtitles::OnlineSubtitleServices::offline(),
+            )
     }
 
     /// Server uptime in whole seconds.

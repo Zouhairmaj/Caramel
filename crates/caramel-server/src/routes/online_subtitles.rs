@@ -1,0 +1,486 @@
+//! Subtitles found online (`CAR-169`): an admin searches OpenSubtitles.com and SubDL for a
+//! film or an episode, picks one, and Caramel saves it next to the video, where every player
+//! (web and Jellyfin apps) finds it like any other subtitle file.
+//!
+//! What leaves the server, only when an admin asks: the file's OpenSubtitles hash, its TMDB
+//! id (plus season and episode numbers) and the wanted languages. Nothing about the viewer.
+
+use std::path::{Path, PathBuf};
+
+use axum::Json;
+use axum::extract::{Path as AxumPath, Query, State};
+use caramel_core::{MediaFile, MediaItem, MediaKind, TrackKind};
+use caramel_metadata::{
+    DEFAULT_OPENSUBTITLES_BASE_URL, DEFAULT_SUBDL_BASE_URL, DEFAULT_SUBDL_DOWNLOAD_BASE_URL,
+    OpenSubtitlesClient, SubDlClient, SubtitleCandidate, SubtitleProvider, SubtitleQuery,
+    SubtitleTarget, opensubtitles_hash,
+};
+use caramel_scanner::sidecar::external_subtitle_tracks;
+use caramel_streamer::resolve_safe_media_path;
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+use uuid::Uuid;
+
+use crate::auth::AdminUser;
+use crate::error::{ApiError, ApiResult};
+use crate::playback::preferred_playback_file;
+use crate::state::AppState;
+
+/// Caramel's own OpenSubtitles.com application key, built into release builds like the TMDB
+/// key (`CARAMEL_OPENSUBTITLES_DEFAULT_KEY` at build time).
+const BUILTIN_OPENSUBTITLES_KEY: Option<&str> = option_env!("CARAMEL_OPENSUBTITLES_DEFAULT_KEY");
+/// Caramel's own SubDL key (`CARAMEL_SUBDL_DEFAULT_KEY` at build time).
+const BUILTIN_SUBDL_KEY: Option<&str> = option_env!("CARAMEL_SUBDL_DEFAULT_KEY");
+
+/// Most languages one search may ask for.
+const MAX_LANGUAGES: usize = 5;
+/// Subtitle file extensions Caramel saves, as the scanner reads them.
+const SAVED_EXTENSIONS: [&str; 4] = ["srt", "vtt", "ass", "ssa"];
+
+/// Where the two services are and which keys Caramel uses with them.
+#[derive(Debug, Clone)]
+pub struct OnlineSubtitleServices {
+    pub opensubtitles_base_url: String,
+    pub opensubtitles_key: Option<String>,
+    pub subdl_base_url: String,
+    pub subdl_download_base_url: String,
+    pub subdl_key: Option<String>,
+}
+
+fn key_from(env: &str, builtin: Option<&str>) -> Option<String> {
+    std::env::var(env)
+        .ok()
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+        .or_else(|| builtin.map(str::to_owned))
+}
+
+impl OnlineSubtitleServices {
+    /// The real services, with the key from the environment (`CARAMEL_OPENSUBTITLES_API_KEY`,
+    /// `CARAMEL_SUBDL_API_KEY`) or else the one built into the binary.
+    #[must_use]
+    pub fn from_environment() -> Self {
+        Self {
+            opensubtitles_base_url: DEFAULT_OPENSUBTITLES_BASE_URL.to_owned(),
+            opensubtitles_key: key_from("CARAMEL_OPENSUBTITLES_API_KEY", BUILTIN_OPENSUBTITLES_KEY),
+            subdl_base_url: DEFAULT_SUBDL_BASE_URL.to_owned(),
+            subdl_download_base_url: DEFAULT_SUBDL_DOWNLOAD_BASE_URL.to_owned(),
+            subdl_key: key_from("CARAMEL_SUBDL_API_KEY", BUILTIN_SUBDL_KEY),
+        }
+    }
+
+    /// No key at all: nothing is ever asked online (tests).
+    #[must_use]
+    pub fn offline() -> Self {
+        Self {
+            opensubtitles_base_url: "http://127.0.0.1:9".to_owned(),
+            opensubtitles_key: None,
+            subdl_base_url: "http://127.0.0.1:9".to_owned(),
+            subdl_download_base_url: "http://127.0.0.1:9".to_owned(),
+            subdl_key: None,
+        }
+    }
+
+    fn opensubtitles(&self) -> ApiResult<Option<OpenSubtitlesClient>> {
+        self.opensubtitles_key
+            .as_deref()
+            .map(|key| OpenSubtitlesClient::new(&self.opensubtitles_base_url, key))
+            .transpose()
+            .map_err(ApiError::from)
+    }
+
+    fn subdl(&self) -> ApiResult<Option<SubDlClient>> {
+        self.subdl_key
+            .as_deref()
+            .map(|key| SubDlClient::new(&self.subdl_base_url, &self.subdl_download_base_url, key))
+            .transpose()
+            .map_err(ApiError::from)
+    }
+}
+
+/// `xx` or `xx-yy` (OpenSubtitles writes Brazilian Portuguese `pt-br`), lowercase.
+fn parse_language(raw: &str) -> Option<String> {
+    let lang = raw.trim().to_ascii_lowercase();
+    let (main, region) = lang
+        .split_once('-')
+        .map_or((lang.as_str(), None), |(m, r)| (m, Some(r)));
+    let letters = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_lowercase());
+    (letters(main) && region.is_none_or(letters)).then_some(lang)
+}
+
+fn parse_languages(raw: Option<&str>) -> ApiResult<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw
+        .unwrap_or_default()
+        .split(',')
+        .filter(|p| !p.trim().is_empty())
+    {
+        let lang = parse_language(part)
+            .ok_or_else(|| ApiError::bad_request("languages are two-letter codes such as fr,en"))?;
+        if !out.contains(&lang) {
+            out.push(lang);
+        }
+    }
+    if out.len() > MAX_LANGUAGES {
+        return Err(ApiError::bad_request("at most 5 languages per search"));
+    }
+    Ok(out)
+}
+
+/// The video a search is for: the file (by its id, or the best file of an item), its item,
+/// and its path checked against its library folder.
+async fn resolve_video(state: &AppState, id: Uuid) -> ApiResult<(MediaFile, MediaItem, PathBuf)> {
+    let file = match state.db.get_media_file(id).await? {
+        Some(file) => file,
+        None => {
+            let files = state.db.list_media_files_for_item(id).await?;
+            let mut tracks = Vec::new();
+            for file in &files {
+                tracks.extend(state.db.list_media_tracks(file.id).await?);
+            }
+            preferred_playback_file(&files, &tracks)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("media file not found"))?
+        }
+    };
+    let item = state
+        .db
+        .get_media_item(file.media_item_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("media item not found"))?;
+    let library = state
+        .db
+        .get_library(item.library_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("library not found"))?;
+    let path = resolve_safe_media_path(Path::new(&library.root_path), Path::new(&file.path))
+        .map_err(|_| ApiError::not_found("media file not found"))?;
+    Ok((file, item, path))
+}
+
+/// What to look for: the TMDB id of a film, or of its series plus season and episode.
+async fn target_of(state: &AppState, item: &MediaItem) -> ApiResult<SubtitleTarget> {
+    match item.kind {
+        MediaKind::Episode => {
+            let (Some(season), Some(episode)) = (item.season_number, item.episode_number) else {
+                return Err(ApiError::bad_request(
+                    "this episode has no season or episode number",
+                ));
+            };
+            // Episode → Season → Series (a few libraries attach episodes to the series).
+            let mut series_tmdb_id = None;
+            let mut parent = item.parent_id;
+            for _ in 0..2 {
+                let Some(id) = parent else { break };
+                let Some(p) = state.db.get_media_item(id).await? else {
+                    break;
+                };
+                if p.kind == MediaKind::Series {
+                    series_tmdb_id = p.tmdb_id;
+                    break;
+                }
+                parent = p.parent_id;
+            }
+            Ok(SubtitleTarget::Episode {
+                series_tmdb_id,
+                season,
+                episode,
+            })
+        }
+        _ => Ok(SubtitleTarget::Movie {
+            tmdb_id: item.tmdb_id,
+        }),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OnlineSearchParams {
+    /// Comma-separated two-letter codes (`fr,en`); empty for every language.
+    languages: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineProviders {
+    open_subtitles: bool,
+    sub_dl: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineSearchResponse {
+    /// Files matching the video's hash first, then the most downloaded.
+    candidates: Vec<SubtitleCandidate>,
+    /// Which services this server can ask (a build without keys asks none).
+    providers: OnlineProviders,
+    /// A service that failed, in plain words; the others still answer.
+    errors: Vec<String>,
+}
+
+/// `GET /api/v1/media/{id}/online-subtitles?languages=fr,en` (admins)
+pub async fn search_online_subtitles(
+    State(state): State<AppState>,
+    AdminUser(_): AdminUser,
+    AxumPath(id): AxumPath<Uuid>,
+    Query(params): Query<OnlineSearchParams>,
+) -> ApiResult<Json<OnlineSearchResponse>> {
+    let languages = parse_languages(params.languages.as_deref())?;
+    let (_, item, path) = resolve_video(&state, id).await?;
+    let target = target_of(&state, &item).await?;
+    let moviehash = tokio::task::spawn_blocking(move || opensubtitles_hash(&path))
+        .await
+        .map_err(|err| ApiError::internal(format!("hash task panicked: {err}")))?
+        .unwrap_or_else(|err| {
+            warn!(error = %err, "could not hash the video for OpenSubtitles");
+            None
+        });
+    let query = SubtitleQuery {
+        target,
+        moviehash,
+        languages,
+    };
+
+    let services = &state.online_subtitles;
+    let opensubtitles = services.opensubtitles()?;
+    let subdl = services.subdl()?;
+    let providers = OnlineProviders {
+        open_subtitles: opensubtitles.is_some(),
+        sub_dl: subdl.is_some(),
+    };
+    let (os, sd) = tokio::join!(
+        async {
+            match &opensubtitles {
+                Some(client) => Some(client.search(&query).await),
+                None => None,
+            }
+        },
+        async {
+            match &subdl {
+                Some(client) => Some(client.search(&query).await),
+                None => None,
+            }
+        }
+    );
+    let mut candidates = Vec::new();
+    let mut errors = Vec::new();
+    for (name, answer) in [("OpenSubtitles", os), ("SubDL", sd)] {
+        match answer {
+            Some(Ok(found)) => candidates.extend(found),
+            Some(Err(err)) => {
+                warn!(provider = name, error = %err, "online subtitle search failed");
+                errors.push(format!("{name}: {err}"));
+            }
+            None => {}
+        }
+    }
+    // Hash matches first (OpenSubtitles only), then the most downloaded; SubDL gives no count.
+    candidates.sort_by(|a, b| {
+        b.hash_match
+            .cmp(&a.hash_match)
+            .then(b.downloads.cmp(&a.downloads))
+    });
+    Ok(Json(OnlineSearchResponse {
+        candidates,
+        providers,
+        errors,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineDownloadBody {
+    provider: SubtitleProvider,
+    download_id: String,
+    /// Two-letter code of the candidate's language: it names the saved file.
+    language: String,
+    #[serde(default)]
+    hearing_impaired: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineDownloadResponse {
+    /// The new subtitle track, as the player lists it.
+    track_id: Uuid,
+    /// Name of the file saved next to the video.
+    file_name: String,
+    /// Downloads left today, when the service says.
+    remaining: Option<i64>,
+}
+
+/// The extension a downloaded file is saved with, from its name, or `srt` when its text
+/// looks like SubRip. `None` for anything the players cannot read.
+fn saved_extension(file_name: &str, bytes: &[u8]) -> Option<&'static str> {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if let Some(known) = SAVED_EXTENSIONS
+        .iter()
+        .find(|known| ext.as_deref() == Some(**known))
+    {
+        return Some(known);
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    head.contains(" --> ").then_some("srt")
+}
+
+/// `<stem>.<lang>[.sdh].<provider>.<ext>` next to the video: never one of the owner's own
+/// files, and a second download of the same language from the same service replaces the first.
+fn saved_path(
+    video: &Path,
+    language: &str,
+    hearing_impaired: bool,
+    provider: SubtitleProvider,
+    ext: &str,
+) -> ApiResult<PathBuf> {
+    let stem = video
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| ApiError::internal("the video file name is not valid text"))?;
+    let provider = match provider {
+        SubtitleProvider::OpenSubtitles => "opensubtitles",
+        SubtitleProvider::SubDl => "subdl",
+    };
+    let sdh = if hearing_impaired { ".sdh" } else { "" };
+    let name = format!("{stem}.{language}{sdh}.{provider}.{ext}");
+    Ok(video.with_file_name(name))
+}
+
+/// Writes `bytes` to `path` through a temporary file in the same folder, so a player never
+/// reads half a file.
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.part", Uuid::new_v4().simple()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// `POST /api/v1/media/{id}/online-subtitles` (admins): downloads one candidate of
+/// [`search_online_subtitles`] and saves it next to the video.
+pub async fn download_online_subtitle(
+    State(state): State<AppState>,
+    AdminUser(_): AdminUser,
+    AxumPath(id): AxumPath<Uuid>,
+    Json(body): Json<OnlineDownloadBody>,
+) -> ApiResult<Json<OnlineDownloadResponse>> {
+    let language = parse_language(&body.language)
+        .ok_or_else(|| ApiError::bad_request("language is a two-letter code such as fr"))?;
+    let (file, _, video) = resolve_video(&state, id).await?;
+    let services = &state.online_subtitles;
+    let downloaded = match body.provider {
+        SubtitleProvider::OpenSubtitles => {
+            let client = services
+                .opensubtitles()?
+                .ok_or_else(|| ApiError::service_unavailable("OpenSubtitles is not set up"))?;
+            client.download(&body.download_id).await
+        }
+        SubtitleProvider::SubDl => {
+            let client = services
+                .subdl()?
+                .ok_or_else(|| ApiError::service_unavailable("SubDL is not set up"))?;
+            client.download(&body.download_id).await
+        }
+    }
+    .map_err(|err| match err {
+        caramel_core::CaramelError::Validation(msg) => ApiError::bad_request(msg),
+        other => ApiError::service_unavailable(other.to_string()),
+    })?;
+    let ext =
+        saved_extension(&downloaded.file_name, &downloaded.bytes).ok_or_else(|| ApiError {
+            status: axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            code: "unsupported_subtitle",
+            message: "the downloaded file is not a subtitle format Caramel reads".into(),
+        })?;
+    let target = saved_path(&video, &language, body.hearing_impaired, body.provider, ext)?;
+
+    let write_to = target.clone();
+    let bytes = downloaded.bytes;
+    tokio::task::spawn_blocking(move || write_atomically(&write_to, &bytes))
+        .await
+        .map_err(|err| ApiError::internal(format!("write task panicked: {err}")))?
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || err.kind() == std::io::ErrorKind::ReadOnlyFilesystem
+            {
+                ApiError::conflict("Caramel cannot write in the film's folder")
+            } else {
+                ApiError::internal(format!("failed to save the subtitle file: {err}"))
+            }
+        })?;
+
+    // The video's subtitle files: those already known and still there, plus the new one.
+    let target_str = target.to_string_lossy().into_owned();
+    let mut files: Vec<PathBuf> = state
+        .db
+        .list_media_tracks(file.id)
+        .await?
+        .into_iter()
+        .filter(|t| t.kind == TrackKind::Subtitle)
+        .filter_map(|t| t.external_path)
+        .filter(|p| *p != target_str && Path::new(p).is_file())
+        .map(PathBuf::from)
+        .collect();
+    files.push(target.clone());
+    let tracks = external_subtitle_tracks(file.id, Path::new(&file.path), &files);
+    state
+        .db
+        .replace_external_subtitle_tracks(file.id, &tracks)
+        .await?;
+    let track_id = tracks
+        .iter()
+        .find(|t| t.external_path.as_deref() == Some(target_str.as_str()))
+        .map(|t| t.id)
+        .ok_or_else(|| ApiError::internal("the saved subtitle has no track"))?;
+    Ok(Json(OnlineDownloadResponse {
+        track_id,
+        file_name: target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        remaining: downloaded.remaining,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn languages_are_two_letter_codes() {
+        assert_eq!(
+            parse_languages(Some("fr, EN,fr")).unwrap(),
+            vec!["fr", "en"]
+        );
+        assert_eq!(parse_languages(Some("pt-BR")).unwrap(), vec!["pt-br"]);
+        assert!(parse_languages(None).unwrap().is_empty());
+        for bad in ["fra", "f", "../x", "fr-", "fr,en,de,es,it,pt"] {
+            assert!(parse_languages(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn saved_files_sit_next_to_the_video_and_name_their_source() {
+        let video = Path::new("/films/Inception (2010)/Inception.mkv");
+        assert_eq!(
+            saved_path(video, "fr", false, SubtitleProvider::OpenSubtitles, "srt").unwrap(),
+            Path::new("/films/Inception (2010)/Inception.fr.opensubtitles.srt")
+        );
+        assert_eq!(
+            saved_path(video, "en", true, SubtitleProvider::SubDl, "ass").unwrap(),
+            Path::new("/films/Inception (2010)/Inception.en.sdh.subdl.ass")
+        );
+    }
+
+    #[test]
+    fn only_formats_the_players_read_are_saved() {
+        assert_eq!(saved_extension("x.SRT", b""), Some("srt"));
+        assert_eq!(saved_extension("x.ass", b""), Some("ass"));
+        assert_eq!(
+            saved_extension("x.txt", b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"),
+            Some("srt")
+        );
+        assert_eq!(saved_extension("x.sub", b"{1}{2}MicroDVD"), None);
+    }
+}

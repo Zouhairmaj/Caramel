@@ -10,6 +10,7 @@ pub mod introdb;
 pub mod local;
 pub mod logo_tone;
 pub mod nfo;
+pub mod subtitle_search;
 pub mod tmdb;
 pub mod trailer;
 
@@ -33,6 +34,11 @@ pub use local::{
 pub use nfo::{
     MetadataCredit, NfoKind, NfoMetadata, find_episode_nfo, find_movie_nfo, find_series_nfo,
     normalize_credits, parse_nfo_file, parse_nfo_str,
+};
+pub use subtitle_search::{
+    DEFAULT_OPENSUBTITLES_BASE_URL, DEFAULT_SUBDL_BASE_URL, DEFAULT_SUBDL_DOWNLOAD_BASE_URL,
+    DownloadedSubtitle, OpenSubtitlesClient, SubDlClient, SubtitleCandidate, SubtitleProvider,
+    SubtitleQuery, SubtitleTarget, opensubtitles_hash,
 };
 pub use tmdb::{
     DEFAULT_TMDB_BASE_URL, DEFAULT_TMDB_IMAGE_BASE_URL, TMDB_BACKDROP_SIZE, TMDB_LOGO_SIZE,
