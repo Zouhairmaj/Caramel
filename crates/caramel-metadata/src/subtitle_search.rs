@@ -237,16 +237,16 @@ async fn checked_body(
 ) -> CaramelResult<Vec<u8>> {
     let status = response.status();
     if !status.is_success() {
-        // Quotas are the usual reason: say so plainly.
-        let detail = if status == reqwest::StatusCode::NOT_ACCEPTABLE
+        // Quotas are the usual reason: a `Conflict` the server turns into "limit reached".
+        if status == reqwest::StatusCode::NOT_ACCEPTABLE
             || status == reqwest::StatusCode::TOO_MANY_REQUESTS
         {
-            " (download limit reached for today)"
-        } else {
-            ""
-        };
+            return Err(CaramelError::Conflict(format!(
+                "{what} answered HTTP {status} (download limit reached for today)"
+            )));
+        }
         return Err(CaramelError::Internal(format!(
-            "{what} answered HTTP {status}{detail}"
+            "{what} answered HTTP {status}"
         )));
     }
     read_limited(response, limit, what).await
@@ -1041,8 +1041,9 @@ mod tests {
         ))
         .await;
         let client = OpenSubtitlesClient::new(&format!("{base}/api/v1"), "k").unwrap();
-        let err = client.download("1").await.unwrap_err().to_string();
-        assert!(err.contains("download limit reached"), "{err}");
+        let err = client.download("1").await.unwrap_err();
+        assert!(matches!(err, CaramelError::Conflict(_)), "{err}");
+        assert!(err.to_string().contains("download limit reached"), "{err}");
     }
 
     #[tokio::test]

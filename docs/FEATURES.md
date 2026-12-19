@@ -96,7 +96,7 @@ Text, styled, Blu-ray and DVD subtitles, inside the file or next to it, shown in
 | [DVD subtitles (VobSub)](features/subtitles/vobsub-dvd.md) | The web player shows the DVD picture subtitles (VobSub) of an MKV, drawn over the film without converting it. | beta | tests | 0.6.0-beta.1 | web app |
 | [Languages remembered per series](features/subtitles/languages-per-series.md) | The audio and subtitle languages picked in one episode are used for the next ones, per account. | stable | tests | 0.3.0-beta.6 | web app, Jellyfin apps |
 | [Subtitle timing offset](features/subtitles/subtitle-sync-offset.md) | Subtitles can be moved earlier or later by half a second at a time from the player. | stable | tests | 0.1.0-beta.10 | web app |
-| [Subtitle download](features/subtitles/subtitle-download.md) | An admin searches OpenSubtitles.com and SubDL for a title and saves the subtitle they pick next to the video (server API only for now). | beta | tests | 0.6.0-beta.1 | server |
+| [Subtitle download](features/subtitles/subtitle-download.md) | An admin searches OpenSubtitles.com and SubDL for a title and saves the subtitle they pick next to the video, from the web player. | beta | tests | 0.6.0-beta.1 | web app, server |
 
 ## Library & metadata
 

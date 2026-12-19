@@ -3,6 +3,7 @@ import type Hls from 'hls.js';
 import {
   ArrowLeft,
   Check,
+  ChevronRight,
   CircleAlert,
   Info,
   Maximize,
@@ -11,6 +12,7 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Search as SearchIcon,
   SkipForward,
   Subtitles,
   Volume2,
@@ -30,6 +32,8 @@ import {
 import { formatDuration } from '@/api/types';
 import { AlertCard } from '@/components/AlertCard';
 import { ScrubPreview } from '@/components/ScrubPreview';
+import { OnlineSubtitlesDialog } from '@/components/OnlineSubtitlesDialog';
+import { useQueryClient } from '@tanstack/react-query';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
 import { shownSubtitleId, subtitleRenderKind } from '@/lib/subtitleRender';
 import { useGoBack } from '@/lib/backNavigation';
@@ -248,6 +252,9 @@ export function PlayerPage() {
     setShowStats(search.stats === '1' || String(search.stats) === '1');
   }, [search.stats]);
   const [selectedSubId, setSelectedSubId] = useState<string>(search.sub ?? '');
+  // « Find subtitles online… » (CAR-169): admins only, since the file is saved in the library.
+  const [showOnlineSubs, setShowOnlineSubs] = useState(false);
+  const queryClient = useQueryClient();
 
   // Settings › Playback and Subtitles & Audio of this account (CAR-313): the language switches
   // pick the tracks a film starts with.
@@ -771,6 +778,8 @@ export function PlayerPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // The online subtitles dialog has its own keys (Escape closes it, not the player).
+      if (showOnlineSubs) return;
       // Inside Audio & Subtitles (Close, a track) Space presses the focused control, not play/pause.
       // Everywhere else it stays play/pause, even after clicking a control or dragging a slider.
       const target = e.target as HTMLElement | null;
@@ -803,7 +812,16 @@ export function PlayerPage() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentTime, seekTo, bumpHud, toggleFullscreen, showTracksPopover, backToDetails, id]);
+  }, [
+    currentTime,
+    seekTo,
+    bumpHud,
+    toggleFullscreen,
+    showTracksPopover,
+    showOnlineSubs,
+    backToDetails,
+    id,
+  ]);
 
   if (!media || !playable || waitingForTrackPrefs) {
     return <div className="fixed inset-0 bg-[#141110]" />;
@@ -1146,6 +1164,20 @@ export function PlayerPage() {
                       </button>
                     );
                   })}
+                  {session?.role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowTracksPopover(false);
+                        setShowOnlineSubs(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[#F0854C] transition hover:bg-white/[0.06]"
+                    >
+                      <SearchIcon className="h-4 w-4 shrink-0" />
+                      <span className="flex-1 truncate">Find subtitles online…</span>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-white/35" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1383,6 +1415,19 @@ export function PlayerPage() {
           </div>
         </div>
       </div>
+      {showOnlineSubs && (
+        <OnlineSubtitlesDialog
+          mediaId={playable.id}
+          title={media.title}
+          detail={subtitleHeader}
+          onClose={() => setShowOnlineSubs(false)}
+          onAdded={(trackId) => {
+            pickedRef.current.sub = true;
+            setSelectedSubId(trackId);
+            void queryClient.invalidateQueries({ queryKey: ['media', 'item'] });
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { docPage } from "../lib/docs";
 import { seo } from "../lib/seo";
 
 // Checked against the scanner (title/year/season/episode parsing, multi-episode
-// files, year from the folder), external subtitles (CAR-96, CAR-210, CAR-170), .nfo and search
+// files, year from the folder), external subtitles (CAR-96, CAR-210, CAR-170, CAR-169), .nfo and search
 // (CAR-348: typos, sequel numbers, connectors, joined words, years; CAR-349: names,
 // genres and other titles from TMDB).
 
@@ -104,6 +104,13 @@ function LibrariesPage() {
         They show in the web player and, since 0.4.0-beta.2, in Infuse and Jellyfin apps. Since 0.6.0-beta.1, .ass and .ssa files keep their
         styles in the web player; Jellyfin apps get them as plain text. Subtitles inside the MKV need nothing. Every
         subtitle format is listed in <DocLink to="/docs/formats" hash="subtitles">Formats and codecs</DocLink>.
+      </P>
+      <P>
+        No file in your language? Since 0.6.0-beta.1 an admin can open <B>Audio &amp; Subtitles</B> in the web player and pick{" "}
+        <B>Find subtitles online…</B>. Caramel asks OpenSubtitles and SubDL, puts the files made for your exact copy first, and saves the
+        one you add next to the film, like <Code>Oppenheimer.fr.opensubtitles.srt</Code>, so every app lists it. Only the file&apos;s hash, its
+        TMDB id and the languages you picked are sent. Without an account, OpenSubtitles allows a few downloads a day from your network. The
+        betas do not carry Caramel&apos;s keys for these two services yet: until they do, the screen says so and searches nothing.
       </P>
 
       <H2 id="language">Titles and descriptions in your language</H2>

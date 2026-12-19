@@ -29,6 +29,9 @@ import type {
   HardwareInfo,
   ListCacheSettings,
   NetworkAddresses,
+  OnlineSubtitleCandidate,
+  OnlineSubtitleSaved,
+  OnlineSubtitleSearch,
   VideoCount,
 } from './types';
 
@@ -724,6 +727,36 @@ export const caramelApi = {
   },
 
   /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
+  /** Subtitles OpenSubtitles.com and SubDL offer for a video, in these languages (admins). */
+  async searchOnlineSubtitles(mediaId: string, languages: string[]): Promise<OnlineSubtitleSearch> {
+    const query = languages.length ? `?languages=${languages.map(encodeURIComponent).join(',')}` : '';
+    return fetchJson<OnlineSubtitleSearch>(
+      `/media/${encodeURIComponent(mediaId)}/online-subtitles${query}`,
+      undefined,
+      30_000,
+    );
+  },
+
+  /** Downloads one of them and saves it next to the video; it becomes a subtitle track. */
+  async downloadOnlineSubtitle(
+    mediaId: string,
+    candidate: OnlineSubtitleCandidate,
+  ): Promise<OnlineSubtitleSaved> {
+    return fetchJson<OnlineSubtitleSaved>(
+      `/media/${encodeURIComponent(mediaId)}/online-subtitles`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: candidate.provider,
+          downloadId: candidate.downloadId,
+          language: candidate.language,
+          hearingImpaired: candidate.hearingImpaired,
+        }),
+      },
+      60_000,
+    );
+  },
+
   async getSubtitleCues(trackId: string, startMs: number, endMs: number): Promise<SubtitleCue[]> {
     const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
     const body = await fetchJson<{ cues: SubtitleCue[] }>(
