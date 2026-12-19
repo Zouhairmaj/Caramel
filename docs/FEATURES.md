@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-129 features (83 for users, 46 inside the app): 105 stable, 22 beta, 2 planned; verified on a device 3, by tests 119, not checked 7. Last checked against the code: 2026-12-19 (`alpha`@b806f1b).
+130 features (84 for users, 46 inside the app): 105 stable, 23 beta, 2 planned; verified on a device 3, by tests 120, not checked 7. Last checked against the code: 2026-12-19 (`alpha`@88f6526).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -86,13 +86,14 @@ Dolby, DTS, TrueHD, Atmos and lossless tracks: passed through untouched when the
 
 ## Subtitles
 
-Text, styled and Blu-ray subtitles, inside the file or next to it, shown in the web player and in Jellyfin apps.
+Text, styled, Blu-ray and DVD subtitles, inside the file or next to it, shown in the web player and in Jellyfin apps.
 
 | Feature | In one line | Status | Verified | Since | Platforms |
 | --- | --- | --- | --- | --- | --- |
 | [Subtitles inside the MKV, fast](features/subtitles/embedded-text-subtitles.md) | Text subtitles stored in the film (SRT, ASS/SSA, WebVTT) appear in about 2 seconds, without reading the whole film. | stable | tests | 0.2.0-beta.1 | web app, Jellyfin apps |
-| [Subtitle files next to the film](features/subtitles/external-subtitles.md) | `.srt` and `.vtt` files next to the film or in a `Subs/` folder show up, with language and "forced" read from the name. | stable | tests | 0.2.0-beta.8 | web app, Jellyfin apps |
+| [Subtitle files next to the film](features/subtitles/external-subtitles.md) | `.srt`, `.vtt`, `.ass` and `.ssa` files next to the film or in a `Subs/` folder show up, with language and "forced" read from the name; `.ass` keeps its styling in the web player. | stable | tests | 0.2.0-beta.8 | web app, Jellyfin apps |
 | [Blu-ray PGS and styled ASS subtitles](features/subtitles/pgs-ass-styled.md) | The web player shows Blu-ray PGS subtitles and styled ASS/SSA subtitles with the fonts stored in the MKV, without burning them in. | stable | tests | 0.3.0-beta.1 | web app |
+| [DVD subtitles (VobSub)](features/subtitles/vobsub-dvd.md) | The web player shows the DVD picture subtitles (VobSub) of an MKV, drawn over the film without converting it. | beta | tests | 0.6.0-beta.1 | web app |
 | [Languages remembered per series](features/subtitles/languages-per-series.md) | The audio and subtitle languages picked in one episode are used for the next ones, per account. | stable | tests | 0.3.0-beta.6 | web app, Jellyfin apps |
 | [Subtitle timing offset](features/subtitles/subtitle-sync-offset.md) | Subtitles can be moved earlier or later by half a second at a time from the player. | stable | tests | 0.1.0-beta.10 | web app |
 | [Subtitle download](features/subtitles/subtitle-download.md) | An admin searches OpenSubtitles.com and SubDL for a title and saves the subtitle they pick next to the video (server API only for now). | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps |
@@ -208,7 +209,7 @@ The media pipeline inside the server: reading MKV and MP4, building HLS, convert
 | [Dolby Vision and HDR10+ metadata toolkit](features/engine/dolby-vision-toolkit.md) | Rewrites Dolby Vision RPUs (7 → 8.1, CM v4.0 → v2.9, L5 reset), builds RPUs from HDR10+, and writes HDR10+ from Dolby Vision. | stable | tests | 0.1.0-beta.2 | server |
 | [Range streaming with read-ahead](features/engine/range-streaming.md) | Serves a file by byte ranges inside its library folder, with a bounded read-ahead buffer and no needless copies. | stable | tests | 0.1.0-beta.1 | server |
 | [Thumbnail decoder](features/engine/thumbnail-engine.md) | Decodes one keyframe every 10 s of H.264 or HEVC, 8 or 10-bit, and tone-maps HDR to SDR, without FFmpeg. | stable | tests | 0.2.0-beta.8 | server |
-| [Subtitle extraction and cache](features/engine/subtitle-engine.md) | Extracts text, ASS and PGS subtitles and the MKV's fonts (where they are kept in at most 1 MiB, each font checked again when served), reads external .srt/.vtt files, and keeps whole tracks on disk. | stable | tests | 0.2.0-beta.1 | server |
+| [Subtitle extraction and cache](features/engine/subtitle-engine.md) | Extracts text, ASS, PGS and VobSub subtitles and the MKV's fonts (where they are kept in at most 1 MiB, each font checked again when served), reads external .srt/.vtt/.ass/.ssa files, and keeps whole tracks on disk. | stable | tests | 0.2.0-beta.1 | server |
 | [Playback decision](features/engine/playback-decision.md) | Chooses for each playback between Direct Play, remux, sound conversion and video conversion, from the file and what the player can do. | stable | tests | 0.1.0-beta.2 | server |
 | [Each HLS piece prepared once](features/engine/segment-once.md) | When a player asks again for a piece still being prepared, Caramel finishes it once and sends it to both requests. | beta | tests | 0.5.0-beta.2 | web app, Jellyfin apps |
 | [Next HLS piece prepared ahead](features/engine/segment-prefetch.md) | While the player downloads one piece, the server prepares the next one, so a slow NAS no longer adds its time to the network's. | beta | tests | 0.5.0-beta.3 | web app, Jellyfin apps |

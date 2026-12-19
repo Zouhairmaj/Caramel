@@ -1,10 +1,12 @@
 //! Subtitles & embedded font routes for the web player:
-//! - `GET /api/v1/subtitles/{track_id}` — windowed text subtitles (MP4 `tx3g`/`wvtt`, MKV SRT/ASS/WebVTT, sidecar `.srt`/`.vtt` files)
+//! - `GET /api/v1/subtitles/{track_id}` — windowed text subtitles (MP4 `tx3g`/`wvtt`, MKV SRT/ASS/WebVTT, sidecar `.srt`/`.vtt`/`.ass`/`.ssa` files)
 //! - `GET /api/v1/media/{id}/fonts` — list MKV embedded fonts (validated with `ttf-parser`)
 //! - `GET /api/v1/media/{id}/fonts/{index}` — serve raw MKV embedded font binary (private, 1 day)
 //! - `GET /api/v1/media/{id}/subtitles/{track_id}.ass` — raw ASS/SSA script for `jassub`/`libass` Wasm
+//!   (an MKV track, or an `.ass`/`.ssa` file next to the film)
 //! - `GET /api/v1/media/{id}/subtitles/{track_id}.sup` — raw Blu-ray PGS `.sup` stream
-//! - `GET /api/v1/media/{id}/subtitles/{track_id}/pgs` — decoded timed PGS RGBA PNG cues for `<canvas>`
+//! - `GET /api/v1/media/{id}/subtitles/{track_id}/pgs` — decoded timed RGBA PNG cues for `<canvas>`
+//!   (Blu-ray PGS or DVD VobSub)
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -20,8 +22,9 @@ use axum::response::Response;
 use caramel_core::{CaramelResult, TrackKind};
 use caramel_streamer::{
     SubtitleCue, list_embedded_fonts as read_mkv_fonts, read_ass_subtitle_script,
-    read_embedded_font, read_external_subtitle_cues, read_pgs_subtitle_cues, read_pgs_sup_stream,
-    read_text_subtitle_cues, resolve_safe_media_path,
+    read_bitmap_subtitle_cues, read_embedded_font, read_external_ass_script,
+    read_external_subtitle_cues, read_pgs_sup_stream, read_text_subtitle_cues,
+    resolve_safe_media_path,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -281,22 +284,25 @@ async fn resolve_media_path(state: &AppState, id: Uuid) -> ApiResult<PathBuf> {
         .map_err(|_| ApiError::not_found("media file not found"))
 }
 
-async fn resolve_media_subtitle_track(
+/// Where a subtitle track of a film is read from.
+enum SubtitleSource {
+    /// The `ordinal`-th subtitle track inside the film file at this path.
+    Embedded(PathBuf, usize),
+    /// A subtitle file next to the film (`Movie.fr.ass`).
+    External(PathBuf),
+}
+
+async fn resolve_media_subtitle_source(
     state: &AppState,
     media_id: Uuid,
     track_id: Uuid,
-) -> ApiResult<(PathBuf, usize)> {
+) -> ApiResult<SubtitleSource> {
     let track = state
         .db
         .get_media_track(track_id)
         .await?
         .filter(|t| t.kind == TrackKind::Subtitle)
         .ok_or_else(|| ApiError::not_found("subtitle track not found"))?;
-    if track.external_path.is_some() {
-        return Err(ApiError::bad_request(
-            "external subtitle tracks are not embedded in the media container",
-        ));
-    }
     let file = state
         .db
         .get_media_file(track.media_file_id)
@@ -307,14 +313,6 @@ async fn resolve_media_subtitle_track(
             "subtitle track does not belong to media",
         ));
     }
-    let ordinal = state
-        .db
-        .list_media_tracks(file.id)
-        .await?
-        .iter()
-        .filter(|t| t.kind == TrackKind::Subtitle && t.external_path.is_none())
-        .position(|t| t.id == track.id)
-        .ok_or_else(|| ApiError::not_found("subtitle track not found"))?;
     let item = state
         .db
         .get_media_item(file.media_item_id)
@@ -325,9 +323,37 @@ async fn resolve_media_subtitle_track(
         .get_library(item.library_id)
         .await?
         .ok_or_else(|| ApiError::not_found("library not found"))?;
-    let path = resolve_safe_media_path(Path::new(&library.root_path), Path::new(&file.path))
+    let root = Path::new(&library.root_path);
+    if let Some(external) = track.external_path.as_deref() {
+        let path = resolve_safe_media_path(root, Path::new(external))
+            .map_err(|_| ApiError::not_found("subtitle file not found"))?;
+        return Ok(SubtitleSource::External(path));
+    }
+    let ordinal = state
+        .db
+        .list_media_tracks(file.id)
+        .await?
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle && t.external_path.is_none())
+        .position(|t| t.id == track.id)
+        .ok_or_else(|| ApiError::not_found("subtitle track not found"))?;
+    let path = resolve_safe_media_path(root, Path::new(&file.path))
         .map_err(|_| ApiError::not_found("media file not found"))?;
-    Ok((path, ordinal))
+    Ok(SubtitleSource::Embedded(path, ordinal))
+}
+
+/// The film file and track order of an embedded subtitle track (refuses a file next to it).
+async fn resolve_media_subtitle_track(
+    state: &AppState,
+    media_id: Uuid,
+    track_id: Uuid,
+) -> ApiResult<(PathBuf, usize)> {
+    match resolve_media_subtitle_source(state, media_id, track_id).await? {
+        SubtitleSource::Embedded(path, ordinal) => Ok((path, ordinal)),
+        SubtitleSource::External(_) => Err(ApiError::bad_request(
+            "external subtitle tracks are not embedded in the media container",
+        )),
+    }
 }
 
 /// `GET /api/v1/media/{id}/fonts`
@@ -544,6 +570,25 @@ fn names_extraction(headers: &HeaderMap, name: &str) -> bool {
         .any(|tag| tag.trim().trim_start_matches("W/").trim_matches('"') == name)
 }
 
+/// A subtitle file answer: privately cached for an hour, tagged with its extraction name.
+fn subtitle_file_response(
+    status: StatusCode,
+    content_type: &'static str,
+    name: &str,
+    body: Body,
+) -> ApiResult<Response> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=3600"),
+        )
+        .header(header::ETAG, format!("\"{name}\""))
+        .body(body)
+        .map_err(|err| ApiError::internal(format!("failed to build subtitle response: {err}")))
+}
+
 /// `GET /api/v1/media/{id}/subtitles/{track_id}.sup` and `.ass`
 pub async fn media_subtitle_file(
     State(state): State<AppState>,
@@ -559,24 +604,28 @@ pub async fn media_subtitle_file(
     };
     let track_id =
         Uuid::parse_str(id_str).map_err(|_| ApiError::bad_request("invalid subtitle track id"))?;
-    let (path, ordinal) = resolve_media_subtitle_track(&state, media_id, track_id).await?;
+    let (path, ordinal) = match resolve_media_subtitle_source(&state, media_id, track_id).await? {
+        SubtitleSource::Embedded(path, ordinal) => (path, ordinal),
+        // An `.ass`/`.ssa` file next to the film: read as it is, nothing to extract or keep.
+        SubtitleSource::External(path) if ext == "ass" => {
+            return external_ass_script(path, track_id, &headers).await;
+        }
+        SubtitleSource::External(_) => {
+            return Err(ApiError::bad_request(
+                "external subtitle tracks are not embedded in the media container",
+            ));
+        }
+    };
     let name = extraction_name(&path, track_id, ext).await?;
 
-    let respond = |status: StatusCode, name: &str, body: Body| {
-        Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type))
-            .header(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=3600"),
-            )
-            .header(header::ETAG, format!("\"{name}\""))
-            .body(body)
-            .map_err(|err| ApiError::internal(format!("failed to build subtitle response: {err}")))
-    };
     // The name says which file and which track: a browser that already has it keeps it.
     if names_extraction(&headers, &name) {
-        return respond(StatusCode::NOT_MODIFIED, &name, Body::empty());
+        return subtitle_file_response(
+            StatusCode::NOT_MODIFIED,
+            content_type,
+            &name,
+            Body::empty(),
+        );
     }
 
     let track = if ext == "sup" {
@@ -592,7 +641,36 @@ pub async fn media_subtitle_file(
         code: "unsupported_subtitle",
         message: format!("subtitle track is not {what}"),
     })?;
-    respond(StatusCode::OK, &track.name, Body::from(track.bytes))
+    subtitle_file_response(
+        StatusCode::OK,
+        content_type,
+        &track.name,
+        Body::from(track.bytes),
+    )
+}
+
+/// Serves an `.ass`/`.ssa` file stored next to the film, as UTF-8, with the same caching
+/// headers as an extracted track (its name changes with the file's size and date).
+async fn external_ass_script(
+    path: PathBuf,
+    track_id: Uuid,
+    headers: &HeaderMap,
+) -> ApiResult<Response> {
+    let name = extraction_name(&path, track_id, "ass").await?;
+    const ASS: &str = "text/x-ssa; charset=utf-8";
+    if names_extraction(headers, &name) {
+        return subtitle_file_response(StatusCode::NOT_MODIFIED, ASS, &name, Body::empty());
+    }
+    let script = tokio::task::spawn_blocking(move || read_external_ass_script(&path))
+        .await
+        .map_err(|err| ApiError::internal(format!("subtitle task panicked: {err}")))?
+        .map_err(|err| ApiError::internal(format!("failed to read subtitle file: {err}")))?
+        .ok_or_else(|| ApiError {
+            status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            code: "unsupported_subtitle",
+            message: "subtitle file is not ASS/SSA or is too large".into(),
+        })?;
+    subtitle_file_response(StatusCode::OK, ASS, &name, Body::from(script))
 }
 
 /// `GET /api/v1/media/{id}/subtitles/{track_id}/pgs`
@@ -612,16 +690,17 @@ pub async fn pgs_cues(
     }
 
     let (path, ordinal) = resolve_media_subtitle_track(&state, media_id, track_id).await?;
-    let cues = tokio::task::spawn_blocking(move || {
-        read_pgs_subtitle_cues(&path, ordinal, start_ms, end_ms)
+    // Blu-ray PGS and DVD VobSub tracks both come back as timed bitmaps.
+    let (_, cues) = tokio::task::spawn_blocking(move || {
+        read_bitmap_subtitle_cues(&path, ordinal, start_ms, end_ms)
     })
     .await
-    .map_err(|err| ApiError::internal(format!("pgs decode task panicked: {err}")))?
-    .map_err(|err| ApiError::internal(format!("failed to decode PGS subtitles: {err}")))?
+    .map_err(|err| ApiError::internal(format!("bitmap subtitle task panicked: {err}")))?
+    .map_err(|err| ApiError::internal(format!("failed to decode bitmap subtitles: {err}")))?
     .ok_or_else(|| ApiError {
         status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
         code: "unsupported_subtitle",
-        message: "subtitle track is not Blu-ray PGS".into(),
+        message: "subtitle track is not Blu-ray PGS or DVD VobSub".into(),
     })?;
 
     Ok(Json(
