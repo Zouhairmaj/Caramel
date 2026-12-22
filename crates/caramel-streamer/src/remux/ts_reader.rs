@@ -19,11 +19,12 @@
 //! lengths, ADTS headers removed from AAC) and the tracks as [`MkvTrack`]s, so the fMP4
 //! writer, the audio conversion and the video transcoder work unchanged.
 //!
-//! MPEG audio Layer II (most DVB recordings) is cut into frames here and converted to Opus by
-//! the HLS session, like DTS and TrueHD.
+//! MPEG audio (Layer II in most DVB recordings, also Layer I and MP3) and Blu-ray LPCM are cut
+//! into frames here and converted to Opus by the HLS session, like DTS and TrueHD. AAC in LATM
+//! (HD channels in DVB-T2) is unpacked into the same access units as AAC in ADTS (`CAR-379`).
 //!
 //! Not handled yet: timestamps that restart in the middle of the file (a recording across a
-//! programme change), MP3 and Layer I audio, LPCM, AAC in LATM, subtitles.
+//! programme change), subtitles.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -33,6 +34,7 @@ use std::sync::Mutex;
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use caramel_probe::es::{VideoParams, video_params};
+use caramel_probe::latm::{self, StreamMux};
 use caramel_probe::ts::{self, Layout, PTS_MASK, Program};
 
 use crate::remux::dts;
@@ -85,8 +87,12 @@ enum Framing {
     /// A Blu-ray TrueHD stream, whose AC-3 frames are taken and the TrueHD units dropped.
     Ac3InTrueHd,
     Dts,
-    /// MPEG audio Layer II.
-    Mp2,
+    /// MPEG audio of this layer (1, 2 or 3).
+    MpegAudio(u8),
+    /// AAC in LATM / LOAS.
+    Latm,
+    /// Blu-ray LPCM: a 4-byte header, then big-endian samples.
+    BlurayLpcm,
 }
 
 /// One track of the index.
@@ -96,6 +102,9 @@ struct TsTrack {
     stream_index: u32,
     kind: TrackKind,
     framing: Framing,
+    /// LATM: the configuration at the start of the file, for a reading that begins between
+    /// two of them.
+    latm: Option<StreamMux>,
 }
 
 /// The index of a transport stream: its tracks and a time grid.
@@ -174,6 +183,9 @@ impl TsIndex {
                 stream_index,
                 kind,
                 framing,
+                latm: (framing == Framing::Latm)
+                    .then(|| latm::first_mux(&item.head))
+                    .flatten(),
             });
         }
         let clock_pid = streams
@@ -225,9 +237,9 @@ impl TsIndex {
     }
 
     /// The audio track to play: the first one the fMP4 writer takes as is, else the first one
-    /// the server converts (DTS) or a TrueHD track's AC-3 core, else (Night Mode) the first
-    /// decodable one. A TrueHD track comes after the tracks played as is, as in a Matroska
-    /// file, where it is converted: the players guess the default from the codec names.
+    /// the server converts (DTS, MPEG audio, LPCM), or a TrueHD track's AC-3 core. A TrueHD
+    /// track comes after the tracks played as is, as in a Matroska file, where it is converted:
+    /// the players guess the default from the codec names.
     pub fn primary_audio_track_with_options(
         &self,
         dts_core_passthrough: bool,
@@ -247,7 +259,7 @@ impl TsIndex {
         let core = |s: &TsTrack| s.framing == Framing::Ac3InTrueHd;
         audio()
             .find(|(s, t)| !core(s) && t.codec.is_fmp4_compatible_with_dts(dts_core_passthrough))
-            .or_else(|| audio().find(|(s, t)| core(s) || t.codec.needs_opus_conversion()))
+            .or_else(|| audio().next())
             .map(|(_, t)| t)
     }
 
@@ -624,6 +636,8 @@ struct StreamState {
     kind: TrackKind,
     framing: Framing,
     sample_rate: u32,
+    /// LATM: the last configuration read.
+    latm: Option<StreamMux>,
     unit: Option<Unit>,
     /// Video: the first key frame of the window was seen. Audio: unused.
     started: bool,
@@ -656,6 +670,7 @@ impl StreamState {
             kind: stream.kind,
             framing: stream.framing,
             sample_rate: track.sample_rate.unwrap_or(48_000).max(1),
+            latm: stream.latm.clone(),
             unit: None,
             started: false,
             done: false,
@@ -696,7 +711,11 @@ impl StreamState {
     /// the time that followed the previous frames.
     fn cut_audio(&mut self, data: Vec<u8>, start_ns: u64, end_ns: u64) -> Vec<MkvFrame> {
         let pes_pts = self.audio_pts_ns;
-        let carried = std::mem::take(&mut self.carry);
+        let mut carried = std::mem::take(&mut self.carry);
+        if self.framing == Framing::BlurayLpcm {
+            // LPCM has no sync word: only the start of a PES is known to be a header.
+            carried.clear();
+        }
         let carried_len = carried.len();
         let mut buf = carried;
         buf.extend_from_slice(&data);
@@ -737,21 +756,42 @@ impl StreamState {
                     }
                     let duration =
                         u64::from(samples) * 1_000_000_000 / u64::from(self.sample_rate.max(1));
-                    if let Some(pts) = running {
+                    // `data` is only called, and the frame only copied, inside the window.
+                    let mut keep = |data: &mut dyn FnMut() -> Vec<u8>| {
+                        let Some(pts) = running else { return };
+                        running = Some(pts.saturating_add(duration));
                         if pts >= end_ns {
                             self.done = true;
-                        } else if pts >= start_ns && !body.is_empty() {
-                            frames.push(MkvFrame {
-                                track_number: self.track_number,
-                                kind: TrackKind::Audio,
-                                pts_ns: pts,
-                                duration_ns: Some(duration),
-                                is_keyframe: true,
-                                data: body.to_vec(),
-                            });
+                        } else if pts >= start_ns {
+                            let data = data();
+                            if !data.is_empty() {
+                                frames.push(MkvFrame {
+                                    track_number: self.track_number,
+                                    kind: TrackKind::Audio,
+                                    pts_ns: pts,
+                                    duration_ns: Some(duration),
+                                    is_keyframe: true,
+                                    data,
+                                });
+                            }
                         }
+                    };
+                    match self.framing {
+                        // Always read: a frame before the window may hold the settings of
+                        // the ones in it. A damaged one still takes its time.
+                        Framing::Latm => {
+                            let units = latm::access_units(body, &mut self.latm);
+                            for mut unit in units.unwrap_or_else(|| vec![Vec::new()]) {
+                                keep(&mut || std::mem::take(&mut unit));
+                            }
+                        }
+                        Framing::BlurayLpcm => keep(&mut || {
+                            lpcm_frame(body).map_or_else(Vec::new, |f| {
+                                f.reorder(body.get(LPCM_HEADER..).unwrap_or_default())
+                            })
+                        }),
+                        _ => keep(&mut || body.to_vec()),
                     }
-                    running = running.map(|p| p.saturating_add(duration));
                     at += skip + len;
                 }
             }
@@ -878,15 +918,49 @@ fn track_of(codec: &str, head: &[u8]) -> Option<(Framing, MkvTrack)> {
                 },
             ))
         }
-        "mp2" => {
-            let at = (0..head.len()).find(|&i| mp2_frame(&head[i..]).is_some())?;
-            let frame = mp2_frame(&head[at..])?;
+        "aac_latm" => {
+            let mux = latm::first_mux(head)?;
             Some((
-                Framing::Mp2,
+                Framing::Latm,
                 MkvTrack {
                     kind: TrackKind::Audio,
-                    codec: MkvCodec::Mp2,
-                    codec_id: "A_MPEG/L2".into(),
+                    codec: MkvCodec::Aac,
+                    codec_id: "A_AAC".into(),
+                    codec_private: mux.config,
+                    sample_rate: Some(mux.sample_rate),
+                    channels: Some(mux.channels),
+                    ..base
+                },
+            ))
+        }
+        "pcm_bluray" => {
+            let frame = lpcm_frame(head)?;
+            Some((
+                Framing::BlurayLpcm,
+                MkvTrack {
+                    kind: TrackKind::Audio,
+                    codec: MkvCodec::PcmIntBe,
+                    codec_id: "A_PCM/INT/BIG".into(),
+                    sample_rate: Some(frame.sample_rate),
+                    channels: u16::try_from(frame.order.len()).ok(),
+                    bit_depth: u16::try_from(frame.width * 8).ok(),
+                    ..base
+                },
+            ))
+        }
+        "mp1" | "mp2" | "mp3" => {
+            let (layer, mkv_codec, codec_id) = match codec {
+                "mp1" => (1, MkvCodec::Mp1, "A_MPEG/L1"),
+                "mp2" => (2, MkvCodec::Mp2, "A_MPEG/L2"),
+                _ => (3, MkvCodec::Mp3, "A_MPEG/L3"),
+            };
+            let frame = (0..head.len()).find_map(|i| mpeg_audio_frame(&head[i..], layer))?;
+            Some((
+                Framing::MpegAudio(layer),
+                MkvTrack {
+                    kind: TrackKind::Audio,
+                    codec: mkv_codec,
+                    codec_id: codec_id.into(),
                     sample_rate: Some(frame.sample_rate),
                     channels: Some(frame.channels),
                     ..base
@@ -925,57 +999,189 @@ const AC3_KBPS: [u32; 19] = [
     32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
 ];
 const AC3_RATES: [u32; 3] = [48_000, 44_100, 32_000];
-/// MPEG-1 Layer II bit rates in kbit/s by `bitrate_index` (0 = free format, not supported).
-const MP2_KBPS_MPEG1: [u32; 15] = [
+/// MPEG-1 Layer I bit rates in kbit/s by `bitrate_index` (0 = free format, not supported).
+const MPEG1_L1_KBPS: [u32; 15] = [
+    0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448,
+];
+/// MPEG-1 Layer II bit rates.
+const MPEG1_L2_KBPS: [u32; 15] = [
     0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
 ];
-/// MPEG-2 / 2.5 (low sampling frequencies) Layer II bit rates in kbit/s.
-const MP2_KBPS_LSF: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+/// MPEG-1 Layer III bit rates.
+const MPEG1_L3_KBPS: [u32; 15] = [
+    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+];
+/// MPEG-2 / 2.5 (low sampling frequencies) Layer I bit rates.
+const LSF_L1_KBPS: [u32; 15] = [
+    0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256,
+];
+/// MPEG-2 / 2.5 Layer II and III bit rates.
+const LSF_L2_L3_KBPS: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
 /// MPEG-1 sample rates by `sampling_frequency`; MPEG-2 halves them, MPEG-2.5 quarters them.
 const MPEG1_RATES: [u32; 3] = [44_100, 48_000, 32_000];
 
-/// One MPEG audio Layer II frame header.
-struct Mp2Frame {
+/// One MPEG audio frame header.
+struct MpegAudioFrame {
     len: usize,
+    samples: u32,
     sample_rate: u32,
     channels: u16,
 }
 
-/// The MPEG audio Layer II frame starting at `buf[0]` (ISO/IEC 11172-3 §2.4.2.3); `None` for
-/// another layer, free format or a reserved field.
-fn mp2_frame(buf: &[u8]) -> Option<Mp2Frame> {
+/// The MPEG audio frame of `layer` (1, 2 or 3) starting at `buf[0]` (ISO/IEC 11172-3
+/// § 2.4.2.3); `None` for another layer, free format or a reserved field.
+fn mpeg_audio_frame(buf: &[u8], layer: u8) -> Option<MpegAudioFrame> {
     let h = buf.get(..4)?;
     if h[0] != 0xFF || h[1] & 0xE0 != 0xE0 {
         return None;
     }
     let version = (h[1] >> 3) & 0x03; // 3: MPEG-1, 2: MPEG-2, 0: MPEG-2.5, 1: reserved
-    let layer = (h[1] >> 1) & 0x03; // 2: Layer II
-    if version == 1 || layer != 2 {
+    if version == 1 || 4 - ((h[1] >> 1) & 0x03) != layer {
         return None;
     }
-    let bitrate_index = usize::from(h[2] >> 4);
-    let rate_index = usize::from((h[2] >> 2) & 0x03);
-    let kbps = if version == 3 {
-        MP2_KBPS_MPEG1.get(bitrate_index)?
-    } else {
-        MP2_KBPS_LSF.get(bitrate_index)?
+    let mpeg1 = version == 3;
+    let kbps_table = match (mpeg1, layer) {
+        (true, 1) => &MPEG1_L1_KBPS,
+        (true, 2) => &MPEG1_L2_KBPS,
+        (true, _) => &MPEG1_L3_KBPS,
+        (false, 1) => &LSF_L1_KBPS,
+        (false, _) => &LSF_L2_L3_KBPS,
     };
-    let base_rate = MPEG1_RATES.get(rate_index)?;
+    let kbps = *kbps_table.get(usize::from(h[2] >> 4))?;
+    let base_rate = MPEG1_RATES.get(usize::from((h[2] >> 2) & 0x03))?;
     let sample_rate = match version {
         3 => *base_rate,
         2 => base_rate / 2,
         _ => base_rate / 4,
     };
-    if *kbps == 0 {
+    if kbps == 0 {
         return None;
     }
     let padding = u32::from((h[2] >> 1) & 0x01);
-    let len = usize::try_from(144 * kbps * 1000 / sample_rate + padding).ok()?;
-    Some(Mp2Frame {
-        len,
+    let samples = match layer {
+        1 => 384,
+        3 if !mpeg1 => 576,
+        _ => 1152,
+    };
+    // Layer I counts in 4-byte slots, the others in bytes.
+    let slot = if layer == 1 { 4 } else { 1 };
+    let len = (samples / 8 / slot * kbps * 1000 / sample_rate + padding) * slot;
+    Some(MpegAudioFrame {
+        len: usize::try_from(len).ok()?,
+        samples,
         sample_rate,
         channels: if h[3] >> 6 == 3 { 1 } else { 2 },
     })
+}
+
+/// Bytes before the samples of a Blu-ray LPCM frame.
+const LPCM_HEADER: usize = 4;
+
+/// The header of a Blu-ray LPCM frame, which starts each PES of the track.
+struct LpcmFrame {
+    /// Whole length, header included.
+    len: usize,
+    sample_rate: u32,
+    /// Bytes per sample (2, or 3 for 20 and 24 bits).
+    width: usize,
+    /// Channels stored: an odd number of them is followed by a silent one.
+    stored: usize,
+    /// Where each output channel comes from.
+    order: &'static [LpcmSource],
+}
+
+/// Where one output channel (WAV order) of a Blu-ray LPCM track comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LpcmSource {
+    Stored(usize),
+    /// The single surround of a layout, at -3 dB in each of the two output surrounds.
+    Shared(usize),
+    Silent,
+}
+
+/// The output channels of a `channel_assignment`, in WAV order. Layouts the conversion does
+/// not know (one surround, 7.0) are placed in the next larger one it does.
+fn lpcm_order(assignment: u8) -> Option<(usize, &'static [LpcmSource])> {
+    use LpcmSource::{Shared, Silent, Stored as S};
+    Some(match assignment {
+        1 => (1, &[S(0)]),
+        3 => (2, &[S(0), S(1)]),
+        4 => (3, &[S(0), S(1), S(2)]),
+        // L R S
+        5 => (3, &[S(0), S(1), Shared(2), Shared(2)]),
+        // L R C S
+        6 => (4, &[S(0), S(1), S(2), Shared(3), Shared(3)]),
+        // L R Ls Rs
+        7 => (4, &[S(0), S(1), S(2), S(3)]),
+        8 => (5, &[S(0), S(1), S(2), S(3), S(4)]),
+        // L R C Ls Rs LFE
+        9 => (6, &[S(0), S(1), S(2), S(5), S(3), S(4)]),
+        // L R C Ls Lb Rb Rs
+        10 => (7, &[S(0), S(1), S(2), Silent, S(4), S(5), S(3), S(6)]),
+        // L R C Ls Lb Rb Rs LFE
+        11 => (8, &[S(0), S(1), S(2), S(7), S(4), S(5), S(3), S(6)]),
+        _ => return None,
+    })
+}
+
+fn lpcm_frame(buf: &[u8]) -> Option<LpcmFrame> {
+    let h = buf.get(..LPCM_HEADER)?;
+    let (channels, order) = lpcm_order(h[2] >> 4)?;
+    let sample_rate = match h[2] & 0x0F {
+        1 => 48_000,
+        4 => 96_000,
+        5 => 192_000,
+        _ => return None,
+    };
+    let width = match h[3] >> 6 {
+        1 => 2,
+        2 | 3 => 3,
+        _ => return None,
+    };
+    Some(LpcmFrame {
+        len: usize::from(u16::from_be_bytes([h[0], h[1]])) + LPCM_HEADER,
+        sample_rate,
+        width,
+        stored: channels.next_multiple_of(2),
+        order,
+    })
+}
+
+impl LpcmFrame {
+    fn samples(&self) -> usize {
+        (self.len - LPCM_HEADER) / (self.stored * self.width)
+    }
+
+    /// The samples in WAV channel order, still big-endian.
+    fn reorder(&self, samples: &[u8]) -> Vec<u8> {
+        let row_len = self.stored * self.width;
+        let mut out = Vec::with_capacity(samples.len() / row_len * self.order.len() * self.width);
+        for row in samples.chunks_exact(row_len) {
+            for source in self.order {
+                match *source {
+                    LpcmSource::Stored(i) => {
+                        out.extend_from_slice(&row[i * self.width..(i + 1) * self.width]);
+                    }
+                    LpcmSource::Shared(i) => {
+                        let bytes = &row[i * self.width..(i + 1) * self.width];
+                        // Left-aligned in 32 bits, so both widths share the arithmetic.
+                        let mut wide = [0_u8; 4];
+                        wide[..self.width].copy_from_slice(bytes);
+                        let half_power =
+                            f64::from(i32::from_be_bytes(wide)) * std::f64::consts::FRAC_1_SQRT_2;
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "smaller than the i32 it comes from"
+                        )]
+                        let bytes = (half_power as i32).to_be_bytes();
+                        out.extend_from_slice(&bytes[..self.width]);
+                    }
+                    LpcmSource::Silent => out.extend(std::iter::repeat_n(0, self.width)),
+                }
+            }
+        }
+        out
+    }
 }
 
 /// An ADTS frame at the start of `data`: header length, frame length.
@@ -1066,17 +1272,54 @@ fn next_audio_frame(framing: Framing, buf: &[u8]) -> Option<AudioFrame> {
                 samples: 1024,
             })
         }
-        Framing::Mp2 => {
+        Framing::Latm => {
+            let Some(at) = buf
+                .windows(2)
+                .position(|w| w[0] == 0x56 && w[1] & 0xE0 == 0xE0)
+            else {
+                return Some(AudioFrame::Skip(buf.len().saturating_sub(1).max(1)));
+            };
+            if at > 0 {
+                return Some(AudioFrame::Skip(at));
+            }
+            let Some(len) = latm::loas_len(buf) else {
+                return Some(AudioFrame::NeedMore);
+            };
+            if buf.len() < len {
+                return Some(AudioFrame::NeedMore);
+            }
+            // Unpacked by `latm::access_units`, one duration each.
+            Some(AudioFrame::Frame {
+                skip: 0,
+                header: 0,
+                len,
+                samples: 1024,
+            })
+        }
+        Framing::BlurayLpcm => {
+            // Without a whole frame here, the rest of the PES says nothing.
+            let Some(frame) = lpcm_frame(buf).filter(|f| f.len <= buf.len()) else {
+                return Some(AudioFrame::Skip(buf.len()));
+            };
+            Some(AudioFrame::Frame {
+                skip: 0,
+                header: 0,
+                len: frame.len,
+                samples: u32::try_from(frame.samples()).ok()?,
+            })
+        }
+        Framing::MpegAudio(layer) => {
             if buf.len() < 4 {
                 return Some(AudioFrame::NeedMore);
             }
-            let Some(at) = (0..buf.len()).find(|&i| mp2_frame(&buf[i..]).is_some()) else {
+            let Some(at) = (0..buf.len()).find(|&i| mpeg_audio_frame(&buf[i..], layer).is_some())
+            else {
                 return Some(AudioFrame::Skip(buf.len().saturating_sub(3).max(1)));
             };
             if at > 0 {
                 return Some(AudioFrame::Skip(at));
             }
-            let Some(frame) = mp2_frame(buf) else {
+            let Some(frame) = mpeg_audio_frame(buf, layer) else {
                 return Some(AudioFrame::NeedMore);
             };
             if buf.len() < frame.len {
@@ -1087,7 +1330,7 @@ fn next_audio_frame(framing: Framing, buf: &[u8]) -> Option<AudioFrame> {
                 skip: 0,
                 header: 0,
                 len: frame.len,
-                samples: 1152,
+                samples: frame.samples,
             })
         }
         Framing::Ac3 | Framing::Ac3InTrueHd => {
@@ -1590,6 +1833,7 @@ mod tests {
             stream_index: 1,
             kind: TrackKind::Audio,
             framing: Framing::Ac3InTrueHd,
+            latm: None,
         };
         let mkv = MkvTrack {
             sample_rate: Some(48_000),
@@ -1618,6 +1862,7 @@ mod tests {
             stream_index: 1,
             kind: TrackKind::Audio,
             framing: Framing::Adts,
+            latm: None,
         };
         let mut state = StreamState::new(&track, &mkv);
         state.audio_pts_ns = Some(0);
@@ -1786,5 +2031,49 @@ mod tests {
             .primary_audio_track_with_options(false, false)
             .unwrap();
         assert_eq!(primary.track_number, 999);
+    }
+
+    #[test]
+    fn mpeg_audio_frames_of_the_three_layers() {
+        // (header, layer, length, samples, rate): MPEG-1 48 kHz, then MPEG-2 24 kHz.
+        for (header, layer, len, samples, rate) in [
+            ([0xFF, 0xFF, 0xC4, 0x00], 1, 384, 384, 48_000),
+            ([0xFF, 0xFD, 0xA4, 0x00], 2, 576, 1152, 48_000),
+            ([0xFF, 0xFB, 0x94, 0x00], 3, 384, 1152, 48_000),
+            ([0xFF, 0xF3, 0x84, 0x00], 3, 192, 576, 24_000),
+        ] {
+            let frame = mpeg_audio_frame(&header, layer).unwrap();
+            assert_eq!(
+                (frame.len, frame.samples, frame.sample_rate, frame.channels),
+                (len, samples, rate, 2),
+                "layer {layer}"
+            );
+            for other in (1..=3).filter(|l| *l != layer) {
+                assert!(mpeg_audio_frame(&header, other).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_lpcm_surround_goes_to_both_sides_at_half_its_power() {
+        // L R C S, 16 bits, 48 kHz, one sample of each.
+        let mut data = vec![0, 8, 0x61, 0x40];
+        for sample in [1000_i16, -1000, 500, 10_000] {
+            data.extend(sample.to_be_bytes());
+        }
+        let frame = lpcm_frame(&data).unwrap();
+        assert_eq!((frame.len, frame.samples()), (12, 1));
+        let out: Vec<i16> = frame
+            .reorder(&data[LPCM_HEADER..])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_be_bytes(*b))
+            .collect();
+        assert_eq!(out, [1000, -1000, 500, 7071, 7071]);
+        // Reserved layout, rate and sample size.
+        for bad in [[0, 8, 0x21, 0x40], [0, 8, 0x62, 0x40], [0, 8, 0x61, 0x00]] {
+            assert!(lpcm_frame(&bad).is_none());
+        }
     }
 }

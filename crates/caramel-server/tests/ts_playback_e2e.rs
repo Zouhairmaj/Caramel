@@ -34,44 +34,41 @@ async fn send(app: &axum::Router, method: Method, uri: &str, token: &str) -> (St
     )
 }
 
+/// Runs FFmpeg; `false` when it cannot do what is asked.
+fn ffmpeg(args: &[&str]) -> bool {
+    let made = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(args)
+        .output()
+        .expect("ffmpeg must be installed for tests");
+    if !made.status.success() {
+        eprintln!("skipping: {}", String::from_utf8_lossy(&made.stderr));
+    }
+    made.status.success()
+}
+
+const PICTURE: &str = "testsrc2=size=320x240:rate=25:duration=6";
+const SOUND: &str = "sine=frequency=440:sample_rate=48000:duration=6";
+
 /// A library holding one 6 s TV recording (H.264 with B-frames and AAC in MPEG-TS), scanned,
 /// with its admin token; `None` when `ffmpeg` cannot make the file.
 async fn recording_library() -> Option<(TempDir, TempDir, axum::Router, String)> {
     let lib = TempDir::new().unwrap();
     let movie = lib.path().join("Night.News.2026.ts");
-    let made = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y"])
-        .args([
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=320x240:rate=25:duration=6",
-        ])
-        .args([
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:sample_rate=48000:duration=6",
-        ])
-        .args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-bf",
-            "2",
-            "-g",
-            "25",
-        ])
-        .args(["-c:a", "aac", "-f", "mpegts"])
-        .arg(&movie)
-        .output()
-        .expect("ffmpeg must be installed for tests");
-    if !made.status.success() {
-        eprintln!("skipping: {}", String::from_utf8_lossy(&made.stderr));
+    #[rustfmt::skip]
+    let made = ffmpeg(&[
+        "-f", "lavfi", "-i", PICTURE, "-f", "lavfi", "-i", SOUND,
+        "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "25",
+        "-c:a", "aac", "-f", "mpegts", movie.to_str().unwrap(),
+    ]);
+    if !made {
         return None;
     }
+    Some(scanned(lib).await)
+}
 
+/// Sets Caramel up on the films of `lib` and scans them.
+async fn scanned(lib: TempDir) -> (TempDir, TempDir, axum::Router, String) {
     let db = Database::connect_in_memory().await.unwrap();
     let data_dir = TempDir::new().unwrap();
     let app = build_router(AppState::for_tests_with_data_dir(
@@ -117,7 +114,7 @@ async fn recording_library() -> Option<(TempDir, TempDir, axum::Router, String)>
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    Some((lib, data_dir, app, token))
+    (lib, data_dir, app, token)
 }
 
 #[tokio::test]
@@ -184,4 +181,104 @@ async fn a_tv_recording_plays_in_the_web_player_through_hls() {
         lines.get(1).is_some_and(|l| l.starts_with("aac,")),
         "{probed}"
     );
+}
+
+/// `POST /Items/{id}/PlaybackInfo` of an app that only decodes H.264.
+async fn h264_app_source(app: &axum::Router, token: &str, id: &str, asked: Value) -> Value {
+    let mut body = json!({ "DeviceProfile": {
+        "DirectPlayProfiles": [
+            { "Type": "Video", "Container": "ts,mkv,mp4", "VideoCodec": "h264" }
+        ],
+        "TranscodingProfiles": [
+            { "Type": "Video", "Protocol": "hls", "VideoCodec": "h264", "AudioCodec": "aac,ac3" }
+        ],
+    }});
+    if !asked.is_null() {
+        body["AudioStreamIndex"] = asked;
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/Items/{id}/PlaybackInfo"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!(r#"MediaBrowser Token="{token}""#),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let info: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    info["MediaSources"][0].clone()
+}
+
+#[tokio::test]
+async fn a_jellyfin_app_is_told_the_sound_that_plays() {
+    // An MPEG-2 channel, converted for this app, with `sounds` in the order given; then what
+    // the app asks, what it is told, and the codec of the playlist.
+    type Asked<'a> = (Value, i64, &'a str);
+    let cases: [([&str; 2], &[Asked<'_>]); 2] = [
+        (
+            ["latm", "ac3"],
+            &[
+                (Value::Null, 1, "mp4a.40.2"),
+                (json!(1), 1, "mp4a.40.2"),
+                (json!(2), 2, "ac-3"),
+            ],
+        ),
+        // Nothing to copy: converted to AAC, the one this app knows, not Opus.
+        (
+            ["mp2", "mp3"],
+            &[(Value::Null, 1, "mp4a.40.2"), (json!(2), 2, "mp4a.40.2")],
+        ),
+    ];
+    for (sounds, expected) in cases {
+        let lib = TempDir::new().unwrap();
+        let source = lib.path().join("source.mkv");
+        let movie = lib.path().join("Night.News.2026.ts");
+        let codec = |sound: &str| match sound {
+            "latm" => "aac",
+            "mp3" => "libmp3lame",
+            "ac3" => "ac3",
+            _ => "mp2",
+        };
+        let (first, second) = (codec(sounds[0]), codec(sounds[1]));
+        // LATM only comes out right from AAC that is already encoded, hence the two steps.
+        #[rustfmt::skip]
+        let made = ffmpeg(&[
+            "-f", "lavfi", "-i", PICTURE, "-f", "lavfi", "-i", SOUND,
+            "-map", "0:v", "-map", "1:a", "-map", "1:a", "-c:v", "mpeg2video", "-g", "12",
+            "-c:a:0", first, "-c:a:1", second, "-ac", "2", source.to_str().unwrap(),
+        ]) && ffmpeg(&[
+            "-i", source.to_str().unwrap(), "-map", "0", "-c", "copy",
+            "-mpegts_flags", if sounds[0] == "latm" { "+latm" } else { "+resend_headers" },
+            movie.to_str().unwrap(),
+        ]);
+        if !made {
+            return;
+        }
+        fs::remove_file(&source).unwrap();
+        let (_lib, _data_dir, app, token) = scanned(lib).await;
+        let (_, body) = send(&app, Method::GET, "/api/v1/media", &token).await;
+        let items: Value = serde_json::from_slice(&body).unwrap();
+        let id = items[0]["id"].as_str().unwrap().replace('-', "");
+
+        for (asked, told, played) in expected {
+            let source = h264_app_source(&app, &token, &id, asked.clone()).await;
+            let case = format!("{sounds:?}, asked {asked}: {source}");
+            assert_eq!(source["DefaultAudioStreamIndex"], json!(told), "{case}");
+            let url = source["TranscodingUrl"].as_str().expect(&case);
+            assert!(url.contains(&format!("&audio_track={told}")), "{case}");
+            let (status, master) = send(&app, Method::GET, url, &token).await;
+            assert_eq!(status, StatusCode::OK, "{case}");
+            let master = String::from_utf8(master).unwrap();
+            assert!(master.contains(played), "{case}\n{master}");
+        }
+    }
 }

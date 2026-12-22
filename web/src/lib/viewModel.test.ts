@@ -383,6 +383,17 @@ describe('audio track choice (CAR-196)', () => {
     ).toBe('fr');
   });
 
+  it('names the converted sound of a TS recording when nothing in it is copied', () => {
+    const mp2 = track('mp2', 1, { isDefault: true, codec: 'MP2 2.0' });
+    const lpcm = track('lpcm', 2, { codec: 'LPCM 5.1' });
+    const ac3 = track('ac3', 3, { codec: 'AC3 5.1' });
+    expect(servedAudioTrackId(film([mp2, lpcm], 'TS'))).toBe('mp2');
+    expect(servedAudioTrackId(film([lpcm], 'M2TS'))).toBe('lpcm');
+    expect(servedAudioTrackId(film([mp2, lpcm, ac3], 'M2TS'))).toBe('ac3');
+    // A Matroska file does not convert them.
+    expect(servedAudioTrackId(film([lpcm]))).toBeUndefined();
+  });
+
   it('keeps the stream address for the track the server already plays', () => {
     const source = getPlaybackSource(film([english, french]), {
       audioTrackId: 'en',

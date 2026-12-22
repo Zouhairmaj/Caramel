@@ -6,17 +6,17 @@
 //! not find what it needs: nothing here decodes audio or video.
 
 /// MSB-first bit reader with Exp-Golomb numbers, over bytes without emulation prevention.
-struct Bits<'a> {
+pub(crate) struct Bits<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Bits<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
     }
 
-    fn read(&mut self, n: u32) -> Option<u32> {
+    pub(crate) fn read(&mut self, n: u32) -> Option<u32> {
         let mut v = 0u32;
         for _ in 0..n {
             let byte = *self.data.get(self.pos / 8)?;
@@ -27,17 +27,58 @@ impl<'a> Bits<'a> {
         Some(v)
     }
 
-    fn flag(&mut self) -> Option<bool> {
+    pub(crate) fn flag(&mut self) -> Option<bool> {
         self.read(1).map(|b| b == 1)
     }
 
-    fn skip(&mut self, n: usize) -> Option<()> {
+    pub(crate) fn skip(&mut self, n: usize) -> Option<()> {
         let end = self.pos.checked_add(n)?;
         if end > self.data.len() * 8 {
             return None;
         }
         self.pos = end;
         Some(())
+    }
+
+    /// Bits read so far.
+    pub(crate) fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// Goes back to a [`Self::position`].
+    pub(crate) fn seek(&mut self, position: usize) {
+        self.pos = position;
+    }
+
+    /// The next `n` bytes, which may start inside a byte.
+    pub(crate) fn bytes(&mut self, n: usize) -> Option<Vec<u8>> {
+        let end = self.pos.checked_add(n.checked_mul(8)?)?;
+        if end > self.data.len() * 8 {
+            return None;
+        }
+        let shift = self.pos % 8;
+        let from = self.data.get(self.pos / 8..)?;
+        self.pos = end;
+        if shift == 0 {
+            return from.get(..n).map(<[u8]>::to_vec);
+        }
+        Some(
+            from.iter()
+                .zip(from.get(1..)?)
+                .take(n)
+                .map(|(high, low)| high << shift | low >> (8 - shift))
+                .collect(),
+        )
+    }
+
+    /// The next `n` bits from the start of a byte, the last byte filled with zeros.
+    pub(crate) fn bits_to_bytes(&mut self, n: usize) -> Option<Vec<u8>> {
+        let mut out = self.bytes(n / 8)?;
+        let rest = u32::try_from(n % 8).ok()?;
+        if rest > 0 {
+            out.push(u8::try_from(self.read(rest)? << (8 - rest)).ok()?);
+        }
+        Some(out)
     }
 
     /// `ue(v)`.

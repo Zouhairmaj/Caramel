@@ -12,8 +12,8 @@ use std::io::{Read, Seek, SeekFrom};
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 
-use crate::es;
 use crate::{ProbeResult, ProbedTrack, classify_hdr, compute_bitrate_bps, normalize_language};
+use crate::{es, latm};
 
 /// Most bytes read from the start of the file to find the tables and the stream headers.
 const HEAD_LIMIT: u64 = 16 * 1024 * 1024;
@@ -148,6 +148,7 @@ impl Stream {
                 "mpeg2video" => es::mpeg2_params(&self.data).is_some(),
                 "vc1" => es::vc1_params(&self.data).is_some(),
                 "aac" => es::adts_channels(&self.data).is_some(),
+                "aac_latm" => latm::first_mux(&self.data).is_some(),
                 "ac3" | "eac3" => es::ac3_channels(&self.data).is_some(),
                 "dts" => es::dts_channels(&self.data).is_some(),
                 "truehd" => es::truehd_channels(&self.data).is_some(),
@@ -791,10 +792,13 @@ fn fill_audio(track: &mut ProbedTrack, stream: &Stream) {
     let data = &stream.data;
     let channels = match track.codec.as_str() {
         "aac" => es::adts_channels(data),
+        "aac_latm" => latm::first_mux(data).map(|mux| u32::from(mux.channels)),
         "ac3" | "eac3" => es::ac3_channels(data).map(|(n, _)| n),
         "mp2" => es::mpeg_audio(data).map(|(layer, n)| {
-            if layer == 3 {
-                track.codec = "mp3".into();
+            match layer {
+                1 => track.codec = "mp1".into(),
+                3 => track.codec = "mp3".into(),
+                _ => {}
             }
             n
         }),
@@ -1056,6 +1060,37 @@ mod tests {
             keep: 0,
             next_check: FIRST_CHECK,
             ready: false,
+        }
+    }
+
+    #[test]
+    fn mpeg_audio_is_named_after_its_layer() {
+        // Stereo frames of Layers I, II and III, all under the same stream type.
+        for (header, codec) in [(0xFF, "mp1"), (0xFD, "mp2"), (0xFB, "mp3")] {
+            let mut stream = stream_with(None, None);
+            stream.data = vec![0xFF, header, 0xC4, 0x00];
+            let mut track = probed_track("mp2");
+            fill_audio(&mut track, &stream);
+            assert_eq!((track.codec.as_str(), track.channels), (codec, Some(2)));
+        }
+    }
+
+    fn probed_track(codec: &str) -> ProbedTrack {
+        ProbedTrack {
+            stream_index: 0,
+            kind: TrackKind::Audio,
+            codec: codec.to_owned(),
+            language: None,
+            title: None,
+            is_default: false,
+            is_forced: false,
+            width: None,
+            height: None,
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+            atmos: false,
         }
     }
 

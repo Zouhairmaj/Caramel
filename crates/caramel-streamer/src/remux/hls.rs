@@ -127,13 +127,23 @@ impl SourceIndex {
             if let Some(track) = track
                 && track.kind == caramel_core::TrackKind::Audio
                 && (track.codec.is_fmp4_compatible()
-                    || track.codec.needs_opus_conversion()
+                    || self.always_converts(track)
                     || (night_mode && track.codec.is_night_mode_decodable()))
             {
                 return Some(track);
             }
         }
         self.primary_audio_track(dts_core_passthrough, night_mode)
+    }
+
+    /// Whether this source always converts the track's sound: DTS, TrueHD and MPEG audio
+    /// Layer I and II anywhere; every sound of a transport stream that is not copied, which
+    /// adds MP3 and Blu-ray LPCM (`CAR-379`).
+    fn always_converts(&self, track: &MkvTrack) -> bool {
+        track.codec.needs_opus_conversion()
+            || (matches!(self, Self::Ts(_))
+                && track.codec.is_night_mode_decodable()
+                && !track.codec.is_fmp4_compatible())
     }
 
     fn cues(&self) -> &[CueEntry] {
@@ -558,15 +568,17 @@ impl HlsSession {
         let allow_audio_transcode = night_mode || audio_output_codec != AudioOutputCodec::Opus;
         let mut audio_bit_depth: Option<u16> = None;
         let mut audio_codec_delay_ns = 0u64;
+        let mut always_converted = false;
         if let Some(audio) =
             index.audio_track(audio_track, dts_core_passthrough, allow_audio_transcode)
         {
             audio_bit_depth = audio.bit_depth;
             audio_codec_delay_ns = audio.codec_delay_ns;
+            always_converted = index.always_converts(audio);
             tracks.push(Fmp4TrackConfig::from_mkv_track_with_transcode(
                 audio,
                 next_track_id,
-                allow_audio_transcode,
+                allow_audio_transcode || always_converted,
             )?);
         }
 
@@ -635,9 +647,9 @@ impl HlsSession {
                         output_codec: audio_output_codec,
                     });
                 }
-            } else if audio.codec.needs_opus_conversion() {
-                // DTS and TrueHD: no browser plays them, so they always transcode (Opus, AAC-LC,
-                // or lossless FLAC), unless a device asked for the DTS Core as is (`dts_core=1`,
+            } else if always_converted {
+                // DTS, TrueHD, MPEG audio, Blu-ray LPCM: always transcoded (Opus, AAC-LC, or
+                // lossless FLAC), unless a device asked for the DTS Core as is (`dts_core=1`,
                 // outside Night Mode and explicit FLAC/AAC transcode).
                 supports_night_mode = true;
                 let passthrough = audio.codec == MkvCodec::Dts

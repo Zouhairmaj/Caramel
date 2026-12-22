@@ -33,9 +33,9 @@ use opus_pure::Application;
 use opus_pure::multistream::{OpusMSDecoder, OpusMSEncoder};
 use symphonia::core::audio::{Channels, Position};
 use symphonia::core::codecs::audio::well_known::{
-    CODEC_ID_FLAC, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE,
-    CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24LE,
-    CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
+    CODEC_ID_FLAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_PCM_F32LE,
+    CODEC_ID_PCM_F64LE, CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE,
+    CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS,
 };
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::packet::PacketRef;
@@ -788,6 +788,7 @@ impl AudioDecoderBackend {
                 })
             }
             MkvCodec::Flac
+            | MkvCodec::Mp1
             | MkvCodec::Mp2
             | MkvCodec::Mp3
             | MkvCodec::Vorbis
@@ -1112,9 +1113,13 @@ fn build_symphonia_params(source: &AudioSourceConfig) -> CaramelResult<AudioCode
         MkvCodec::Mp3 => {
             params.for_codec(CODEC_ID_MP3).with_sample_rate(sr);
         }
-        MkvCodec::Mp2 => {
+        MkvCodec::Mp1 | MkvCodec::Mp2 => {
             params
-                .for_codec(CODEC_ID_MP2)
+                .for_codec(if source.codec == MkvCodec::Mp1 {
+                    CODEC_ID_MP1
+                } else {
+                    CODEC_ID_MP2
+                })
                 .with_sample_rate(sr)
                 .with_channels(symphonia_channels_for_count(channels));
         }
@@ -2689,5 +2694,32 @@ mod tests {
         assert_eq!(grid_start(first_at, &mut rounding, 0, 48_000, 40), 160);
         // No origin information: unchanged.
         assert_eq!(grid_start(144, &mut [], 0, 48_000, 40), 144);
+    }
+
+    #[test]
+    fn mpeg_audio_layer_1_is_decoded() {
+        // One 384 kbit/s stereo frame at 48 kHz: the lowest subband of both channels has 2-bit
+        // samples (allocation 1), full scale, all at their highest value.
+        let mut frame = vec![0_u8; 384];
+        frame[..4].copy_from_slice(&[0xFF, 0xFF, 0xC4, 0x00]);
+        frame[4] = 0x11; // allocation of subband 0, left and right
+        // After 32 bytes of allocations: two 6-bit scale factors (0), then the samples.
+        frame[37] = 0x0A;
+        frame[38..49].fill(0xAA);
+        frame[49] = 0xA0;
+        let source = AudioSourceConfig {
+            codec: MkvCodec::Mp1,
+            codec_private: Vec::new(),
+            sample_rate: 48_000,
+            channels: 2,
+            bit_depth: None,
+            timeline_origin_ns: None,
+            codec_delay_ns: 0,
+        };
+        let mut decoder = AudioDecoderBackend::new(&source).unwrap();
+        let (planes, _, rate) = decoder.decode_packet(&frame).unwrap();
+        assert_eq!((planes.len(), planes[0].len(), rate), (2, 384, 48_000));
+        let loudest = planes[0].iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(loudest > 0.1, "{loudest}");
     }
 }

@@ -39,7 +39,7 @@ Before adding a dependency or a tool, or starting a piece of work, **always chec
 | `fast_image_resize` | `6.2.0` | Pure Rust SIMD image resizing (ARMv8 NEON / x86 AVX), zero `unsafe` on the caller's side, `image` feature | 2027-03 |
 | `filmcraft-ac3` | `0.9.0` | Pure Rust AC-3/E-AC-3 decoder, zero `unsafe`, checked 2026-12-06 (MSRV 1.95) | 2027-03 |
 | `opus-pure` | `0.2.6` | Pure Rust Opus encoder & decoder (5.1 multistream), zero dependencies, checked 2026-12-06 (MSRV 1.88) | 2027-03 |
-| `symphonia` | `0.6.1` | Pure Rust audio decoders (AAC, FLAC, MP2, MP3, Vorbis, PCM; MP2 for TV recordings, `CAR-104`), zero `unsafe`, checked 2026-12-07, MP2 feature checked 2026-12-19 (MSRV 1.85) | 2027-03 |
+| `symphonia` | `0.6.1` | Pure Rust audio decoders (AAC, FLAC, MP1, MP2, MP3, Vorbis, PCM; MP1 and MP2 for TV recordings, `CAR-104`, `CAR-379`), zero `unsafe`, checked 2026-12-07, MP2 feature checked 2026-12-19, MP1 2026-12-22 (MSRV 1.85) | 2027-03 |
 | `rust_h264` | `0.6.1` | Pure Rust H.264/AVC decoder (8/10-bit), 0 dependencies by default, checked 2026-12-07 (MSRV 1.89) | 2027-03 |
 | `rust_h265` | `0.4.1` | Pure Rust H.265/HEVC decoder (Main & Main 10 10-bit), 0 dependencies, checked 2026-12-07 (MSRV 1.88) | 2027-03 |
 | `rusty_aac` | `2.3.0` | Pure Rust AAC 1..8ch decoder (LC/Main/HE-AAC v1/v2/PCE) & AAC-LC encoder, 0 dependencies, Apache-2.0, checked 2026-12-08 (MSRV 1.85) | 2027-03 |
