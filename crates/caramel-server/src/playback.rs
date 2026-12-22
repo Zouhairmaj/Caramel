@@ -143,6 +143,28 @@ pub fn is_transport_stream(file: &MediaFile) -> bool {
     )
 }
 
+/// Returns `true` for a sound track of a TS recording that the HLS remux plays: a format it
+/// reads ([`is_ts_remux_audio_codec`]), and for AAC in LATM, settings it can read. The probe
+/// gives no channel count to a LATM track whose settings it cannot read, and the TS reader,
+/// which uses the same code, leaves that track out.
+#[must_use]
+pub fn is_ts_remux_audio_track(track: &MediaTrack) -> bool {
+    track.kind == TrackKind::Audio
+        && is_ts_remux_audio_codec(&track.codec)
+        && !(is_latm_codec(&track.codec) && track.channels.is_none())
+}
+
+fn is_latm_codec(codec: &str) -> bool {
+    codec.trim().eq_ignore_ascii_case("aac_latm")
+}
+
+/// Returns `true` for a sound track of a TS recording that the HLS remux copies as it is.
+#[must_use]
+pub fn is_ts_copied_audio_track(track: &MediaTrack) -> bool {
+    is_ts_remux_audio_track(track)
+        && (is_hls_copy_audio_codec(&track.codec) || is_latm_codec(&track.codec))
+}
+
 /// Returns `true` for a sound format the HLS remux reads from a TS recording (copied, or
 /// converted to Opus): AAC in ADTS or LATM, Dolby Digital (Plus), DTS, the AC-3 core of a
 /// Blu-ray TrueHD track, MPEG audio of any layer, Blu-ray LPCM.
@@ -164,17 +186,22 @@ pub fn is_ts_remux_audio_codec(codec: &str) -> bool {
 }
 
 /// The sound of a TS recording that plays when the viewer picks none, as the TS reader picks
-/// it: the first track it copies, else the first one.
+/// it (`TsIndex::primary_audio_track_with_options`): among the tracks it reads, the first one
+/// it copies, else the first one. `tracks` are those of one file.
 #[must_use]
 pub fn ts_default_audio_track<'a>(
-    tracks: impl IntoIterator<Item = &'a MediaTrack> + Clone,
+    tracks: impl IntoIterator<Item = &'a MediaTrack>,
 ) -> Option<&'a MediaTrack> {
-    let copied = |t: &&MediaTrack| is_hls_copy_audio_codec(&t.codec) || t.codec == "aac_latm";
-    tracks
-        .clone()
+    let mut audio: Vec<&MediaTrack> = tracks
         .into_iter()
-        .find(copied)
-        .or_else(|| tracks.into_iter().next())
+        .filter(|t| is_ts_remux_audio_track(t))
+        .collect();
+    audio.sort_by_key(|t| t.stream_index);
+    audio
+        .iter()
+        .find(|t| is_ts_copied_audio_track(t))
+        .or_else(|| audio.first())
+        .copied()
 }
 
 /// Returns `true` for an MP4-family file (`.mp4`, `.m4v`, `.mov`).
@@ -317,13 +344,12 @@ fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
                 video = video.max(score);
             }
             TrackKind::Audio => {
-                let score = if is_hls_audio_codec(&track.codec)
-                    || ts && is_ts_remux_audio_codec(&track.codec)
-                {
-                    2
-                } else {
-                    u8::from(mp4 && is_direct_play_audio_codec(&track.codec))
-                };
+                let score =
+                    if is_hls_audio_codec(&track.codec) || ts && is_ts_remux_audio_track(track) {
+                        2
+                    } else {
+                        u8::from(mp4 && is_direct_play_audio_codec(&track.codec))
+                    };
                 audio = audio.max(score);
             }
             TrackKind::Subtitle => {}

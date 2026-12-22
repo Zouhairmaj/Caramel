@@ -756,31 +756,41 @@ impl StreamState {
                     }
                     let duration =
                         u64::from(samples) * 1_000_000_000 / u64::from(self.sample_rate.max(1));
-                    let bodies = match self.framing {
-                        // A damaged element still takes its time.
-                        Framing::Latm => latm::access_units(body, &mut self.latm)
-                            .unwrap_or_else(|| vec![Vec::new()]),
-                        Framing::BlurayLpcm => vec![lpcm_frame(body).map_or_else(Vec::new, |f| {
-                            f.reorder(body.get(LPCM_HEADER..).unwrap_or_default())
-                        })],
-                        _ => vec![body.to_vec()],
-                    };
-                    for body in bodies {
-                        if let Some(pts) = running {
-                            if pts >= end_ns {
-                                self.done = true;
-                            } else if pts >= start_ns && !body.is_empty() {
+                    // `data` is only called, and the frame only copied, inside the window.
+                    let mut keep = |data: &mut dyn FnMut() -> Vec<u8>| {
+                        let Some(pts) = running else { return };
+                        running = Some(pts.saturating_add(duration));
+                        if pts >= end_ns {
+                            self.done = true;
+                        } else if pts >= start_ns {
+                            let data = data();
+                            if !data.is_empty() {
                                 frames.push(MkvFrame {
                                     track_number: self.track_number,
                                     kind: TrackKind::Audio,
                                     pts_ns: pts,
                                     duration_ns: Some(duration),
                                     is_keyframe: true,
-                                    data: body,
+                                    data,
                                 });
                             }
                         }
-                        running = running.map(|p| p.saturating_add(duration));
+                    };
+                    match self.framing {
+                        // Always read: a frame before the window may hold the settings of
+                        // the ones in it. A damaged one still takes its time.
+                        Framing::Latm => {
+                            let units = latm::access_units(body, &mut self.latm);
+                            for mut unit in units.unwrap_or_else(|| vec![Vec::new()]) {
+                                keep(&mut || std::mem::take(&mut unit));
+                            }
+                        }
+                        Framing::BlurayLpcm => keep(&mut || {
+                            lpcm_frame(body).map_or_else(Vec::new, |f| {
+                                f.reorder(body.get(LPCM_HEADER..).unwrap_or_default())
+                            })
+                        }),
+                        _ => keep(&mut || body.to_vec()),
                     }
                     at += skip + len;
                 }

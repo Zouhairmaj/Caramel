@@ -514,9 +514,7 @@ pub fn build_media_summary_with_options(
     let tracks: Vec<&MediaTrack> = if is_ts {
         tracks
             .into_iter()
-            .filter(|t| {
-                t.kind != TrackKind::Audio || crate::playback::is_ts_remux_audio_codec(&t.codec)
-            })
+            .filter(|t| t.kind != TrackKind::Audio || crate::playback::is_ts_remux_audio_track(t))
             .collect()
     } else {
         tracks
@@ -1207,7 +1205,15 @@ mod tests {
             track(&ts, TrackKind::Audio, "mp2", true),
             track(&ts, TrackKind::Audio, "pcm_bluray", false),
             track(&ts, TrackKind::Audio, "mp3", false),
-            track(&ts, TrackKind::Audio, "aac_latm", false),
+            // Without channels: LATM settings that neither the probe nor the reader knows.
+            MediaTrack {
+                title: Some("unreadable".into()),
+                ..track(&ts, TrackKind::Audio, "aac_latm", false)
+            },
+            MediaTrack {
+                channels: Some(2),
+                ..track(&ts, TrackKind::Audio, "aac_latm", false)
+            },
             track(&ts, TrackKind::Audio, "ac3", false),
             track(&ts, TrackKind::Audio, "wmav2", false),
         ];

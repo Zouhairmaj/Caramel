@@ -28,9 +28,10 @@ use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticke
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_dts_audio_codec,
-    is_hls_audio_codec, is_hls_container, is_mp4_container, is_truehd_audio_codec,
+    is_hls_audio_codec, is_hls_container, is_mp4_container, is_transport_stream,
+    is_truehd_audio_codec, is_ts_copied_audio_track, is_ts_remux_audio_track,
     supports_night_mode_track, transcode_container_supports, transcode_video_track,
-    video_transcode_refusal,
+    ts_default_audio_track, video_transcode_refusal,
 };
 use crate::routes::hls::is_truthy_query;
 use crate::routes::stream::{resolve_playback_target, serve_playback_target};
@@ -548,6 +549,7 @@ pub async fn playback_info(
             );
 
             let is_mkv = is_hls_container(f);
+            let is_ts = is_transport_stream(f);
             let is_remux_container = is_mkv || is_mp4_container(f);
             let is_dv_p7 = tracks.iter().any(|t| {
                 t.media_file_id == f.id && t.kind == TrackKind::Video && t.dv_profile == Some(7)
@@ -578,8 +580,17 @@ pub async fn playback_info(
                     .as_ref()
                     .and_then(|prefs| crate::track_prefs::audio_track(f.id, &tracks, prefs)),
             }
-            .filter(|t| is_hls_audio_codec(&t.codec));
+            .filter(|t| {
+                if is_ts {
+                    is_ts_remux_audio_track(t)
+                } else {
+                    is_hls_audio_codec(&t.codec)
+                }
+            });
+            // A TS recording only goes through HLS to have its video converted, and its DTS
+            // sound is converted with it.
             let extract_dts_core = wants_dts_core
+                && !is_ts
                 && wanted_audio
                     .or(primary_audio)
                     .is_some_and(|t| is_dts_audio_codec(&t.codec));
@@ -587,6 +598,8 @@ pub async fn playback_info(
                 wanted_audio
             } else if extract_dts_core {
                 primary_audio
+            } else if is_ts {
+                ts_default_audio_track(tracks.iter().filter(|t| t.media_file_id == f.id))
             } else {
                 hls_audio_track(f.id, &tracks)
             };
@@ -754,12 +767,22 @@ pub async fn playback_info(
                 };
                 let night_query = night_mode_real_track
                     .map(|t| format!("&audio_track={}&night=1", t.stream_index))
-                    .or_else(|| wanted_audio.map(|t| format!("&audio_track={}", t.stream_index)))
+                    // A TS recording names its track even when nobody chose it, so that what is
+                    // announced below is always what plays.
+                    .or_else(|| {
+                        wanted_audio
+                            .or(remux_audio.filter(|_| is_ts))
+                            .map(|t| format!("&audio_track={}", t.stream_index))
+                    })
                     .unwrap_or_default();
                 let transcodes_audio = night_mode_real_track.is_some()
                     || (!extract_dts_core
                         && remux_audio.is_some_and(|t| {
-                            is_dts_audio_codec(&t.codec) || is_truehd_audio_codec(&t.codec)
+                            if is_ts {
+                                !is_ts_copied_audio_track(t)
+                            } else {
+                                is_dts_audio_codec(&t.codec) || is_truehd_audio_codec(&t.codec)
+                            }
                         }));
                 let audio_codec_query = if prefers_aac_audio && transcodes_audio {
                     AAC_AUDIO_CODEC_QUERY

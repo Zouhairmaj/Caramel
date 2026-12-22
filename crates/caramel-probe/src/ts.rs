@@ -1064,6 +1064,37 @@ mod tests {
     }
 
     #[test]
+    fn mpeg_audio_is_named_after_its_layer() {
+        // Stereo frames of Layers I, II and III, all under the same stream type.
+        for (header, codec) in [(0xFF, "mp1"), (0xFD, "mp2"), (0xFB, "mp3")] {
+            let mut stream = stream_with(None, None);
+            stream.data = vec![0xFF, header, 0xC4, 0x00];
+            let mut track = probed_track("mp2");
+            fill_audio(&mut track, &stream);
+            assert_eq!((track.codec.as_str(), track.channels), (codec, Some(2)));
+        }
+    }
+
+    fn probed_track(codec: &str) -> ProbedTrack {
+        ProbedTrack {
+            stream_index: 0,
+            kind: TrackKind::Audio,
+            codec: codec.to_owned(),
+            language: None,
+            title: None,
+            is_default: false,
+            is_forced: false,
+            width: None,
+            height: None,
+            hdr_format: None,
+            dv_profile: None,
+            channels: None,
+            bitrate_bps: None,
+            atmos: false,
+        }
+    }
+
+    #[test]
     fn duration_across_a_clock_wrap_between_tracks() {
         // Video starts one second before the 33-bit wrap, audio right after it; the last
         // timestamp is one second after the wrap: two seconds in all.
