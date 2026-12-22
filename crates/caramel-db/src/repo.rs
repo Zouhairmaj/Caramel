@@ -189,11 +189,11 @@ fn unique_ids(ids: &[Uuid]) -> Vec<Uuid> {
     ids.iter().copied().filter(|id| seen.insert(*id)).collect()
 }
 
-fn fmt_ts(dt: DateTime<Utc>) -> String {
+pub(crate) fn fmt_ts(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
-fn parse_uuid(raw: &str, field: &str) -> CaramelResult<Uuid> {
+pub(crate) fn parse_uuid(raw: &str, field: &str) -> CaramelResult<Uuid> {
     Uuid::parse_str(raw)
         .map_err(|err| CaramelError::Database(format!("invalid UUID in column '{field}': {err}")))
 }
@@ -202,7 +202,7 @@ fn parse_opt_uuid(raw: Option<String>, field: &str) -> CaramelResult<Option<Uuid
     raw.map(|v| parse_uuid(&v, field)).transpose()
 }
 
-fn parse_ts(raw: &str, field: &str) -> CaramelResult<DateTime<Utc>> {
+pub(crate) fn parse_ts(raw: &str, field: &str) -> CaramelResult<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw)
         .map(|dt| dt.with_timezone(&Utc))
         .map_err(|err| {

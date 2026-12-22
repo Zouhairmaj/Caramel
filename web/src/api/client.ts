@@ -28,6 +28,8 @@ import type {
   UpdateSettings,
   HardwareInfo,
   ListCacheSettings,
+  MissingSubtitlesSettings,
+  OpenSubtitlesAccount,
   NetworkAddresses,
   OnlineSubtitleCandidate,
   OnlineSubtitleSaved,
@@ -970,6 +972,34 @@ export const caramelApi = {
 
   async clearListCache(): Promise<ListCacheSettings> {
     return await fetchJson<ListCacheSettings>('/settings/list-cache/clear', { method: 'POST' });
+  },
+
+  async getOpenSubtitlesAccount(): Promise<OpenSubtitlesAccount> {
+    return await fetchJson<OpenSubtitlesAccount>('/settings/opensubtitles-account');
+  },
+
+  async connectOpenSubtitles(username: string, password: string): Promise<OpenSubtitlesAccount> {
+    return await fetchJson<OpenSubtitlesAccount>('/settings/opensubtitles-account', {
+      method: 'PUT',
+      body: JSON.stringify({ username, password }),
+    });
+  },
+
+  async removeOpenSubtitlesAccount(): Promise<OpenSubtitlesAccount> {
+    return await fetchJson<OpenSubtitlesAccount>('/settings/opensubtitles-account', {
+      method: 'DELETE',
+    });
+  },
+
+  async getMissingSubtitles(): Promise<MissingSubtitlesSettings> {
+    return await fetchJson<MissingSubtitlesSettings>('/settings/auto-subtitles');
+  },
+
+  async setMissingSubtitles(enabled: boolean, languages: string[]): Promise<MissingSubtitlesSettings> {
+    return await fetchJson<MissingSubtitlesSettings>('/settings/auto-subtitles', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled, languages }),
+    });
   },
 
   async getUpdateSettings(): Promise<UpdateSettings> {

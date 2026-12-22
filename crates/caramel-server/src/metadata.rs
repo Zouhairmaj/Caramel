@@ -500,6 +500,13 @@ fn has_existing_metadata(item: &MediaItem, tmdb_configured: bool) -> bool {
     }
 }
 
+/// Whether the enrichment has been over `item`: it has its details, or nothing was found
+/// for it lately.
+pub(crate) fn was_enriched(item: &MediaItem, data_dir: &Path) -> bool {
+    has_existing_metadata(item, is_tmdb_configured(data_dir))
+        || is_negatively_cached(item.id, NegativeCacheKind::Metadata)
+}
+
 /// Run `caramel-metadata` enrichment over all movies and series in `library`.
 ///
 /// Local `.nfo` and sidecar artwork always take priority over TMDB; artwork is cached as WebP
@@ -652,6 +659,8 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
 
     // New or rewritten pictures get their blurred preview for the Jellyfin apps (CAR-343).
     crate::blurhash::request_refresh();
+    // New files without subtitles may get some, when the owner turned that on (CAR-169).
+    crate::auto_subtitles::request_run();
 
     if enriched_count > 0
         || skipped_count > 0

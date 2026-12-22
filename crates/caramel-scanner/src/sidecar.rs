@@ -288,6 +288,19 @@ pub fn parse_subtitle_name(video_stem_lower: &str, path: &Path) -> SubtitleLabel
     label
 }
 
+/// ISO 639-2/T code of a language tag as tracks and subtitle services write it: `fr`, `fre`,
+/// `fra` and `fr-FR` all give `fra`. `None` for a language Caramel does not know.
+#[must_use]
+pub fn language_of_tag(tag: &str) -> Option<&'static str> {
+    let lower = tag.trim().to_lowercase();
+    match lower.split(['-', '_']).next().unwrap_or_default() {
+        // Left out of file names, where `hi` means "hearing impaired".
+        "hi" => Some("hin"),
+        "nb" | "nob" | "nn" | "nno" => Some("nor"),
+        main => language_code(main),
+    }
+}
+
 /// ISO 639-2/T code for a language code or English/French/native language name.
 fn language_code(word: &str) -> Option<&'static str> {
     const LANGUAGES: &[(&str, &[&str])] = &[
@@ -324,6 +337,7 @@ fn language_code(word: &str) -> Option<&'static str> {
         ("ell", &["el", "gre", "ell", "greek", "grec"]),
         ("heb", &["he", "heb", "hebrew", "hébreu"]),
         ("hin", &["hin", "hindi"]),
+        ("fas", &["fa", "per", "fas", "persian", "farsi", "persan"]),
         ("vie", &["vi", "vie", "vietnamese", "vietnamien"]),
         ("ind", &["id", "ind", "indonesian", "indonésien"]),
         ("ron", &["ro", "rum", "ron", "romanian", "roumain"]),
@@ -344,6 +358,18 @@ mod tests {
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    #[test]
+    fn a_language_is_the_same_however_it_is_written() {
+        for tag in ["fr", "fre", "fra", "FR", "fr-FR", "fr_CA"] {
+            assert_eq!(language_of_tag(tag), Some("fra"), "{tag}");
+        }
+        assert_eq!(language_of_tag("hi"), Some("hin"));
+        assert_eq!(language_of_tag("nob"), Some("nor"));
+        assert_eq!(language_of_tag("fa"), Some("fas"));
+        assert_eq!(language_of_tag("und"), None);
+        assert_eq!(language_of_tag(""), None);
     }
 
     #[test]

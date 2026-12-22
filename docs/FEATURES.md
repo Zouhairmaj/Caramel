@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-132 features (86 for users, 46 inside the app): 105 stable, 25 beta, 2 planned; verified on a device 3, by tests 122, not checked 7. Last checked against the code: 2026-12-19 (`alpha`@6847ad3).
+134 features (87 for users, 47 inside the app): 105 stable, 27 beta, 2 planned; verified on a device 3, by tests 124, not checked 7. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -98,6 +98,7 @@ Text, styled, Blu-ray, DVD and TV subtitles, inside the file or next to it, show
 | [Languages remembered per series](features/subtitles/languages-per-series.md) | The audio and subtitle languages picked in one episode are used for the next ones, per account. | stable | tests | 0.3.0-beta.6 | web app, Jellyfin apps |
 | [Subtitle timing offset](features/subtitles/subtitle-sync-offset.md) | Subtitles can be moved earlier or later by half a second at a time from the player. | stable | tests | 0.1.0-beta.10 | web app |
 | [Subtitle download](features/subtitles/subtitle-download.md) | An admin searches OpenSubtitles.com and SubDL for a title and saves the subtitle they pick next to the video, from the web player. | beta | tests | 0.6.0-beta.1 | web app, server |
+| [Automatic subtitles](features/subtitles/automatic-subtitles.md) | When a new film or episode has no subtitles in the owner's languages, Caramel finds them online and saves them next to the video. Off by default. | beta | tests | 0.6.0-beta.1 | web app, server |
 
 ## Library & metadata
 

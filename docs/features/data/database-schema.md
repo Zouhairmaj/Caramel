@@ -24,7 +24,7 @@ Upgrading Caramel never loses the watch history: every change to the schema is a
 
 ## How it works
 
-`crates/caramel-db/src/repo.rs`, migrations `crates/caramel-db/migrations/0001_init.sql` to `0019_artwork_blurhashes.sql`.
+`crates/caramel-db/src/repo.rs`, migrations `crates/caramel-db/migrations/0001_init.sql` to `0024_auto_subtitle_lookups.sql`.
 
 ## Where in the code
 

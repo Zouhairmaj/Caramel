@@ -24,6 +24,7 @@ import { useRouterState, useSearch } from '@tanstack/react-router';
 import {
   playbackPreferences,
   useAddLibrary,
+  useMissingSubtitles,
   useLibraries,
   useMediaList,
   useMetadataSettings,
@@ -50,6 +51,7 @@ import { FolderPicker, useBrowseFolder } from '@/components/FolderPicker';
 import { ActiveStreamsPanel, useStreamCount } from '@/components/ActiveStreamsPanel';
 import { HardwareCard } from '@/components/HardwareCard';
 import { ListCacheCard } from '@/components/ListCacheCard';
+import { OnlineSubtitlesCard } from '@/components/OnlineSubtitlesCard';
 import { ToggleSwitch } from '@/components/ToggleSwitch';
 import { formatRam, orDash } from '@/lib/playbackStats';
 import { NetworkAddressesCard } from '@/components/NetworkAddressesCard';
@@ -99,6 +101,7 @@ export function SettingsPage() {
   const setMetadataLanguage = useSetMetadataLanguage();
   // « Receive Beta Updates » (CAR-209): only the Mac/Windows app updates itself.
   const { data: updateSettings } = useUpdateSettings(isAdmin);
+  const { data: onlineSubtitles } = useMissingSubtitles(isAdmin);
   const setReceiveBetaUpdates = useSetReceiveBetaUpdates();
 
   const search = useSearch({ strict: false }) as { tab?: 'account'; code?: string };
@@ -192,6 +195,8 @@ export function SettingsPage() {
       onlineSkipTimes,
       // Unknown until read: never « Contacts no outside service » by default (CAR-373).
       appUpdates: updateSettings?.available,
+      openSubtitles: onlineSubtitles?.providers.openSubtitles,
+      subDl: onlineSubtitles?.providers.subDl,
     }),
   );
   // Older servers always fetch English: the menu is then shown but cannot change.
@@ -878,40 +883,46 @@ export function SettingsPage() {
                   </p>
                 </div>
 
-                <div className="kite-settings-card divide-y divide-white/[0.07]">
-                  <div className="flex items-center justify-between gap-4 px-5 py-4">
-                    <div>
-                      <p className="text-[14px] font-medium text-white">
-                        Prefer original audio language
-                      </p>
-                      <p className="mt-0.5 text-[12.5px] text-white/45">
-                        Start in the film&apos;s original language when the file has it. Off, start
-                        in your browser&apos;s language.
-                      </p>
+                <div>
+                  <p className="mb-2.5 pl-1 text-[13px] font-semibold text-white/55">
+                    When a video starts
+                  </p>
+                  <div className="kite-settings-card divide-y divide-white/[0.07]">
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">
+                          Prefer original audio language
+                        </p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          Start in the film&apos;s original language when the file has it. Off, start
+                          in your browser&apos;s language.
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={preferOriginalAudio}
+                        onChange={setPreferOriginalAudio}
+                        label="Prefer original audio"
+                      />
                     </div>
-                    <ToggleSwitch
-                      checked={preferOriginalAudio}
-                      onChange={setPreferOriginalAudio}
-                      label="Prefer original audio"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-4 px-5 py-4">
-                    <div>
-                      <p className="text-[14px] font-medium text-white">
-                        Enable subtitles automatically
-                      </p>
-                      <p className="mt-0.5 text-[12.5px] text-white/45">
-                        Show subtitles in your browser&apos;s language when the sound is in
-                        another one. Off, only forced subtitles show.
-                      </p>
+                    <div className="flex items-center justify-between gap-4 px-5 py-4">
+                      <div>
+                        <p className="text-[14px] font-medium text-white">
+                          Enable subtitles automatically
+                        </p>
+                        <p className="mt-0.5 text-[12.5px] text-white/45">
+                          Show subtitles in your browser&apos;s language when the sound is in
+                          another one. Off, only forced subtitles show.
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={autoSubtitles}
+                        onChange={setAutoSubtitles}
+                        label="Enable subtitles automatically"
+                      />
                     </div>
-                    <ToggleSwitch
-                      checked={autoSubtitles}
-                      onChange={setAutoSubtitles}
-                      label="Enable subtitles automatically"
-                    />
                   </div>
                 </div>
+                {isAdmin && <OnlineSubtitlesCard />}
               </div>
             )}
 

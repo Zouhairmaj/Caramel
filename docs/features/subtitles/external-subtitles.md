@@ -26,7 +26,7 @@ Adding or removing a file is picked up without reading the video again. In Jelly
 
 ## How it works
 
-Detected at scan time (`Film.fr.srt`, `Film.eng.forced.srt`, `Subs/` folder, `Subs/<episode>/`), language and "forced" read from the name, an added/removed `.srt` is picked up without probing the video again (`crates/caramel-scanner/src/sidecar.rs`, `0012_external_subtitles.sql`), UTF-8/UTF-16/Windows-1252 reading (`read_external_subtitle_cues`, `crates/caramel-streamer/src/subtitles.rs`). `.ass`/`.ssa`: the `[Events]` lines are read with the fields named by their `Format:` line for text cues; `GET /api/v1/media/{id}/subtitles/{track_id}.ass` serves the whole script as UTF-8 (`read_external_ass_script`, at most 16 MiB, `ETag` from the file's size and date, nothing kept in the extraction cache) for JASSUB in the web player.
+Detected at scan time (`Film.fr.srt`, `Film.eng.forced.srt`, `Subs/` folder, `Subs/<episode>/`), language (Persian included) and "forced" read from the name, an added/removed `.srt` is picked up without probing the video again (`crates/caramel-scanner/src/sidecar.rs`, `0012_external_subtitles.sql`), UTF-8/UTF-16/Windows-1252 reading (`read_external_subtitle_cues`, `crates/caramel-streamer/src/subtitles.rs`). `.ass`/`.ssa`: the `[Events]` lines are read with the fields named by their `Format:` line for text cues; `GET /api/v1/media/{id}/subtitles/{track_id}.ass` serves the whole script as UTF-8 (`read_external_ass_script`, at most 16 MiB, `ETag` from the file's size and date, nothing kept in the extraction cache) for JASSUB in the web player.
 
 ## Where in the code
 

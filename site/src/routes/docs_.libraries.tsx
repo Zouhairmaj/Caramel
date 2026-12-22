@@ -115,8 +115,16 @@ function LibrariesPage() {
         <B>Find subtitles online…</B>. Caramel asks OpenSubtitles and SubDL, puts the files made for your exact copy first, and saves the
         one you add next to the film, for example as <Code>Oppenheimer.fr.opensubtitles.srt</Code>, so every app lists it. A file already there is never
         replaced. Caramel sends the file&apos;s hash, its TMDB id (with the season and episode numbers) and the languages you picked, plus your
-        OpenSubtitles account if you added one. Without an account, OpenSubtitles allows a few downloads a day from your network. The
-        betas do not carry Caramel&apos;s keys for these two services yet: until they do, the screen says so and searches nothing.
+        OpenSubtitles account if you added one. Without an account, OpenSubtitles allows 5 downloads a day; a free one raises it to 10. An
+        admin adds it in Settings › Subtitles &amp; Audio, under <B>Online subtitles</B>.
+      </P>
+      <P>
+        In the same place, <B>Add missing subtitles automatically</B> does this for you, in up to five languages: when a new film or episode
+        has no subtitles in one of them, Caramel looks for them and saves the best file. It is off by default, leaves the titles you
+        already have alone, and shares the same daily limits, so a big batch takes a few days.
+      </P>
+      <P>
+        The betas do not carry Caramel&apos;s keys for these two services yet: until they do, the player says so and searches nothing, and Settings does not show Online subtitles.
       </P>
 
       <H2 id="language">Titles and descriptions in your language</H2>
