@@ -519,29 +519,33 @@ fn subtitle_pages(raw: &[u8]) -> Option<SubtitlePages> {
             composition: u16::from_be_bytes([p[0], p[1]]),
             ancillary: u16::from_be_bytes([p[2], p[3]]),
         }),
-        0x56 => {
-            let page_of = |kind: u8| {
-                content
-                    .as_chunks::<5>()
-                    .0
-                    .iter()
-                    .find(|entry| entry[3] >> 3 == kind)
-                    .map(|entry| SubtitlePages::Teletext {
-                        magazine: if entry[3] & 7 == 0 { 8 } else { entry[3] & 7 },
-                        page: entry[4],
-                    })
-            };
-            page_of(2).or_else(|| page_of(5))
-        }
+        0x56 => teletext_entry(content).map(|entry| SubtitlePages::Teletext {
+            magazine: if entry[3] & 7 == 0 { 8 } else { entry[3] & 7 },
+            page: entry[4],
+        }),
         _ => None,
     })
 }
 
-/// Language of a stream: ISO 639 descriptor, else the DVB subtitle or teletext descriptor.
+/// The page read in a teletext descriptor: its language, type and number.
+fn teletext_entry(content: &[u8]) -> Option<&[u8; 5]> {
+    let entries = content.as_chunks::<5>().0;
+    let of = |kind: u8| entries.iter().find(|entry| entry[3] >> 3 == kind);
+    of(2).or_else(|| of(5))
+}
+
+/// Language of a stream: that of the teletext page that is read, else the ISO 639 descriptor,
+/// the DVB subtitle or the teletext descriptor.
 fn language_of(raw: &[u8]) -> Option<String> {
     descriptors(raw)
-        .find(|(tag, c)| matches!(tag, 0x0A | 0x59 | 0x56) && c.len() >= 3)
-        .and_then(|(_, c)| std::str::from_utf8(&c[..3]).ok())
+        .filter(|(tag, _)| *tag == 0x56)
+        .find_map(|(_, c)| teletext_entry(c).map(|entry| &entry[..]))
+        .or_else(|| {
+            descriptors(raw)
+                .find(|(tag, c)| matches!(tag, 0x0A | 0x59 | 0x56) && c.len() >= 3)
+                .map(|(_, c)| c)
+        })
+        .and_then(|c| std::str::from_utf8(&c[..3]).ok())
         .and_then(normalize_language)
 }
 
@@ -968,6 +972,16 @@ mod tests {
             })
         );
         assert_eq!(subtitle_pages(&teletext[..7]), None, "cut short");
+        // Another language on the page that is read: the track has that one, whatever the
+        // type of the first page and with an ISO 639 descriptor too.
+        for first in [1 << 3 | 1, 5 << 3] {
+            let mut two = teletext;
+            two[5] = first;
+            two[7..10].copy_from_slice(b"eng");
+            assert_eq!(language_of(&two).as_deref(), Some("eng"));
+            let iso = [&[0x0A, 4, b'f', b'r', b'a', 0][..], &two].concat();
+            assert_eq!(language_of(&iso).as_deref(), Some("eng"));
+        }
         let lang = [0x0A, 4, b'e', b'n', b'g', 0];
         assert_eq!(language_of(&lang).as_deref(), Some("eng"));
         // A descriptor cut short ends the loop instead of reading past it.

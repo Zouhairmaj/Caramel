@@ -1302,7 +1302,7 @@ pub fn read_bitmap_subtitle_cues(
     // of every block since t=0. A VobSub packet stands alone, only its length matters.
     let lookback = match kind {
         BitmapSubtitleKind::Pgs => PGS_LOOKBACK_MS,
-        _ => VOBSUB_LOOKBACK_MS,
+        BitmapSubtitleKind::VobSub | BitmapSubtitleKind::Dvb => VOBSUB_LOOKBACK_MS,
     };
     let read_from = start_ms.saturating_sub(lookback);
     // Also read a little past the window: the display set (or next packet) after the last
@@ -1317,7 +1317,8 @@ pub fn read_bitmap_subtitle_cues(
                 .map(|(start_ns, _, data)| (ns_to_90khz(*start_ns), data.as_slice()));
             decode_pgs_display_sets_in_window(&pgs_display_sets(units), start_ms, end_ms)
         }
-        _ => {
+        // `kind` comes from the MKV track: never DVB, which only a TV recording holds.
+        BitmapSubtitleKind::VobSub | BitmapSubtitleKind::Dvb => {
             let header = vobsub::parse_idx_header(&track.codec_private);
             let fallback = track.width.zip(track.height);
             decode_vobsub_blocks(&blocks, &header, fallback, start_ms, end_ms)

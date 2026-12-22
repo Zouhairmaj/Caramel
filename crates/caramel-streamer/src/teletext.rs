@@ -18,6 +18,9 @@ const DEFAULT_MS: u64 = 4_000;
 /// Longest a page stays up: a channel that leaves teletext does not take its last line down.
 const MAX_CUE_MS: u64 = 60_000;
 
+/// Most pages one request may put together: more than one per picture of the longest window.
+const MAX_PAGES: usize = 20_000;
+
 /// The 13 characters that change from one Latin alphabet to another, at these codes.
 const NATIONAL_CODES: [u8; 13] = [
     0x23, 0x24, 0x40, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60, 0x7B, 0x7C, 0x7D, 0x7E,
@@ -116,13 +119,8 @@ fn hamming_24_18(bytes: [u8; 3]) -> Option<u32> {
 }
 
 /// What an X/26 packet puts over a character of the page.
-struct Overlay {
-    row: usize,
-    column: usize,
-    text: OverlayText,
-}
-
-enum OverlayText {
+#[derive(Debug, Clone, Copy)]
+enum Overlay {
     Char(char),
     /// A basic Latin character and the mark over it.
     Marked(u8, Option<char>),
@@ -138,7 +136,12 @@ pub(crate) struct Decoder {
     region: Option<u8>,
     /// The rows of the page as received, control codes included.
     rows: [Option<[u8; COLUMNS]>; ROWS],
-    overlays: Vec<Overlay>,
+    overlays: [[Option<Overlay>; COLUMNS]; ROWS],
+    /// The text of the page, and whether something changed since it was put together.
+    text: String,
+    changed: bool,
+    /// Pages that may still be put together.
+    pages_left: usize,
     designation: Option<u8>,
     national: u8,
     /// When the page being received started.
@@ -154,7 +157,10 @@ impl Decoder {
             home: home_region(language),
             region: None,
             rows: [None; ROWS],
-            overlays: Vec::new(),
+            overlays: [[None; COLUMNS]; ROWS],
+            text: String::new(),
+            changed: false,
+            pages_left: MAX_PAGES,
             designation: None,
             national: 0,
             receiving: None,
@@ -210,11 +216,13 @@ impl Decoder {
         if row == 29 {
             // For the whole magazine, whichever page is being sent.
             self.region = designation(&body).or(self.region);
+            self.changed = true;
             return;
         }
         if self.receiving.is_none() {
             return;
         }
+        self.changed = true;
         match row {
             1..=24 => {
                 // Bit 7 is odd parity: a wrong byte shows as a space.
@@ -255,11 +263,14 @@ impl Decoder {
             return;
         }
         self.receiving = Some(at_ms);
-        self.national = (h[7] & 2) << 1 | (h[7] & 4) >> 1 | (h[7] & 8) >> 3;
+        let national = (h[7] & 2) << 1 | (h[7] & 4) >> 1 | (h[7] & 8) >> 3;
+        self.changed |= national != self.national;
+        self.national = national;
         // C4: a new page. Without it, only the rows that change are sent.
         if h[3] & 8 != 0 {
             self.rows = [None; ROWS];
-            self.overlays.clear();
+            self.overlays = [[None; COLUMNS]; ROWS];
+            self.changed = true;
             self.designation = None;
         }
     }
@@ -295,21 +306,20 @@ impl Decoder {
                     .flatten()
             };
             let text = match mode {
-                0x0F => g2(data).map(OverlayText::Char),
-                0x10 if data == b'*' => Some(OverlayText::Char('@')),
-                0x09 | 0x10 => Some(OverlayText::Marked(data, None)),
-                0x11..=0x1F => Some(OverlayText::Marked(data, g2(0x40 + (mode & 0x0F)))),
+                0x0F => g2(data).map(Overlay::Char),
+                0x10 if data == b'*' => Some(Overlay::Char('@')),
+                0x09 | 0x10 => Some(Overlay::Marked(data, None)),
+                0x11..=0x1F => Some(Overlay::Marked(data, g2(0x40 + (mode & 0x0F)))),
                 _ => None,
             };
-            if let Some(text) = text
-                && row > 0
-                && self.overlays.len() < ROWS * COLUMNS
+            if row > 0
+                && text.is_some()
+                && let Some(cell) = self
+                    .overlays
+                    .get_mut(row)
+                    .and_then(|cells| cells.get_mut(usize::from(address)))
             {
-                self.overlays.push(Overlay {
-                    row,
-                    column: usize::from(address),
-                    text,
-                });
+                *cell = text;
             }
         }
     }
@@ -319,9 +329,16 @@ impl Decoder {
         let Some(at_ms) = self.receiving.take() else {
             return;
         };
-        let text = self.text();
+        if self.changed {
+            let Some(left) = self.pages_left.checked_sub(1) else {
+                return;
+            };
+            self.pages_left = left;
+            self.text = self.page_text();
+            self.changed = false;
+        }
         if let Some((_, last_sent, shown)) = &mut self.shown
-            && *shown == text
+            && *shown == self.text
         {
             *last_sent = at_ms;
             return;
@@ -329,8 +346,8 @@ impl Decoder {
         if let Some((start, _, shown)) = self.shown.take() {
             self.keep(start, at_ms, shown);
         }
-        if !text.is_empty() {
-            self.shown = Some((at_ms, at_ms, text));
+        if !self.text.is_empty() {
+            self.shown = Some((at_ms, at_ms, self.text.clone()));
         }
     }
 
@@ -345,7 +362,7 @@ impl Decoder {
     }
 
     /// The text inside the boxes of the page, one line per row.
-    fn text(&self) -> String {
+    fn page_text(&self) -> String {
         let national = match self.designation.or(self.region) {
             Some(region) => alphabet(region, self.national),
             // Not every option of a home region exists: the others are those of region 0.
@@ -381,20 +398,13 @@ impl Decoder {
                     letter(code)
                 };
                 let mut mark = None;
-                if let Some(overlay) = self
-                    .overlays
-                    .iter()
-                    .rev()
-                    .find(|o| o.row == number && o.column == column)
-                {
-                    match overlay.text {
-                        OverlayText::Char(over) => c = over,
-                        OverlayText::Marked(code, over) if code >= 0x20 => {
-                            c = char::from(code);
-                            mark = over;
-                        }
-                        OverlayText::Marked(..) => {}
+                match self.overlays[number][column] {
+                    Some(Overlay::Char(over)) => c = over,
+                    Some(Overlay::Marked(code, over)) if code >= 0x20 => {
+                        c = char::from(code);
+                        mark = over;
                     }
+                    _ => {}
                 }
                 if boxed {
                     line.push(c);
@@ -602,6 +612,28 @@ mod tests {
             d.finish(),
             [cue(0, 5_000, "A\u{301}œX"), cue(5_000, 8_000, "Ƶ#ś")]
         );
+    }
+
+    #[test]
+    fn a_page_is_put_together_only_when_it_changes_and_not_without_end() {
+        let mut d = Decoder::new(Some((8, 0x88)), None);
+        d.push(0, &pes(&[header(0x88, 0), row(20, b"\x0B\x0BHi")]));
+        // The same header without C4 (erase): the rows stay.
+        let mut fields = [odd(b' '); COLUMNS];
+        for (byte, field) in fields.iter_mut().zip([8, 8, 0, 0, 0, 8, 0, 0]) {
+            *byte = encode_8_4(field);
+        }
+        let again = pes(&[unit(0, fields)]);
+        for at in 1..1_000 {
+            d.push(at, &again);
+        }
+        assert_eq!(d.pages_left, MAX_PAGES - 1);
+        d.pages_left = 1;
+        let page = |text: &[u8]| pes(&[header(0x88, 0), row(20, text)]);
+        for (at, text) in [(2_000, b"\x0B\x0BNo"), (3_000, b"\x0B\x0BOh")] {
+            d.push(at, &page(text));
+        }
+        assert_eq!(d.finish(), [cue(0, 2_000, "Hi"), cue(2_000, 6_000, "No")]);
     }
 
     #[test]

@@ -32,8 +32,8 @@ Behind every subtitle shown in the web player and the Jellyfin apps.
 - `crates/caramel-streamer/src/vobsub.rs`
 - `crates/caramel-streamer/src/dvbsub.rs`, `crates/caramel-streamer/src/teletext.rs`
 - `crates/caramel-server/src/routes/subtitles.rs`
-- Entry points: `read_external_subtitle_cues`, `read_external_ass_script`, `read_bitmap_subtitle_cues`
-- Tests: `crates/caramel-server/tests/embedded_subtitles.rs`, `crates/caramel-server/tests/external_subtitles.rs`, `crates/caramel-server/tests/subtitles_pgs_fonts.rs`
+- Entry points: `read_text_subtitle_cues`, `read_external_subtitle_cues`, `read_external_ass_script`, `read_bitmap_subtitle_cues`
+- Tests: `crates/caramel-streamer/tests/ts_subtitles.rs`, `crates/caramel-server/tests/embedded_subtitles.rs`, `crates/caramel-server/tests/external_subtitles.rs`, `crates/caramel-server/tests/subtitles_pgs_fonts.rs`
 
 ## Limits
 

@@ -17,7 +17,8 @@ use crate::subtitles::{BitmapSubtitleCue, encode_rgba_png, ycbcr_to_rgba};
 
 /// Most pixels the regions of a page may hold together (two UHD pictures).
 const MAX_PAGE_PIXELS: usize = 2 * 3840 * 2160;
-/// Most pixels one request may write, whatever the stream says to repaint.
+/// Most work one request may do, whatever the stream says to repaint: pixels written, bytes
+/// of objects read, and names of regions and objects looked up.
 const PIXEL_BUDGET: usize = 512 * 1024 * 1024;
 /// Most pixels one request may turn into PNG images.
 const PNG_PIXEL_BUDGET: usize = 64 * 1024 * 1024;
@@ -242,6 +243,7 @@ impl Decoder {
             3 => (8, h[8]),
             _ => return None,
         };
+        self.budget = self.budget.checked_sub(self.regions.len())?;
         let others: usize = self
             .regions
             .iter()
@@ -281,6 +283,9 @@ impl Decoder {
 
     fn clut_definition(&mut self, body: &[u8]) -> Option<()> {
         let (&[id, _version], mut entries) = body.split_first_chunk::<2>()?;
+        if !self.cluts.contains_key(&id) {
+            self.budget = self.budget.checked_sub(3 * 256)?;
+        }
         let clut = self.cluts.entry(id).or_insert_with(Clut::standard);
         while let [entry, flags, tail @ ..] = entries {
             let (y, cr, cb, t, used) = if flags & 1 == 1 {
@@ -331,6 +336,9 @@ impl Decoder {
             0 => top,
             len => data.get(top_len..top_len + len)?,
         };
+        // Every object named on the page is compared with this one.
+        let named: usize = self.regions.values().map(|r| 1 + r.objects.len()).sum();
+        self.budget = self.budget.checked_sub(named)?;
         for region in self.regions.values_mut() {
             for at in 0..region.objects.len() {
                 let (object, x, y) = region.objects[at];
@@ -384,8 +392,10 @@ impl Decoder {
     fn show(&mut self, at_ms: u64) {
         let end_ms = at_ms.saturating_add(self.timeout_ms);
         let mut next = Vec::new();
+        let left = self.budget.checked_sub(self.shown.len());
+        self.budget = left.unwrap_or(0);
         // Pages outside the window only change what is in memory.
-        if at_ms < self.window.1 && end_ms > self.window.0 {
+        if left.is_some() && at_ms < self.window.1 && end_ms > self.window.0 {
             for &(id, x, y) in &self.shown {
                 let Some(region) = self.regions.get(&id) else {
                     continue;
@@ -706,6 +716,29 @@ mod tests {
             d.push(at, &unit);
         }
         assert!(d.budget < 60_000, "{}", d.budget);
+    }
+
+    #[test]
+    fn looking_up_names_counts_even_when_nothing_matches() {
+        // One region that names 10 000 objects, none of them sent; a page of 10 000 regions,
+        // none of them defined.
+        let mut body = region(1)[6..16].to_vec();
+        body.extend([0, 1, 0, 0, 0, 0].repeat(10_000));
+        let mut places = vec![5, 0x04];
+        places.extend([9, 0, 0, 0, 0, 0].repeat(10_000));
+        let mut d = Decoder::new(None, 0, 60_000);
+        d.push(0, &unit(&[page(5), segment(0x11, 1, &body)]));
+        let before = d.budget;
+        d.push(1, &unit(&vec![object(&[0xF0]); 100]));
+        assert!(before - d.budget >= 100 * 10_000);
+        let before = d.budget;
+        d.push(2, &unit(&[segment(0x10, 1, &places)]));
+        assert!(before - d.budget >= 10_000);
+        // Nothing left: no more work, and no panic.
+        d.budget = 0;
+        d.push(3, &unit(&[page(5), region(1), object(&[0xF0])]));
+        assert_eq!(d.budget, 0);
+        d.finish();
     }
 
     #[test]
