@@ -58,7 +58,7 @@ const NOT_YET = [
   "Video conversion with an NVIDIA, Intel or AMD chip is experimental: Linux and Windows PCs, the x86-64 Docker image (no AMD driver in the image) and Synology models with an Intel chip, off until you turn it on, and not tried on a real chip yet (on a Mac the video chip encodes).",
   "Linux, Docker and Windows builds are in the betas, not in a stable release yet. The Windows installer is not signed with a Microsoft certificate.",
   "Remote access is not built in: use a reverse proxy or Tailscale.",
-  "Subtitle download (OpenSubtitles, SubDL) is in the betas, without the service keys yet. No Trakt, no import from Plex or Jellyfin.",
+  "Subtitle download is in the betas, from SubDL only: Caramel has no OpenSubtitles key yet. No Trakt, no import from Plex or Jellyfin.",
   "In the Jellyfin API: no favorites, no live updates (WebSocket).",
 ];
 

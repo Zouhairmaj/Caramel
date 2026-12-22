@@ -87,6 +87,8 @@ jobs:
           CARAMEL_WINDOWS_APP: "1"
           # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+          CARAMEL_OPENSUBTITLES_DEFAULT_KEY: ${{ secrets.CARAMEL_OPENSUBTITLES_DEFAULT_KEY }}
+          CARAMEL_SUBDL_DEFAULT_KEY: ${{ secrets.CARAMEL_SUBDL_DEFAULT_KEY }}
         run: cargo auditable build --release --locked -p caramel-server --features tray
 
       - name: Version

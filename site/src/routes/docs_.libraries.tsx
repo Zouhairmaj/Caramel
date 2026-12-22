@@ -124,7 +124,7 @@ function LibrariesPage() {
         already have alone, and shares the same daily limits, so a big batch takes a few days.
       </P>
       <P>
-        The betas do not carry Caramel&apos;s keys for these two services yet: until they do, the player says so and searches nothing, and Settings does not show Online subtitles.
+        For now the betas carry Caramel&apos;s key for SubDL only: OpenSubtitles, and the account above, come once Caramel has its key.
       </P>
 
       <H2 id="language">Titles and descriptions in your language</H2>

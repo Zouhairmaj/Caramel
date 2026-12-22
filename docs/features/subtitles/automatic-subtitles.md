@@ -49,7 +49,9 @@ Not compared yet.
 
 ## Limits
 
-- Release builds carry no service key yet: the card does not show without one.
+- Release builds carry Caramel's SubDL key but no OpenSubtitles key yet: only SubDL is asked, unless the server has its own key (`CARAMEL_OPENSUBTITLES_API_KEY`).
+- SubDL allows 2,000 requests a day for Caramel's key, shared by every Caramel server, and 300 downloads a day per address. The card does not show in a build without any key.
+- A title TMDB does not know is looked for only within a day of an enrichment (the "nothing found" is kept in memory for 24 hours), so its later lookups can come later than said above.
 - Automatic and manual downloads share the same daily limits (OpenSubtitles: 5 a day per address, 10 with a free account), so a large batch of new titles takes days.
 - A film with sound in one of the languages still gets subtitles in it.
 - A subtitle inside the video with no language written is not recognized, so a second one may be added.

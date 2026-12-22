@@ -54,7 +54,8 @@ Not compared yet.
 
 - Web player only: the Jellyfin apps have no such screen (their own subtitle search is not answered).
 - The OpenSubtitles account's password is stored as is, not encrypted: whoever can read Caramel's data folder as its system account can read it.
-- Release builds carry no service key yet.
+- Release builds carry Caramel's SubDL key but no OpenSubtitles key yet: only SubDL is asked, unless the server has its own key (`CARAMEL_OPENSUBTITLES_API_KEY`).
+- SubDL allows 2,000 requests a day for Caramel's key, shared by every Caramel server, and 300 downloads a day per address.
 - OpenSubtitles allows 5 downloads a day per address, 10 with a free account.
 - SubDL needs the title's TMDB id: without it only OpenSubtitles is asked, by hash.
 - Only `.srt`, `.vtt`, `.ass` and `.ssa` are saved. A subtitle split over several CDs and SubDL season packs are left out. From a `.zip`, the first `.srt` (else `.vtt`, `.ass`, `.ssa`) is taken.

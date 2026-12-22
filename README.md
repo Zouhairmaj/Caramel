@@ -98,7 +98,7 @@ Everything in this section exists in the code of the current release. The full l
 These are planned but **not** in Caramel today:
 
 - **Video chips used without a setting** on Windows, Linux, Docker and Intel Synology models: the code is there as an experiment you turn on (see above), and stays off by default until it has run on real NVIDIA, Intel and AMD chips. The Mac's chip is used today. Decoding is done by the processor everywhere.
-- **Subtitle download** (OpenSubtitles / SubDL), Trakt sync, import from Plex or Jellyfin.
+- **Subtitle download from OpenSubtitles** (the betas ask SubDL only), Trakt sync, import from Plex or Jellyfin.
 - **Stable Linux, Docker and Windows builds**: they are in the betas, not in a stable release yet. Linux has not been tried on a Raspberry Pi. The Windows installer is not signed with a Microsoft certificate, and the Windows app does not install its updates by itself yet (it opens the release page).
 - **Choosing another audio track in the web player**: it plays the film's default track for now (Jellyfin apps can switch).
 - In the Jellyfin API: favorites, live TV, music, the WebSocket, Quick Connect.
