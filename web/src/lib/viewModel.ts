@@ -493,6 +493,25 @@ export function subtitleTrackLabel(track: {
   return parts.join(' · ');
 }
 
+/**
+ * The label of each subtitle track of a menu, all different: tracks that would read the same
+ * ("English", "English") get a number from the second one on ("English (2)"). It goes before the
+ * title, whose end a narrow menu cuts off.
+ */
+export function subtitleTrackLabels(tracks: Parameters<typeof subtitleTrackLabel>[0][]): string[] {
+  const used = new Set<string>();
+  return tracks.map((track) => {
+    const plain = subtitleTrackLabel(track);
+    const [first, ...rest] = plain.split(' · ');
+    let label = plain;
+    for (let count = 2; used.has(label); count += 1) {
+      label = [`${first} (${count})`, ...rest].join(' · ');
+    }
+    used.add(label);
+    return label;
+  });
+}
+
 /** Subtitle formats the server can turn into text cues (image formats like PGS cannot). */
 const TEXT_SUBTITLE_FORMATS = new Set([
   'MOV_TEXT',

@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.2.0-beta.1
-tickets: [CAR-188, CAR-189]
+tickets: [CAR-188, CAR-189, CAR-386]
 docs: 
 depends_on: [subtitle-engine, mkv-reader]
 related: [external-subtitles, pgs-ass-styled, subtitle-download, subtitle-sync-offset]
@@ -45,7 +45,7 @@ On a DS223j the new timing is not measured yet. A few unusual files fall back to
 
 ## Verified
 
-Automated tests only: unit tests: `crates/caramel-streamer/src/remux/mkv_reader.rs`, `crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`. Not tried on a real device as part of this catalog.
+Automated tests only: unit tests: `crates/caramel-streamer/src/remux/mkv_reader.rs`, `crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`, `web/src/lib/subtitleRender.test.ts`. Not tried on a real device as part of this catalog.
 
 ## Links
 

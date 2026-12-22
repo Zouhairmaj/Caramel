@@ -156,11 +156,11 @@ export const FORMAT_GROUPS: FormatGroup[] = [
       { name: "ASS, SSA", detail: "styled, often anime", web: works("With their styles and the fonts stored in the MKV."), apps: works("The app draws them.") },
       { name: "PGS", detail: "Blu-ray picture subtitles", web: works("Drawn over the video, without re-encoding it. In a .m2ts file since 0.6.0-beta.2."), apps: works("The app draws them.") },
       { name: "VobSub", detail: "DVD picture subtitles, in an MKV", web: works("Drawn over the video, since 0.6.0-beta.1."), apps: works("If the app reads them.") },
-      { name: "DVB", detail: "TV recordings, picture subtitles", web: works("Drawn over the video, since 0.6.0-beta.2."), apps: works("If the app reads them.") },
+      { name: "DVB", detail: "TV recordings, picture subtitles", web: works("Drawn over the video, every language of the recording, since 0.6.0-beta.2."), apps: works("If the app reads them.") },
       {
         name: "Teletext",
         detail: "TV recordings",
-        web: works("As plain text, in the Latin alphabet, since 0.6.0-beta.2. Not yet: Cyrillic, Greek, Arabic and Hebrew."),
+        web: works("As plain text, since 0.6.0-beta.2: Latin, Cyrillic, Greek and Hebrew alphabets, not Arabic yet."),
         apps: works("If the app reads them."),
       },
       { name: ".srt and .vtt files", detail: "next to the film", web: works(), apps: works("Since 0.4.0-beta.2.") },

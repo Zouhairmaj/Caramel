@@ -501,7 +501,7 @@ impl MediaSourceDto {
         // keeps the container's numbers, which apps send back as `AudioStreamIndex` (CAR-210).
         let mut file_tracks: Vec<&MediaTrack> = tracks
             .iter()
-            .filter(|t| t.media_file_id == file.id)
+            .filter(|t| t.media_file_id == file.id && has_own_stream(t))
             .collect();
         file_tracks.sort_by_key(|t| t.stream_index);
         let audio: Vec<&&MediaTrack> = file_tracks
@@ -1204,6 +1204,14 @@ fn user_policy(is_admin: bool) -> Value {
     policy
 }
 
+/// Whether an app that opens the file finds this track under its number. The other languages of
+/// a TV recording's subtitle stream share the stream of the first one: apps read them from the
+/// file themselves, so only the first one is listed.
+pub(super) fn has_own_stream(track: &MediaTrack) -> bool {
+    track.external_path.is_some()
+        || track.stream_index < caramel_probe::ts::MORE_SUBTITLES_STREAM_INDEX
+}
+
 /// Index of a user's watch progress rows by media item id.
 pub type ProgressMap = HashMap<Uuid, WatchProgress>;
 
@@ -1262,6 +1270,19 @@ mod atmos_tests {
         );
         let json = serde_json::to_value(&eac3).unwrap();
         assert!(json.get("Profile").is_none());
+    }
+
+    #[test]
+    fn a_language_without_a_stream_of_its_own_is_not_listed() {
+        let at = |stream_index, external: Option<&str>| MediaTrack {
+            stream_index,
+            kind: TrackKind::Subtitle,
+            external_path: external.map(str::to_owned),
+            ..audio("dvb_teletext", 0, false)
+        };
+        assert!(has_own_stream(&at(3, None)));
+        assert!(!has_own_stream(&at(5_000, None)));
+        assert!(has_own_stream(&at(10_000, Some("/film.en.srt"))));
     }
 
     #[test]

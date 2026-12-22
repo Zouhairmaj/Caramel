@@ -121,20 +121,23 @@ struct Controls {
 }
 
 impl Controls {
-    fn set_alpha(&mut self, alpha: [u8; 4], at: u64) {
+    /// Whether `alpha` is now the opacity the picture is drawn with.
+    fn set_alpha(&mut self, alpha: [u8; 4], at: u64) -> bool {
         let opacity = |alpha: [u8; 4]| alpha.iter().map(|&a| u16::from(a)).sum::<u16>();
         let (new, current) = (opacity(alpha), opacity(self.alpha));
         if new == 0 && current > 0 && at > self.alpha_at {
             self.cleared.get_or_insert(at);
-            return;
+            return false;
         }
         if new > 0 {
             self.cleared = None;
         }
-        if new >= current || at == self.alpha_at {
+        let kept = new >= current || at == self.alpha_at;
+        if kept {
             self.alpha = alpha;
             self.alpha_at = at;
         }
+        kept
     }
 
     /// When the picture goes: at the stop command or once it is clear, whichever is first.
@@ -184,6 +187,10 @@ fn read_controls(data: &[u8], first: usize) -> Option<Controls> {
         let delay = delay_ms(be16(data, at)?);
         let next = usize::from(be16(data, at + 2)?);
         let mut cmd_at = at + 4;
+        // The colours of this sequence, and whether the picture is drawn as it says: a disc
+        // may reset the colours when it makes the picture clear.
+        let mut colors = None;
+        let mut drawn = controls.cleared.is_none();
         loop {
             let cmd = *data.get(cmd_at)?;
             cmd_at += 1;
@@ -192,12 +199,13 @@ fn read_controls(data: &[u8], first: usize) -> Option<Controls> {
                 0x02 => controls.stop = Some(delay),
                 0x03 => {
                     let b = data.get(cmd_at..cmd_at + 2)?;
-                    controls.colors = [b[1] & 0x0f, b[1] >> 4, b[0] & 0x0f, b[0] >> 4];
+                    colors = Some([b[1] & 0x0f, b[1] >> 4, b[0] & 0x0f, b[0] >> 4]);
                     cmd_at += 2;
                 }
                 0x04 => {
                     let b = data.get(cmd_at..cmd_at + 2)?;
-                    controls.set_alpha([b[1] & 0x0f, b[1] >> 4, b[0] & 0x0f, b[0] >> 4], delay);
+                    drawn =
+                        controls.set_alpha([b[1] & 0x0f, b[1] >> 4, b[0] & 0x0f, b[0] >> 4], delay);
                     cmd_at += 2;
                 }
                 0x05 => {
@@ -228,6 +236,9 @@ fn read_controls(data: &[u8], first: usize) -> Option<Controls> {
                 // An unknown command has no known length: stop reading this sequence.
                 _ => break,
             }
+        }
+        if drawn && let Some(colors) = colors {
+            controls.colors = colors;
         }
         if next <= at || next >= data.len() {
             break;
@@ -650,6 +661,17 @@ mod tests {
             shown(&[(50, CLEAR), (60, SOLID), (100, &[0x02])]),
             Some((ms(100), 255))
         );
+        // The colours reset together with the transparency are not those of the picture, in
+        // either order; a change of colours alone is.
+        let colour = |sequences: &[(u16, &[u8])]| {
+            let picture = decode_spu(&with_sequences(packet(), sequences), &header());
+            picture.map(|p| [p.rgba[0], p.rgba[1], p.rgba[2]])
+        };
+        let own = colour(&[(100, CLEAR)]);
+        assert_eq!(colour(&[(100, &[0x03, 0, 0, 0x04, 0, 0])]), own);
+        assert_eq!(colour(&[(100, &[0x04, 0, 0, 0x03, 0, 0])]), own);
+        assert_eq!(colour(&[(100, CLEAR), (110, &[0x03, 0, 0])]), own);
+        assert_ne!(colour(&[(50, &[0x03, 0, 0]), (100, CLEAR)]), own);
         // Clear from the first moment: a packet that shows nothing.
         assert_eq!(shown(&[(0, CLEAR), (100, &[0x02])]), None);
     }

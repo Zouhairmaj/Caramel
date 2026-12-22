@@ -66,7 +66,7 @@ import {
   getMediaBackdropUrl,
   getPlaybackItem,
   isTextSubtitle,
-  subtitleTrackLabel,
+  subtitleTrackLabels,
   getMediaTranscodeUrl,
   getPlaybackSource,
   positionToKeep,
@@ -843,6 +843,10 @@ export function PlayerPage() {
   const subtitleChoices = playable.subtitleTracks.some((t) => t.id === 'off')
     ? playable.subtitleTracks
     : [OFF_SUBTITLE, ...playable.subtitleTracks];
+  const listedSubtitles = subtitleChoices.filter((t) => t.id !== 'off');
+  const subtitleLabels = new Map(
+    subtitleTrackLabels(listedSubtitles).map((label, i) => [listedSubtitles[i].id, label]),
+  );
   const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
@@ -1015,7 +1019,8 @@ export function PlayerPage() {
           {streamSource.url && subtitleLines.length > 0 && (
             <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[17px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] sm:text-[22px] md:text-[24px]">
               {subtitleLines.map((line, i) => (
-                <div key={i}>
+                // Each line takes its own direction: Hebrew and Arabic read from the right.
+                <div key={i} className="[unicode-bidi:plaintext]">
                   <CueText text={line} />
                 </div>
               ))}
@@ -1150,7 +1155,7 @@ export function PlayerPage() {
                         }`}
                       >
                         <span className="truncate">
-                          {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
+                          {subtitleLabels.get(track.id) ?? track.title}
                           {failedSubIds.has(track.id) && (
                             <span className="text-white/40"> · could not be loaded</span>
                           )}
