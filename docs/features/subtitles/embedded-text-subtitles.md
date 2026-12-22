@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.2.0-beta.1
-tickets: [CAR-188, CAR-189, CAR-386]
+tickets: [CAR-188, CAR-189, CAR-386, CAR-103]
 docs: 
 depends_on: [subtitle-engine, mkv-reader]
 related: [external-subtitles, pgs-ass-styled, subtitle-download, subtitle-sync-offset]
@@ -20,7 +20,7 @@ Text subtitles stored in the film (SRT, ASS/SSA, WebVTT) appear in about 2 secon
 
 ## What it does
 
-Caramel jumps straight to the subtitle blocks using the file's index, with no extraction step and nothing written to disk.
+Caramel jumps straight to the subtitle blocks using the file's index, with no extraction step and nothing written to disk. The WebVTT subtitles of a WebM file show too, since 0.6.0-beta.2.
 
 ## How it works
 
@@ -41,11 +41,11 @@ No `ffmpeg` started to extract subtitles, zero temporary disk writes; subtitles 
 
 ## Limits
 
-On a DS223j the new timing is not measured yet. A few unusual files fall back to a slower read.
+On a DS223j the new timing is not measured yet. A few unusual files fall back to a slower read. A WebM already in the library before its subtitles were read shows them once the file changes and is scanned again.
 
 ## Verified
 
-Automated tests only: unit tests: `crates/caramel-streamer/src/remux/mkv_reader.rs`, `crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`, `web/src/lib/subtitleRender.test.ts`. Not tried on a real device as part of this catalog.
+Automated tests only: `crates/caramel-streamer/tests/text_subtitles.rs`, `crates/caramel-probe/tests/differential_ffprobe.rs` (WebM subtitles named as `ffprobe` does); unit tests: `crates/caramel-streamer/src/remux/mkv_reader.rs`, `crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`, `web/src/lib/subtitleRender.test.ts`. Not tried on a real device as part of this catalog.
 
 ## Links
 

@@ -44,7 +44,7 @@ AAC output stays 5.1, even for 7.1 sources.
 
 ## Verified
 
-Automated tests only: unit tests: `crates/caramel-streamer/src/remux/audio_transcode.rs`, `crates/caramel-streamer/src/remux/hls.rs`, `crates/caramel-server/src/jellyfin/playback.rs`. Not tried on a real device as part of this catalog.
+Automated tests only: unit tests: `crates/caramel-streamer/src/remux/audio_transcode.rs`, `crates/caramel-streamer/src/remux/hls.rs`, `crates/caramel-server/src/jellyfin/playback.rs`; `crates/caramel-server/tests/jellyfin_compat.rs` (every converted sound asked in AAC by an app without Opus). Not tried on a real device as part of this catalog.
 
 ## Links
 

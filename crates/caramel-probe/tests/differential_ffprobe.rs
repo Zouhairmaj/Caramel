@@ -253,6 +253,52 @@ fn differential_mkv_multitrack_h264_aac_ac3_srt() {
 }
 
 #[test]
+fn differential_webm_vp9_opus_webvtt() {
+    let dir = tempfile::tempdir().unwrap();
+    let srt = write_sample_srt(&dir);
+    let webm_path = dir.path().join("subtitled.webm");
+    run_ffmpeg(&[
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=2:size=160x120:rate=24",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2:sample_rate=48000",
+        "-i",
+        srt.to_str().unwrap(),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-map",
+        "2:s:0",
+        "-c:v",
+        "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "libopus",
+        "-c:s",
+        "webvtt",
+        "-metadata:s:s:0",
+        "language=fre",
+        webm_path.to_str().unwrap(),
+    ]);
+
+    let probe = probe_file(&webm_path).expect("probe WebM");
+    let ff = run_ffprobe(&webm_path);
+    assert_matches_ffprobe(&probe, &ff, "webm");
+    // FFmpeg names the older WebM id (`D_WEBVTT/SUBTITLES`) like the Matroska one.
+    assert_eq!(probe.tracks[2].kind, TrackKind::Subtitle);
+    assert_eq!(probe.tracks[2].codec, "webvtt");
+}
+
+#[test]
 fn differential_mkv_hevc_hdr10() {
     let dir = tempfile::tempdir().unwrap();
     let mkv_path = dir.path().join("hdr10.mkv");

@@ -380,3 +380,125 @@ fn pcm_stereo_converts_to_lossless_flac_hls() {
     let rms = decode_rms(&out, 2);
     assert!(rms > 0.05, "expected audible FLAC stereo output, rms={rms}");
 }
+
+/// The biggest step between two samples of the first channel, away from both ends: a tone cut
+/// or shifted where two pieces join jumps there.
+fn biggest_step(path: &Path) -> f32 {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:a:0", "-af", "pan=mono|c0=c0", "-ar", "48000"])
+        .args(["-f", "f32le", "-"])
+        .output()
+        .unwrap();
+    let samples: Vec<f32> = output
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let edge = 4_800;
+    samples[edge..samples.len() - edge]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// A film whose only sound is one HLS does not carry as it is used to play silent.
+#[test]
+fn sounds_hls_does_not_carry_are_converted_without_being_asked() {
+    let dir = tempdir().unwrap();
+    for codec in [
+        "flac",
+        "pcm_s16le",
+        "libmp3lame",
+        "mp2",
+        "libvorbis",
+        "libopus",
+    ] {
+        let mkv = dir.path().join(format!("{codec}.mkv"));
+        generate_stereo_mkv(&mkv, codec, 6);
+
+        let session = HlsSession::open(&mkv).unwrap();
+        assert_eq!(
+            session.output_audio_codec(),
+            Some(AudioOutputCodec::Opus),
+            "{codec}"
+        );
+        let out = dir.path().join(format!("{codec}.mp4"));
+        write_joined_stream(&session, &out);
+        let stream = audio_stream(&out);
+        assert_eq!(stream["codec_name"], "opus", "{codec}");
+        assert_eq!(stream["channels"], 2, "{codec}");
+        assert_decodes_cleanly(&out);
+        let rms = decode_rms(&out, 2);
+        assert!((0.07..0.11).contains(&rms), "{codec}: rms={rms}");
+        // A 440 Hz tone at 1/8 of full scale moves by 0.0072 at most from one sample to the next.
+        let step = biggest_step(&out);
+        assert!(step < 0.012, "{codec}: a click of {step}");
+    }
+}
+
+/// The first audio track of `path`, as 16-bit stereo.
+fn decode_s16(path: &Path) -> Vec<i16> {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:a:0", "-f", "s16le", "-"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let (samples, _) = output.stdout.as_chunks::<2>();
+    samples.iter().map(|b| i16::from_le_bytes(*b)).collect()
+}
+
+/// The last frame of a file is shorter than the others, which must not move the last piece.
+/// Noise, kept lossless to the end: a piece off by one sample shows.
+#[test]
+fn the_last_piece_is_in_step_when_the_last_frame_is_short() {
+    let dir = tempdir().unwrap();
+    for codec in ["flac", "pcm_s16le"] {
+        for secs in ["7.3", "8.03", "9.555"] {
+            let mkv = dir.path().join(format!("{codec}-{secs}.mkv"));
+            let output = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i"])
+                .arg(format!("testsrc2=size=320x240:rate=24:duration={secs}"))
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!(
+                    "anoisesrc=sample_rate=48000:amplitude=0.3:seed=7:duration={secs}"
+                ))
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "48"])
+                .args(["-c:a", codec, "-sample_fmt", "s16", "-ac", "2"])
+                .arg(&mkv)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let session = HlsSession::open_with_options(
+                &mkv,
+                HlsOptions {
+                    audio_output_codec: AudioOutputCodec::Flac,
+                    ..HlsOptions::default()
+                },
+            )
+            .unwrap();
+            let out = dir.path().join("out.mp4");
+            write_joined_stream(&session, &out);
+            let (source, played) = (decode_s16(&mkv), decode_s16(&out));
+            assert!(played.len() >= source.len(), "{codec} {secs}: cut short");
+            let wrong = source
+                .iter()
+                .zip(&played)
+                .position(|(a, b)| (i32::from(*a) - i32::from(*b)).abs() > 1);
+            assert_eq!(
+                wrong.map(|n| n as f64 / 96_000.0),
+                None,
+                "{codec} {secs}: seconds of the first wrong sample"
+            );
+        }
+    }
+}

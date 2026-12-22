@@ -939,6 +939,7 @@ fn track_of(codec: &str, head: &[u8]) -> Option<(Framing, MkvTrack)> {
         zlib_compressed: false,
         dv_config: None,
         codec_delay_ns: 0,
+        quarter_turns: 0,
     };
     let video = |codec: MkvCodec, codec_id: &str, private: Vec<u8>, params: VideoParams| MkvTrack {
         codec,

@@ -206,11 +206,11 @@ export function getMediaStreamSource(
 /** Sound a browser without Dolby decoding cannot play from the file: the server converts it. */
 const SOUND_TO_CONVERT = /^(AC3|EAC3|E-AC3|TrueHD|DTS)/i;
 
-/** MP4-family containers, which a browser plays as they are. */
-const MP4_CONTAINERS = new Set(['MP4', 'M4V', 'MOV']);
+/** The containers a browser plays as they are: the MP4 family and WebM. */
+const DIRECT_CONTAINERS = new Set(['MP4', 'M4V', 'MOV', 'WEBM']);
 
-function isMp4(item: MediaItem): boolean {
-  return MP4_CONTAINERS.has(item.specs?.container ?? '');
+function playsFromFile(item: MediaItem): boolean {
+  return DIRECT_CONTAINERS.has(item.specs?.container ?? '');
 }
 
 /** The real audio tracks of `item`, in file order, without the Night Mode entries. */
@@ -233,20 +233,20 @@ const NIGHT_MODE_STREAM_INDEX_OFFSET = 1000;
 /** Audio the HLS remuxer copies as it is (AAC, Dolby Digital, Dolby Digital Plus). */
 const COPIED_AUDIO = /^(AAC|AC3|EAC3)\b/i;
 /** Audio the HLS remuxer converts to Opus only when nothing else plays, or when asked. */
-const CONVERTED_AUDIO = /^(TrueHD|DTS)/i;
+const CONVERTED_AUDIO = /^(TrueHD|DTS|(FLAC|MP[123]|Opus|Vorbis|PCM)\b)/i;
 
 /**
  * The audio track that plays when the viewer picks none. A Matroska file goes through the HLS
  * remuxer, which picks the default track it copies as it is, else the first one it copies, else
- * the default (or first) DTS / TrueHD track, which it converts to Opus. In a TS recording it
+ * the default (or first) track it converts to Opus (DTS, TrueHD, FLAC…). In a TS recording it
  * converts every other sound the server lists (MP2, MP3, LPCM). `directPlay` cannot tell:
- * the server sets it for DTS and TrueHD too. An MP4 plays its first track: the browser plays it
+ * the server sets it for those too. An MP4 or WebM file plays its first track: the browser plays it
  * from the file, and through HLS the player names it (see `getPlaybackSource`). Night Mode
  * entries are never picked on their own.
  */
 export function servedAudioTrackId(item: MediaItem): string | undefined {
   const tracks = realAudioTracks(item);
-  if (isMp4(item)) return tracks[0]?.id;
+  if (playsFromFile(item)) return tracks[0]?.id;
   const copied = tracks.filter((t) => COPIED_AUDIO.test(t.codec));
   const converted = isTransportStream(item)
     ? tracks
@@ -267,12 +267,12 @@ function withQueryParam(url: string, param: string): string {
 /**
  * The HLS query that makes the server play `audioTrackId`, or `undefined` when no track is
  * chosen or the item has no such track. For a Matroska file, also `undefined` when the server
- * plays that track on its own. An MP4 always names its track: the MP4 remuxer's own pick (the
+ * plays that track on its own. An MP4 or WebM always names its track: the remuxer's own pick (the
  * first track it copies) is not always the first track of the file, which the browser plays.
  */
 function audioTrackQuery(item: MediaItem, audioTrackId: string | undefined): string | undefined {
   if (!audioTrackId) return undefined;
-  if (!isMp4(item) && audioTrackId === servedAudioTrackId(item)) return undefined;
+  if (!playsFromFile(item) && audioTrackId === servedAudioTrackId(item)) return undefined;
   const track = item.audioTracks?.find((t) => t.id === audioTrackId);
   if (track?.streamIndex === undefined) return undefined;
   if (track.nightMode) {
@@ -328,11 +328,11 @@ export function getPlaybackSource(
   }
   if (reason) return { isHls: false, transcoding: false, message: reason };
   const hlsUrl = getMediaHlsUrl(item);
-  // A file played directly (an MP4) always sounds its first track: another track needs the
+  // A file played directly (an MP4, a WebM) always sounds its first track: another track needs the
   // server's HLS stream, which only it can pick a track in.
-  const mp4 = isMp4(item);
+  const direct = playsFromFile(item);
   const wantsAnotherTrack =
-    trackQuery !== undefined && (!mp4 || options.audioTrackId !== servedAudioTrackId(item));
+    trackQuery !== undefined && (!direct || options.audioTrackId !== servedAudioTrackId(item));
   if (wantsAnotherTrack && hlsUrl) {
     return {
       url: withTrack(needsOpusAudio ? withOpusAudio(hlsUrl) : hlsUrl),
@@ -342,7 +342,7 @@ export function getPlaybackSource(
   }
   const source = getMediaStreamSource(item, needsOpusAudio);
   // An MP4 whose sound the server converts names its track there too.
-  if (mp4 && source.isHls && hlsUrl && source.url?.startsWith(hlsUrl)) {
+  if (direct && source.isHls && hlsUrl && source.url?.startsWith(hlsUrl)) {
     return { url: withTrack(source.url), isHls: true, transcoding: false };
   }
   return { ...source, transcoding: false };

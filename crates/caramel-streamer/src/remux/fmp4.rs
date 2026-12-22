@@ -95,6 +95,8 @@ pub struct Fmp4TrackConfig {
     /// (CAR-293). 0 for video, for converted audio (the converter already drops it) and for
     /// Opus, whose `dOps` pre-skip says it instead.
     pub priming_ticks: u32,
+    /// Quarter turns clockwise the picture is to be shown with.
+    pub quarter_turns: u8,
 }
 
 impl Fmp4TrackConfig {
@@ -166,6 +168,7 @@ impl Fmp4TrackConfig {
             sample_rate: track.sample_rate.unwrap_or(48_000),
             channels: track.channels.unwrap_or(2),
             priming_ticks: priming_ticks(track, timescale),
+            quarter_turns: track.quarter_turns,
         })
     }
 
@@ -666,6 +669,33 @@ fn ns_to_ticks(ns: u64, timescale: u32) -> u64 {
     ((u128::from(ns) * u128::from(timescale)) / 1_000_000_000u128) as u64
 }
 
+/// The `tkhd` matrix that turns the picture by `track.quarter_turns`, then moves it back to the
+/// top left corner.
+fn write_turn_matrix(buf: &mut Vec<u8>, track: &Fmp4TrackConfig) {
+    let (width, height) = (i32::from(track.width), i32::from(track.height));
+    let (a, b, c, d, x, y) = match track.quarter_turns {
+        1 => (0, 1, -1, 0, height, 0),
+        2 => (-1, 0, 0, -1, width, height),
+        3 => (0, -1, 1, 0, 0, width),
+        _ => return write_unity_matrix(buf),
+    };
+    // 16.16 numbers, but for the last column in 2.30.
+    let fixed = |v: i32| v.wrapping_shl(16);
+    for v in [
+        fixed(a),
+        fixed(b),
+        0,
+        fixed(c),
+        fixed(d),
+        0,
+        fixed(x),
+        fixed(y),
+        1 << 30,
+    ] {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+}
+
 fn write_trak_box(
     out: &mut Vec<u8>,
     track: &Fmp4TrackConfig,
@@ -692,7 +722,7 @@ fn write_trak_box(
         };
         buf.extend_from_slice(&volume.to_be_bytes());
         buf.extend_from_slice(&0u16.to_be_bytes()); // reserved
-        write_unity_matrix(buf);
+        write_turn_matrix(buf, track);
         let (w_fp, h_fp) = if track.kind == TrackKind::Video {
             (u32::from(track.width) << 16, u32::from(track.height) << 16)
         } else {
@@ -1151,6 +1181,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 2,
             priming_ticks: 0,
+            quarter_turns: 0,
         }
     }
 

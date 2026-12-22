@@ -1128,7 +1128,7 @@ fn map_mkv_codec(codec_id: &str) -> String {
         "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE" => "pcm".into(),
         "S_TEXT/UTF8" | "S_TEXT/ASCII" => "srt".into(),
         "S_TEXT/ASS" | "S_TEXT/SSA" => "ass".into(),
-        "S_TEXT/WEBVTT" => "webvtt".into(),
+        "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS" => "webvtt".into(),
         "S_HDMV/PGS" => "pgs".into(),
         "S_VOBSUB" => "vobsub".into(),
         other if other.starts_with("A_AAC/") => "aac".into(),

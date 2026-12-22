@@ -252,7 +252,7 @@ impl Mp4Index {
                             || (night_mode && t.codec.is_night_mode_decodable()))
                 })
             })
-            // No playable audio left (DTS only): convert it to Opus.
+            // No audio it copies (DTS, MP3, Opus… only): convert it.
             .or_else(|| {
                 self.tracks
                     .iter()
@@ -599,6 +599,7 @@ fn parse_trak(
         be32(tkhd, 12)
     }
     .ok_or_else(|| bad("tkhd"))?;
+    let quarter_turns = quarter_turns(tkhd);
     let Some(mdia) = child(trak, b"mdia") else {
         return Ok(None);
     };
@@ -645,6 +646,7 @@ fn parse_trak(
         zlib_compressed: false,
         dv_config: None,
         codec_delay_ns: 0,
+        quarter_turns,
     };
     parse_sample_entry(&entry.0, entry.1, &mut track);
 
@@ -677,6 +679,21 @@ fn parse_trak(
             samples,
         },
     )))
+}
+
+/// How many quarter turns clockwise the picture is to be shown with (a phone held upright films
+/// a lying picture), from the matrix of `tkhd`; 0 for any other matrix.
+fn quarter_turns(tkhd: &[u8]) -> u8 {
+    let matrix_at = if tkhd.first() == Some(&1) { 52 } else { 40 };
+    // The matrix is `a b u c d v x y w`; one is 0x10000 in `a` to `d`.
+    let [a, b, c, d] =
+        [0, 4, 12, 16].map(|at| be32(tkhd, matrix_at + at).map(|v| v.cast_signed() >> 16));
+    match [a, b, c, d] {
+        [Some(0), Some(1), Some(-1), Some(0)] => 1,
+        [Some(-1), Some(0), Some(0), Some(-1)] => 2,
+        [Some(0), Some(-1), Some(1), Some(0)] => 3,
+        _ => 0,
+    }
 }
 
 /// ISO-639-2/T packed language (three 5-bit letters).
@@ -747,7 +764,10 @@ fn parse_sample_entry(fourcc: &[u8; 4], body: &[u8], track: &mut MkvTrack) {
             match fourcc {
                 b"mp4a" => {
                     if let Some((obj_type, dsi)) =
-                        child(children, b"esds").and_then(esds_decoder_config)
+                        // QuickTime puts it one box deeper.
+                        child(children, b"esds")
+                            .or_else(|| child(child(children, b"wave")?, b"esds"))
+                            .and_then(esds_decoder_config)
                     {
                         if matches!(obj_type, 0x69 | 0x6B) {
                             track.codec = MkvCodec::Mp3;

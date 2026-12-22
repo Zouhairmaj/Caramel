@@ -542,6 +542,8 @@ pub fn build_media_summary_with_options(
     };
     // The sounds left of a TS recording are all played.
     let plays = |codec: &str| is_ts || crate::playback::is_hls_audio_codec(codec);
+    let converts_or_plays =
+        |codec: &str| plays(codec) || crate::playback::is_converted_audio_codec(codec);
     let remuxable = |t: &&MediaTrack| plays(&t.codec);
     let audio_track = if is_ts {
         crate::playback::ts_default_audio_track(audio_tracks_iter())
@@ -559,7 +561,7 @@ pub fn build_media_summary_with_options(
         && (!has_audio
             || tracks
                 .iter()
-                .any(|t| t.kind == TrackKind::Audio && plays(&t.codec)));
+                .any(|t| t.kind == TrackKind::Audio && converts_or_plays(&t.codec)));
 
     let duration_seconds = item
         .runtime_seconds
@@ -637,7 +639,7 @@ pub fn build_media_summary_with_options(
                     .unwrap_or_else(|| "2.0".to_owned()),
                 title: t.title.clone().unwrap_or_else(|| t.codec.clone()),
                 is_default: t.is_default,
-                direct_play: plays(&t.codec),
+                direct_play: converts_or_plays(&t.codec),
                 night_mode: false,
             }
         })
@@ -724,6 +726,7 @@ pub fn build_media_summary_with_options(
     // DTS / TrueHD sound needs the HLS remux (with Opus conversion) in browsers that can't decode
     // it, and that a browser only plays its first audio track: another track needs the HLS
     // remux, which plays the track the player names. The web player picks HLS for those only.
+    // A WebM file also plays directly, but for its other audio tracks.
     let is_mkv = primary_file.is_some_and(|f| {
         crate::playback::is_hls_container(f) || crate::playback::is_transport_stream(f)
     });
@@ -735,8 +738,11 @@ pub fn build_media_summary_with_options(
                     || crate::playback::is_dts_audio_codec(&t.codec)
                     || crate::playback::is_truehd_audio_codec(&t.codec)
             }));
-    let hls_url =
-        (is_mkv || mp4_needs_hls_audio).then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
+    let webm_needs_hls_audio = primary_file.is_some_and(crate::playback::is_webm_container)
+        && video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
+        && audio_tracks_iter().count() > 1;
+    let hls_url = (is_mkv || mp4_needs_hls_audio || webm_needs_hls_audio)
+        .then(|| format!("/api/v1/hls/{}/master.m3u8", item.id));
     // The streamer transcodes the default decodable video track of a Matroska, WebM or MP4 file
     // (MPEG-2 only from Matroska: the MP4 reader does not know it). Not offered for Dolby Vision
     // Profile 5 (IPT colours, no HDR10 base: the picture would come out wrong), nor above 1080p
@@ -890,6 +896,7 @@ fn format_video_codec(codec: &str) -> String {
         "vp9" => "VP9".to_owned(),
         "mpeg2video" => "MPEG-2".to_owned(),
         "h264" | "avc" | "h.264" => "H.264".to_owned(),
+        "apch" | "apcn" | "apcs" | "apco" | "ap4h" | "ap4x" => "ProRes".to_owned(),
         other => other.to_ascii_uppercase(),
     }
 }
@@ -1148,6 +1155,50 @@ mod tests {
         ];
         let summary = build_media_summary(&item, &[two], &tracks, &[], Vec::new(), None);
         assert!(summary.hls_url.is_some(), "a second audio track needs HLS");
+    }
+
+    #[test]
+    fn a_webm_offers_hls_for_its_other_audio_tracks_only() {
+        let item = item();
+        let webm = file(&item, "/m/film.webm");
+        let video = track(&webm, TrackKind::Video, "vp9", true);
+        let one = track(&webm, TrackKind::Audio, "opus", true);
+        let two = track(&webm, TrackKind::Audio, "opus", false);
+        let hls = |tracks: &[MediaTrack]| {
+            build_media_summary(
+                &item,
+                std::slice::from_ref(&webm),
+                tracks,
+                &[],
+                Vec::new(),
+                None,
+            )
+            .hls_url
+        };
+        assert!(hls(&[video.clone(), one.clone()]).is_none());
+        assert!(hls(&[video, one.clone(), two.clone()]).is_some());
+        // VP8 cannot go through HLS.
+        let vp8 = track(&webm, TrackKind::Video, "vp8", true);
+        assert!(hls(&[vp8, one, two]).is_none());
+    }
+
+    #[test]
+    fn a_matroska_with_flac_sound_only_is_playable() {
+        let item = item();
+        let mkv = file(&item, "/m/film.mkv");
+        let flac = track(&mkv, TrackKind::Audio, "flac", true);
+        let aac = track(&mkv, TrackKind::Audio, "aac", false);
+        let video = track(&mkv, TrackKind::Video, "h264", true);
+        let files = [mkv];
+        let summary = |tracks: &[MediaTrack]| {
+            build_media_summary(&item, &files, tracks, &[], Vec::new(), None)
+        };
+        let alone = summary(&[video.clone(), flac.clone()]);
+        assert!(alone.specs.direct_play);
+        assert!(alone.audio_tracks[0].direct_play);
+        // The remux copies the AAC track rather than converting the FLAC one.
+        let both = summary(&[video, flac, aac]);
+        assert!(both.specs.audio_format.starts_with("AAC"));
     }
 
     #[test]

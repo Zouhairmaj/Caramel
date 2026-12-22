@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.3.0-beta.2
-tickets: [CAR-18]
+tickets: [CAR-18, CAR-103]
 docs: 
 depends_on: [fmp4-hls-writer]
 related: []
@@ -20,7 +20,7 @@ AV1 and VP9 films play as they are when the device can decode them, with a clear
 
 ## What it does
 
-AV1 and VP9 in MKV or MP4 go through the same remux as HEVC and H.264; WebM plays directly. When the browser cannot decode them, the player says why instead of showing a black screen. If a film has both an H.264/HEVC version and an AV1 one, the H.264/HEVC one is preferred.
+AV1 and VP9 in MKV or MP4 go through the same remux as HEVC and H.264; WebM plays directly, except when another audio track than the first is picked: it then goes through the remux too, with that sound converted. When the browser cannot decode them, the player says why instead of showing a black screen. If a film has both an H.264/HEVC version and an AV1 one, the H.264/HEVC one is preferred.
 
 ## How it works
 

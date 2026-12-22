@@ -189,6 +189,8 @@ impl MkvCodec {
             "A_TRUEHD" => Self::TrueHd,
             "A_OPUS" => Self::Opus,
             "A_FLAC" => Self::Flac,
+            "A_MPEG/L1" => Self::Mp1,
+            "A_MPEG/L2" => Self::Mp2,
             "A_MPEG/L3" => Self::Mp3,
             "A_VORBIS" => Self::Vorbis,
             "A_PCM/INT/LIT" => Self::PcmIntLe,
@@ -213,11 +215,25 @@ impl MkvCodec {
         self.is_fmp4_compatible() || (dts_core_passthrough && matches!(self, Self::Dts))
     }
 
-    /// Returns `true` for audio that no browser plays (DTS, TrueHD) but that the server can decode
-    /// in pure Rust and convert to Opus. Such a track is used when no fMP4-compatible track exists
-    /// or when the player asks for it by index.
+    /// Returns `true` for audio the remux does not copy (no browser plays DTS or TrueHD, and
+    /// not every one plays the others from fMP4) but that the server decodes in pure Rust and
+    /// converts to Opus. Such a track is used when no fMP4-compatible track exists or when the
+    /// player asks for it by index.
     pub fn needs_opus_conversion(&self) -> bool {
-        matches!(self, Self::Dts | Self::TrueHd | Self::Mp2 | Self::Mp1)
+        matches!(
+            self,
+            Self::Dts
+                | Self::TrueHd
+                | Self::Mp1
+                | Self::Mp2
+                | Self::Mp3
+                | Self::Flac
+                | Self::Vorbis
+                | Self::Opus
+                | Self::PcmIntLe
+                | Self::PcmIntBe
+                | Self::PcmFloatLe
+        )
     }
 
     /// Returns `true` if this audio codec can be decoded in pure Rust by the Night Mode pipeline
@@ -270,6 +286,8 @@ pub struct MkvTrack {
     /// start (its priming samples), to drop when decoding. Every frame plays this much earlier
     /// than its timestamp. 0 when absent (and for MP4, whose edit list says it instead).
     pub codec_delay_ns: u64,
+    /// Quarter turns clockwise the picture is to be shown with (MP4 phone videos).
+    pub quarter_turns: u8,
 }
 
 /// Single seekable keyframe cluster entry from `Cues` (or fallback cluster scan).
@@ -821,7 +839,7 @@ impl MkvIndex {
         primary_fmp4_video_track(&self.tracks)
     }
 
-    /// Returns the primary audio track for HLS (fMP4-compatible, else DTS or TrueHD to convert).
+    /// Returns the primary audio track for HLS (fMP4-compatible, else one to convert).
     pub fn primary_audio_track(&self) -> Option<&MkvTrack> {
         self.primary_audio_track_with_dts(false)
     }
@@ -833,7 +851,7 @@ impl MkvIndex {
 
     /// Returns the primary audio track eligible for HLS remuxing, optionally allowing DTS Core
     /// (`dtsc`) passthrough or any pure-Rust Night Mode decodable audio codec. When none is
-    /// eligible, falls back to a DTS or TrueHD track, which is converted to Opus.
+    /// eligible, falls back to a track to convert ([`MkvCodec::needs_opus_conversion`]).
     pub fn primary_audio_track_with_options(
         &self,
         dts_core_passthrough: bool,
@@ -852,7 +870,7 @@ impl MkvIndex {
     }
 
     /// The audio track to convert to Opus when the file has no other playable audio (a film with
-    /// only DTS or TrueHD sound). The default track wins.
+    /// only DTS, TrueHD, FLAC… sound). The default track wins.
     fn opus_conversion_fallback_track(&self) -> Option<&MkvTrack> {
         let convertible =
             |t: &&MkvTrack| t.kind == TrackKind::Audio && t.codec.needs_opus_conversion();
@@ -2320,6 +2338,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> CaramelResult<
         zlib_compressed,
         dv_config,
         codec_delay_ns,
+        quarter_turns: 0,
     }))
 }
 
@@ -4255,6 +4274,7 @@ mod car254_tests {
             zlib_compressed: false,
             dv_config: None,
             codec_delay_ns: 0,
+            quarter_turns: 0,
         }
     }
 

@@ -1631,6 +1631,7 @@ mod tests {
             zlib_compressed: false,
             dv_config: None,
             codec_delay_ns: 0,
+            quarter_turns: 0,
         };
         (track, frames)
     }

@@ -127,23 +127,13 @@ impl SourceIndex {
             if let Some(track) = track
                 && track.kind == caramel_core::TrackKind::Audio
                 && (track.codec.is_fmp4_compatible()
-                    || self.always_converts(track)
+                    || track.codec.needs_opus_conversion()
                     || (night_mode && track.codec.is_night_mode_decodable()))
             {
                 return Some(track);
             }
         }
         self.primary_audio_track(dts_core_passthrough, night_mode)
-    }
-
-    /// Whether this source always converts the track's sound: DTS, TrueHD and MPEG audio
-    /// Layer I and II anywhere; every sound of a transport stream that is not copied, which
-    /// adds MP3 and Blu-ray LPCM (`CAR-379`).
-    fn always_converts(&self, track: &MkvTrack) -> bool {
-        track.codec.needs_opus_conversion()
-            || (matches!(self, Self::Ts(_))
-                && track.codec.is_night_mode_decodable()
-                && !track.codec.is_fmp4_compatible())
     }
 
     fn cues(&self) -> &[CueEntry] {
@@ -574,7 +564,7 @@ impl HlsSession {
         {
             audio_bit_depth = audio.bit_depth;
             audio_codec_delay_ns = audio.codec_delay_ns;
-            always_converted = index.always_converts(audio);
+            always_converted = audio.codec.needs_opus_conversion();
             tracks.push(Fmp4TrackConfig::from_mkv_track_with_transcode(
                 audio,
                 next_track_id,
@@ -648,7 +638,7 @@ impl HlsSession {
                     });
                 }
             } else if always_converted {
-                // DTS, TrueHD, MPEG audio, Blu-ray LPCM: always transcoded (Opus, AAC-LC, or
+                // Every sound but AAC and Dolby Digital (Plus): always transcoded (Opus, AAC-LC, or
                 // lossless FLAC), unless a device asked for the DTS Core as is (`dts_core=1`,
                 // outside Night Mode and explicit FLAC/AAC transcode).
                 supports_night_mode = true;
@@ -667,13 +657,20 @@ impl HlsSession {
                     } else {
                         (audio.sample_rate, audio.channels)
                     };
+                    // Vorbis and Opus packets do not all last the same time: no grid to snap to.
+                    let on_frame_grid = !matches!(audio.codec, MkvCodec::Vorbis | MkvCodec::Opus);
+                    let timeline_origin_ns = if on_frame_grid {
+                        probe_first_frame_pts(path, &index, &segments, audio)
+                    } else {
+                        None
+                    };
                     let source = AudioSourceConfig {
                         codec: audio.codec.clone(),
                         codec_private: audio.codec_private.clone(),
                         sample_rate,
                         channels: audio.channels,
                         bit_depth: audio_bit_depth,
-                        timeline_origin_ns: probe_first_frame_pts(path, &index, &segments, audio),
+                        timeline_origin_ns,
                         codec_delay_ns: audio_codec_delay_ns,
                     };
                     let layout = if night_mode {
@@ -691,38 +688,19 @@ impl HlsSession {
                     });
                 }
             } else {
-                // AAC (1..=8 ch via rusty_aac), FLAC, MP3, Vorbis, PCM, Opus:
-                // all eligible for Night Mode 2.0 DSP, and non-fMP4-native tracks (or explicit
-                // FLAC/AAC output requests) can also be transcoded on the fly.
+                // AAC (1..=8 ch via rusty_aac): copied, unless for Night Mode 2.0 or an explicit
+                // lossless output.
                 supports_night_mode = audio.channels >= 1;
-                let should_transcode = if night_mode && supports_night_mode {
-                    true
-                } else {
-                    match audio_output_codec {
-                        AudioOutputCodec::Opus => false,
-                        // Don't re-encode AAC → AAC unless Night Mode is active.
-                        AudioOutputCodec::Aac => audio.codec != MkvCodec::Aac,
-                        AudioOutputCodec::Flac | AudioOutputCodec::Lpcm => true,
-                    }
-                };
-                if should_transcode {
-                    // Matroska rounds block timestamps to the millisecond, so a segment would
-                    // start a few samples off its neighbour: lossless sources would no longer
-                    // hand back the source samples, and AAC frames (1024 samples, 21.33 ms)
-                    // would join up to half a millisecond off (CAR-293). Snap to their grid.
-                    let on_frame_grid = matches!(
-                        audio.codec,
-                        MkvCodec::Flac
-                            | MkvCodec::PcmIntLe
-                            | MkvCodec::PcmIntBe
-                            | MkvCodec::PcmFloatLe
-                            | MkvCodec::Aac
+                let should_transcode = night_mode && supports_night_mode
+                    || matches!(
+                        audio_output_codec,
+                        AudioOutputCodec::Flac | AudioOutputCodec::Lpcm
                     );
-                    let timeline_origin_ns = if on_frame_grid {
-                        probe_first_frame_pts(path, &index, &segments, audio)
-                    } else {
-                        None
-                    };
+                if should_transcode {
+                    // Matroska rounds block timestamps to the millisecond, so AAC frames (1024
+                    // samples, 21.33 ms) of two segments would join up to half a millisecond off
+                    // (CAR-293). Snap to their grid.
+                    let timeline_origin_ns = probe_first_frame_pts(path, &index, &segments, audio);
                     let source = AudioSourceConfig {
                         codec: audio.codec.clone(),
                         codec_private: audio.codec_private.clone(),
