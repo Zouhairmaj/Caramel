@@ -216,6 +216,37 @@ fn clips_that_cannot_be_joined_are_reported() {
     assert_eq!(refusal(&two_hours, true), Some(NotJoined::OtherStreams));
 }
 
+/// A film of 110 + 10 minutes: the last ten are not dropped because the first clip holds 90 %.
+#[test]
+fn the_end_of_a_film_in_a_second_clip_is_kept() {
+    let packet = [0x47; 192];
+    let minutes = |clip, n, streams| (clip, 0, CLOCK * 60 * n, streams);
+    let title = |items: &[Item<'_>]| {
+        let dir = tempfile::tempdir().unwrap();
+        let streams: Vec<(&str, &[u8])> = items.iter().map(|i| (i.0, &packet[..])).collect();
+        let bdmv = write_disc(dir.path(), &[("00800.mpls", items)], &streams);
+        let title = main_title(&bdmv).unwrap();
+        let clips = title.joined.as_ref().map(|f| f.clip_count());
+        (clips, title.incomplete)
+    };
+    let film = minutes("00001", 110, SPLIT_STREAMS);
+    let end = minutes("00002", 10, SPLIT_STREAMS);
+    assert_eq!(title(&[film, end]), (Some(2), None));
+    // A minute or less is a logo.
+    let logo = minutes("00002", 1, SPLIT_STREAMS);
+    assert_eq!(title(&[logo, film]), (None, None));
+    // It cannot be joined: the first clip plays as before, and the scan says so.
+    let other = minutes("00002", 10, &SPLIT_STREAMS[..2]);
+    let refused = Some(NotJoined::OtherStreams);
+    assert_eq!(title(&[film, other]), (None, refused));
+    // A logo with other tracks on each side: nothing is missing.
+    let (a, b) = (
+        minutes("00002", 1, &SPLIT_STREAMS[..1]),
+        minutes("00003", 1, &SPLIT_STREAMS[..1]),
+    );
+    assert_eq!(title(&[a, film, b]), (None, None));
+}
+
 #[test]
 fn a_logo_with_other_streams_is_left_out_of_the_film() {
     let dir = tempfile::tempdir().unwrap();

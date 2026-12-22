@@ -42,7 +42,7 @@ const JOIN_TOLERANCE: u32 = 45_000 / 4;
 const EDGE_TOLERANCE: u32 = 45_000 * 10;
 /// The longest that items with other streams may play, before the film and after it, and be
 /// left out: a studio logo or a warning, not a part of the film (one minute).
-const MAX_LEFT_OUT: u64 = 45_000 * 60;
+pub(crate) const MAX_LEFT_OUT: u64 = 45_000 * 60;
 /// Most subtitle streams listed.
 const MAX_SUBTITLES: usize = 64;
 

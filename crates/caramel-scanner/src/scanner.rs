@@ -831,6 +831,15 @@ fn walk_library_files(root: &Path) -> Walk {
                 Ok(title) => match std::fs::metadata(&title.path) {
                     Ok(meta) => {
                         let mut file = discovered(title.path, &meta);
+                        if let Some(why) = title.incomplete {
+                            warn!(
+                                disc = %bdmv.display(),
+                                playlist = title.playlist,
+                                reason = %why,
+                                "a part of this Blu-ray film is in other stream files, which \
+                                 cannot be joined: only the longest plays"
+                            );
+                        }
                         // A film cut over several stream files: theirs, not the playlist's.
                         if let Some(film) = title.joined {
                             file.size_bytes = i64::try_from(film.size()).unwrap_or(i64::MAX);
