@@ -726,3 +726,112 @@ fn teletext_subtitles_read_like_libzvbi() {
         eprintln!("FFmpeg has no libzvbi here: only Caramel's own reading was checked");
     }
 }
+
+/// Every character of the alphabets other than Latin. Hebrew is compared without its order:
+/// libzvbi gives a row as it shows on screen, Caramel as it is read.
+#[test]
+fn teletext_in_other_alphabets_reads_like_libzvbi() {
+    let dir = tempdir().unwrap();
+    let video = plain_video(dir.path());
+    let row = |codes: std::ops::RangeInclusive<u8>| -> Vec<u8> {
+        b"\x0B\x0B".iter().copied().chain(codes).collect()
+    };
+    let rows = [row(0x21..=0x3F), row(0x40..=0x5F), row(0x60..=0x7E)];
+    let page: Vec<(u8, &[u8])> = (18..).zip(rows.iter().map(Vec::as_slice)).collect();
+    for (region, option, language) in [
+        (32, 0, "mkd"),
+        (32, 4, "rus"),
+        (32, 5, "ukr"),
+        (48, 7, "ell"),
+        (80, 5, "heb"),
+    ] {
+        let units: Vec<(u64, Vec<u8>)> = (0..100)
+            .map(|n| n * 40)
+            .map(|at| {
+                let page = match at {
+                    1_000 => Some(&page[..]),
+                    3_000 => Some(&[][..]),
+                    _ => None,
+                };
+                (at, teletext_pes(at, option, page))
+            })
+            .collect();
+        let path = dir.path().join("teletext.ts");
+        let descriptor = [&[0x56, 5][..], language.as_bytes(), &[2 << 3, 0x88]].concat();
+        add_stream(&video, &path, &descriptor, &units);
+
+        let cues = read_text_subtitle_cues(&path, 0, 0, 20_000)
+            .unwrap()
+            .expect("a teletext track");
+        let ours: Vec<_> = cues
+            .iter()
+            .map(|c| (c.start_ms, cue_text_without_references(&c.text)))
+            .collect();
+        assert_eq!(ours.len(), 1, "{language}");
+        assert_eq!(ours[0].1.lines().count(), 3, "{language}");
+        let Some(mut expected) = libzvbi_cues(&path, region) else {
+            continue;
+        };
+        for (_, text) in &mut expected {
+            // libzvbi writes the Russian й as the Macedonian ѝ, and the Ukrainian ї as a
+            // Latin ï.
+            *text = text.replace('Ѝ', "Й").replace('ѝ', "й").replace('ï', "ї");
+        }
+        if language == "heb" {
+            let sorted = |cues: &[(u64, String)]| -> Vec<(u64, Vec<char>)> {
+                let sort = |text: &String| {
+                    let mut chars: Vec<char> = text.chars().collect();
+                    chars.sort_unstable();
+                    chars
+                };
+                cues.iter().map(|(at, text)| (*at, sort(text))).collect()
+            };
+            assert_eq!(sorted(&ours), sorted(&expected));
+        } else {
+            assert_eq!(ours, expected, "{language}");
+        }
+    }
+}
+
+/// A stream with two languages: each one is a track, with its own page.
+#[test]
+fn every_language_of_a_teletext_stream_is_a_track() {
+    let dir = tempdir().unwrap();
+    let video = plain_video(dir.path());
+    let page = |page: u8, text: &[u8]| {
+        let mut pes = teletext_pes(1_000, 0, Some(&[(20, text)]));
+        // Page 888 becomes page 8 and these two digits, after the PES and packet headers.
+        let digit = pes
+            .windows(8)
+            .position(|w| w[..4] == [0x03, 44, 0xE8, 0xE4])
+            .unwrap()
+            + 6;
+        pes[digit] = hamming_8_4(page & 15).reverse_bits();
+        pes[digit + 1] = hamming_8_4(page >> 4).reverse_bits();
+        pes
+    };
+    let units = vec![
+        (1_000, page(0x88, b"\x0B\x0BHello\x0A\x0A")),
+        (1_040, page(0x89, b"\x0B\x0BHallo\x0A\x0A")),
+    ];
+    let path = dir.path().join("two.ts");
+    let descriptor = [&[0x56, 10][..], b"eng\x10\x88", b"nld\x10\x89"].concat();
+    add_stream(&video, &path, &descriptor, &units);
+
+    let probed = caramel_probe::probe_file(&path).unwrap();
+    let subtitles: Vec<_> = probed
+        .tracks
+        .iter()
+        .filter(|t| t.kind == caramel_core::models::TrackKind::Subtitle)
+        .map(|t| (t.stream_index, t.language.as_deref()))
+        .collect();
+    assert_eq!(subtitles, [(1, Some("eng")), (5_000, Some("nld"))]);
+    for (ordinal, text) in ["Hello", "Hallo"].into_iter().enumerate() {
+        let cues = read_text_subtitle_cues(&path, ordinal, 0, 20_000)
+            .unwrap()
+            .unwrap();
+        let texts: Vec<_> = cues.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, [text]);
+    }
+    assert_eq!(read_text_subtitle_cues(&path, 2, 0, 20_000).unwrap(), None);
+}

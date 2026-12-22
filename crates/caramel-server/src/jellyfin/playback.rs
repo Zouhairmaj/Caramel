@@ -533,6 +533,9 @@ pub async fn playback_info(
                             dto.default_subtitle_stream_index =
                                 forced.map_or(-1, |t| t.stream_index);
                         }
+                        // Another language of a shared stream: the app picks it itself.
+                        crate::track_prefs::SubtitleChoice::Track(t)
+                            if !super::dto::has_own_stream(t) => {}
                         crate::track_prefs::SubtitleChoice::Track(t) => {
                             dto.default_subtitle_stream_index = t.stream_index;
                         }

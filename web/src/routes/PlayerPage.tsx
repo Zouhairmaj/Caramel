@@ -66,7 +66,7 @@ import {
   getMediaBackdropUrl,
   getPlaybackItem,
   isTextSubtitle,
-  subtitleTrackLabel,
+  subtitleTrackLabels,
   getMediaTranscodeUrl,
   getPlaybackSource,
   positionToKeep,
@@ -843,6 +843,10 @@ export function PlayerPage() {
   const subtitleChoices = playable.subtitleTracks.some((t) => t.id === 'off')
     ? playable.subtitleTracks
     : [OFF_SUBTITLE, ...playable.subtitleTracks];
+  const listedSubtitles = subtitleChoices.filter((t) => t.id !== 'off');
+  const subtitleLabels = new Map(
+    subtitleTrackLabels(listedSubtitles).map((label, i) => [listedSubtitles[i].id, label]),
+  );
   const activeSub = playable.subtitleTracks.find((s) => s.id === selectedSubId);
   const subtitlesEnabled = Boolean(activeSub && activeSub.id !== 'off');
 
@@ -1150,7 +1154,7 @@ export function PlayerPage() {
                         }`}
                       >
                         <span className="truncate">
-                          {track.id === 'off' ? track.title : subtitleTrackLabel(track)}
+                          {subtitleLabels.get(track.id) ?? track.title}
                           {failedSubIds.has(track.id) && (
                             <span className="text-white/40"> · could not be loaded</span>
                           )}

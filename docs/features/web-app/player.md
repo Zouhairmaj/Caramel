@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.1.0-beta.1
-tickets: []
+tickets: [CAR-386]
 docs: 
 depends_on: [fmp4-hls-writer, range-streaming]
 related: []
@@ -20,11 +20,11 @@ A cinema-style player with resume, 10-second jumps, volume, the Audio & Subtitle
 
 ## What it does
 
-Resumes where you stopped; Playback Stats shows whether the film is played directly, remuxed or converted, the video and audio formats, the seconds buffered ahead, the frames the browser dropped and the server's memory. A figure nobody measures is not shown, and a missing one shows a dash.
+Resumes where you stopped; Playback Stats shows whether the film is played directly, remuxed or converted, the video and audio formats, the seconds buffered ahead, the frames the browser dropped and the server's memory. A figure nobody measures is not shown, and a missing one shows a dash. In the Audio & Subtitles panel, subtitle tracks that would have the same name get a number ("English (2)").
 
 ## How it works
 
-`web/src/routes/PlayerPage.tsx`.
+`web/src/routes/PlayerPage.tsx`; the names of the subtitle tracks come from `subtitleTrackLabels` (`web/src/lib/viewModel.ts`).
 
 ## Where in the code
 

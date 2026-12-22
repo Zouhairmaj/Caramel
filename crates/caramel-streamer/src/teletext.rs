@@ -6,7 +6,7 @@
 //! of the page is transparent. Colours and places are dropped, as for every text subtitle.
 //!
 //! Read: the Latin alphabets, with their national variants and the accents of the X/26
-//! packets. A page in Cyrillic, Greek, Arabic or Hebrew gives no cue.
+//! packets, and the Cyrillic, Greek and Hebrew ones (`CAR-386`). An Arabic page gives no cue.
 
 use crate::subtitles::SubtitleCue;
 
@@ -44,18 +44,89 @@ const G2_LATIN: &str = " ¡¢£$¥#§¤‘“«←↑→↓°±²³×µ¶·÷’
 \u{300}\u{301}\u{302}\u{303}\u{304}\u{306}\u{307}\u{308}\u{323}\u{30A}\u{327}\u{332}\u{30B}\u{328}\u{30C}\
 ―¹®©™♪₠‰α   ⅛⅜⅝⅞ΩÆÐªĦ ĲĿŁØŒºÞŦŊŉĸæđðħıĳŀłøœßþŧŋ■";
 
+/// The same for Cyrillic pages: its codes from 0x50, the ones before are those of Latin.
+const G2_CYRILLIC_END: &str = "―¹®©™♪₠‰αŁłß⅛⅜⅝⅞DEFGIJKLNQRSUVWZdefgijklnqrsuvwz";
+/// The same for Greek pages; the marks (0x40 to 0x4F) are left out.
+const G2_GREEK: &str = " ab£ehi§:‘“k←↑→↓°±²³xmnp÷’”t¼½¾x                \
+?¹®©™♪₠‰αΊΎΏ⅛⅜⅝⅞CDFGJLQRSUVWYZΆΉcdfgjlqrsuvwyzΈ■";
+
+/// Whole character sets (0x20 to 0x7E), for the alphabets other than Latin.
+const SERBIAN_CYRILLIC: &str = " !\"#$%&'()*+,-./0123456789:;<=>?\
+ЧАБЦДЕФГХИЈКЛМНОПЌРСТУВЃЉЊЗЋЖЂШЏчабцдефгхијклмнопќрстувѓљњзћжђш";
+const RUSSIAN: &str = " !\"#$%ы'()*+,-./0123456789:;<=>?\
+ЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЪЗШЭЩЧЫюабцдефгхийклмнопярстужвьъзшэщч";
+const UKRAINIAN: &str = " !\"#$%ї'()*+,-./0123456789:;<=>?\
+ЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬІЗШЄЩЧЇюабцдефгхийклмнопярстужвьізшєщч";
+const GREEK: &str = " !\"#$%&'()*+,-./0123456789:;«=»?\
+ΐΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡ\u{374}ΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώ";
+const HEBREW: &str = " !\"#$%&'()*+,-./0123456789:;<=>?\
+@ABCDEFGHIJKLMNOPQRSTUVWXYZ←½→↑#אבגדהוזחטיךכלםמןנסעףפץצקרשת₪‖¾÷";
+
+/// The characters of a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Alphabet {
+    /// Latin, with these characters at [`NATIONAL_CODES`].
+    Latin(&'static str),
+    /// Another alphabet: its characters from 0x20 to 0x7E.
+    Other(&'static str),
+}
+
+impl Alphabet {
+    fn letter(self, code: u8) -> char {
+        if code == 0x7F {
+            return '■';
+        }
+        match self {
+            Self::Latin(national) => match NATIONAL_CODES.iter().position(|c| *c == code) {
+                Some(at) => national.chars().nth(at).unwrap_or(' '),
+                None => char::from(code),
+            },
+            Self::Other(set) => set
+                .chars()
+                .nth(usize::from(code.saturating_sub(0x20)))
+                .unwrap_or(' '),
+        }
+    }
+
+    /// The character an X/26 packet takes from the second set, when it is known here.
+    fn symbol(self, code: u8) -> Option<char> {
+        let (set, first) = match self {
+            Self::Other(GREEK) => (G2_GREEK, 0x20),
+            Self::Other(HEBREW) => return None,
+            Self::Other(_) if code >= 0x50 => (G2_CYRILLIC_END, 0x50),
+            _ => (G2_LATIN, 0x20),
+        };
+        set.chars().nth(usize::from(code.checked_sub(first)?))
+    }
+}
+
 /// The alphabet of a page (EN 300 706 table 32): `region` is the upper four bits of the
 /// character set code, `national` its three lower bits, from the page header.
-fn alphabet(region: u8, national: u8) -> Option<&'static str> {
+fn alphabet(region: u8, national: u8) -> Option<Alphabet> {
+    let other = match (region, national) {
+        (4, 0) => Some(SERBIAN_CYRILLIC),
+        (4, 4) => Some(RUSSIAN),
+        (4, 5) => Some(UKRAINIAN),
+        (6, 7) => Some(GREEK),
+        (10, 5) => Some(HEBREW),
+        _ => None,
+    };
+    other
+        .map(Alphabet::Other)
+        .or_else(|| latin(region, national).map(Alphabet::Latin))
+}
+
+/// The national Latin characters of [`alphabet`].
+fn latin(region: u8, national: u8) -> Option<&'static str> {
     Some(match (region, national) {
         (1, 0) => POLISH,
-        (0 | 2, 0) => ENGLISH,
+        (0 | 2 | 8, 0) => ENGLISH,
         (0 | 1 | 2 | 4, 1) => GERMAN,
         (0..=2, 2) => SWEDISH,
         (4, 2) => ESTONIAN,
         (0..=2, 3) => ITALIAN,
         (4, 3) => LATVIAN,
-        (0..=2, 4) => FRENCH,
+        (0..=2 | 8, 4) => FRENCH,
         (0 | 2, 5) => SPANISH,
         (3, 5) => SERBIAN,
         (0 | 1 | 4, 6) => CZECH,
@@ -65,20 +136,32 @@ fn alphabet(region: u8, national: u8) -> Option<&'static str> {
     })
 }
 
-/// The character set region a channel of this language uses without saying so, since the TV
-/// sets sold in the country already have it. `None` for an alphabet not read here.
-fn home_region(language: Option<&str>) -> Option<u8> {
-    match language {
-        Some("pol") => Some(1),
-        Some("tur") => Some(2),
-        Some("hrv" | "scr" | "slv" | "bos" | "ron" | "rum") => Some(3),
-        Some("est" | "lav" | "lit") => Some(4),
-        Some(
-            "rus" | "ukr" | "bul" | "bel" | "mkd" | "mac" | "ell" | "gre" | "ara" | "heb" | "fas"
-            | "per",
-        ) => None,
-        _ => Some(0),
-    }
+/// The alphabets a channel of this language uses without saying so, since the TV sets sold in
+/// the country already have them, by the three bits of the page header. `None` for one that is
+/// not read here.
+fn home_alphabets(language: Option<&str>) -> [Option<Alphabet>; 8] {
+    std::array::from_fn(|national| {
+        let national = u8::try_from(national).unwrap_or_default();
+        let region = match language {
+            Some("pol") => 1,
+            Some("tur") => 2,
+            Some("hrv" | "scr" | "slv" | "bos" | "ron" | "rum") => 3,
+            // The Baltic countries share a region with the Cyrillic alphabets.
+            Some("est" | "lav" | "lit") => {
+                return latin(4, national)
+                    .or_else(|| latin(0, national))
+                    .map(Alphabet::Latin);
+            }
+            Some("mkd" | "mac") => 4,
+            Some("rus" | "ukr" | "bul" | "bel") if national != 0 => 4,
+            Some("ell" | "gre") => 6,
+            Some("heb") => 10,
+            Some("ara" | "fas" | "per") => return None,
+            _ => 0,
+        };
+        // Not every option of a region exists: the others are those of region 0.
+        alphabet(region, national).or_else(|| alphabet(0, national))
+    })
 }
 
 /// A Hamming 8/4 byte, one wrong bit corrected.
@@ -122,6 +205,9 @@ fn hamming_24_18(bytes: [u8; 3]) -> Option<u32> {
 #[derive(Debug, Clone, Copy)]
 enum Overlay {
     Char(char),
+    /// A character of the page's second set (G2), and one of its first set.
+    Symbol(u8),
+    Letter(u8),
     /// A basic Latin character and the mark over it.
     Marked(u8, Option<char>),
 }
@@ -130,8 +216,8 @@ enum Overlay {
 pub(crate) struct Decoder {
     /// Magazine (1 to 8) and page; the first subtitle page seen when unknown.
     page: Option<(u8, u8)>,
-    /// The region the channel's language says, used when no packet names one.
-    home: Option<u8>,
+    /// The alphabets the channel's language says, used when no packet names a region.
+    home: [Option<Alphabet>; 8],
     /// The region an M/29 packet names for the whole magazine.
     region: Option<u8>,
     /// The rows of the page as received, control codes included.
@@ -154,7 +240,7 @@ impl Decoder {
     pub(crate) fn new(page: Option<(u8, u8)>, language: Option<&str>) -> Self {
         Self {
             page,
-            home: home_region(language),
+            home: home_alphabets(language),
             region: None,
             rows: [None; ROWS],
             overlays: [[None; COLUMNS]; ROWS],
@@ -306,9 +392,10 @@ impl Decoder {
                     .flatten()
             };
             let text = match mode {
-                0x0F => g2(data).map(Overlay::Char),
+                0x0F => Some(Overlay::Symbol(data)),
                 0x10 if data == b'*' => Some(Overlay::Char('@')),
-                0x09 | 0x10 => Some(Overlay::Marked(data, None)),
+                0x09 => Some(Overlay::Letter(data)),
+                0x10 => Some(Overlay::Marked(data, None)),
                 0x11..=0x1F => Some(Overlay::Marked(data, g2(0x40 + (mode & 0x0F)))),
                 _ => None,
             };
@@ -363,20 +450,12 @@ impl Decoder {
 
     /// The text inside the boxes of the page, one line per row.
     fn page_text(&self) -> String {
-        let national = match self.designation.or(self.region) {
+        let alphabet = match self.designation.or(self.region) {
             Some(region) => alphabet(region, self.national),
-            // Not every option of a home region exists: the others are those of region 0.
-            None => self.home.and_then(|home| {
-                alphabet(home, self.national).or_else(|| alphabet(0, self.national))
-            }),
+            None => self.home[usize::from(self.national & 7)],
         };
-        let Some(national) = national else {
+        let Some(alphabet) = alphabet else {
             return String::new();
-        };
-        let letter = |code: u8| match NATIONAL_CODES.iter().position(|c| *c == code) {
-            Some(at) => national.chars().nth(at).unwrap_or(' '),
-            None if code == 0x7F => '■',
-            None => char::from(code),
         };
         let mut lines: Vec<String> = Vec::new();
         for (number, row) in self.rows.iter().enumerate() {
@@ -395,11 +474,18 @@ impl Decoder {
                 let mut c = if code < 0x20 || mosaic && !(0x40..0x60).contains(&code) {
                     ' '
                 } else {
-                    letter(code)
+                    alphabet.letter(code)
                 };
                 let mut mark = None;
                 match self.overlays[number][column] {
                     Some(Overlay::Char(over)) => c = over,
+                    Some(Overlay::Symbol(code)) => c = alphabet.symbol(code).unwrap_or(c),
+                    Some(Overlay::Letter(code)) if code >= 0x20 => {
+                        c = match alphabet {
+                            Alphabet::Latin(_) => char::from(code),
+                            Alphabet::Other(_) => alphabet.letter(code),
+                        };
+                    }
                     Some(Overlay::Marked(code, over)) if code >= 0x20 => {
                         c = char::from(code);
                         mark = over;
@@ -413,10 +499,88 @@ impl Decoder {
             }
             let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
             if !line.is_empty() {
-                lines.push(line);
+                lines.push(if alphabet == Alphabet::Other(HEBREW) {
+                    reading_order(&line)
+                } else {
+                    line
+                });
             }
         }
         lines.join("\n")
+    }
+}
+
+/// A row of Hebrew in the order it is read. A teletext row holds its characters from left to
+/// right as they show on screen, while text starts with the first letter read: the row is
+/// turned around, except the numbers and Latin words, which read from left to right.
+fn reading_order(row: &str) -> String {
+    let row: Vec<char> = row.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(row.len());
+    let mut end = row.len();
+    while let Some(&last) = end.checked_sub(1).and_then(|at| row.get(at)) {
+        let start = left_to_right_run(&row[..end]);
+        if start < end {
+            out.extend(&row[start..end]);
+            end = start;
+        } else {
+            // A bracket shows mirrored in text that reads from right to left.
+            out.push(match last {
+                '(' => ')',
+                ')' => '(',
+                '<' => '>',
+                '>' => '<',
+                other => other,
+            });
+            end -= 1;
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Where the number or Latin words that end `row` start: its length when there are none.
+fn left_to_right_run(row: &[char]) -> usize {
+    let sign = |c: char| matches!(c, '%' | '$' | '#' | '₪');
+    let mut start = row.len();
+    // `25%`: the sign goes with its number.
+    if let [.., number, last] = row
+        && sign(*last)
+        && number.is_ascii_digit()
+    {
+        start -= 1;
+    }
+    loop {
+        let word = row[..start]
+            .iter()
+            .rposition(|c| !c.is_ascii_alphanumeric())
+            .map_or(0, |at| at + 1);
+        if word == start {
+            // Nothing before the separator: it is not part of the run.
+            return start;
+        }
+        start = word;
+        let Some((&separator, before)) = row[..start].split_last() else {
+            return start;
+        };
+        let starts_with_digit = row[start].is_ascii_digit();
+        if sign(separator) && starts_with_digit {
+            return start - 1;
+        }
+        let previous = before
+            .iter()
+            .rposition(|c| !c.is_ascii_alphanumeric())
+            .map_or(before, |at| &before[at + 1..]);
+        let joins = match previous {
+            [] => false,
+            _ if previous.iter().any(char::is_ascii_alphabetic) => {
+                matches!(separator, ' ' | '-' | '.' | ',' | ':' | '/' | '\'' | '&')
+            }
+            // Two numbers side by side are read one after the other, from the right.
+            _ => starts_with_digit && matches!(separator, '-' | '.' | ',' | ':' | '/'),
+        };
+        if !joins {
+            return start;
+        }
+        start -= 1;
     }
 }
 
@@ -472,6 +636,11 @@ mod tests {
             assert_eq!(table.chars().count(), NATIONAL_CODES.len(), "{table}");
         }
         assert_eq!(G2_LATIN.chars().count(), 96);
+        assert_eq!(G2_GREEK.chars().count(), 96);
+        assert_eq!(G2_CYRILLIC_END.chars().count(), 48);
+        for set in [SERBIAN_CYRILLIC, RUSSIAN, UKRAINIAN, GREEK, HEBREW] {
+            assert_eq!(set.chars().count(), 95, "{set}");
+        }
     }
 
     /// Hamming 24/18, the check bits found by trying them all.
@@ -600,8 +769,8 @@ mod tests {
         let mut d = Decoder::new(Some((8, 0x88)), None);
         let text = row(20, b"\x0B\x0BAoX");
         d.push(0, &pes(&[header(0x88, 0), text, unit(26, body)]));
-        // The same page in the Polish region, then in the Cyrillic one, which is not read.
-        for (at, region) in [(5_000, 1), (8_000, 4)] {
+        // The same page in the Polish region, the Cyrillic one, then one that does not exist.
+        for (at, region) in [(5_000, 1), (8_000, 4), (11_000, 5)] {
             let mut body = [0; COLUMNS];
             body[0] = encode_8_4(0);
             body[1..4].copy_from_slice(&triplet(region << 10));
@@ -610,8 +779,49 @@ mod tests {
         }
         assert_eq!(
             d.finish(),
-            [cue(0, 5_000, "A\u{301}œX"), cue(5_000, 8_000, "Ƶ#ś")]
+            [
+                cue(0, 5_000, "A\u{301}œX"),
+                cue(5_000, 8_000, "Ƶ#ś"),
+                cue(8_000, 11_000, "Ћ#ж")
+            ]
         );
+    }
+
+    #[test]
+    fn the_language_of_the_track_gives_the_alphabet() {
+        let read = |language: &str, national: u8, text: &[u8]| {
+            let mut d = Decoder::new(Some((8, 0x88)), Some(language));
+            let text = [b"\x0B\x0B", text].concat();
+            d.push(0, &pes(&[header(0x88, national), row(20, &text)]));
+            d.finish().pop().map(|c| c.text).unwrap_or_default()
+        };
+        assert_eq!(read("rus", 4, b"Priwet, moj drug!"), "Привет, мой друг!");
+        assert_eq!(read("ukr", 5, b"Y&S"), "ІїС");
+        assert_eq!(read("mkd", 0, b"NJ@"), "НЈЧ");
+        assert_eq!(read("ell", 7, b"Jak^"), "Καλή");
+        // A Latin page of a Russian channel, and the Baltic alphabets of the same region.
+        assert_eq!(read("rus", 0, b"Hello"), "Hello");
+        assert_eq!(read("est", 2, b"["), "Ä");
+        assert_eq!(read("est", 0, b"Tere"), "Tere");
+        assert_eq!(read("ara", 7, b"AB"), "");
+        // On screen the full stop is on the left, where the line ends.
+        assert_eq!(read("heb", 5, b".mely"), "שלום.");
+    }
+
+    #[test]
+    fn hebrew_rows_are_put_in_reading_order() {
+        for (row, text) in [
+            ("םולש", "שלום"),
+            (".םולש", "שלום."),
+            ("?25 ןב התא", "אתה בן 25?"),
+            ("(25%) הנש", "שנה (25%)"),
+            ("12:30 העשב 3 2", "2 3 בשעה 12:30"),
+            ("!New York-ב", "ב-New York!"),
+            ("Hello there", "Hello there"),
+            ("- ןכ", "כן -"),
+        ] {
+            assert_eq!(reading_order(row), text, "{row}");
+        }
     }
 
     #[test]

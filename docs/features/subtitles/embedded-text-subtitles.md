@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.2.0-beta.1
-tickets: [CAR-188, CAR-189]
+tickets: [CAR-188, CAR-189, CAR-386]
 docs: 
 depends_on: [subtitle-engine, mkv-reader]
 related: [external-subtitles, pgs-ass-styled, subtitle-download, subtitle-sync-offset]
