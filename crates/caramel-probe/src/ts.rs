@@ -511,43 +511,81 @@ fn sniff_audio(data: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// The subtitle pages of a DVB subtitle or teletext descriptor. Among teletext pages, one of
-/// type 2 (subtitles) comes before one of type 5 (subtitles for the hard of hearing).
-fn subtitle_pages(raw: &[u8]) -> Option<SubtitlePages> {
-    descriptors(raw).find_map(|(tag, content)| match tag {
-        0x59 => content.get(4..8).map(|p| SubtitlePages::Dvb {
-            composition: u16::from_be_bytes([p[0], p[1]]),
-            ancillary: u16::from_be_bytes([p[2], p[3]]),
-        }),
-        0x56 => teletext_entry(content).map(|entry| SubtitlePages::Teletext {
-            magazine: if entry[3] & 7 == 0 { 8 } else { entry[3] & 7 },
-            page: entry[4],
-        }),
-        _ => None,
+/// One subtitle a DVB subtitle or teletext stream holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SubtitleEntry {
+    code: [u8; 3],
+    pages: SubtitlePages,
+    hearing_impaired: bool,
+}
+
+impl SubtitleEntry {
+    fn title(&self) -> Option<String> {
+        self.hearing_impaired.then(|| "SDH".to_owned())
+    }
+}
+
+/// The subtitles the descriptors of a stream name, each page once: a channel may put several
+/// languages in one stream. Teletext pages of type 2 (subtitles) come before those of type 5
+/// (for the hard of hearing); the other types are not subtitles.
+fn subtitle_entries(raw: &[u8]) -> Vec<SubtitleEntry> {
+    let mut entries: Vec<SubtitleEntry> = if has_descriptor(raw, 0x59) {
+        descriptors(raw)
+            .filter(|(tag, _)| *tag == 0x59)
+            .flat_map(|(_, content)| content.as_chunks::<8>().0)
+            .map(|&[a, b, c, kind, p0, p1, p2, p3]| SubtitleEntry {
+                code: [a, b, c],
+                pages: SubtitlePages::Dvb {
+                    composition: u16::from_be_bytes([p0, p1]),
+                    ancillary: u16::from_be_bytes([p2, p3]),
+                },
+                hearing_impaired: matches!(kind, 0x20..=0x25),
+            })
+            .collect()
+    } else {
+        descriptors(raw)
+            .filter(|(tag, _)| *tag == 0x56)
+            .flat_map(|(_, content)| content.as_chunks::<5>().0)
+            .filter(|entry| matches!(entry[3] >> 3, 2 | 5))
+            .map(|&[a, b, c, kind, page]| SubtitleEntry {
+                code: [a, b, c],
+                pages: SubtitlePages::Teletext {
+                    magazine: if kind & 7 == 0 { 8 } else { kind & 7 },
+                    page,
+                },
+                hearing_impaired: kind >> 3 == 5,
+            })
+            .collect()
+    };
+    if entries
+        .iter()
+        .any(|e| matches!(e.pages, SubtitlePages::Teletext { .. }))
+    {
+        entries.sort_by_key(|e| e.hearing_impaired);
+    }
+    let mut seen = Vec::new();
+    entries.retain(|e| {
+        let new = !seen.contains(&e.pages);
+        seen.push(e.pages);
+        new
+    });
+    entries
+}
+
+fn language_code(code: &[u8]) -> Option<String> {
+    normalize_language(std::str::from_utf8(code.get(..3)?).ok()?)
+}
+
+/// Language of a stream: that of its first subtitle, else the first usable one of its ISO 639
+/// descriptor; `entries` are its [`subtitle_entries`].
+fn language_of(raw: &[u8], entries: &[SubtitleEntry]) -> Option<String> {
+    let first = entries.first().and_then(|e| language_code(&e.code));
+    first.or_else(|| {
+        descriptors(raw)
+            // Once a subtitle is chosen, the language of another one would be wrong.
+            .filter(|(tag, _)| *tag == 0x0A || matches!(tag, 0x59 | 0x56) && entries.is_empty())
+            .find_map(|(_, content)| language_code(content))
     })
-}
-
-/// The page read in a teletext descriptor: its language, type and number.
-fn teletext_entry(content: &[u8]) -> Option<&[u8; 5]> {
-    let entries = content.as_chunks::<5>().0;
-    let of = |kind: u8| entries.iter().find(|entry| entry[3] >> 3 == kind);
-    of(2).or_else(|| of(5))
-}
-
-/// Language of a stream: that of the teletext page that is read, else the first usable one of
-/// the ISO 639, DVB subtitle and teletext descriptors.
-fn language_of(raw: &[u8]) -> Option<String> {
-    let page = descriptors(raw)
-        .filter(|(tag, _)| *tag == 0x56)
-        .find_map(|(_, c)| teletext_entry(c).map(|entry| &entry[..]));
-    // Once a page is chosen, the language of another page of the stream would be wrong.
-    let others = descriptors(raw)
-        .filter(|(tag, _)| matches!(tag, 0x0A | 0x59) || *tag == 0x56 && page.is_none())
-        .map(|(_, c)| c);
-    page.into_iter()
-        .chain(others)
-        .filter_map(|c| std::str::from_utf8(c.get(..3)?).ok())
-        .find_map(normalize_language)
 }
 
 /// Fills `buf` as far as the reader goes: a reader may return fewer bytes than asked.
@@ -619,6 +657,13 @@ pub fn resync<R: Read + Seek>(reader: &mut R, layout: Layout, start: u64) -> Car
     Ok(start + u64::try_from(shift).unwrap_or(0))
 }
 
+/// `stream_index` of the first of the subtitles that share a stream with another one (its other
+/// languages). They have no number of their own in the file, so they come after every stream:
+/// the numbers of the others stay those an app reads in the file itself.
+pub const MORE_SUBTITLES_STREAM_INDEX: i32 = 5_000;
+/// Most of them kept in one file.
+const MAX_MORE_SUBTITLES: usize = 64;
+
 /// One track of a [`Program`].
 #[derive(Debug, Clone)]
 pub struct ProgramTrack {
@@ -632,7 +677,7 @@ pub struct ProgramTrack {
     pub pages: Option<SubtitlePages>,
 }
 
-/// The pages a DVB descriptor names: the first ones when it lists several languages.
+/// The pages a DVB descriptor names for one subtitle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubtitlePages {
     /// Page numbers of a DVB subtitle stream (ETSI EN 300 468 § 6.2.41).
@@ -730,6 +775,7 @@ pub fn read_program<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelR
     let duration_seconds = duration_of(&walk.streams);
     let bluray = walk.bluray;
     let mut tracks = Vec::new();
+    let mut more_subtitles = Vec::new();
     let (mut first_video, mut first_audio) = (true, true);
     for (stream, pid) in walk.streams.iter().zip(&walk.pids) {
         let Some((kind, mut codec)) = codec_of(stream.stream_type, &stream.descriptors, bluray)
@@ -742,12 +788,17 @@ pub fn read_program<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelR
             };
             codec = found;
         }
+        let entries = if kind == TrackKind::Subtitle {
+            subtitle_entries(&stream.descriptors)
+        } else {
+            Vec::new()
+        };
         let mut track = ProbedTrack {
             stream_index: i32::try_from(tracks.len()).unwrap_or(i32::MAX),
             kind,
             codec: codec.to_owned(),
-            language: language_of(&stream.descriptors),
-            title: None,
+            language: language_of(&stream.descriptors, &entries),
+            title: entries.first().and_then(SubtitleEntry::title),
             is_default: false,
             is_forced: false,
             width: None,
@@ -769,13 +820,30 @@ pub fn read_program<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelR
             }
             TrackKind::Subtitle => {}
         }
+        for entry in entries.iter().skip(1) {
+            more_subtitles.push(ProgramTrack {
+                track: ProbedTrack {
+                    language: language_code(&entry.code),
+                    title: entry.title(),
+                    ..track.clone()
+                },
+                pid: *pid,
+                head: Vec::new(),
+                pages: Some(entry.pages),
+            });
+        }
         tracks.push(ProgramTrack {
             track,
             pid: *pid,
             head: stream.data.clone(),
-            pages: subtitle_pages(&stream.descriptors),
+            pages: entries.first().map(|e| e.pages),
         });
     }
+    more_subtitles.truncate(MAX_MORE_SUBTITLES);
+    for (item, index) in more_subtitles.iter_mut().zip(MORE_SUBTITLES_STREAM_INDEX..) {
+        item.track.stream_index = index;
+    }
+    tracks.extend(more_subtitles);
 
     Ok(Program {
         layout,
@@ -928,6 +996,57 @@ mod tests {
     }
 
     #[test]
+    fn every_language_of_a_subtitle_stream_is_an_entry() {
+        let list = |raw: &[u8]| -> Vec<_> {
+            subtitle_entries(raw)
+                .into_iter()
+                .map(|e| {
+                    (
+                        language_code(&e.code).unwrap_or_default(),
+                        e.pages,
+                        e.title(),
+                    )
+                })
+                .collect()
+        };
+        let dvb = |composition| SubtitlePages::Dvb {
+            composition,
+            ancillary: 9,
+        };
+        let sdh = Some("SDH".to_owned());
+        let raw = [
+            &[0x59, 32][..],
+            b"fra\x10\0\x01\0\x09fra\x20\0\x02\0\x09",
+            b"deu\x10\0\x03\0\x09deu\x10\0\x03\0\x09",
+        ]
+        .concat();
+        assert_eq!(
+            list(&raw),
+            [
+                ("fra".into(), dvb(1), None),
+                ("fra".into(), dvb(2), sdh.clone()),
+                ("deu".into(), dvb(3), None)
+            ]
+        );
+        let page = |magazine, page| SubtitlePages::Teletext { magazine, page };
+        // Page 100 (type 1) is not a subtitle; those for the hard of hearing come last.
+        let raw = [
+            &[0x56, 20][..],
+            b"fra\x09\0fra\x28\x89nld\x10\x88",
+            b"eng\x11\x50",
+        ]
+        .concat();
+        assert_eq!(
+            list(&raw),
+            [
+                ("nld".into(), page(8, 0x88), None),
+                ("eng".into(), page(1, 0x50), None),
+                ("fra".into(), page(8, 0x89), sdh)
+            ]
+        );
+    }
+
+    #[test]
     fn stream_types_and_descriptors() {
         assert_eq!(codec_of(0x1B, &[], false), Some((TrackKind::Video, "h264")));
         assert_eq!(codec_of(0x80, &[], false), None);
@@ -942,9 +1061,11 @@ mod tests {
             codec_of(0x06, &dvb_sub, false),
             Some((TrackKind::Subtitle, "dvb_subtitle"))
         );
+        let language_of = |raw: &[u8]| super::language_of(raw, &subtitle_entries(raw));
+        let page_of = |raw: &[u8]| subtitle_entries(raw).first().map(|e| e.pages);
         assert_eq!(language_of(&dvb_sub).as_deref(), Some("fra"));
         assert_eq!(
-            subtitle_pages(&dvb_sub),
+            page_of(&dvb_sub),
             Some(SubtitlePages::Dvb {
                 composition: 1,
                 ancillary: 1
@@ -966,13 +1087,13 @@ mod tests {
             0x88,
         ];
         assert_eq!(
-            subtitle_pages(&teletext),
+            page_of(&teletext),
             Some(SubtitlePages::Teletext {
                 magazine: 8,
                 page: 0x88
             })
         );
-        assert_eq!(subtitle_pages(&teletext[..7]), None, "cut short");
+        assert_eq!(page_of(&teletext[..7]), None, "cut short");
         // Another language on the page that is read: the track has that one, whatever the
         // type of the first page and with an ISO 639 descriptor too.
         for first in [1 << 3 | 1, 5 << 3] {

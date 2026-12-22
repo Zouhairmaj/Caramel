@@ -13,6 +13,7 @@ import {
   withOpusAudio,
   isTextSubtitle,
   subtitleTrackLabel,
+  subtitleTrackLabels,
   unplayableVideoReason,
 } from './viewModel';
 
@@ -173,6 +174,33 @@ describe('subtitleTrackLabel', () => {
     expect(subtitleTrackLabel({ languageCode: 'und', title: 'mov_text' })).toBe('Unknown language');
     expect(subtitleTrackLabel({ languageCode: 'fra', title: 'dvb_teletext' })).toBe('Français');
     expect(subtitleTrackLabel({ languageCode: 'und', title: 'Commentary' })).toBe('Commentary');
+  });
+});
+
+describe('subtitleTrackLabels', () => {
+  it('tells tracks with the same label apart', () => {
+    const eng = { languageCode: 'eng', title: 'pgs' };
+    expect(
+      subtitleTrackLabels([
+        eng,
+        { languageCode: 'fra', title: 'pgs' },
+        eng,
+        { languageCode: 'eng', title: 'SDH' },
+        { languageCode: 'eng', title: 'srt' },
+        { languageCode: 'eng', title: 'SDH' },
+      ]),
+    ).toEqual([
+      'English',
+      'Français',
+      'English (2)',
+      'English · SDH',
+      'English (3)',
+      'English (2) · SDH',
+    ]);
+    // A title that already looks numbered.
+    const titled = ['A', 'A', 'A (2)'].map((title) => ({ title }));
+    expect(new Set(subtitleTrackLabels(titled)).size).toBe(3);
+    expect(subtitleTrackLabels([])).toEqual([]);
   });
 });
 

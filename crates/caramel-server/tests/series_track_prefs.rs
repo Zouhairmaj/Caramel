@@ -397,6 +397,57 @@ async fn jellyfin_apps_carry_languages_to_the_next_episode() {
     assert_eq!(source["DefaultAudioStreamIndex"], 1);
 }
 
+/// A recording can hold several languages in one stream. Jellyfin apps are not told about the
+/// other ones, so they must change neither what is remembered nor what is picked.
+#[tokio::test]
+async fn languages_hidden_from_jellyfin_apps_do_not_count() {
+    let fx = fixture().await;
+    let token = jellyfin_sign_in(&fx.app, "owner", PASSWORD).await;
+    let dutch = |tracks: &[MediaTrack], index: i32| {
+        let file_id = tracks[0].media_file_id;
+        track(
+            file_id,
+            index,
+            TrackKind::Subtitle,
+            "dvb_teletext",
+            "nld",
+            false,
+            false,
+        )
+    };
+    let save = async |tracks: &[MediaTrack]| {
+        fx.db
+            .replace_media_tracks(tracks[0].media_file_id, tracks)
+            .await
+            .expect("save tracks");
+    };
+    // Episode 1 has a Dutch stream; in episode 2 Dutch shares the stream of the French ones.
+    let mut first = fx.tracks[0].clone();
+    first.push(dutch(&first, 6));
+    save(&first).await;
+    let mut second = fx.tracks[1].clone();
+    second.push(dutch(&second, 5_000));
+    save(&second).await;
+
+    stopped(&fx.app, &token, fx.episodes[0], 1, 6).await;
+    // The app shows nothing in episode 2, for want of Dutch: that turns nothing off.
+    stopped(&fx.app, &token, fx.episodes[1], 1, -1).await;
+    let source = playback_info(&fx.app, &token, fx.episodes[0]).await;
+    assert_eq!(source["DefaultSubtitleStreamIndex"], 6);
+
+    // With files next to the episode, the Dutch one is picked.
+    for (index, language) in [(10_000, "fra"), (10_001, "nld")] {
+        let mut file = dutch(&second, index);
+        file.codec = "subrip".to_owned();
+        file.language = Some(language.to_owned());
+        file.external_path = Some(format!("/shows/Hope.S01E02.{language}.srt"));
+        second.push(file);
+    }
+    save(&second).await;
+    let source = playback_info(&fx.app, &token, fx.episodes[1]).await;
+    assert_eq!(source["DefaultSubtitleStreamIndex"], 10_001);
+}
+
 #[tokio::test]
 async fn web_player_reads_and_saves_languages_per_account() {
     let fx = fixture().await;
