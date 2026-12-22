@@ -123,9 +123,6 @@ function LibrariesPage() {
         has no subtitles in one of them, Caramel looks for them and saves the best file. It is off by default, leaves the titles you
         already have alone, and shares the same daily limits, so a big batch takes a few days.
       </P>
-      <P>
-        For now the betas carry Caramel&apos;s key for SubDL only: OpenSubtitles, and the account above, come once Caramel has its key.
-      </P>
 
       <H2 id="language">Titles and descriptions in your language</H2>
       <P>
