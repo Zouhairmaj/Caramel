@@ -319,8 +319,10 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 }
 
 /// Ranks how well a file plays: playable video counts most (H.264 / HEVC above AV1 / VP9,
-/// which fewer devices decode), then playable audio, and a Matroska file (usually the
-/// fuller version: more tracks, the remuxer reads it best) breaks ties.
+/// which fewer devices decode), then playable audio, and the container breaks ties: a
+/// Matroska file first (usually the fuller version: more tracks, the remuxer reads it best),
+/// a transport stream last (no player seeks in it as well, and few apps play it as is). A
+/// transport stream of unknown length does not play over HLS: its video does not count.
 ///
 /// A Matroska file goes through the HLS remuxer, so it is judged by what the remuxer
 /// carries. An MP4 plays directly (CAR-35): its audio counts when players decode it
@@ -335,6 +337,7 @@ fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     let mut audio = 0u8;
     for track in tracks.iter().filter(|t| t.media_file_id == file.id) {
         match track.kind {
+            TrackKind::Video if ts && file.duration_seconds.is_none() => {}
             TrackKind::Video => {
                 let score = if is_universal_video_codec(&track.codec) {
                     2
@@ -355,7 +358,12 @@ fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
             TrackKind::Subtitle => {}
         }
     }
-    video * 8 + audio * 2 + u8::from(is_hls_container(file))
+    let container = if ts {
+        0
+    } else {
+        1 + u8::from(is_hls_container(file))
+    };
+    video * 12 + audio * 3 + container
 }
 
 /// The audio track the HLS remuxer carries for a file, chosen as the remuxer chooses it: the
@@ -592,6 +600,35 @@ mod tests {
             preferred_playback_file(&files, &tracks).map(|f| f.path.as_str()),
             Some("/m/multi.mkv")
         );
+    }
+
+    #[test]
+    fn a_recording_is_picked_only_when_it_plays_better() {
+        let picked = |ts_seconds: Option<f64>, ts_codec: &str, other: &str, codec: &str| {
+            let mut ts = file("/m/a.ts");
+            ts.duration_seconds = ts_seconds;
+            let other = file(other);
+            let tracks = [
+                track(&ts, TrackKind::Video, ts_codec),
+                track(&ts, TrackKind::Audio, "aac"),
+                track(&other, TrackKind::Video, codec),
+                track(&other, TrackKind::Audio, "aac"),
+            ];
+            let files = [ts, other];
+            preferred_playback_file(&files, &tracks).map(|f| f.path.clone())
+        };
+        let hour = Some(3_600.0);
+        assert_eq!(
+            picked(hour, "h264", "/m/b.mp4", "h264").unwrap(),
+            "/m/b.mp4"
+        );
+        assert_eq!(
+            picked(hour, "h264", "/m/b.mkv", "h264").unwrap(),
+            "/m/b.mkv"
+        );
+        assert_eq!(picked(hour, "h264", "/m/b.mp4", "av1").unwrap(), "/m/a.ts");
+        // A recording of unknown length does not play in the web player.
+        assert_eq!(picked(None, "h264", "/m/b.mp4", "av1").unwrap(), "/m/b.mp4");
     }
 
     #[test]

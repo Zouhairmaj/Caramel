@@ -1045,6 +1045,57 @@ fn differential_m2ts_dts_and_truehd() {
     assert_eq!(probe.tracks[2].codec, "truehd");
 }
 
+/// The 33-bit clock of a transport stream comes back to 0 after 26.5 hours: a span over half
+/// of it is a long recording, or one whose clock went back.
+#[test]
+fn differential_ts_longer_than_half_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let part = |name, source, offset| {
+        let args = [
+            "-f",
+            "lavfi",
+            "-i",
+            source,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-output_ts_offset",
+            offset,
+        ];
+        write_ts(&dir, name, false, &args)
+    };
+    let day = part(
+        "day.ts",
+        "testsrc2=size=64x64:rate=1/20:duration=50400",
+        "0",
+    );
+    let probe = probe_file(&day).expect("probe TS");
+    let ours = probe.duration_seconds.expect("a length");
+    let theirs: f64 = run_ffprobe(&day).format.duration.unwrap().parse().unwrap();
+    // FFprobe adds the time the last picture stays, here one every 20 seconds.
+    assert!(
+        (0.0..20.0).contains(&(theirs - ours)),
+        "{ours} vs ffprobe {theirs}"
+    );
+
+    // From 5:00:00, then from 0: the last time is 21.5 hours after the first one on the clock.
+    let first = part(
+        "first.ts",
+        "testsrc2=size=320x180:rate=25:duration=30",
+        "18000",
+    );
+    let second = part(
+        "second.ts",
+        "testsrc2=size=320x180:rate=25:duration=30",
+        "0",
+    );
+    let cut = dir.path().join("cut.ts");
+    let bytes = [first, second].map(|path| std::fs::read(path).unwrap());
+    std::fs::write(&cut, bytes.concat()).unwrap();
+    assert_eq!(probe_file(&cut).unwrap().duration_seconds, None);
+}
+
 #[test]
 fn differential_ts_aac_latm() {
     let dir = tempfile::tempdir().unwrap();
