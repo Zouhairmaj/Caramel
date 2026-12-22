@@ -36,14 +36,14 @@ The fifth stable version of Caramel. It gathers everything tested in the ten 0.5
 - The web player's Audio menu switches the sound for real, and the track you pick in an MP4 with several audio tracks is the one you hear.
 - Converted sound no longer plays a few milliseconds behind the picture, and AAC or Dolby sound sent as is lines up with it too.
 - 6.1 sound keeps all seven channels when converted.
-- A video chip that stops answering no longer freezes a film: after 15 seconds the processor takes over.
+- A video chip that stops answering no longer freezes a film: after 15 seconds the processor takes over (Mac and Windows; on Linux, a call the driver never answers can still hold the film).
 - A fifth player at the same time no longer fills the memory, and an episode with a remembered audio language starts once, in that language.
 - A search typo far from every title finds nothing instead of unrelated titles.
 
 ### Security
 
 - The sign-in limit can no longer grow past its bound, and the wait it announces is long enough for the retry to succeed. `SECURITY.md` lists the routes that answer before sign-in.
-- An existing session secret file is made readable by its owner only at start-up (macOS, Linux, NAS, Docker).
+- At start-up, Caramel tries to make an existing session secret file readable by its owner only (macOS, Linux, NAS, Docker), and writes a warning in its log when it cannot.
 
 ### Good to know
 
@@ -155,7 +155,7 @@ The sixth 0.5 beta: Settings shows the video chip, processor and memory Caramel 
 
 ### Fixed
 
-- A video chip that stops answering no longer freezes the film: each call to the chip waits at most 15 seconds, the segment is then converted by the processor, and Caramel stops using that chip until it restarts. On a Mac, the chip must encode a test picture before Caramel uses it. (#322)
+- A video chip that stops answering no longer freezes the film: on Mac and Windows, each call to the chip waits at most 15 seconds, the segment is then converted by the processor, and Caramel stops using that chip until it restarts. On a Mac, the chip must encode a test picture before Caramel uses it. (#322)
 
 ### Good to know
 
@@ -242,7 +242,7 @@ The second 0.5 beta: a TV that gives up waiting for a piece of a 4K film no long
 
 ### Security
 
-- On macOS, Linux, NAS and Docker, an existing session secret file is now made readable by its owner only at start-up, for installs updated from before 0.4.0-beta.7. (#285)
+- On macOS, Linux, NAS and Docker, Caramel now tries at start-up to make an existing session secret file readable by its owner only, for installs updated from before 0.4.0-beta.7, and writes a warning in its log when it cannot. (#285)
 
 ### Good to know
 
