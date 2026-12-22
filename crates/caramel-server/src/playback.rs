@@ -120,15 +120,18 @@ pub fn is_hls_audio_codec(codec: &str) -> bool {
     is_hls_copy_audio_codec(codec) || is_dts_audio_codec(codec) || is_truehd_audio_codec(codec)
 }
 
-/// Returns `true` for the sounds other than DTS and TrueHD that the HLS remux of a Matroska or
-/// MP4 file converts to Opus, when the file has no track it copies or when the viewer picks one.
+/// Returns `true` for every sound that the HLS remux of a Matroska or MP4 file does not copy but
+/// converts (to Opus, or AAC when the app asks), when the file has no track it copies or when the
+/// viewer picks one. The same list as the streamer's `MkvCodec::needs_opus_conversion`.
 #[must_use]
 pub fn is_converted_audio_codec(codec: &str) -> bool {
     let c = codec.trim().to_ascii_lowercase();
-    matches!(
-        c.as_str(),
-        "flac" | "mp1" | "mp2" | "mp3" | "vorbis" | "opus" | "pcm"
-    )
+    is_dts_audio_codec(&c)
+        || is_truehd_audio_codec(&c)
+        || matches!(
+            c.as_str(),
+            "flac" | "mp1" | "mp2" | "mp3" | "vorbis" | "opus" | "pcm"
+        )
 }
 
 /// Returns `true` for a WebM file, which browsers play directly.

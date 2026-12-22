@@ -31,7 +31,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_converted_audio_codec,
     is_dts_audio_codec, is_hls_audio_codec, is_hls_container, is_mp4_container,
-    is_transport_stream, is_truehd_audio_codec, is_ts_copied_audio_track, is_ts_remux_audio_track,
+    is_transport_stream, is_ts_copied_audio_track, is_ts_remux_audio_track,
     supports_night_mode_track, transcode_container_supports, transcode_video_track,
     ts_default_audio_track, video_transcode_refusal,
 };
@@ -655,10 +655,7 @@ pub async fn playback_info(
             // (`opus_conversion_fallback_track`).
             let converted_audio = remux_audio.or_else(|| {
                 let convertible = |t: &&caramel_core::MediaTrack| {
-                    t.kind == TrackKind::Audio
-                        && (is_dts_audio_codec(&t.codec)
-                            || is_truehd_audio_codec(&t.codec)
-                            || is_converted_audio_codec(&t.codec))
+                    t.kind == TrackKind::Audio && is_converted_audio_codec(&t.codec)
                 };
                 file_tracks()
                     .find(|t| convertible(t) && t.is_default)
@@ -795,7 +792,7 @@ pub async fn playback_info(
                             if is_ts {
                                 !is_ts_copied_audio_track(t)
                             } else {
-                                is_dts_audio_codec(&t.codec) || is_truehd_audio_codec(&t.codec)
+                                is_converted_audio_codec(&t.codec)
                             }
                         }));
                 let audio_codec_query = if prefers_aac_audio && transcodes_audio {

@@ -252,7 +252,7 @@ impl Mp4Index {
                             || (night_mode && t.codec.is_night_mode_decodable()))
                 })
             })
-            // No playable audio left (DTS only): convert it to Opus.
+            // No audio it copies (DTS, MP3, Opus… only): convert it.
             .or_else(|| {
                 self.tracks
                     .iter()

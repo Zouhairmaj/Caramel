@@ -3312,6 +3312,23 @@ async fn playback_info_offers_h264_conversion_to_apps_that_cannot_decode_the_vid
         &playback(h264_only.clone()).await,
         "HEVC + Vorbis only, H.264-only app",
     );
+    // An app that takes AAC and not Opus gets the converted sound in AAC, whatever it was.
+    let mut aac_only = h264_only.clone();
+    aac_only["DeviceProfile"]["TranscodingProfiles"] = json!([{
+        "Type": "Video", "Protocol": "hls", "Container": "mp4",
+        "VideoCodec": "h264", "AudioCodec": "aac"
+    }]);
+    for codec in [
+        "truehd", "dts", "flac", "mp2", "mp3", "opus", "vorbis", "pcm",
+    ] {
+        set_audio(codec).await;
+        let case = format!("HEVC + {codec} only, app without Opus");
+        let url = converted(&playback(aac_only.clone()).await, &case);
+        assert!(url.contains("&audio_codec=aac"), "{case}: {url}");
+    }
+    set_audio("aac").await;
+    let url = converted(&playback(aac_only.clone()).await, "HEVC + AAC, copied");
+    assert!(!url.contains("&audio_codec="), "a copied sound: {url}");
     set_audio("wmav2").await;
     direct(
         &playback(h264_only.clone()).await,

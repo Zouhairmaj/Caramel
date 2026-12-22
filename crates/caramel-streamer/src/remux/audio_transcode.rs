@@ -1635,6 +1635,11 @@ pub fn transcode_segment_with_codec(
     // a frame on the source's grid (see [`AudioSourceConfig::timeline_origin_ns`]).
     let mut rounding: Vec<i64> = Vec::new();
     let mut grid_unit = 0u64;
+    let flac_block = if source.codec == MkvCodec::Flac {
+        flac_block_samples(&source.codec_private)
+    } else {
+        0
+    };
     for frame in frames {
         let Some((chans, src_layout, frame_sr)) = decoder.decode_packet(&frame.data) else {
             continue;
@@ -1687,7 +1692,9 @@ pub fn transcode_segment_with_codec(
             };
             40 * u64::from(active_sr) / base
         } else {
-            frame_samples
+            // The longest: the last frame of a file is often shorter than the others. In FLAC,
+            // whose frames are long, it can be the only one read.
+            grid_unit.max(frame_samples).max(flac_block)
         };
         if night_mode && layout.channels == 2 {
             push_night_mode_stereo(&mut raw_pcm, &chans, src_layout);
@@ -2108,6 +2115,15 @@ fn clamped_start_samples(rounding: &mut [i64], sample_rate: u32) -> Option<u64> 
     let median = rounding[rounding.len() / 2];
     let jitter = i64::from(sample_rate / 500);
     (median < -jitter).then(|| median.unsigned_abs())
+}
+
+/// Samples in a FLAC frame, from the smallest and the biggest one in its `STREAMINFO` (which
+/// leaves out the last). 0 when it cannot be read or when they do not all last the same time.
+fn flac_block_samples(codec_private: &[u8]) -> u64 {
+    match extract_flac_streaminfo(codec_private) {
+        Some([a, b, c, d, ..]) if (a, b) == (c, d) => u64::from(u16::from_be_bytes([*a, *b])),
+        _ => 0,
+    }
 }
 
 /// Exact start, in samples, of audio whose first frame was placed at `first_at` from its rounded

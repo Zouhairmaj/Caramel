@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.5.0-beta.3
-tickets: [CAR-173]
+tickets: [CAR-173, CAR-387]
 docs: 
 depends_on: [video-conversion-pipeline, jellyfin-api-layer, playback-decision]
 related: [fallback-video-conversion, mac-video-chip-encoding, hdr-to-sdr, gpu-conversion, unplayable-reason]
@@ -24,7 +24,7 @@ Caramel reads the app's own device profile (codecs, sizes, bit depth, HDR range)
 
 ## How it works
 
-`PlaybackInfo` reads the app's `DeviceProfile` like Jellyfin's `ConditionProcessor` (`crates/caramel-server/src/jellyfin/video_profile.rs`): video codec missing from `DirectPlayProfiles`, or a `CodecProfiles` condition broken (`Width`, `Height`, `VideoBitDepth`, `VideoProfile` including Android TV's `equals none`, `VideoRangeType` with HDR10+ falling back to HDR10 when one range passes every condition, `ApplyConditions`, `Container`; the `Container` of `DirectPlayProfiles` is not checked); the source then gets an HLS `TranscodingUrl` with `&video=h264` (`jellyfin/playback.rs`), which takes priority over the Dolby Vision remux, and keeps Direct Play when the server refuses the conversion (Dolby Vision Profile 5, above 1080p on an ARM NAS), when the streamer would pick another video track, when the app would not decode the conversion either (8-bit SDR H.264 High at the output size, checked against its `DirectPlayProfiles`/`TranscodingProfiles` and H.264 `CodecProfiles`), or when no audio track can go through HLS (a DTS or TrueHD track alone is converted to Opus with the picture). A value Caramel does not store (profile and bit depth of an SDR track, level, reference frames) passes, and an app sending no `DeviceProfile` keeps the original file. Tests `jellyfin::video_profile::tests` (Android TV profile shape from `jellyfin-androidtv`), `tests/jellyfin_compat.rs` and `tests/video_transcode_e2e.rs` (a DVD rip played from `PlaybackInfo` to a segment `ffprobe` reads as H.264)
+`PlaybackInfo` reads the app's `DeviceProfile` like Jellyfin's `ConditionProcessor` (`crates/caramel-server/src/jellyfin/video_profile.rs`): video codec missing from `DirectPlayProfiles`, or a `CodecProfiles` condition broken (`Width`, `Height`, `VideoBitDepth`, `VideoProfile` including Android TV's `equals none`, `VideoRangeType` with HDR10+ falling back to HDR10 when one range passes every condition, `ApplyConditions`, `Container`; the `Container` of `DirectPlayProfiles` is not checked); the source then gets an HLS `TranscodingUrl` with `&video=h264` (`jellyfin/playback.rs`), which takes priority over the Dolby Vision remux, and keeps Direct Play when the server refuses the conversion (Dolby Vision Profile 5, above 1080p on an ARM NAS), when the streamer would pick another video track, when the app would not decode the conversion either (8-bit SDR H.264 High at the output size, checked against its `DirectPlayProfiles`/`TranscodingProfiles` and H.264 `CodecProfiles`), or when no audio track can go through HLS (DTS, TrueHD, FLAC, MP1/2/3, Vorbis, Opus or PCM sound alone is converted with the picture: to Opus, or to AAC for an app that lists AAC without Opus). A value Caramel does not store (profile and bit depth of an SDR track, level, reference frames) passes, and an app sending no `DeviceProfile` keeps the original file. Tests `jellyfin::video_profile::tests` (Android TV profile shape from `jellyfin-androidtv`), `tests/jellyfin_compat.rs` and `tests/video_transcode_e2e.rs` (a DVD rip played from `PlaybackInfo` to a segment `ffprobe` reads as H.264)
 
 ## Where in the code
 
@@ -39,7 +39,7 @@ Jellyfin starts FFmpeg; Caramel converts in the same pure Rust pipeline as the w
 
 ## Limits
 
-Not tried on a real app yet. Caramel does not store the profile and bit depth of an SDR track, so an SDR HEVC Main 10 film on an app without Main 10 is sent as is. An app that sends no device profile keeps the original file.
+Not tried on a real app yet. Caramel does not store the profile and bit depth of an SDR track, so an SDR HEVC Main 10 film on an app without Main 10 is sent as is. An app that sends no device profile keeps the original file. When the film also has a sound that is copied (AAC, Dolby Digital), a FLAC, MP3, Vorbis, Opus or PCM track picked in the app is ignored.
 
 ## Verified
 

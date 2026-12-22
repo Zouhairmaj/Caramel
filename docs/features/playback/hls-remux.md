@@ -44,7 +44,7 @@ Only the container changes: if the device cannot decode the codec itself (HEVC i
 
 ## Verified
 
-Automated tests only: `crates/caramel-streamer/tests/aac_flac_hls.rs` (FLAC, Opus, Vorbis, MP3 and PCM come out as Opus, without a gap between pieces), `crates/caramel-streamer/tests/phone_video_hls.rs` (an upright `.mov` with AAC sound); unit tests: `crates/caramel-streamer/src/remux/hls.rs`, `crates/caramel-streamer/src/remux/fmp4.rs`. Not tried on a real device as part of this catalog.
+Automated tests only: `crates/caramel-streamer/tests/aac_flac_hls.rs` (FLAC, Opus, Vorbis, MP2, MP3 and PCM come out as Opus, without a gap between pieces; FLAC and PCM kept lossless are the same samples as the source to the end), `crates/caramel-streamer/tests/phone_video_hls.rs` (an upright `.mov` with AAC sound); unit tests: `crates/caramel-streamer/src/remux/hls.rs`, `crates/caramel-streamer/src/remux/fmp4.rs`. Not tried on a real device as part of this catalog.
 
 ## Links
 

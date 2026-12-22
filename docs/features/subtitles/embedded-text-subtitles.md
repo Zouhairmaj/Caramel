@@ -41,11 +41,11 @@ No `ffmpeg` started to extract subtitles, zero temporary disk writes; subtitles 
 
 ## Limits
 
-On a DS223j the new timing is not measured yet. A few unusual files fall back to a slower read.
+On a DS223j the new timing is not measured yet. A few unusual files fall back to a slower read. A WebM already in the library before its subtitles were read shows them once the file changes and is scanned again.
 
 ## Verified
 
-Automated tests only: unit tests: `crates/caramel-streamer/src/remux/mkv_reader.rs`, `crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`, `web/src/lib/subtitleRender.test.ts`. Not tried on a real device as part of this catalog.
+Automated tests only: `crates/caramel-streamer/tests/text_subtitles.rs`, `crates/caramel-probe/tests/differential_ffprobe.rs` (WebM subtitles named as `ffprobe` does); unit tests: `crates/caramel-streamer/src/remux/mkv_reader.rs`, `crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`, `web/src/lib/subtitleRender.test.ts`. Not tried on a real device as part of this catalog.
 
 ## Links
 

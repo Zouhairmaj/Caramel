@@ -189,6 +189,8 @@ impl MkvCodec {
             "A_TRUEHD" => Self::TrueHd,
             "A_OPUS" => Self::Opus,
             "A_FLAC" => Self::Flac,
+            "A_MPEG/L1" => Self::Mp1,
+            "A_MPEG/L2" => Self::Mp2,
             "A_MPEG/L3" => Self::Mp3,
             "A_VORBIS" => Self::Vorbis,
             "A_PCM/INT/LIT" => Self::PcmIntLe,
@@ -837,7 +839,7 @@ impl MkvIndex {
         primary_fmp4_video_track(&self.tracks)
     }
 
-    /// Returns the primary audio track for HLS (fMP4-compatible, else DTS or TrueHD to convert).
+    /// Returns the primary audio track for HLS (fMP4-compatible, else one to convert).
     pub fn primary_audio_track(&self) -> Option<&MkvTrack> {
         self.primary_audio_track_with_dts(false)
     }
@@ -849,7 +851,7 @@ impl MkvIndex {
 
     /// Returns the primary audio track eligible for HLS remuxing, optionally allowing DTS Core
     /// (`dtsc`) passthrough or any pure-Rust Night Mode decodable audio codec. When none is
-    /// eligible, falls back to a DTS or TrueHD track, which is converted to Opus.
+    /// eligible, falls back to a track to convert ([`MkvCodec::needs_opus_conversion`]).
     pub fn primary_audio_track_with_options(
         &self,
         dts_core_passthrough: bool,
@@ -868,7 +870,7 @@ impl MkvIndex {
     }
 
     /// The audio track to convert to Opus when the file has no other playable audio (a film with
-    /// only DTS or TrueHD sound). The default track wins.
+    /// only DTS, TrueHD, FLAC… sound). The default track wins.
     fn opus_conversion_fallback_track(&self) -> Option<&MkvTrack> {
         let convertible =
             |t: &&MkvTrack| t.kind == TrackKind::Audio && t.codec.needs_opus_conversion();
