@@ -229,6 +229,12 @@ async fn admin_manages_accounts_and_members_cannot() {
             Some(json!({ "limitMb": 256 })),
         ),
         (Method::POST, "/api/v1/settings/list-cache/clear", None),
+        (Method::GET, "/api/v1/settings/auto-subtitles", None),
+        (
+            Method::PUT,
+            "/api/v1/settings/auto-subtitles",
+            Some(json!({ "enabled": true, "languages": ["fr"] })),
+        ),
     ] {
         let (status, _) = send(&app, method, uri, Some(&member), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");

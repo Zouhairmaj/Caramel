@@ -1,7 +1,7 @@
 /**
  * Outside services the server may contact, from its settings (CAR-371). Caramel sends no
  * telemetry, but it is not silent: posters and details come from TMDB, skip times can come
- * from TheIntroDB, and the Mac/Windows app asks caramel.video for new versions (GitHub if
+ * from TheIntroDB, subtitles from OpenSubtitles and SubDL, and the Mac/Windows app asks caramel.video for new versions (GitHub if
  * the site is down) and downloads them from GitHub.
  */
 export interface OutboundSettings {
@@ -16,6 +16,9 @@ export interface OutboundSettings {
    * the update settings load or when they could not be read.
    */
   appUpdates?: boolean;
+  /** `autoSubtitles.providers`: the subtitle services this server has a key for. */
+  openSubtitles?: boolean;
+  subDl?: boolean;
 }
 
 const TMDB_KEYS = new Set(['own', 'builtIn', 'environment']);
@@ -26,12 +29,21 @@ const TMDB_KEYS = new Set(['own', 'builtIn', 'environment']);
  * must not read as a service that is never contacted.
  */
 export function outboundServices(settings: OutboundSettings): string[] | null {
-  if (settings.tmdbKeySource === undefined || settings.appUpdates === undefined) return null;
+  if (
+    settings.tmdbKeySource === undefined ||
+    settings.appUpdates === undefined ||
+    settings.openSubtitles === undefined ||
+    settings.subDl === undefined
+  ) {
+    return null;
+  }
   const services: string[] = [];
   if (settings.tmdbEnabled !== false && TMDB_KEYS.has(settings.tmdbKeySource)) {
     services.push('TMDB');
   }
   if (settings.onlineSkipTimes) services.push('TheIntroDB');
+  if (settings.openSubtitles) services.push('OpenSubtitles');
+  if (settings.subDl) services.push('SubDL');
   if (settings.appUpdates) services.push('caramel.video', 'GitHub');
   return services;
 }
@@ -39,6 +51,8 @@ export function outboundServices(settings: OutboundSettings): string[] | null {
 const PURPOSE: Record<string, string> = {
   TMDB: 'TMDB (posters, details)',
   TheIntroDB: 'TheIntroDB (skip times)',
+  OpenSubtitles: 'OpenSubtitles (subtitle search)',
+  SubDL: 'SubDL (subtitle search)',
   'caramel.video': 'caramel.video (update check)',
   GitHub: 'GitHub (app updates)',
 };

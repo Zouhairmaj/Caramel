@@ -3,6 +3,7 @@
 
 pub mod allocator;
 pub mod auth;
+pub mod auto_subtitles;
 pub mod autostart;
 pub mod avatar;
 pub mod blurhash;
@@ -126,6 +127,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::opensubtitles_account::get_account)
                 .put(routes::opensubtitles_account::put_account)
                 .delete(routes::opensubtitles_account::delete_account),
+        )
+        .route(
+            "/settings/auto-subtitles",
+            get(auto_subtitles::get_settings).put(auto_subtitles::put_settings),
         )
         .route(
             "/settings/network",

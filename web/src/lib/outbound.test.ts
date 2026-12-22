@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { describeOutbound, outboundServices } from './outbound';
 
+const noSubtitles = { openSubtitles: false, subDl: false };
+
 describe('outboundServices', () => {
   it('is unknown when the settings could not be read (not an admin)', () => {
     expect(outboundServices({})).toBeNull();
@@ -19,14 +21,16 @@ describe('outboundServices', () => {
         tmdbKeySource: 'builtIn',
         onlineSkipTimes: true,
         appUpdates: true,
+        openSubtitles: false,
+        subDl: false,
       }),
     ).toEqual(['TMDB', 'TheIntroDB', 'caramel.video', 'GitHub']);
   });
 
   it('leaves TMDB out when it is off or has no key', () => {
-    expect(outboundServices({ tmdbEnabled: false, tmdbKeySource: 'builtIn', appUpdates: false })).toEqual([]);
-    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'none', appUpdates: false })).toEqual([]);
-    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'disabled', appUpdates: false })).toEqual([]);
+    expect(outboundServices({ tmdbEnabled: false, tmdbKeySource: 'builtIn', ...noSubtitles, appUpdates: false })).toEqual([]);
+    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'none', ...noSubtitles, appUpdates: false })).toEqual([]);
+    expect(outboundServices({ tmdbEnabled: true, tmdbKeySource: 'disabled', ...noSubtitles, appUpdates: false })).toEqual([]);
   });
 
   it('is an empty list when nothing is allowed', () => {
@@ -36,12 +40,26 @@ describe('outboundServices', () => {
         tmdbKeySource: 'own',
         onlineSkipTimes: false,
         appUpdates: false,
+        openSubtitles: false,
+        subDl: false,
       }),
     ).toEqual([]);
   });
 });
 
 describe('describeOutbound', () => {
+  it('names the subtitle services this server has a key for (CAR-169)', () => {
+    const settings = { tmdbEnabled: false, tmdbKeySource: 'none', appUpdates: false };
+    expect(outboundServices({ ...settings, openSubtitles: true, subDl: true })).toEqual([
+      'OpenSubtitles',
+      'SubDL',
+    ]);
+    expect(outboundServices({ ...settings, ...noSubtitles })).toEqual([]);
+    expect(outboundServices(settings)).toBeNull();
+    expect(describeOutbound(['OpenSubtitles'])).toBe(
+      'Contacts only OpenSubtitles (subtitle search).',
+    );
+  });
   it('says nothing when unknown', () => {
     expect(describeOutbound(null)).toBeNull();
   });

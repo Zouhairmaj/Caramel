@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { ApiHttpError } from '@/api/client';
 import {
+  accountView,
   defaultSubtitleLanguage,
   downloadFailure,
   downloadsLabel,
   languageName,
+  languagesLabel,
   remainingLabel,
+  toggleLanguage,
 } from './onlineSubtitles';
 
 describe('online subtitles', () => {
@@ -45,5 +48,37 @@ describe('online subtitles', () => {
     expect(remainingLabel(4)).toBe('4 downloads left today');
     expect(remainingLabel(1)).toBe('1 download left today');
     expect(remainingLabel(null)).toBeUndefined();
+  });
+
+  it('says what an OpenSubtitles account gives, and when it stopped working', () => {
+    const account = { available: true, username: null, refused: false, allowedDownloads: null };
+    expect(accountView(account)).toEqual({
+      state: 'none',
+      help: 'Optional. A free account raises the limit from 5 to 10 downloads a day.',
+    });
+    expect(accountView({ ...account, username: 'moviefan', allowedDownloads: 10 })).toEqual({
+      state: 'connected',
+      help: 'moviefan · 10 downloads a day',
+    });
+    // Just after a restart, the service has not said yet.
+    expect(accountView({ ...account, username: 'moviefan' }).help).toBe('moviefan');
+    expect(accountView({ ...account, username: 'moviefan', refused: true })).toEqual({
+      state: 'refused',
+      help: 'Downloads continue without the account, 5 a day.',
+      problem: 'OpenSubtitles no longer accepts the password of moviefan.',
+    });
+  });
+
+  it('keeps one to five languages for the automatic downloads', () => {
+    expect(toggleLanguage(['en'], 'fr')).toEqual(['en', 'fr']);
+    expect(toggleLanguage(['en', 'fr'], 'en')).toEqual(['fr']);
+    expect(toggleLanguage(['fr'], 'fr')).toEqual(['fr']);
+    const five = ['en', 'fr', 'es', 'de', 'it'];
+    expect(toggleLanguage(five, 'pt')).toEqual(five);
+  });
+
+  it('names the first languages, then counts the others', () => {
+    expect(languagesLabel(['en', 'fr'])).toBe('English, French');
+    expect(languagesLabel(['en', 'fr', 'es', 'de'])).toBe('English, French +2');
   });
 });

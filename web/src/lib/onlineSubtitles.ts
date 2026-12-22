@@ -1,5 +1,5 @@
 import { apiErrorCode, apiErrorMessage } from '@/api/client';
-import type { OnlineSubtitleCandidate } from '@/api/types';
+import type { OnlineSubtitleCandidate, OpenSubtitlesAccount } from '@/api/types';
 
 /** Languages offered by « + Add a language »: the most subtitled ones, as ISO 639-1 codes. */
 export const SUBTITLE_LANGUAGE_CHOICES = [
@@ -83,4 +83,51 @@ export function downloadsLabel(downloads: number | null): string | undefined {
 export function remainingLabel(remaining: number | null | undefined): string | undefined {
   if (remaining == null || remaining < 0) return undefined;
   return `${remaining} ${remaining === 1 ? 'download' : 'downloads'} left today`;
+}
+
+/** What Settings says of the OpenSubtitles account. */
+export interface AccountView {
+  state: 'none' | 'connected' | 'refused';
+  help: string;
+  problem?: string;
+}
+
+export function accountView(account: OpenSubtitlesAccount): AccountView {
+  const { username, refused, allowedDownloads } = account;
+  if (username == null) {
+    return {
+      state: 'none',
+      help: 'Optional. A free account raises the limit from 5 to 10 downloads a day.',
+    };
+  }
+  if (refused) {
+    return {
+      state: 'refused',
+      help: 'Downloads continue without the account, 5 a day.',
+      problem: `OpenSubtitles no longer accepts the password of ${username}.`,
+    };
+  }
+  // The service gives the limit at sign-in: unknown just after a restart.
+  const limit =
+    allowedDownloads == null
+      ? ''
+      : ` · ${allowedDownloads.toLocaleString('en-US')} ${allowedDownloads === 1 ? 'download' : 'downloads'} a day`;
+  return { state: 'connected', help: `${username}${limit}` };
+}
+
+/** Same maximum as the server (`MAX_LANGUAGES`). */
+export const MAX_AUTO_LANGUAGES = 5;
+
+/** Adds or removes a language, keeping one to five of them. */
+export function toggleLanguage(languages: readonly string[], code: string): string[] {
+  if (languages.includes(code)) {
+    return languages.length > 1 ? languages.filter((c) => c !== code) : [...languages];
+  }
+  return languages.length < MAX_AUTO_LANGUAGES ? [...languages, code] : [...languages];
+}
+
+/** `English, French`, then a count: `English, French +2`. */
+export function languagesLabel(languages: readonly string[]): string {
+  const names = languages.slice(0, 2).map(languageName).join(', ');
+  return languages.length > 2 ? `${names} +${languages.length - 2}` : names;
 }

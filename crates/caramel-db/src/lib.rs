@@ -2,6 +2,7 @@
 
 mod artwork;
 pub mod auth;
+mod auto_subtitles;
 mod repo;
 mod search;
 
@@ -15,6 +16,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 pub use artwork::ArtworkBlurHash;
 pub use auth::{hash_password, verify_password};
+pub use auto_subtitles::AutoSubtitleLookup;
 pub use caramel_core::DEFAULT_DB_FILENAME;
 pub use repo::{
     ActivePlayback, MediaPlaybackTarget, SegmentsCacheRow, SeriesEpisodeStat, SeriesTrackPrefs,

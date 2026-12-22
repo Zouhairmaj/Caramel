@@ -104,6 +104,8 @@ pub struct SubtitleCandidate {
     /// Release name the file was timed for.
     pub release: String,
     pub hearing_impaired: bool,
+    /// Translates only what is said in another language than the film's (OpenSubtitles says).
+    pub foreign_parts_only: bool,
     /// How many times it was downloaded, when the service says.
     pub downloads: Option<u64>,
     /// The service matched the file's hash: timed for this exact file.
@@ -274,6 +276,8 @@ struct OsAttributes {
     release: Option<String>,
     #[serde(default)]
     hearing_impaired: bool,
+    #[serde(default)]
+    foreign_parts_only: bool,
     #[serde(default)]
     download_count: Option<u64>,
     #[serde(default)]
@@ -504,6 +508,7 @@ impl OpenSubtitlesClient {
                     language: attributes.language?.to_ascii_lowercase(),
                     release: attributes.release.or(file.file_name).unwrap_or_default(),
                     hearing_impaired: attributes.hearing_impaired,
+                    foreign_parts_only: attributes.foreign_parts_only,
                     downloads: attributes.download_count,
                     hash_match: attributes.moviehash_match,
                 })
@@ -699,6 +704,7 @@ impl SubDlClient {
                     language: subdl_language(&subtitle.language?),
                     release: subtitle.release_name.unwrap_or_default(),
                     hearing_impaired: subtitle.hi,
+                    foreign_parts_only: false,
                     downloads: None,
                     hash_match: false,
                 })

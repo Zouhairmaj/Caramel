@@ -1918,6 +1918,8 @@ const TABLES_WITHOUT_CHANGE_COUNTER: &[&str] = &[
     // BlurHashes (CAR-343): kept in memory by the server and read when each Jellyfin item
     // is built, never part of a cached list.
     "artwork_blurhashes",
+    // Read by the automatic subtitle downloads only (CAR-169).
+    "auto_subtitle_lookups",
     "catalog_state",
     "_sqlx_migrations",
 ];

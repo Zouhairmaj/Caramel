@@ -38,6 +38,8 @@ export const queryKeys = {
   updateSettings: ['settings', 'updates'] as const,
   hardware: ['settings', 'hardware'] as const,
   listCache: ['settings', 'list-cache'] as const,
+  openSubtitlesAccount: ['settings', 'opensubtitles-account'] as const,
+  autoSubtitles: ['settings', 'auto-subtitles'] as const,
   network: ['settings', 'network'] as const,
   users: ['users'] as const,
   streams: ['streams'] as const,
@@ -401,6 +403,49 @@ export function useClearListCache() {
     mutationFn: () => caramelApi.clearListCache(),
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.listCache, data);
+    },
+  });
+}
+
+/** The owner's OpenSubtitles account (CAR-169), admins only. */
+export function useOpenSubtitlesAccount(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.openSubtitlesAccount,
+    queryFn: () => caramelApi.getOpenSubtitlesAccount(),
+    enabled,
+  });
+}
+
+/** Connects the account, or removes it with `null`. */
+export function useSaveOpenSubtitlesAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (account: { username: string; password: string } | null) =>
+      account
+        ? caramelApi.connectOpenSubtitles(account.username, account.password)
+        : caramelApi.removeOpenSubtitlesAccount(),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.openSubtitlesAccount, data);
+    },
+  });
+}
+
+/** Subtitles added on their own to new titles (CAR-169), admins only. */
+export function useAutoSubtitles(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.autoSubtitles,
+    queryFn: () => caramelApi.getAutoSubtitles(),
+    enabled,
+  });
+}
+
+export function useSetAutoSubtitles() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ enabled, languages }: { enabled: boolean; languages: string[] }) =>
+      caramelApi.setAutoSubtitles(enabled, languages),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.autoSubtitles, data);
     },
   });
 }

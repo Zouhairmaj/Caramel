@@ -245,6 +245,8 @@ async fn bootstrap_server(
         db.clone(),
         state.artwork_dir(),
     );
+    // Subtitles found online for new files, when the owner turned that on (CAR-169).
+    caramel_server::auto_subtitles::spawn(state.clone());
     let server_id = caramel_server::jellyfin::server_id(&state);
     let app = build_router(state);
 

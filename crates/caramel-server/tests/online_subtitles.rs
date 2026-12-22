@@ -6,12 +6,14 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use caramel_core::{LibraryKind, MediaFile, MediaItem, MediaKind, MediaTrack, TrackKind, UserRole};
 use caramel_db::Database;
+use caramel_server::auto_subtitles::{AutoSubtitles, PassReport};
 use caramel_server::routes::online_subtitles::OnlineSubtitleServices;
 use caramel_server::{AppState, build_router};
 use chrono::Utc;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -72,6 +74,10 @@ const ASS: &str = "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer,
 /// What the fake OpenSubtitles saw: sign-ins, and the `Authorization` of each download.
 #[derive(Clone, Default)]
 struct Seen {
+    /// Searches asked to OpenSubtitles.
+    searches: Arc<AtomicUsize>,
+    /// The file its search offers, 22 when 0.
+    offer: Arc<AtomicU64>,
     logins: Arc<Mutex<Vec<String>>>,
     downloads: Arc<Mutex<Vec<Option<String>>>>,
 }
@@ -88,15 +94,27 @@ async fn fake_services(seen: Seen) -> String {
     let files = format!("{base}/file");
     // Two downloads that get the same refusal at the same time (file 56).
     let together = Arc::new(tokio::sync::Barrier::new(2));
+    let Seen {
+        searches, offer, ..
+    } = seen.clone();
     let router = Router::new()
         .route(
             "/os/subtitles",
-            get(|Query(q): Query<HashMap<String, String>>| async move {
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                searches.fetch_add(1, Ordering::SeqCst);
                 // The hash of the 128 KiB test video, and its TMDB id.
                 assert_eq!(q.get("tmdb_id").map(String::as_str), Some("27205"));
                 assert_eq!(q.get("languages").map(String::as_str), Some("fr"));
                 assert_eq!(q.get("moviehash").map(String::len), Some(16));
-                Json(json!({"data": [{"attributes": {"language": "fr", "release": "Inception.2010.BluRay", "download_count": 9, "moviehash_match": true, "files": [{"file_id": 22, "file_name": "Inception.fr.srt"}]}}]}))
+                let file = match offer.load(Ordering::SeqCst) {
+                    0 => 22,
+                    id => id,
+                };
+                Json(json!({"data": [
+                    // Only the foreign-language parts: listed for a person, never picked alone.
+                    {"attributes": {"language": "fr", "release": "Inception.2010.FORCED", "download_count": 99, "moviehash_match": true, "foreign_parts_only": true, "files": [{"file_id": 77, "file_name": "Inception.forced.srt"}]}},
+                    {"attributes": {"language": "fr", "release": "Inception.2010.BluRay", "download_count": 9, "moviehash_match": true, "files": [{"file_id": file, "file_name": "Inception.fr.srt"}]}}
+                ]}))
             }),
         )
         .route(
@@ -167,6 +185,7 @@ async fn fake_services(seen: Seen) -> String {
 
 /// A server with one film in `root`, both fake services, an admin and a member.
 struct Fixture {
+    state: AppState,
     app: Router,
     movie: Uuid,
     admin: String,
@@ -248,7 +267,7 @@ async fn fixture(root: &Path, data_dir: &Path, seen: Seen) -> Fixture {
     };
     let mut state = AppState::for_tests(db).with_online_subtitles(services);
     state.data_dir = data_dir.to_owned();
-    let app = build_router(state);
+    let app = build_router(state.clone());
     let login = |user: &'static str, password: &'static str| {
         let app = app.clone();
         async move {
@@ -267,6 +286,7 @@ async fn fixture(root: &Path, data_dir: &Path, seen: Seen) -> Fixture {
     let admin = login("owner", "admin-password-1").await;
     let member = login("friend", "member-password-1").await;
     Fixture {
+        state,
         app,
         movie: movie.id,
         admin,
@@ -284,6 +304,7 @@ async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
         movie,
         admin,
         member,
+        ..
     } = fixture(root, data.path(), Seen::default()).await;
     let search = format!("/api/v1/media/{}/online-subtitles?languages=fr", movie);
 
@@ -299,11 +320,12 @@ async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
     );
     assert_eq!(found["errors"], json!([]));
     let candidates = found["candidates"].as_array().unwrap();
-    assert_eq!(candidates.len(), 2);
-    assert_eq!(candidates[0]["provider"], "opensubtitles");
-    assert_eq!(candidates[0]["hashMatch"], true);
-    assert_eq!(candidates[1]["provider"], "subdl");
-    assert_eq!(candidates[1]["language"], "fr");
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates[0]["foreignPartsOnly"], true);
+    assert_eq!(candidates[1]["provider"], "opensubtitles");
+    assert_eq!(candidates[1]["hashMatch"], true);
+    assert_eq!(candidates[2]["provider"], "subdl");
+    assert_eq!(candidates[2]["language"], "fr");
 
     let download = format!("/api/v1/media/{}/online-subtitles", movie);
     let pick = json!({"provider": "opensubtitles", "downloadId": "22", "language": "fr"});
@@ -645,4 +667,213 @@ async fn two_downloads_refused_together_renew_the_sign_in_once() {
         2,
         "one sign-in, then one renewal for both"
     );
+}
+
+const AUTO: &str = "/api/v1/settings/auto-subtitles";
+
+/// Turns the automatic downloads on for French.
+async fn turn_on(f: &Fixture) {
+    let body = json!({"enabled": true, "languages": ["fr"]});
+    let (status, answer) = send(&f.app, Method::PUT, AUTO, Some(&f.admin), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+/// Adds a file of the film to the library, as a scan does, with these subtitle languages
+/// inside it (`(language, forced)`).
+async fn add_file(f: &Fixture, root: &Path, name: &str, inside: &[(&str, bool)]) -> Uuid {
+    let video = root.join(name);
+    std::fs::write(&video, vec![7u8; 128 * 1024]).unwrap();
+    let now = Utc::now();
+    let file = MediaFile {
+        id: Uuid::new_v4(),
+        media_item_id: f.movie,
+        path: video.to_string_lossy().into_owned(),
+        size_bytes: 128 * 1024,
+        container: "mkv".to_owned(),
+        duration_seconds: Some(600.0),
+        bitrate_bps: None,
+        modified_at: now,
+        created_at: now,
+    };
+    f.state.db.upsert_media_file(&file).await.unwrap();
+    let mut tracks = vec![track(file.id, 0, TrackKind::Video, "h264")];
+    for (index, (language, forced)) in (1..).zip(inside) {
+        let mut subtitle = track(file.id, index, TrackKind::Subtitle, "subrip");
+        subtitle.language = Some((*language).to_owned());
+        subtitle.is_forced = *forced;
+        tracks.push(subtitle);
+    }
+    f.state
+        .db
+        .replace_media_tracks(file.id, &tracks)
+        .await
+        .unwrap();
+    file.id
+}
+
+#[tokio::test]
+async fn automatic_subtitles_are_off_until_an_admin_chooses_languages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    let (status, body) = send(&f.app, Method::GET, AUTO, Some(&f.admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"providers": {"openSubtitles": true, "subDl": true}, "enabled": false, "languages": []})
+    );
+
+    add_file(&f, tmp.path(), "New.mkv", &[]).await;
+    let report = AutoSubtitles::default()
+        .run_pass(&f.state, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(report, PassReport::default());
+    assert_eq!(seen.searches.load(Ordering::SeqCst), 0);
+
+    for bad in [
+        json!({"enabled": true, "languages": []}),
+        json!({"enabled": true, "languages": ["french"]}),
+    ] {
+        let (status, _) = send(&f.app, Method::PUT, AUTO, Some(&f.admin), Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    turn_on(&f).await;
+    // Turned off, the languages are kept for the next time.
+    let off = json!({"enabled": false, "languages": ["fr"]});
+    send(&f.app, Method::PUT, AUTO, Some(&f.admin), Some(off)).await;
+    let (_, body) = send(&f.app, Method::GET, AUTO, Some(&f.admin), None).await;
+    assert_eq!(
+        body,
+        json!({"providers": {"openSubtitles": true, "subDl": true}, "enabled": false, "languages": ["fr"]})
+    );
+}
+
+#[tokio::test]
+async fn a_new_file_gets_the_subtitles_it_lacks_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    turn_on(&f).await;
+    let new = add_file(&f, tmp.path(), "New.mkv", &[("eng", false), ("fre", true)]).await;
+    // French is there already, whatever way its language is written.
+    add_file(&f, tmp.path(), "Complete.mkv", &[("fre", false)]).await;
+
+    let mut job = AutoSubtitles::default();
+    let report = job.run_pass(&f.state, Utc::now()).await.unwrap();
+    assert_eq!(
+        report,
+        PassReport {
+            searched: 1,
+            saved: 1
+        }
+    );
+    let saved = tmp.path().join("New.fr.opensubtitles.srt");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), SRT);
+    // The film that was there before the option was turned on is left alone.
+    assert!(!tmp.path().join("Inception.fr.opensubtitles.srt").exists());
+    let tracks = f.state.db.list_media_tracks(new).await.unwrap();
+    let external: Vec<_> = tracks
+        .iter()
+        .filter(|t| t.external_path.is_some())
+        .collect();
+    assert_eq!(external.len(), 1, "{external:?}");
+    assert_eq!(external[0].language.as_deref(), Some("fra"));
+
+    // Deleted by the owner: it does not come back.
+    std::fs::remove_file(&saved).unwrap();
+    f.state
+        .db
+        .replace_external_subtitle_tracks(new, &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        job.run_pass(&f.state, Utc::now()).await.unwrap(),
+        PassReport::default()
+    );
+    assert!(!saved.exists());
+}
+
+#[tokio::test]
+async fn a_spent_daily_quota_stops_the_automatic_downloads_for_a_while() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let mut f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    let services = OnlineSubtitleServices {
+        subdl_key: None,
+        ..(*f.state.online_subtitles).clone()
+    };
+    f.state = f.state.clone().with_online_subtitles(services);
+    turn_on(&f).await;
+    add_file(&f, tmp.path(), "One.mkv", &[]).await;
+    add_file(&f, tmp.path(), "Two.mkv", &[]).await;
+
+    seen.offer.store(99, Ordering::SeqCst);
+    let mut job = AutoSubtitles::default();
+    for _ in 0..2 {
+        assert_eq!(job.run_pass(&f.state, Utc::now()).await.unwrap().saved, 0);
+        // Neither the second film nor the second pass asks a service that said no.
+        assert_eq!(seen.searches.load(Ordering::SeqCst), 1);
+        assert_eq!(seen.downloads.lock().unwrap().len(), 1);
+    }
+
+    // Some hours later, both films are still waiting for theirs.
+    seen.offer.store(22, Ordering::SeqCst);
+    let later = Utc::now() + chrono::Duration::hours(7);
+    let report = job.run_pass(&f.state, later).await.unwrap();
+    assert_eq!(report.saved, 2);
+}
+
+#[tokio::test]
+async fn a_failed_lookup_is_not_repeated_at_every_scan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    turn_on(&f).await;
+    add_file(&f, tmp.path(), "New.mkv", &[]).await;
+    seen.offer.store(77, Ordering::SeqCst);
+    let mut job = AutoSubtitles::default();
+    let once = PassReport {
+        searched: 1,
+        saved: 0,
+    };
+    assert_eq!(job.run_pass(&f.state, Utc::now()).await.unwrap(), once);
+    assert_eq!(
+        job.run_pass(&f.state, Utc::now()).await.unwrap(),
+        PassReport::default()
+    );
+
+    // The next day, it is asked again.
+    let tomorrow = Utc::now() + chrono::Duration::hours(25);
+    assert_eq!(job.run_pass(&f.state, tomorrow).await.unwrap(), once);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_caramel_cannot_write_in_spends_no_download() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    // The system administrator writes everywhere: nothing to check then.
+    if std::fs::write(tmp.path().join("probe"), b"").is_ok() {
+        return;
+    }
+    let (status, answer) = send(
+        &f.app,
+        Method::POST,
+        &format!("/api/v1/media/{}/online-subtitles", f.movie),
+        Some(&f.admin),
+        Some(json!({"provider": "opensubtitles", "downloadId": "22", "language": "fr"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(seen.downloads.lock().unwrap().is_empty());
 }

@@ -652,6 +652,8 @@ pub async fn enrich_library_metadata(db: &Database, library: &Library, data_dir:
 
     // New or rewritten pictures get their blurred preview for the Jellyfin apps (CAR-343).
     crate::blurhash::request_refresh();
+    // New files without subtitles may get some, when the owner turned that on (CAR-169).
+    crate::auto_subtitles::request_run();
 
     if enriched_count > 0
         || skipped_count > 0

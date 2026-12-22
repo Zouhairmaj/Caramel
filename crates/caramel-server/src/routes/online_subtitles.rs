@@ -2,7 +2,8 @@
 //! film or an episode, picks one, and Caramel saves it next to the video, where every player
 //! (web and Jellyfin apps) finds it like any other subtitle file.
 //!
-//! What leaves the server, only when an admin asks: the file's OpenSubtitles hash, its TMDB
+//! What leaves the server, only when an admin asks (or turned on the automatic downloads,
+//! `crate::auto_subtitles`): the file's OpenSubtitles hash, its TMDB
 //! id (plus season and episode numbers) and the wanted languages, and the owner's
 //! OpenSubtitles.com account when one was added. Nothing about the viewer.
 
@@ -34,6 +35,9 @@ use crate::state::AppState;
 const BUILTIN_OPENSUBTITLES_KEY: Option<&str> = option_env!("CARAMEL_OPENSUBTITLES_DEFAULT_KEY");
 /// Caramel's own SubDL key (`CARAMEL_SUBDL_DEFAULT_KEY` at build time).
 const BUILTIN_SUBDL_KEY: Option<&str> = option_env!("CARAMEL_SUBDL_DEFAULT_KEY");
+
+/// Error code of a service's spent daily quota, read by the web app.
+pub(crate) const DOWNLOAD_LIMIT: &str = "download_limit";
 
 /// Most languages one search may ask for.
 const MAX_LANGUAGES: usize = 5;
@@ -132,7 +136,7 @@ fn parse_language(raw: &str) -> Option<String> {
     (letters(main) && region.is_none_or(letters)).then_some(lang)
 }
 
-fn parse_languages(raw: Option<&str>) -> ApiResult<Vec<String>> {
+pub(crate) fn parse_languages(raw: Option<&str>) -> ApiResult<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for part in raw
         .unwrap_or_default()
@@ -153,7 +157,10 @@ fn parse_languages(raw: Option<&str>) -> ApiResult<Vec<String>> {
 
 /// The video a search is for: the file (by its id, or the best file of an item), its item,
 /// and its path checked against its library folder.
-async fn resolve_video(state: &AppState, id: Uuid) -> ApiResult<(MediaFile, MediaItem, PathBuf)> {
+pub(crate) async fn resolve_video(
+    state: &AppState,
+    id: Uuid,
+) -> ApiResult<(MediaFile, MediaItem, PathBuf)> {
     let file = match state.db.get_media_file(id).await? {
         Some(file) => file,
         None => {
@@ -226,26 +233,26 @@ pub struct OnlineSearchParams {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnlineProviders {
-    open_subtitles: bool,
-    sub_dl: bool,
+    pub(crate) open_subtitles: bool,
+    pub(crate) sub_dl: bool,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnlineSearchResponse {
     /// Files matching the video's hash first, then the most downloaded.
-    candidates: Vec<SubtitleCandidate>,
+    pub(crate) candidates: Vec<SubtitleCandidate>,
     /// Which services this server can ask (a build without keys asks none).
     providers: OnlineProviders,
     /// The services that failed; the others still answer.
-    errors: Vec<OnlineSearchError>,
+    pub(crate) errors: Vec<OnlineSearchError>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct OnlineSearchError {
     provider: SubtitleProvider,
     /// What went wrong, in plain words.
-    message: String,
+    pub(crate) message: String,
 }
 
 /// `GET /api/v1/media/{id}/online-subtitles?languages=fr,en` (admins)
@@ -257,7 +264,18 @@ pub async fn search_online_subtitles(
 ) -> ApiResult<Json<OnlineSearchResponse>> {
     let languages = parse_languages(params.languages.as_deref())?;
     let (_, item, path) = resolve_video(&state, id).await?;
-    let target = target_of(&state, &item).await?;
+    let query = query_for(&state, &item, path, languages).await?;
+    Ok(Json(ask_services(&state, &query, |_| true).await?))
+}
+
+/// The search for one video: its ids, its hash and the wanted languages.
+pub(crate) async fn query_for(
+    state: &AppState,
+    item: &MediaItem,
+    path: PathBuf,
+    languages: Vec<String>,
+) -> ApiResult<SubtitleQuery> {
+    let target = target_of(state, item).await?;
     let moviehash = tokio::task::spawn_blocking(move || opensubtitles_hash(&path))
         .await
         .map_err(|err| ApiError::internal(format!("hash task panicked: {err}")))?
@@ -265,15 +283,26 @@ pub async fn search_online_subtitles(
             warn!(error = %err, "could not hash the video for OpenSubtitles");
             None
         });
-    let query = SubtitleQuery {
+    Ok(SubtitleQuery {
         target,
         moviehash,
         languages,
-    };
+    })
+}
 
+/// Asks the services this server has a key for and `allowed` lets through, together.
+pub(crate) async fn ask_services(
+    state: &AppState,
+    query: &SubtitleQuery,
+    allowed: impl Fn(SubtitleProvider) -> bool,
+) -> ApiResult<OnlineSearchResponse> {
     let services = &state.online_subtitles;
-    let opensubtitles = services.opensubtitles()?;
-    let subdl = services.subdl()?;
+    let opensubtitles = services
+        .opensubtitles()?
+        .filter(|_| allowed(SubtitleProvider::OpenSubtitles));
+    let subdl = services
+        .subdl()?
+        .filter(|_| allowed(SubtitleProvider::SubDl));
     let providers = OnlineProviders {
         open_subtitles: opensubtitles.is_some(),
         sub_dl: subdl.is_some(),
@@ -281,13 +310,13 @@ pub async fn search_online_subtitles(
     let (os, sd) = tokio::join!(
         async {
             match &opensubtitles {
-                Some(client) => Some(client.search(&query).await),
+                Some(client) => Some(client.search(query).await),
                 None => None,
             }
         },
         async {
             match &subdl {
-                Some(client) => Some(client.search(&query).await),
+                Some(client) => Some(client.search(query).await),
                 None => None,
             }
         }
@@ -311,22 +340,22 @@ pub async fn search_online_subtitles(
         }
     }
     // Hash matches first (OpenSubtitles only), then the most downloaded; SubDL gives no count.
-    Ok(Json(OnlineSearchResponse {
+    Ok(OnlineSearchResponse {
         candidates: best_candidates(candidates),
         providers,
         errors,
-    }))
+    })
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnlineDownloadBody {
-    provider: SubtitleProvider,
-    download_id: String,
+    pub(crate) provider: SubtitleProvider,
+    pub(crate) download_id: String,
     /// Two-letter code of the candidate's language: it names the saved file.
-    language: String,
+    pub(crate) language: String,
     #[serde(default)]
-    hearing_impaired: bool,
+    pub(crate) hearing_impaired: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -335,7 +364,7 @@ pub struct OnlineDownloadResponse {
     /// The new subtitle track, as the player lists it.
     track_id: Uuid,
     /// Name of the file saved next to the video.
-    file_name: String,
+    pub(crate) file_name: String,
     /// Downloads left today, when the service says.
     remaining: Option<i64>,
 }
@@ -375,6 +404,8 @@ fn saved_path(
         SubtitleProvider::OpenSubtitles => "opensubtitles",
         SubtitleProvider::SubDl => "subdl",
     };
+    // `.hi` in a file name means "hearing impaired": Hindi takes its three-letter code.
+    let language = if language == "hi" { "hin" } else { language };
     let sdh = if hearing_impaired { ".sdh" } else { "" };
     let count = if attempt == 0 {
         String::new()
@@ -455,25 +486,37 @@ pub async fn download_online_subtitle(
     AxumPath(id): AxumPath<Uuid>,
     Json(body): Json<OnlineDownloadBody>,
 ) -> ApiResult<Json<OnlineDownloadResponse>> {
-    let language = parse_language(&body.language)
-        .ok_or_else(|| ApiError::bad_request("language is a two-letter code such as fr"))?;
     let (file, _, video) = resolve_video(&state, id).await?;
+    Ok(Json(save_subtitle(&state, &file, &video, &body).await?))
+}
+
+/// Downloads `pick`, saves it next to `video` and lists it among the subtitles of `file`.
+pub(crate) async fn save_subtitle(
+    state: &AppState,
+    file: &MediaFile,
+    video: &Path,
+    pick: &OnlineDownloadBody,
+) -> ApiResult<OnlineDownloadResponse> {
+    let language = parse_language(&pick.language)
+        .ok_or_else(|| ApiError::bad_request("language is a two-letter code such as fr"))?;
+    // Before asking the service, which counts every download.
+    check_folder_is_writable(video).await?;
     let services = &state.online_subtitles;
-    let downloaded = match body.provider {
+    let downloaded = match pick.provider {
         SubtitleProvider::OpenSubtitles => {
             let client = services
                 .opensubtitles()?
                 .ok_or_else(|| provider_failed("OpenSubtitles is not set up"))?;
             services
                 .account
-                .download(&state.data_dir, &client, &body.download_id)
+                .download(&state.data_dir, &client, &pick.download_id)
                 .await
         }
         SubtitleProvider::SubDl => {
             let client = services
                 .subdl()?
                 .ok_or_else(|| provider_failed("SubDL is not set up"))?;
-            client.download(&body.download_id).await
+            client.download(&pick.download_id).await
         }
     }
     .map_err(|err| match err {
@@ -481,7 +524,7 @@ pub async fn download_online_subtitle(
         // The service's daily quota: the web app says so and offers the other service.
         CaramelError::LimitReached(msg) => ApiError {
             status: axum::http::StatusCode::TOO_MANY_REQUESTS,
-            code: "download_limit",
+            code: DOWNLOAD_LIMIT,
             message: msg,
         },
         // Not 503: the web app reads 502-504 as "Caramel itself is down".
@@ -496,10 +539,10 @@ pub async fn download_online_subtitle(
     let names = (0..MAX_NAME_ATTEMPTS)
         .map(|attempt| {
             saved_path(
-                &video,
+                video,
                 &language,
-                body.hearing_impaired,
-                body.provider,
+                pick.hearing_impaired,
+                pick.provider,
                 ext,
                 attempt,
             )
@@ -513,12 +556,8 @@ pub async fn download_online_subtitle(
         .map_err(|err| {
             if err.kind() == std::io::ErrorKind::AlreadyExists {
                 ApiError::conflict("too many downloaded subtitles in this language already")
-            } else if err.kind() == std::io::ErrorKind::PermissionDenied
-                || err.kind() == std::io::ErrorKind::ReadOnlyFilesystem
-            {
-                ApiError::conflict("Caramel cannot write in the film's folder")
             } else {
-                ApiError::internal(format!("failed to save the subtitle file: {err}"))
+                write_error(&err)
             }
         })?;
 
@@ -545,14 +584,41 @@ pub async fn download_online_subtitle(
         .find(|t| t.external_path.as_deref() == Some(target_str.as_str()))
         .map(|t| t.id)
         .ok_or_else(|| ApiError::internal("the saved subtitle has no track"))?;
-    Ok(Json(OnlineDownloadResponse {
+    Ok(OnlineDownloadResponse {
         track_id,
         file_name: target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         remaining: downloaded.remaining,
-    }))
+    })
+}
+
+/// Fails when Caramel cannot write next to `video` (a read-only share or volume): only a
+/// real write tells, so an empty file is made and removed.
+pub(crate) async fn check_folder_is_writable(video: &Path) -> ApiResult<()> {
+    let probe = video.with_file_name(format!(".caramel-{}.part", Uuid::new_v4().simple()));
+    tokio::task::spawn_blocking(move || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)?;
+        std::fs::remove_file(&probe)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("write task panicked: {err}")))?
+    .map_err(|err| write_error(&err))
+}
+
+fn write_error(err: &std::io::Error) -> ApiError {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    ) {
+        ApiError::conflict("Caramel cannot write in the film's folder")
+    } else {
+        ApiError::internal(format!("failed to save the subtitle file: {err}"))
+    }
 }
 
 /// A subtitle service that could not give the file (424 Failed Dependency): Caramel itself
@@ -619,6 +685,11 @@ mod tests {
         assert_eq!(
             saved_path(video, "en", true, SubtitleProvider::SubDl, "vtt", 1).unwrap(),
             Path::new("/films/Inception (2010)/Inception.en.sdh.subdl-2.vtt")
+        );
+        // `.hi.` would read as "hearing impaired" at the next scan.
+        assert_eq!(
+            saved_path(video, "hi", false, SubtitleProvider::SubDl, "srt", 0).unwrap(),
+            Path::new("/films/Inception (2010)/Inception.hin.subdl.srt")
         );
     }
 

@@ -605,3 +605,22 @@ export interface OnlineSubtitleSaved {
   /** Downloads left today, when the service says. */
   remaining: number | null;
 }
+
+/** `GET /api/v1/settings/opensubtitles-account` (admins). */
+export interface OpenSubtitlesAccount {
+  /** `false`: this build has no OpenSubtitles key, an account changes nothing. */
+  available: boolean;
+  username: string | null;
+  /** OpenSubtitles refused the saved account: downloads go without it. */
+  refused: boolean;
+  /** Downloads a day, once signed in and when the service says. */
+  allowedDownloads: number | null;
+}
+
+/** `GET /api/v1/settings/auto-subtitles` (admins). */
+export interface AutoSubtitlesSettings {
+  providers: OnlineSubtitleSearch['providers'];
+  enabled: boolean;
+  /** Two-letter codes; empty until first turned on. */
+  languages: string[];
+}
