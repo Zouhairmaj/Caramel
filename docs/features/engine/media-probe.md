@@ -5,7 +5,7 @@ audience: internal
 status: stable
 verified: tests
 since: 0.1.0-beta.1
-tickets: [CAR-104, CAR-379]
+tickets: [CAR-104, CAR-379, CAR-378]
 docs: 
 depends_on: []
 related: [ts-m2ts-files]
@@ -24,7 +24,7 @@ Runs for every file at scan time and whenever a file's details are needed. Its r
 
 ## How it works
 
-Entry points `probe_file` and `probe_reader` return a `ProbeResult` with `ProbedTrack` and `ProbedChapter` (`crates/caramel-probe/src/lib.rs`); EBML in `mkv.rs`, ISO BMFF in `mp4.rs`, MPEG-TS / M2TS packets and program tables in `ts.rs` with the sequence and frame headers of the streams in `es.rs` and the settings of AAC in LATM, the sound of HD channels in DVB-T2, in `latm.rs` (a transport stream has no track header: at most 16 MiB read from the start, 4 MiB from the end), HEVC / Dolby Vision RPU / E-AC-3 JOC bitstream reading in `bitstream.rs`. Checked against ffprobe by `crates/caramel-probe/tests/differential_ffprobe.rs`; fuzz targets in `crates/caramel-probe/fuzz/fuzz_targets/` (`probe_bytes.rs` reaches the TS reader too).
+Entry points `probe_file` and `probe_reader` return a `ProbeResult` with `ProbedTrack` and `ProbedChapter` (`crates/caramel-probe/src/lib.rs`); EBML in `mkv.rs`, ISO BMFF in `mp4.rs`, MPEG-TS / M2TS packets and program tables in `ts.rs` with the sequence and frame headers of the streams in `es.rs` and the settings of AAC in LATM, the sound of HD channels in DVB-T2, in `latm.rs` (a transport stream has no track header: at most 16 MiB read from the start, 4 MiB from the end, and up to three reads of 1 MiB in between when the two ends do not give the length, as for a recording of more than 13 hours), HEVC / Dolby Vision RPU / E-AC-3 JOC bitstream reading in `bitstream.rs`. Checked against ffprobe by `crates/caramel-probe/tests/differential_ffprobe.rs`; fuzz targets in `crates/caramel-probe/fuzz/fuzz_targets/` (`probe_bytes.rs` reaches the TS reader too).
 
 ## Where in the code
 

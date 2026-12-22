@@ -125,6 +125,10 @@ struct Stream {
     next_check: usize,
     /// The headers were found in the kept bytes: nothing more to keep.
     ready: bool,
+    /// Start of a PES header the packet ended in the middle of.
+    cut_header: Vec<u8>,
+    /// Bytes of a PES header still to come in the next packets.
+    header_left: usize,
 }
 
 /// First look for a stream's headers after this many bytes.
@@ -141,12 +145,12 @@ impl Stream {
             return;
         }
         self.next_check = self.next_check.saturating_mul(2);
+        // A sequence header still being received may already give its size, but not yet what
+        // comes last in it: whether the picture is HDR.
+        let video = |codec| es::video_params(codec, es::whole_units(&self.data)).is_some();
         self.ready = codec_of(self.stream_type, &self.descriptors, true).is_some_and(
             |(_, codec)| match codec {
-                "h264" => es::h264_params(&self.data).is_some(),
-                "hevc" => es::hevc_params(&self.data).is_some(),
-                "mpeg2video" => es::mpeg2_params(&self.data).is_some(),
-                "vc1" => es::vc1_params(&self.data).is_some(),
+                "h264" | "hevc" | "mpeg2video" | "vc1" => video(codec),
                 "aac" => es::adts_channels(&self.data).is_some(),
                 "aac_latm" => latm::first_mux(&self.data).is_some(),
                 "ac3" | "eac3" => es::ac3_channels(&self.data).is_some(),
@@ -287,6 +291,12 @@ fn pes_header(payload: &[u8]) -> Option<(Option<u64>, usize)> {
     Some((pts, 9 + header_len))
 }
 
+/// Whether [`pes_header`] could not read this start of a PES packet only because the packet of
+/// the transport stream ends inside it.
+fn pes_header_is_cut(payload: &[u8]) -> bool {
+    payload.len() < 14 && payload.iter().zip(&[0, 0, 1]).all(|(a, b)| a == b)
+}
+
 impl Walk {
     fn packet(&mut self, packet: &[u8]) {
         let Some((unit_start, pid, payload)) = payload_of(packet) else {
@@ -309,16 +319,29 @@ impl Walk {
         };
         let stream = &mut self.streams[index];
         let mut body = payload;
-        if unit_start {
-            let Some((pts, at)) = pes_header(payload) else {
+        let mut joined = std::mem::take(&mut stream.cut_header);
+        if unit_start || !joined.is_empty() {
+            if !unit_start {
+                joined.extend_from_slice(payload);
+                body = &joined;
+            }
+            let Some((pts, at)) = pes_header(body) else {
                 stream.collecting = false;
+                if pes_header_is_cut(body) {
+                    stream.cut_header = body.to_vec();
+                }
                 return;
             };
+            stream.header_left = at.saturating_sub(body.len());
             if let Some(pts) = pts {
                 stream.first_pts.get_or_insert(pts);
             }
-            body = payload.get(at..).unwrap_or_default();
+            body = body.get(at..).unwrap_or_default();
             stream.collecting = !stream.full();
+        } else if stream.header_left > 0 {
+            let skipped = stream.header_left.min(body.len());
+            stream.header_left -= skipped;
+            body = &body[skipped..];
         }
         if stream.collecting {
             let room = stream.keep.saturating_sub(stream.data.len());
@@ -374,6 +397,8 @@ impl Walk {
                 keep,
                 next_check: FIRST_CHECK,
                 ready: false,
+                cut_header: Vec::new(),
+                header_left: 0,
             });
         }
         self.pmt_done = true;
@@ -772,7 +797,10 @@ pub fn read_program<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelR
     })?;
 
     let start_pts = start_of(&walk.streams);
-    let duration_seconds = duration_of(&walk.streams);
+    let duration_seconds = match duration_of(&walk.streams) {
+        Some(seconds) => Some(seconds),
+        None => long_duration(reader, layout, size_bytes, &walk)?,
+    };
     let bluray = walk.bluray;
     let mut tracks = Vec::new();
     let mut more_subtitles = Vec::new();
@@ -866,15 +894,61 @@ fn start_of(streams: &[Stream]) -> Option<u64> {
 
 /// From the earliest first timestamp to the latest last one, over all streams.
 fn duration_of(streams: &[Stream]) -> Option<f64> {
-    let start = start_of(streams)?;
-    let span = streams
+    let span = span_of(streams, start_of(streams)?, 1 << 32)?;
+    (span > 0).then(|| span as f64 / PTS_CLOCK)
+}
+
+/// The longest time from `start` to a stream's last timestamp. `limit` and more is a "last"
+/// timestamp before the start (B-frames, a stream that ended early).
+fn span_of(streams: &[Stream], start: u64, limit: u64) -> Option<u64> {
+    streams
         .iter()
         .filter_map(|s| s.last_pts)
         .map(|last| last.wrapping_sub(start) & PTS_MASK)
-        // A "last" timestamp before the start (B-frames, a stream that ended early).
-        .filter(|span| *span < 1 << 32)
-        .max()?;
-    (span > 0).then(|| span as f64 / PTS_CLOCK)
+        .filter(|span| *span < limit)
+        .max()
+}
+
+/// Longest recording whose length is read: the clock comes back to 0 after 26.5 hours, and
+/// what is less than an hour from that is taken for a time before the start.
+const MAX_SPAN: u64 = (1 << 33) - 3600 * 90_000;
+/// Most bytes read at each place [`long_duration`] looks at.
+const LONG_CHECK_BYTES: u64 = 1024 * 1024;
+
+/// [`duration_of`] for a span of 13 to 25 hours. The end of a recording whose clock went back
+/// looks the same, so the times at a quarter, half and three quarters of the file must move
+/// on without a jump.
+fn long_duration<R: Read + Seek>(
+    reader: &mut R,
+    layout: Layout,
+    size_bytes: u64,
+    walk: &Walk,
+) -> CaramelResult<Option<f64>> {
+    let Some(start) = start_of(&walk.streams) else {
+        return Ok(None);
+    };
+    let Some(span) = span_of(&walk.streams, start, MAX_SPAN) else {
+        return Ok(None);
+    };
+    let since_start = |pts: u64| pts.wrapping_sub(start) & PTS_MASK;
+    let mut before = 0;
+    for quarter in 1..=3 {
+        let from = resync(reader, layout, size_bytes / 4 * quarter)?;
+        let mut found = None;
+        read_packets(reader, layout, from, LONG_CHECK_BYTES, |packet| {
+            if let Some((true, pid, payload)) = payload_of(packet)
+                && walk.by_pid.contains_key(&pid)
+            {
+                found = pes_header(payload).and_then(|(pts, _)| pts);
+            }
+            found.is_none()
+        })?;
+        match found.map(since_start) {
+            Some(at) if at >= before && at - before < span / 2 => before = at,
+            _ => return Ok(None),
+        }
+    }
+    Ok((before <= span && span - before < span / 2).then(|| span as f64 / PTS_CLOCK))
 }
 
 fn fill_video(track: &mut ProbedTrack, stream: &Stream) {
@@ -993,6 +1067,73 @@ mod tests {
         lone.extend_from_slice(&stamp);
         lone.extend_from_slice(&stamp);
         assert_eq!(pes(&lone).unwrap().dts, None);
+    }
+
+    /// A 188-byte packet of `pid` that holds exactly this payload, after stuffing.
+    fn packet_of(pid: u16, unit_start: bool, payload: &[u8]) -> Vec<u8> {
+        let [hi, lo] = pid.to_be_bytes();
+        let stuffing = PACKET - 4 - payload.len();
+        let mut out = vec![0x47, hi | u8::from(unit_start) << 6, lo, 0x30];
+        out.push(u8::try_from(stuffing - 1).unwrap());
+        if stuffing > 1 {
+            out.push(0);
+            out.resize(4 + stuffing, 0xFF);
+        }
+        out.extend_from_slice(payload);
+        assert_eq!(out.len(), PACKET);
+        out
+    }
+
+    /// A walk that has read a program map with one H.264 stream, on PID 256.
+    fn walk_h264() -> Walk {
+        let mut walk = Walk::default();
+        let mut section = vec![2, 0xB0, 18, 0, 1, 0xC1, 0, 0, 0xE1, 0, 0xF0, 0];
+        section.extend([0x1B, 0xE1, 0, 0xF0, 0, 0, 0, 0, 0]);
+        walk.read_pmt(&section);
+        assert_eq!(walk.pids, [256]);
+        walk
+    }
+
+    /// The sequence header of a 1280x720 picture.
+    const SPS: [u8; 26] = [
+        0x67, 0x64, 0x00, 0x1F, 0xAC, 0xD9, 0x40, 0x50, 0x05, 0xBB, 0x01, 0x10, 0x00, 0x00, 0x03,
+        0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xC0, 0xF1, 0x83, 0x19, 0x60,
+    ];
+
+    #[test]
+    fn a_pes_header_split_over_packets_is_read() {
+        let mut pes = vec![0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 8];
+        pes.extend([0x21, 0, 5, 0xBF, 0x21, 0xFF, 0xFF, 0xFF]); // PTS 90000, then stuffing.
+        pes.extend(*b"PICTURE");
+        for cut in 1..pes.len() {
+            let mut walk = walk_h264();
+            walk.packet(&packet_of(256, true, &pes[..cut]));
+            walk.packet(&packet_of(256, false, &pes[cut..]));
+            assert_eq!(walk.streams[0].first_pts, Some(90_000), "cut at {cut}");
+            assert_eq!(walk.streams[0].data, b"PICTURE", "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_sequence_header_is_ready_once_it_is_whole() {
+        let mut walk = walk_h264();
+        let stream = &mut walk.streams[0];
+        // Filler data, then the sequence header without its end.
+        stream.data = [
+            &[0, 0, 1, 0x0C][..],
+            &[0xFF; FIRST_CHECK],
+            &[0, 0, 1],
+            &SPS[..20],
+        ]
+        .concat();
+        assert!(es::h264_params(&stream.data).is_some(), "the size is there");
+        stream.check();
+        assert!(!stream.ready);
+        stream.data.extend_from_slice(&SPS[20..]);
+        stream.data.extend_from_slice(&[0, 0, 1, 0x68]);
+        stream.next_check = 0;
+        stream.check();
+        assert!(stream.ready);
     }
 
     #[test]
@@ -1274,6 +1415,8 @@ mod tests {
             keep: 0,
             next_check: FIRST_CHECK,
             ready: false,
+            cut_header: Vec::new(),
+            header_left: 0,
         }
     }
 

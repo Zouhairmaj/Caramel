@@ -81,8 +81,10 @@ const MAX_SUBTITLE_WINDOW_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_SUBTITLE_BYTES: usize = 64 * 1024 * 1024;
 /// 90 kHz ticks per millisecond.
 const TICKS_PER_MS: u64 = 90;
-/// Timestamps this far past `start_pts` count as before the start (the clock wrapped back).
+/// Timestamps this far past `start_pts` count as before the start (the clock wrapped back), or
+/// an hour past the end of a recording that lasts longer than this.
 const NEGATIVE: u64 = 1 << 32;
+const HOUR_MS: u64 = 3_600_000;
 
 /// How one track's elementary stream is cut into frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +137,8 @@ pub struct TsIndex {
     pub cues: Vec<CueEntry>,
     layout: Layout,
     start_pts: u64,
+    /// See [`NEGATIVE`].
+    before_start: u64,
     streams: Vec<TsTrack>,
     /// The subtitle streams, in the scanner's order.
     pub subtitles: Vec<TsSubtitle>,
@@ -244,6 +248,7 @@ impl TsIndex {
             cues,
             layout: program.layout,
             start_pts,
+            before_start: NEGATIVE.max((duration_ms + HOUR_MS) * TICKS_PER_MS),
             streams,
             subtitles,
             clock_pid,
@@ -298,12 +303,12 @@ impl TsIndex {
     /// Milliseconds from the start of the file of a 90 kHz timestamp; `None` before it.
     fn ms_of(&self, pts: u64) -> Option<u64> {
         let ticks = pts.wrapping_sub(self.start_pts) & PTS_MASK;
-        (ticks < NEGATIVE).then_some(ticks / TICKS_PER_MS)
+        (ticks < self.before_start).then_some(ticks / TICKS_PER_MS)
     }
 
     fn ns_of(&self, pts: u64) -> Option<u64> {
         let ticks = pts.wrapping_sub(self.start_pts) & PTS_MASK;
-        (ticks < NEGATIVE).then(|| ticks * 100_000 / 9)
+        (ticks < self.before_start).then(|| ticks * 100_000 / 9)
     }
 
     fn remember(&self, ms: u64, offset: u64) {
@@ -2045,6 +2050,30 @@ mod tests {
         let index = TsIndex::open(&two_videos(dir.path())).unwrap();
         index.remember(0, 4096);
         assert_eq!(index.anchors.lock().unwrap().get(&0), Some(&0));
+    }
+
+    #[test]
+    fn a_window_past_thirteen_hours_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("day.ts");
+        let status = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
+            .args(["-i", "testsrc2=size=64x64:rate=1/20:duration=50400"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "1"])
+            .args(["-f", "mpegts"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let index = TsIndex::open(&path).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let track = index.tracks[0].track_number;
+        let start_ms = 50_000_000;
+        let frames = index
+            .read_frames(&mut file, start_ms, start_ms + 100_000, &[track])
+            .unwrap();
+        let times: Vec<u64> = frames.iter().map(|f| f.pts_ns / 1_000_000_000).collect();
+        assert_eq!(times, [50_000, 50_020, 50_040, 50_060, 50_080]);
     }
 
     #[test]

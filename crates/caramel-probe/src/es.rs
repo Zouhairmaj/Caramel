@@ -162,6 +162,12 @@ fn annex_b_nals(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+/// The start of a stream up to its last start code: what comes after may still be cut.
+pub(crate) fn whole_units(data: &[u8]) -> &[u8] {
+    let end = data.windows(3).rposition(|w| w == [0, 0, 1]);
+    &data[..end.unwrap_or(0)]
+}
+
 /// Removes the `emulation_prevention_three_byte` of every `00 00 03` (H.264 §7.4.1).
 fn unescape(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
