@@ -233,6 +233,11 @@ impl AutoSubtitles {
         Ok(report)
     }
 
+    fn pause(&mut self, provider: SubtitleProvider, now: DateTime<Utc>) {
+        info!(?provider, "daily limit reached, automatic subtitles wait");
+        self.paused.push((provider, now + LIMIT_PAUSE));
+    }
+
     fn is_paused(&self, provider: SubtitleProvider) -> bool {
         self.paused.iter().any(|(paused, _)| *paused == provider)
     }
@@ -260,10 +265,18 @@ impl AutoSubtitles {
         let query = query_for(state, &item, video.clone(), vec![language.to_owned()]).await?;
         let found = ask_services(state, &query, |provider| !self.is_paused(provider)).await?;
         let picks = picks(found.candidates, language);
-        if picks.is_empty()
-            && let Some(error) = found.errors.into_iter().next()
-        {
-            return Ok(Lookup::Failed(error.message));
+        // A search counts against a quota too, shared by every Caramel server for SubDL.
+        let (limited, failed): (Vec<_>, Vec<_>) =
+            found.errors.into_iter().partition(|error| error.limited);
+        for error in limited {
+            self.pause(error.provider, now);
+        }
+        if picks.is_empty() {
+            return Ok(match failed.into_iter().next() {
+                Some(error) => Lookup::Failed(error.message),
+                None if !self.can_ask(state) => Lookup::LimitReached,
+                None => Lookup::NotFound,
+            });
         }
         let mut limited = false;
         let mut failed = None;
@@ -275,8 +288,7 @@ impl AutoSubtitles {
                     return Ok(Lookup::Saved);
                 }
                 Err(err) if err.code == DOWNLOAD_LIMIT => {
-                    info!(?provider, "daily limit reached, automatic subtitles wait");
-                    self.paused.push((provider, now + LIMIT_PAUSE));
+                    self.pause(provider, now);
                     limited = true;
                 }
                 Err(err) => failed = Some(err.message),

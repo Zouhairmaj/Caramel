@@ -29,7 +29,7 @@ Titles that were there before the option was turned on are left alone. A subtitl
 1. `GET` and `PUT /api/v1/settings/auto-subtitles` (`{enabled, languages}`, admins only) read and save the choice in `<data_dir>/.auto_subtitles`, with the moment it was turned on. Changing the languages keeps that moment; turning it off then on again starts from now.
 2. A background pass runs when a library's enrichment ends, when the setting changes, at start-up, and every 6 hours. It takes the files first seen since that moment, newest first, and leaves out those the enrichment has not been over yet: without a TMDB id a lookup would be wasted. A forced subtitle does not count as having the language. `fre`, `fra` and `fr` are one language, and so are `pt` and `pt-br`.
 3. The best file is one made for this exact video (same hash), then one without descriptions for the hard of hearing, then the most downloaded. Files that translate only the foreign-language parts are never picked. At most one download is tried per service.
-4. When a service says its daily limit is reached, it is left alone for 6 hours; a title that got nothing only because of the limit keeps its turn. Meanwhile the other service is asked alone, and a title it has nothing for is tried again a day or more later, without that lookup counting as one of the four of the next point. With both services at their limit the pass stops.
+4. When a service says its daily limit is reached, for a download or a search, it is left alone for 6 hours; a title that got nothing only because of the limit keeps its turn. Meanwhile the other service is asked alone, and a title it has nothing for is tried again a day or more later, without that lookup counting as one of the four of the next point. With both services at their limit the pass stops.
 5. A lookup that finds nothing or fails is noted in the `auto_subtitle_lookups` table and tried again after 1, 3, then 7 days, then no more: four lookups in all. A file removed from the library meanwhile is skipped. Three failures in one pass (no network, for example) end it.
 6. Nothing is downloaded for a folder Caramel cannot write in: before each download it makes and removes an empty `.caramel-….part` file, which the library watcher ignores. Each lookup waits its turn with the other background work, held while memory is short and slowed down while a film is playing.
 
@@ -61,7 +61,7 @@ Not compared yet.
 
 ## Verified
 
-Automated tests against fake services: off by default, members refused, only new files, a language already there, a forced subtitle ignored, a deleted subtitle that stays away, a spent daily limit, a title not given up while a service is at its limit, a file removed during a pass, a film without its details yet, a failed lookup tried again the next day. The card was checked in a browser with a 256-character username and five long language names from 320 to 1440 px wide. Not tried against the real services or on a device.
+Automated tests against fake services: off by default, members refused, only new files, a language already there, a forced subtitle ignored, a deleted subtitle that stays away, a spent daily limit, a title not given up while a service is at its limit (downloads or searches), a file removed during a pass, a film without its details yet, a failed lookup tried again the next day. The card was checked in a browser with a 256-character username and five long language names from 320 to 1440 px wide. Not tried against the real services or on a device.
 
 ## Links
 

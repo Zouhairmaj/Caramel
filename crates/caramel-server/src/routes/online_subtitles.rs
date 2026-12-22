@@ -258,9 +258,12 @@ pub struct OnlineSearchResponse {
 
 #[derive(Debug, Serialize)]
 pub struct OnlineSearchError {
-    provider: SubtitleProvider,
+    pub(crate) provider: SubtitleProvider,
     /// What went wrong, in plain words.
     pub(crate) message: String,
+    /// The service's quota is spent, for the automatic subtitles.
+    #[serde(skip)]
+    pub(crate) limited: bool,
 }
 
 /// `GET /api/v1/media/{id}/online-subtitles?languages=fr,en` (admins)
@@ -341,6 +344,7 @@ pub(crate) async fn ask_services(
                 warn!(?provider, error = %err, "online subtitle search failed");
                 errors.push(OnlineSearchError {
                     provider,
+                    limited: matches!(err, CaramelError::LimitReached(_)),
                     message: plain_message(err),
                 });
             }
