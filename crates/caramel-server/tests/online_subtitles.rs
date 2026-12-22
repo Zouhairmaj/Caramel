@@ -513,11 +513,15 @@ async fn an_admin_adds_an_opensubtitles_account_and_downloads_use_it() {
         Some("Bearer jwt-2")
     );
 
-    // Removed: the next download is anonymous again.
+    // Removed: the next download is anonymous again. A copy left by a save that was cut
+    // short (Caramel stopped in the middle) goes too.
+    let leftover = data.path().join(".opensubtitles_account.tmp");
+    std::fs::write(&leftover, "{}").unwrap();
     let (status, body) = send(&f.app, Method::DELETE, ACCOUNT, Some(&f.admin), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["username"], Value::Null);
     assert!(!file.exists());
+    assert!(!leftover.exists());
     let (status, _) = send(&f.app, Method::POST, &download, Some(&f.admin), pick("22")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(seen.downloads.lock().unwrap().last().unwrap(), &None);

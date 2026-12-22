@@ -169,23 +169,33 @@ impl AccountSession {
         Ok(())
     }
 
-    /// Whether OpenSubtitles refused the saved account, and the downloads a day it allows
-    /// once signed in.
-    async fn status(&self) -> (bool, Option<i64>) {
+    /// The saved username, whether OpenSubtitles refused the account, and the downloads a day
+    /// it allows once signed in. Read under one lock: never one account's name with
+    /// another's status.
+    async fn status(&self, data_dir: &Path) -> CaramelResult<(Option<String>, bool, Option<i64>)> {
         let signed = self.0.lock().await;
+        let username = load_account(data_dir)
+            .await?
+            .map(|account| account.username);
         let allowed = signed
             .session
             .as_ref()
             .and_then(|(session, _)| session.allowed_downloads);
-        (signed.refused, allowed)
+        Ok((username, signed.refused, allowed))
     }
 
     async fn disconnect(&self, data_dir: &Path) -> CaramelResult<()> {
         let mut signed = self.0.lock().await;
         let path = account_path(data_dir);
-        blocking(move || match std::fs::remove_file(&path) {
-            Err(err) if err.kind() != ErrorKind::NotFound => Err(err.into()),
-            _ => Ok(()),
+        blocking(move || {
+            // The `.tmp` is what a save cut short by a crash leaves behind.
+            for file in [path.with_extension("tmp"), path] {
+                match std::fs::remove_file(&file) {
+                    Err(err) if err.kind() != ErrorKind::NotFound => return Err(err.into()),
+                    _ => {}
+                }
+            }
+            Ok(())
         })
         .await?;
         *signed = Signed::default();
@@ -209,10 +219,7 @@ pub struct AccountResponse {
 
 async fn account_response(state: &AppState) -> ApiResult<Json<AccountResponse>> {
     let services = &state.online_subtitles;
-    let username = load_account(&state.data_dir)
-        .await?
-        .map(|account| account.username);
-    let (refused, allowed_downloads) = services.account.status().await;
+    let (username, refused, allowed_downloads) = services.account.status(&state.data_dir).await?;
     Ok(Json(AccountResponse {
         available: services.opensubtitles_key.is_some(),
         username,

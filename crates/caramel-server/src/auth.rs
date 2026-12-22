@@ -631,7 +631,6 @@ mod secret_file_tests {
         assert_eq!(load_or_create_secret(dir.path()).unwrap(), created);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_failed_write_leaves_no_copy_of_the_secret() {
         let dir = tempfile::tempdir().unwrap();
@@ -643,6 +642,7 @@ mod secret_file_tests {
         assert!(!path.with_extension("tmp").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_leftover_temporary_file_never_lends_its_permissions_to_the_secret() {
         use std::os::unix::fs::PermissionsExt;
