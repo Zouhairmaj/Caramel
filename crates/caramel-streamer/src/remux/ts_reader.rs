@@ -27,12 +27,12 @@
 //! programme change). Subtitle streams are read apart ([`TsIndex::read_subtitle`]).
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Mutex;
 
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use caramel_probe::disc_film::MediaReader;
 use caramel_probe::es::{VideoParams, video_params};
 use caramel_probe::latm::{self, StreamMux};
 use caramel_probe::ts::{self, Layout, PTS_MASK, Program, SubtitlePages};
@@ -151,7 +151,7 @@ pub struct TsIndex {
 /// Whether the file is a transport stream (three sync bytes one packet apart).
 #[must_use]
 pub fn looks_like_ts(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
+    let Ok(mut file) = MediaReader::open(path) else {
         return false;
     };
     let mut head = [0_u8; 3 * 192 + 4];
@@ -164,8 +164,8 @@ pub fn looks_like_ts(path: &Path) -> bool {
 impl TsIndex {
     /// Reads the tables, the stream headers and the last timestamps of `path`.
     pub fn open(path: &Path) -> CaramelResult<Self> {
-        let mut file = File::open(path)?;
-        let file_size = file.metadata()?.len();
+        let mut file = MediaReader::open(path)?;
+        let file_size = file.size()?;
         let program = ts::read_program(&mut file, file_size)?;
         Self::from_program(&program, file_size)
     }
@@ -1725,6 +1725,7 @@ fn read_packets<R: Read + Seek>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::process::Command;
 
     /// 40 s of H.264 at about 3 Mbit/s (key frame every 2 s) and AAC: big enough for the

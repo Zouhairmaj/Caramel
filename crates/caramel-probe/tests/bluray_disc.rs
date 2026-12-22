@@ -81,7 +81,7 @@ fn the_film_of_a_disc_gets_the_languages_of_its_playlist() {
     );
     let clip = bdmv.join("STREAM").join("00055.m2ts");
 
-    assert_eq!(main_title(&bdmv).unwrap().clip_path, clip);
+    assert_eq!(main_title(&bdmv).unwrap().path, clip);
     let probe = probe_file(&clip).unwrap();
     let audio: Vec<_> = probe
         .tracks

@@ -2,7 +2,7 @@
 
 use std::fs::Metadata;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::{HeaderMap, header};
 
@@ -17,7 +17,8 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
         "mp4" | "m4v" => "video/mp4",
         "mov" => "video/quicktime",
         "webm" => "video/webm",
-        "ts" | "m2ts" => "video/mp2t",
+        // A film cut over several stream files is sent as one `.m2ts`.
+        "ts" | "m2ts" | "mpls" => "video/mp2t",
         "srt" => "application/x-subrip",
         "vtt" => "text/vtt",
         _ => "application/octet-stream",
@@ -26,10 +27,12 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
 
 /// Computes a strong ETag (`"<size>-<mtime_nanos>"`) from file metadata.
 pub fn compute_etag(metadata: &Metadata) -> String {
-    let size = metadata.len();
-    let mtime_nanos = metadata
-        .modified()
-        .ok()
+    compute_etag_of(metadata.len(), metadata.modified().ok())
+}
+
+/// [`compute_etag`] from a file's size and date.
+pub fn compute_etag_of(size: u64, modified: Option<SystemTime>) -> String {
+    let mtime_nanos = modified
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);

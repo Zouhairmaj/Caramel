@@ -6,18 +6,20 @@
 
 pub mod bitstream;
 pub mod bluray;
+pub mod disc_film;
 pub mod es;
 pub mod latm;
 pub mod mkv;
 pub mod mp4;
 pub mod ts;
 
-use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use caramel_core::{CaramelError, CaramelResult, HdrFormat, MkvCuePoint, TrackKind, TrackedReader};
 use serde::{Deserialize, Serialize};
+
+use crate::disc_film::MediaReader;
 
 /// Recognized media container based on magic bytes or extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,14 +132,17 @@ pub struct ProbedTrack {
 /// Returns [`CaramelError::Io`] if the file cannot be opened or read, or
 /// [`CaramelError::Validation`] if the container is unsupported or malformed.
 pub fn probe_file(path: &Path) -> CaramelResult<ProbeResult> {
-    let file = File::open(path)?;
-    let size_bytes = file.metadata()?.len();
+    let file = MediaReader::open(path)?;
+    let size_bytes = file.size()?;
+    let disc_languages = match &file {
+        MediaReader::Disc(disc) => Some(disc.languages().clone()),
+        // A Blu-ray stream file has no languages: the disc's playlists hold them (`CAR-179`).
+        MediaReader::File(_) => bluray::disc_folder_of(path).map(|_| bluray::clip_languages(path)),
+    };
     // The parsers ask their position before every element: counted in memory, not by a
     // system call each time (see `TrackedReader`).
     let mut reader = TrackedReader::new(file);
-    // A Blu-ray stream file has no languages: the disc's playlists hold them (`CAR-179`).
-    if bluray::disc_folder_of(path).is_some() {
-        let languages = bluray::clip_languages(path);
+    if let Some(languages) = disc_languages {
         let mut program = ts::read_program(&mut reader, size_bytes)?;
         for item in &mut program.tracks {
             if item.track.language.is_none()

@@ -521,16 +521,16 @@ pub(crate) async fn resolve_or_open_session_with_file(
     let safe_path = resolve_safe_media_path(Path::new(&library.root_path), Path::new(&file.path))
         .map_err(map_hls_error)?;
 
-    let metadata = tokio::fs::metadata(&safe_path).await.map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            ApiError::not_found("media file not found on disk")
-        } else {
-            ApiError::internal(format!("failed to stat media file: {err}"))
-        }
-    })?;
-    let modified_nanos = metadata
-        .modified()
-        .ok()
+    let (size_bytes, modified) = caramel_streamer::media_stat(&safe_path)
+        .await
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                ApiError::not_found("media file not found on disk")
+            } else {
+                ApiError::internal(format!("failed to stat media file: {err}"))
+            }
+        })?;
+    let modified_nanos = modified
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
 
@@ -595,7 +595,7 @@ pub(crate) async fn resolve_or_open_session_with_file(
     let file_id = file.id;
     let cache_key = HlsSessionKey {
         file_id,
-        size_bytes: metadata.len(),
+        size_bytes,
         modified_nanos,
         audio_to_opus: audio_to_opus || night_mode,
         audio_output_codec,
@@ -626,9 +626,7 @@ pub(crate) async fn resolve_or_open_session_with_file(
         video_transcode: video_transcode.then(video_transcode_target),
         ..HlsOptions::default()
     };
-    let modified_secs = metadata
-        .modified()
-        .ok()
+    let modified_secs = modified
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
     let cached_cues = state
@@ -636,7 +634,7 @@ pub(crate) async fn resolve_or_open_session_with_file(
         .get_media_seek_index(
             file.id,
             modified_secs,
-            i64::try_from(metadata.len()).unwrap_or(i64::MAX),
+            i64::try_from(size_bytes).unwrap_or(i64::MAX),
         )
         .await
         .ok()

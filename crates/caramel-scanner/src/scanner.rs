@@ -828,8 +828,18 @@ fn walk_library_files(root: &Path) -> Walk {
             // can be read, what was found under it before is kept.
             let bdmv = entry.path();
             match caramel_probe::bluray::main_title(&bdmv) {
-                Ok(title) => match std::fs::metadata(&title.clip_path) {
-                    Ok(meta) => files.push(discovered(title.clip_path, &meta)),
+                Ok(title) => match std::fs::metadata(&title.path) {
+                    Ok(meta) => {
+                        let mut file = discovered(title.path, &meta);
+                        // A film cut over several stream files: theirs, not the playlist's.
+                        if let Some(film) = title.joined {
+                            file.size_bytes = i64::try_from(film.size()).unwrap_or(i64::MAX);
+                            if let Some(modified) = film.modified() {
+                                file.modified_at = system_time_to_utc_micros(modified);
+                            }
+                        }
+                        files.push(file);
+                    }
                     Err(err) => {
                         gaps.add(Some(&bdmv));
                         errors.push(format!("metadata error for {}: {err}", bdmv.display()));
@@ -839,12 +849,13 @@ fn walk_library_files(root: &Path) -> Walk {
                     playlist,
                     clips,
                     share,
+                    why,
                 }) => {
                     // Playing the longest clip would show a part of the film (`CAR-380`).
                     gaps.add(Some(&bdmv));
                     let msg = format!(
                         "{} not added: its film ({playlist}) is cut over {clips} stream files \
-                         (the longest holds {:.0} %), which Caramel cannot join yet",
+                         (the longest holds {:.0} %), which Caramel cannot join: {why}",
                         bdmv.display(),
                         share * 100.0
                     );

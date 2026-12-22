@@ -13,7 +13,7 @@ use tempfile::TempDir;
 #[path = "../../caramel-probe/tests/support/bluray_disc.rs"]
 mod disc;
 
-use disc::{CLOCK, Stream, write_disc};
+use disc::{CLOCK, Stream, split_film, write_disc};
 
 /// An `.m2ts` with H.264 video and two AC-3 tracks without language tags (PIDs 0x1011,
 /// 0x1100 and 0x1101, as FFmpeg numbers them in Blu-ray mode).
@@ -117,14 +117,16 @@ async fn a_disc_copy_is_one_film_with_the_languages_of_its_playlist() {
 }
 
 #[tokio::test]
-async fn a_film_cut_over_several_stream_files_is_reported_not_added() {
+async fn a_split_film_that_cannot_be_joined_is_reported_not_added() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     let parts = [
         ("00011", 0, CLOCK * 2, &[][..]),
         ("00012", 0, CLOCK * 2, &[]),
     ];
-    write_disc(&root.join("Split (2020)"), &[("00800.mpls", &parts)], &[]);
+    let bdmv = write_disc(&root.join("Split (2020)"), &[("00800.mpls", &parts)], &[]);
+    // Without the clip information, nothing says that the playlist plays the whole clips.
+    fs::remove_file(bdmv.join("CLIPINF").join("00012.clpi")).unwrap();
     for clip in ["00011", "00012"] {
         m2ts(
             &root
@@ -147,6 +149,45 @@ async fn a_film_cut_over_several_stream_files_is_reported_not_added() {
         report.errors
     );
     assert!(db.list_library_files(library.id).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_film_cut_over_several_stream_files_is_one_film() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let bdmv = split_film(&root.join("Split (2020)"));
+    let db = Database::connect_in_memory().await.expect("in-memory db");
+    let library = db
+        .create_library("Movies", LibraryKind::Movies, root.to_str().unwrap())
+        .await
+        .expect("create library");
+    let report = scan_library(&db, &library).await.expect("scan");
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let titles: Vec<_> = db.list_library_media_items(library.id).await.unwrap();
+    assert_eq!(titles.len(), 1);
+    assert_eq!(
+        (titles[0].title.as_str(), titles[0].year),
+        ("Split", Some(2020))
+    );
+    let files = db.list_library_files(library.id).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].path.ends_with("00800.mpls"), "{}", files[0].path);
+    let size = |clip: &str| {
+        let path = bdmv.join("STREAM").join(format!("{clip}.m2ts"));
+        i64::try_from(fs::metadata(path).unwrap().len()).unwrap()
+    };
+    let total = size("00011") + size("00012") + size("00013");
+    assert_eq!(files[0].size_bytes, total);
+
+    // Nothing changed: not probed again. A stream file that changes: probed again.
+    let again = scan_library(&db, &library).await.expect("rescan");
+    assert_eq!((again.skipped_unchanged, again.removed), (1, 0));
+    let changed = bdmv.join("STREAM").join("00012.m2ts");
+    let mut data = fs::read(&changed).unwrap();
+    data.truncate(data.len() - 192);
+    fs::write(&changed, data).unwrap();
+    let after = scan_library(&db, &library).await.expect("scan");
+    assert_eq!((after.skipped_unchanged, after.updated), (0, 1));
 }
 
 #[tokio::test]
