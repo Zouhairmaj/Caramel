@@ -204,6 +204,28 @@ async fn a_film_cut_over_several_stream_files_is_one_film() {
         let now = db.list_library_media_items(library.id).await.unwrap();
         assert_eq!((now.len(), now[0].id), (1, titles[0].id));
     }
+
+    // The parts can be joined but not read (a disk error): the stream file already in the
+    // library stays, with its title, until a scan can replace it.
+    let film = fs::read(&playlist).unwrap();
+    fs::write(&playlist, disc::playlist(&alone)).unwrap();
+    scan_library(&db, &library).await.expect("scan");
+    fs::write(&playlist, film).unwrap();
+    let first = bdmv.join("STREAM").join("00011.m2ts");
+    let data = fs::read(&first).unwrap();
+    for (content, name, errors) in [
+        (vec![0; data.len()], "00011.m2ts", 1),
+        (data, "00800.mpls", 0),
+    ] {
+        fs::write(&first, content).unwrap();
+        let report = scan_library(&db, &library).await.expect("scan");
+        assert_eq!(report.errors.len(), errors, "{:?}", report.errors);
+        let files = db.list_library_files(library.id).await.unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].path.ends_with(name), "{}", files[0].path);
+        let now = db.list_library_media_items(library.id).await.unwrap();
+        assert_eq!((now.len(), now[0].id), (1, titles[0].id));
+    }
 }
 
 #[tokio::test]

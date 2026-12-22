@@ -245,6 +245,15 @@ fn the_end_of_a_film_in_a_second_clip_is_kept() {
         minutes("00003", 1, &SPLIT_STREAMS[..1]),
     );
     assert_eq!(title(&[a, film, b]), (None, None));
+    // Not even when nothing says how long the film's clip is: it has nothing to be joined to.
+    let dir = tempfile::tempdir().unwrap();
+    let bdmv = write_disc(
+        dir.path(),
+        &[("00800.mpls", &[a, film, b])],
+        &[("00001", &packet[..])],
+    );
+    std::fs::remove_file(bdmv.join("CLIPINF").join("00001.clpi")).unwrap();
+    assert_eq!(main_title(&bdmv).unwrap().incomplete, None);
 }
 
 #[test]

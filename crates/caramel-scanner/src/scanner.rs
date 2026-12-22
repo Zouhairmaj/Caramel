@@ -140,7 +140,8 @@ struct ReadyProbe {
 enum ProbeOutcome {
     Ready(Box<ReadyProbe>),
     Unrecognized(PathBuf),
-    Error(String),
+    /// The file, and what went wrong.
+    Error(PathBuf, String),
 }
 
 /// Perform a parallel incremental scan of `library`, persisting new/modified media into `db`
@@ -331,7 +332,7 @@ pub async fn scan_library_with_progress(
                         ProbeOutcome::Unrecognized(_) => {
                             p.unrecognized_files.fetch_add(1, Ordering::Relaxed);
                         }
-                        ProbeOutcome::Error(_) => {
+                        ProbeOutcome::Error(..) => {
                             p.failed_files.fetch_add(1, Ordering::Relaxed);
                         }
                         ProbeOutcome::Ready(_) => {}
@@ -353,7 +354,8 @@ pub async fn scan_library_with_progress(
                         debug!(path = %path.display(), "skipping unrecognized media file");
                         report.unrecognized.push(path);
                     }
-                    ProbeOutcome::Error(msg) => {
+                    ProbeOutcome::Error(path, msg) => {
+                        walk_gaps.add_disc_of(&path);
                         warn!(error = %msg, "failed to probe media file");
                         report.errors.push(msg);
                     }
@@ -395,6 +397,7 @@ pub async fn scan_library_with_progress(
                                 }
                             }
                             Err(err) => {
+                                walk_gaps.add_disc_of(&file.path);
                                 let msg =
                                     format!("failed to persist {}: {err}", file.path.display());
                                 warn!(error = %msg);
@@ -718,6 +721,15 @@ impl WalkGaps {
         }
     }
 
+    /// The film of a disc folder can move from one of its files to another (its longest stream
+    /// file, then its playlist). When the new one could not be added, the old one is kept:
+    /// deleting it would take the title and its watch history with it (`CAR-389`).
+    fn add_disc_of(&mut self, path: &Path) {
+        if let Some(bdmv) = caramel_probe::bluray::disc_folder_of(path) {
+            self.add(Some(bdmv));
+        }
+    }
+
     fn covers(&self, path: &Path) -> bool {
         self.everything || self.paths.iter().any(|gap| path.starts_with(gap))
     }
@@ -1015,10 +1027,10 @@ fn process_candidate(root: &Path, candidate: PendingProbe) -> ProbeOutcome {
             parsed,
             probe,
         })),
-        Err(err) => ProbeOutcome::Error(format!(
-            "probe failed for {}: {err}",
-            candidate.file.path.display()
-        )),
+        Err(err) => {
+            let msg = format!("probe failed for {}: {err}", candidate.file.path.display());
+            ProbeOutcome::Error(candidate.file.path, msg)
+        }
     }
 }
 
