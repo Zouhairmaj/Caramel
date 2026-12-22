@@ -16,7 +16,7 @@ export interface OutboundSettings {
    * the update settings load or when they could not be read.
    */
   appUpdates?: boolean;
-  /** `autoSubtitles.providers`: the subtitle services this server has a key for. */
+  /** `useMissingSubtitles().providers`: the subtitle services this server has a key for. */
   openSubtitles?: boolean;
   subDl?: boolean;
 }

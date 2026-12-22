@@ -618,7 +618,7 @@ export interface OpenSubtitlesAccount {
 }
 
 /** `GET /api/v1/settings/auto-subtitles` (admins). */
-export interface AutoSubtitlesSettings {
+export interface MissingSubtitlesSettings {
   providers: OnlineSubtitleSearch['providers'];
   enabled: boolean;
   /** Two-letter codes; empty until first turned on. */

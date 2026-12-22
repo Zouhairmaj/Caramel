@@ -2,12 +2,12 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, ChevronsUpDown } from 'lucide-react';
 import { apiErrorCode, apiErrorMessage } from '@/api/client';
 import {
-  useAutoSubtitles,
+  useMissingSubtitles,
   useOpenSubtitlesAccount,
   useSaveOpenSubtitlesAccount,
-  useSetAutoSubtitles,
+  useSetMissingSubtitles,
 } from '@/api/queries';
-import type { AutoSubtitlesSettings, OpenSubtitlesAccount } from '@/api/types';
+import type { MissingSubtitlesSettings, OpenSubtitlesAccount } from '@/api/types';
 import { AlertCard } from '@/components/AlertCard';
 import { ToggleSwitch } from '@/components/ToggleSwitch';
 import {
@@ -238,8 +238,8 @@ function LanguagesMenu({
   );
 }
 
-function AutomaticRows({ settings }: { settings: AutoSubtitlesSettings }) {
-  const save = useSetAutoSubtitles();
+function AutomaticRows({ settings }: { settings: MissingSubtitlesSettings }) {
+  const save = useSetMissingSubtitles();
   const { providers, enabled } = settings;
   const languages = settings.languages.length
     ? settings.languages
@@ -299,7 +299,7 @@ function AutomaticRows({ settings }: { settings: AutoSubtitlesSettings }) {
  * a key for either service: nothing here would work.
  */
 export function OnlineSubtitlesCard() {
-  const { data: settings } = useAutoSubtitles();
+  const { data: settings } = useMissingSubtitles();
   const { data: account } = useOpenSubtitlesAccount();
   if (!settings || !(settings.providers.openSubtitles || settings.providers.subDl)) return null;
   return (

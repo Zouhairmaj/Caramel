@@ -13,7 +13,7 @@ use chrono::Utc;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -78,6 +78,10 @@ struct Seen {
     searches: Arc<AtomicUsize>,
     /// The file its search offers, 22 when 0.
     offer: Arc<AtomicU64>,
+    /// SubDL has nothing for the film.
+    subdl_empty: Arc<AtomicBool>,
+    /// A file the next search takes out of the library, as a scan running meanwhile does.
+    remove_file: Arc<Mutex<Option<(Database, String)>>>,
     logins: Arc<Mutex<Vec<String>>>,
     downloads: Arc<Mutex<Vec<Option<String>>>>,
 }
@@ -95,13 +99,21 @@ async fn fake_services(seen: Seen) -> String {
     // Two downloads that get the same refusal at the same time (file 56).
     let together = Arc::new(tokio::sync::Barrier::new(2));
     let Seen {
-        searches, offer, ..
+        searches,
+        offer,
+        subdl_empty,
+        remove_file,
+        ..
     } = seen.clone();
     let router = Router::new()
         .route(
             "/os/subtitles",
             get(move |Query(q): Query<HashMap<String, String>>| async move {
                 searches.fetch_add(1, Ordering::SeqCst);
+                let removed = remove_file.lock().unwrap().take();
+                if let Some((db, path)) = removed {
+                    assert!(db.delete_media_file_by_path(&path).await.unwrap());
+                }
                 // The hash of the 128 KiB test video, and its TMDB id.
                 assert_eq!(q.get("tmdb_id").map(String::as_str), Some("27205"));
                 assert_eq!(q.get("languages").map(String::as_str), Some("fr"));
@@ -177,7 +189,12 @@ async fn fake_services(seen: Seen) -> String {
         .route("/file/44.srt", get(|| async { StatusCode::UNAUTHORIZED }))
         .route(
             "/sd/subtitles",
-            get(|| async { Json(json!({"status": true, "subtitles": [{"release_name": "Inception.2010.WEB", "language": "FR", "url": "/subtitle/1-2.zip"}]})) }),
+            get(move || async move {
+                if subdl_empty.load(Ordering::SeqCst) {
+                    return Json(json!({"status": true, "subtitles": []}));
+                }
+                Json(json!({"status": true, "subtitles": [{"release_name": "Inception.2010.WEB", "language": "FR", "url": "/subtitle/1-2.zip"}]}))
+            }),
         );
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     base
@@ -825,6 +842,76 @@ async fn a_spent_daily_quota_stops_the_automatic_downloads_for_a_while() {
     let later = Utc::now() + chrono::Duration::hours(7);
     let report = job.run_pass(&f.state, later).await.unwrap();
     assert_eq!(report.saved, 2);
+}
+
+#[tokio::test]
+async fn a_title_only_one_service_was_asked_for_is_not_given_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    turn_on(&f).await;
+    add_file(&f, tmp.path(), "One.mkv", &[]).await;
+    add_file(&f, tmp.path(), "Two.mkv", &[]).await;
+    // OpenSubtitles is at its limit every time, and SubDL has neither film.
+    seen.offer.store(99, Ordering::SeqCst);
+    seen.subdl_empty.store(true, Ordering::SeqCst);
+    let mut job = AutoSubtitles::default();
+    let start = Utc::now();
+    for day in [0, 2, 6, 14, 30] {
+        let now = start + chrono::Duration::days(day);
+        assert_eq!(job.run_pass(&f.state, now).await.unwrap().saved, 0);
+    }
+    // SubDL is not asked again at every pass for the film it does not have.
+    let soon = start + chrono::Duration::days(30);
+    assert!(job.run_pass(&f.state, soon).await.unwrap().searched <= 1);
+
+    seen.offer.store(22, Ordering::SeqCst);
+    let later = start + chrono::Duration::days(60);
+    assert_eq!(job.run_pass(&f.state, later).await.unwrap().saved, 2);
+}
+
+#[tokio::test]
+async fn a_file_removed_during_a_pass_does_not_stop_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    turn_on(&f).await;
+    add_file(&f, tmp.path(), "Older.mkv", &[]).await;
+    add_file(&f, tmp.path(), "Newer.mkv", &[]).await;
+    let gone = tmp.path().join("Newer.mkv").to_string_lossy().into_owned();
+    *seen.remove_file.lock().unwrap() = Some((f.state.db.clone(), gone));
+    let report = AutoSubtitles::default()
+        .run_pass(&f.state, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(report.saved, 1);
+    assert!(tmp.path().join("Older.fr.opensubtitles.srt").exists());
+}
+
+#[tokio::test]
+async fn a_film_waits_for_its_details_before_a_lookup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    turn_on(&f).await;
+    add_file(&f, tmp.path(), "New.mkv", &[]).await;
+    let known = f.state.db.get_media_item(f.movie).await.unwrap().unwrap();
+    let unknown = MediaItem {
+        tmdb_id: None,
+        ..known.clone()
+    };
+    f.state.db.upsert_media_item(&unknown).await.unwrap();
+    let mut job = AutoSubtitles::default();
+    let report = job.run_pass(&f.state, Utc::now()).await.unwrap();
+    assert_eq!(report, PassReport::default());
+
+    // Matched a moment later: looked for at once, not a day later.
+    f.state.db.upsert_media_item(&known).await.unwrap();
+    let report = job.run_pass(&f.state, Utc::now()).await.unwrap();
+    assert_eq!(report.saved, 1);
 }
 
 #[tokio::test]

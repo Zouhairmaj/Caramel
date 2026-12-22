@@ -500,6 +500,13 @@ fn has_existing_metadata(item: &MediaItem, tmdb_configured: bool) -> bool {
     }
 }
 
+/// Whether the enrichment has been over `item`: it has its details, or nothing was found
+/// for it lately.
+pub(crate) fn was_enriched(item: &MediaItem, data_dir: &Path) -> bool {
+    has_existing_metadata(item, is_tmdb_configured(data_dir))
+        || is_negatively_cached(item.id, NegativeCacheKind::Metadata)
+}
+
 /// Run `caramel-metadata` enrichment over all movies and series in `library`.
 ///
 /// Local `.nfo` and sidecar artwork always take priority over TMDB; artwork is cached as WebP

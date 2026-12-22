@@ -24,7 +24,7 @@ import { useRouterState, useSearch } from '@tanstack/react-router';
 import {
   playbackPreferences,
   useAddLibrary,
-  useAutoSubtitles,
+  useMissingSubtitles,
   useLibraries,
   useMediaList,
   useMetadataSettings,
@@ -101,7 +101,7 @@ export function SettingsPage() {
   const setMetadataLanguage = useSetMetadataLanguage();
   // « Receive Beta Updates » (CAR-209): only the Mac/Windows app updates itself.
   const { data: updateSettings } = useUpdateSettings(isAdmin);
-  const { data: onlineSubtitles } = useAutoSubtitles(isAdmin);
+  const { data: onlineSubtitles } = useMissingSubtitles(isAdmin);
   const setReceiveBetaUpdates = useSetReceiveBetaUpdates();
 
   const search = useSearch({ strict: false }) as { tab?: 'account'; code?: string };

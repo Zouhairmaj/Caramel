@@ -39,7 +39,7 @@ export const queryKeys = {
   hardware: ['settings', 'hardware'] as const,
   listCache: ['settings', 'list-cache'] as const,
   openSubtitlesAccount: ['settings', 'opensubtitles-account'] as const,
-  autoSubtitles: ['settings', 'auto-subtitles'] as const,
+  missingSubtitles: ['settings', 'auto-subtitles'] as const,
   network: ['settings', 'network'] as const,
   users: ['users'] as const,
   streams: ['streams'] as const,
@@ -431,21 +431,21 @@ export function useSaveOpenSubtitlesAccount() {
 }
 
 /** Subtitles added on their own to new titles (CAR-169), admins only. */
-export function useAutoSubtitles(enabled = true) {
+export function useMissingSubtitles(enabled = true) {
   return useQuery({
-    queryKey: queryKeys.autoSubtitles,
-    queryFn: () => caramelApi.getAutoSubtitles(),
+    queryKey: queryKeys.missingSubtitles,
+    queryFn: () => caramelApi.getMissingSubtitles(),
     enabled,
   });
 }
 
-export function useSetAutoSubtitles() {
+export function useSetMissingSubtitles() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ enabled, languages }: { enabled: boolean; languages: string[] }) =>
-      caramelApi.setAutoSubtitles(enabled, languages),
+      caramelApi.setMissingSubtitles(enabled, languages),
     onSuccess: (data) => {
-      queryClient.setQueryData(queryKeys.autoSubtitles, data);
+      queryClient.setQueryData(queryKeys.missingSubtitles, data);
     },
   });
 }

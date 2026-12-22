@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-use caramel_core::{CaramelError, CaramelResult, TrackKind, load_guard};
+use caramel_core::{CaramelError, CaramelResult, MediaKind, TrackKind, load_guard};
 use caramel_db::AutoSubtitleLookup;
 use caramel_metadata::{SubtitleCandidate, SubtitleProvider};
 use caramel_scanner::sidecar::language_of_tag;
@@ -23,9 +23,10 @@ use uuid::Uuid;
 
 use crate::auth::{AdminUser, write_secret_file};
 use crate::error::{ApiError, ApiResult};
+use crate::metadata::was_enriched;
 use crate::routes::online_subtitles::{
-    DOWNLOAD_LIMIT, OnlineDownloadBody, OnlineProviders, ask_services, check_folder_is_writable,
-    parse_languages, query_for, resolve_video, save_subtitle,
+    DOWNLOAD_LIMIT, OnlineDownloadBody, OnlineProviders, ask_services, parse_languages, query_for,
+    resolve_video, save_subtitle, series_of,
 };
 use crate::state::AppState;
 
@@ -185,7 +186,12 @@ impl AutoSubtitles {
             if settings.since.is_none() || !self.can_ask(state) {
                 break;
             }
-            for language in missing_languages(state, file_id, &settings.languages, now).await? {
+            let missing = missing_languages(state, file_id, &settings.languages, now).await?;
+            // The end of the enrichment asks for another pass.
+            if missing.is_empty() || !has_its_details(state, file_id).await? {
+                continue;
+            }
+            for language in missing {
                 if !self.can_ask(state) {
                     break;
                 }
@@ -204,14 +210,20 @@ impl AutoSubtitles {
                     Lookup::NotFound => {}
                     // Asked again once the limit is over.
                     Lookup::LimitReached => continue,
+                    // Removed from the library meanwhile.
+                    Lookup::Failed(_) if state.db.get_media_file(file_id).await?.is_none() => {
+                        break;
+                    }
                     Lookup::Failed(message) => {
                         warn!(file = %file_id, language, error = %message, "automatic subtitles");
                         failures += 1;
                     }
                 }
+                // A service at its daily limit was not asked: the title is not given up.
+                let counted = saved || !self.is_waiting(state);
                 state
                     .db
-                    .note_auto_subtitle_lookup(file_id, &language, now, saved)
+                    .note_auto_subtitle_lookup(file_id, &language, now, saved, counted)
                     .await?;
                 if failures >= MAX_FAILURES {
                     return Ok(report);
@@ -227,9 +239,12 @@ impl AutoSubtitles {
 
     /// Whether a service with a key is still under its daily limit.
     fn can_ask(&self, state: &AppState) -> bool {
-        let services = &state.online_subtitles;
-        (services.opensubtitles_key.is_some() && !self.is_paused(SubtitleProvider::OpenSubtitles))
-            || (services.subdl_key.is_some() && !self.is_paused(SubtitleProvider::SubDl))
+        services_with_a_key(state).any(|provider| !self.is_paused(provider))
+    }
+
+    /// Whether a service with a key has reached its daily limit.
+    fn is_waiting(&self, state: &AppState) -> bool {
+        services_with_a_key(state).any(|provider| self.is_paused(provider))
     }
 
     /// Searches one language for one file, then saves the best subtitle: at most one try
@@ -242,7 +257,6 @@ impl AutoSubtitles {
         now: DateTime<Utc>,
     ) -> ApiResult<Lookup> {
         let (file, item, video) = resolve_video(state, file_id).await?;
-        check_folder_is_writable(&video).await?;
         let query = query_for(state, &item, video.clone(), vec![language.to_owned()]).await?;
         let found = ask_services(state, &query, |provider| !self.is_paused(provider)).await?;
         let picks = picks(found.candidates, language);
@@ -274,6 +288,36 @@ impl AutoSubtitles {
             None => Lookup::NotFound,
         })
     }
+}
+
+fn services_with_a_key(state: &AppState) -> impl Iterator<Item = SubtitleProvider> {
+    let services = &state.online_subtitles;
+    let opensubtitles = services.opensubtitles_key.is_some();
+    let subdl = services.subdl_key.is_some();
+    [
+        opensubtitles.then_some(SubtitleProvider::OpenSubtitles),
+        subdl.then_some(SubtitleProvider::SubDl),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// Whether the enrichment has been over the film or series of `file_id`: before, its TMDB id
+/// is missing and a lookup would be wasted. `false` for a file no longer in the library.
+async fn has_its_details(state: &AppState, file_id: Uuid) -> CaramelResult<bool> {
+    let Some(file) = state.db.get_media_file(file_id).await? else {
+        return Ok(false);
+    };
+    let Some(item) = state.db.get_media_item(file.media_item_id).await? else {
+        return Ok(false);
+    };
+    let top = if item.kind == MediaKind::Episode {
+        series_of(state, &item).await?
+    } else {
+        Some(item)
+    };
+    // An episode without a series is never enriched: nothing to wait for.
+    Ok(top.is_none_or(|item| was_enriched(&item, &state.data_dir)))
 }
 
 /// The wanted languages `file_id` has no subtitles in, inside the video or next to it, and

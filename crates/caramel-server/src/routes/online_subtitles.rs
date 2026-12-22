@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
-use caramel_core::{CaramelError, MediaFile, MediaItem, MediaKind, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, MediaFile, MediaItem, MediaKind, TrackKind};
 use caramel_metadata::{
     DEFAULT_OPENSUBTITLES_BASE_URL, DEFAULT_SUBDL_BASE_URL, DEFAULT_SUBDL_DOWNLOAD_BASE_URL,
     OpenSubtitlesClient, SubDlClient, SubtitleCandidate, SubtitleProvider, SubtitleQuery,
@@ -189,6 +189,26 @@ pub(crate) async fn resolve_video(
     Ok((file, item, path))
 }
 
+/// The series of an episode.
+pub(crate) async fn series_of(
+    state: &AppState,
+    episode: &MediaItem,
+) -> CaramelResult<Option<MediaItem>> {
+    // Episode → Season → Series (a few libraries attach episodes to the series).
+    let mut parent = episode.parent_id;
+    for _ in 0..2 {
+        let Some(id) = parent else { break };
+        let Some(item) = state.db.get_media_item(id).await? else {
+            break;
+        };
+        if item.kind == MediaKind::Series {
+            return Ok(Some(item));
+        }
+        parent = item.parent_id;
+    }
+    Ok(None)
+}
+
 /// What to look for: the TMDB id of a film, or of its series plus season and episode.
 async fn target_of(state: &AppState, item: &MediaItem) -> ApiResult<SubtitleTarget> {
     match item.kind {
@@ -198,22 +218,9 @@ async fn target_of(state: &AppState, item: &MediaItem) -> ApiResult<SubtitleTarg
                     "this episode has no season or episode number",
                 ));
             };
-            // Episode → Season → Series (a few libraries attach episodes to the series).
-            let mut series_tmdb_id = None;
-            let mut parent = item.parent_id;
-            for _ in 0..2 {
-                let Some(id) = parent else { break };
-                let Some(p) = state.db.get_media_item(id).await? else {
-                    break;
-                };
-                if p.kind == MediaKind::Series {
-                    series_tmdb_id = p.tmdb_id;
-                    break;
-                }
-                parent = p.parent_id;
-            }
+            let series = series_of(state, item).await?;
             Ok(SubtitleTarget::Episode {
-                series_tmdb_id,
+                series_tmdb_id: series.and_then(|series| series.tmdb_id),
                 season,
                 episode,
             })
@@ -595,8 +602,9 @@ pub(crate) async fn save_subtitle(
 }
 
 /// Fails when Caramel cannot write next to `video` (a read-only share or volume): only a
-/// real write tells, so an empty file is made and removed.
-pub(crate) async fn check_folder_is_writable(video: &Path) -> ApiResult<()> {
+/// real write tells, so an empty file is made and removed (the library watcher ignores its
+/// name).
+async fn check_folder_is_writable(video: &Path) -> ApiResult<()> {
     let probe = video.with_file_name(format!(".caramel-{}.part", Uuid::new_v4().simple()));
     tokio::task::spawn_blocking(move || {
         std::fs::OpenOptions::new()

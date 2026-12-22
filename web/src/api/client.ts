@@ -28,7 +28,7 @@ import type {
   UpdateSettings,
   HardwareInfo,
   ListCacheSettings,
-  AutoSubtitlesSettings,
+  MissingSubtitlesSettings,
   OpenSubtitlesAccount,
   NetworkAddresses,
   OnlineSubtitleCandidate,
@@ -991,12 +991,12 @@ export const caramelApi = {
     });
   },
 
-  async getAutoSubtitles(): Promise<AutoSubtitlesSettings> {
-    return await fetchJson<AutoSubtitlesSettings>('/settings/auto-subtitles');
+  async getMissingSubtitles(): Promise<MissingSubtitlesSettings> {
+    return await fetchJson<MissingSubtitlesSettings>('/settings/auto-subtitles');
   },
 
-  async setAutoSubtitles(enabled: boolean, languages: string[]): Promise<AutoSubtitlesSettings> {
-    return await fetchJson<AutoSubtitlesSettings>('/settings/auto-subtitles', {
+  async setMissingSubtitles(enabled: boolean, languages: string[]): Promise<MissingSubtitlesSettings> {
+    return await fetchJson<MissingSubtitlesSettings>('/settings/auto-subtitles', {
       method: 'PUT',
       body: JSON.stringify({ enabled, languages }),
     });

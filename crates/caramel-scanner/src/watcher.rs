@@ -49,7 +49,7 @@ impl LibraryWatcher {
                 let Ok(guard) = roots_cb.read() else {
                     return;
                 };
-                for path in &event.paths {
+                for path in event.paths.iter().filter(|path| !is_own_file(path)) {
                     // One queued notification per library, however many events arrive
                     // before the debouncer takes it: the queue cannot grow with them.
                     if let Some(lib_id) = match_library_id(&guard, path)
@@ -136,6 +136,14 @@ fn is_relevant_event(kind: &EventKind) -> bool {
         kind,
         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any
     )
+}
+
+/// Whether `path` is the empty file Caramel makes for a moment to learn if it can write in a
+/// folder: seeing it as a change would start a scan.
+fn is_own_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".caramel-") && name.ends_with(".part"))
 }
 
 fn match_library_id(roots: &[(Uuid, PathBuf)], path: &Path) -> Option<Uuid> {
@@ -240,6 +248,14 @@ mod dirty_tests {
         dirty.taken(film);
         assert!(dirty.mark(film));
         assert!(!dirty.mark(series));
+    }
+
+    #[test]
+    fn caramel_s_own_write_check_is_not_a_change() {
+        assert!(is_own_file(Path::new("/films/.caramel-0a1b2c.part")));
+        for path in ["/films/.caramel-0a1b2c.mkv", "/films/Film.part", "/films"] {
+            assert!(!is_own_file(Path::new(path)), "{path}");
+        }
     }
 
     #[tokio::test]

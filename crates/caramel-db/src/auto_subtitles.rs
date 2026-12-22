@@ -13,6 +13,7 @@ use crate::repo::{fmt_ts, map_sqlx_err, parse_ts, parse_uuid};
 /// How often one language was looked for, for one file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoSubtitleLookup {
+    /// Those that asked every service.
     pub lookups: u32,
     pub last_lookup_at: DateTime<Utc>,
     /// A subtitle was found and saved: nothing more to look for.
@@ -70,25 +71,29 @@ impl Database {
             .collect()
     }
 
-    /// Notes one more lookup for a file and a language.
+    /// Notes a lookup for a file and a language. One that is not `counted` only delays the
+    /// next. Does nothing for a file no longer in the library.
     pub async fn note_auto_subtitle_lookup(
         &self,
         media_file_id: Uuid,
         language: &str,
         at: DateTime<Utc>,
         saved: bool,
+        counted: bool,
     ) -> CaramelResult<()> {
         sqlx::query(
             "INSERT INTO auto_subtitle_lookups \
-             (media_file_id, language, lookups, last_lookup_at, saved) VALUES (?1, ?2, 1, ?3, ?4) \
+             (media_file_id, language, lookups, last_lookup_at, saved) \
+             SELECT id, ?2, ?5, ?3, ?4 FROM media_files WHERE id = ?1 \
              ON CONFLICT(media_file_id, language) DO UPDATE SET \
-             lookups = lookups + 1, last_lookup_at = excluded.last_lookup_at, \
+             lookups = lookups + excluded.lookups, last_lookup_at = excluded.last_lookup_at, \
              saved = excluded.saved",
         )
         .bind(media_file_id.to_string())
         .bind(language)
         .bind(fmt_ts(at))
         .bind(saved)
+        .bind(i64::from(counted))
         .execute(&self.pool)
         .await
         .map_err(map_sqlx_err)?;
