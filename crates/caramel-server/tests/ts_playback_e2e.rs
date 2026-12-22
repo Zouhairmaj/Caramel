@@ -282,3 +282,89 @@ async fn a_jellyfin_app_is_told_the_sound_that_plays() {
         }
     }
 }
+
+/// A `.sup` file: a white picture of 8x2 pixels at 100, 200, shown from 1 s to 3 s.
+fn sup() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut segment = |at_ms: u32, kind: u8, body: &[u8]| {
+        out.extend(b"PG");
+        out.extend((at_ms * 90).to_be_bytes());
+        out.extend([0; 4]);
+        out.push(kind);
+        out.extend(u16::try_from(body.len()).unwrap().to_be_bytes());
+        out.extend(body);
+    };
+    // 720x576; a new epoch holding object 0, then a composition without any.
+    let composition = |number: u8, state: u8, objects: u8| {
+        [
+            0x02, 0xD0, 0x02, 0x40, 0x10, 0, number, state, 0, 0, objects,
+        ]
+    };
+    let place = [0, 0, 0, 0, 0, 100, 0, 200];
+    let window = [1, 0, 0, 100, 0, 200, 0, 8, 0, 2];
+    segment(
+        1_000,
+        0x16,
+        &[&composition(0, 0x80, 1)[..], &place].concat(),
+    );
+    segment(1_000, 0x17, &window);
+    segment(1_000, 0x14, &[0, 0, 1, 235, 128, 128, 255]);
+    let line = [0, 0x88, 1, 0, 0];
+    let object = [&[0, 0, 0, 0xC0, 0, 0, 14, 0, 8, 0, 2][..], &line, &line].concat();
+    segment(1_000, 0x15, &object);
+    segment(1_000, 0x80, &[]);
+    segment(3_000, 0x16, &composition(1, 0, 0));
+    segment(3_000, 0x17, &window);
+    segment(3_000, 0x80, &[]);
+    out
+}
+
+#[tokio::test]
+async fn the_subtitles_inside_a_recording_are_offered_and_served() {
+    let lib = TempDir::new().unwrap();
+    let data = TempDir::new().unwrap();
+    let source = data.path().join("source.sup");
+    fs::write(&source, sup()).unwrap();
+    let movie = lib.path().join("Night.News.2026.m2ts");
+    #[rustfmt::skip]
+    let made = ffmpeg(&[
+        "-copyts", "-f", "lavfi", "-i", PICTURE,
+        "-fix_sub_duration", "-i", source.to_str().unwrap(),
+        "-map", "0:v", "-map", "1:s", "-map", "1:s",
+        "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", "25",
+        "-c:s:0", "dvbsub", "-c:s:1", "copy",
+        "-metadata:s:s:0", "language=fra", movie.to_str().unwrap(),
+    ]);
+    if !made {
+        return;
+    }
+    let (_lib, _data_dir, app, token) = scanned(lib).await;
+    let (_, body) = send(&app, Method::GET, "/api/v1/media", &token).await;
+    let items: Value = serde_json::from_slice(&body).unwrap();
+    let id = items[0]["id"].as_str().unwrap();
+    let (_, body) = send(&app, Method::GET, &format!("/api/v1/media/{id}"), &token).await;
+    let item: Value = serde_json::from_slice(&body).unwrap();
+    let tracks = item["subtitleTracks"].as_array().unwrap();
+    let formats: Vec<_> = tracks.iter().map(|t| &t["format"]).collect();
+    assert_eq!(formats, ["DVB_SUBTITLE", "PGS"], "{item}");
+    assert_eq!(tracks[0]["languageCode"], "fra");
+
+    for track in tracks {
+        let track = track["id"].as_str().unwrap();
+        let uri = format!("/api/v1/media/{id}/subtitles/{track}/pgs?start_ms=0");
+        let (status, body) = send(&app, Method::GET, &uri, &token).await;
+        assert_eq!(status, StatusCode::OK);
+        let cues: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(cues.as_array().unwrap().len(), 1, "{cues}");
+        let cue = &cues[0];
+        let near = |field: &str, ms: u64| cue[field].as_u64().unwrap().abs_diff(ms) <= 45;
+        assert!(near("startMs", 1_000) && near("endMs", 3_000), "{cue}");
+        assert_eq!((&cue["x"], &cue["y"]), (&json!(100), &json!(200)));
+        assert_eq!(cue["canvasWidth"], 720);
+
+        // A picture is not text.
+        let uri = format!("/api/v1/subtitles/{track}?start_ms=0");
+        let (status, _) = send(&app, Method::GET, &uri, &token).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+}

@@ -24,7 +24,7 @@
 //! (HD channels in DVB-T2) is unpacked into the same access units as AAC in ADTS (`CAR-379`).
 //!
 //! Not handled yet: timestamps that restart in the middle of the file (a recording across a
-//! programme change), subtitles.
+//! programme change). Subtitle streams are read apart ([`TsIndex::read_subtitle`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -35,7 +35,7 @@ use std::sync::Mutex;
 use caramel_core::{CaramelError, CaramelResult, TrackKind};
 use caramel_probe::es::{VideoParams, video_params};
 use caramel_probe::latm::{self, StreamMux};
-use caramel_probe::ts::{self, Layout, PTS_MASK, Program};
+use caramel_probe::ts::{self, Layout, PTS_MASK, Program, SubtitlePages};
 
 use crate::remux::dts;
 use crate::remux::mkv_reader::{CueEntry, MkvCodec, MkvFrame, MkvTrack, charge_window_frame};
@@ -71,6 +71,14 @@ const MAX_ANCHORS: usize = 4096;
 const CHUNK_PACKETS: usize = 1024;
 /// Largest elementary stream unit kept (one picture of a 4K Blu-ray is a few MB).
 const MAX_PES_BYTES: usize = 32 * 1024 * 1024;
+/// How far before a window its subtitle stream is read.
+const SUBTITLE_LEAD_MS: u64 = 15_000;
+/// How far after a window its subtitle stream is read.
+const SUBTITLE_TAIL_MS: u64 = 15_000;
+/// Most bytes of the file read for one window of subtitles: ten minutes at 50 Mbit/s.
+const MAX_SUBTITLE_WINDOW_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Most bytes of a subtitle stream kept for one window (a dense PGS track is a few MB).
+const MAX_SUBTITLE_BYTES: usize = 64 * 1024 * 1024;
 /// 90 kHz ticks per millisecond.
 const TICKS_PER_MS: u64 = 90;
 /// Timestamps this far past `start_pts` count as before the start (the clock wrapped back).
@@ -107,6 +115,16 @@ struct TsTrack {
     latm: Option<StreamMux>,
 }
 
+/// A subtitle stream, read apart from the frames of [`TsIndex::read_frames`].
+#[derive(Debug, Clone)]
+pub struct TsSubtitle {
+    pid: u16,
+    /// The probe's codec name (`pgs`, `dvb_subtitle`, `dvb_teletext`…).
+    pub codec: String,
+    pub language: Option<String>,
+    pub pages: Option<SubtitlePages>,
+}
+
 /// The index of a transport stream: its tracks and a time grid.
 #[derive(Debug)]
 pub struct TsIndex {
@@ -118,6 +136,8 @@ pub struct TsIndex {
     layout: Layout,
     start_pts: u64,
     streams: Vec<TsTrack>,
+    /// The subtitle streams, in the scanner's order.
+    pub subtitles: Vec<TsSubtitle>,
     /// The PID whose timestamps place a byte offset in time (the video, else the first audio).
     clock_pid: u16,
     /// Places already seen: time in ms of the clock PID → offset of the packet.
@@ -158,6 +178,17 @@ impl TsIndex {
 
         let mut tracks = Vec::new();
         let mut streams = Vec::new();
+        let subtitles = program
+            .tracks
+            .iter()
+            .filter(|t| t.track.kind == TrackKind::Subtitle)
+            .map(|t| TsSubtitle {
+                pid: t.pid,
+                codec: t.track.codec.clone(),
+                language: t.track.language.clone(),
+                pages: t.pages,
+            })
+            .collect();
         let (mut first_video, mut first_audio) = (true, true);
         for item in &program.tracks {
             let probed = &item.track;
@@ -214,6 +245,7 @@ impl TsIndex {
             layout: program.layout,
             start_pts,
             streams,
+            subtitles,
             clock_pid,
             anchors: Mutex::new(anchors),
         })
@@ -407,6 +439,74 @@ impl TsIndex {
         Err(CaramelError::Validation(
             "no key frame found before the requested time".into(),
         ))
+    }
+
+    /// The units of a subtitle stream around `[start_ms, end_ms)`, with their times: from
+    /// `SUBTITLE_LEAD_MS` before the window, to know what is on screen when it starts, to
+    /// `SUBTITLE_TAIL_MS` after it, to know when its last line goes.
+    ///
+    /// Every packet of that part of the file is read: a transport stream has no index.
+    pub fn read_subtitle<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        subtitle: &TsSubtitle,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> CaramelResult<Vec<(u64, Vec<u8>)>> {
+        let from = self.place_before(reader, start_ms.saturating_sub(SUBTITLE_LEAD_MS))?;
+        let until = end_ms.saturating_add(SUBTITLE_TAIL_MS);
+        let mut units: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut open: Option<(u64, Vec<u8>)> = None;
+        let mut kept = 0_usize;
+        let mut clock_ms = None;
+        read_packets(
+            reader,
+            self.layout,
+            from,
+            MAX_SUBTITLE_WINDOW_BYTES,
+            |packet| {
+                let Some(p) = ts::packet(packet) else {
+                    return true;
+                };
+                let header = if p.unit_start {
+                    ts::pes(p.payload)
+                } else {
+                    None
+                };
+                if p.pid == self.clock_pid
+                    && let Some(ms) = header
+                        .as_ref()
+                        .and_then(|h| h.dts.or(h.pts))
+                        .and_then(|t| self.ms_of(t))
+                {
+                    clock_ms = Some(ms);
+                    if ms >= until {
+                        return false;
+                    }
+                }
+                if p.pid != subtitle.pid {
+                    return true;
+                }
+                if p.unit_start {
+                    units.extend(open.take());
+                    // Some channels send teletext without timestamps: it shows on arrival.
+                    let ms = match header.as_ref().and_then(|h| h.pts) {
+                        Some(pts) => self.ms_of(pts),
+                        None => clock_ms,
+                    };
+                    if let (Some(header), Some(ms)) = (header, ms) {
+                        let body = p.payload.get(header.payload_start..).unwrap_or_default();
+                        open = Some((ms, body.to_vec()));
+                    }
+                } else if let Some((_, data)) = &mut open {
+                    data.extend_from_slice(p.payload);
+                }
+                kept += p.payload.len();
+                kept <= MAX_SUBTITLE_BYTES
+            },
+        )?;
+        units.extend(open);
+        Ok(units)
     }
 
     /// One attempt of [`Self::read_frames`] from `from`, reading at most `max_bytes`; `None`

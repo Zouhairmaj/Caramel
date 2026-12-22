@@ -1,12 +1,12 @@
 //! Subtitles & embedded font routes for the web player:
-//! - `GET /api/v1/subtitles/{track_id}` — windowed text subtitles (MP4 `tx3g`/`wvtt`, MKV SRT/ASS/WebVTT, sidecar `.srt`/`.vtt`/`.ass`/`.ssa` files)
+//! - `GET /api/v1/subtitles/{track_id}` — windowed text subtitles (MP4 `tx3g`/`wvtt`, MKV SRT/ASS/WebVTT, teletext of TS recordings, sidecar `.srt`/`.vtt`/`.ass`/`.ssa` files)
 //! - `GET /api/v1/media/{id}/fonts` — list MKV embedded fonts (validated with `ttf-parser`)
 //! - `GET /api/v1/media/{id}/fonts/{index}` — serve raw MKV embedded font binary (private, 1 day)
 //! - `GET /api/v1/media/{id}/subtitles/{track_id}.ass` — raw ASS/SSA script for `jassub`/`libass` Wasm
 //!   (an MKV track, or an `.ass`/`.ssa` file next to the film)
 //! - `GET /api/v1/media/{id}/subtitles/{track_id}.sup` — raw Blu-ray PGS `.sup` stream
 //! - `GET /api/v1/media/{id}/subtitles/{track_id}/pgs` — decoded timed RGBA PNG cues for `<canvas>`
-//!   (Blu-ray PGS or DVD VobSub)
+//!   (Blu-ray PGS, DVD VobSub or DVB subtitles)
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -690,7 +690,7 @@ pub async fn pgs_cues(
     }
 
     let (path, ordinal) = resolve_media_subtitle_track(&state, media_id, track_id).await?;
-    // Blu-ray PGS and DVD VobSub tracks both come back as timed bitmaps.
+    // Blu-ray PGS, DVD VobSub and DVB tracks all come back as timed bitmaps.
     let (_, cues) = tokio::task::spawn_blocking(move || {
         read_bitmap_subtitle_cues(&path, ordinal, start_ms, end_ms)
     })
@@ -700,7 +700,7 @@ pub async fn pgs_cues(
     .ok_or_else(|| ApiError {
         status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
         code: "unsupported_subtitle",
-        message: "subtitle track is not Blu-ray PGS or DVD VobSub".into(),
+        message: "subtitle track is not Blu-ray PGS, DVD VobSub or DVB subtitles".into(),
     })?;
 
     Ok(Json(

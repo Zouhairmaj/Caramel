@@ -466,7 +466,7 @@ export function languageDisplayName(code: string | undefined): string | undefine
 
 /** Codec ids that are not a useful title ("mov_text", "subrip"…). */
 const CODEC_LIKE_TITLES =
-  /^(mov_text|tx3g|subrip|srt|ass|ssa|webvtt|hdmv_pgs_subtitle|pgs|vobsub|dvd_subtitle|dvb_subtitle|text)$/i;
+  /^(mov_text|tx3g|subrip|srt|ass|ssa|webvtt|hdmv_pgs_subtitle|pgs|vobsub|dvd_subtitle|dvb_subtitle|dvb_teletext|text)$/i;
 
 /**
  * Label for a subtitle track in the player: language name, then the track's own title when it adds
@@ -503,6 +503,7 @@ const TEXT_SUBTITLE_FORMATS = new Set([
   'SSA',
   'WEBVTT',
   'TEXT',
+  'DVB_TELETEXT',
 ]);
 
 /** True when the web player can show this subtitle track (text, not image). */

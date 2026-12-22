@@ -8,7 +8,7 @@ since: 0.6.0-beta.1
 tickets: [CAR-104, CAR-379]
 docs: https://caramel.video/docs/formats
 depends_on: [media-probe, hls-remux]
-related: [library-folders]
+related: [library-folders, tv-recording-subtitles]
 platforms: [web app, Jellyfin apps, server]
 ---
 
@@ -20,9 +20,9 @@ TV recordings and camcorder clips (`.ts`, `.mts`) and Blu-ray streams (`.m2ts`) 
 
 ## What it does
 
-A scan now reads MPEG transport streams like MKV and MP4 files: the film or episode shows up with its video size and HDR, its audio tracks (AAC, MP2/MP3, Dolby Digital, Dolby Digital Plus, DTS, TrueHD, Blu-ray PCM) with their channels and languages, and its subtitle tracks (Blu-ray PGS, DVB). Apps that play TS files themselves, as Infuse and Kodi do, get the file as is.
+A scan now reads MPEG transport streams like MKV and MP4 files: the film or episode shows up with its video size and HDR, its audio tracks (AAC, MP2/MP3, Dolby Digital, Dolby Digital Plus, DTS, TrueHD, Blu-ray PCM) with their channels and languages, and its subtitle tracks (Blu-ray PGS, DVB, teletext). Apps that play TS files themselves, as Infuse and Kodi do, get the file as is.
 
-Browsers do not read TS, so the web player gets the recording repackaged over HLS, like an MKV: the picture is copied, and the sound is copied too or converted to Opus when the browser cannot play it (Dolby Digital in Chrome, DTS, the MP2 sound of most DVB channels, MP3, and the uncompressed LPCM sound of some Blu-rays). The AAC sound of HD channels in DVB-T2 (LATM) is copied like any AAC. A Blu-ray TrueHD track plays as its Dolby Digital core, so it comes after the tracks played as is when Caramel picks the default sound. An MPEG-2 recording (most DVB TV channels) is converted to H.264 like a DVD rip. The audio menu switches between the recording's languages.
+Browsers do not read TS, so the web player gets the recording repackaged over HLS, like an MKV: the picture is copied, and the sound is copied too or converted to Opus when the browser cannot play it (Dolby Digital in Chrome, DTS, the MP2 sound of most DVB channels, MP3, and the uncompressed LPCM sound of some Blu-rays). The AAC sound of HD channels in DVB-T2 (LATM) is copied like any AAC. A Blu-ray TrueHD track plays as its Dolby Digital core, so it comes after the tracks played as is when Caramel picks the default sound. An MPEG-2 recording (most DVB TV channels) is converted to H.264 like a DVD rip. The audio menu switches between the recording's languages, and the subtitles stored in the recording are shown too: see [Subtitles inside TV recordings and Blu-ray streams](../subtitles/tv-recording-subtitles.md).
 
 Before this, the scan saw these files but could not read them, and left them out.
 
@@ -41,7 +41,7 @@ AAC in LATM is packed with its settings sent only now and then, and its frames d
 - `crates/caramel-probe/src/latm.rs`: AAC in LATM / LOAS (settings and access units).
 - `crates/caramel-streamer/src/remux/ts_reader.rs`: frames for the HLS remux (placing a time in the file, PES reassembly, audio frame splitting).
 - `crates/caramel-streamer/src/remux/hls.rs`: `SourceIndex::Ts`, the TS source of the HLS sessions.
-- `crates/caramel-server/src/playback.rs` (`is_transport_stream`, `is_ts_remux_audio_codec`, `ts_default_audio_track`), `dto.rs`: `hlsUrl` and `transcodeUrl` for TS files, embedded subtitles and the sound formats the remux does not read left out.
+- `crates/caramel-server/src/playback.rs` (`is_transport_stream`, `is_ts_remux_audio_codec`, `ts_default_audio_track`), `dto.rs`: `hlsUrl` and `transcodeUrl` for TS files, the subtitle and sound formats the server does not read left out.
 - `crates/caramel-streamer/src/remux/audio_transcode.rs`: MPEG audio and LPCM decoded by Symphonia, then converted to Opus.
 - `web/src/lib/viewModel.ts` (`isRemuxedContainer`): the web player picks HLS for TS like for MKV.
 - `crates/caramel-server/src/jellyfin/dto.rs`, `jellyfin/video_profile.rs`: container name for the apps.
@@ -52,7 +52,6 @@ Not compared yet.
 
 ## Limits
 
-- Web player: subtitles inside the recording (DVB, Blu-ray PGS, teletext) are not offered; a subtitle file next to it is.
 - Web player: LATM sound with several programs or layers, 960-sample frames or a channel layout outside the standard list is not played: that track is left out of the audio menu, and a recording with no other sound plays without sound. A channel that changes its AAC layout in the middle of a recording keeps the first one's settings.
 - A piece fails, rather than showing pictures of another time, when the recording has no key frame from a few seconds before it to 10 s after it, or when the reading would pass 1 GiB before reaching it.
 - Web player: a clock restart in the middle of a recording (a cut between two programs) breaks seeking past it, and a recording whose key frames are further apart than a piece (about 4 s) gives pieces without pictures.
@@ -73,5 +72,5 @@ Automated tests only. Web playback: `crates/caramel-streamer/tests/ts_hls.rs` (a
 
 ## Links
 
-- Related: [Library folders and automatic rescan](../library/library-folders.md)
+- Related: [Library folders and automatic rescan](../library/library-folders.md), [Subtitles inside TV recordings and Blu-ray streams](../subtitles/tv-recording-subtitles.md)
 - Depends on: [MKV, MP4 and TS reader (probe)](../engine/media-probe.md), [MKV/MP4 → HLS remux without re-encoding](../playback/hls-remux.md)

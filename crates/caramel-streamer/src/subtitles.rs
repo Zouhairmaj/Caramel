@@ -6,6 +6,8 @@
 //! - MKV embedded font extraction (`Attachments` -> `AttachedFile`) validated with `ttf-parser`.
 //! - Blu-ray PGS (`S_HDMV/PGS`) raw `.sup` extraction and pure-Rust RGBA PNG cue decoding via `libpgs`.
 //! - DVD VobSub (`S_VOBSUB`) RGBA PNG cue decoding ([`crate::vobsub`]).
+//! - TV recordings (`.ts`, `.m2ts`): Blu-ray PGS, DVB bitmap subtitles (`crate::dvbsub`) and
+//!   teletext subtitle pages (`crate::teletext`).
 //! - Subtitle files stored next to the video (`.srt`, `.vtt`, `.ass`, `.ssa`) are read whole by
 //!   [`read_external_subtitle_cues`] (text cues) and [`read_external_ass_script`] (styled).
 //!
@@ -18,6 +20,7 @@ use std::path::Path;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use caramel_core::{CaramelResult, TrackKind, TrackedReader};
+use caramel_probe::ts::SubtitlePages;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use libpgs::pgs::{
@@ -30,7 +33,8 @@ use crate::remux::mkv_reader::{
     MkvAttachment, MkvIndex, SparseBlock, parse_mkv_attachments, read_attachment_data,
 };
 use crate::remux::mp4_reader::{looks_like_mp4, read_subtitle_samples};
-use crate::vobsub;
+use crate::remux::ts_reader::{TsIndex, TsSubtitle, looks_like_ts};
+use crate::{dvbsub, teletext, vobsub};
 
 /// How long a cue stays up when the container gives no duration.
 const DEFAULT_CUE_MS: u64 = 4_000;
@@ -86,6 +90,9 @@ pub fn read_text_subtitle_cues(
     start_ms: u64,
     end_ms: u64,
 ) -> CaramelResult<Option<Vec<SubtitleCue>>> {
+    if looks_like_ts(path) {
+        return read_teletext_cues(path, ordinal, start_ms, end_ms);
+    }
     let (format, samples) = if looks_like_mp4(path) {
         let Some((fourcc, samples)) = read_subtitle_samples(path, ordinal, start_ms, end_ms)?
         else {
@@ -133,6 +140,59 @@ pub fn read_text_subtitle_cues(
         })
         .collect();
     cues.sort_by_key(|c| c.start_ms);
+    Ok(Some(cues))
+}
+
+/// A subtitle stream of a TV recording and its units, with their times in milliseconds.
+type TsSubtitleUnits = (TsSubtitle, Vec<(u64, Vec<u8>)>);
+
+/// The units of the `ordinal`-th subtitle stream of a TV recording around a window; `None`
+/// when there is no such stream or it is of another format than `codecs`.
+fn read_ts_subtitle(
+    path: &Path,
+    ordinal: usize,
+    codecs: &[&str],
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<TsSubtitleUnits>> {
+    let index = TsIndex::open(path)?;
+    let Some(subtitle) = index
+        .subtitles
+        .get(ordinal)
+        .filter(|s| codecs.contains(&s.codec.as_str()))
+    else {
+        return Ok(None);
+    };
+    let mut file = File::open(path)?;
+    let units = index.read_subtitle(&mut file, subtitle, start_ms, end_ms)?;
+    Ok(Some((subtitle.clone(), units)))
+}
+
+/// The cues of a teletext subtitle page that start in `[start_ms, end_ms)`.
+fn read_teletext_cues(
+    path: &Path,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<Vec<SubtitleCue>>> {
+    let Some((subtitle, units)) =
+        read_ts_subtitle(path, ordinal, &["dvb_teletext"], start_ms, end_ms)?
+    else {
+        return Ok(None);
+    };
+    let page = match subtitle.pages {
+        Some(SubtitlePages::Teletext { magazine, page }) => Some((magazine, page)),
+        _ => None,
+    };
+    let mut decoder = teletext::Decoder::new(page, subtitle.language.as_deref());
+    for (at_ms, data) in &units {
+        decoder.push(*at_ms, data);
+    }
+    let mut cues = decoder.finish();
+    cues.retain(|c| c.start_ms >= start_ms && c.start_ms < end_ms);
+    for cue in &mut cues {
+        cue.text = sanitize(&cue.text, false);
+    }
     Ok(Some(cues))
 }
 
@@ -1202,18 +1262,24 @@ pub enum BitmapSubtitleKind {
     Pgs,
     /// DVD VobSub (`S_VOBSUB`).
     VobSub,
+    /// DVB subtitles of a TV recording.
+    Dvb,
 }
 
-/// Decodes the bitmap subtitles (Blu-ray PGS or DVD VobSub) of the `ordinal`-th subtitle
-/// track of an MKV file into timed RGBA PNG cues overlapping `[start_ms, end_ms)`.
+/// Decodes the bitmap subtitles of the `ordinal`-th subtitle track of a film into timed RGBA
+/// PNG cues overlapping `[start_ms, end_ms)`: Blu-ray PGS or DVD VobSub in an MKV file,
+/// Blu-ray PGS or DVB subtitles in a TV recording.
 ///
-/// Returns `Ok(None)` when the file is not an MKV or the track holds neither format.
+/// Returns `Ok(None)` for another container, or a track of another format.
 pub fn read_bitmap_subtitle_cues(
     path: &Path,
     ordinal: usize,
     start_ms: u64,
     end_ms: u64,
 ) -> CaramelResult<Option<(BitmapSubtitleKind, Vec<BitmapSubtitleCue>)>> {
+    if looks_like_ts(path) {
+        return read_ts_bitmap_cues(path, ordinal, start_ms, end_ms);
+    }
     if looks_like_mp4(path) {
         return Ok(None);
     }
@@ -1236,7 +1302,7 @@ pub fn read_bitmap_subtitle_cues(
     // of every block since t=0. A VobSub packet stands alone, only its length matters.
     let lookback = match kind {
         BitmapSubtitleKind::Pgs => PGS_LOOKBACK_MS,
-        BitmapSubtitleKind::VobSub => VOBSUB_LOOKBACK_MS,
+        _ => VOBSUB_LOOKBACK_MS,
     };
     let read_from = start_ms.saturating_sub(lookback);
     // Also read a little past the window: the display set (or next packet) after the last
@@ -1246,24 +1312,60 @@ pub fn read_bitmap_subtitle_cues(
     let blocks = index.read_sparse_blocks(&mut reader, track.track_number, read_from, read_to)?;
     let cues = match kind {
         BitmapSubtitleKind::Pgs => {
-            let mut assembler = DisplaySetAssembler::new();
-            let mut display_sets = Vec::new();
-            for (start_ns, _duration_ns, data) in blocks {
-                for seg in PgsSegment::parse_raw_segments(ns_to_90khz(start_ns), 0, &data) {
-                    if let Some(ds) = assembler.push(seg) {
-                        display_sets.push(ds);
-                    }
-                }
-            }
-            decode_pgs_display_sets_in_window(&display_sets, start_ms, end_ms)
+            let units = blocks
+                .iter()
+                .map(|(start_ns, _, data)| (ns_to_90khz(*start_ns), data.as_slice()));
+            decode_pgs_display_sets_in_window(&pgs_display_sets(units), start_ms, end_ms)
         }
-        BitmapSubtitleKind::VobSub => {
+        _ => {
             let header = vobsub::parse_idx_header(&track.codec_private);
             let fallback = track.width.zip(track.height);
             decode_vobsub_blocks(&blocks, &header, fallback, start_ms, end_ms)
         }
     };
     Ok(Some((kind, cues)))
+}
+
+/// The display sets of a PGS stream, from its units and their 90 kHz times.
+fn pgs_display_sets<'a>(units: impl Iterator<Item = (u64, &'a [u8])>) -> Vec<DisplaySet> {
+    let mut assembler = DisplaySetAssembler::new();
+    units
+        .flat_map(|(pts, data)| PgsSegment::parse_raw_segments(pts, 0, data))
+        .filter_map(|segment| assembler.push(segment))
+        .collect()
+}
+
+/// [`read_bitmap_subtitle_cues`] for a TV recording.
+fn read_ts_bitmap_cues(
+    path: &Path,
+    ordinal: usize,
+    start_ms: u64,
+    end_ms: u64,
+) -> CaramelResult<Option<(BitmapSubtitleKind, Vec<BitmapSubtitleCue>)>> {
+    let codecs = ["pgs", "dvb_subtitle"];
+    let Some((subtitle, units)) = read_ts_subtitle(path, ordinal, &codecs, start_ms, end_ms)?
+    else {
+        return Ok(None);
+    };
+    if subtitle.codec == "pgs" {
+        let units = units
+            .iter()
+            .map(|(at_ms, data)| (at_ms * 90, data.as_slice()));
+        let cues = decode_pgs_display_sets_in_window(&pgs_display_sets(units), start_ms, end_ms);
+        return Ok(Some((BitmapSubtitleKind::Pgs, cues)));
+    }
+    let pages = match subtitle.pages {
+        Some(SubtitlePages::Dvb {
+            composition,
+            ancillary,
+        }) => Some((composition, ancillary)),
+        _ => None,
+    };
+    let mut decoder = dvbsub::Decoder::new(pages, start_ms, end_ms);
+    for (at_ms, data) in &units {
+        decoder.push(*at_ms, data);
+    }
+    Ok(Some((BitmapSubtitleKind::Dvb, decoder.finish())))
 }
 
 /// How far before a requested window VobSub packets are read: a DVD line stays up a few
@@ -1374,7 +1476,7 @@ fn read_pgs_blocks(
     start_ms: u64,
     end_ms: u64,
 ) -> CaramelResult<Option<Vec<SparseBlock>>> {
-    if looks_like_mp4(path) {
+    if looks_like_mp4(path) || looks_like_ts(path) {
         return Ok(None);
     }
     let index = MkvIndex::open_for_subtitle_track(path, ordinal)?;
@@ -1609,7 +1711,7 @@ fn decode_pgs_display_sets_in_window(
     cues
 }
 
-fn ycbcr_to_rgba(y: u8, cb: u8, cr: u8, alpha: u8, is_hd: bool) -> [u8; 4] {
+pub(crate) fn ycbcr_to_rgba(y: u8, cb: u8, cr: u8, alpha: u8, is_hd: bool) -> [u8; 4] {
     let yf = (f64::from(y) - 16.0) * (255.0 / 219.0);
     let cbf = (f64::from(cb) - 128.0) * (255.0 / 224.0);
     let crf = (f64::from(cr) - 128.0) * (255.0 / 224.0);
@@ -1638,7 +1740,7 @@ fn ycbcr_to_rgba(y: u8, cb: u8, cr: u8, alpha: u8, is_hd: bool) -> [u8; 4] {
     ]
 }
 
-fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+pub(crate) fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let encoder = PngEncoder::new(&mut out);
     encoder

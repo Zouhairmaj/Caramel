@@ -39,7 +39,7 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         name: "TS, M2TS, MTS",
         detail: "TV recordings, camcorders, Blu-ray streams",
         web: works(
-          "Repackaged for the browser like MKV, since 0.6.0-beta.1. MPEG-2 TV channels are converted to H.264, MP2, MP3 and Blu-ray LPCM sound to Opus; a Blu-ray TrueHD track plays as its Dolby Digital core. Not yet: subtitles inside the recording.",
+          "Repackaged for the browser like MKV, since 0.6.0-beta.1. MPEG-2 TV channels are converted to H.264, MP2, MP3 and Blu-ray LPCM sound to Opus; a Blu-ray TrueHD track plays as its Dolby Digital core.",
         ),
         apps: { verdict: "Not tested", note: "Sent as is to apps that say they play TS." },
       },
@@ -154,9 +154,15 @@ export const FORMAT_GROUPS: FormatGroup[] = [
     rows: [
       { name: "SRT, WebVTT, MP4 text", detail: "inside the file", web: works(), apps: works("The app reads them from the file.") },
       { name: "ASS, SSA", detail: "styled, often anime", web: works("With their styles and the fonts stored in the MKV."), apps: works("The app draws them.") },
-      { name: "PGS", detail: "Blu-ray picture subtitles", web: works("Drawn over the video, without re-encoding it."), apps: works("The app draws them.") },
+      { name: "PGS", detail: "Blu-ray picture subtitles", web: works("Drawn over the video, without re-encoding it. In a .m2ts file since 0.6.0-beta.2."), apps: works("The app draws them.") },
       { name: "VobSub", detail: "DVD picture subtitles, in an MKV", web: works("Drawn over the video, since 0.6.0-beta.1."), apps: works("If the app reads them.") },
-      { name: "DVB", detail: "TV recordings", web: notYet(), apps: works("If the app reads them.") },
+      { name: "DVB", detail: "TV recordings, picture subtitles", web: works("Drawn over the video, since 0.6.0-beta.2."), apps: works("If the app reads them.") },
+      {
+        name: "Teletext",
+        detail: "TV recordings",
+        web: works("As plain text, in the Latin alphabet, since 0.6.0-beta.2. Not yet: Cyrillic, Greek, Arabic and Hebrew."),
+        apps: works("If the app reads them."),
+      },
       { name: ".srt and .vtt files", detail: "next to the film", web: works(), apps: works("Since 0.4.0-beta.2.") },
       { name: ".ass and .ssa files", detail: "next to the film", web: works("With their styles, since 0.6.0-beta.1."), apps: works("As plain text, since 0.6.0-beta.1.") },
     ],

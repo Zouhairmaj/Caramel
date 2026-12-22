@@ -511,6 +511,32 @@ fn sniff_audio(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The subtitle pages of a DVB subtitle or teletext descriptor. Among teletext pages, one of
+/// type 2 (subtitles) comes before one of type 5 (subtitles for the hard of hearing).
+fn subtitle_pages(raw: &[u8]) -> Option<SubtitlePages> {
+    descriptors(raw).find_map(|(tag, content)| match tag {
+        0x59 => content.get(4..8).map(|p| SubtitlePages::Dvb {
+            composition: u16::from_be_bytes([p[0], p[1]]),
+            ancillary: u16::from_be_bytes([p[2], p[3]]),
+        }),
+        0x56 => {
+            let page_of = |kind: u8| {
+                content
+                    .as_chunks::<5>()
+                    .0
+                    .iter()
+                    .find(|entry| entry[3] >> 3 == kind)
+                    .map(|entry| SubtitlePages::Teletext {
+                        magazine: if entry[3] & 7 == 0 { 8 } else { entry[3] & 7 },
+                        page: entry[4],
+                    })
+            };
+            page_of(2).or_else(|| page_of(5))
+        }
+        _ => None,
+    })
+}
+
 /// Language of a stream: ISO 639 descriptor, else the DVB subtitle or teletext descriptor.
 fn language_of(raw: &[u8]) -> Option<String> {
     descriptors(raw)
@@ -597,6 +623,18 @@ pub struct ProgramTrack {
     /// The first bytes of its elementary stream (up to a few MB for video, 64 KiB for audio):
     /// the sequence headers and the first audio frame headers are in them.
     pub head: Vec<u8>,
+    /// Which pages of a DVB subtitle or teletext stream hold the subtitles.
+    pub pages: Option<SubtitlePages>,
+}
+
+/// The pages a DVB descriptor names: the first ones when it lists several languages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtitlePages {
+    /// Page numbers of a DVB subtitle stream (ETSI EN 300 468 § 6.2.41).
+    Dvb { composition: u16, ancillary: u16 },
+    /// A teletext subtitle page (EN 300 468 § 6.2.43): magazine 1 to 8, then the page's two
+    /// digits as two nibbles.
+    Teletext { magazine: u8, page: u8 },
 }
 
 /// What the start and the end of a transport stream say: packet layout, tracks and times.
@@ -730,6 +768,7 @@ pub fn read_program<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> CaramelR
             track,
             pid: *pid,
             head: stream.data.clone(),
+            pages: subtitle_pages(&stream.descriptors),
         });
     }
 
@@ -899,6 +938,36 @@ mod tests {
             Some((TrackKind::Subtitle, "dvb_subtitle"))
         );
         assert_eq!(language_of(&dvb_sub).as_deref(), Some("fra"));
+        assert_eq!(
+            subtitle_pages(&dvb_sub),
+            Some(SubtitlePages::Dvb {
+                composition: 1,
+                ancillary: 1
+            })
+        );
+        // The first page (100, type 1) is the start of the teletext; subtitles are on 888.
+        let teletext = [
+            0x56,
+            10,
+            b'f',
+            b'r',
+            b'a',
+            1 << 3 | 1,
+            0x00,
+            b'f',
+            b'r',
+            b'a',
+            2 << 3,
+            0x88,
+        ];
+        assert_eq!(
+            subtitle_pages(&teletext),
+            Some(SubtitlePages::Teletext {
+                magazine: 8,
+                page: 0x88
+            })
+        );
+        assert_eq!(subtitle_pages(&teletext[..7]), None, "cut short");
         let lang = [0x0A, 4, b'e', b'n', b'g', 0];
         assert_eq!(language_of(&lang).as_deref(), Some("eng"));
         // A descriptor cut short ends the loop instead of reading past it.
