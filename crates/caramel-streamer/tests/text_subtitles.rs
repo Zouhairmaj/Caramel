@@ -38,7 +38,11 @@ fn build(dir: &Path, name: &str, sub_codec: &str) -> std::path::PathBuf {
             "-map",
             "1:s",
             "-c:v",
-            "libx264",
+            if name.ends_with(".webm") {
+                "libvpx-vp9"
+            } else {
+                "libx264"
+            },
             "-pix_fmt",
             "yuv420p",
             "-c:s",
@@ -111,6 +115,13 @@ fn reads_mp4_mov_text() {
 fn reads_mkv_srt() {
     let dir = tempdir().unwrap();
     assert_cues(&build(dir.path(), "film.mkv", "srt"));
+}
+
+/// FFmpeg writes the WebVTT of a WebM file the older way (`D_WEBVTT/SUBTITLES`).
+#[test]
+fn reads_webm_webvtt() {
+    let dir = tempdir().unwrap();
+    assert_cues(&build(dir.path(), "film.webm", "webvtt"));
 }
 
 #[test]

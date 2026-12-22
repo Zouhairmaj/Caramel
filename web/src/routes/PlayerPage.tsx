@@ -434,6 +434,11 @@ export function PlayerPage() {
     const seekToStart = () => {
       if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
     };
+    // A browser that cannot decode the picture of a file (HEVC, ProRes) but can decode its sound
+    // plays the sound over a black screen, without any error.
+    const checkPicture = () => {
+      if (video.videoWidth === 0) handleDecodeFailureRef.current();
+    };
     // Playback has reached its start: from now on the live position is the one to keep.
     const startReached = () => {
       if (video.currentTime < 1) return;
@@ -463,12 +468,14 @@ export function PlayerPage() {
       });
     } else {
       video.addEventListener('loadedmetadata', seekToStart, { once: true });
+      if (!streamSource.isHls) video.addEventListener('loadedmetadata', checkPicture);
       video.src = streamSource.url;
     }
 
     return () => {
       cancelled = true;
       video.removeEventListener('loadedmetadata', seekToStart);
+      video.removeEventListener('loadedmetadata', checkPicture);
       video.removeEventListener('timeupdate', startReached);
       if (hls) {
         hls.destroy();

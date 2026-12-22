@@ -3308,9 +3308,14 @@ async fn playback_info_offers_h264_conversion_to_apps_that_cannot_decode_the_vid
         "the converted track is named"
     );
     set_audio("vorbis").await;
-    direct(
+    converted(
         &playback(h264_only.clone()).await,
         "HEVC + Vorbis only, H.264-only app",
+    );
+    set_audio("wmav2").await;
+    direct(
+        &playback(h264_only.clone()).await,
+        "HEVC + WMA only, H.264-only app",
     );
     set_audio("eac3").await;
 

@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.2.0-beta.1
-tickets: [CAR-188, CAR-189, CAR-386]
+tickets: [CAR-188, CAR-189, CAR-386, CAR-103]
 docs: 
 depends_on: [subtitle-engine, mkv-reader]
 related: [external-subtitles, pgs-ass-styled, subtitle-download, subtitle-sync-offset]
@@ -20,7 +20,7 @@ Text subtitles stored in the film (SRT, ASS/SSA, WebVTT) appear in about 2 secon
 
 ## What it does
 
-Caramel jumps straight to the subtitle blocks using the file's index, with no extraction step and nothing written to disk.
+Caramel jumps straight to the subtitle blocks using the file's index, with no extraction step and nothing written to disk. The WebVTT subtitles of a WebM file show too, since 0.6.0-beta.2.
 
 ## How it works
 

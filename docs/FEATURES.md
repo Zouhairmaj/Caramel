@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-134 features (87 for users, 47 inside the app): 105 stable, 27 beta, 2 planned; verified on a device 3, by tests 124, not checked 7. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
+134 features (87 for users, 47 inside the app): 105 stable, 27 beta, 2 planned; verified on a device 3, by tests 125, not checked 6. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -82,7 +82,7 @@ Dolby, DTS, TrueHD, Atmos and lossless tracks: passed through untouched when the
 | [Lossless LPCM bridge](features/sound/lpcm-bridge.md) | Players that read PCM but not FLAC get the sound uncompressed and untouched. | beta | tests | 0.5.0-beta.2 | Jellyfin apps |
 | [7.1 kept as 7.1](features/sound/seven-one.md) | When Caramel converts sound, 7.1 tracks (TrueHD, Atmos, PCM, FLAC…) keep their 8 channels instead of being folded to 5.1. | beta | tests | 0.5.0-beta.2 | web app, Jellyfin apps |
 | [Sound in step with the picture](features/sound/audio-sync.md) | Converted sound no longer plays a few milliseconds late, and joins between pieces no longer shift. | beta | tests | 0.5.0-beta.5 | web app, Jellyfin apps |
-| [Pick another audio track in the web player](features/sound/web-audio-track-switch.md) | Choosing another language in the player's Audio menu switches the sound from the current position. | beta | none | 0.5.0-beta.1 | web app |
+| [Pick another audio track in the web player](features/sound/web-audio-track-switch.md) | Choosing another language in the player's Audio menu switches the sound from the current position. | beta | tests | 0.5.0-beta.1 | web app |
 
 ## Subtitles
 

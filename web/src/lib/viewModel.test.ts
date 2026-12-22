@@ -419,8 +419,28 @@ describe('audio track choice (CAR-196)', () => {
     expect(servedAudioTrackId(film([mp2, lpcm], 'TS'))).toBe('mp2');
     expect(servedAudioTrackId(film([lpcm], 'M2TS'))).toBe('lpcm');
     expect(servedAudioTrackId(film([mp2, lpcm, ac3], 'M2TS'))).toBe('ac3');
-    // A Matroska file does not convert them.
-    expect(servedAudioTrackId(film([lpcm]))).toBeUndefined();
+  });
+
+  it('names the converted sound of a Matroska file when nothing in it is copied', () => {
+    for (const codec of ['FLAC 2.0', 'Opus 5.1', 'MP3 2.0', 'VORBIS', 'PCM']) {
+      const only = track('only', 1, { codec });
+      expect(servedAudioTrackId(film([only]))).toBe('only');
+      expect(servedAudioTrackId(film([{ ...only, isDefault: true }, french]))).toBe('fr');
+    }
+    expect(servedAudioTrackId(film([track('wma', 1, { codec: 'WMA' })]))).toBeUndefined();
+  });
+
+  it('plays a WebM directly, and another of its audio tracks through HLS', () => {
+    const opus = (id: string, index: number) => track(id, index, { codec: 'Opus 2.0' });
+    const webm = film([opus('en', 1), opus('fr', 2)], 'WEBM', '/api/v1/hls/x/master.m3u8');
+    const source = (audioTrackId?: string) =>
+      getPlaybackSource(webm, { audioTrackId, needsOpusAudio: true, playsVideoType: plays });
+    expect(source()).toMatchObject({ url: '/api/v1/stream/x', isHls: false });
+    expect(source('en')).toMatchObject({ url: '/api/v1/stream/x', isHls: false });
+    expect(source('fr')).toMatchObject({
+      url: '/api/v1/hls/x/master.m3u8?audio=opus&audio_track=2',
+      isHls: true,
+    });
   });
 
   it('keeps the stream address for the track the server already plays', () => {

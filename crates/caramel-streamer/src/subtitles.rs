@@ -78,6 +78,8 @@ enum TextFormat {
     Srt,
     Ass,
     WebVtt,
+    /// WebVTT as older WebM files hold it (`D_WEBVTT/…`).
+    WebmVtt,
 }
 
 /// Reads the cues of the `ordinal`-th subtitle track of `path` (counted in file order from
@@ -118,6 +120,7 @@ pub fn read_text_subtitle_cues(
             "S_TEXT/UTF8" | "S_TEXT/ASCII" => TextFormat::Srt,
             "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA" => TextFormat::Ass,
             "S_TEXT/WEBVTT" => TextFormat::WebVtt,
+            id if id.starts_with("D_WEBVTT/") => TextFormat::WebmVtt,
             _ => return Ok(None),
         };
         let mut reader = mkv_subtitle_reader(&index, track.track_number, path)?;
@@ -483,6 +486,8 @@ fn decode_text(format: TextFormat, data: &[u8]) -> Option<String> {
         }
         TextFormat::Wvtt => (wvtt_payload(data)?, true),
         TextFormat::WebVtt => (decode_utf(data), true),
+        // A line for the cue's name, one for its settings, then its text.
+        TextFormat::WebmVtt => (decode_utf(data).splitn(3, '\n').nth(2)?.to_owned(), true),
         TextFormat::Srt => (decode_utf(data), false),
         TextFormat::Ass => (ass_text(&decode_utf(data)), false),
     };

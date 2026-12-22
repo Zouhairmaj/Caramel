@@ -380,3 +380,55 @@ fn pcm_stereo_converts_to_lossless_flac_hls() {
     let rms = decode_rms(&out, 2);
     assert!(rms > 0.05, "expected audible FLAC stereo output, rms={rms}");
 }
+
+/// The biggest step between two samples of the first channel, away from both ends: a tone cut
+/// or shifted where two pieces join jumps there.
+fn biggest_step(path: &Path) -> f32 {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:a:0", "-af", "pan=mono|c0=c0", "-ar", "48000"])
+        .args(["-f", "f32le", "-"])
+        .output()
+        .unwrap();
+    let samples: Vec<f32> = output
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let edge = 4_800;
+    samples[edge..samples.len() - edge]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// A film whose only sound is one HLS does not carry as it is used to play silent.
+#[test]
+fn sounds_hls_does_not_carry_are_converted_without_being_asked() {
+    let dir = tempdir().unwrap();
+    for codec in ["flac", "pcm_s16le", "libmp3lame", "libvorbis", "libopus"] {
+        let mkv = dir.path().join(format!("{codec}.mkv"));
+        generate_stereo_mkv(&mkv, codec, 6);
+
+        let session = HlsSession::open(&mkv).unwrap();
+        assert_eq!(
+            session.output_audio_codec(),
+            Some(AudioOutputCodec::Opus),
+            "{codec}"
+        );
+        let out = dir.path().join(format!("{codec}.mp4"));
+        write_joined_stream(&session, &out);
+        let stream = audio_stream(&out);
+        assert_eq!(stream["codec_name"], "opus", "{codec}");
+        assert_eq!(stream["channels"], 2, "{codec}");
+        assert_decodes_cleanly(&out);
+        let rms = decode_rms(&out, 2);
+        assert!((0.07..0.11).contains(&rms), "{codec}: rms={rms}");
+        // A 440 Hz tone at 1/8 of full scale moves by 0.0072 at most from one sample to the next.
+        let step = biggest_step(&out);
+        assert!(step < 0.012, "{codec}: a click of {step}");
+    }
+}

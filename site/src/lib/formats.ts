@@ -33,8 +33,12 @@ export const FORMAT_GROUPS: FormatGroup[] = [
     title: "Files",
     rows: [
       { name: "MKV", detail: ".mkv", web: works("Repackaged for the browser. The picture is copied, not re-encoded."), apps: works("Sent as is.") },
-      { name: "MP4, M4V, MOV", web: works(), apps: works() },
-      { name: "WebM", web: works("Played directly by the browser."), apps: works() },
+      {
+        name: "MP4, M4V, MOV",
+        web: works("Played directly by the browser. An iPhone video in HEVC is converted to H.264 when the browser doesn't play HEVC. ProRes isn't converted."),
+        apps: works(),
+      },
+      { name: "WebM", web: works("Played directly by the browser. Its other audio tracks and its subtitles since 0.6.0-beta.2."), apps: works() },
       {
         name: "TS, M2TS, MTS",
         detail: "TV recordings, camcorders, Blu-ray streams",
@@ -107,7 +111,12 @@ export const FORMAT_GROUPS: FormatGroup[] = [
     id: "sound",
     title: "Sound",
     rows: [
-      { name: "AAC, MP3, FLAC, Opus, Vorbis, PCM", web: works("Copied as is when the browser plays it."), apps: works() },
+      { name: "AAC", web: works("Copied as is."), apps: works() },
+      {
+        name: "MP3, FLAC, Opus, Vorbis, PCM",
+        web: works("As is from an MP4 or WebM. From an MKV, converted to Opus, since 0.6.0-beta.2."),
+        apps: works(),
+      },
       { name: "MP2", detail: "TV recordings", web: converted("To Opus, since 0.6.0-beta.1."), apps: works() },
       {
         name: "AAC LATM, MP3, Blu-ray LPCM",

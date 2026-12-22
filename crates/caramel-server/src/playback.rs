@@ -73,9 +73,7 @@ pub fn transcode_video_track<'a>(
 /// does not know it). Used by the web media DTO and by the Jellyfin `PlaybackInfo` alike.
 #[must_use]
 pub fn transcode_container_supports(file: &MediaFile, track: &MediaTrack) -> bool {
-    let mkv = is_hls_container(file)
-        || is_transport_stream(file)
-        || file.container.trim().eq_ignore_ascii_case("webm");
+    let mkv = is_hls_container(file) || is_transport_stream(file) || is_webm_container(file);
     mkv || (is_mp4_container(file) && is_hls_video_codec(&track.codec))
 }
 
@@ -120,6 +118,23 @@ pub fn is_hls_copy_audio_codec(codec: &str) -> bool {
 #[must_use]
 pub fn is_hls_audio_codec(codec: &str) -> bool {
     is_hls_copy_audio_codec(codec) || is_dts_audio_codec(codec) || is_truehd_audio_codec(codec)
+}
+
+/// Returns `true` for the sounds other than DTS and TrueHD that the HLS remux of a Matroska or
+/// MP4 file converts to Opus, when the file has no track it copies or when the viewer picks one.
+#[must_use]
+pub fn is_converted_audio_codec(codec: &str) -> bool {
+    let c = codec.trim().to_ascii_lowercase();
+    matches!(
+        c.as_str(),
+        "flac" | "mp1" | "mp2" | "mp3" | "vorbis" | "opus" | "pcm"
+    )
+}
+
+/// Returns `true` for a WebM file, which browsers play directly.
+#[must_use]
+pub fn is_webm_container(file: &MediaFile) -> bool {
+    file.container.trim().eq_ignore_ascii_case("webm")
 }
 
 /// Returns `true` for a Matroska file, which always plays through the HLS remuxer (MP4 files
@@ -328,7 +343,8 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 /// carries. An MP4 plays directly (CAR-35): its audio counts when players decode it
 /// themselves (MP3, Opus, FLAC), but less than audio the HLS remux also carries (AAC,
 /// AC-3, E-AC-3, DTS, TrueHD), which keeps its sound in a video conversion, in Jellyfin
-/// remuxes and on players without Opus.
+/// remuxes and on players without Opus. Sound the remux of a Matroska file only converts
+/// (FLAC, Opus…) counts as little.
 fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     let mp4 = is_mp4_container(file);
     let ts = is_transport_stream(file);
@@ -336,7 +352,8 @@ fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
         return 0;
     }
     let mut video = 0u8;
-    // 2: the remuxer carries it (and so do players), 1: only players decode it, 0: none.
+    // 2: the remuxer carries it (and so do players), 1: only players decode it, or the remuxer
+    // converts it, 0: none.
     let mut audio = 0u8;
     for track in tracks.iter().filter(|t| t.media_file_id == file.id) {
         match track.kind {
@@ -353,7 +370,11 @@ fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
                     if is_hls_audio_codec(&track.codec) || ts && is_ts_remux_audio_track(track) {
                         2
                     } else {
-                        u8::from(mp4 && is_direct_play_audio_codec(&track.codec))
+                        u8::from(if mp4 {
+                            is_direct_play_audio_codec(&track.codec)
+                        } else {
+                            is_converted_audio_codec(&track.codec)
+                        })
                     };
                 audio = audio.max(score);
             }
@@ -549,6 +570,27 @@ mod tests {
                 Some("/m/b.mp4"),
                 "{codec}"
             );
+        }
+    }
+
+    #[test]
+    fn a_sound_the_server_converts_beats_one_nobody_plays() {
+        for codec in ["flac", "opus", "vorbis", "mp3", "pcm"] {
+            let silent = file("/m/a.mkv");
+            let converted = file("/m/b.mkv");
+            let copied = file("/m/c.mkv");
+            let mut tracks = Vec::new();
+            for (f, codec) in [(&silent, "wma"), (&converted, codec), (&copied, "aac")] {
+                tracks.push(track(f, TrackKind::Video, "h264"));
+                tracks.push(track(f, TrackKind::Audio, codec));
+            }
+            let picked = |files: &[MediaFile]| {
+                preferred_playback_file(files, &tracks).map(|f| f.path.clone())
+            };
+            let two = [silent.clone(), converted.clone()];
+            assert_eq!(picked(&two).as_deref(), Some("/m/b.mkv"), "{codec}");
+            let all = [silent, converted, copied];
+            assert_eq!(picked(&all).as_deref(), Some("/m/c.mkv"), "{codec}");
         }
     }
 

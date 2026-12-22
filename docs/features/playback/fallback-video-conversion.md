@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.3.0-beta.2
-tickets: [CAR-18]
+tickets: [CAR-18, CAR-102]
 docs: https://caramel.video/docs/formats
 depends_on: [video-conversion-pipeline, playback-decision]
 related: [mac-video-chip-encoding, conversion-for-jellyfin-apps, hdr-to-sdr, gpu-conversion, unplayable-reason]
@@ -20,7 +20,7 @@ When a device cannot decode a film's video (DVD MPEG-2, 10-bit H.264, HEVC in Fi
 
 ## What it does
 
-The web player converts at once if the browser cannot play the format, or switches automatically after a decoding error, at the same position. One conversion runs at a time; a waiting request leaves the queue when the player closes.
+The web player converts at once if the browser cannot play the format, or switches automatically after a decoding error, or when the browser plays the sound of a file without its picture (an iPhone `.mov` in HEVC), at the same position. A video filmed upright stays upright. One conversion runs at a time; a waiting request leaves the queue when the player closes.
 
 ## How it works
 
@@ -43,11 +43,11 @@ Plex/Jellyfin start FFmpeg (an external ~80 MB binary); Caramel stays a single b
 
 ## Limits
 
-Capped at 720p on a computer and 480p on an ARM NAS (`CARAMEL_TRANSCODE_MAX_HEIGHT`). Refused for Dolby Vision Profile 5 and above 1080p on an ARM NAS. Slow on a DS223j (about 0.7× real time at 480p, so it can stutter there). No NVIDIA, Intel or AMD video chip yet.
+ProRes is not converted. Capped at 720p on a computer and 480p on an ARM NAS (`CARAMEL_TRANSCODE_MAX_HEIGHT`). Refused for Dolby Vision Profile 5 and above 1080p on an ARM NAS. Slow on a DS223j (about 0.7× real time at 480p, so it can stutter there). No NVIDIA, Intel or AMD video chip yet.
 
 ## Verified
 
-Automated tests only: `crates/caramel-streamer/tests/video_transcode_hls.rs`, `crates/caramel-server/tests/video_transcode_e2e.rs`; unit tests: `crates/caramel-streamer/src/remux/video_transcode.rs`, `crates/caramel-server/src/dto.rs`, `web/src/lib/viewModel.test.ts`. Not tried on a real device as part of this catalog.
+Automated tests only: `crates/caramel-streamer/tests/video_transcode_hls.rs`, `crates/caramel-server/tests/video_transcode_e2e.rs`, `crates/caramel-streamer/tests/phone_video_hls.rs`; unit tests: `crates/caramel-streamer/src/remux/video_transcode.rs`, `crates/caramel-server/src/dto.rs`, `web/src/lib/viewModel.test.ts`. Not tried on a real device as part of this catalog.
 
 ## Links
 

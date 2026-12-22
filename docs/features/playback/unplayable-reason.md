@@ -5,7 +5,7 @@ audience: user
 status: stable
 verified: tests
 since: 0.4.0-beta.7
-tickets: []
+tickets: [CAR-102]
 docs: 
 depends_on: [playback-decision]
 related: [fallback-video-conversion, mac-video-chip-encoding, conversion-for-jellyfin-apps, hdr-to-sdr, gpu-conversion]
@@ -20,11 +20,11 @@ When a device cannot play a video and the server cannot convert it, the player s
 
 ## What it does
 
-Instead of a black screen or an endless spinner, the web player names what the device lacks (for example AV1 on an old browser, or 4K above what a NAS can convert).
+Instead of a black screen or an endless spinner, the web player names what the device lacks (for example AV1 on an old browser, or 4K above what a NAS can convert). A browser that plays the sound of a file but shows no picture (HEVC or ProRes in a `.mov`) counts as unable to play it: the player switches to the conversion, or says why it cannot.
 
 ## How it works
 
-`unplayableVideoReason` checks `MediaSource.isTypeSupported` and the server's refusal reason (`web/src/lib/viewModel.ts`, `PlayerPage.tsx`; refusals in `playback::video_transcode_refusal`, `crates/caramel-server/src/playback.rs`).
+`unplayableVideoReason` checks `MediaSource.isTypeSupported` and the server's refusal reason (`web/src/lib/viewModel.ts`, `PlayerPage.tsx`; `checkPicture` there finds a file played directly without a picture; refusals in `playback::video_transcode_refusal`, `crates/caramel-server/src/playback.rs`).
 
 ## Where in the code
 
@@ -39,7 +39,7 @@ Not compared yet.
 
 ## Limits
 
-Only in the web player; Jellyfin apps show their own errors.
+Only in the web player; Jellyfin apps show their own errors. No message for sound the browser cannot play, such as ALAC in an `.m4v` in Chrome; under the ProRes message, the sound goes on (`CAR-388`).
 
 ## Verified
 
