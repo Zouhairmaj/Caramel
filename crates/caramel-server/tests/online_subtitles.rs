@@ -122,11 +122,15 @@ async fn fake_services(seen: Seen) -> String {
                     0 => 22,
                     id => id,
                 };
-                Json(json!({"data": [
+                // 98: too many searches today for Caramel's key.
+                if file == 98 {
+                    return Err(StatusCode::TOO_MANY_REQUESTS);
+                }
+                Ok(Json(json!({"data": [
                     // Only the foreign-language parts: listed for a person, never picked alone.
                     {"attributes": {"language": "fr", "release": "Inception.2010.FORCED", "download_count": 99, "moviehash_match": true, "foreign_parts_only": true, "files": [{"file_id": 77, "file_name": "Inception.forced.srt"}]}},
                     {"attributes": {"language": "fr", "release": "Inception.2010.BluRay", "download_count": 9, "moviehash_match": true, "files": [{"file_id": file, "file_name": "Inception.fr.srt"}]}}
-                ]}))
+                ]})))
             }),
         )
         .route(
@@ -866,6 +870,31 @@ async fn a_title_only_one_service_was_asked_for_is_not_given_up() {
     let soon = start + chrono::Duration::days(30);
     assert!(job.run_pass(&f.state, soon).await.unwrap().searched <= 1);
 
+    seen.offer.store(22, Ordering::SeqCst);
+    let later = start + chrono::Duration::days(60);
+    assert_eq!(job.run_pass(&f.state, later).await.unwrap().saved, 2);
+}
+
+#[tokio::test]
+async fn a_search_refused_for_its_quota_does_not_give_the_title_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    turn_on(&f).await;
+    add_file(&f, tmp.path(), "One.mkv", &[]).await;
+    add_file(&f, tmp.path(), "Two.mkv", &[]).await;
+    seen.offer.store(98, Ordering::SeqCst);
+    seen.subdl_empty.store(true, Ordering::SeqCst);
+    let mut job = AutoSubtitles::default();
+    let start = Utc::now();
+    job.run_pass(&f.state, start).await.unwrap();
+    // The quota is Caramel's, not the title's: the second film does not ask again.
+    assert_eq!(seen.searches.load(Ordering::SeqCst), 1);
+    for day in [2, 6, 14, 30] {
+        let now = start + chrono::Duration::days(day);
+        assert_eq!(job.run_pass(&f.state, now).await.unwrap().saved, 0);
+    }
     seen.offer.store(22, Ordering::SeqCst);
     let later = start + chrono::Duration::days(60);
     assert_eq!(job.run_pass(&f.state, later).await.unwrap().saved, 2);

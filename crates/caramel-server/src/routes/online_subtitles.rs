@@ -74,11 +74,12 @@ impl std::fmt::Debug for OnlineSubtitleServices {
 }
 
 fn key_from(env: &str, builtin: Option<&str>) -> Option<String> {
+    // A build without the secret has an empty key built in: that is no key.
+    let set = |key: &str| Some(key.trim().to_owned()).filter(|key| !key.is_empty());
     std::env::var(env)
         .ok()
-        .map(|key| key.trim().to_owned())
-        .filter(|key| !key.is_empty())
-        .or_else(|| builtin.map(str::to_owned))
+        .and_then(|key| set(&key))
+        .or_else(|| builtin.and_then(set))
 }
 
 impl OnlineSubtitleServices {
@@ -257,9 +258,12 @@ pub struct OnlineSearchResponse {
 
 #[derive(Debug, Serialize)]
 pub struct OnlineSearchError {
-    provider: SubtitleProvider,
+    pub(crate) provider: SubtitleProvider,
     /// What went wrong, in plain words.
     pub(crate) message: String,
+    /// The service's quota is spent, for the automatic subtitles.
+    #[serde(skip)]
+    pub(crate) limited: bool,
 }
 
 /// `GET /api/v1/media/{id}/online-subtitles?languages=fr,en` (admins)
@@ -340,6 +344,7 @@ pub(crate) async fn ask_services(
                 warn!(?provider, error = %err, "online subtitle search failed");
                 errors.push(OnlineSearchError {
                     provider,
+                    limited: matches!(err, CaramelError::LimitReached(_)),
                     message: plain_message(err),
                 });
             }
@@ -661,6 +666,17 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_secret_that_is_not_set_is_no_key() {
+        const UNSET: &str = "CARAMEL_TEST_NO_SUCH_SUBTITLE_KEY";
+        // GitHub gives an empty text for a secret that does not exist.
+        assert_eq!(key_from(UNSET, Some("")), None);
+        assert_eq!(key_from(UNSET, Some(" \n")), None);
+        assert_eq!(key_from(UNSET, None), None);
+        // Pasted with its end of line.
+        assert_eq!(key_from(UNSET, Some("abc\n")).as_deref(), Some("abc"));
+    }
 
     #[test]
     fn languages_are_two_letter_codes() {

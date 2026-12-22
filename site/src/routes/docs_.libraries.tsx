@@ -123,9 +123,6 @@ function LibrariesPage() {
         has no subtitles in one of them, Caramel looks for them and saves the best file. It is off by default, leaves the titles you
         already have alone, and shares the same daily limits, so a big batch takes a few days.
       </P>
-      <P>
-        The betas do not carry Caramel&apos;s keys for these two services yet: until they do, the player says so and searches nothing, and Settings does not show Online subtitles.
-      </P>
 
       <H2 id="language">Titles and descriptions in your language</H2>
       <P>

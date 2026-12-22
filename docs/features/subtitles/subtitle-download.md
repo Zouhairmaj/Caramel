@@ -22,7 +22,7 @@ An admin searches OpenSubtitles.com and SubDL for a film or an episode and saves
 
 Finds subtitles for a title that has none in the right language, without a separate tool such as Bazarr. The search lists the files both services offer, those timed for this exact file (same OpenSubtitles hash) first, then the most downloaded. The chosen file is saved next to the video as `<film>.<language>.<service>.srt` (or `.vtt`, `.ass`, `.ssa`), so every player lists it at once, the web player and the Jellyfin apps alike, and it stays there like the owner's own files. A file already there is never replaced: a second download of the same language gets `-2`, `-3`… in its name.
 
-In the web player, admins open **Audio & Subtitles › Find subtitles online…**: a window with language chips (the browser's language first, "Add a language" for more), the list of files (language, release name, "Fits your file" for a hash match, SDH, service, download count) and an **Add** button on each. Once added, the subtitle is turned on at once. The window also shows when nothing was found, when a service did not answer, when OpenSubtitles' daily limit is reached (with "Show SubDL only" when SubDL has files) and when the build has no service key. Release builds do not carry Caramel's keys for the two services yet, so they search nothing until they do.
+In the web player, admins open **Audio & Subtitles › Find subtitles online…**: a window with language chips (the browser's language first, "Add a language" for more), the list of files (language, release name, "Fits your file" for a hash match, SDH, service, download count) and an **Add** button on each. Once added, the subtitle is turned on at once. The window also shows when nothing was found, when a service did not answer, when OpenSubtitles' daily limit is reached (with "Show SubDL only" when SubDL has files) and when the build has no service key. Release builds carry Caramel's keys for the two services; test builds of a pull request do not.
 
 The owner can add their own OpenSubtitles.com account, so that downloads count against it and not against the address of the network (a free account may download more a day): **Settings › Subtitles & Audio › Online subtitles**, with the username, the daily limit OpenSubtitles gives, and what to do when it refuses the password. The card shows only on a server with a key for at least one of the services.
 
@@ -54,7 +54,8 @@ Not compared yet.
 
 - Web player only: the Jellyfin apps have no such screen (their own subtitle search is not answered).
 - The OpenSubtitles account's password is stored as is, not encrypted: whoever can read Caramel's data folder as its system account can read it.
-- Release builds carry no service key yet.
+- A build made without Caramel's keys (a fork, or one made at home) asks no service, unless the server has its own (`CARAMEL_OPENSUBTITLES_API_KEY`, `CARAMEL_SUBDL_API_KEY`).
+- SubDL allows 2,000 requests a day for Caramel's key, shared by every Caramel server, and 300 downloads a day per address.
 - OpenSubtitles allows 5 downloads a day per address, 10 with a free account.
 - SubDL needs the title's TMDB id: without it only OpenSubtitles is asked, by hash.
 - Only `.srt`, `.vtt`, `.ass` and `.ssa` are saved. A subtitle split over several CDs and SubDL season packs are left out. From a `.zip`, the first `.srt` (else `.vtt`, `.ass`, `.ssa`) is taken.

@@ -142,6 +142,9 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
           # Default TMDB key compiled into the binary (option_env!, CAR-148); empty on forks.
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+          # Subtitle services: release builds only. The files a pull request builds can be downloaded.
+          CARAMEL_OPENSUBTITLES_DEFAULT_KEY: ${{ inputs.tag && secrets.CARAMEL_OPENSUBTITLES_DEFAULT_KEY || '' }}
+          CARAMEL_SUBDL_DEFAULT_KEY: ${{ inputs.tag && secrets.CARAMEL_SUBDL_DEFAULT_KEY || '' }}
         run: |
           # jemalloc (CAR-363) learns the page size at build time: Apple Silicon has 16 KiB pages,
           # Intel Macs (and x86_64 code under Rosetta) have 4 KiB pages. Both are pinned so a build
@@ -210,6 +213,9 @@ jobs:
           # Same build settings as above, so cargo reuses what it built for this target.
           MACOSX_DEPLOYMENT_TARGET: "12.0"
           CARAMEL_TMDB_DEFAULT_KEY: ${{ secrets.CARAMEL_TMDB_DEFAULT_KEY }}
+          # Subtitle services: release builds only. The files a pull request builds can be downloaded.
+          CARAMEL_OPENSUBTITLES_DEFAULT_KEY: ${{ inputs.tag && secrets.CARAMEL_OPENSUBTITLES_DEFAULT_KEY || '' }}
+          CARAMEL_SUBDL_DEFAULT_KEY: ${{ inputs.tag && secrets.CARAMEL_SUBDL_DEFAULT_KEY || '' }}
         run: |
           if [ ! -s packaging/macos/update-signing.pub ]; then
             echo "::warning::No update signing key yet: Mac apps will not install this release by themselves."
