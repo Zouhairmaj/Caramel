@@ -97,7 +97,7 @@ function LibrariesPage() {
       <P>
         A Blu-ray copied as a folder (<Code>Films/Dune (2021)/BDMV/…</Code>) is one film, named by the folder that holds <Code>BDMV</Code>.
         Caramel plays the longest clip of the disc's longest playlist, with the languages the disc gives its tracks. Since 0.6.0-beta.1.
-        A film cut over several clips plays as one, since 0.6.0-beta.2; when its clips cannot be joined, the disc is left out and the scan says so in the server log. Not yet: menus. Add the folder that holds the disc folders to the library, not a BDMV folder itself.
+        A film cut over several clips plays as one, since 0.6.0-beta.2; when its clips cannot be joined, the longest plays alone if it holds at least 90 % of the film, otherwise the disc is left out; the scan says so in the server log. Not yet: menus. Add the folder that holds the disc folders to the library, not a BDMV folder itself.
       </P>
 
       <H2 id="subtitle-files">Subtitle files</H2>
