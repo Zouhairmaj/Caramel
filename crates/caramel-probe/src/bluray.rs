@@ -4,10 +4,10 @@
 //! A disc folder holds the film cut into `.m2ts` clips (`BDMV/STREAM`) and playlists
 //! (`BDMV/PLAYLIST/*.mpls`) that say which clips play in which order, with the language of
 //! each track (a `.m2ts` file has none). The film is the longest playlist; Caramel plays its
-//! longest clip, which is the whole film on most discs. A film cut over several clips (no
-//! clip holds [`MIN_MAIN_CLIP_SHARE`] of it) is read as one file made of its clips (see
-//! [`crate::disc_film`]), or reported when they cannot be joined, since playing one clip would
-//! show a part of it.
+//! longest clip, which is the whole film on most discs. A film cut over several clips (more
+//! than a minute of it is outside the longest) is read as one file made of its clips (see
+//! [`crate::disc_film`]). When they cannot be joined, the longest still plays alone if it holds
+//! [`MIN_MAIN_CLIP_SHARE`] of the film; otherwise the disc is reported.
 //!
 //! The playlist format is the one `libbluray` reads (`src/libbluray/bdnav/mpls_parse.c`):
 //! big-endian fields, times on a 45 kHz clock. Every read is bounded: at most
@@ -18,7 +18,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::disc_film::{DiscFilm, NotJoined};
+use crate::disc_film::{DiscFilm, MAX_LEFT_OUT, NotJoined};
 
 /// Playlists read in one disc folder; real discs have a few dozen, some up to a thousand.
 pub const MAX_PLAYLISTS: usize = 2_000;
@@ -291,8 +291,8 @@ fn repeats_a_clip(playlist: &Playlist) -> bool {
     })
 }
 
-/// The share of the film its longest clip must hold for Caramel to play that clip alone.
-/// Below it the film is cut over several stream files, which are read as one.
+/// The share of the film its longest clip must hold for Caramel to play that clip alone when
+/// the others cannot be joined to it. Below it, the disc is refused.
 pub const MIN_MAIN_CLIP_SHARE: f64 = 0.9;
 
 /// The film of a disc folder: its longest playlist, and the file to play.
@@ -306,6 +306,9 @@ pub struct MainTitle {
     /// several ([`Self::joined`]).
     pub path: PathBuf,
     pub joined: Option<DiscFilm>,
+    /// Set when the longest clip plays alone although more than a minute of the playlist is in
+    /// others: why they cannot be joined.
+    pub incomplete: Option<NotJoined>,
     /// Language of the clip's streams, by PID.
     pub languages: HashMap<u16, String>,
 }
@@ -386,8 +389,11 @@ pub fn main_title(bdmv: &Path) -> Result<MainTitle, NoTitle> {
     } else {
         clip_ticks as f64 / playlist.ticks() as f64
     };
-    if share < MIN_MAIN_CLIP_SHARE {
-        let why = match DiscFilm::of(bdmv, &path, &playlist) {
+    let mut incomplete = None;
+    if share < MIN_MAIN_CLIP_SHARE || playlist.ticks() - clip_ticks > MAX_LEFT_OUT {
+        incomplete = match DiscFilm::of(bdmv, &path, &playlist) {
+            // Only logos on both sides of the clip.
+            Ok(film) if film.clip_count() == 1 => None,
             Ok(film) => {
                 return Ok(MainTitle {
                     seconds: playlist.seconds(),
@@ -395,10 +401,15 @@ pub fn main_title(bdmv: &Path) -> Result<MainTitle, NoTitle> {
                     playlist: name,
                     path,
                     joined: Some(film),
+                    incomplete: None,
                 });
             }
-            Err(why) => why,
+            Err(why) => Some(why),
         };
+    }
+    if share < MIN_MAIN_CLIP_SHARE
+        && let Some(why) = incomplete
+    {
         let mut clips: Vec<&str> = playlist.items.iter().map(|i| i.clip.as_str()).collect();
         clips.sort_unstable();
         clips.dedup();
@@ -417,6 +428,7 @@ pub fn main_title(bdmv: &Path) -> Result<MainTitle, NoTitle> {
         playlist: name,
         path,
         joined: None,
+        incomplete,
     })
 }
 

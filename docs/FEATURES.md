@@ -107,7 +107,7 @@ Adding folders, recognising titles, posters and details, collections, categories
 | Feature | In one line | Status | Verified | Since | Platforms |
 | --- | --- | --- | --- | --- | --- |
 | [Library folders and automatic rescan](features/library/library-folders.md) | Add film and series folders; Caramel scans them and notices files you add, rename or delete. | stable | tests | 0.1.0-beta.1 | web app |
-| [Blu-ray disc folders](features/library/blu-ray-folders.md) | A Blu-ray copied as a folder (BDMV) shows up as one film, named by its folder, with the languages of its tracks, and plays like a .m2ts file. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
+| [Blu-ray disc folders](features/library/blu-ray-folders.md) | A Blu-ray copied as a folder (BDMV) shows up as one film, named by its folder, with the languages of its tracks, and plays like a .m2ts file, whole even when the disc cuts it over several files. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
 | [TS and M2TS files](features/library/ts-m2ts-files.md) | TV recordings, camcorder clips and Blu-ray streams (.ts, .mts, .m2ts) are added to the library with their tracks, languages and length, and play in the web player. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
 | [An unplugged disk deletes nothing](features/library/missing-folder-keeps-titles.md) | A scan while a disk or share is unplugged keeps its titles and their watch history. | stable | tests | 0.3.1-beta.1 | all |
 | [Moved or renamed files keep their history](features/library/moved-files-keep-history.md) | Films and episodes moved or renamed on the disk keep "Watched", their progress and their collections. | stable | tests | 0.3.0-beta.6 | all |

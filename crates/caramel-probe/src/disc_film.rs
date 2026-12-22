@@ -42,7 +42,7 @@ const JOIN_TOLERANCE: u32 = 45_000 / 4;
 const EDGE_TOLERANCE: u32 = 45_000 * 10;
 /// The longest that items with other streams may play, before the film and after it, and be
 /// left out: a studio logo or a warning, not a part of the film (one minute).
-const MAX_LEFT_OUT: u64 = 45_000 * 60;
+pub(crate) const MAX_LEFT_OUT: u64 = 45_000 * 60;
 /// Most subtitle streams listed.
 const MAX_SUBTITLES: usize = 64;
 
@@ -120,7 +120,7 @@ impl DiscFilm {
         }
         let folder = |name| bluray::child(bdmv, name).ok_or(NotJoined::MissingClip);
         let streams = files_of(&folder("STREAM")?);
-        let infos = files_of(&folder("CLIPINF")?);
+        let infos = bluray::child(bdmv, "CLIPINF").map_or_else(HashMap::new, |p| files_of(&p));
 
         let mut film = Self {
             clips: Vec::with_capacity(items.len()),
@@ -148,16 +148,19 @@ impl DiscFilm {
             let path = streams
                 .get(&format!("{}.m2ts", item.clip))
                 .ok_or(NotJoined::MissingClip)?;
-            let info = infos
-                .get(&format!("{}.clpi", item.clip))
-                .and_then(|p| bluray::read_bounded(p, MAX_CLIP_INFO_BYTES))
-                .ok_or(NotJoined::MissingClip)?;
-            let (from, to) = clip_times(&info).ok_or(NotJoined::UnknownTimes)?;
-            let allowed = |edge: bool| if edge { EDGE_TOLERANCE } else { JOIN_TOLERANCE };
-            if item.in_time.saturating_sub(from) > allowed(n == 0)
-                || to.saturating_sub(item.out_time) > allowed(n + 1 == items.len())
-            {
-                return Err(NotJoined::PartOfClip);
+            // A clip alone (only logos around it) has nothing to be joined to.
+            if items.len() > 1 {
+                let info = infos
+                    .get(&format!("{}.clpi", item.clip))
+                    .and_then(|p| bluray::read_bounded(p, MAX_CLIP_INFO_BYTES))
+                    .ok_or(NotJoined::MissingClip)?;
+                let (from, to) = clip_times(&info).ok_or(NotJoined::UnknownTimes)?;
+                let allowed = |edge: bool| if edge { EDGE_TOLERANCE } else { JOIN_TOLERANCE };
+                if item.in_time.saturating_sub(from) > allowed(n == 0)
+                    || to.saturating_sub(item.out_time) > allowed(n + 1 == items.len())
+                {
+                    return Err(NotJoined::PartOfClip);
+                }
             }
             let meta = fs::metadata(path).map_err(|_| NotJoined::MissingClip)?;
             let len = meta.len() / STRIDE as u64 * STRIDE as u64;
