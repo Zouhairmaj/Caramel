@@ -103,6 +103,9 @@ fn generate_stereo_mkv(out: &Path, codec: &str, secs: u32) {
         "0",
         "-c:a",
         codec,
+        // The built-in Vorbis encoder is marked experimental.
+        "-strict",
+        "-2",
     ]);
     cmd.arg(out);
     let output = cmd.output().expect("ffmpeg must be installed for tests");
@@ -414,7 +417,8 @@ fn sounds_hls_does_not_carry_are_converted_without_being_asked() {
         "pcm_s16le",
         "libmp3lame",
         "mp2",
-        "libvorbis",
+        // FFmpeg's own encoder: Homebrew's FFmpeg has no libvorbis.
+        "vorbis",
         "libopus",
     ] {
         let mkv = dir.path().join(format!("{codec}.mkv"));
