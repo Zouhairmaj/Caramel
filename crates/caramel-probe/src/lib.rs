@@ -134,16 +134,23 @@ pub struct ProbedTrack {
 pub fn probe_file(path: &Path) -> CaramelResult<ProbeResult> {
     let file = MediaReader::open(path)?;
     let size_bytes = file.size()?;
-    let disc_languages = match &file {
-        MediaReader::Disc(disc) => Some(disc.languages().clone()),
+    let film = match &file {
+        MediaReader::Disc(disc) => Some(disc.film().clone()),
+        MediaReader::File(_) => None,
+    };
+    let disc_languages = match &film {
+        Some(film) => Some(film.languages().clone()),
         // A Blu-ray stream file has no languages: the disc's playlists hold them (`CAR-179`).
-        MediaReader::File(_) => bluray::disc_folder_of(path).map(|_| bluray::clip_languages(path)),
+        None => bluray::disc_folder_of(path).map(|_| bluray::clip_languages(path)),
     };
     // The parsers ask their position before every element: counted in memory, not by a
     // system call each time (see `TrackedReader`).
     let mut reader = TrackedReader::new(file);
     if let Some(languages) = disc_languages {
         let mut program = ts::read_program(&mut reader, size_bytes)?;
+        if let Some(film) = &film {
+            film.add_later_subtitles(&mut program);
+        }
         for item in &mut program.tracks {
             if item.track.language.is_none()
                 && let Some(language) = languages.get(&item.pid)

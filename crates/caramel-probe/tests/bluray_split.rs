@@ -11,7 +11,7 @@ use std::process::Command;
 
 use caramel_core::TrackKind;
 use caramel_probe::bluray::{NoTitle, main_title};
-use caramel_probe::disc_film::{MediaReader, NotJoined};
+use caramel_probe::disc_film::{MediaReader, NotJoined, media_stat};
 use caramel_probe::probe_file;
 use disc::{CLOCK, Item, SPLIT_CLIPS, SPLIT_STREAMS, Stream, split_film, write_disc};
 
@@ -94,6 +94,71 @@ fn the_clips_of_a_split_film_are_read_as_one_file() {
     assert_eq!(audio, [Some("eng"), Some("fra")]);
 }
 
+#[test]
+fn subtitles_that_start_in_a_later_clip_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let bdmv = split_film(dir.path());
+    let path = bdmv.join("PLAYLIST/00800.mpls");
+    let data = fs::read(&path).unwrap();
+    let items = caramel_probe::bluray::parse_playlist(&data).unwrap().items;
+    let later: Vec<Stream<'_>> = [SPLIT_STREAMS, &[(0x1200, 0x90, "fra")]].concat();
+    let items: Vec<Item<'_>> = items
+        .iter()
+        .enumerate()
+        .map(|(n, i)| {
+            let streams = if n == 0 { SPLIT_STREAMS } else { &later };
+            (i.clip.as_str(), i.in_time, i.out_time, streams)
+        })
+        .collect();
+    fs::write(&path, disc::playlist(&items)).unwrap();
+
+    let tracks = probe_file(&main_title(&bdmv).unwrap().path).unwrap().tracks;
+    assert_eq!(tracks.len(), 4);
+    let subtitle = &tracks[3];
+    assert_eq!(subtitle.kind, TrackKind::Subtitle);
+    assert_eq!(
+        (
+            subtitle.stream_index,
+            subtitle.codec.as_str(),
+            subtitle.language.as_deref()
+        ),
+        (3, "pgs", Some("fra"))
+    );
+}
+
+#[test]
+fn a_playlist_that_changes_changes_the_date_of_the_film() {
+    let dir = tempfile::tempdir().unwrap();
+    let bdmv = split_film(dir.path());
+    let path = bdmv.join("PLAYLIST/00800.mpls");
+    let (size, before) = media_stat(&path).unwrap();
+    let later = before.unwrap() + std::time::Duration::from_secs(60);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(later).unwrap();
+    assert_eq!(media_stat(&path).unwrap(), (size, Some(later)));
+
+    fs::remove_file(bdmv.join("STREAM/00012.m2ts")).unwrap();
+    let missing = media_stat(&path).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_stream_or_clip_information_file_is_not_followed() {
+    for (folder, file) in [("STREAM", "00012.m2ts"), ("CLIPINF", "00012.clpi")] {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let bdmv = split_film(dir.path());
+        let inside = bdmv.join(folder).join(file);
+        fs::rename(&inside, outside.path().join(file)).unwrap();
+        std::os::unix::fs::symlink(outside.path().join(file), &inside).unwrap();
+        let Err(NoTitle::Split { why, .. }) = main_title(&bdmv) else {
+            panic!("a linked file in {folder} is not read");
+        };
+        assert_eq!(why, NotJoined::MissingClip);
+    }
+}
+
 /// Why the film of a disc with one playlist of `items` is not joined, `None` when it is.
 fn refusal(items: &[Item<'_>], with_file: bool) -> Option<NotJoined> {
     let dir = tempfile::tempdir().unwrap();
@@ -139,6 +204,16 @@ fn clips_that_cannot_be_joined_are_reported() {
     // A clip with another picture in the middle of the film.
     let mixed = [whole("00001"), ("00002", 0, full, other), whole("00003")];
     assert_eq!(refusal(&mixed, true), Some(NotJoined::OtherStreams));
+    // The last ten minutes of a two-hour film lack a commentary track: not a logo.
+    let long = |clip, minutes, streams| (clip, 0, CLOCK * 60 * minutes, streams);
+    let two_hours = [
+        long("00001", 55, SPLIT_STREAMS),
+        long("00002", 55, SPLIT_STREAMS),
+        long("00003", 10, &SPLIT_STREAMS[..2]),
+    ];
+    assert_eq!(refusal(&two_hours, true), Some(NotJoined::OtherStreams));
+    let two_hours = [two_hours[2], two_hours[0], two_hours[1]];
+    assert_eq!(refusal(&two_hours, true), Some(NotJoined::OtherStreams));
 }
 
 #[test]

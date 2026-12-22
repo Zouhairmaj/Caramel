@@ -39,7 +39,9 @@ pub struct PlayItem {
     /// Language of the clip's streams, by PID (ISO 639-2, as on the disc).
     pub languages: HashMap<u16, String>,
     /// The clip's video and audio streams: PID, then coding type and format as on the disc.
-    pub streams: Vec<(u16, Vec<u8>)>,
+    pub streams: Vec<(u16, [u8; 2])>,
+    /// The clip's subtitle streams: PID and coding type.
+    pub subtitles: Vec<(u16, u8)>,
 }
 
 impl PlayItem {
@@ -158,21 +160,27 @@ pub fn parse_playlist(data: &[u8]) -> Option<Playlist> {
                 item.skip(10)?;
             }
         }
-        let (languages, streams) = stream_table(&mut item).unwrap_or_default();
+        let table = stream_table(&mut item).unwrap_or_default();
         items.push(PlayItem {
             clip,
             in_time,
             out_time,
-            languages,
-            streams,
+            languages: table.languages,
+            streams: table.streams,
+            subtitles: table.subtitles,
         });
         list = Bytes::at(data, end);
     }
     Some(Playlist { items })
 }
 
-/// Languages by PID, and the video and audio streams (see [`PlayItem`]).
-type StreamTable = (HashMap<u16, String>, Vec<(u16, Vec<u8>)>);
+/// What the STN table of a [`PlayItem`] says of its streams.
+#[derive(Default)]
+struct StreamTable {
+    languages: HashMap<u16, String>,
+    streams: Vec<(u16, [u8; 2])>,
+    subtitles: Vec<(u16, u8)>,
+}
 
 /// The STN table of a play item: the language of its video, audio and subtitle streams
 /// taken from the clip itself, by PID, and what its video and audio streams are.
@@ -185,8 +193,7 @@ fn stream_table(item: &mut Bytes<'_>) -> Option<StreamTable> {
     let audio = stn.u8()?;
     let pg = stn.u8()?;
     stn.skip(9)?; // IG, secondary audio and video, PiP PG counts, reserved
-    let mut languages = HashMap::new();
-    let mut streams = Vec::new();
+    let mut table = StreamTable::default();
     let played = u16::from(video) + u16::from(audio);
     for n in 0..played + u16::from(pg) {
         let entry_len = usize::from(stn.u8()?);
@@ -202,14 +209,15 @@ fn stream_table(item: &mut Bytes<'_>) -> Option<StreamTable> {
         if n < played
             && let Some(pid) = pid
         {
-            streams.push((
-                pid,
-                stn.data
-                    .get(attr_start..attr_start.checked_add(2)?)?
-                    .to_vec(),
-            ));
+            let kind = stn.data.get(attr_start..attr_start.checked_add(2)?)?;
+            table.streams.push((pid, kind.try_into().ok()?));
         }
         let coding = attr.u8()?;
+        if n >= played
+            && let Some(pid) = pid
+        {
+            table.subtitles.push((pid, coding));
+        }
         let language = match coding {
             // Audio: format and rate, then the language.
             0x03 | 0x04 | 0x80..=0x86 | 0xA1 | 0xA2 => {
@@ -228,11 +236,13 @@ fn stream_table(item: &mut Bytes<'_>) -> Option<StreamTable> {
         if let (Some(pid), Some(code)) = (pid, language)
             && code.iter().all(u8::is_ascii_alphabetic)
         {
-            languages.insert(pid, String::from_utf8_lossy(code).to_ascii_lowercase());
+            table
+                .languages
+                .insert(pid, String::from_utf8_lossy(code).to_ascii_lowercase());
         }
         stn = Bytes::at(stn.data, attr_start.checked_add(attr_len)?);
     }
-    Some((languages, streams))
+    Some(table)
 }
 
 /// Whether `name` is the name of a disc folder (`BDMV`, whatever its case).
@@ -377,11 +387,11 @@ pub fn main_title(bdmv: &Path) -> Result<MainTitle, NoTitle> {
         clip_ticks as f64 / playlist.ticks() as f64
     };
     if share < MIN_MAIN_CLIP_SHARE {
-        let why = match DiscFilm::of(bdmv, &playlist) {
+        let why = match DiscFilm::of(bdmv, &path, &playlist) {
             Ok(film) => {
                 return Ok(MainTitle {
                     seconds: playlist.seconds(),
-                    languages: clip.languages.clone(),
+                    languages: film.languages().clone(),
                     playlist: name,
                     path,
                     joined: Some(film),

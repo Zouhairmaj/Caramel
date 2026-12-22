@@ -166,7 +166,11 @@ impl TsIndex {
     pub fn open(path: &Path) -> CaramelResult<Self> {
         let mut file = MediaReader::open(path)?;
         let file_size = file.size()?;
-        let program = ts::read_program(&mut file, file_size)?;
+        let mut program = ts::read_program(&mut file, file_size)?;
+        if let MediaReader::Disc(disc) = &file {
+            // In the order of the probe, whose tracks the players choose from.
+            disc.film().add_later_subtitles(&mut program);
+        }
         Self::from_program(&program, file_size)
     }
 

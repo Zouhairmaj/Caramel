@@ -18,8 +18,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::ProbedTrack;
 use crate::bluray::{self, PlayItem, Playlist};
-use crate::ts::PTS_MASK;
+use crate::ts::{self, PTS_MASK, Program, ProgramTrack};
+use caramel_core::TrackKind;
 
 /// A `.m2ts` packet: four bytes of arrival time, then a transport stream packet.
 const STRIDE: usize = 192;
@@ -38,6 +40,11 @@ const MAX_CLIP_INFO_BYTES: u64 = 64 * 1024;
 const JOIN_TOLERANCE: u32 = 45_000 / 4;
 /// The same at the very start and end of the film (10 s), where they only play in addition.
 const EDGE_TOLERANCE: u32 = 45_000 * 10;
+/// The longest that items with other streams may play, before the film and after it, and be
+/// left out: a studio logo or a warning, not a part of the film (one minute).
+const MAX_LEFT_OUT: u64 = 45_000 * 60;
+/// Most subtitle streams listed.
+const MAX_SUBTITLES: usize = 64;
 
 /// One clip of a [`DiscFilm`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +65,8 @@ pub struct DiscFilm {
     modified: Option<SystemTime>,
     /// Language of its streams, by PID.
     languages: HashMap<u16, String>,
+    /// Subtitle streams of all its clips: PID and coding type.
+    subtitles: Vec<(u16, u8)>,
 }
 
 /// Why a playlist cannot be read as one file.
@@ -69,6 +78,9 @@ pub enum NotJoined {
     OtherStreams,
     /// The playlist plays only a part of a clip.
     PartOfClip,
+    /// The times of a clip are not known: its clip information is not one Caramel reads, or
+    /// its clock restarts inside.
+    UnknownTimes,
     /// More than `MAX_ITEMS` items.
     TooManyClips,
 }
@@ -79,20 +91,24 @@ impl std::fmt::Display for NotJoined {
             Self::MissingClip => "a stream file or its clip information is missing",
             Self::OtherStreams => "its stream files do not hold the same tracks",
             Self::PartOfClip => "it plays only a part of a stream file",
+            Self::UnknownTimes => {
+                "the clip information of a stream file cannot be used, or its clock restarts inside"
+            }
             Self::TooManyClips => "it has too many parts",
         })
     }
 }
 
 impl DiscFilm {
-    /// The film `playlist` plays, from the `BDMV` folder `bdmv`.
+    /// The film `playlist` (the file at `path`) plays, from the `BDMV` folder `bdmv`.
     ///
     /// Items before and after the film with other streams than its longest clip (a studio logo,
-    /// a warning) are left out, as long as the rest holds [`bluray::MIN_MAIN_CLIP_SHARE`] of it.
+    /// a warning) are left out when they last a minute at most and the rest holds
+    /// [`bluray::MIN_MAIN_CLIP_SHARE`] of the playlist.
     ///
     /// # Errors
     /// [`NotJoined`] says what stops the clips from being read as one file.
-    pub fn of(bdmv: &Path, playlist: &Playlist) -> Result<Self, NotJoined> {
+    pub fn of(bdmv: &Path, path: &Path, playlist: &Playlist) -> Result<Self, NotJoined> {
         if playlist.items.len() > MAX_ITEMS {
             return Err(NotJoined::TooManyClips);
         }
@@ -109,12 +125,26 @@ impl DiscFilm {
         let mut film = Self {
             clips: Vec::with_capacity(items.len()),
             len: 0,
-            modified: None,
+            // Another order of the clips gives other bytes.
+            modified: fs::metadata(path).and_then(|m| m.modified()).ok(),
             languages: main.languages.clone(),
+            subtitles: Vec::new(),
         };
         // Where the playlist is, on the clock of the first clip.
         let mut clock = items.first().map_or(0, |i| u64::from(i.in_time));
         for (n, item) in items.iter().enumerate() {
+            for (pid, language) in &item.languages {
+                film.languages
+                    .entry(*pid)
+                    .or_insert_with(|| language.clone());
+            }
+            for subtitle in &item.subtitles {
+                if film.subtitles.len() < MAX_SUBTITLES
+                    && film.subtitles.iter().all(|s| s.0 != subtitle.0)
+                {
+                    film.subtitles.push(*subtitle);
+                }
+            }
             let path = streams
                 .get(&format!("{}.m2ts", item.clip))
                 .ok_or(NotJoined::MissingClip)?;
@@ -122,7 +152,7 @@ impl DiscFilm {
                 .get(&format!("{}.clpi", item.clip))
                 .and_then(|p| bluray::read_bounded(p, MAX_CLIP_INFO_BYTES))
                 .ok_or(NotJoined::MissingClip)?;
-            let (from, to) = clip_times(&info).ok_or(NotJoined::PartOfClip)?;
+            let (from, to) = clip_times(&info).ok_or(NotJoined::UnknownTimes)?;
             let allowed = |edge: bool| if edge { EDGE_TOLERANCE } else { JOIN_TOLERANCE };
             if item.in_time.saturating_sub(from) > allowed(n == 0)
                 || to.saturating_sub(item.out_time) > allowed(n + 1 == items.len())
@@ -158,7 +188,10 @@ impl DiscFilm {
             .read_to_end(&mut data)?;
         let playlist = bluray::parse_playlist(&data)
             .ok_or_else(|| not_a_film("the playlist cannot be read".into()))?;
-        Self::of(bdmv, &playlist).map_err(|why| not_a_film(why.to_string()))
+        Self::of(bdmv, path, &playlist).map_err(|why| match why {
+            NotJoined::MissingClip => io::Error::new(io::ErrorKind::NotFound, why.to_string()),
+            _ => not_a_film(why.to_string()),
+        })
     }
 
     /// Size of the joined file.
@@ -167,10 +200,51 @@ impl DiscFilm {
         self.len
     }
 
-    /// When the last of its stream files changed.
+    /// When the last of its stream files or its playlist changed.
     #[must_use]
     pub const fn modified(&self) -> Option<SystemTime> {
         self.modified
+    }
+
+    /// Language of its streams, by PID.
+    #[must_use]
+    pub const fn languages(&self) -> &HashMap<u16, String> {
+        &self.languages
+    }
+
+    /// Adds to `program`, read at the start of the film, the subtitles that only later clips
+    /// hold: the table of the first clip does not name them.
+    pub fn add_later_subtitles(&self, program: &mut Program) {
+        for (pid, coding) in &self.subtitles {
+            if program.tracks.iter().any(|t| t.pid == *pid) {
+                continue;
+            }
+            let Some((TrackKind::Subtitle, codec)) = ts::codec_of(*coding, &[], true) else {
+                continue;
+            };
+            let stream_index = i32::try_from(program.tracks.len()).unwrap_or(i32::MAX);
+            program.tracks.push(ProgramTrack {
+                track: ProbedTrack {
+                    stream_index,
+                    kind: TrackKind::Subtitle,
+                    codec: codec.to_owned(),
+                    language: self.languages.get(pid).cloned(),
+                    title: None,
+                    is_default: false,
+                    is_forced: false,
+                    width: None,
+                    height: None,
+                    hdr_format: None,
+                    dv_profile: None,
+                    channels: None,
+                    bitrate_bps: None,
+                    atmos: false,
+                },
+                pid: *pid,
+                head: Vec::new(),
+                pages: None,
+            });
+        }
     }
 
     /// Number of clips joined.
@@ -187,13 +261,16 @@ impl DiscFilm {
 }
 
 /// The items of the film: `items` without those at both ends whose streams are not the ones of
-/// `main`. An item in the middle with other streams is refused.
+/// `main`. An item in the middle with other streams is refused, and so are items at an end that
+/// last more than [`MAX_LEFT_OUT`]: they may be a part of the film.
 fn same_streams<'a>(items: &'a [PlayItem], main: &PlayItem) -> Result<&'a [PlayItem], NotJoined> {
     let same = |i: &PlayItem| i.streams == main.streams;
     let first = items.iter().position(same).ok_or(NotJoined::MissingClip)?;
     let last = items.iter().rposition(same).ok_or(NotJoined::MissingClip)?;
     let film = &items[first..=last];
-    if film.iter().all(same) {
+    let short =
+        |left_out: &[PlayItem]| left_out.iter().map(PlayItem::ticks).sum::<u64>() <= MAX_LEFT_OUT;
+    if film.iter().all(same) && short(&items[..first]) && short(&items[last + 1..]) {
         Ok(film)
     } else {
         Err(NotJoined::OtherStreams)
@@ -260,12 +337,6 @@ impl DiscReader {
     #[must_use]
     pub const fn film(&self) -> &DiscFilm {
         &self.film
-    }
-
-    /// Language of the film's streams, by PID.
-    #[must_use]
-    pub const fn languages(&self) -> &HashMap<u16, String> {
-        &self.film.languages
     }
 
     /// Reads the block of packets that holds `self.pos`.

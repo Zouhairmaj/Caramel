@@ -471,7 +471,11 @@ fn registration(raw: &[u8]) -> Option<[u8; 4]> {
 
 /// Kind and codec name of a stream, from its type and descriptors; `None` for streams that
 /// are not video, audio or subtitles (data, interactive menus, Blu-ray 3D extension views…).
-fn codec_of(stream_type: u8, raw: &[u8], bluray: bool) -> Option<(TrackKind, &'static str)> {
+pub(crate) fn codec_of(
+    stream_type: u8,
+    raw: &[u8],
+    bluray: bool,
+) -> Option<(TrackKind, &'static str)> {
     use TrackKind::{Audio, Subtitle, Video};
     Some(match stream_type {
         0x01 | 0x02 => (Video, "mpeg2video"),
