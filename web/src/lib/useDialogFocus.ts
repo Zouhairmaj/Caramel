@@ -2,9 +2,14 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 
 /**
  * Keeps keyboard focus inside a dialog or side panel, closes it on Escape, and gives focus
- * back to what opened it on close (same behaviour as the Users dialogs).
+ * back to what opened it on close (same behaviour as the Users dialogs), or to `returnFocus`
+ * when what opened it is gone by then (a menu entry).
  */
-export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () => void) {
+export function useDialogFocus(
+  ref: RefObject<HTMLElement | null>,
+  onClose: () => void,
+  returnFocus?: RefObject<HTMLElement | null>,
+) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [opener] = useState(() =>
@@ -50,7 +55,7 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, onClose: () =
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
-      opener?.focus();
+      (returnFocus?.current ?? opener)?.focus();
     };
-  }, [opener, ref]);
+  }, [opener, ref, returnFocus]);
 }

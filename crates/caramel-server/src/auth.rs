@@ -123,11 +123,11 @@ fn read_secret_file(path: &Path) -> CaramelResult<String> {
     Ok(raw)
 }
 
-/// Writes the session secret so that no other local user can ever open it: the file is
+/// Writes a secret (the session secret, a service account) so that no other local user can ever open it: the file is
 /// created private (0600) before the first byte lands, through a temporary file renamed
 /// into place. A `chmod` after `fs::write` would leave a window where the default umask
 /// applies, and a reader who opened the file then keeps it.
-fn write_secret_file(path: &Path, contents: &[u8]) -> CaramelResult<()> {
+pub(crate) fn write_secret_file(path: &Path, contents: &[u8]) -> CaramelResult<()> {
     use std::io::Write;
 
     let tmp = path.with_extension("tmp");

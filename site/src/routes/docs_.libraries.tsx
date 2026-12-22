@@ -113,7 +113,7 @@ function LibrariesPage() {
       <P>
         No file in your language? Since 0.6.0-beta.1 an admin can open <B>Audio &amp; Subtitles</B> in the web player and pick{" "}
         <B>Find subtitles online…</B>. Caramel asks OpenSubtitles and SubDL, puts the files made for your exact copy first, and saves the
-        one you add next to the film, like <Code>Oppenheimer.fr.opensubtitles.srt</Code>, so every app lists it. Only the file&apos;s hash, its
+        one you add next to the film, never over a file of yours, like <Code>Oppenheimer.fr.opensubtitles.srt</Code>, so every app lists it. Only the file&apos;s hash, its
         TMDB id and the languages you picked are sent. Without an account, OpenSubtitles allows a few downloads a day from your network. The
         betas do not carry Caramel&apos;s keys for these two services yet: until they do, the screen says so and searches nothing.
       </P>

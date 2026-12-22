@@ -594,8 +594,8 @@ export interface OnlineSubtitleSearch {
   candidates: OnlineSubtitleCandidate[];
   /** Which services this server can ask (a build without keys asks none). */
   providers: { openSubtitles: boolean; subDl: boolean };
-  /** A service that failed, in plain words; the others still answered. */
-  errors: string[];
+  /** The services that failed, and why; the others still answered. */
+  errors: { provider: OnlineSubtitleCandidate['provider']; message: string }[];
 }
 
 /** `POST /api/v1/media/{id}/online-subtitles`: the file saved next to the video. */

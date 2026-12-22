@@ -3,7 +3,7 @@
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use caramel_core::{LibraryKind, MediaFile, MediaItem, MediaKind, MediaTrack, TrackKind, UserRole};
 use caramel_db::Database;
 use caramel_server::routes::online_subtitles::OnlineSubtitleServices;
@@ -11,6 +11,8 @@ use caramel_server::{AppState, build_router};
 use chrono::Utc;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -65,8 +67,15 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
 
 const SRT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nBonjour\r\n";
 
+/// What the fake OpenSubtitles saw: sign-ins, and the `Authorization` of each download.
+#[derive(Clone, Default)]
+struct Seen {
+    logins: Arc<Mutex<Vec<String>>>,
+    downloads: Arc<Mutex<Vec<Option<String>>>>,
+}
+
 /// A fake of both services; returns its base URL.
-async fn fake_services() -> String {
+async fn fake_services(seen: Seen) -> String {
     use axum::Json;
     use axum::extract::Query;
     use axum::routing::{get, post};
@@ -87,10 +96,41 @@ async fn fake_services() -> String {
             }),
         )
         .route(
-            "/os/download",
+            "/os/login",
             post(move |Json(body): Json<Value>| {
-                let link = link.clone();
+                let logins = Arc::clone(&seen.logins);
                 async move {
+                    // Each sign-in gives another token: `jwt-1`, `jwt-2`…
+                    let count = {
+                        let mut logins = logins.lock().unwrap();
+                        logins.push(body["username"].as_str().unwrap().to_owned());
+                        logins.len()
+                    };
+                    if body["password"] != "os-password" {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"message": "no"})));
+                    }
+                    (StatusCode::OK, Json(json!({"token": format!("jwt-{count}"), "user": {"allowed_downloads": 10}})))
+                }
+            }),
+        )
+        .route(
+            "/os/download",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let link = link.clone();
+                let downloads = Arc::clone(&seen.downloads);
+                async move {
+                    let bearer = headers
+                        .get(header::AUTHORIZATION)
+                        .map(|v| v.to_str().unwrap().to_owned());
+                    downloads.lock().unwrap().push(bearer.clone());
+                    // File 55: the service has forgotten the first token.
+                    if body["file_id"] == 55 && bearer.as_deref() == Some("Bearer jwt-1") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"message": "expired"})));
+                    }
+                    // File 77: the service is down.
+                    if body["file_id"] == 77 {
+                        return (StatusCode::BAD_GATEWAY, Json(json!({"message": "down"})));
+                    }
                     // File 99: the daily quota is spent (OpenSubtitles answers 406).
                     if body["file_id"] == 99 {
                         return (StatusCode::NOT_ACCEPTABLE, Json(json!({"message": "quota"})));
@@ -108,10 +148,15 @@ async fn fake_services() -> String {
     base
 }
 
-#[tokio::test]
-async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+/// A server with one film in `root`, both fake services, an admin and a member.
+struct Fixture {
+    app: Router,
+    movie: Uuid,
+    admin: String,
+    member: String,
+}
+
+async fn fixture(root: &Path, data_dir: &Path, seen: Seen) -> Fixture {
     let video = root.join("Inception.mkv");
     std::fs::write(&video, vec![7u8; 128 * 1024]).unwrap();
 
@@ -175,15 +220,18 @@ async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
     .await
     .unwrap();
 
-    let base = fake_services().await;
+    let base = fake_services(seen).await;
     let services = OnlineSubtitleServices {
         opensubtitles_base_url: format!("{base}/os"),
         opensubtitles_key: Some("app-key".into()),
         subdl_base_url: format!("{base}/sd"),
         subdl_download_base_url: base.clone(),
         subdl_key: Some("sd-key".into()),
+        ..OnlineSubtitleServices::offline()
     };
-    let app = build_router(AppState::for_tests(db).with_online_subtitles(services));
+    let mut state = AppState::for_tests(db).with_online_subtitles(services);
+    state.data_dir = data_dir.to_owned();
+    let app = build_router(state);
     let login = |user: &'static str, password: &'static str| {
         let app = app.clone();
         async move {
@@ -201,7 +249,26 @@ async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
     };
     let admin = login("owner", "admin-password-1").await;
     let member = login("friend", "member-password-1").await;
-    let search = format!("/api/v1/media/{}/online-subtitles?languages=fr", movie.id);
+    Fixture {
+        app,
+        movie: movie.id,
+        admin,
+        member,
+    }
+}
+
+#[tokio::test]
+async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let Fixture {
+        app,
+        movie,
+        admin,
+        member,
+    } = fixture(root, data.path(), Seen::default()).await;
+    let search = format!("/api/v1/media/{}/online-subtitles?languages=fr", movie);
 
     // Members cannot ask the services or write in the library.
     let (status, _) = send(&app, Method::GET, &search, Some(&member), None).await;
@@ -221,7 +288,7 @@ async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
     assert_eq!(candidates[1]["provider"], "subdl");
     assert_eq!(candidates[1]["language"], "fr");
 
-    let download = format!("/api/v1/media/{}/online-subtitles", movie.id);
+    let download = format!("/api/v1/media/{}/online-subtitles", movie);
     let pick = json!({"provider": "opensubtitles", "downloadId": "22", "language": "fr"});
     let (status, _) = send(
         &app,
@@ -245,7 +312,7 @@ async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
     let (status, media) = send(
         &app,
         Method::GET,
-        &format!("/api/v1/media/{}", movie.id),
+        &format!("/api/v1/media/{}", movie),
         Some(&admin),
         None,
     )
@@ -280,6 +347,22 @@ async fn an_admin_finds_a_subtitle_online_and_it_is_saved_next_to_the_film() {
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
     assert_eq!(answer["code"], "download_limit");
+
+    // A service that fails is not Caramel failing: 424, never 503.
+    let (status, answer) = send(
+        &app,
+        Method::POST,
+        &download,
+        Some(&admin),
+        Some(json!({"provider": "opensubtitles", "downloadId": "77", "language": "fr"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FAILED_DEPENDENCY, "{answer}");
+    assert_eq!(answer["code"], "provider_failed");
+    assert_eq!(
+        answer["error"],
+        "OpenSubtitles answered HTTP 502 Bad Gateway"
+    );
 
     // Bad input never reaches a service.
     for body in [
@@ -316,4 +399,154 @@ async fn a_build_without_keys_asks_no_service() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_service_that_fails_is_named_and_the_other_still_answers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let f = fixture(tmp.path(), data.path(), Seen::default()).await;
+    // The fake OpenSubtitles only knows French: anything else makes it fail.
+    let uri = format!("/api/v1/media/{}/online-subtitles?languages=en", f.movie);
+    let (status, found) = send(&f.app, Method::GET, &uri, Some(&f.admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["candidates"].as_array().unwrap().len(), 1);
+    let errors = found["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["provider"], "opensubtitles");
+    let message = errors[0]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("OpenSubtitles request failed"),
+        "{message}"
+    );
+}
+
+const ACCOUNT: &str = "/api/v1/settings/opensubtitles-account";
+
+#[tokio::test]
+async fn an_admin_adds_an_opensubtitles_account_and_downloads_use_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    let file = data.path().join(".opensubtitles_account");
+    let download = format!("/api/v1/media/{}/online-subtitles", f.movie);
+    let pick =
+        |id: &str| Some(json!({"provider": "opensubtitles", "downloadId": id, "language": "fr"}));
+    let account = |password: &str| Some(json!({"username": " owner ", "password": password}));
+
+    let (status, body) = send(&f.app, Method::GET, ACCOUNT, Some(&f.admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"available": true, "username": null, "refused": false, "allowedDownloads": null})
+    );
+    for method in [Method::GET, Method::PUT, Method::DELETE] {
+        let (status, _) = send(
+            &f.app,
+            method,
+            ACCOUNT,
+            Some(&f.member),
+            account("os-password"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    // A wrong password is not kept, and is not a 401 (the web app would sign the admin out).
+    let (status, body) = send(
+        &f.app,
+        Method::PUT,
+        ACCOUNT,
+        Some(&f.admin),
+        account("nope"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "account_refused");
+    assert!(!file.exists());
+
+    let (status, body) = send(
+        &f.app,
+        Method::PUT,
+        ACCOUNT,
+        Some(&f.admin),
+        account("os-password"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"available": true, "username": "owner", "refused": false, "allowedDownloads": 10})
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "mode {mode:o}");
+    }
+
+    // The sign-in above is reused: no new one for each download.
+    seen.logins.lock().unwrap().clear();
+    let (status, body) = send(&f.app, Method::POST, &download, Some(&f.admin), pick("22")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(seen.logins.lock().unwrap().is_empty());
+    assert_eq!(
+        seen.downloads.lock().unwrap().last().unwrap().as_deref(),
+        Some("Bearer jwt-2")
+    );
+
+    // Removed: the next download is anonymous again.
+    let (status, body) = send(&f.app, Method::DELETE, ACCOUNT, Some(&f.admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["username"], Value::Null);
+    assert!(!file.exists());
+    let (status, _) = send(&f.app, Method::POST, &download, Some(&f.admin), pick("22")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seen.downloads.lock().unwrap().last().unwrap(), &None);
+}
+
+#[tokio::test]
+async fn a_forgotten_token_is_renewed_once_and_a_refused_account_is_not_tried_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    // As after a restart: the account is on disk, no token in memory.
+    let file = data.path().join(".opensubtitles_account");
+    std::fs::write(&file, r#"{"username":"owner","password":"os-password"}"#).unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    let download = format!("/api/v1/media/{}/online-subtitles", f.movie);
+    let pick =
+        |id: &str| Some(json!({"provider": "opensubtitles", "downloadId": id, "language": "fr"}));
+
+    let (status, body) = send(&f.app, Method::POST, &download, Some(&f.admin), pick("55")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        *seen.downloads.lock().unwrap(),
+        [
+            Some("Bearer jwt-1".to_owned()),
+            Some("Bearer jwt-2".to_owned())
+        ]
+    );
+
+    // The password was changed on opensubtitles.com, then Caramel restarted.
+    std::fs::write(&file, r#"{"username":"owner","password":"old"}"#).unwrap();
+    let seen = Seen::default();
+    let other = tempfile::tempdir().unwrap();
+    let f = fixture(other.path(), data.path(), seen.clone()).await;
+    let download = format!("/api/v1/media/{}/online-subtitles", f.movie);
+    for _ in 0..2 {
+        let (status, body) =
+            send(&f.app, Method::POST, &download, Some(&f.admin), pick("22")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(
+        seen.logins.lock().unwrap().len(),
+        1,
+        "refused once, not asked again"
+    );
+    assert_eq!(*seen.downloads.lock().unwrap(), [None, None]);
+    let (_, body) = send(&f.app, Method::GET, ACCOUNT, Some(&f.admin), None).await;
+    assert_eq!(body["refused"], true, "{body}");
+    assert_eq!(body["username"], "owner");
 }

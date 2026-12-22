@@ -1,7 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Check, Folder, Hourglass, Plus, SearchX, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { type RefObject, useMemo, useRef, useState } from 'react';
 import { apiErrorMessage, caramelApi } from '@/api/client';
+import { queryKeys } from '@/api/queries';
 import type { OnlineSubtitleCandidate, OnlineSubtitleSaved } from '@/api/types';
 import {
   type DownloadFailure,
@@ -24,6 +25,8 @@ interface OnlineSubtitlesDialogProps {
   onClose: () => void;
   /** The new track is saved and listed: the player turns it on. */
   onAdded: (trackId: string) => void;
+  /** Gets the keyboard focus back on close: the menu entry that opened the window is gone. */
+  returnFocus: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -37,9 +40,10 @@ export function OnlineSubtitlesDialog({
   detail,
   onClose,
   onAdded,
+  returnFocus,
 }: OnlineSubtitlesDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, onClose);
+  useDialogFocus(dialogRef, onClose, returnFocus);
   const [languages, setLanguages] = useState<string[]>(() => [
     defaultSubtitleLanguage(typeof navigator === 'undefined' ? [] : navigator.languages),
   ]);
@@ -50,8 +54,9 @@ export function OnlineSubtitlesDialog({
   const [remaining, setRemaining] = useState<number | null>(null);
 
   const search = useQuery({
-    queryKey: ['media', 'online-subtitles', mediaId, languages.join(',')],
-    queryFn: () => caramelApi.searchOnlineSubtitles(mediaId, languages),
+    queryKey: queryKeys.onlineSubtitles(mediaId, languages),
+    // Cancelled when the languages change or the window closes.
+    queryFn: ({ signal }) => caramelApi.searchOnlineSubtitles(mediaId, languages, signal),
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -192,7 +197,7 @@ export function OnlineSubtitlesDialog({
         }
         text={
           failed.length
-            ? failed.join(' · ')
+            ? failed.map((error) => error.message).join(' · ')
             : `${searched || 'The services'} have none for this ${languages.length === 1 ? 'language' : 'video'}. Try another language, or come back later: new files are added every day.`
         }
       />
@@ -201,8 +206,8 @@ export function OnlineSubtitlesDialog({
     const failed = search.data?.errors ?? [];
     if (failed.length) {
       footerLeft = (
-        <span className="line-clamp-2" title={failed.join('\n')}>
-          {failed.map((error) => error.split(':')[0]).join(' and ')} did not answer: only the other
+        <span className="line-clamp-2" title={failed.map((error) => error.message).join('\n')}>
+          {failed.map((error) => providerName(error.provider)).join(' and ')} did not answer: only the other
           results are shown.
         </span>
       );

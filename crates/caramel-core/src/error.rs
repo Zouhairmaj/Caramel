@@ -21,6 +21,10 @@ pub enum CaramelError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// A quota is used up, Caramel's own or the one of a service it asked.
+    #[error("limit reached: {0}")]
+    LimitReached(String),
+
     /// Authentication or password hashing failure.
     #[error("authentication error: {0}")]
     Auth(String),

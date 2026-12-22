@@ -3,13 +3,15 @@
 //! (web and Jellyfin apps) finds it like any other subtitle file.
 //!
 //! What leaves the server, only when an admin asks: the file's OpenSubtitles hash, its TMDB
-//! id (plus season and episode numbers) and the wanted languages. Nothing about the viewer.
+//! id (plus season and episode numbers) and the wanted languages, and the owner's
+//! OpenSubtitles.com account when one was added. Nothing about the viewer.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
-use caramel_core::{MediaFile, MediaItem, MediaKind, TrackKind};
+use caramel_core::{CaramelError, MediaFile, MediaItem, MediaKind, TrackKind};
 use caramel_metadata::{
     DEFAULT_OPENSUBTITLES_BASE_URL, DEFAULT_SUBDL_BASE_URL, DEFAULT_SUBDL_DOWNLOAD_BASE_URL,
     OpenSubtitlesClient, SubDlClient, SubtitleCandidate, SubtitleProvider, SubtitleQuery,
@@ -24,6 +26,7 @@ use uuid::Uuid;
 use crate::auth::AdminUser;
 use crate::error::{ApiError, ApiResult};
 use crate::playback::preferred_playback_file;
+use crate::routes::opensubtitles_account::AccountSession;
 use crate::state::AppState;
 
 /// Caramel's own OpenSubtitles.com application key, built into release builds like the TMDB
@@ -34,9 +37,8 @@ const BUILTIN_SUBDL_KEY: Option<&str> = option_env!("CARAMEL_SUBDL_DEFAULT_KEY")
 
 /// Most languages one search may ask for.
 const MAX_LANGUAGES: usize = 5;
-/// Subtitle file extensions Caramel saves: those every player reads as text. `.ass`/`.ssa`
-/// wait for the styled subtitles of `CAR-170`.
-const SAVED_EXTENSIONS: [&str; 2] = ["srt", "vtt"];
+/// Subtitle file extensions Caramel saves: those its scanner lists next to a video.
+const SAVED_EXTENSIONS: [&str; 4] = ["srt", "vtt", "ass", "ssa"];
 /// Names tried next to the video before giving up (`x.fr.opensubtitles.srt`, then `-2`…).
 const MAX_NAME_ATTEMPTS: u32 = 20;
 
@@ -48,6 +50,8 @@ pub struct OnlineSubtitleServices {
     pub subdl_base_url: String,
     pub subdl_download_base_url: String,
     pub subdl_key: Option<String>,
+    /// The owner's OpenSubtitles.com account, once signed in.
+    pub account: Arc<AccountSession>,
 }
 
 impl std::fmt::Debug for OnlineSubtitleServices {
@@ -84,6 +88,7 @@ impl OnlineSubtitleServices {
             subdl_base_url: DEFAULT_SUBDL_BASE_URL.to_owned(),
             subdl_download_base_url: DEFAULT_SUBDL_DOWNLOAD_BASE_URL.to_owned(),
             subdl_key: key_from("CARAMEL_SUBDL_API_KEY", BUILTIN_SUBDL_KEY),
+            account: Arc::default(),
         }
     }
 
@@ -96,10 +101,11 @@ impl OnlineSubtitleServices {
             subdl_base_url: "http://127.0.0.1:9".to_owned(),
             subdl_download_base_url: "http://127.0.0.1:9".to_owned(),
             subdl_key: None,
+            account: Arc::default(),
         }
     }
 
-    fn opensubtitles(&self) -> ApiResult<Option<OpenSubtitlesClient>> {
+    pub(crate) fn opensubtitles(&self) -> ApiResult<Option<OpenSubtitlesClient>> {
         self.opensubtitles_key
             .as_deref()
             .map(|key| OpenSubtitlesClient::new(&self.opensubtitles_base_url, key))
@@ -231,8 +237,15 @@ pub struct OnlineSearchResponse {
     candidates: Vec<SubtitleCandidate>,
     /// Which services this server can ask (a build without keys asks none).
     providers: OnlineProviders,
-    /// A service that failed, in plain words; the others still answer.
-    errors: Vec<String>,
+    /// The services that failed; the others still answer.
+    errors: Vec<OnlineSearchError>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OnlineSearchError {
+    provider: SubtitleProvider,
+    /// What went wrong, in plain words.
+    message: String,
 }
 
 /// `GET /api/v1/media/{id}/online-subtitles?languages=fr,en` (admins)
@@ -281,12 +294,18 @@ pub async fn search_online_subtitles(
     );
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
-    for (name, answer) in [("OpenSubtitles", os), ("SubDL", sd)] {
+    for (provider, answer) in [
+        (SubtitleProvider::OpenSubtitles, os),
+        (SubtitleProvider::SubDl, sd),
+    ] {
         match answer {
             Some(Ok(found)) => candidates.extend(found),
             Some(Err(err)) => {
-                warn!(provider = name, error = %err, "online subtitle search failed");
-                errors.push(format!("{name}: {err}"));
+                warn!(?provider, error = %err, "online subtitle search failed");
+                errors.push(OnlineSearchError {
+                    provider,
+                    message: plain_message(err),
+                });
             }
             None => {}
         }
@@ -322,7 +341,7 @@ pub struct OnlineDownloadResponse {
 }
 
 /// The extension a downloaded file is saved with, from its name, or `srt` when its text
-/// looks like SubRip. `None` for anything the players cannot read.
+/// looks like SubRip. `None` for anything the players do not read.
 fn saved_extension(file_name: &str, bytes: &[u8]) -> Option<&'static str> {
     let ext = Path::new(file_name)
         .extension()
@@ -445,7 +464,10 @@ pub async fn download_online_subtitle(
             let client = services
                 .opensubtitles()?
                 .ok_or_else(|| provider_failed("OpenSubtitles is not set up"))?;
-            client.download(&body.download_id).await
+            services
+                .account
+                .download(&state.data_dir, &client, &body.download_id)
+                .await
         }
         SubtitleProvider::SubDl => {
             let client = services
@@ -455,15 +477,15 @@ pub async fn download_online_subtitle(
         }
     }
     .map_err(|err| match err {
-        caramel_core::CaramelError::Validation(msg) => ApiError::bad_request(msg),
+        CaramelError::Validation(msg) => ApiError::bad_request(msg),
         // The service's daily quota: the web app says so and offers the other service.
-        caramel_core::CaramelError::Conflict(msg) => ApiError {
+        CaramelError::LimitReached(msg) => ApiError {
             status: axum::http::StatusCode::TOO_MANY_REQUESTS,
             code: "download_limit",
             message: msg,
         },
         // Not 503: the web app reads 502-504 as "Caramel itself is down".
-        other => provider_failed(other.to_string()),
+        other => provider_failed(plain_message(other)),
     })?;
     let ext =
         saved_extension(&downloaded.file_name, &downloaded.bytes).ok_or_else(|| ApiError {
@@ -535,11 +557,22 @@ pub async fn download_online_subtitle(
 
 /// A subtitle service that could not give the file (424 Failed Dependency): Caramel itself
 /// is fine, which a 503 would not say to the web app.
-fn provider_failed(message: impl Into<String>) -> ApiError {
+pub(crate) fn provider_failed(message: impl Into<String>) -> ApiError {
     ApiError {
         status: axum::http::StatusCode::FAILED_DEPENDENCY,
         code: "provider_failed",
         message: message.into(),
+    }
+}
+
+/// What a service's error says, without Caramel's own "internal error:" in front.
+pub(crate) fn plain_message(err: CaramelError) -> String {
+    match err {
+        CaramelError::Internal(msg)
+        | CaramelError::Auth(msg)
+        | CaramelError::LimitReached(msg)
+        | CaramelError::Validation(msg) => msg,
+        other => other.to_string(),
     }
 }
 
@@ -626,7 +659,8 @@ mod tests {
     fn only_formats_the_players_read_are_saved() {
         assert_eq!(saved_extension("x.SRT", b""), Some("srt"));
         assert_eq!(saved_extension("x.vtt", b""), Some("vtt"));
-        assert_eq!(saved_extension("x.ass", b"[Script Info]"), None);
+        assert_eq!(saved_extension("x.ass", b"[Script Info]"), Some("ass"));
+        assert_eq!(saved_extension("x.SSA", b"[Script Info]"), Some("ssa"));
         assert_eq!(
             saved_extension("x.txt", b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"),
             Some("srt")

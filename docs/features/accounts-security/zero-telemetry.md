@@ -20,7 +20,7 @@ The server sends no telemetry about you or your library.
 
 ## What it does
 
-The only outgoing calls are TMDB (can be turned off), TheIntroDB (off by default) and, in the Mac and Windows apps, the release check.
+The only outgoing calls are TMDB (can be turned off), TheIntroDB (off by default) OpenSubtitles.com and SubDL (only when an admin looks for a subtitle online, in a build that has their keys) and, in the Mac and Windows apps, the release check.
 
 Settings › About shows "Telemetry: None" and, for an admin, the services this server contacts with its current settings (for example "Contacts only TMDB (posters, details), caramel.video (update check), GitHub (app updates)."). It used to say "0 outbound requests", which was false (CAR-371).
 

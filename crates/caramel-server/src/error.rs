@@ -112,6 +112,7 @@ impl From<CaramelError> for ApiError {
             CaramelError::NotFound(msg) => Self::not_found(msg),
             CaramelError::Validation(msg) => Self::bad_request(msg),
             CaramelError::Conflict(msg) => Self::conflict(msg),
+            CaramelError::LimitReached(msg) => Self::too_many_requests(msg),
             CaramelError::Auth(msg) => Self::unauthorized(msg),
             CaramelError::Config(msg)
             | CaramelError::Database(msg)

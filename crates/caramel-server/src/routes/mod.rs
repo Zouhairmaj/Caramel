@@ -10,6 +10,7 @@ pub mod media;
 pub mod native_picker;
 pub mod onboarding;
 pub mod online_subtitles;
+pub mod opensubtitles_account;
 pub mod quick_connect;
 pub mod settings;
 pub mod spa;

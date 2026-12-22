@@ -28,6 +28,8 @@ export const queryKeys = {
   mediaRelated: (id: string) => ['media', 'related', id] as const,
   mediaSegments: (id: string) => ['media', 'segments', id] as const,
   mediaTrailer: (id: string) => ['media', 'trailer', id] as const,
+  onlineSubtitles: (id: string, languages: string[]) =>
+    ['media', 'online-subtitles', id, ...languages] as const,
   collections: ['collections'] as const,
   homeFeatured: ['media', 'home-featured'] as const,
   homeDiscover: ['media', 'home-discover'] as const,

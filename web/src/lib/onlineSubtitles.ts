@@ -1,4 +1,4 @@
-import { ApiHttpError, apiErrorMessage } from '@/api/client';
+import { apiErrorCode, apiErrorMessage } from '@/api/client';
 import type { OnlineSubtitleCandidate } from '@/api/types';
 
 /** Languages offered by « + Add a language »: the most subtitled ones, as ISO 639-1 codes. */
@@ -65,16 +65,7 @@ export function downloadFailure(
   err: unknown,
   provider: OnlineSubtitleCandidate['provider'],
 ): DownloadFailure {
-  if (err instanceof ApiHttpError && err.status === 429) {
-    const body = err.message.replace(/^API \d+: /, '');
-    try {
-      if ((JSON.parse(body) as { code?: unknown }).code === 'download_limit') {
-        return { kind: 'limit', provider };
-      }
-    } catch {
-      // Not JSON: a plain error below.
-    }
-  }
+  if (apiErrorCode(err) === 'download_limit') return { kind: 'limit', provider };
   return { kind: 'other', message: apiErrorMessage(err, 'The subtitle could not be downloaded.') };
 }
 
