@@ -3326,6 +3326,36 @@ async fn playback_info_offers_h264_conversion_to_apps_that_cannot_decode_the_vid
         let url = converted(&playback(aac_only.clone()).await, &case);
         assert!(url.contains("&audio_codec=aac"), "{case}: {url}");
     }
+    // A second track picked in the app is the one converted, alone or next to a copied sound.
+    let one_track = fx.db.list_media_tracks(fx.movie_file).await.unwrap();
+    for default_codec in ["flac", "aac"] {
+        let mut tracks = one_track.clone();
+        let first = tracks
+            .iter_mut()
+            .find(|t| t.kind == TrackKind::Audio)
+            .unwrap();
+        first.codec = default_codec.into();
+        let mut second = first.clone();
+        second.id = Uuid::new_v4();
+        second.stream_index = 9;
+        second.is_default = false;
+        second.codec = "vorbis".into();
+        tracks.push(second);
+        fx.db
+            .replace_media_tracks(fx.movie_file, &tracks)
+            .await
+            .unwrap();
+        let mut picked = h264_only.clone();
+        picked["AudioStreamIndex"] = json!(9);
+        let source = playback(picked).await;
+        let url = converted(&source, default_codec);
+        assert!(url.contains("&audio_track=9"), "{default_codec}: {url}");
+        assert_eq!(source["DefaultAudioStreamIndex"], 9, "{default_codec}");
+    }
+    fx.db
+        .replace_media_tracks(fx.movie_file, &one_track)
+        .await
+        .unwrap();
     set_audio("aac").await;
     let url = converted(&playback(aac_only.clone()).await, "HEVC + AAC, copied");
     assert!(!url.contains("&audio_codec="), "a copied sound: {url}");

@@ -39,7 +39,7 @@ Jellyfin starts FFmpeg; Caramel converts in the same pure Rust pipeline as the w
 
 ## Limits
 
-Not tried on a real app yet. Caramel does not store the profile and bit depth of an SDR track, so an SDR HEVC Main 10 film on an app without Main 10 is sent as is. An app that sends no device profile keeps the original file. When the film also has a sound that is copied (AAC, Dolby Digital), a FLAC, MP3, Vorbis, Opus or PCM track picked in the app is ignored.
+Not tried on a real app yet. Caramel does not store the profile and bit depth of an SDR track, so an SDR HEVC Main 10 film on an app without Main 10 is sent as is. An app that sends no device profile keeps the original file.
 
 ## Verified
 

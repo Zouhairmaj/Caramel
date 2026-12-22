@@ -30,7 +30,7 @@ use crate::auth::{issue_stream_ticket, resolve_session_user, verify_stream_ticke
 use crate::error::{ApiError, ApiResult};
 use crate::playback::{
     NIGHT_MODE_STREAM_INDEX_OFFSET, default_audio_track, hls_audio_track, is_converted_audio_codec,
-    is_dts_audio_codec, is_hls_audio_codec, is_hls_container, is_mp4_container,
+    is_dts_audio_codec, is_hls_container, is_hls_copy_audio_codec, is_mp4_container,
     is_transport_stream, is_ts_copied_audio_track, is_ts_remux_audio_track,
     supports_night_mode_track, transcode_container_supports, transcode_video_track,
     ts_default_audio_track, video_transcode_refusal,
@@ -596,7 +596,7 @@ pub async fn playback_info(
                 if is_ts {
                     is_ts_remux_audio_track(t)
                 } else {
-                    is_hls_audio_codec(&t.codec)
+                    is_hls_copy_audio_codec(&t.codec) || is_converted_audio_codec(&t.codec)
                 }
             });
             // A TS recording only goes through HLS to have its video converted, and its DTS

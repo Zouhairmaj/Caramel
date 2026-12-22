@@ -1124,6 +1124,7 @@ fn map_mkv_codec(codec_id: &str) -> String {
         "A_FLAC" => "flac".into(),
         "A_MPEG/L3" => "mp3".into(),
         "A_MPEG/L2" => "mp2".into(),
+        "A_MPEG/L1" => "mp1".into(),
         "A_VORBIS" => "vorbis".into(),
         "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE" => "pcm".into(),
         "S_TEXT/UTF8" | "S_TEXT/ASCII" => "srt".into(),
@@ -1542,6 +1543,18 @@ mod tests {
         seg_payload.extend_from_slice(&info);
         seg_payload.extend_from_slice(&tracks);
         (ebml, seg_payload)
+    }
+
+    #[test]
+    fn mpeg_audio_layers_have_the_names_the_server_converts() {
+        // FFmpeg writes no Layer 1 file to compare with.
+        for (id, name) in [
+            ("A_MPEG/L1", "mp1"),
+            ("A_MPEG/L2", "mp2"),
+            ("A_MPEG/L3", "mp3"),
+        ] {
+            assert_eq!(map_mkv_codec(id), name);
+        }
     }
 
     #[test]

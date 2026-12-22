@@ -43,7 +43,7 @@ Only in the web player; Jellyfin apps show their own errors. No message for soun
 
 ## Verified
 
-Automated tests only: unit tests: `crates/caramel-server/src/playback.rs`, `web/src/lib/viewModel.test.ts`. The switch when a file plays its sound over a black picture (`checkPicture` in `PlayerPage.tsx`) has no automated test: tried by hand in Chromium with an HEVC `.mov`. Not tried on a real device as part of this catalog.
+Automated tests only: unit tests: `crates/caramel-server/src/playback.rs`, `web/src/lib/viewModel.test.ts`. The rule for a file that plays its sound over a black picture (`pictureIsMissing`; a file without any video is left alone) has a unit test; the switch itself was tried by hand in Chromium with an HEVC `.mov`. Not tried on a real device as part of this catalog.
 
 ## Links
 

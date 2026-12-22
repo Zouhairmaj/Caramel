@@ -69,6 +69,7 @@ import {
   subtitleTrackLabels,
   getMediaTranscodeUrl,
   getPlaybackSource,
+  pictureIsMissing,
   positionToKeep,
   servedAudioTrackId,
   type PlaybackSource,
@@ -404,6 +405,8 @@ export function PlayerPage() {
       setStreamError('This video cannot be played on this device.');
     }
   };
+  const playableRef = useRef(playable);
+  playableRef.current = playable;
   const audioConvertedToOpus = Boolean(streamUrl?.includes('audio=opus'));
 
   // Where a real stream starts: the saved position ("Resume"), read when the stream is attached.
@@ -434,10 +437,8 @@ export function PlayerPage() {
     const seekToStart = () => {
       if (startAt > 0 && video.currentTime < 1) video.currentTime = startAt;
     };
-    // A browser that cannot decode the picture of a file (HEVC, ProRes) but can decode its sound
-    // plays the sound over a black screen, without any error.
     const checkPicture = () => {
-      if (video.videoWidth === 0) handleDecodeFailureRef.current();
+      if (pictureIsMissing(playableRef.current, video.videoWidth)) handleDecodeFailureRef.current();
     };
     // Playback has reached its start: from now on the live position is the one to keep.
     const startReached = () => {

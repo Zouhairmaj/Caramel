@@ -47,7 +47,7 @@ ProRes is not converted. Capped at 720p on a computer and 480p on an ARM NAS (`C
 
 ## Verified
 
-Automated tests only: `crates/caramel-streamer/tests/video_transcode_hls.rs`, `crates/caramel-server/tests/video_transcode_e2e.rs`, `crates/caramel-streamer/tests/phone_video_hls.rs`; unit tests: `crates/caramel-streamer/src/remux/video_transcode.rs`, `crates/caramel-server/src/dto.rs`, `web/src/lib/viewModel.test.ts`. The switch when a file plays its sound over a black picture (`checkPicture` in `PlayerPage.tsx`) has no automated test: tried by hand in Chromium with an HEVC `.mov`. Not tried on a real device as part of this catalog.
+Automated tests only: `crates/caramel-streamer/tests/video_transcode_hls.rs`, `crates/caramel-server/tests/video_transcode_e2e.rs`, `crates/caramel-streamer/tests/phone_video_hls.rs`; unit tests: `crates/caramel-streamer/src/remux/video_transcode.rs`, `crates/caramel-server/src/dto.rs`, `web/src/lib/viewModel.test.ts`. The rule for a file that plays its sound over a black picture (`pictureIsMissing`) has a unit test; the switch itself was tried by hand in Chromium with an HEVC `.mov`. Not tried on a real device as part of this catalog.
 
 ## Links
 
