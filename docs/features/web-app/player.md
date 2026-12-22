@@ -29,6 +29,7 @@ Resumes where you stopped; Playback Stats shows whether the film is played direc
 ## Where in the code
 
 - `web/src/routes/PlayerPage.tsx`
+- `web/src/lib/viewModel.ts`: `subtitleTrackLabels`
 
 ## Compared to Plex / Jellyfin
 

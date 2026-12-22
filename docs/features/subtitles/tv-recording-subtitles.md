@@ -25,7 +25,7 @@ A TV recording often carries its own subtitles: pictures (DVB) or teletext pages
 ## How it works
 
 - A transport stream has no index, so every packet of the part of the film that is asked for is read: from 15 s before it, to know what is on screen when it starts, to 15 s after it, to know when its last line goes (`TsIndex::read_subtitle`). The web player asks for a few minutes at a time.
-- The program tables say which pages of a DVB or teletext stream hold the subtitles (`SubtitlePages`). The first one (for teletext, the first page for hearing viewers) is the stream's own track; the other languages and the pages for the hard of hearing (titled "SDH") are more tracks, numbered from 5,000 (`MORE_SUBTITLES_STREAM_INDEX`) after every stream of the file, so the numbers other apps read stay right. A track whose page names no language takes the one of the stream's own descriptor.
+- The program tables say which pages of a DVB or teletext stream hold the subtitles (`SubtitlePages`). The first one (for teletext, the first page for hearing viewers) is the stream's own track; the other languages and the pages for the hard of hearing (titled "SDH") are more tracks, numbered from 5,000 (`MORE_SUBTITLES_STREAM_INDEX`) after every stream of the file, so the numbers other apps read stay right. At most 64 of these extra tracks are kept per file. When the page of the stream's own track names no language, the track takes the one of the stream's language descriptor; an extra track has only the language of its page.
 - DVB (ETSI EN 300 743): `dvbsub.rs` keeps the regions, objects and colour tables of a page, in 2, 4 or 8 bits per pixel, and gives one PNG per region each time the page changes. A page goes when the next one comes, or at its timeout.
 - Teletext (ETSI EN 300 706): `teletext.rs` keeps the text inside the boxes of the subtitle page, with the national Latin alphabets and the accents of the X/26 packets, and the Cyrillic (Serbian and Macedonian, Russian and Bulgarian, Ukrainian), Greek and Hebrew ones. A Hebrew row is sent as it shows on screen: it is put back in reading order, numbers and Latin words kept as they are (`reading_order`). The alphabet comes from the stream, else from the language of the track. Signs such as `<` and `&` are text, never tags.
 - PGS: the display sets are cut out of the stream and go through the decoder MKV tracks use.
@@ -54,7 +54,7 @@ Not compared yet.
 - The text subtitles of a few Blu-rays (HDMV text) are not offered.
 - A teletext stream that names no subtitle page is listed: the first page marked as subtitles is shown, or nothing when there is none.
 - A recording scanned before these languages were read shows them once its file is scanned again after a change, or when its library is added again.
-- The Jellyfin apps read these subtitles from the file themselves, so Caramel lists one track per stream to them, not its other languages.
+- The Jellyfin apps read these subtitles from the file themselves, so Caramel lists one track per stream to them, not its other languages. A language remembered for a series is not applied there when an episode has it only as one of those.
 
 ## Verified
 

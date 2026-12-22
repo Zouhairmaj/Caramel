@@ -9,7 +9,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use caramel_core::{HdrFormat, MediaItem, MediaKind, TrackKind, User, WatchProgress};
+use caramel_core::{HdrFormat, MediaItem, MediaKind, MediaTrack, TrackKind, User, WatchProgress};
 use caramel_db::MediaPlaybackTarget;
 use caramel_streamer::remux::audio_transcode::AudioOutputCodec;
 use caramel_streamer::remux::hls::{
@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::auth::{JellyfinSession, JellyfinUser, extract_jellyfin_token, percent_decode};
-use super::dto::{MediaSourceDto, TICKS_PER_SECOND, UserItemDataDto, jf_id, order_files};
+use super::dto::{
+    MediaSourceDto, TICKS_PER_SECOND, UserItemDataDto, has_own_stream, jf_id, order_files,
+};
 use super::items::load_media;
 use super::parse_id;
 use super::video_profile::field as body_field;
@@ -507,6 +509,16 @@ pub async fn playback_info(
 
     // Languages chosen last in this series (CAR-111), unless the client asks for a track.
     let series_prefs = crate::track_prefs::prefs_for(&state, user.id, &item).await?;
+    // Only the subtitles an app is told about can be picked for it.
+    let listed_tracks: Vec<MediaTrack> = if series_prefs.is_some() {
+        tracks
+            .iter()
+            .filter(|t| has_own_stream(t))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     let requested_subtitle = query_value(&uri, "SubtitleStreamIndex").is_some()
         || body_field(&body, "SubtitleStreamIndex").is_some_and(|v| !v.is_null());
 
@@ -527,15 +539,12 @@ pub async fn playback_info(
                     dto.default_audio_stream_index = Some(audio.stream_index);
                 }
                 if !requested_subtitle {
-                    match crate::track_prefs::subtitle_choice(f.id, &tracks, prefs) {
+                    match crate::track_prefs::subtitle_choice(f.id, &listed_tracks, prefs) {
                         crate::track_prefs::SubtitleChoice::Keep => {}
                         crate::track_prefs::SubtitleChoice::Off(forced) => {
                             dto.default_subtitle_stream_index =
                                 forced.map_or(-1, |t| t.stream_index);
                         }
-                        // Another language of a shared stream: the app picks it itself.
-                        crate::track_prefs::SubtitleChoice::Track(t)
-                            if !super::dto::has_own_stream(t) => {}
                         crate::track_prefs::SubtitleChoice::Track(t) => {
                             dto.default_subtitle_stream_index = t.stream_index;
                         }
@@ -1548,7 +1557,7 @@ async fn remember_tracks(state: &AppState, user_id: Uuid, body: &Value) -> ApiRe
         None => None,
         // Apps send -1 whenever nothing shows, also when there was nothing to pick: only
         // count it as "subtitles off" when the episode offered a full subtitle track in the
-        // remembered language (or any, when none is remembered).
+        // remembered language (or any, when none is remembered), and told the app about it.
         Some(i) if i < 0 => {
             let remembered = crate::track_prefs::prefs_for(state, user_id, &item)
                 .await?
@@ -1557,6 +1566,7 @@ async fn remember_tracks(state: &AppState, user_id: Uuid, body: &Value) -> ApiRe
                 t.media_file_id == file.id
                     && t.kind == TrackKind::Subtitle
                     && !t.is_forced
+                    && has_own_stream(t)
                     && remembered.as_deref().is_none_or(|lang| {
                         t.language
                             .as_deref()

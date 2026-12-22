@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.6.0-beta.1
-tickets: [CAR-170, CAR-377]
+tickets: [CAR-170, CAR-377, CAR-386]
 docs: https://caramel.video/docs/formats
 depends_on: [subtitle-engine]
 related: [pgs-ass-styled, external-subtitles, embedded-text-subtitles]

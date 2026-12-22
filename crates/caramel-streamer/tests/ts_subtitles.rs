@@ -770,6 +770,7 @@ fn teletext_in_other_alphabets_reads_like_libzvbi() {
         assert_eq!(ours.len(), 1, "{language}");
         assert_eq!(ours[0].1.lines().count(), 3, "{language}");
         let Some(mut expected) = libzvbi_cues(&path, region) else {
+            eprintln!("FFmpeg has no libzvbi here: {language} was not compared");
             continue;
         };
         for (_, text) in &mut expected {

@@ -42,6 +42,8 @@ Not compared yet.
 
 A file the server remuxes to HLS for a Jellyfin app (Dolby Vision, DTS) keeps its default audio track.
 
+In Jellyfin apps, a remembered subtitle language is not applied when an episode has it only as a second language inside one stream of a TV recording ([Subtitles inside TV recordings](../subtitles/tv-recording-subtitles.md)): the apps are not told about it.
+
 ## Verified
 
 Automated tests only: `crates/caramel-server/tests/series_track_prefs.rs`; unit tests: `crates/caramel-server/src/track_prefs.rs`. Not tried on a real device as part of this catalog.

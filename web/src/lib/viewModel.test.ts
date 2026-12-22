@@ -197,6 +197,9 @@ describe('subtitleTrackLabels', () => {
       'English (3)',
       'English (2) · SDH',
     ]);
+    // A title that already looks numbered.
+    const titled = ['A', 'A', 'A (2)'].map((title) => ({ title }));
+    expect(new Set(subtitleTrackLabels(titled)).size).toBe(3);
     expect(subtitleTrackLabels([])).toEqual([]);
   });
 });

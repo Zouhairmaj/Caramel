@@ -499,14 +499,16 @@ export function subtitleTrackLabel(track: {
  * title, whose end a narrow menu cuts off.
  */
 export function subtitleTrackLabels(tracks: Parameters<typeof subtitleTrackLabel>[0][]): string[] {
-  const seen = new Map<string, number>();
+  const used = new Set<string>();
   return tracks.map((track) => {
-    const label = subtitleTrackLabel(track);
-    const count = (seen.get(label) ?? 0) + 1;
-    seen.set(label, count);
-    if (count === 1) return label;
-    const [first, ...rest] = label.split(' · ');
-    return [`${first} (${count})`, ...rest].join(' · ');
+    const plain = subtitleTrackLabel(track);
+    const [first, ...rest] = plain.split(' · ');
+    let label = plain;
+    for (let count = 2; used.has(label); count += 1) {
+      label = [`${first} (${count})`, ...rest].join(' · ');
+    }
+    used.add(label);
+    return label;
   });
 }
 

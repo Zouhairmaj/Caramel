@@ -45,7 +45,7 @@ On a DS223j the new timing is not measured yet. A few unusual files fall back to
 
 ## Verified
 
-Automated tests only: unit tests: `crates/caramel-streamer/src/remux/mkv_reader.rs`, `crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`. Not tried on a real device as part of this catalog.
+Automated tests only: unit tests: `crates/caramel-streamer/src/remux/mkv_reader.rs`, `crates/caramel-streamer/src/subtitles.rs`, `crates/caramel-server/src/routes/subtitles.rs`, `web/src/lib/subtitleRender.test.ts`. Not tried on a real device as part of this catalog.
 
 ## Links
 

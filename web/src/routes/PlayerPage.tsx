@@ -1019,7 +1019,8 @@ export function PlayerPage() {
           {streamSource.url && subtitleLines.length > 0 && (
             <div className="rounded-[10px] bg-[#141110]/56 px-5 py-2 text-center text-[17px] leading-[1.35] font-medium tracking-[-0.3px] whitespace-pre-line text-white backdrop-blur-[8px] sm:text-[22px] md:text-[24px]">
               {subtitleLines.map((line, i) => (
-                <div key={i}>
+                // Each line takes its own direction: Hebrew and Arabic read from the right.
+                <div key={i} className="[unicode-bidi:plaintext]">
                   <CueText text={line} />
                 </div>
               ))}

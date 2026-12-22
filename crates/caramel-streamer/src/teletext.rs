@@ -153,6 +153,9 @@ fn home_alphabets(language: Option<&str>) -> [Option<Alphabet>; 8] {
                     .map(Alphabet::Latin);
             }
             Some("mkd" | "mac") => 4,
+            // Both alphabets are in use: option 0 is the Cyrillic one, 5 the Latin one.
+            Some("srp" | "scc") if national == 0 => 4,
+            Some("srp" | "scc") => 3,
             Some("rus" | "ukr" | "bul" | "bel") if national != 0 => 4,
             Some("ell" | "gre") => 6,
             Some("heb") => 10,
@@ -798,6 +801,9 @@ mod tests {
         assert_eq!(read("rus", 4, b"Priwet, moj drug!"), "Привет, мой друг!");
         assert_eq!(read("ukr", 5, b"Y&S"), "ІїС");
         assert_eq!(read("mkd", 0, b"NJ@"), "НЈЧ");
+        // Serbian is sent in both alphabets.
+        assert_eq!(read("srp", 0, b"NJ@"), "НЈЧ");
+        assert_eq!(read("srp", 5, b"NJ@"), "NJČ");
         assert_eq!(read("ell", 7, b"Jak^"), "Καλή");
         // A Latin page of a Russian channel, and the Baltic alphabets of the same region.
         assert_eq!(read("rus", 0, b"Hello"), "Hello");
