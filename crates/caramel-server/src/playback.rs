@@ -322,7 +322,7 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 /// which fewer devices decode), then playable audio, and the container breaks ties: a
 /// Matroska file first (usually the fuller version: more tracks, the remuxer reads it best),
 /// a transport stream last (no player seeks in it as well, and few apps play it as is). A
-/// transport stream of unknown length does not play over HLS: its video does not count.
+/// transport stream of unknown length does not play over HLS: nothing in it counts.
 ///
 /// A Matroska file goes through the HLS remuxer, so it is judged by what the remuxer
 /// carries. An MP4 plays directly (CAR-35): its audio counts when players decode it
@@ -332,12 +332,14 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     let mp4 = is_mp4_container(file);
     let ts = is_transport_stream(file);
+    if ts && file.duration_seconds.is_none() {
+        return 0;
+    }
     let mut video = 0u8;
     // 2: the remuxer carries it (and so do players), 1: only players decode it, 0: none.
     let mut audio = 0u8;
     for track in tracks.iter().filter(|t| t.media_file_id == file.id) {
         match track.kind {
-            TrackKind::Video if ts && file.duration_seconds.is_none() => {}
             TrackKind::Video => {
                 let score = if is_universal_video_codec(&track.codec) {
                     2
@@ -629,6 +631,11 @@ mod tests {
         assert_eq!(picked(hour, "h264", "/m/b.mp4", "av1").unwrap(), "/m/a.ts");
         // A recording of unknown length does not play in the web player.
         assert_eq!(picked(None, "h264", "/m/b.mp4", "av1").unwrap(), "/m/b.mp4");
+        // Its sound does not count either: the server converts the other version's picture.
+        assert_eq!(
+            picked(None, "h264", "/m/b.mkv", "mpeg2video").unwrap(),
+            "/m/b.mkv"
+        );
     }
 
     #[test]

@@ -894,15 +894,19 @@ fn start_of(streams: &[Stream]) -> Option<u64> {
 
 /// From the earliest first timestamp to the latest last one, over all streams.
 fn duration_of(streams: &[Stream]) -> Option<f64> {
-    let start = start_of(streams)?;
-    let span = streams
+    let span = span_of(streams, start_of(streams)?, 1 << 32)?;
+    (span > 0).then(|| span as f64 / PTS_CLOCK)
+}
+
+/// The longest time from `start` to a stream's last timestamp. `limit` and more is a "last"
+/// timestamp before the start (B-frames, a stream that ended early).
+fn span_of(streams: &[Stream], start: u64, limit: u64) -> Option<u64> {
+    streams
         .iter()
         .filter_map(|s| s.last_pts)
         .map(|last| last.wrapping_sub(start) & PTS_MASK)
-        // A "last" timestamp before the start (B-frames, a stream that ended early).
-        .filter(|span| *span < 1 << 32)
-        .max()?;
-    (span > 0).then(|| span as f64 / PTS_CLOCK)
+        .filter(|span| *span < limit)
+        .max()
 }
 
 /// Longest recording whose length is read: the clock comes back to 0 after 26.5 hours, and
@@ -923,17 +927,10 @@ fn long_duration<R: Read + Seek>(
     let Some(start) = start_of(&walk.streams) else {
         return Ok(None);
     };
-    let since_start = |pts: u64| pts.wrapping_sub(start) & PTS_MASK;
-    let Some(span) = walk
-        .streams
-        .iter()
-        .filter_map(|s| s.last_pts)
-        .map(since_start)
-        .filter(|span| *span < MAX_SPAN)
-        .max()
-    else {
+    let Some(span) = span_of(&walk.streams, start, MAX_SPAN) else {
         return Ok(None);
     };
+    let since_start = |pts: u64| pts.wrapping_sub(start) & PTS_MASK;
     let mut before = 0;
     for quarter in 1..=3 {
         let from = resync(reader, layout, size_bytes / 4 * quarter)?;
@@ -1121,7 +1118,7 @@ mod tests {
     fn a_sequence_header_is_ready_once_it_is_whole() {
         let mut walk = walk_h264();
         let stream = &mut walk.streams[0];
-        // An access unit delimiter, filler, then the sequence header without its end.
+        // Filler data, then the sequence header without its end.
         stream.data = [
             &[0, 0, 1, 0x0C][..],
             &[0xFF; FIRST_CHECK],

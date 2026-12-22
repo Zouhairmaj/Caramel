@@ -36,7 +36,7 @@ Not compared yet.
 
 ## Limits
 
-None known.
+A file whose length Caramel cannot read (some very long TV recordings) loses its history when it is renamed: size and length together tell that a file is the same one.
 
 ## Verified
 
