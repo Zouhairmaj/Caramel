@@ -23,6 +23,7 @@ import { answerWithin } from '@/lib/answerWithin';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   playbackPreferences,
+  queryKeys,
   useMediaItem,
   useMediaSegments,
   useServerStatus,
@@ -1421,10 +1422,11 @@ export function PlayerPage() {
           title={media.title}
           detail={subtitleHeader}
           onClose={() => setShowOnlineSubs(false)}
+          returnFocus={tracksButtonRef}
           onAdded={(trackId) => {
             pickedRef.current.sub = true;
             setSelectedSubId(trackId);
-            void queryClient.invalidateQueries({ queryKey: ['media', 'item'] });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.mediaItem(playable.id) });
           }}
         />
       )}

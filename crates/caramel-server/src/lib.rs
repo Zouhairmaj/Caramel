@@ -122,6 +122,12 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::settings::clear_list_cache),
         )
         .route(
+            "/settings/opensubtitles-account",
+            get(routes::opensubtitles_account::get_account)
+                .put(routes::opensubtitles_account::put_account)
+                .delete(routes::opensubtitles_account::delete_account),
+        )
+        .route(
             "/settings/network",
             get(routes::settings::get_network_addresses),
         )

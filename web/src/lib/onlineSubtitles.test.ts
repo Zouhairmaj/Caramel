@@ -34,6 +34,8 @@ describe('online subtitles', () => {
     const other = new ApiHttpError(424, 'API 424: {"code":"provider_failed","error":"SubDL is down"}');
     expect(downloadFailure(other, 'subdl')).toEqual({ kind: 'other', message: 'SubDL is down' });
     expect(downloadFailure(new Error('x'), 'subdl').kind).toBe('other');
+    // A proxy's own 429 page is not the service's quota.
+    expect(downloadFailure(new ApiHttpError(429, 'API 429: null'), 'subdl').kind).toBe('other');
   });
 
   it('counts downloads with a separator and the right plural', () => {

@@ -1,7 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Check, Folder, Hourglass, Plus, SearchX, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { type RefObject, useMemo, useRef, useState } from 'react';
 import { apiErrorMessage, caramelApi } from '@/api/client';
+import { queryKeys } from '@/api/queries';
 import type { OnlineSubtitleCandidate, OnlineSubtitleSaved } from '@/api/types';
 import {
   type DownloadFailure,
@@ -24,6 +25,8 @@ interface OnlineSubtitlesDialogProps {
   onClose: () => void;
   /** The new track is saved and listed: the player turns it on. */
   onAdded: (trackId: string) => void;
+  /** Gets the keyboard focus back on close: the menu entry that opened the window is gone. */
+  returnFocus: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -37,9 +40,10 @@ export function OnlineSubtitlesDialog({
   detail,
   onClose,
   onAdded,
+  returnFocus,
 }: OnlineSubtitlesDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, onClose);
+  useDialogFocus(dialogRef, onClose, returnFocus);
   const [languages, setLanguages] = useState<string[]>(() => [
     defaultSubtitleLanguage(typeof navigator === 'undefined' ? [] : navigator.languages),
   ]);
@@ -50,8 +54,9 @@ export function OnlineSubtitlesDialog({
   const [remaining, setRemaining] = useState<number | null>(null);
 
   const search = useQuery({
-    queryKey: ['media', 'online-subtitles', mediaId, languages.join(',')],
-    queryFn: () => caramelApi.searchOnlineSubtitles(mediaId, languages),
+    queryKey: queryKeys.onlineSubtitles(mediaId, languages),
+    // Cancelled when the languages change or the window closes.
+    queryFn: ({ signal }) => caramelApi.searchOnlineSubtitles(mediaId, languages, signal),
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -130,8 +135,8 @@ export function OnlineSubtitlesDialog({
         heading={`${providerName(failure.provider)} limit reached for today`}
         text={
           failure.provider === 'opensubtitles'
-            ? `OpenSubtitles allows a few downloads a day from this network.${hasSubDl ? ' Files from SubDL still work.' : ''}`
-            : `SubDL allows a few downloads a day from this network. Try again tomorrow.`
+            ? `OpenSubtitles allows a few downloads a day.${hasSubDl ? ' Files from SubDL still work.' : ''}`
+            : 'SubDL allows a few downloads a day. Try again tomorrow.'
         }
       >
         {failure.provider === 'opensubtitles' && hasSubDl ? (
@@ -192,7 +197,7 @@ export function OnlineSubtitlesDialog({
         }
         text={
           failed.length
-            ? failed.join(' · ')
+            ? failed.map((error) => error.message).join(' · ')
             : `${searched || 'The services'} have none for this ${languages.length === 1 ? 'language' : 'video'}. Try another language, or come back later: new files are added every day.`
         }
       />
@@ -201,8 +206,8 @@ export function OnlineSubtitlesDialog({
     const failed = search.data?.errors ?? [];
     if (failed.length) {
       footerLeft = (
-        <span className="line-clamp-2" title={failed.join('\n')}>
-          {failed.map((error) => error.split(':')[0]).join(' and ')} did not answer: only the other
+        <span className="line-clamp-2" title={failed.map((error) => error.message).join('\n')}>
+          {failed.map((error) => providerName(error.provider)).join(' and ')} did not answer: only the other
           results are shown.
         </span>
       );
@@ -277,7 +282,7 @@ export function OnlineSubtitlesDialog({
         role="dialog"
         aria-modal="true"
         aria-label={`Subtitles for ${title}`}
-        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[24px] border border-white/10 bg-[#1C1816] pb-[env(safe-area-inset-bottom)] shadow-[0_24px_64px_rgba(0,0,0,0.72)] sm:max-w-[720px] sm:rounded-[18px] sm:pb-0"
+        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[24px] border border-white/10 bg-[#1C1816] pb-[env(safe-area-inset-bottom)] shadow-[0_24px_64px_rgba(0,0,0,0.72)] sm:max-h-[84dvh] sm:max-w-[720px] sm:rounded-[18px] sm:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 px-6 pt-5">
@@ -359,7 +364,7 @@ export function OnlineSubtitlesDialog({
           </div>
         )}
 
-        <div className="mt-4 min-h-0 flex-1 border-t border-white/[0.07]">{body}</div>
+        <div className="mt-4 min-h-0 flex-1 overflow-y-auto border-t border-white/[0.07]">{body}</div>
 
         {failure?.kind === 'other' && (
           <p role="alert" className="px-6 pb-1 text-[12px] text-[#F0854C]">

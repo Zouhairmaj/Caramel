@@ -67,18 +67,29 @@ export class ApiHttpError extends Error {
   }
 }
 
-/** The server's own error sentence (`{"error": "…"}`) from an [`ApiHttpError`], if any. */
-export function apiErrorMessage(err: unknown, fallback: string): string {
+/** The server's error body (`{"code": "…", "error": "…"}`) from an [`ApiHttpError`], if any. */
+function apiErrorBody(err: unknown): { code?: unknown; error?: unknown } {
   if (err instanceof ApiHttpError) {
-    const body = err.message.replace(/^API \d+: /, '');
     try {
-      const parsed = JSON.parse(body) as { error?: unknown };
-      if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error;
+      const parsed: unknown = JSON.parse(err.message.replace(/^API \d+: /, ''));
+      if (parsed && typeof parsed === 'object') return parsed;
     } catch {
-      // Not JSON: fall through.
+      // Not JSON: no body to read.
     }
   }
-  return fallback;
+  return {};
+}
+
+/** The server's own error sentence, or `fallback`. */
+export function apiErrorMessage(err: unknown, fallback: string): string {
+  const { error } = apiErrorBody(err);
+  return typeof error === 'string' && error.trim() ? error : fallback;
+}
+
+/** The server's error code (`download_limit`, `provider_failed`…), if any. */
+export function apiErrorCode(err: unknown): string | undefined {
+  const { code } = apiErrorBody(err);
+  return typeof code === 'string' ? code : undefined;
 }
 
 function isUnavailableError(err: unknown): boolean {
@@ -726,13 +737,16 @@ export const caramelApi = {
     }
   },
 
-  /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
   /** Subtitles OpenSubtitles.com and SubDL offer for a video, in these languages (admins). */
-  async searchOnlineSubtitles(mediaId: string, languages: string[]): Promise<OnlineSubtitleSearch> {
+  async searchOnlineSubtitles(
+    mediaId: string,
+    languages: string[],
+    signal?: AbortSignal,
+  ): Promise<OnlineSubtitleSearch> {
     const query = languages.length ? `?languages=${languages.map(encodeURIComponent).join(',')}` : '';
     return fetchJson<OnlineSubtitleSearch>(
       `/media/${encodeURIComponent(mediaId)}/online-subtitles${query}`,
-      undefined,
+      { signal },
       30_000,
     );
   },
@@ -757,6 +771,7 @@ export const caramelApi = {
     );
   },
 
+  /** Text subtitle cues of `trackId` that start in `[startMs, endMs)` (milliseconds). */
   async getSubtitleCues(trackId: string, startMs: number, endMs: number): Promise<SubtitleCue[]> {
     const query = `start_ms=${Math.max(0, Math.floor(startMs))}&end_ms=${Math.floor(endMs)}`;
     const body = await fetchJson<{ cues: SubtitleCue[] }>(

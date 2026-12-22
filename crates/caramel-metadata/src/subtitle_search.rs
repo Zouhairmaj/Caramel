@@ -1,7 +1,8 @@
 //! Finds subtitles online for a film or an episode (`CAR-169`): OpenSubtitles.com (by the
 //! file's hash first, then by its TMDB id) and SubDL (by TMDB id). Nothing is sent unless
 //! someone asks for subtitles: the hash of the file, its TMDB id (plus season and episode
-//! numbers) and the wanted languages. No file name, no user, no account of the viewer.
+//! numbers) and the wanted languages, plus the owner's OpenSubtitles.com account when an
+//! admin added one. No file name, nothing about the viewer.
 //!
 //! Both services need an application key. Caramel ships one built into release builds, like
 //! its TMDB key; the server picks it, so this module only takes the key it is given.
@@ -237,11 +238,11 @@ async fn checked_body(
 ) -> CaramelResult<Vec<u8>> {
     let status = response.status();
     if !status.is_success() {
-        // Quotas are the usual reason: a `Conflict` the server turns into "limit reached".
+        // Quotas are the usual reason of these two.
         if status == reqwest::StatusCode::NOT_ACCEPTABLE
             || status == reqwest::StatusCode::TOO_MANY_REQUESTS
         {
-            return Err(CaramelError::Conflict(format!(
+            return Err(CaramelError::LimitReached(format!(
                 "{what} answered HTTP {status} (download limit reached for today)"
             )));
         }
@@ -297,12 +298,48 @@ struct OsDownload {
     remaining: Option<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+struct OsLogin {
+    token: String,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    user: Option<OsUser>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OsUser {
+    #[serde(default)]
+    allowed_downloads: Option<i64>,
+}
+
+/// A signed-in OpenSubtitles.com account ([`OpenSubtitlesClient::login`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct OpenSubtitlesSession {
+    token: String,
+    /// The API address this account must use (paying accounts have their own).
+    base_url: Option<String>,
+    /// Downloads this account may make a day, when the service says.
+    pub allowed_downloads: Option<i64>,
+}
+
+impl std::fmt::Debug for OpenSubtitlesSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenSubtitlesSession")
+            .field("base_url", &self.base_url)
+            .field("allowed_downloads", &self.allowed_downloads)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Client for OpenSubtitles.com.
 #[derive(Clone)]
 pub struct OpenSubtitlesClient {
     http: reqwest::Client,
     base_url: String,
     api_key: String,
+    /// Token of a signed-in account; none for anonymous downloads.
+    token: Option<String>,
     policy: HostPolicy,
 }
 
@@ -325,8 +362,80 @@ impl OpenSubtitlesClient {
             http: http_client("OpenSubtitles", &policy)?,
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key: api_key.to_owned(),
+            token: None,
             policy,
         })
+    }
+
+    /// Signs in to an account, which may download more each day than an address alone.
+    /// The service asks not to repeat a refused sign-in: do not retry on
+    /// [`CaramelError::Auth`].
+    ///
+    /// # Errors
+    /// Returns [`CaramelError::Auth`] when the service refuses the username or password, and
+    /// [`CaramelError::Internal`] on network failures or unexpected answers.
+    pub async fn login(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> CaramelResult<OpenSubtitlesSession> {
+        let response = self
+            .http
+            .post(format!("{}/login", self.base_url))
+            .header("Api-Key", &self.api_key)
+            .json(&serde_json::json!({ "username": username, "password": password }))
+            .send()
+            .await
+            .map_err(|err| request_error("OpenSubtitles", err))?;
+        match response.status() {
+            // 400: an email address given instead of the username.
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::BAD_REQUEST => {
+                return Err(CaramelError::Auth(
+                    "OpenSubtitles refused this username and password".into(),
+                ));
+            }
+            reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                return Err(CaramelError::Internal(
+                    "OpenSubtitles has had too many sign-ins: try again in a minute".into(),
+                ));
+            }
+            _ => {}
+        }
+        let body = checked_body(response, MAX_ANSWER_BYTES, "OpenSubtitles").await?;
+        // The parser's own message could quote the answer, which holds the token.
+        let login: OsLogin = serde_json::from_slice(&body).map_err(|_| {
+            CaramelError::Internal("OpenSubtitles sign-in answer is not valid".into())
+        })?;
+        Ok(OpenSubtitlesSession {
+            token: login.token,
+            base_url: login.base_url,
+            allowed_downloads: login.user.and_then(|user| user.allowed_downloads),
+        })
+    }
+
+    /// This client, signed in: downloads count against the account. The address the service
+    /// gave with the token is used only when it is one of its own.
+    #[must_use]
+    pub fn with_session(&self, session: &OpenSubtitlesSession) -> Self {
+        let mut client = self.clone();
+        client.token = Some(session.token.clone());
+        if let Some(base_url) = session
+            .base_url
+            .as_deref()
+            .and_then(|raw| self.account_base_url(raw))
+        {
+            client.base_url = base_url;
+        }
+        client
+    }
+
+    /// `vip-api.opensubtitles.com` → `https://vip-api.opensubtitles.com/api/v1`.
+    fn account_base_url(&self, raw: &str) -> Option<String> {
+        let host = raw.strip_prefix("https://").unwrap_or(raw);
+        let host = host.trim_end_matches('/');
+        let base = format!("https://{host}/api/v1");
+        let url = reqwest::Url::parse(&base).ok()?;
+        (url.host_str() == Some(host) && self.policy.allows(&url)).then_some(base)
     }
 
     /// Lists the subtitles offered for `query`, files matching the hash first.
@@ -406,20 +515,32 @@ impl OpenSubtitlesClient {
     /// Downloads the file `download_id` names (from [`Self::search`]).
     ///
     /// # Errors
-    /// Returns [`CaramelError::Internal`] on network failures, when the daily limit is
-    /// reached, or when the file is too large.
+    /// Returns [`CaramelError::LimitReached`] when the daily limit is reached,
+    /// [`CaramelError::Auth`] when the service no longer takes the token, and
+    /// [`CaramelError::Internal`] on network failures or when the file is too large.
     pub async fn download(&self, download_id: &str) -> CaramelResult<DownloadedSubtitle> {
         let file_id: u64 = download_id
             .parse()
             .map_err(|_| CaramelError::Validation("invalid OpenSubtitles file id".into()))?;
-        let response = self
+        let mut request = self
             .http
             .post(format!("{}/download", self.base_url))
-            .header("Api-Key", &self.api_key)
+            .header("Api-Key", &self.api_key);
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+        let response = request
             .json(&serde_json::json!({ "file_id": file_id }))
             .send()
             .await
             .map_err(|err| request_error("OpenSubtitles", err))?;
+        // Only here can a 401 mean an expired token: nothing was counted yet, so the caller
+        // may sign in again and repeat the download.
+        if self.token.is_some() && response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(CaramelError::Auth(
+                "OpenSubtitles no longer accepts this sign-in".into(),
+            ));
+        }
         let body = checked_body(response, MAX_ANSWER_BYTES, "OpenSubtitles").await?;
         let download: OsDownload = serde_json::from_slice(&body).map_err(|err| {
             CaramelError::Internal(format!("OpenSubtitles download answer is not valid: {err}"))
@@ -630,7 +751,7 @@ fn is_subdl_download_path(path: &str) -> bool {
 
 /// Subtitle extensions taken from a `.zip`, best first: the formats every Caramel player
 /// reads from a file next to the video.
-const ZIP_SUBTITLE_EXTENSIONS: [&str; 2] = ["srt", "vtt"];
+const ZIP_SUBTITLE_EXTENSIONS: [&str; 4] = ["srt", "vtt", "ass", "ssa"];
 /// Most central directory entries read from one `.zip`.
 const MAX_ZIP_ENTRIES: usize = 256;
 
@@ -871,6 +992,12 @@ mod tests {
         assert_eq!(name, "Movie.fr.srt");
         assert_eq!(bytes, SRT);
 
+        // A styled file is taken when the `.zip` holds nothing else.
+        let styled = zip_with(&[("a.ass", b"[Script Info]", false)]);
+        assert_eq!(
+            subtitle_from_zip(&styled, MAX_SUBTITLE_BYTES).unwrap().0,
+            "a.ass"
+        );
         let stored = zip_with(&[("a.ass", b"[Script Info]", false), ("b.srt", SRT, false)]);
         assert_eq!(
             subtitle_from_zip(&stored, MAX_SUBTITLE_BYTES).unwrap().0,
@@ -1042,8 +1169,112 @@ mod tests {
         .await;
         let client = OpenSubtitlesClient::new(&format!("{base}/api/v1"), "k").unwrap();
         let err = client.download("1").await.unwrap_err();
-        assert!(matches!(err, CaramelError::Conflict(_)), "{err}");
+        assert!(matches!(err, CaramelError::LimitReached(_)), "{err}");
         assert!(err.to_string().contains("download limit reached"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_account_signs_in_once_and_its_token_goes_with_the_download() {
+        async fn login(
+            headers: HeaderMap,
+            Json(body): Json<serde_json::Value>,
+        ) -> impl IntoResponse {
+            assert_eq!(headers["api-key"], "app-key");
+            if body["password"] != "right" {
+                return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({})));
+            }
+            assert_eq!(body["username"], "owner");
+            // An address outside the service must not receive the token.
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "user": {"allowed_downloads": 10},
+                    "base_url": "evil.example",
+                    "token": "jwt-1",
+                    "status": 200
+                })),
+            )
+        }
+        let (listener, base) = bind().await;
+        let link = format!("{base}/file/1");
+        let router = Router::new()
+            .route("/api/v1/login", post(login))
+            .route(
+                "/api/v1/download",
+                post(move |headers: HeaderMap| {
+                    let link = link.clone();
+                    async move {
+                        if headers
+                            .get("authorization")
+                            .is_none_or(|v| v != "Bearer jwt-1")
+                        {
+                            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({})));
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"link": link, "remaining": 9})),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/file/1",
+                get(|headers: HeaderMap| async move {
+                    // The file's own address gets neither the token nor the key.
+                    assert!(!headers.contains_key("authorization"));
+                    assert!(!headers.contains_key("api-key"));
+                    SRT
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let client = OpenSubtitlesClient::new(&format!("{base}/api/v1"), "app-key").unwrap();
+        let refused = client.login("owner", "wrong").await.unwrap_err();
+        assert!(matches!(refused, CaramelError::Auth(_)), "{refused}");
+        assert!(!refused.to_string().contains("wrong"), "{refused}");
+
+        // Only a refused token asks for a new sign-in: without one, a 401 is a plain failure.
+        let anonymous = client.download("1").await.unwrap_err();
+        assert!(!matches!(anonymous, CaramelError::Auth(_)), "{anonymous}");
+        let old = OpenSubtitlesSession {
+            token: "jwt-0".into(),
+            base_url: None,
+            allowed_downloads: None,
+        };
+        let expired = client.with_session(&old).download("1").await.unwrap_err();
+        assert!(matches!(expired, CaramelError::Auth(_)), "{expired}");
+
+        let session = client.login("owner", "right").await.unwrap();
+        assert_eq!(session.allowed_downloads, Some(10));
+        assert!(!format!("{session:?}").contains("jwt-1"));
+        let file = client.with_session(&session).download("1").await.unwrap();
+        assert_eq!((file.bytes.as_slice(), file.remaining), (SRT, Some(9)));
+    }
+
+    #[test]
+    fn an_account_uses_the_api_address_the_service_gives_it() {
+        let client = OpenSubtitlesClient::new(DEFAULT_OPENSUBTITLES_BASE_URL, "k").unwrap();
+        let with = |base_url: Option<&str>| {
+            client
+                .with_session(&OpenSubtitlesSession {
+                    token: "t".into(),
+                    base_url: base_url.map(str::to_owned),
+                    allowed_downloads: None,
+                })
+                .base_url
+        };
+        let vip = "https://vip-api.opensubtitles.com/api/v1";
+        assert_eq!(with(Some("vip-api.opensubtitles.com")), vip);
+        assert_eq!(with(Some("https://vip-api.opensubtitles.com/")), vip);
+        for kept in [
+            None,
+            Some(""),
+            Some("evil.example"),
+            Some("vip-api.opensubtitles.com@evil.example"),
+            Some("http://vip-api.opensubtitles.com"),
+        ] {
+            assert_eq!(with(kept), DEFAULT_OPENSUBTITLES_BASE_URL, "{kept:?}");
+        }
     }
 
     #[tokio::test]
