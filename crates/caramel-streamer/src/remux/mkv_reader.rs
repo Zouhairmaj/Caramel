@@ -1075,6 +1075,7 @@ impl MkvIndex {
         };
         seek_to(reader, offset)?;
         let mut out = SparseBlocks::default();
+        let mut past_end = false;
 
         for _ in 0..MAX_CLUSTERS_SCAN {
             let pos = reader.stream_position()?;
@@ -1100,7 +1101,6 @@ impl MkvIndex {
                 .data_end(self.segment_end)
                 .unwrap_or(self.segment_end);
             let mut cluster_ts: u64 = 0;
-            let mut past_end = false;
 
             while reader.stream_position()? < cluster_end {
                 let sub_pos = reader.stream_position()?;
@@ -1121,10 +1121,11 @@ impl MkvIndex {
                 match sub.id {
                     ID_CLUSTER_TIMESTAMP if len <= 8 => {
                         cluster_ts = read_uint(reader, len)?;
-                        if cluster_ts.saturating_mul(self.timestamp_scale) / 1_000_000 >= end_ms {
-                            past_end = true;
-                            break;
-                        }
+                        // A line may start a little before the cluster that holds it: the
+                        // first cluster past the window is still read, then the walk stops
+                        // (CAR-189).
+                        past_end =
+                            cluster_ts.saturating_mul(self.timestamp_scale) / 1_000_000 >= end_ms;
                     }
                     ID_SIMPLE_BLOCK | ID_BLOCK_GROUP => {
                         self.read_sparse_element(
@@ -3942,12 +3943,16 @@ mod tests {
 
         let (whole, _) = read_subtitles(&film, false, 3, 0, u64::MAX);
         assert_eq!(whole.len(), 10);
-        let mut by_windows = Vec::new();
-        for second in 0..SUB_CLUSTERS {
-            let (blocks, _) = read_subtitles(&film, true, 3, second * 1000, (second + 1) * 1000);
-            by_windows.extend(blocks);
+        // Through the cue entries, and by walking the clusters (CAR-189).
+        for by_cues in [true, false] {
+            let mut by_windows = Vec::new();
+            for second in 0..SUB_CLUSTERS {
+                let (blocks, _) =
+                    read_subtitles(&film, by_cues, 3, second * 1000, (second + 1) * 1000);
+                by_windows.extend(blocks);
+            }
+            assert_eq!(by_windows, whole, "by cues: {by_cues}");
         }
-        assert_eq!(by_windows, whole);
     }
 
     /// The cue entries are used only when they can be taken as the list of the track's

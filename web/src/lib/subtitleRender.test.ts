@@ -8,6 +8,7 @@ import {
   pgsCueRect,
   subtitleRenderKind,
   videoContentBox,
+  textWindowsAt,
   windowsAround,
 } from './subtitleRender';
 
@@ -165,6 +166,26 @@ describe('windowsAround', () => {
   it('keeps one window back and two ahead', () => {
     expect(windowsAround(0, 120_000)).toEqual([0, 1, 2]);
     expect(windowsAround(250_000, 120_000)).toEqual([1, 2, 3, 4]);
+  });
+});
+
+describe('textWindowsAt', () => {
+  const at = (timeMs: number) => textWindowsAt(timeMs, 120_000);
+
+  it('asks for the current window first, then the next one', () => {
+    expect(at(0)).toEqual([0, 1]);
+    expect(at(200_000)).toEqual([1, 2]);
+  });
+
+  it('adds the window before while a line of it can still be on screen', () => {
+    // A line from 1:58 to 2:02, with the track picked at 2:01.
+    expect(at(121_000)).toEqual([1, 2, 0]);
+    expect(at(179_999)).toEqual([1, 2, 0]);
+    expect(at(180_000)).toEqual([1, 2]);
+  });
+
+  it('starts at 0 when the sync offset moves the time before the film', () => {
+    expect(at(-3_000)).toEqual([0, 1]);
   });
 });
 

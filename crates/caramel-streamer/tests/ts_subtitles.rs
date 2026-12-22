@@ -9,7 +9,8 @@ use std::process::Command;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use caramel_streamer::{
-    BitmapSubtitleCue, BitmapSubtitleKind, read_bitmap_subtitle_cues, read_text_subtitle_cues,
+    BitmapSubtitleCue, BitmapSubtitleKind, cue_text_without_references, read_bitmap_subtitle_cues,
+    read_text_subtitle_cues,
 };
 use libpgs::pgs::{
     CompositionObject, CompositionState, DisplaySetBuilder, ObjectBitmap, PaletteEntry, PcsData,
@@ -674,7 +675,7 @@ fn teletext_subtitles_read_like_libzvbi() {
         (32, 3, b"lav"),
     ] {
         let first: &[(u8, &[u8])] = &[(20, national), (22, b"\x0B\x0BHi you\x0A\x0A")];
-        let second: &[(u8, &[u8])] = &[(22, b"  \x0D\x03\x0B\x0BFin.\x0A\x0A")];
+        let second: &[(u8, &[u8])] = &[(22, b"  \x0D\x03\x0B\x0B<Fin> & <i>.\x0A\x0A")];
         // One PES per picture, as on air: libzvbi takes a gap for another channel.
         let units: Vec<(u64, Vec<u8>)> = (0..499)
             .map(|n| n * 40)
@@ -699,7 +700,8 @@ fn teletext_subtitles_read_like_libzvbi() {
         let times: Vec<_> = cues.iter().map(|c| (c.start_ms, c.end_ms)).collect();
         assert_eq!(times, [(1_000, 3_000), (9_000, 12_000)]);
         assert!(cues[0].text.ends_with("z\nHi you"), "{}", cues[0].text);
-        assert_eq!(cues[1].text, "Fin.");
+        // Teletext has no markup: what looks like a tag is text, escaped for the web player.
+        assert_eq!(cues[1].text, "&lt;Fin&gt; &amp; &lt;i&gt;.");
         assert_eq!(
             read_text_subtitle_cues(&path, 0, 5_000, 20_000)
                 .unwrap()
@@ -712,7 +714,10 @@ fn teletext_subtitles_read_like_libzvbi() {
         );
 
         if let Some(expected) = libzvbi_cues(&path, region) {
-            let ours: Vec<_> = cues.into_iter().map(|c| (c.start_ms, c.text)).collect();
+            let ours: Vec<_> = cues
+                .iter()
+                .map(|c| (c.start_ms, cue_text_without_references(&c.text)))
+                .collect();
             assert_eq!(ours, expected, "{}", String::from_utf8_lossy(language));
             compared += 1;
         }

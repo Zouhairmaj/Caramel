@@ -534,19 +534,20 @@ fn teletext_entry(content: &[u8]) -> Option<&[u8; 5]> {
     of(2).or_else(|| of(5))
 }
 
-/// Language of a stream: that of the teletext page that is read, else the ISO 639 descriptor,
-/// the DVB subtitle or the teletext descriptor.
+/// Language of a stream: that of the teletext page that is read, else the first usable one of
+/// the ISO 639, DVB subtitle and teletext descriptors.
 fn language_of(raw: &[u8]) -> Option<String> {
-    descriptors(raw)
+    let page = descriptors(raw)
         .filter(|(tag, _)| *tag == 0x56)
-        .find_map(|(_, c)| teletext_entry(c).map(|entry| &entry[..]))
-        .or_else(|| {
-            descriptors(raw)
-                .find(|(tag, c)| matches!(tag, 0x0A | 0x59 | 0x56) && c.len() >= 3)
-                .map(|(_, c)| c)
-        })
-        .and_then(|c| std::str::from_utf8(&c[..3]).ok())
-        .and_then(normalize_language)
+        .find_map(|(_, c)| teletext_entry(c).map(|entry| &entry[..]));
+    // Once a page is chosen, the language of another page of the stream would be wrong.
+    let others = descriptors(raw)
+        .filter(|(tag, _)| matches!(tag, 0x0A | 0x59) || *tag == 0x56 && page.is_none())
+        .map(|(_, c)| c);
+    page.into_iter()
+        .chain(others)
+        .filter_map(|c| std::str::from_utf8(c.get(..3)?).ok())
+        .find_map(normalize_language)
 }
 
 /// Fills `buf` as far as the reader goes: a reader may return fewer bytes than asked.
@@ -980,6 +981,15 @@ mod tests {
             two[7..10].copy_from_slice(b"eng");
             assert_eq!(language_of(&two).as_deref(), Some("eng"));
             let iso = [&[0x0A, 4, b'f', b'r', b'a', 0][..], &two].concat();
+            assert_eq!(language_of(&iso).as_deref(), Some("eng"));
+        }
+        // No usable code on the page that is read: the ISO 639 descriptor says the language,
+        // and never the code of another page.
+        for code in [b"und", b"\0\0\0", b"\xFF\xFF\xFF"] {
+            let mut unnamed = teletext;
+            unnamed[7..10].copy_from_slice(code);
+            assert_eq!(language_of(&unnamed), None);
+            let iso = [&unnamed[..], &[0x0A, 4, b'e', b'n', b'g', 0]].concat();
             assert_eq!(language_of(&iso).as_deref(), Some("eng"));
         }
         let lang = [0x0A, 4, b'e', b'n', b'g', 0];

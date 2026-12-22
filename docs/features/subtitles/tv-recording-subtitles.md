@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.6.0-beta.2
-tickets: [CAR-379]
+tickets: [CAR-379, CAR-386]
 docs: https://caramel.video/docs/formats
 depends_on: [subtitle-engine, ts-m2ts-files]
 related: [vobsub-dvd, pgs-ass-styled]
@@ -25,9 +25,9 @@ A TV recording often carries its own subtitles: pictures (DVB) or teletext pages
 ## How it works
 
 - A transport stream has no index, so every packet of the part of the film that is asked for is read: from 15 s before it, to know what is on screen when it starts, to 15 s after it, to know when its last line goes (`TsIndex::read_subtitle`). The web player asks for a few minutes at a time.
-- The program tables say which pages of a DVB or teletext stream hold the subtitles (`SubtitlePages`); a stream that names several languages gives its first one (for teletext, the first page for hearing viewers), and the track is listed with that language.
+- The program tables say which pages of a DVB or teletext stream hold the subtitles (`SubtitlePages`); a stream that names several languages gives its first one (for teletext, the first page for hearing viewers), and the track is listed with that language, or with the stream's own language descriptor when the page names none.
 - DVB (ETSI EN 300 743): `dvbsub.rs` keeps the regions, objects and colour tables of a page, in 2, 4 or 8 bits per pixel, and gives one PNG per region each time the page changes. A page goes when the next one comes, or at its timeout.
-- Teletext (ETSI EN 300 706): `teletext.rs` keeps the text inside the boxes of the subtitle page, with the national Latin alphabets and the accents of the X/26 packets. The alphabet comes from the stream, else from the language of the track.
+- Teletext (ETSI EN 300 706): `teletext.rs` keeps the text inside the boxes of the subtitle page, with the national Latin alphabets and the accents of the X/26 packets. The alphabet comes from the stream, else from the language of the track. Signs such as `<` and `&` are text, never tags.
 - PGS: the display sets are cut out of the stream and go through the decoder MKV tracks use.
 - Damaged data is left out: every length is checked against what was received, one page holds a bounded number of pixels, and one request does a bounded amount of work (pixels, object bytes and names looked up for DVB; pages put together for teletext).
 - Hardware: one CPU core and the disk in every install mode; there is nothing here for the video chip.

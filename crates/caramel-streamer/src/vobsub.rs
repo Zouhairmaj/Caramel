@@ -110,10 +110,37 @@ struct Controls {
     stop: Option<u64>,
     /// Palette index of pixel values 0..=3.
     colors: [u8; 4],
-    /// Opacity of pixel values 0..=3, 0 (clear) to 15 (solid).
+    /// Opacity of pixel values 0..=3, 0 (clear) to 15 (solid): the most solid ones given,
+    /// so a fade in or out shows the picture itself.
     alpha: [u8; 4],
+    /// When `alpha` was given, and when the picture was then made clear for good.
+    alpha_at: u64,
+    cleared: Option<u64>,
     area: Option<Area>,
     fields: Option<(u16, u16)>,
+}
+
+impl Controls {
+    fn set_alpha(&mut self, alpha: [u8; 4], at: u64) {
+        let opacity = |alpha: [u8; 4]| alpha.iter().map(|&a| u16::from(a)).sum::<u16>();
+        let (new, current) = (opacity(alpha), opacity(self.alpha));
+        if new == 0 && current > 0 && at > self.alpha_at {
+            self.cleared.get_or_insert(at);
+            return;
+        }
+        if new > 0 {
+            self.cleared = None;
+        }
+        if new >= current || at == self.alpha_at {
+            self.alpha = alpha;
+            self.alpha_at = at;
+        }
+    }
+
+    /// When the picture goes: at the stop command or once it is clear, whichever is first.
+    fn end(&self) -> Option<u64> {
+        self.stop.into_iter().chain(self.cleared).min()
+    }
 }
 
 /// Where a subpicture sits on the video, in pixels.
@@ -170,7 +197,7 @@ fn read_controls(data: &[u8], first: usize) -> Option<Controls> {
                 }
                 0x04 => {
                     let b = data.get(cmd_at..cmd_at + 2)?;
-                    controls.alpha = [b[1] & 0x0f, b[1] >> 4, b[0] & 0x0f, b[0] >> 4];
+                    controls.set_alpha([b[1] & 0x0f, b[1] >> 4, b[0] & 0x0f, b[0] >> 4], delay);
                     cmd_at += 2;
                 }
                 0x05 => {
@@ -255,6 +282,9 @@ impl Nibbles<'_> {
 }
 
 /// Decodes the lines of one field (every other line, from `first_line`) into `pixels`.
+///
+/// Data that ends early leaves the lines after it at pixel value 0, the background: a line
+/// of text with its bottom missing is still worth more to the viewer than no line at all.
 fn decode_field(
     data: &[u8],
     start: usize,
@@ -313,7 +343,7 @@ pub fn read_spu_layout(packet: &[u8]) -> Option<SpuLayout> {
     }
     Some(SpuLayout {
         start_delay_ms: controls.start.unwrap_or(0),
-        stop_delay_ms: controls.stop,
+        stop_delay_ms: controls.end(),
         area,
         colors: controls.colors,
         alpha: controls.alpha,
@@ -574,6 +604,54 @@ mod tests {
             }
             let _ = decode_spu(&cut, &header());
         }
+    }
+
+    /// `packet` with its last control sequence (the stop) replaced by these ones, each a
+    /// delay in ticks and its commands.
+    fn with_sequences(mut packet: Vec<u8>, sequences: &[(u16, &[u8])]) -> Vec<u8> {
+        packet.truncate(packet.len() - 6);
+        for (i, (ticks, commands)) in sequences.iter().enumerate() {
+            let at = packet.len();
+            let last = i + 1 == sequences.len();
+            let next = if last { at } else { at + 5 + commands.len() };
+            packet.extend_from_slice(&ticks.to_be_bytes());
+            packet.extend_from_slice(&(next as u16).to_be_bytes());
+            packet.extend_from_slice(commands);
+            packet.push(0xff);
+        }
+        let size = packet.len() as u16;
+        packet[..2].copy_from_slice(&size.to_be_bytes());
+        packet
+    }
+
+    #[test]
+    fn a_picture_made_clear_later_shows_until_then() {
+        let ms = |ticks: u64| Some(ticks * 1024 / 90);
+        let packet = || spu(0, 0, 4, &[vec![(0, 1)], vec![(0, 1)]], 10);
+        let shown = |sequences: &[(u16, &[u8])]| {
+            let picture = decode_spu(&with_sequences(packet(), sequences), &header());
+            picture.map(|p| (p.stop_delay_ms, p.rgba[3]))
+        };
+        const CLEAR: &[u8] = &[0x04, 0, 0];
+        const HALF: &[u8] = &[0x04, 0x88, 0x80];
+        const SOLID: &[u8] = &[0x04, 0xff, 0xf0];
+        // Made clear with no stop, before the stop, and after it.
+        assert_eq!(shown(&[(100, CLEAR)]), Some((ms(100), 255)));
+        assert_eq!(shown(&[(100, CLEAR), (200, &[0x02])]), Some((ms(100), 255)));
+        assert_eq!(shown(&[(100, &[0x02]), (200, CLEAR)]), Some((ms(100), 255)));
+        // A fade out keeps the solid picture, a fade in ends with it.
+        assert_eq!(shown(&[(80, HALF), (100, CLEAR)]), Some((ms(100), 255)));
+        assert_eq!(
+            shown(&[(0, HALF), (5, SOLID), (100, &[0x02])]),
+            Some((ms(100), 255))
+        );
+        // Clear for a moment only: it shows until its stop.
+        assert_eq!(
+            shown(&[(50, CLEAR), (60, SOLID), (100, &[0x02])]),
+            Some((ms(100), 255))
+        );
+        // Clear from the first moment: a packet that shows nothing.
+        assert_eq!(shown(&[(0, CLEAR), (100, &[0x02])]), None);
     }
 
     #[test]

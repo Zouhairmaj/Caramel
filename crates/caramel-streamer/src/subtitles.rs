@@ -191,7 +191,7 @@ fn read_teletext_cues(
     let mut cues = decoder.finish();
     cues.retain(|c| c.start_ms >= start_ms && c.start_ms < end_ms);
     for cue in &mut cues {
-        cue.text = sanitize(&cue.text, false);
+        cue.text = escape(&cue.text);
     }
     Ok(Some(cues))
 }
@@ -596,6 +596,13 @@ pub fn cue_text_without_references(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// Escapes text of a format without markup: what looks like a tag is text too.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 /// Longest tag [`sanitize`] drops whole (`<font face=… color=…>`); a longer one is text.
 const MAX_DROPPED_TAG_BYTES: usize = 256;
 
@@ -807,10 +814,15 @@ pub fn read_embedded_font(path: &Path, index: usize) -> CaramelResult<Option<Emb
     let layout = match known_fonts(path, &file)? {
         KnownFonts::Whole(layout) => layout,
         KnownFonts::Spots(spots) => {
-            return match spots.get(index) {
-                Some(spot) => read_font_at_spot(&file, index, *spot),
-                None => Ok(None),
+            let Some(spot) = spots.get(index) else {
+                return Ok(None);
             };
+            match attachment_at_spot(&file, *spot)? {
+                Some(att) => return read_font_attachment(&file, index, &att),
+                // Another film took the place of the first one, with its size and date: its
+                // fonts are listed again (CAR-375).
+                None => scan_and_remember(font_layout_key(path, &file)?, &file)?,
+            }
         }
     };
     let Some(located) = layout.get(index) else {
@@ -832,32 +844,33 @@ pub fn read_embedded_font(path: &Path, index: usize) -> CaramelResult<Option<Emb
     }))
 }
 
-/// Reads the font at `spot` when only the positions of a file's fonts are remembered
-/// (see [`KnownFonts::Spots`]): the attachment headers are read again for its names, then
-/// this one font, checked the way the listing checked it. Only one font's bytes are read,
-/// not every font of the file (CAR-373).
-fn read_font_at_spot(
-    file: &File,
-    index: usize,
-    spot: FontSpot,
-) -> CaramelResult<Option<EmbeddedFontData>> {
+/// The attachment remembered as `spot`, from the attachment headers read again (see
+/// [`KnownFonts::Spots`]); `None` when this file has no such attachment.
+fn attachment_at_spot(file: &File, spot: FontSpot) -> CaramelResult<Option<MkvAttachment>> {
     let size = file.metadata()?.len();
     let mut reader = reader_at_start(file)?;
-    let Some(att) = parse_mkv_attachments(&mut reader, size)?
+    Ok(parse_mkv_attachments(&mut reader, size)?
         .into_iter()
-        .find(|a| a.data_offset == spot.data_offset && a.data_len == spot.data_len)
-    else {
-        return Ok(None);
-    };
+        .find(|a| FontSpot::of(&a.filename, a.data_offset, a.data_len) == spot))
+}
+
+/// Reads this one font, checked the way the listing checked it: only its bytes are read, not
+/// every font of the file (CAR-373).
+fn read_font_attachment(
+    file: &File,
+    index: usize,
+    att: &MkvAttachment,
+) -> CaramelResult<Option<EmbeddedFontData>> {
+    let mut reader = reader_at_start(file)?;
     let Some(kind) = classify_font_attachment(&att.filename, &att.mime_type) else {
         return Ok(None);
     };
-    let bytes = read_attachment_data(&mut reader, &att)?;
+    let bytes = read_attachment_data(&mut reader, att)?;
     let Some((mime_type, face_info)) = check_font(kind, &bytes) else {
         return Ok(None);
     };
     Ok(Some(EmbeddedFontData {
-        meta: font_meta(index, &att, mime_type, face_info),
+        meta: font_meta(index, att, mime_type, face_info),
         bytes,
     }))
 }
@@ -910,11 +923,24 @@ const FONT_LAYOUTS_MAX_BYTES: usize = 1024 * 1024;
 
 type FontLayout = std::sync::Arc<Vec<LocatedFont>>;
 
-/// Where a valid font's bytes are in the file, without its names.
+/// Where a valid font's bytes are in the file, with a hash of its file name in place of the
+/// name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FontSpot {
     data_offset: u64,
     data_len: u64,
+    name_hash: u64,
+}
+
+impl FontSpot {
+    fn of(filename: &str, data_offset: u64, data_len: u64) -> Self {
+        use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
+        Self {
+            data_offset,
+            data_len,
+            name_hash: BuildHasherDefault::<DefaultHasher>::default().hash_one(filename),
+        }
+    }
 }
 
 /// What is remembered of the fonts of one file.
@@ -957,10 +983,7 @@ impl FontLayoutCache {
         } else {
             let spots: Vec<FontSpot> = layout
                 .iter()
-                .map(|f| FontSpot {
-                    data_offset: f.data_offset,
-                    data_len: f.data_len,
-                })
+                .map(|f| FontSpot::of(&f.meta.filename, f.data_offset, f.data_len))
                 .collect();
             let size = key_size + spots.len() * std::mem::size_of::<FontSpot>();
             (KnownFonts::Spots(std::sync::Arc::from(spots)), size)
@@ -1299,10 +1322,11 @@ pub fn read_bitmap_subtitle_cues(
     };
     // PGS refreshes its full state (palettes + objects) at every Epoch Start or Acquisition
     // Point, i.e. at least once per subtitle in practice: a short lookback is enough instead
-    // of every block since t=0. A VobSub packet stands alone, only its length matters.
+    // of every block since t=0. A VobSub packet stands alone: only how long it may stay up
+    // matters.
     let lookback = match kind {
         BitmapSubtitleKind::Pgs => PGS_LOOKBACK_MS,
-        BitmapSubtitleKind::VobSub | BitmapSubtitleKind::Dvb => VOBSUB_LOOKBACK_MS,
+        BitmapSubtitleKind::VobSub | BitmapSubtitleKind::Dvb => BITMAP_MAX_CUE_MS,
     };
     let read_from = start_ms.saturating_sub(lookback);
     // Also read a little past the window: the display set (or next packet) after the last
@@ -1369,14 +1393,10 @@ fn read_ts_bitmap_cues(
     Ok(Some((BitmapSubtitleKind::Dvb, decoder.finish())))
 }
 
-/// How far before a requested window VobSub packets are read: a DVD line stays up a few
-/// seconds, never this long.
-const VOBSUB_LOOKBACK_MS: u64 = 30_000;
-
 /// Turns VobSub packets into cues overlapping `[window_start_ms, window_end_ms)`.
 ///
-/// A packet with no stop time ends after its block duration or where the next one starts,
-/// whichever comes first, else after [`DEFAULT_CUE_MS`]. A cue lasts one minute at most.
+/// A packet ends at its stop time, else after its block duration, and in any case where the
+/// next one starts; when nothing says, after [`DEFAULT_CUE_MS`]. A cue lasts one minute at most.
 fn decode_vobsub_blocks(
     blocks: &[SparseBlock],
     header: &vobsub::VobSubHeader,
@@ -1401,13 +1421,16 @@ fn decode_vobsub_blocks(
         let start_ms = packet_ms + layout.start_delay_ms;
         // A DVD shows one subpicture at a time: the next packet always replaces this one,
         // even when the block claims a longer duration (FFmpeg writes `u32::MAX` ms).
-        let end_ms = match layout.stop_delay_ms {
-            Some(stop) if stop > layout.start_delay_ms => packet_ms + stop,
-            _ => match (duration_ns.map(|d| packet_ms + d / 1_000_000), next_ms) {
-                (Some(own), Some(next)) => own.min(next),
-                (own, next) => own.or(next).unwrap_or(start_ms + DEFAULT_CUE_MS),
-            },
-        };
+        let own_end_ms = layout
+            .stop_delay_ms
+            .filter(|stop| *stop > layout.start_delay_ms)
+            .map(|stop| packet_ms + stop)
+            .or(duration_ns.map(|d| packet_ms + d / 1_000_000));
+        let end_ms = own_end_ms
+            .into_iter()
+            .chain(next_ms)
+            .min()
+            .unwrap_or(start_ms + DEFAULT_CUE_MS);
         let end_ms = end_ms.clamp(start_ms + 1, start_ms + BITMAP_MAX_CUE_MS);
         if end_ms <= window_start_ms || start_ms >= window_end_ms {
             continue;
@@ -2120,6 +2143,9 @@ mod tests {
             // 10 s, no stop: ends when the next packet starts.
             (10_000_000_000, None, vobsub_packet(None)),
             (12_000_000_000, Some(500_000_000), vobsub_packet(None)),
+            // 20 s, stops after 10 s: the next packet takes its place before that.
+            (20_000_000_000, None, vobsub_packet(Some(879))),
+            (23_000_000_000, None, vobsub_packet(Some(90))),
             // Outside the window.
             (200_000_000_000, None, vobsub_packet(Some(90))),
         ];
@@ -2127,7 +2153,13 @@ mod tests {
         let times: Vec<(u64, u64)> = cues.iter().map(|c| (c.start_ms, c.end_ms)).collect();
         assert_eq!(
             times,
-            vec![(1_000, 2_024), (10_000, 12_000), (12_000, 12_500)]
+            vec![
+                (1_000, 2_024),
+                (10_000, 12_000),
+                (12_000, 12_500),
+                (20_000, 23_000),
+                (23_000, 24_024)
+            ]
         );
         let cue = &cues[0];
         assert_eq!((cue.x, cue.y, cue.width, cue.height), (10, 500, 4, 2));

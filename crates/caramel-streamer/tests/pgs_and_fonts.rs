@@ -673,6 +673,58 @@ fn fonts_with_very_long_names_are_served_with_their_listing_meta() {
     assert!(read_embedded_font(&path, 17).unwrap().is_none());
 }
 
+/// A film replaced by another one of the same size and date: the positions remembered of the
+/// first one's fonts are not those of the second one (CAR-375).
+#[test]
+fn remembered_font_positions_are_not_used_on_another_film() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("same_size_and_date.mkv");
+    let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    // Names long enough for the positions alone to be kept. `shift` moves bytes from the
+    // first name to the last one: every font lands elsewhere, the file keeps its size.
+    let write = |family: &str, shift: usize| {
+        let fonts: Vec<(String, Vec<u8>)> = (0..17)
+            .map(|i| {
+                let len = match i {
+                    0 => 62 * 1024 - shift,
+                    16 => 62 * 1024 + shift,
+                    _ => 62 * 1024,
+                };
+                let name = format!("{}{i:02}.ttf", family[..1].repeat(len));
+                (
+                    name,
+                    build_minimal_ttf(&format!("{family} {i:02}"), "Regular"),
+                )
+            })
+            .collect();
+        let borrowed: Vec<(&str, &[u8])> = fonts
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        fs::write(&path, mkv_with_attachments(&borrowed)).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(date)
+            .unwrap();
+        fonts
+    };
+    write("Alpha", 0);
+    let size = fs::metadata(&path).unwrap().len();
+    assert_eq!(list_embedded_fonts(&path).unwrap().len(), 17);
+    // Fonts at other places, then at the same places under other names.
+    for (family, shift) in [("Bravo", 8), ("Delta", 8)] {
+        let fonts = write(family, shift);
+        assert_eq!(fs::metadata(&path).unwrap().len(), size);
+        for index in [5, 0, 16] {
+            let served = read_embedded_font(&path, index).unwrap().expect("a font");
+            assert_eq!(served.bytes, fonts[index].1);
+            assert_eq!(served.meta.filename, fonts[index].0);
+        }
+    }
+}
+
 /// A Blu-ray PGS track written by hand, then turned into DVD VobSub by FFmpeg (test-only):
 /// Caramel's VobSub decoder must give back the same picture, place and times.
 #[test]
@@ -785,6 +837,9 @@ fn a_dvd_vobsub_track_written_by_ffmpeg_decodes_to_the_same_bitmap() {
     // FFmpeg drops the clearing display set and writes no stop time (a block duration of
     // `u32::MAX` ms instead): the cue is capped at one minute.
     assert_eq!(cue.end_ms, cue.start_ms + 60_000, "{cue:?}");
+    // Read from a window that starts near the end of that minute, it is still there.
+    let late = read_bitmap_subtitle_cues(&vobsub, 0, 55_000, 58_000).unwrap();
+    assert_eq!(late.map(|(_, cues)| cues).as_ref(), Some(&cues));
     // FFmpeg may trim the clear border of the picture: compare where the white pixels land
     // on the full frame.
     let png = BASE64_STANDARD.decode(&cue.png_base64).unwrap();
