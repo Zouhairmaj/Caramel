@@ -1,11 +1,13 @@
 //! 3-tier streaming engine: Direct Play, pure-Rust MKV→HLS remux + DV P7→8.1, and GPU fallback.
 
+mod dvbsub;
 pub mod headers;
 pub mod path;
 pub mod range;
 pub mod remux;
 pub mod stream;
 pub mod subtitles;
+mod teletext;
 pub mod trickplay;
 pub mod vobsub;
 

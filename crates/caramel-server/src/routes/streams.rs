@@ -385,6 +385,8 @@ fn subtitle_codec_name(codec: &str) -> String {
         "ass" | "ssa" => "ASS".to_owned(),
         "hdmv_pgs_subtitle" | "pgs" | "pgssub" => "PGS".to_owned(),
         "dvd_subtitle" | "vobsub" => "VobSub".to_owned(),
+        "dvb_subtitle" => "DVB".to_owned(),
+        "dvb_teletext" => "Teletext".to_owned(),
         "webvtt" | "vtt" => "WebVTT".to_owned(),
         "mov_text" | "tx3g" => "Timed text".to_owned(),
         other => other.to_ascii_uppercase(),

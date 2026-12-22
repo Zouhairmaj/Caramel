@@ -602,7 +602,7 @@ export function PlayerPage() {
     subtitleKind === 'ass' && subtitleTrack && !assFallbackIds.has(subtitleTrack.id)
       ? subtitleTrack.id
       : undefined;
-  // Bitmap tracks (PGS, VobSub) the server could not deliver: hidden, and marked as such in the track menu.
+  // Bitmap tracks (PGS, VobSub, DVB) the server could not deliver: hidden, and marked as such in the track menu.
   const [failedSubIds, setFailedSubIds] = useState<ReadonlySet<string>>(() => new Set());
   const pgsSubtitleId =
     subtitleKind === 'pgs' && subtitleTrack && !failedSubIds.has(subtitleTrack.id)

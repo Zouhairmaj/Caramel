@@ -665,13 +665,13 @@ pub fn build_media_summary_with_options(
         }
     }
 
-    // The subtitle routes read streams from MKV files only: the ones inside a TS recording
-    // are left out, while a subtitle file next to it still plays (CAR-104).
-    let embedded_subtitles_served = !is_ts;
+    // The subtitles inside a TS recording that the subtitle routes read (CAR-379); a subtitle
+    // file next to it always plays.
+    let served = |codec: &str| !is_ts || matches!(codec, "pgs" | "dvb_subtitle" | "dvb_teletext");
     let subtitle_tracks = tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Subtitle)
-        .filter(|t| embedded_subtitles_served || t.external_path.is_some())
+        .filter(|t| t.external_path.is_some() || served(&t.codec))
         .map(|t| {
             let lang_code = t.language.clone().unwrap_or_else(|| "und".to_owned());
             SubtitleTrackDto {
@@ -1175,7 +1175,7 @@ mod tests {
     }
 
     #[test]
-    fn the_subtitles_inside_a_ts_recording_are_not_offered_but_a_file_next_to_it_is() {
+    fn a_ts_recording_offers_the_subtitles_that_can_be_read_and_the_file_next_to_it() {
         let item = item();
         let ts = file(&item, "/m/recording.ts");
         let mut next_to_it = track(&ts, TrackKind::Subtitle, "subrip", false);
@@ -1184,7 +1184,9 @@ mod tests {
             track(&ts, TrackKind::Video, "h264", true),
             track(&ts, TrackKind::Audio, "aac", true),
             track(&ts, TrackKind::Subtitle, "dvb_subtitle", true),
-            track(&ts, TrackKind::Subtitle, "hdmv_pgs_subtitle", false),
+            track(&ts, TrackKind::Subtitle, "dvb_teletext", false),
+            track(&ts, TrackKind::Subtitle, "pgs", false),
+            track(&ts, TrackKind::Subtitle, "hdmv_text_subtitle", false),
             next_to_it,
         ];
         let summary = build_media_summary(&item, &[ts], &tracks, &[], Vec::new(), None);
@@ -1193,7 +1195,7 @@ mod tests {
             .iter()
             .map(|t| t.format.as_str())
             .collect();
-        assert_eq!(formats, ["SUBRIP"], "the subtitle routes read MKV only");
+        assert_eq!(formats, ["DVB_SUBTITLE", "DVB_TELETEXT", "PGS", "SUBRIP"]);
     }
 
     #[test]

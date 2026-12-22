@@ -122,7 +122,7 @@ function loadOrder(wanted: number[], current: number): number[] {
 }
 
 /**
- * Bitmap subtitles (Blu-ray PGS, DVD VobSub): the server decodes each picture to a PNG, this
+ * Bitmap subtitles (Blu-ray PGS, DVD VobSub, DVB): the server decodes each picture to a PNG, this
  * draws the ones on screen onto a canvas laid over the picture (letterbox bars excluded). It redraws only when
  * the visible bitmaps, the player size or the picture size change, and runs a frame loop only
  * while the video plays. Requests for windows no longer needed are cancelled, so scrubbing does

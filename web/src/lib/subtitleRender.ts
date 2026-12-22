@@ -1,19 +1,27 @@
 /**
  * Pure helpers for the web player's graphic subtitles: styled ASS/SSA (rendered by JASSUB)
- * and Blu-ray PGS bitmaps (drawn on a canvas). Kept free of DOM work so they can be tested.
+ * and bitmaps such as Blu-ray PGS (drawn on a canvas). Kept free of DOM work so they can be tested.
  */
 
 /** How the web player shows a subtitle track. */
 export type SubtitleRenderKind = 'text' | 'ass' | 'pgs' | 'none';
 
-const TEXT_FORMATS = new Set(['MOV_TEXT', 'TX3G', 'SRT', 'SUBRIP', 'WEBVTT', 'TEXT']);
+const TEXT_FORMATS = new Set([
+  'MOV_TEXT',
+  'TX3G',
+  'SRT',
+  'SUBRIP',
+  'WEBVTT',
+  'TEXT',
+  'DVB_TELETEXT',
+]);
 const ASS_FORMATS = new Set(['ASS', 'SSA']);
-/** Bitmap formats the server decodes into timed images: Blu-ray PGS and DVD VobSub (MKV). */
-const BITMAP_FORMATS = new Set(['PGS', 'HDMV_PGS_SUBTITLE', 'VOBSUB']);
+/** Bitmap formats the server decodes into timed images: Blu-ray PGS, DVD VobSub (MKV), DVB (TS). */
+const BITMAP_FORMATS = new Set(['PGS', 'HDMV_PGS_SUBTITLE', 'VOBSUB', 'DVB_SUBTITLE']);
 
 /**
  * Which renderer shows a track of this format. `pgs` covers every bitmap format drawn on the
- * canvas (Blu-ray PGS, DVD VobSub); `none`: DVB bitmaps and MP4 DVD tracks, not supported yet.
+ * canvas (Blu-ray PGS, DVD VobSub, DVB); `none`: MP4 DVD tracks, not supported yet.
  */
 export function subtitleRenderKind(format: string | undefined): SubtitleRenderKind {
   const f = (format ?? '').toUpperCase();

@@ -43,7 +43,7 @@ Not compared yet.
 
 ## Limits
 
-- MKV only: DVD subtitles in an MP4 (`dvd_subtitle`), DVB subtitles of TV recordings and `.idx`/`.sub` files next to the film are not shown.
+- MKV only: DVD subtitles in an MP4 (`dvd_subtitle`) and `.idx`/`.sub` files next to the film are not shown.
 - Colour changes inside one subpicture (the SPU `CHG_COLCON` command, used for karaoke) are skipped: the base colours stay.
 - Jellyfin apps read these tracks themselves.
 
