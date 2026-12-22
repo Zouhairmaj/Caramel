@@ -190,6 +190,21 @@ export function windowsAround(timeMs: number, windowMs: number): number[] {
   return [current - 1, current, current + 1, current + 2].filter((w) => w >= 0);
 }
 
+/** Longest the server keeps a line of an embedded text track on screen. */
+const MAX_TEXT_CUE_MS = 60_000;
+
+/**
+ * Windows of text lines to load at `timeMs`, the most urgent first: the current one, the next
+ * one, and the one before while a line that started in it can still be on screen (the server
+ * gives a line in the window it starts in).
+ */
+export function textWindowsAt(timeMs: number, windowMs: number): number[] {
+  const time = Math.max(0, timeMs);
+  const current = Math.floor(time / windowMs);
+  const before = current > 0 && time - current * windowMs < MAX_TEXT_CUE_MS;
+  return [current, current + 1, ...(before ? [current - 1] : [])];
+}
+
 /**
  * The subtitle track really on screen, for Settings › Active Streams: the styled (ASS), image
  * (PGS) or text track the player draws, `''` when none shows (Off, a PGS track that failed, a

@@ -36,7 +36,7 @@ import { ScrubPreview } from '@/components/ScrubPreview';
 import { OnlineSubtitlesDialog } from '@/components/OnlineSubtitlesDialog';
 import { useQueryClient } from '@tanstack/react-query';
 import { AssSubtitles, PgsSubtitles } from '@/components/GraphicSubtitles';
-import { shownSubtitleId, subtitleRenderKind } from '@/lib/subtitleRender';
+import { shownSubtitleId, subtitleRenderKind, textWindowsAt } from '@/lib/subtitleRender';
 import { useGoBack } from '@/lib/backNavigation';
 import {
   bufferAheadSeconds,
@@ -662,8 +662,8 @@ export function PlayerPage() {
     };
     show(cache.cues);
     const ensureLoaded = () => {
-      const current = Math.floor((video.currentTime * 1000) / SUBTITLE_WINDOW_MS);
-      for (const w of [current, current + 1]) {
+      const timeMs = (video.currentTime - subOffset) * 1000;
+      for (const w of textWindowsAt(timeMs, SUBTITLE_WINDOW_MS)) {
         if (cache.windows.has(w)) continue;
         cache.windows.add(w); // kept on failure too: no request storm on every timeupdate
         void caramelApi

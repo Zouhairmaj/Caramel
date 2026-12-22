@@ -433,13 +433,14 @@ async fn extraction_name(source: &Path, track_id: Uuid, ext: &str) -> ApiResult<
             ApiError::internal(format!("failed to stat media file: {err}"))
         }
     })?;
-    let modified_secs = metadata
+    // To the nanosecond: a subtitle file can be saved twice in the same second.
+    let modified = metadata
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
+        .map_or(0, |d| d.as_nanos());
     Ok(format!(
-        "v{EXTRACTION_FORMAT}-{track_id}-{modified_secs}-{}.{ext}",
+        "v{EXTRACTION_FORMAT}-{track_id}-{modified}-{}.{ext}",
         metadata.len()
     ))
 }
@@ -771,6 +772,27 @@ mod tests {
 
         prune_extractions(dir.path(), 10_000, &just_written);
         assert!(newest.exists(), "nothing goes while everything fits");
+    }
+
+    #[tokio::test]
+    async fn a_file_saved_twice_in_a_second_changes_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("film.fr.ass");
+        std::fs::write(&path, b"[Events]").expect("write");
+        let mut names = Vec::new();
+        for millis in [100, 600] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(UNIX_EPOCH + Duration::from_millis(5_000 + millis)))
+                .expect("date");
+            names.push(
+                extraction_name(&path, Uuid::nil(), "ass")
+                    .await
+                    .expect("name"),
+            );
+        }
+        assert_ne!(names[0], names[1]);
     }
 
     #[test]

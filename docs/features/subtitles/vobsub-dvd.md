@@ -5,7 +5,7 @@ audience: user
 status: beta
 verified: tests
 since: 0.6.0-beta.1
-tickets: [CAR-170]
+tickets: [CAR-170, CAR-377]
 docs: https://caramel.video/docs/formats
 depends_on: [subtitle-engine]
 related: [pgs-ass-styled, external-subtitles, embedded-text-subtitles]
@@ -26,7 +26,7 @@ A DVD rip keeps its subtitles as pictures (`S_VOBSUB` tracks in an MKV made by M
 
 - `crates/caramel-streamer/src/vobsub.rs` decodes one subpicture unit (SPU) per MKV block: control sequences (start, stop, the four palette entries and their transparency, the picture's area, the two field offsets) and the 2-bit run-length picture, its two video fields interleaved again. The 16 colours and the picture size come from the track's `CodecPrivate` (the `.idx` header: `size:` and `palette:` lines). zlib-compressed tracks (mkvmerge's default) are inflated by the MKV reader.
 - Every count and offset is checked against the packet; a picture larger than 1920×1080 is refused. Its time and size are read from the control sequences before its pixels, so pictures outside the requested window are never decoded and one request decodes at most 64 Mpx, like PGS.
-- `read_bitmap_subtitle_cues` (`crates/caramel-streamer/src/subtitles.rs`) reads the packets of the window (30 s before it, 60 s after) and turns each into a PNG cue with the same shape as a PGS cue. A packet with no stop time ends at its block duration or at the next packet, whichever comes first, and lasts one minute at most.
+- `read_bitmap_subtitle_cues` (`crates/caramel-streamer/src/subtitles.rs`) reads the packets of the window (one minute before it, one minute after) and turns each into a PNG cue with the same shape as a PGS cue. A picture goes at its stop time, or when a later command makes it fully transparent, else at its block duration; in every case it goes when the next packet starts, and it lasts one minute at most. A picture that fades in or out is drawn at its most solid.
 - The route is the one PGS uses, `GET /api/v1/media/{id}/subtitles/{track_id}/pgs?start_ms&end_ms` (`crates/caramel-server/src/routes/subtitles.rs`); the web player draws the cues on its canvas in 2-minute windows (`web/src/components/GraphicSubtitles.tsx`, `subtitleRenderKind('vobsub')` is `pgs` in `web/src/lib/subtitleRender.ts`).
 - Hardware: the decode is a few kilobytes of run-length data per line, on one CPU core in every install mode; the video chip has nothing to do here.
 

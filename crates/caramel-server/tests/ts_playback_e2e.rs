@@ -333,11 +333,11 @@ async fn the_subtitles_inside_a_recording_are_offered_and_served() {
         "-map", "0:v", "-map", "1:s", "-map", "1:s",
         "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", "25",
         "-c:s:0", "dvbsub", "-c:s:1", "copy",
-        "-metadata:s:s:0", "language=fra", movie.to_str().unwrap(),
+        "-metadata:s:s:0", "language=fra",
+        // FFmpeg numbers no DVB track by itself in a Blu-ray stream.
+        "-streamid", "1:4864", movie.to_str().unwrap(),
     ]);
-    if !made {
-        return;
-    }
+    assert!(made, "FFmpeg must write DVB and PGS subtitles");
     let (_lib, _data_dir, app, token) = scanned(lib).await;
     let (_, body) = send(&app, Method::GET, "/api/v1/media", &token).await;
     let items: Value = serde_json::from_slice(&body).unwrap();
