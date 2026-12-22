@@ -370,6 +370,10 @@ pub struct MediaSummaryDto {
     /// the player can tell a viewer whose device cannot decode it what blocks.
     #[serde(rename = "transcodeRefusal", skip_serializing_if = "Option::is_none")]
     pub transcode_refusal: Option<&'static str>,
+    /// The file holds sound and no video: the player does not take its missing picture for one
+    /// the browser cannot decode.
+    #[serde(rename = "soundOnly", skip_serializing_if = "std::ops::Not::not")]
+    pub sound_only: bool,
     pub art: ArtPaletteDto,
     pub specs: TechnicalSpecsDto,
     #[serde(rename = "audioTracks")]
@@ -811,6 +815,7 @@ pub fn build_media_summary_with_options(
         hls_url,
         transcode_url,
         transcode_refusal,
+        sound_only: has_audio && video_track.is_none(),
         art: ArtPaletteDto::for_uuid(item.id),
         specs: TechnicalSpecsDto {
             resolution,
@@ -1120,6 +1125,29 @@ mod tests {
         let without = vec![video, truehd, ac3];
         let summary = build_media_summary(&item, &[mkv], &without, &[], Vec::new(), None);
         assert_eq!(summary.specs.audio_format, "TrueHD 7.1");
+    }
+
+    #[test]
+    fn a_file_without_video_says_so() {
+        let item = item();
+        let mp4 = file(&item, "/m/concert.mp4");
+        let sound = track(&mp4, TrackKind::Audio, "aac", true);
+        let video = track(&mp4, TrackKind::Video, "hevc", true);
+        let summary = |tracks: &[MediaTrack]| {
+            let files = std::slice::from_ref(&mp4);
+            serde_json::to_value(build_media_summary(
+                &item,
+                files,
+                tracks,
+                &[],
+                Vec::new(),
+                None,
+            ))
+            .unwrap()
+        };
+        assert_eq!(summary(std::slice::from_ref(&sound))["soundOnly"], true);
+        assert!(summary(&[video, sound]).get("soundOnly").is_none());
+        assert!(summary(&[]).get("soundOnly").is_none(), "nothing known");
     }
 
     #[test]

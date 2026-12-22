@@ -30,6 +30,8 @@ type ExtendedMediaRecord = MediaItem & {
   transcodeUrl?: string;
   /** Why the server will not convert the video, when it says so. */
   transcodeRefusal?: string;
+  /** The file has sound and no video. */
+  soundOnly?: boolean;
   credits?: ExtendedCredit[];
   logoUrl?: string;
   watched?: boolean;
@@ -134,6 +136,14 @@ export function unplayableVideoReason(
     return `This browser cannot play ${codec} video. Try a recent Chrome, Edge or Firefox, or a newer device.`;
   }
   return undefined;
+}
+
+/**
+ * Whether the browser shows no picture for a file that has one: it cannot decode the video
+ * (HEVC, ProRes) but plays the sound over a black screen, without any error.
+ */
+export function pictureIsMissing(item: MediaItem | undefined, videoWidth: number): boolean {
+  return videoWidth === 0 && !(item as ExtendedMediaRecord | undefined)?.soundOnly;
 }
 
 /**

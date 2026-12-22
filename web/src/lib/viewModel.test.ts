@@ -8,6 +8,7 @@ import {
   getOrderedCast,
   getPlaybackItem,
   getPlaybackSource,
+  pictureIsMissing,
   positionToKeep,
   servedAudioTrackId,
   withOpusAudio,
@@ -342,6 +343,14 @@ describe('getPlaybackSource', () => {
     });
     expect(source.url).toBeUndefined();
     expect(source.message).toContain('cannot stream yet');
+  });
+});
+
+describe('pictureIsMissing', () => {
+  it('tells a picture the browser cannot decode from a file without any', () => {
+    expect(pictureIsMissing({} as MediaItem, 0)).toBe(true);
+    expect(pictureIsMissing({} as MediaItem, 1920)).toBe(false);
+    expect(pictureIsMissing({ soundOnly: true } as unknown as MediaItem, 0)).toBe(false);
   });
 });
 
