@@ -144,14 +144,37 @@ pub fn is_transport_stream(file: &MediaFile) -> bool {
 }
 
 /// Returns `true` for a sound format the HLS remux reads from a TS recording (copied, or
-/// converted to Opus): AAC in ADTS, Dolby Digital (Plus), DTS, the AC-3 core of a Blu-ray
-/// TrueHD track, MPEG audio Layer II. LATM AAC, MP3, Blu-ray LPCM are not read yet.
+/// converted to Opus): AAC in ADTS or LATM, Dolby Digital (Plus), DTS, the AC-3 core of a
+/// Blu-ray TrueHD track, MPEG audio of any layer, Blu-ray LPCM.
 #[must_use]
 pub fn is_ts_remux_audio_codec(codec: &str) -> bool {
     matches!(
         codec.trim().to_ascii_lowercase().as_str(),
-        "aac" | "ac3" | "eac3" | "dts" | "truehd" | "mp2"
+        "aac"
+            | "aac_latm"
+            | "ac3"
+            | "eac3"
+            | "dts"
+            | "truehd"
+            | "mp1"
+            | "mp2"
+            | "mp3"
+            | "pcm_bluray"
     )
+}
+
+/// The sound of a TS recording that plays when the viewer picks none, as the TS reader picks
+/// it: the first track it copies, else the first one.
+#[must_use]
+pub fn ts_default_audio_track<'a>(
+    tracks: impl IntoIterator<Item = &'a MediaTrack> + Clone,
+) -> Option<&'a MediaTrack> {
+    let copied = |t: &&MediaTrack| is_hls_copy_audio_codec(&t.codec) || t.codec == "aac_latm";
+    tracks
+        .clone()
+        .into_iter()
+        .find(copied)
+        .or_else(|| tracks.into_iter().next())
 }
 
 /// Returns `true` for an MP4-family file (`.mp4`, `.m4v`, `.mov`).
@@ -221,7 +244,17 @@ pub fn is_night_mode_audio_codec(codec: &str) -> bool {
     let c = codec.trim().to_ascii_lowercase();
     matches!(
         c.as_str(),
-        "ac3" | "eac3" | "ec3" | "aac" | "mp4a" | "flac" | "mp3" | "vorbis" | "opus" | "pcm"
+        "ac3"
+            | "eac3"
+            | "ec3"
+            | "aac"
+            | "aac_latm"
+            | "mp4a"
+            | "flac"
+            | "mp3"
+            | "vorbis"
+            | "opus"
+            | "pcm"
     ) || c.starts_with("pcm_")
         || is_dts_audio_codec(codec)
         || is_truehd_audio_codec(codec)
@@ -269,6 +302,7 @@ pub fn is_direct_play_audio_codec(codec: &str) -> bool {
 /// remuxes and on players without Opus.
 fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
     let mp4 = is_mp4_container(file);
+    let ts = is_transport_stream(file);
     let mut video = 0u8;
     // 2: the remuxer carries it (and so do players), 1: only players decode it, 0: none.
     let mut audio = 0u8;
@@ -283,7 +317,9 @@ fn playback_rank(file: &MediaFile, tracks: &[MediaTrack]) -> u8 {
                 video = video.max(score);
             }
             TrackKind::Audio => {
-                let score = if is_hls_audio_codec(&track.codec) {
+                let score = if is_hls_audio_codec(&track.codec)
+                    || ts && is_ts_remux_audio_codec(&track.codec)
+                {
                     2
                 } else {
                     u8::from(mp4 && is_direct_play_audio_codec(&track.codec))

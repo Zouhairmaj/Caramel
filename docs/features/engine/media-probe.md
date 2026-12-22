@@ -29,7 +29,7 @@ Entry points `probe_file` and `probe_reader` return a `ProbeResult` with `Probed
 ## Where in the code
 
 - `crates/caramel-probe/src/lib.rs`
-- `crates/caramel-probe/src/ts.rs`, `crates/caramel-probe/src/es.rs`
+- `crates/caramel-probe/src/ts.rs`, `crates/caramel-probe/src/es.rs`, `crates/caramel-probe/src/latm.rs`
 - `crates/caramel-probe/fuzz/fuzz_targets/mkv.rs`
 - `crates/caramel-probe/fuzz/fuzz_targets/mp4.rs`
 - `crates/caramel-probe/fuzz/fuzz_targets/bitstream.rs`

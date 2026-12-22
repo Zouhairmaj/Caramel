@@ -1046,6 +1046,41 @@ fn differential_m2ts_dts_and_truehd() {
 }
 
 #[test]
+fn differential_ts_aac_latm() {
+    let dir = tempfile::tempdir().unwrap();
+    for channels in ["1", "2", "6"] {
+        let path = write_ts(
+            &dir,
+            "dvb-t2.ts",
+            false,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2:size=320x240:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2:sample_rate=48000",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+                "-ac",
+                channels,
+                "-mpegts_flags",
+                "latm",
+            ],
+        );
+        let probe = probe_file(&path).expect("probe TS with LATM sound");
+        assert_matches_ffprobe(&probe, &run_ffprobe(&path), "ts");
+        assert_eq!(probe.tracks[1].codec, "aac_latm");
+    }
+}
+
+#[test]
 fn ts_reads_a_bounded_part_of_a_large_file() {
     use std::io::{Read, Seek, SeekFrom};
 

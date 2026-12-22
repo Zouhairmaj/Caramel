@@ -16,7 +16,7 @@ platforms: [server]
 
 ## In one line
 
-Decodes AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC, MP3, Vorbis, PCM and Opus, mixes channels, and encodes Opus, AAC, FLAC or LPCM, in pure Rust.
+Decodes AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC, MPEG audio (MP3, and MP2 and Layer I in TV recordings), Vorbis, PCM and Opus, mixes channels, and encodes Opus, AAC, FLAC or LPCM, in pure Rust.
 
 ## What it does
 

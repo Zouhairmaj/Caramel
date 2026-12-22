@@ -99,11 +99,16 @@ export function browserPlaysVideoType(mime: string): boolean {
   return document.createElement('video').canPlayType(mime) !== '';
 }
 
-/** Files that always go through the server's HLS remux: Matroska, and `.ts` / `.m2ts`
- * recordings, whose container browsers do not read (CAR-104). */
-function isRemuxedContainer(item: MediaItem): boolean {
+/** A `.ts` / `.m2ts` recording, whose container browsers do not read (CAR-104). */
+function isTransportStream(item: MediaItem): boolean {
   const container = item.specs?.container;
-  return container === 'MKV' || container === 'TS' || container === 'M2TS';
+  return container === 'TS' || container === 'M2TS';
+}
+
+/** Files that always go through the server's HLS remux: Matroska, and transport
+ * streams. */
+function isRemuxedContainer(item: MediaItem): boolean {
+  return item.specs?.container === 'MKV' || isTransportStream(item);
 }
 
 /**
@@ -233,7 +238,8 @@ const CONVERTED_AUDIO = /^(TrueHD|DTS)/i;
 /**
  * The audio track that plays when the viewer picks none. A Matroska file goes through the HLS
  * remuxer, which picks the default track it copies as it is, else the first one it copies, else
- * the default (or first) DTS / TrueHD track, which it converts to Opus. `directPlay` cannot tell:
+ * the default (or first) DTS / TrueHD track, which it converts to Opus. In a TS recording it
+ * converts every other sound the server lists (MP2, MP3, LPCM). `directPlay` cannot tell:
  * the server sets it for DTS and TrueHD too. An MP4 plays its first track: the browser plays it
  * from the file, and through HLS the player names it (see `getPlaybackSource`). Night Mode
  * entries are never picked on their own.
@@ -242,7 +248,9 @@ export function servedAudioTrackId(item: MediaItem): string | undefined {
   const tracks = realAudioTracks(item);
   if (isMp4(item)) return tracks[0]?.id;
   const copied = tracks.filter((t) => COPIED_AUDIO.test(t.codec));
-  const converted = tracks.filter((t) => CONVERTED_AUDIO.test(t.codec));
+  const converted = isTransportStream(item)
+    ? tracks
+    : tracks.filter((t) => CONVERTED_AUDIO.test(t.codec));
   return (
     copied.find((t) => t.isDefault) ??
     copied[0] ??

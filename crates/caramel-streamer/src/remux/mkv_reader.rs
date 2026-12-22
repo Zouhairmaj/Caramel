@@ -160,6 +160,8 @@ pub enum MkvCodec {
     /// MPEG-1/2 Audio Layer II (the sound of most DVB TV recordings, `CAR-104`): no browser
     /// plays it in fMP4, so it is always converted, like DTS and TrueHD.
     Mp2,
+    /// MPEG-1/2 Audio Layer I (old broadcasts, `CAR-379`): always converted, like Layer II.
+    Mp1,
     /// Ogg Vorbis (`A_VORBIS`) — decoded in pure Rust for Night Mode.
     Vorbis,
     /// Uncompressed little-endian integer PCM (`A_PCM/INT/LIT`) — decoded in pure Rust for Night Mode.
@@ -215,7 +217,7 @@ impl MkvCodec {
     /// in pure Rust and convert to Opus. Such a track is used when no fMP4-compatible track exists
     /// or when the player asks for it by index.
     pub fn needs_opus_conversion(&self) -> bool {
-        matches!(self, Self::Dts | Self::TrueHd | Self::Mp2)
+        matches!(self, Self::Dts | Self::TrueHd | Self::Mp2 | Self::Mp1)
     }
 
     /// Returns `true` if this audio codec can be decoded in pure Rust by the Night Mode pipeline

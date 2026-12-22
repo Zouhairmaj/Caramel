@@ -510,8 +510,8 @@ pub fn build_media_summary_with_options(
     };
     // The TS reader of the HLS remux plays some sound formats only: the others are not
     // offered, so that picking one never plays another track instead (CAR-104).
-    let tracks: Vec<&MediaTrack> = if primary_file.is_some_and(crate::playback::is_transport_stream)
-    {
+    let is_ts = primary_file.is_some_and(crate::playback::is_transport_stream);
+    let tracks: Vec<&MediaTrack> = if is_ts {
         tracks
             .into_iter()
             .filter(|t| {
@@ -542,20 +542,26 @@ pub fn build_media_summary_with_options(
             .copied()
             .filter(|t| t.kind == TrackKind::Audio)
     };
-    let remuxable = |t: &&MediaTrack| crate::playback::is_hls_audio_codec(&t.codec);
-    let audio_track = audio_tracks_iter()
-        .find(|t| t.is_default && remuxable(t))
-        .or_else(|| audio_tracks_iter().find(remuxable))
-        .or_else(|| audio_tracks_iter().find(|t| t.is_default))
-        .or_else(|| audio_tracks_iter().next());
+    // The sounds left of a TS recording are all played.
+    let plays = |codec: &str| is_ts || crate::playback::is_hls_audio_codec(codec);
+    let remuxable = |t: &&MediaTrack| plays(&t.codec);
+    let audio_track = if is_ts {
+        crate::playback::ts_default_audio_track(audio_tracks_iter())
+    } else {
+        audio_tracks_iter()
+            .find(|t| t.is_default && remuxable(t))
+            .or_else(|| audio_tracks_iter().find(remuxable))
+            .or_else(|| audio_tracks_iter().find(|t| t.is_default))
+            .or_else(|| audio_tracks_iter().next())
+    };
     // Direct play means the HLS remuxer can serve the file without transcoding: playable
     // video plus, when the file has audio, at least one remuxable audio track.
     let has_audio = tracks.iter().any(|t| t.kind == TrackKind::Audio);
     let direct_play = video_track.is_some_and(|t| crate::playback::is_hls_video_codec(&t.codec))
         && (!has_audio
-            || tracks.iter().any(|t| {
-                t.kind == TrackKind::Audio && crate::playback::is_hls_audio_codec(&t.codec)
-            }));
+            || tracks
+                .iter()
+                .any(|t| t.kind == TrackKind::Audio && plays(&t.codec)));
 
     let duration_seconds = item
         .runtime_seconds
@@ -633,7 +639,7 @@ pub fn build_media_summary_with_options(
                     .unwrap_or_else(|| "2.0".to_owned()),
                 title: t.title.clone().unwrap_or_else(|| t.codec.clone()),
                 is_default: t.is_default,
-                direct_play: crate::playback::is_hls_audio_codec(&t.codec),
+                direct_play: plays(&t.codec),
                 night_mode: false,
             }
         })
@@ -663,7 +669,7 @@ pub fn build_media_summary_with_options(
 
     // The subtitle routes read streams from MKV files only: the ones inside a TS recording
     // are left out, while a subtitle file next to it still plays (CAR-104).
-    let embedded_subtitles_served = !primary_file.is_some_and(crate::playback::is_transport_stream);
+    let embedded_subtitles_served = !is_ts;
     let subtitle_tracks = tracks
         .iter()
         .filter(|t| t.kind == TrackKind::Subtitle)
@@ -897,7 +903,11 @@ fn format_audio_codec(codec: &str, channels: Option<i32>) -> String {
         "eac3" | "ec3" => "EAC3",
         "ac3" => "AC3",
         "dts" | "dts-hd" | "dtshd" => "DTS-HD MA",
-        "aac" => "AAC",
+        "aac" | "aac_latm" => "AAC",
+        "mp1" | "mp2" | "mp3" if !ch.is_empty() => {
+            return format!("{} {ch}", codec.to_ascii_uppercase());
+        }
+        "pcm_bluray" => "LPCM",
         "flac" => "FLAC",
         "opus" => "Opus",
         other => return other.to_ascii_uppercase(),
@@ -1195,9 +1205,11 @@ mod tests {
         let tracks = vec![
             track(&ts, TrackKind::Video, "mpeg2video", true),
             track(&ts, TrackKind::Audio, "mp2", true),
-            track(&ts, TrackKind::Audio, "aac_latm", false),
             track(&ts, TrackKind::Audio, "pcm_bluray", false),
+            track(&ts, TrackKind::Audio, "mp3", false),
+            track(&ts, TrackKind::Audio, "aac_latm", false),
             track(&ts, TrackKind::Audio, "ac3", false),
+            track(&ts, TrackKind::Audio, "wmav2", false),
         ];
         let summary = build_media_summary(&item, &[ts], &tracks, &[], Vec::new(), None);
         let offered: Vec<&str> = summary
@@ -1206,7 +1218,19 @@ mod tests {
             .filter(|t| !t.night_mode)
             .map(|t| t.title.as_str())
             .collect();
-        assert_eq!(offered, ["mp2", "ac3"]);
+        assert_eq!(offered, ["mp2", "pcm_bluray", "mp3", "aac_latm", "ac3"]);
+        // Described by the sound that plays: the first one copied, not the default MP2.
+        assert!(summary.specs.audio_format.starts_with("AAC"));
+
+        // One of the converted sounds alone still plays.
+        let film = file(&item, "/m/00001.m2ts");
+        let tracks = vec![
+            track(&film, TrackKind::Video, "h264", true),
+            track(&film, TrackKind::Audio, "pcm_bluray", true),
+        ];
+        let summary = build_media_summary(&item, &[film], &tracks, &[], Vec::new(), None);
+        assert!(summary.specs.audio_format.starts_with("LPCM"));
+        assert!(summary.specs.direct_play);
     }
 
     #[test]
