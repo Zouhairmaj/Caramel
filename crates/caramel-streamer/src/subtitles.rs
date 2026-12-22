@@ -20,6 +20,7 @@ use std::path::Path;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use caramel_core::{CaramelResult, TrackKind, TrackedReader};
+use caramel_probe::disc_film::MediaReader;
 use caramel_probe::ts::SubtitlePages;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
@@ -166,7 +167,7 @@ fn read_ts_subtitle(
     else {
         return Ok(None);
     };
-    let mut file = File::open(path)?;
+    let mut file = MediaReader::open(path)?;
     let units = index.read_subtitle(&mut file, subtitle, start_ms, end_ms)?;
     Ok(Some((subtitle.clone(), units)))
 }

@@ -53,7 +53,7 @@ Not compared yet.
 - DVB: objects sent as text or as compressed pixels are not shown (channels send run-length pixels).
 - The text subtitles of a few Blu-rays (HDMV text) are not offered.
 - A teletext stream that names no subtitle page is listed: the first page marked as subtitles is shown, or nothing when there is none.
-- A recording scanned before these languages were read shows them once its file is scanned again after a change, or when its library is added again.
+- A recording scanned before these languages were read shows them once its file is scanned again after a change. Do not remove the library and add it back for this: that deletes the watch history of its titles.
 - The Jellyfin apps read these subtitles from the file themselves, so Caramel lists one track per stream to them, not its other languages. A language remembered for a series is not applied there when an episode has it only as one of those.
 
 ## Verified

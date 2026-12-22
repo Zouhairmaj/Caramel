@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// One stream of a play item: PID, coding type and language (`""` for none).
 pub type Stream<'a> = (u16, u8, &'a str);
@@ -121,9 +122,9 @@ pub fn playlist(items: &[Item<'_>]) -> Vec<u8> {
     out
 }
 
-/// A `.clpi` clip information file for a clip of `ticks` with `streams`.
+/// A `.clpi` clip information file for a clip that plays from `start` to `end` with `streams`.
 #[must_use]
-pub fn clip_info(ticks: u32, streams: &[Stream<'_>]) -> Vec<u8> {
+pub fn clip_info(start: u32, end: u32, streams: &[Stream<'_>]) -> Vec<u8> {
     let mut info = vec![0, 0, 1, 1, 0, 0, 0, 0];
     info.extend_from_slice(&1_000_000_u32.to_be_bytes()); // TS recording rate
     info.extend_from_slice(&1_000_u32.to_be_bytes()); // source packets
@@ -132,8 +133,8 @@ pub fn clip_info(ticks: u32, streams: &[Stream<'_>]) -> Vec<u8> {
     let mut sequence = vec![0, 1, 0, 0, 0, 0, 1, 0];
     sequence.extend_from_slice(&0x1001_u16.to_be_bytes()); // PCR PID
     sequence.extend_from_slice(&[0; 4]);
-    sequence.extend_from_slice(&[0; 4]); // presentation start
-    sequence.extend_from_slice(&ticks.to_be_bytes()); // presentation end
+    sequence.extend_from_slice(&start.to_be_bytes()); // presentation start
+    sequence.extend_from_slice(&end.to_be_bytes()); // presentation end
     let mut program = vec![0, 1, 0, 0, 0, 0];
     program.extend_from_slice(&0x0100_u16.to_be_bytes()); // PMT PID
     program.extend_from_slice(&[u8_of(streams.len()), 0]);
@@ -205,18 +206,18 @@ pub fn write_disc(
         fs::create_dir_all(bdmv.join(dir)).expect("create disc folder");
     }
     index_and_objects(&bdmv);
-    let mut clips: Vec<(&str, u32, &[Stream<'_>])> = Vec::new();
+    let mut clips: Vec<(&str, u32, u32, &[Stream<'_>])> = Vec::new();
     for (name, items) in playlists {
         fs::write(bdmv.join("PLAYLIST").join(name), playlist(items)).expect("write playlist");
-        for (clip, _, out_time, clip_streams) in *items {
+        for (clip, in_time, out_time, clip_streams) in *items {
             match clips.iter_mut().find(|c| c.0 == *clip) {
-                Some(c) => c.1 = c.1.max(*out_time),
-                None => clips.push((clip, *out_time, clip_streams)),
+                Some(c) => (c.1, c.2) = (c.1.min(*in_time), c.2.max(*out_time)),
+                None => clips.push((clip, *in_time, *out_time, clip_streams)),
             }
         }
     }
-    for (clip, ticks, clip_streams) in clips {
-        let info = clip_info(ticks, clip_streams);
+    for (clip, start, end, clip_streams) in clips {
+        let info = clip_info(start, end, clip_streams);
         fs::write(bdmv.join("CLIPINF").join(format!("{clip}.clpi")), info).expect("write clpi");
         let data = streams
             .iter()
@@ -225,4 +226,62 @@ pub fn write_disc(
         fs::write(bdmv.join("STREAM").join(format!("{clip}.m2ts")), data).expect("write m2ts");
     }
     bdmv
+}
+
+/// Streams of the clips [`split_film`] writes, as FFmpeg numbers them in Blu-ray mode.
+pub const SPLIT_STREAMS: &[Stream<'_>] = &[
+    (0x1011, 0x1B, ""),
+    (0x1100, 0x81, "eng"),
+    (0x1101, 0x81, "fra"),
+];
+
+/// Clips of the film [`split_film`] writes: name, length in seconds, start of its clock.
+pub const SPLIT_CLIPS: [(&str, u32, u32); 3] =
+    [("00011", 4, 600), ("00012", 3, 0), ("00013", 5, 4_000)];
+
+/// Writes `<root>/BDMV` with a 12 s film (24 pictures per second, two AC-3 sounds) cut over
+/// three stream files whose clocks have nothing in common. Returns the `BDMV` folder.
+pub fn split_film(root: &Path) -> PathBuf {
+    let staged = root.join("staged");
+    fs::create_dir_all(&staged).expect("create staging folder");
+    let mut items = Vec::new();
+    let mut data = Vec::new();
+    let mut from = 0;
+    for (clip, seconds, clock) in SPLIT_CLIPS {
+        let out = staged.join(format!("{clip}.m2ts"));
+        let picture = format!(
+            "testsrc2=size=320x240:rate=24:duration=12,trim={from}:{},setpts=PTS-STARTPTS",
+            from + seconds
+        );
+        let sound = format!("sine=frequency=440:sample_rate=48000:duration={seconds}");
+        #[rustfmt::skip]
+        let status = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", &sound])
+            .args(["-map", "0:v", "-map", "1:a", "-map", "1:a"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-bf", "2", "-g", "24"])
+            .args(["-c:a", "ac3", "-output_ts_offset", &clock.to_string()])
+            .args(["-f", "mpegts", "-mpegts_m2ts_mode", "1"])
+            .arg(&out)
+            .status()
+            .expect("ffmpeg must be installed for tests");
+        assert!(status.success());
+        let start = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "stream=start_pts", "-of", "csv=p=0"])
+            .arg(&out)
+            .output()
+            .expect("ffprobe must be installed for tests");
+        let start: u32 = String::from_utf8_lossy(&start.stdout)
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.trim_matches(',').parse().ok())
+            .expect("a first timestamp");
+        items.push((clip, start / 2, start / 2 + seconds * CLOCK, SPLIT_STREAMS));
+        data.push((clip, fs::read(&out).expect("read clip")));
+        from += seconds;
+    }
+    let streams: Vec<(&str, &[u8])> = data.iter().map(|(c, d)| (*c, d.as_slice())).collect();
+    fs::remove_dir_all(&staged).expect("remove staging folder");
+    write_disc(root, &[("00800.mpls", &items)], &streams)
 }

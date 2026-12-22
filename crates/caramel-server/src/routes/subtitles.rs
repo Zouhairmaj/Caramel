@@ -94,7 +94,9 @@ fn read_text_subtitle_cues_cached(
     start_ms: u64,
     end_ms: u64,
 ) -> caramel_core::CaramelResult<Option<Vec<SubtitleCue>>> {
-    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mtime = caramel_probe::disc_film::media_stat(path)
+        .ok()
+        .and_then(|(_, modified)| modified);
     let key = SubtitleCacheKey {
         path: path.to_path_buf(),
         mtime,
@@ -426,7 +428,7 @@ struct ExtractedTrack {
 /// Name of the cached extraction of one track: the track, and the size and date of the
 /// film file it was read from (a replaced file never matches an old extraction).
 async fn extraction_name(source: &Path, track_id: Uuid, ext: &str) -> ApiResult<String> {
-    let metadata = tokio::fs::metadata(source).await.map_err(|err| {
+    let (size, modified) = caramel_streamer::media_stat(source).await.map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             ApiError::not_found("media file not found on disk")
         } else {
@@ -434,14 +436,11 @@ async fn extraction_name(source: &Path, track_id: Uuid, ext: &str) -> ApiResult<
         }
     })?;
     // To the nanosecond: a subtitle file can be saved twice in the same second.
-    let modified = metadata
-        .modified()
-        .ok()
+    let modified = modified
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
     Ok(format!(
-        "v{EXTRACTION_FORMAT}-{track_id}-{modified}-{}.{ext}",
-        metadata.len()
+        "v{EXTRACTION_FORMAT}-{track_id}-{modified}-{size}.{ext}"
     ))
 }
 

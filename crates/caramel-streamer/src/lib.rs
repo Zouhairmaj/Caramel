@@ -28,7 +28,7 @@ pub use remux::{
     serve_hls_segment_session, serve_hls_segment_with_options,
 };
 pub use stream::{
-    DirectPlayBytes, STREAM_CHUNK_SIZE, stream_media_file, stream_media_file_as,
+    DirectPlayBytes, STREAM_CHUNK_SIZE, media_stat, stream_media_file, stream_media_file_as,
     stream_media_file_in_library, stream_media_file_in_library_as,
 };
 pub use subtitles::{

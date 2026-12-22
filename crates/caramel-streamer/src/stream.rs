@@ -10,6 +10,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use caramel_core::{CaramelError, CaramelResult, TrackedReader};
+use caramel_probe::disc_film::{self, DiscReader, MediaReader};
 use futures_core::Stream;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -18,7 +19,8 @@ use tokio_util::bytes::{BufMut, BytesMut};
 use tokio_util::io::ReaderStream;
 
 use crate::headers::{
-    compute_etag, content_type_for_path, if_none_match_matches, if_range_allows_range,
+    compute_etag, compute_etag_of, content_type_for_path, if_none_match_matches,
+    if_range_allows_range,
 };
 use crate::path::resolve_safe_media_path;
 use crate::range::parse_byte_range;
@@ -320,6 +322,36 @@ fn build_dv_body(
     Body::from_stream(ReadAheadStream { rx })
 }
 
+/// The body of a film cut over several stream files: read on a blocking thread like
+/// [`build_dv_body`].
+fn build_disc_body(mut disc: DiscReader, start: u64, remaining: u64) -> Body {
+    caramel_core::load_guard::note_playback();
+    let slots = (configured_readahead_bytes() / READAHEAD_CHUNK_SIZE).max(2);
+    let (tx, rx) = mpsc::channel(slots);
+    tokio::task::spawn_blocking(move || match disc.seek(SeekFrom::Start(start)) {
+        Ok(_) => pump(disc, remaining, &tx),
+        Err(err) => {
+            let _ = tx.blocking_send(Err(err));
+        }
+    });
+    Body::from_stream(ReadAheadStream { rx })
+}
+
+/// Size and date of the media file at `path` (see [`disc_film::media_stat`]).
+///
+/// # Errors
+/// Fails when the file cannot be read.
+pub async fn media_stat(path: &Path) -> std::io::Result<(u64, Option<std::time::SystemTime>)> {
+    if disc_film::is_disc_film(path) {
+        let owned = path.to_path_buf();
+        return tokio::task::spawn_blocking(move || disc_film::media_stat(&owned))
+            .await
+            .map_err(std::io::Error::other)?;
+    }
+    let meta = tokio::fs::metadata(path).await?;
+    Ok((meta.len(), meta.modified().ok()))
+}
+
 /// Where the body of a response comes from.
 enum BodySource {
     /// `HEAD`: no body.
@@ -328,6 +360,8 @@ enum BodySource {
     Disk(File),
     /// The file converted to Dolby Vision Profile 8.1 when `plan` says how.
     Converted(std::fs::File, Option<Arc<DvDirectPlan>>),
+    /// The stream files of a Blu-ray film cut over several, as one file (`CAR-380`).
+    Disc(DiscReader),
 }
 
 impl BodySource {
@@ -345,6 +379,7 @@ impl BodySource {
                 ))
             }
             Self::Converted(file, plan) => Ok(build_dv_body(file, plan, start, remaining)),
+            Self::Disc(disc) => Ok(build_disc_body(disc, start, remaining)),
         }
     }
 }
@@ -370,6 +405,30 @@ pub async fn stream_media_file_as(
     is_head: bool,
     bytes: DirectPlayBytes,
 ) -> Response {
+    if disc_film::is_disc_film(path) {
+        let owned = path.to_path_buf();
+        return match tokio::task::spawn_blocking(move || MediaReader::open(&owned)).await {
+            Ok(Ok(MediaReader::Disc(disc))) => {
+                let film = disc.film();
+                let etag = compute_etag_of(film.size(), film.modified());
+                if if_none_match_matches(headers, &etag) {
+                    return build_not_modified_response(&etag);
+                }
+                let size = film.size();
+                let source = if is_head {
+                    BodySource::Empty
+                } else {
+                    BodySource::Disc(disc)
+                };
+                respond(source, headers, size, &etag, content_type_for_path(path)).await
+            }
+            Ok(Ok(MediaReader::File(_))) | Err(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+            Ok(Err(err)) => map_io_error_response(&err),
+        };
+    }
+
     let file = match File::open(path).await {
         Ok(file) => file,
         Err(err) => return map_io_error_response(&err),
@@ -417,9 +476,19 @@ pub async fn stream_media_file_as(
     } else {
         BodySource::Disk(file)
     };
+    respond(source, headers, file_size, &etag, content_type).await
+}
 
+/// The full or partial answer of a file of `file_size` bytes whose bytes come from `source`.
+async fn respond(
+    source: BodySource,
+    headers: &HeaderMap,
+    file_size: u64,
+    etag: &str,
+    content_type: &'static str,
+) -> Response {
     if let Some(range_header) = headers.get(header::RANGE)
-        && if_range_allows_range(headers, &etag)
+        && if_range_allows_range(headers, etag)
     {
         let parsed = range_header
             .to_str()
@@ -427,7 +496,7 @@ pub async fn stream_media_file_as(
             .and_then(|raw| parse_byte_range(raw, file_size).ok());
 
         let Some(byte_range) = parsed else {
-            return build_range_not_satisfiable_response(file_size, &etag);
+            return build_range_not_satisfiable_response(file_size, etag);
         };
 
         let content_length = byte_range.len();
@@ -439,7 +508,7 @@ pub async fn stream_media_file_as(
         return build_partial_content_response(
             body,
             content_type,
-            &etag,
+            etag,
             &byte_range.content_range_header(file_size),
             content_length,
         );
@@ -454,7 +523,7 @@ pub async fn stream_media_file_as(
         }
     };
 
-    build_full_content_response(body, content_type, &etag, file_size)
+    build_full_content_response(body, content_type, etag, file_size)
 }
 
 fn map_io_error_response(err: &std::io::Error) -> Response {

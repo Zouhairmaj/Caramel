@@ -1,6 +1,9 @@
 //! Subtitles inside a transport stream (`CAR-379`): Blu-ray PGS and DVB subtitles written by
 //! FFmpeg, and teletext pages written here and read by FFmpeg's libzvbi as well.
 
+#[path = "../../caramel-probe/tests/support/bluray_disc.rs"]
+mod disc;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -208,6 +211,52 @@ fn the_pgs_subtitles_of_a_bluray_stream_are_those_of_the_sup_file() {
         read_bitmap_subtitle_cues(&path, 1, 0, 20_000).unwrap(),
         None
     );
+}
+
+/// A Blu-ray film cut in two (`CAR-380`), with subtitles in its second stream file only.
+#[test]
+fn the_subtitles_of_a_later_clip_are_read_at_their_time_in_the_film() {
+    let dir = tempdir().unwrap();
+    let first = dir.path().join("first.m2ts");
+    #[rustfmt::skip]
+    ffmpeg(&[
+        "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=10",
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-bf", "0",
+        "-mpegts_m2ts_mode", "1", first.to_str().unwrap(),
+    ]);
+    let second = recording(dir.path(), &sup(dir.path(), 60), "copy", "second.m2ts");
+    let start = |path: &Path| -> u32 {
+        let output = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "stream=start_pts", "-of", "csv=p=0"])
+            .arg(path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let pts = text.split_whitespace().next().unwrap();
+        pts.trim_matches(',').parse::<u32>().unwrap() / 2
+    };
+    let (a, b) = (start(&first), start(&second));
+    let items: [disc::Item<'_>; 2] = [
+        ("00001", a, a + 10 * disc::CLOCK, &[(0x1011, 0x1B, "")]),
+        (
+            "00002",
+            b,
+            b + 20 * disc::CLOCK,
+            &[(0x1011, 0x1B, ""), (0x1200, 0x90, "fra")],
+        ),
+    ];
+    let (first, second) = (fs::read(&first).unwrap(), fs::read(&second).unwrap());
+    let bdmv = disc::write_disc(
+        dir.path(),
+        &[("00800.mpls", &items)],
+        &[("00001", &first), ("00002", &second)],
+    );
+    let film = bdmv.join("PLAYLIST/00800.mpls");
+    let (_, cues) = read_bitmap_subtitle_cues(&film, 0, 0, 30_000)
+        .unwrap()
+        .expect("the PGS track of the second clip");
+    assert_times(&cues, &TIMES.map(|(from, to)| (from + 10_000, to + 10_000)));
 }
 
 #[test]

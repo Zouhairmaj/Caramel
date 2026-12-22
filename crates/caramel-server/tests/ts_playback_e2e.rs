@@ -368,3 +368,86 @@ async fn the_subtitles_inside_a_recording_are_offered_and_served() {
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 }
+
+#[path = "../../caramel-probe/tests/support/bluray_disc.rs"]
+mod disc;
+
+/// A film cut over three stream files (`CAR-380`): one title, whose HLS stream and Direct Play
+/// bytes hold the three parts end to end.
+#[tokio::test]
+async fn a_blu_ray_film_cut_over_several_files_plays_whole() {
+    let lib = TempDir::new().unwrap();
+    let bdmv = disc::split_film(&lib.path().join("Cut Film (2020)"));
+    let (lib, _data_dir, app, token) = scanned(lib).await;
+    let (_, body) = send(&app, Method::GET, "/api/v1/media", &token).await;
+    let items: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    let item = &items[0];
+    assert_eq!(item["title"], json!("Cut Film"));
+    let id = item["id"].as_str().unwrap();
+
+    // HLS: every picture and the whole sound.
+    let base = format!("/api/v1/hls/{id}");
+    let (status, media) = send(&app, Method::GET, &format!("{base}/media.m3u8"), &token).await;
+    assert_eq!(status, StatusCode::OK);
+    let pieces = String::from_utf8(media).unwrap().matches("#EXTINF").count();
+    let (_, mut stream) = send(&app, Method::GET, &format!("{base}/init.mp4"), &token).await;
+    for n in 0..pieces {
+        let (status, piece) = send(&app, Method::GET, &format!("{base}/seg_{n}.m4s"), &token).await;
+        assert_eq!(status, StatusCode::OK, "piece {n}");
+        stream.extend(piece);
+    }
+    let out = lib.path().join("served.mp4");
+    fs::write(&out, stream).unwrap();
+    let read = |stream: &str, entries: &str| {
+        let output = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", stream, "-count_frames"])
+            .args(["-show_entries", entries, "-of", "csv=p=0"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(read("v:0", "stream=nb_read_frames").trim(), "288");
+    let mut times: Vec<f64> = read("v:0", "packet=pts_time")
+        .split_whitespace()
+        .map(|t| t.trim_matches(',').parse().unwrap())
+        .collect();
+    times.sort_by(f64::total_cmp);
+    for pair in times.windows(2) {
+        assert!((pair[1] - pair[0] - 1.0 / 24.0).abs() < 0.001, "{pair:?}");
+    }
+    let sound: f64 = read("a:0", "packet=duration_time")
+        .split_whitespace()
+        .map(|t| t.trim_matches(',').parse::<f64>().unwrap())
+        .sum();
+    assert!((sound - 12.0).abs() < 0.2, "{sound}");
+
+    // Direct Play: the size of the three files, and any range of them.
+    let sizes: usize = disc::SPLIT_CLIPS
+        .iter()
+        .map(|c| fs::metadata(bdmv.join(format!("STREAM/{}.m2ts", c.0))).unwrap())
+        .map(|m| usize::try_from(m.len()).unwrap())
+        .sum();
+    let stream_url = item["streamUrl"].as_str().unwrap();
+    let (status, whole) = send(&app, Method::GET, stream_url, &token).await;
+    assert_eq!((status, whole.len()), (StatusCode::OK, sizes));
+    let middle = sizes / 2;
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(stream_url)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::RANGE, format!("bytes={middle}-{}", middle + 99))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "video/mp2t");
+    let part = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(part[..], whole[middle..middle + 100]);
+}
