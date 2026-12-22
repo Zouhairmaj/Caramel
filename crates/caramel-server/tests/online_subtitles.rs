@@ -67,6 +67,8 @@ fn track(file_id: Uuid, index: i32, kind: TrackKind, codec: &str) -> MediaTrack 
 
 const SRT: &str = "1\r\n00:00:01,000 --> 00:00:02,000\r\nBonjour\r\n";
 
+const ASS: &str = "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,Bonjour\n";
+
 /// What the fake OpenSubtitles saw: sign-ins, and the `Authorization` of each download.
 #[derive(Clone, Default)]
 struct Seen {
@@ -83,7 +85,9 @@ async fn fake_services(seen: Seen) -> String {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let link = format!("{base}/file/22.srt");
+    let files = format!("{base}/file");
+    // Two downloads that get the same refusal at the same time (file 56).
+    let together = Arc::new(tokio::sync::Barrier::new(2));
     let router = Router::new()
         .route(
             "/os/subtitles",
@@ -116,7 +120,8 @@ async fn fake_services(seen: Seen) -> String {
         .route(
             "/os/download",
             post(move |headers: HeaderMap, Json(body): Json<Value>| {
-                let link = link.clone();
+                let files = files.clone();
+                let together = Arc::clone(&together);
                 let downloads = Arc::clone(&seen.downloads);
                 async move {
                     let bearer = headers
@@ -127,6 +132,15 @@ async fn fake_services(seen: Seen) -> String {
                     if body["file_id"] == 55 && bearer.as_deref() == Some("Bearer jwt-1") {
                         return (StatusCode::UNAUTHORIZED, Json(json!({"message": "expired"})));
                     }
+                    if body["file_id"] == 56 && bearer.as_deref() == Some("Bearer jwt-1") {
+                        together.wait().await;
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"message": "expired"})));
+                    }
+                    let (link, name) = match body["file_id"].as_u64() {
+                        Some(33) => (format!("{files}/33.ass"), "Inception.fr.ass"),
+                        Some(44) => (format!("{files}/44.srt"), "Inception.fr.srt"),
+                        _ => (format!("{files}/22.srt"), "Inception.fr.srt"),
+                    };
                     // File 77: the service is down.
                     if body["file_id"] == 77 {
                         return (StatusCode::BAD_GATEWAY, Json(json!({"message": "down"})));
@@ -135,11 +149,14 @@ async fn fake_services(seen: Seen) -> String {
                     if body["file_id"] == 99 {
                         return (StatusCode::NOT_ACCEPTABLE, Json(json!({"message": "quota"})));
                     }
-                    (StatusCode::OK, Json(json!({"link": link, "file_name": "Inception.fr.srt", "remaining": 4})))
+                    (StatusCode::OK, Json(json!({"link": link, "file_name": name, "remaining": 4})))
                 }
             }),
         )
         .route("/file/22.srt", get(|| async { SRT }))
+        .route("/file/33.ass", get(|| async { ASS }))
+        // The file link itself is refused, after the download was counted.
+        .route("/file/44.srt", get(|| async { StatusCode::UNAUTHORIZED }))
         .route(
             "/sd/subtitles",
             get(|| async { Json(json!({"status": true, "subtitles": [{"release_name": "Inception.2010.WEB", "language": "FR", "url": "/subtitle/1-2.zip"}]})) }),
@@ -549,4 +566,79 @@ async fn a_forgotten_token_is_renewed_once_and_a_refused_account_is_not_tried_ag
     let (_, body) = send(&f.app, Method::GET, ACCOUNT, Some(&f.admin), None).await;
     assert_eq!(body["refused"], true, "{body}");
     assert_eq!(body["username"], "owner");
+}
+
+#[tokio::test]
+async fn a_styled_subtitle_is_saved_as_ass_and_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let f = fixture(tmp.path(), data.path(), Seen::default()).await;
+    let (status, saved) = send(
+        &f.app,
+        Method::POST,
+        &format!("/api/v1/media/{}/online-subtitles", f.movie),
+        Some(&f.admin),
+        Some(json!({"provider": "opensubtitles", "downloadId": "33", "language": "fr"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["fileName"], "Inception.fr.opensubtitles.ass");
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("Inception.fr.opensubtitles.ass")).unwrap(),
+        ASS
+    );
+    let uri = format!("/api/v1/media/{}", f.movie);
+    let (_, media) = send(&f.app, Method::GET, &uri, Some(&f.admin), None).await;
+    let subs = media["subtitleTracks"].as_array().unwrap();
+    assert_eq!(subs.len(), 1, "{subs:?}");
+    assert_eq!(subs[0]["id"], saved["trackId"]);
+    assert_eq!(subs[0]["format"], "ASS");
+}
+
+#[tokio::test]
+async fn a_refused_file_link_does_not_spend_a_second_download() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join(".opensubtitles_account");
+    std::fs::write(&file, r#"{"username":"owner","password":"os-password"}"#).unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    let (status, body) = send(
+        &f.app,
+        Method::POST,
+        &format!("/api/v1/media/{}/online-subtitles", f.movie),
+        Some(&f.admin),
+        Some(json!({"provider": "opensubtitles", "downloadId": "44", "language": "fr"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FAILED_DEPENDENCY, "{body}");
+    assert_eq!(
+        body["error"],
+        "OpenSubtitles answered HTTP 401 Unauthorized"
+    );
+    assert_eq!(seen.downloads.lock().unwrap().len(), 1);
+    assert_eq!(seen.logins.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn two_downloads_refused_together_renew_the_sign_in_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join(".opensubtitles_account");
+    std::fs::write(&file, r#"{"username":"owner","password":"os-password"}"#).unwrap();
+    let seen = Seen::default();
+    let f = fixture(tmp.path(), data.path(), seen.clone()).await;
+    let uri = format!("/api/v1/media/{}/online-subtitles", f.movie);
+    let pick = || {
+        let body = json!({"provider": "opensubtitles", "downloadId": "56", "language": "fr"});
+        send(&f.app, Method::POST, &uri, Some(&f.admin), Some(body))
+    };
+    let (first, second) = tokio::join!(pick(), pick());
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+    assert_eq!(
+        seen.logins.lock().unwrap().len(),
+        2,
+        "one sign-in, then one renewal for both"
+    );
 }

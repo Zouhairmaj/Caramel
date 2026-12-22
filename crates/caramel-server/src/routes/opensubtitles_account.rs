@@ -28,10 +28,11 @@ const ACCOUNT_FILENAME: &str = ".opensubtitles_account";
 /// refuses it.
 const SESSION_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 /// Longest username or password accepted.
-const MAX_FIELD_BYTES: usize = 256;
+const MAX_FIELD_CHARS: usize = 256;
 
+/// The account, as saved and as `PUT` receives it.
 #[derive(Deserialize, Serialize)]
-struct Account {
+pub struct Account {
     username: String,
     password: String,
 }
@@ -131,7 +132,17 @@ impl AccountSession {
             Err(CaramelError::Auth(_)) => {}
             answer => return answer,
         }
-        self.0.lock().await.session = None;
+        {
+            // Another download may have renewed it already: only the refused one is dropped.
+            let mut signed = self.0.lock().await;
+            if signed
+                .session
+                .as_ref()
+                .is_some_and(|(held, _)| *held == session)
+            {
+                signed.session = None;
+            }
+        }
         match self.session(data_dir, client).await {
             Some(session) => client.with_session(&session).download(download_id).await,
             None => client.download(download_id).await,
@@ -156,6 +167,17 @@ impl AccountSession {
             refused: false,
         };
         Ok(())
+    }
+
+    /// Whether OpenSubtitles refused the saved account, and the downloads a day it allows
+    /// once signed in.
+    async fn status(&self) -> (bool, Option<i64>) {
+        let signed = self.0.lock().await;
+        let allowed = signed
+            .session
+            .as_ref()
+            .and_then(|(session, _)| session.allowed_downloads);
+        (signed.refused, allowed)
     }
 
     async fn disconnect(&self, data_dir: &Path) -> CaramelResult<()> {
@@ -190,15 +212,12 @@ async fn account_response(state: &AppState) -> ApiResult<Json<AccountResponse>> 
     let username = load_account(&state.data_dir)
         .await?
         .map(|account| account.username);
-    let signed = services.account.0.lock().await;
+    let (refused, allowed_downloads) = services.account.status().await;
     Ok(Json(AccountResponse {
         available: services.opensubtitles_key.is_some(),
         username,
-        refused: signed.refused,
-        allowed_downloads: signed
-            .session
-            .as_ref()
-            .and_then(|(session, _)| session.allowed_downloads),
+        refused,
+        allowed_downloads,
     }))
 }
 
@@ -210,25 +229,16 @@ pub async fn get_account(
     account_response(&state).await
 }
 
-#[derive(Deserialize)]
-pub struct PutAccountBody {
-    username: String,
-    password: String,
-}
-
 /// `PUT /api/v1/settings/opensubtitles-account` (admins): signs in, then keeps the account.
 /// A refused one answers `400 account_refused` and changes nothing.
 pub async fn put_account(
     State(state): State<AppState>,
     AdminUser(_): AdminUser,
-    Json(body): Json<PutAccountBody>,
+    Json(mut account): Json<Account>,
 ) -> ApiResult<Json<AccountResponse>> {
-    let account = Account {
-        username: body.username.trim().to_owned(),
-        password: body.password,
-    };
+    account.username = account.username.trim().to_owned();
     for field in [&account.username, &account.password] {
-        if field.is_empty() || field.len() > MAX_FIELD_BYTES {
+        if field.is_empty() || field.chars().count() > MAX_FIELD_CHARS {
             return Err(ApiError::bad_request(
                 "a username and a password of at most 256 characters are needed",
             ));

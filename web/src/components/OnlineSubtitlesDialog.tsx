@@ -135,8 +135,8 @@ export function OnlineSubtitlesDialog({
         heading={`${providerName(failure.provider)} limit reached for today`}
         text={
           failure.provider === 'opensubtitles'
-            ? `OpenSubtitles allows a few downloads a day from this network.${hasSubDl ? ' Files from SubDL still work.' : ''}`
-            : `SubDL allows a few downloads a day from this network. Try again tomorrow.`
+            ? `OpenSubtitles allows a few downloads a day.${hasSubDl ? ' Files from SubDL still work.' : ''}`
+            : 'SubDL allows a few downloads a day. Try again tomorrow.'
         }
       >
         {failure.provider === 'opensubtitles' && hasSubDl ? (
@@ -282,7 +282,7 @@ export function OnlineSubtitlesDialog({
         role="dialog"
         aria-modal="true"
         aria-label={`Subtitles for ${title}`}
-        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[24px] border border-white/10 bg-[#1C1816] pb-[env(safe-area-inset-bottom)] shadow-[0_24px_64px_rgba(0,0,0,0.72)] sm:max-w-[720px] sm:rounded-[18px] sm:pb-0"
+        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[24px] border border-white/10 bg-[#1C1816] pb-[env(safe-area-inset-bottom)] shadow-[0_24px_64px_rgba(0,0,0,0.72)] sm:max-h-[84dvh] sm:max-w-[720px] sm:rounded-[18px] sm:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 px-6 pt-5">
@@ -364,7 +364,7 @@ export function OnlineSubtitlesDialog({
           </div>
         )}
 
-        <div className="mt-4 min-h-0 flex-1 border-t border-white/[0.07]">{body}</div>
+        <div className="mt-4 min-h-0 flex-1 overflow-y-auto border-t border-white/[0.07]">{body}</div>
 
         {failure?.kind === 'other' && (
           <p role="alert" className="px-6 pb-1 text-[12px] text-[#F0854C]">

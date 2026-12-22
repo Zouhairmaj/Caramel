@@ -141,11 +141,14 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8]) -> CaramelResult<(
         options.mode(0o600);
     }
     let mut file = options.open(&tmp)?;
-    file.write_all(contents)?;
-    file.sync_all()?;
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
-    fs::rename(&tmp, path)?;
-    Ok(())
+    let saved = written.and_then(|()| fs::rename(&tmp, path));
+    if saved.is_err() {
+        // No copy of the secret stays behind under a name nothing looks at.
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(saved?)
 }
 
 /// Signed claims embedded in a per-item Jellyfin stream ticket (`MediaSource.ETag` → `?tag=…`).
@@ -629,6 +632,17 @@ mod secret_file_tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_no_copy_of_the_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder in the way: the rename into place fails.
+        let path = dir.path().join(".account");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("inside"), b"x").unwrap();
+        assert!(write_secret_file(&path, b"password").is_err());
+        assert!(!path.with_extension("tmp").exists());
+    }
+
     #[test]
     fn a_leftover_temporary_file_never_lends_its_permissions_to_the_secret() {
         use std::os::unix::fs::PermissionsExt;

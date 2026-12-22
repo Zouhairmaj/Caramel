@@ -238,11 +238,6 @@ async fn checked_body(
 ) -> CaramelResult<Vec<u8>> {
     let status = response.status();
     if !status.is_success() {
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(CaramelError::Auth(format!(
-                "{what} refused the sign-in (HTTP {status})"
-            )));
-        }
         // Quotas are the usual reason of these two.
         if status == reqwest::StatusCode::NOT_ACCEPTABLE
             || status == reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -319,7 +314,7 @@ struct OsUser {
 }
 
 /// A signed-in OpenSubtitles.com account ([`OpenSubtitlesClient::login`]).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OpenSubtitlesSession {
     token: String,
     /// The API address this account must use (paying accounts have their own).
@@ -539,6 +534,13 @@ impl OpenSubtitlesClient {
             .send()
             .await
             .map_err(|err| request_error("OpenSubtitles", err))?;
+        // Only here can a 401 mean an expired token: nothing was counted yet, so the caller
+        // may sign in again and repeat the download.
+        if self.token.is_some() && response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(CaramelError::Auth(
+                "OpenSubtitles no longer accepts this sign-in".into(),
+            ));
+        }
         let body = checked_body(response, MAX_ANSWER_BYTES, "OpenSubtitles").await?;
         let download: OsDownload = serde_json::from_slice(&body).map_err(|err| {
             CaramelError::Internal(format!("OpenSubtitles download answer is not valid: {err}"))
@@ -1231,7 +1233,15 @@ mod tests {
         assert!(matches!(refused, CaramelError::Auth(_)), "{refused}");
         assert!(!refused.to_string().contains("wrong"), "{refused}");
 
-        let expired = client.download("1").await.unwrap_err();
+        // Only a refused token asks for a new sign-in: without one, a 401 is a plain failure.
+        let anonymous = client.download("1").await.unwrap_err();
+        assert!(!matches!(anonymous, CaramelError::Auth(_)), "{anonymous}");
+        let old = OpenSubtitlesSession {
+            token: "jwt-0".into(),
+            base_url: None,
+            allowed_downloads: None,
+        };
+        let expired = client.with_session(&old).download("1").await.unwrap_err();
         assert!(matches!(expired, CaramelError::Auth(_)), "{expired}");
 
         let session = client.login("owner", "right").await.unwrap();
