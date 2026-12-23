@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { InstallButton } from "./InstallButton";
-import { GITHUB_URL, PLAYER_APPS } from "../lib/site";
+import { GITHUB_URL, PLAYER_APPS, RUST_ESSAY_URL } from "../lib/site";
 
 // Sections shared by the home page and the comparison pages (CAR-215).
 
@@ -22,7 +22,18 @@ export function Footprint() {
   const stats = [
     { value: "< 50 MB", label: "RAM budget at rest. Plex and Jellyfin recommend 4 to 8 GB.", accent: true },
     { value: "14 MB", label: "for the whole media server package, server and web app included" },
-    { value: "No FFmpeg", label: "to install. Reading and converting video is written in Rust, inside Caramel." },
+    {
+      value: "No FFmpeg",
+      label: (
+        <>
+          to install. Reading and converting video is{" "}
+          <a href={RUST_ESSAY_URL} rel="noopener" className="underline decoration-dot underline-offset-2 hover:text-ink">
+            written in Rust
+          </a>
+          , inside Caramel.
+        </>
+      ),
+    },
   ];
   return (
     <section aria-labelledby="footprint" className="flex flex-col items-center border-t border-line bg-soft px-5 py-16 sm:px-10 sm:py-[60px] xl:px-[120px]">

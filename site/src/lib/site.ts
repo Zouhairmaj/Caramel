@@ -6,6 +6,8 @@
 export const SITE_URL = "https://caramel.video";
 export const SITE_NAME = "Caramel";
 export const GITHUB_URL = "https://github.com/Zouhairmaj/caramel";
+// The owner's essay on why Rust, linked from the Footprint block.
+export const RUST_ESSAY_URL = "https://zouhair.me/essays/the-business-case-for-rust/";
 export const ISSUES_URL = `${GITHUB_URL}/issues`;
 export const OG_IMAGE = `${SITE_URL}/og/caramel-home.png`;
 
