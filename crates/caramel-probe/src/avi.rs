@@ -8,12 +8,13 @@
 //!
 //! The probe reads the headers and the names of the first chunks of `movi`, where the first
 //! sound frame tells the real channel count. It never reads an index, so a missing or wrong
-//! one changes nothing. The sizes of the lists are not trusted either: the walk enters them
-//! and goes on to the next chunk, wherever they claim to end.
+//! one changes nothing. The sizes of the lists do not guide it either: the walk enters them
+//! and goes on to the next chunk, wherever they claim to end. Only the size of `movi` counts,
+//! to tell how much of a cut file is there.
 
 use std::io::{Read, Seek, SeekFrom};
 
-use caramel_core::{CaramelError, CaramelResult, TrackKind};
+use caramel_core::{CaramelError, CaramelResult, TrackKind, utf8_or_windows_1252};
 
 use crate::ts::read_full;
 use crate::{ProbeResult, ProbedTrack, classify_hdr, compute_bitrate_bps, es, normalize_title};
@@ -56,7 +57,7 @@ struct Stream {
     rate: u32,
     /// Length in those units.
     length: u32,
-    /// The codec's own header: `BITMAPINFOHEADER` or `WAVEFORMATEX`.
+    /// The codec's own header: `BITMAPINFOHEADER` or `WAVEFORMATEX`, `DVINFO` for `iavs`.
     format: Vec<u8>,
     title: Option<String>,
     /// First bytes of the first sound chunk.
@@ -249,7 +250,7 @@ fn read_headers<R: Read + Seek>(reader: &mut R) -> CaramelResult<Headers> {
             b"strn" => {
                 if let Some(stream) = headers.streams.last_mut() {
                     let name = chunk.head(reader, MAX_HEADER_READ)?;
-                    stream.title = normalize_title(&String::from_utf8_lossy(&name));
+                    stream.title = normalize_title(&utf8_or_windows_1252(&name));
                 }
             }
             _ => {}
@@ -399,9 +400,12 @@ impl Headers {
         // The list's size counts its type, four bytes before `start`.
         let declared = u64::from(size).saturating_sub(4);
         let held = size_bytes.saturating_sub(start);
-        // An unfinished capture may carry the largest size.
+        // An unfinished capture may carry the largest size, signed or not.
+        let placeholder = [i32::MAX.cast_unsigned(), u32::MAX]
+            .iter()
+            .any(|max| (max - 1024..=*max).contains(&size));
         let several_parts = self.all_frames > self.first_part_frames;
-        if held >= declared || several_parts || size >= u32::MAX - 1024 {
+        if held >= declared || several_parts || placeholder {
             return 1.0;
         }
         held as f64 / declared as f64
@@ -413,16 +417,31 @@ impl Stream {
         match &self.kind {
             // XSUB, the picture subtitles of DivX files, is stored as a video stream.
             b"vids" if self.fourcc() == Some(*b"DXSB") => None,
-            // `iavs`: DV video with its sound inside.
-            b"vids" | b"iavs" => Some(TrackKind::Video),
+            b"vids" => Some(TrackKind::Video),
+            _ if self.is_dv_with_sound() => Some(TrackKind::Video),
             b"auds" => Some(TrackKind::Audio),
             _ => None,
         }
     }
 
+    /// DV video with its sound inside, as a camcorder capture may be saved ("type 1").
+    fn is_dv_with_sound(&self) -> bool {
+        &self.kind == b"iavs"
+    }
+
+    /// The `BITMAPINFOHEADER` of a picture stream; empty for DV with its sound, whose header
+    /// says nothing of the size or the codec.
+    fn picture_header(&self) -> &[u8] {
+        if self.is_dv_with_sound() {
+            &[]
+        } else {
+            &self.format
+        }
+    }
+
     /// `biCompression` of the picture header, in capitals.
     fn fourcc(&self) -> Option<[u8; 4]> {
-        self.format
+        self.picture_header()
             .get(16..)?
             .first_chunk()
             .map(|letters: &[u8; 4]| letters.map(|b| b.to_ascii_uppercase()))
@@ -471,7 +490,7 @@ impl Stream {
         if kind == TrackKind::Video {
             // The height is negative in a picture stored from top to bottom.
             let side = |at, main: u32| {
-                u32_at(&self.format, at)
+                u32_at(self.picture_header(), at)
                     .map(|v| v.cast_signed().unsigned_abs())
                     .filter(|v| *v > 0)
                     .or(Some(main).filter(|v| *v > 0))
@@ -479,9 +498,12 @@ impl Stream {
             };
             track.width = side(4, headers.width);
             track.height = side(8, headers.height);
-            track.codec = self
-                .fourcc()
-                .map_or_else(|| "unknown".to_owned(), video_codec);
+            track.codec = if self.is_dv_with_sound() {
+                "dvvideo".to_owned()
+            } else {
+                self.fourcc()
+                    .map_or_else(|| "unknown".to_owned(), video_codec_name)
+            };
             track.hdr_format = Some(classify_hdr(None, None, None));
         } else {
             let tag = self.format_tag();
@@ -517,10 +539,26 @@ impl Stream {
     }
 }
 
-/// The codec name of a picture stream, from its four letters in capitals (the names FFmpeg
-/// gives them); the letters themselves for a rare one.
-fn video_codec(fourcc: [u8; 4]) -> String {
-    let known = match &fourcc {
+/// The codec name of a picture stream; its four letters themselves for a rare one.
+fn video_codec_name(fourcc: [u8; 4]) -> String {
+    if let Some(known) = video_codec(fourcc) {
+        return known.to_owned();
+    }
+    let letters: String = fourcc
+        .iter()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(|b| char::from(b.to_ascii_lowercase()))
+        .collect();
+    if letters.is_empty() {
+        "unknown".to_owned()
+    } else {
+        letters
+    }
+}
+
+/// The names FFmpeg gives the four letters of a picture header, in capitals.
+fn video_codec(fourcc: [u8; 4]) -> Option<&'static str> {
+    Some(match &fourcc {
         b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"MP4S" | b"M4S2" | b"3IV2" | b"3IVX"
         | b"DIV1" | b"RMP4" | b"SEDG" | b"WV1F" | b"BLZ0" | b"UMP4" | b"XVIX" | b"DXGM"
         | b"SMP4" | b"HDX4" | b"PM4V" | b"FFDS" | b"FVFW" => "mpeg4",
@@ -548,21 +586,8 @@ fn video_codec(fourcc: [u8; 4]) -> String {
         b"\0\0\0\0" | b"DIB " | b"RGB " | b"I420" | b"IYUV" | b"YV12" | b"YUY2" | b"UYVY" => {
             "rawvideo"
         }
-        _ => "",
-    };
-    if !known.is_empty() {
-        return known.to_owned();
-    }
-    let letters: String = fourcc
-        .iter()
-        .filter(|b| b.is_ascii_alphanumeric())
-        .map(|b| char::from(b.to_ascii_lowercase()))
-        .collect();
-    if letters.is_empty() {
-        "unknown".to_owned()
-    } else {
-        letters
-    }
+        _ => return None,
+    })
 }
 
 /// The codec name of a sound format number.

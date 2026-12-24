@@ -1537,6 +1537,67 @@ fn avi_never_finished_gets_an_estimated_length() {
     assert_eq!(probe.tracks.len(), 2);
 }
 
+/// The largest size, signed or not, stands for "not known yet": the film is not a cut one.
+#[test]
+fn avi_with_a_placeholder_size_keeps_its_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = std::fs::read(write_avi(&dir, "film.avi", &XVID_VBR_MP3)).unwrap();
+    let expected = caramel_probe::probe_bytes(&data).unwrap().duration_seconds;
+    assert!(expected.is_some());
+    let movi = find(&data, b"movi", 0);
+    for size in [0x7FFF_FFFF_u32, 0x7FFF_FFFE, 0xFFFF_FFFF] {
+        data[movi - 4..movi].copy_from_slice(&size.to_le_bytes());
+        let probe = caramel_probe::probe_bytes(&data).unwrap();
+        assert_eq!(probe.duration_seconds, expected, "{size:#x}");
+    }
+}
+
+/// A camcorder capture saved as "type 1" DV: one stream (`iavs`) holds the picture and the
+/// sound, and its header is a `DVINFO`, not a picture header.
+#[test]
+fn differential_avi_dv_with_its_sound_inside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dv.avi");
+    #[rustfmt::skip]
+    run_ffmpeg(&[
+        "-y", "-f", "lavfi", "-i", "testsrc2=duration=2:size=720x576:rate=25",
+        "-c:v", "dvvideo", "-pix_fmt", "yuv420p", path.to_str().unwrap(),
+    ]);
+    // FFmpeg writes "type 2" (`vids`) only.
+    let mut data = std::fs::read(&path).unwrap();
+    let strh = find(&data, b"strh", 0);
+    data[strh + 8..strh + 12].copy_from_slice(b"iavs");
+    let strf = find(&data, b"strf", 0);
+    for word in data[strf + 8..strf + 40].as_chunks_mut::<4>().0 {
+        *word = 0x5F31_0080_u32.to_le_bytes();
+    }
+    std::fs::write(&path, &data).unwrap();
+
+    let probe = probe_file(&path).expect("probe the capture");
+    let ff = run_ffprobe(&path);
+    assert_eq!(probe.tracks.len(), 1);
+    let track = &probe.tracks[0];
+    assert_eq!(track.codec, ff.streams[0].codec_name);
+    assert_eq!(track.codec, "dvvideo");
+    assert_eq!((track.width, track.height), (Some(720), Some(576)));
+    assert_eq!(probe.duration_seconds, Some(2.0));
+}
+
+/// Old programs wrote track names in Windows-1252.
+#[test]
+fn avi_track_name_in_windows_1252() {
+    let dir = tempfile::tempdir().unwrap();
+    #[rustfmt::skip]
+    let path = write_avi(&dir, "named.avi", &[
+        "-c:v", "mpeg4", "-c:a", "libmp3lame", "-metadata:s:a:0", "title=Fran_ais",
+    ]);
+    let mut data = std::fs::read(path).unwrap();
+    let name = find(&data, b"Fran", 0);
+    data[name + 4] = 0xE7;
+    let probe = caramel_probe::probe_bytes(&data).unwrap();
+    assert_eq!(probe.tracks[1].title.as_deref(), Some("Français"));
+}
+
 /// Over 1 GiB, some programs count only the first part in the stream header: the OpenDML
 /// header has the whole length.
 #[test]

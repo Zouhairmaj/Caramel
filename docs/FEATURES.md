@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-135 features (88 for users, 47 inside the app): 105 stable, 28 beta, 2 planned; verified on a device 3, by tests 126, not checked 6. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
+136 features (89 for users, 47 inside the app): 105 stable, 29 beta, 2 planned; verified on a device 3, by tests 127, not checked 6. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 

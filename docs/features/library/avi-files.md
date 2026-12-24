@@ -30,9 +30,9 @@ Before this, the scan saw these files but could not read them, and left them out
 
 ## How it works
 
-`crates/caramel-probe/src/avi.rs` walks the RIFF chunks of the headers: `avih`, then `strh`, `strf` and `strn` for each stream, and `dmlh`, which holds the whole length of a film of more than 1 GiB (OpenDML). The four letters in the picture header and the format number in the sound header give the codecs. The first MP3, MP2, Dolby Digital or DTS frame, found among the first 512 chunks of the film, corrects the codec and the channels, which many files get wrong. The index is never read, and the sizes the lists give themselves are not trusted, so damage there changes nothing.
+`crates/caramel-probe/src/avi.rs` walks the RIFF chunks of the headers: `avih`, then `strh`, `strf` and `strn` for each stream, and `dmlh`, which holds the whole length of a film of more than 1 GiB (OpenDML). The four letters in the picture header and the format number in the sound header give the codecs. The first MP3, MP2, Dolby Digital or DTS frame, found among the first 512 chunks of the film, corrects the codec and the channels, which many files get wrong. The index is never read, and the reader goes from chunk to chunk without relying on the sizes the lists give themselves, so damage there does not hide a film. Track names are read as UTF-8, else as Windows-1252.
 
-The length is that of the picture (pictures × time per picture). The sound counts only in a file without picture, because programs write the length of variable bit rate MP3 in different units. For a cut file, the length follows the share of the film that is there. When the headers give no length (a capture that never finished), it is estimated from the first 4096 chunks.
+The length is that of the picture (pictures × time per picture). The sound counts only in a file without picture, because programs write the length of variable bit rate MP3 in different units. For a cut file, the length follows the share of the film that is there, from the size the `movi` list gives itself (the largest sizes, left by an unfinished capture, do not count). When the headers give no length (a capture that never finished), it is estimated from the first 4096 chunks.
 
 `playback.rs` (`is_avi_container`) keeps AVI out of what the browser is offered: no `hlsUrl`, no `transcodeUrl`, no Night Mode sound.
 
@@ -56,13 +56,14 @@ Not compared yet.
 - No preview thumbnails on the progress bar.
 - Subtitles stored inside the file (XSUB of DivX files, text streams) are not listed, nor are track languages or chapters.
 - A cut film of more than 1 GiB in several parts keeps the length of the whole film.
+- The sound of a camcorder capture saved as "type 1" DV, stored inside the picture stream, is not listed.
 - An estimated length is only as good as the bit rate is steady.
 - Dolby Digital Plus, DTS and MP3 channels come from the first frame; the channels of other sounds come from the header.
 - Not tried in a real app or on a real collection.
 
 ## Verified
 
-Automated tests only, on files written by FFmpeg. `differential_ffprobe.rs` compares nine films with ffprobe (Xvid with B-frames and variable bit rate MP3, DivX 5, DivX 3 with WMA, Dolby Digital and Dolby Digital Plus 5.1, DTS 5.1, Motion JPEG with PCM, H.264, MPEG-2), two named sound tracks, sound-only files and a film cut in half; it also checks a missing and a damaged index, a file cut inside its headers, a capture without lengths, a film in several parts (hand-made header), and that a probe reads less than 16 KiB. `probe_properties.rs` feeds the reader random chunks with false sizes. `avi_playback_e2e.rs` scans a film and a cut one through the HTTP API, and reads the `PlaybackInfo` and a byte range as an app does. Not tried on ZouNAS or a real app.
+Automated tests only, on files written by FFmpeg. `differential_ffprobe.rs` compares nine films with ffprobe (Xvid with B-frames and variable bit rate MP3, DivX 5, DivX 3 with WMA, Dolby Digital and Dolby Digital Plus 5.1, DTS 5.1, Motion JPEG with PCM, H.264, MPEG-2), two named sound tracks, sound-only files and a film cut in half; it also checks a missing and a damaged index, a file cut inside its headers, a capture without lengths, placeholder sizes, a "type 1" DV capture and a film in several parts (hand-made headers), a track name in Windows-1252, and that a probe reads less than 16 KiB. `probe_properties.rs` feeds the reader random chunks with false sizes. `avi_playback_e2e.rs` scans a film and a cut one through the HTTP API, and reads the `PlaybackInfo` and a byte range as an app does. Not tried on ZouNAS or a real app.
 
 ## Links
 

@@ -39,7 +39,7 @@ Entry points `probe_file` and `probe_reader` return a `ProbeResult` with `Probed
 
 ## Limits
 
-Containers other than MKV, MP4, WebM and MPEG-TS / M2TS and AVI (MPG, VOB, WMV…) are not read. The limits of TS and AVI are listed in [TS and M2TS files](../library/ts-m2ts-files.md) and [AVI files](../library/avi-files.md).
+Containers other than MKV, MP4, WebM, MPEG-TS / M2TS and AVI (MPG, VOB, WMV…) are not read. The limits of TS and AVI are listed in [TS and M2TS files](../library/ts-m2ts-files.md) and [AVI files](../library/avi-files.md).
 
 ## Verified
 
