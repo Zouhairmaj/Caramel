@@ -3,6 +3,7 @@
 //! the recording's video and sound.
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use axum::body::Body;
@@ -371,6 +372,8 @@ async fn the_subtitles_inside_a_recording_are_offered_and_served() {
 
 #[path = "../../caramel-probe/tests/support/bluray_disc.rs"]
 mod disc;
+#[path = "../../caramel-probe/tests/support/udf_image.rs"]
+mod image;
 
 /// A film cut over three stream files (`CAR-380`): one title, whose HLS stream and Direct Play
 /// bytes hold the three parts end to end.
@@ -378,6 +381,26 @@ mod disc;
 async fn a_blu_ray_film_cut_over_several_files_plays_whole() {
     let lib = TempDir::new().unwrap();
     let bdmv = disc::split_film(&lib.path().join("Cut Film (2020)"));
+    cut_film_plays_whole(lib, &bdmv).await;
+}
+
+/// The same disc as an image (`CAR-106`), in small extents.
+#[tokio::test]
+async fn a_blu_ray_film_in_a_disc_image_plays_whole() {
+    let staged = TempDir::new().unwrap();
+    let bdmv = disc::split_film(staged.path());
+    let layout = image::Layout {
+        extent_blocks: 7,
+        ..image::BLU_RAY
+    };
+    let lib = TempDir::new().unwrap();
+    let iso = lib.path().join("Cut Film (2020).iso");
+    fs::write(iso, image::udf(staged.path(), layout)).unwrap();
+    cut_film_plays_whole(lib, &bdmv).await;
+}
+
+/// `lib` holds the disc of `disc::split_film`, whose files are also in `bdmv`.
+async fn cut_film_plays_whole(lib: TempDir, bdmv: &Path) {
     let (lib, _data_dir, app, token) = scanned(lib).await;
     let (_, body) = send(&app, Method::GET, "/api/v1/media", &token).await;
     let items: Value = serde_json::from_slice(&body).unwrap();

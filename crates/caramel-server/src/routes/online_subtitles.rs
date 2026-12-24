@@ -287,13 +287,19 @@ pub(crate) async fn query_for(
     languages: Vec<String>,
 ) -> ApiResult<SubtitleQuery> {
     let target = target_of(state, item).await?;
-    let moviehash = tokio::task::spawn_blocking(move || opensubtitles_hash(&path))
-        .await
-        .map_err(|err| ApiError::internal(format!("hash task panicked: {err}")))?
-        .unwrap_or_else(|err| {
-            warn!(error = %err, "could not hash the video for OpenSubtitles");
-            None
-        });
+    let moviehash = tokio::task::spawn_blocking(move || {
+        // The hash of a disc image or a playlist is not the film's.
+        if caramel_probe::disc_film::is_disc_film(&path) {
+            return Ok(None);
+        }
+        opensubtitles_hash(&path)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("hash task panicked: {err}")))?
+    .unwrap_or_else(|err| {
+        warn!(error = %err, "could not hash the video for OpenSubtitles");
+        None
+    });
     Ok(SubtitleQuery {
         target,
         moviehash,

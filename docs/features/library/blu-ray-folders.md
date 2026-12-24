@@ -8,7 +8,7 @@ since: 0.6.0-beta.1
 tickets: [CAR-179, CAR-380, CAR-389]
 docs: https://caramel.video/docs/libraries#name-your-files
 depends_on: [ts-m2ts-files, media-probe]
-related: [library-folders]
+related: [library-folders, disc-images]
 platforms: [web app, Jellyfin apps, server]
 ---
 
@@ -34,7 +34,7 @@ The scanner's folder walk yields a `BDMV` folder without walking into it, and ad
 
 ## Where in the code
 
-- `crates/caramel-probe/src/bluray.rs`: playlists, main title, languages by PID.
+- `crates/caramel-probe/src/bluray.rs`: playlists, main title, languages by PID; the same code serves disc images (`Disc`).
 - `crates/caramel-probe/src/disc_film.rs` (`DiscFilm`, `DiscReader`, `MediaReader`, `media_stat`): a film cut over several clips, read as one file.
 - `crates/caramel-streamer/src/stream.rs` (`BodySource::Disc`): its Direct Play.
 - `crates/caramel-probe/src/lib.rs` (`probe_file`): languages of a disc's stream file.
@@ -56,7 +56,7 @@ Not compared yet.
 - Discs that hide the film in other ways than looping playlists can still give the wrong playlist, as they can in FFmpeg.
 - No disc menus, no chapters from the playlist, no choice of edition or angle.
 - A disc copied straight into the library folder (no folder above `BDMV`) has no name to read and is left out; a library folder that is the `BDMV` folder itself is refused.
-- Disc images (`.iso`) and DVD folders (`VIDEO_TS`) are still not read (`CAR-106`).
+- DVD folders (`VIDEO_TS`) are not read. Disc images have their page: [Blu-ray disc images](disc-images.md).
 - Everything the [TS and M2TS files](ts-m2ts-files.md) page lists for `.m2ts` files applies.
 
 ## Verified
@@ -66,4 +66,4 @@ Automated tests only: unit tests in `bluray.rs` (a playlist's items and stream l
 ## Links
 
 - Depends on: [TS and M2TS files](ts-m2ts-files.md), [MKV, MP4, TS and AVI reader (probe)](../engine/media-probe.md)
-- Related: [Library folders and automatic rescan](library-folders.md)
+- Related: [Library folders and automatic rescan](library-folders.md), [Blu-ray disc images](disc-images.md)

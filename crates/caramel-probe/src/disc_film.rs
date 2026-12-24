@@ -10,17 +10,23 @@
 //! place: the bytes at an offset are the same wherever a read starts, and everything that
 //! reads a `.m2ts` file (probe, HLS remux, subtitles, Direct Play by byte ranges) works as is.
 //!
-//! Whole clips only: [`DiscFilm::of`] refuses a playlist that plays a part of a clip.
+//! Whole clips only: a playlist that plays a part of a clip is refused.
+//!
+//! The clips may also be parts of a disc image (`CAR-106`, see [`crate::disc_image`]): the path
+//! of the film is then the image's (`Film (2021).iso`), even when it is a single clip.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::ProbedTrack;
-use crate::bluray::{self, PlayItem, Playlist};
+use crate::bluray::{self, Disc, PlayItem, Playlist};
+use crate::disc_image::{film_of_image, is_disc_image};
 use crate::ts::{self, PTS_MASK, Program, ProgramTrack};
+use crate::udf::{Extent, read_extents};
 use caramel_core::TrackKind;
 
 /// A `.m2ts` packet: four bytes of arrival time, then a transport stream packet.
@@ -46,10 +52,25 @@ pub(crate) const MAX_LEFT_OUT: u64 = 45_000 * 60;
 /// Most subtitle streams listed.
 const MAX_SUBTITLES: usize = 64;
 
+/// A stream file of a disc: the whole of a file, or parts of an image.
+pub(crate) struct ClipFile {
+    pub path: PathBuf,
+    pub modified: Option<SystemTime>,
+    pub extents: Vec<Extent>,
+}
+
+impl ClipFile {
+    fn len(&self) -> u64 {
+        self.extents.last().map_or(0, |e| e.start + e.len)
+    }
+}
+
 /// One clip of a [`DiscFilm`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Clip {
     path: PathBuf,
+    /// Where its bytes are in the file at `path`.
+    extents: Vec<Extent>,
     /// Where its bytes start in the joined file, and how many it has (whole packets).
     start: u64,
     len: u64,
@@ -67,6 +88,8 @@ pub struct DiscFilm {
     languages: HashMap<u16, String>,
     /// Subtitle streams of all its clips: PID and coding type.
     subtitles: Vec<(u16, u8)>,
+    /// See [`Self::incomplete`].
+    incomplete: Option<NotJoined>,
 }
 
 /// Why a playlist cannot be read as one file.
@@ -100,7 +123,7 @@ impl std::fmt::Display for NotJoined {
 }
 
 impl DiscFilm {
-    /// The film `playlist` (the file at `path`) plays, from the `BDMV` folder `bdmv`.
+    /// The film `playlist`, changed on `modified`, plays from `disc`.
     ///
     /// Items before and after the film with other streams than its longest clip (a studio logo,
     /// a warning) are left out when they last a minute at most and the rest holds
@@ -108,7 +131,11 @@ impl DiscFilm {
     ///
     /// # Errors
     /// [`NotJoined`] says what stops the clips from being read as one file.
-    pub fn of(bdmv: &Path, path: &Path, playlist: &Playlist) -> Result<Self, NotJoined> {
+    pub(crate) fn of(
+        disc: &mut Disc<'_>,
+        modified: Option<SystemTime>,
+        playlist: &Playlist,
+    ) -> Result<Self, NotJoined> {
         if playlist.items.len() > MAX_ITEMS {
             return Err(NotJoined::TooManyClips);
         }
@@ -118,17 +145,17 @@ impl DiscFilm {
         if (kept as f64) < playlist.ticks() as f64 * bluray::MIN_MAIN_CLIP_SHARE {
             return Err(NotJoined::OtherStreams);
         }
-        let folder = |name| bluray::child(bdmv, name).ok_or(NotJoined::MissingClip);
-        let streams = files_of(&folder("STREAM")?);
-        let infos = bluray::child(bdmv, "CLIPINF").map_or_else(HashMap::new, |p| files_of(&p));
+        let streams = disc.files_by_name("STREAM");
+        let infos = disc.files_by_name("CLIPINF");
 
         let mut film = Self {
             clips: Vec::with_capacity(items.len()),
             len: 0,
             // Another order of the clips gives other bytes.
-            modified: fs::metadata(path).and_then(|m| m.modified()).ok(),
+            modified,
             languages: main.languages.clone(),
             subtitles: Vec::new(),
+            incomplete: None,
         };
         // Where the playlist is, on the clock of the first clip.
         let mut clock = items.first().map_or(0, |i| u64::from(i.in_time));
@@ -145,14 +172,14 @@ impl DiscFilm {
                     film.subtitles.push(*subtitle);
                 }
             }
-            let path = streams
+            let stream = streams
                 .get(&format!("{}.m2ts", item.clip))
                 .ok_or(NotJoined::MissingClip)?;
             // A clip alone (only logos around it) has nothing to be joined to.
             if items.len() > 1 {
                 let info = infos
                     .get(&format!("{}.clpi", item.clip))
-                    .and_then(|p| bluray::read_bounded(p, MAX_CLIP_INFO_BYTES))
+                    .and_then(|file| disc.read(file, MAX_CLIP_INFO_BYTES))
                     .ok_or(NotJoined::MissingClip)?;
                 let (from, to) = clip_times(&info).ok_or(NotJoined::UnknownTimes)?;
                 let allowed = |edge: bool| if edge { EDGE_TOLERANCE } else { JOIN_TOLERANCE };
@@ -162,26 +189,54 @@ impl DiscFilm {
                     return Err(NotJoined::PartOfClip);
                 }
             }
-            let meta = fs::metadata(path).map_err(|_| NotJoined::MissingClip)?;
-            let len = meta.len() / STRIDE as u64 * STRIDE as u64;
-            if len == 0 {
+            let file = disc.clip(stream).ok_or(NotJoined::MissingClip)?;
+            if file.len() < STRIDE as u64 {
                 return Err(NotJoined::MissingClip);
             }
-            film.modified = film.modified.max(meta.modified().ok());
-            film.clips.push(Clip {
-                path: path.clone(),
-                start: film.len,
-                len,
-                shift: (clock.wrapping_sub(u64::from(item.in_time)) << 1) & PTS_MASK,
-            });
-            film.len += len;
+            let shift = (clock.wrapping_sub(u64::from(item.in_time)) << 1) & PTS_MASK;
+            film.push(file, shift);
             clock += item.ticks();
         }
         Ok(film)
     }
 
-    /// The film of the playlist file at `path`.
-    fn open(path: &Path) -> io::Result<Self> {
+    /// The film a single clip of an image is.
+    pub(crate) fn alone(
+        clip: ClipFile,
+        languages: HashMap<u16, String>,
+        incomplete: Option<NotJoined>,
+    ) -> Self {
+        let mut film = Self {
+            clips: Vec::with_capacity(1),
+            len: 0,
+            modified: None,
+            languages,
+            subtitles: Vec::new(),
+            incomplete,
+        };
+        film.push(clip, 0);
+        film
+    }
+
+    fn push(&mut self, file: ClipFile, shift: u64) {
+        // Whole packets.
+        let len = file.len() / STRIDE as u64 * STRIDE as u64;
+        self.modified = self.modified.max(file.modified);
+        self.clips.push(Clip {
+            path: file.path,
+            extents: file.extents,
+            start: self.len,
+            len,
+            shift,
+        });
+        self.len += len;
+    }
+
+    /// The film at `path`: a playlist file, or a disc image.
+    fn open(path: &Path) -> io::Result<Arc<Self>> {
+        if is_disc_image(path) {
+            return Ok(film_of_image(path)?);
+        }
         let not_a_film = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
         let bdmv = bluray::disc_folder_of(path)
             .ok_or_else(|| not_a_film("the playlist is not in a disc folder".into()))?;
@@ -191,10 +246,14 @@ impl DiscFilm {
             .read_to_end(&mut data)?;
         let playlist = bluray::parse_playlist(&data)
             .ok_or_else(|| not_a_film("the playlist cannot be read".into()))?;
-        Self::of(bdmv, path, &playlist).map_err(|why| match why {
-            NotJoined::MissingClip => io::Error::new(io::ErrorKind::NotFound, why.to_string()),
-            _ => not_a_film(why.to_string()),
-        })
+        let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
+        match Self::of(&mut Disc::Folder(bdmv), modified, &playlist) {
+            Ok(film) => Ok(Arc::new(film)),
+            Err(why @ NotJoined::MissingClip) => {
+                Err(io::Error::new(io::ErrorKind::NotFound, why.to_string()))
+            }
+            Err(why) => Err(not_a_film(why.to_string())),
+        }
     }
 
     /// Size of the joined file.
@@ -256,6 +315,30 @@ impl DiscFilm {
         self.clips.len()
     }
 
+    /// Set when a part of the film is in other clips, which cannot be joined to this one (see
+    /// [`bluray::MainTitle::incomplete`]).
+    #[must_use]
+    pub const fn incomplete(&self) -> Option<NotJoined> {
+        self.incomplete
+    }
+
+    /// Number of parts its files are in.
+    pub(crate) fn extent_count(&self) -> usize {
+        self.clips.iter().map(|c| c.extents.len()).sum()
+    }
+
+    /// The clip that holds the byte at `pos`.
+    fn clip_at(&self, pos: u64) -> usize {
+        let after = self.clips.partition_point(|c| c.start <= pos);
+        after.saturating_sub(1)
+    }
+
+    /// Where the unit of `unit` bytes that holds `pos` starts; units start with each clip.
+    pub(crate) fn unit_start(&self, pos: u64, unit: u64) -> u64 {
+        let start = self.clips.get(self.clip_at(pos)).map_or(0, |c| c.start);
+        pos - (pos - start) % unit
+    }
+
     /// The first clip's stream file.
     #[must_use]
     pub fn first_clip(&self) -> Option<&Path> {
@@ -278,18 +361,6 @@ fn same_streams<'a>(items: &'a [PlayItem], main: &PlayItem) -> Result<&'a [PlayI
     } else {
         Err(NotJoined::OtherStreams)
     }
-}
-
-/// The files of `dir` by lower-case name; symbolic links are not followed.
-fn files_of(dir: &Path) -> HashMap<String, PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return HashMap::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| Some((e.file_name().to_str()?.to_ascii_lowercase(), e.path())))
-        .collect()
 }
 
 /// First and last time of a clip, from its `.clpi` file (`libbluray`: `clpi_parse.c`,
@@ -315,7 +386,7 @@ fn clip_times(info: &[u8]) -> Option<(u32, u32)> {
 /// Reads a [`DiscFilm`].
 #[derive(Debug)]
 pub struct DiscReader {
-    film: DiscFilm,
+    film: Arc<DiscFilm>,
     pos: u64,
     /// The clip open now.
     open: Option<(usize, File)>,
@@ -326,7 +397,7 @@ pub struct DiscReader {
 
 impl DiscReader {
     #[must_use]
-    pub const fn new(film: DiscFilm) -> Self {
+    pub const fn new(film: Arc<DiscFilm>) -> Self {
         Self {
             film,
             pos: 0,
@@ -338,18 +409,14 @@ impl DiscReader {
 
     /// The film read.
     #[must_use]
-    pub const fn film(&self) -> &DiscFilm {
+    pub const fn film(&self) -> &Arc<DiscFilm> {
         &self.film
     }
 
     /// Reads the block of packets that holds `self.pos`.
     fn fill(&mut self) -> io::Result<()> {
         self.block.clear();
-        let index = self
-            .film
-            .clips
-            .partition_point(|c| c.start <= self.pos)
-            .saturating_sub(1);
+        let index = self.film.clip_at(self.pos);
         let clip = &self.film.clips[index];
         let inside = self.pos - clip.start;
         let from = inside - inside % BLOCK as u64;
@@ -359,8 +426,7 @@ impl DiscReader {
             Some((open, file)) if open == index => file,
             _ => File::open(&clip.path)?,
         };
-        file.seek(SeekFrom::Start(from))?;
-        (&mut file).take(want).read_to_end(&mut self.block)?;
+        read_extents(&mut file, &clip.extents, from, want, &mut self.block)?;
         if self.block.len() as u64 != want {
             self.block.clear();
             // Shorter than when the film was opened: what follows would not be at its place.
@@ -471,16 +537,19 @@ fn move_pes_time(time: &mut [u8], shift: u64) {
     time[4] = ((new & 0x7F) as u8) << 1 | 1;
 }
 
-/// Whether `path` is the playlist of a disc folder: the path of a film cut over several clips.
+/// Whether `path` is the path of a film read by a [`DiscReader`]: the playlist of a disc folder
+/// (a film cut over several clips), or a disc image.
 #[must_use]
 pub fn is_disc_film(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("mpls"))
-        && bluray::disc_folder_of(path).is_some()
+    is_disc_image(path)
+        || path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mpls"))
+            && bluray::disc_folder_of(path).is_some()
 }
 
-/// A media file of the library, whether it is one file or a film cut over several.
+/// A media file of the library, whether it is one file, a film cut over several or a film in a
+/// disc image.
 #[derive(Debug)]
 pub enum MediaReader {
     File(File),
@@ -531,7 +600,7 @@ impl Seek for MediaReader {
 }
 
 /// Size and date of the media file at `path`; those of its stream files for a film cut over
-/// several.
+/// several, the size of the film and the date of the image for a disc image.
 ///
 /// # Errors
 /// Fails when the file, or a stream file of the disc, cannot be read.

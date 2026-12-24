@@ -16,6 +16,7 @@ use caramel_core::{
 };
 use caramel_db::Database;
 use caramel_probe::bluray::{NoTitle, is_disc_folder_name as is_disc_folder};
+use caramel_probe::disc_image::{NoFilm, film_of_image, is_disc_image};
 use caramel_probe::{ProbeResult, probe_file};
 use chrono::{DateTime, SubsecRound, Utc};
 use jwalk::WalkDir;
@@ -769,7 +770,7 @@ fn library_walker(root: &Path) -> WalkDir {
 /// `deadline`.
 ///
 /// Returns the count and whether it stopped early. Blocking: call it from `spawn_blocking`.
-/// Reads folder entries only (no file is opened).
+/// Reads folder entries only (no file is opened), so every disc image counts, film or not.
 #[must_use]
 pub fn count_video_files(root: &Path, limit: usize, deadline: Option<Instant>) -> (usize, bool) {
     let mut count = 0usize;
@@ -781,7 +782,8 @@ pub fn count_video_files(root: &Path, limit: usize, deadline: Option<Instant>) -
             return (count, true);
         }
         let disc = entry.file_type.is_dir() && entry.depth > 0 && is_disc_folder(&entry.file_name);
-        if disc || (entry.file_type.is_file() && is_supported_video(&entry.path())) {
+        let video = |path: &Path| is_supported_video(path) || is_disc_image(path);
+        if disc || (entry.file_type.is_file() && video(&entry.path())) {
             count += 1;
             if count >= limit {
                 return (count, true);
@@ -869,20 +871,10 @@ fn walk_library_files(root: &Path) -> Walk {
                         errors.push(format!("metadata error for {}: {err}", bdmv.display()));
                     }
                 },
-                Err(NoTitle::Split {
-                    playlist,
-                    clips,
-                    share,
-                    why,
-                }) => {
+                Err(why @ NoTitle::Split { .. }) => {
                     // Playing the longest clip would show a part of the film (`CAR-380`).
                     gaps.add(Some(&bdmv));
-                    let msg = format!(
-                        "{} not added: its film ({playlist}) is cut over {clips} stream files \
-                         (the longest holds {:.0} %), which Caramel cannot join: {why}",
-                        bdmv.display(),
-                        share * 100.0
-                    );
+                    let msg = format!("{} not added: {why}", bdmv.display());
                     warn!(error = %msg, "Blu-ray disc skipped");
                     errors.push(msg);
                 }
@@ -909,7 +901,8 @@ fn walk_library_files(root: &Path) -> Walk {
             subtitles.push(path);
             continue;
         }
-        if !is_supported_video(&path) {
+        let image = is_disc_image(&path);
+        if !image && !is_supported_video(&path) {
             continue;
         }
 
@@ -922,7 +915,11 @@ fn walk_library_files(root: &Path) -> Walk {
             }
         };
 
-        files.push(discovered(path, &meta));
+        if image {
+            files.extend(film_in_image(path, &meta, &mut errors, &mut gaps));
+        } else {
+            files.push(discovered(path, &meta));
+        }
     }
 
     if !subtitles.is_empty() {
@@ -951,6 +948,44 @@ fn walk_library_files(root: &Path) -> Walk {
         errors,
         gaps,
         mounts,
+    }
+}
+
+/// The film of a disc image (`CAR-106`): a title whose file is the image. An image that is no
+/// film disc is ignored; one that Caramel cannot play is reported. Either way, a title already
+/// read from that path is kept: the image may be half copied, or on a failing disk.
+fn film_in_image(
+    path: PathBuf,
+    meta: &std::fs::Metadata,
+    errors: &mut Vec<String>,
+    gaps: &mut WalkGaps,
+) -> Option<DiscoveredFile> {
+    match film_of_image(&path) {
+        Ok(film) => {
+            if let Some(why) = film.incomplete() {
+                warn!(
+                    image = %path.display(),
+                    reason = %why,
+                    "a part of this Blu-ray film is in other stream files, which cannot be \
+                     joined: only the longest plays"
+                );
+            }
+            let mut file = discovered(path, meta);
+            // The film's, as when it is played, not the image's.
+            file.size_bytes = i64::try_from(film.size()).unwrap_or(i64::MAX);
+            Some(file)
+        }
+        Err(why) => {
+            gaps.add(Some(&path));
+            if why == NoFilm::NotADisc {
+                debug!(image = %path.display(), "not a film disc, ignored");
+            } else {
+                let msg = format!("{} not added: {why}", path.display());
+                warn!(error = %msg, "disc image skipped");
+                errors.push(msg);
+            }
+            None
+        }
     }
 }
 

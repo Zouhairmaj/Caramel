@@ -57,7 +57,7 @@ Across feedback from `r/PleX`, `r/jellyfin` and `r/selfhosted`, three needs come
 
 | Category | Target formats & standards |
 | :--- | :--- |
-| **Containers** | `MKV`, `MP4` / `M4V`, `MOV`, `WebM`, `TS` / `M2TS`, `AVI`, Blu-ray folders (`BDMV`) |
+| **Containers** | `MKV`, `MP4` / `M4V`, `MOV`, `WebM`, `TS` / `M2TS`, `AVI`, Blu-ray folders (`BDMV`) and images (`.iso`) |
 | **Video codecs** | `H.264 / AVC` (8-bit & **10-bit Hi10P**), `H.265 / HEVC` (8/10/12-bit), **`AV1`** (8/10-bit), `VP9`, `MPEG-2`, `VC-1` |
 | **HDR & colour** | `SDR`, `HDR10`, **`HDR10+`**, `HLG`, **`Dolby Vision` (Profiles 4, 5, 7 MEL/FEL, 8.1, 8.4)** |
 | **Lossless / home cinema audio** | **`Dolby TrueHD + Atmos`**, **`DTS-HD Master Audio + DTS:X`**, `FLAC` (2.0 / 5.1 / 7.1), `ALAC`, `LPCM` |

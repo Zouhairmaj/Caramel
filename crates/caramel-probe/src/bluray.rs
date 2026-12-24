@@ -17,8 +17,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use crate::disc_film::{DiscFilm, MAX_LEFT_OUT, NotJoined};
+use crate::disc_film::{ClipFile, DiscFilm, MAX_LEFT_OUT, NotJoined};
+use crate::disc_image::Image;
+use crate::udf::{Extent, Place};
 
 /// Playlists read in one disc folder; real discs have a few dozen, some up to a thousand.
 pub const MAX_PLAYLISTS: usize = 2_000;
@@ -279,6 +282,91 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// The files of a `BDMV` folder, on disk or inside an image.
+pub(crate) enum Disc<'a> {
+    Folder(&'a Path),
+    Image(Image<'a>),
+}
+
+/// A file of a [`Disc`].
+#[derive(Clone)]
+pub(crate) enum DiscFile {
+    OnDisk(PathBuf),
+    InImage(Place),
+}
+
+impl Disc<'_> {
+    /// The files of the folder `name` (`PLAYLIST`, `STREAM`…) with their names, by name.
+    /// Symbolic links are not followed.
+    pub fn files(&mut self, name: &str) -> Option<Vec<(String, DiscFile)>> {
+        let mut files: Vec<(String, DiscFile)> = match self {
+            Self::Folder(bdmv) => fs::read_dir(child(bdmv, name)?)
+                .ok()?
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .filter_map(|e| Some((e.file_name().to_str()?.to_owned(), e.path())))
+                .map(|(name, path)| (name, DiscFile::OnDisk(path)))
+                .collect(),
+            Self::Image(image) => image
+                .files(name)?
+                .into_iter()
+                .map(|(name, place)| (name, DiscFile::InImage(place)))
+                .collect(),
+        };
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Some(files)
+    }
+
+    /// The files of the folder `name` by lower-case name; none when it cannot be read.
+    pub fn files_by_name(&mut self, name: &str) -> HashMap<String, DiscFile> {
+        let files = self.files(name).unwrap_or_default();
+        let lower = |(name, file): (String, DiscFile)| (name.to_ascii_lowercase(), file);
+        files.into_iter().map(lower).collect()
+    }
+
+    /// The first `limit` bytes of `file`.
+    pub fn read(&mut self, file: &DiscFile, limit: u64) -> Option<Vec<u8>> {
+        match (self, file) {
+            (_, DiscFile::OnDisk(path)) => read_bounded(path, limit),
+            (Self::Image(image), DiscFile::InImage(place)) => image.read(*place, limit),
+            (Self::Folder(_), DiscFile::InImage(_)) => None,
+        }
+    }
+
+    /// When `file` changed; the image's date inside one.
+    pub fn modified(&self, file: &DiscFile) -> Option<SystemTime> {
+        match (self, file) {
+            (_, DiscFile::OnDisk(path)) => fs::metadata(path).and_then(|m| m.modified()).ok(),
+            (Self::Image(image), DiscFile::InImage(_)) => image.modified(),
+            (Self::Folder(_), DiscFile::InImage(_)) => None,
+        }
+    }
+
+    /// Where the bytes of the stream file `file` are.
+    pub fn clip(&mut self, file: &DiscFile) -> Option<ClipFile> {
+        match (self, file) {
+            (_, DiscFile::OnDisk(path)) => {
+                let meta = fs::metadata(path).ok()?;
+                Some(ClipFile {
+                    path: path.clone(),
+                    modified: meta.modified().ok(),
+                    extents: vec![Extent {
+                        start: 0,
+                        at: 0,
+                        len: meta.len(),
+                    }],
+                })
+            }
+            (Self::Image(image), DiscFile::InImage(place)) => Some(ClipFile {
+                extents: image.extents(*place)?,
+                path: image.path().to_path_buf(),
+                modified: image.modified(),
+            }),
+            (Self::Folder(_), DiscFile::InImage(_)) => None,
+        }
+    }
+}
+
 /// Whether a clip plays three times or more in `playlist`: menus that loop, and the fake
 /// playlists some discs add to hide the film. `libbluray` drops these too
 /// (`TITLES_FILTER_DUP_CLIP`).
@@ -328,6 +416,25 @@ pub enum NoTitle {
     },
 }
 
+impl std::fmt::Display for NoTitle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable => f.write_str("the disc holds no film that can be read"),
+            Self::Split {
+                playlist,
+                clips,
+                share,
+                why,
+            } => write!(
+                f,
+                "its film ({playlist}) is cut over {clips} stream files (the longest holds \
+                 {:.0} %), which Caramel cannot join: {why}",
+                share * 100.0
+            ),
+        }
+    }
+}
+
 /// Finds the film of the `BDMV` folder `bdmv`.
 ///
 /// The film is the longest playlist, as `libbluray` and FFmpeg pick it: playlists are read
@@ -339,49 +446,44 @@ pub enum NoTitle {
 /// [`NoTitle::Split`] when the film is cut over several stream files that cannot be joined,
 /// [`NoTitle::Unreadable`] when nothing can be played.
 pub fn main_title(bdmv: &Path) -> Result<MainTitle, NoTitle> {
-    let dir = child(bdmv, "PLAYLIST").ok_or(NoTitle::Unreadable)?;
-    let entries = fs::read_dir(dir).map_err(|_| NoTitle::Unreadable)?;
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("mpls"))
-        })
-        .collect();
-    paths.sort();
-    paths.truncate(MAX_PLAYLISTS);
+    let film = film_files(&mut Disc::Folder(bdmv))?;
+    let path = if film.joined.is_some() {
+        let playlist = Path::new(&film.playlist);
+        child(bdmv, "PLAYLIST")
+            .ok_or(NoTitle::Unreadable)?
+            .join(playlist)
+    } else {
+        film.clip.path
+    };
+    Ok(MainTitle {
+        playlist: film.playlist,
+        seconds: film.seconds,
+        path,
+        joined: film.joined,
+        incomplete: film.incomplete,
+        languages: film.languages,
+    })
+}
 
-    let mut best: Option<(PathBuf, Playlist)> = None;
-    for path in paths {
-        let Some(playlist) =
-            read_bounded(&path, MAX_PLAYLIST_BYTES).and_then(|d| parse_playlist(&d))
-        else {
-            continue;
-        };
-        if playlist.items.is_empty() || repeats_a_clip(&playlist) {
-            continue;
-        }
-        let better = best.as_ref().is_none_or(|(_, b)| {
-            playlist.ticks() > b.ticks()
-                || (playlist.ticks() == b.ticks() && playlist.items.len() < b.items.len())
-        });
-        if better {
-            best = Some((path, playlist));
-        }
-    }
-    let (path, playlist) = best.ok_or(NoTitle::Unreadable)?;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let clip = playlist.main_clip().ok_or(NoTitle::Unreadable)?;
+/// The film of a disc, wherever the disc is; the fields are those of [`MainTitle`].
+pub(crate) struct FilmFiles {
+    pub playlist: String,
+    pub seconds: f64,
+    /// The longest clip, which is the film unless `joined` is set.
+    pub clip: ClipFile,
+    pub joined: Option<DiscFilm>,
+    pub incomplete: Option<NotJoined>,
+    pub languages: HashMap<u16, String>,
+}
+
+/// [`main_title`] of any [`Disc`].
+pub(crate) fn film_files(disc: &mut Disc<'_>) -> Result<FilmFiles, NoTitle> {
+    let (name, file, playlist) = longest_playlist(disc).ok_or(NoTitle::Unreadable)?;
+    let main = playlist.main_clip().ok_or(NoTitle::Unreadable)?;
     let clip_ticks: u64 = playlist
         .items
         .iter()
-        .filter(|i| i.clip == clip.clip)
+        .filter(|i| i.clip == main.clip)
         .map(PlayItem::ticks)
         .sum();
     let share = if playlist.ticks() == 0 {
@@ -389,47 +491,71 @@ pub fn main_title(bdmv: &Path) -> Result<MainTitle, NoTitle> {
     } else {
         clip_ticks as f64 / playlist.ticks() as f64
     };
-    let mut incomplete = None;
+    let (mut joined, mut incomplete) = (None, None);
     if share < MIN_MAIN_CLIP_SHARE || playlist.ticks() - clip_ticks > MAX_LEFT_OUT {
-        incomplete = match DiscFilm::of(bdmv, &path, &playlist) {
+        match DiscFilm::of(disc, disc.modified(&file), &playlist) {
             // Only logos on both sides of the clip.
-            Ok(film) if film.clip_count() == 1 => None,
-            Ok(film) => {
-                return Ok(MainTitle {
-                    seconds: playlist.seconds(),
-                    languages: film.languages().clone(),
+            Ok(film) if film.clip_count() == 1 => {}
+            Ok(film) => joined = Some(film),
+            Err(why) if share < MIN_MAIN_CLIP_SHARE => {
+                let mut clips: Vec<&str> = playlist.items.iter().map(|i| i.clip.as_str()).collect();
+                clips.sort_unstable();
+                clips.dedup();
+                return Err(NoTitle::Split {
                     playlist: name,
-                    path,
-                    joined: Some(film),
-                    incomplete: None,
+                    clips: clips.len(),
+                    share,
+                    why,
                 });
             }
-            Err(why) => Some(why),
-        };
+            Err(why) => incomplete = Some(why),
+        }
     }
-    if share < MIN_MAIN_CLIP_SHARE
-        && let Some(why) = incomplete
-    {
-        let mut clips: Vec<&str> = playlist.items.iter().map(|i| i.clip.as_str()).collect();
-        clips.sort_unstable();
-        clips.dedup();
-        return Err(NoTitle::Split {
-            playlist: name,
-            clips: clips.len(),
-            share,
-            why,
-        });
-    }
-    let stream = child(bdmv, "STREAM").ok_or(NoTitle::Unreadable)?;
-    let path = child(&stream, &format!("{}.m2ts", clip.clip)).ok_or(NoTitle::Unreadable)?;
-    Ok(MainTitle {
+    let clip = disc
+        .files_by_name("STREAM")
+        .get(&format!("{}.m2ts", main.clip))
+        .and_then(|file| disc.clip(file))
+        .ok_or(NoTitle::Unreadable)?;
+    Ok(FilmFiles {
         seconds: playlist.seconds(),
-        languages: clip.languages.clone(),
+        languages: joined
+            .as_ref()
+            .map_or_else(|| main.languages.clone(), |film| film.languages().clone()),
         playlist: name,
-        path,
-        joined: None,
+        clip,
+        joined,
         incomplete,
     })
+}
+
+/// The playlist of the film, with its name and file.
+fn longest_playlist(disc: &mut Disc<'_>) -> Option<(String, DiscFile, Playlist)> {
+    let mut best: Option<(String, DiscFile, Playlist)> = None;
+    let files = disc.files("PLAYLIST")?;
+    let playlists = files.into_iter().filter(|(name, _)| {
+        Path::new(name)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mpls"))
+    });
+    for (name, file) in playlists.take(MAX_PLAYLISTS) {
+        let Some(playlist) = disc
+            .read(&file, MAX_PLAYLIST_BYTES)
+            .and_then(|d| parse_playlist(&d))
+        else {
+            continue;
+        };
+        if playlist.items.is_empty() || repeats_a_clip(&playlist) {
+            continue;
+        }
+        let better = best.as_ref().is_none_or(|(_, _, b)| {
+            playlist.ticks() > b.ticks()
+                || (playlist.ticks() == b.ticks() && playlist.items.len() < b.items.len())
+        });
+        if better {
+            best = Some((name, file, playlist));
+        }
+    }
+    best
 }
 
 /// For a stream file inside a disc folder (`…/BDMV/STREAM/00800.m2ts`), the languages the

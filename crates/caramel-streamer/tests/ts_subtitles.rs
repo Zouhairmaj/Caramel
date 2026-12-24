@@ -3,6 +3,8 @@
 
 #[path = "../../caramel-probe/tests/support/bluray_disc.rs"]
 mod disc;
+#[path = "../../caramel-probe/tests/support/udf_image.rs"]
+mod udf_image;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -213,7 +215,8 @@ fn the_pgs_subtitles_of_a_bluray_stream_are_those_of_the_sup_file() {
     );
 }
 
-/// A Blu-ray film cut in two (`CAR-380`), with subtitles in its second stream file only.
+/// A Blu-ray film cut in two (`CAR-380`), with subtitles in its second stream file only, in a
+/// disc folder then in a disc image (`CAR-106`).
 #[test]
 fn the_subtitles_of_a_later_clip_are_read_at_their_time_in_the_film() {
     let dir = tempdir().unwrap();
@@ -247,16 +250,20 @@ fn the_subtitles_of_a_later_clip_are_read_at_their_time_in_the_film() {
         ),
     ];
     let (first, second) = (fs::read(&first).unwrap(), fs::read(&second).unwrap());
+    let root = dir.path().join("disc");
     let bdmv = disc::write_disc(
-        dir.path(),
+        &root,
         &[("00800.mpls", &items)],
         &[("00001", &first), ("00002", &second)],
     );
-    let film = bdmv.join("PLAYLIST/00800.mpls");
-    let (_, cues) = read_bitmap_subtitle_cues(&film, 0, 0, 30_000)
-        .unwrap()
-        .expect("the PGS track of the second clip");
-    assert_times(&cues, &TIMES.map(|(from, to)| (from + 10_000, to + 10_000)));
+    let iso = dir.path().join("film.iso");
+    fs::write(&iso, udf_image::udf(&root, udf_image::BLU_RAY)).unwrap();
+    for film in [bdmv.join("PLAYLIST/00800.mpls"), iso] {
+        let (_, cues) = read_bitmap_subtitle_cues(&film, 0, 0, 30_000)
+            .unwrap()
+            .expect("the PGS track of the second clip");
+        assert_times(&cues, &TIMES.map(|(from, to)| (from + 10_000, to + 10_000)));
+    }
 }
 
 #[test]
