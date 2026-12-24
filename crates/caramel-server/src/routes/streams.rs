@@ -347,7 +347,7 @@ fn file_bitrate_mbps(file: &MediaFile) -> Option<f64> {
         .map(|b| b as f64)
         .or_else(|| {
             let secs = file.duration_seconds.filter(|d| *d > 0.0)?;
-            (file.size_bytes > 0).then(|| file.size_bytes as f64 * 8.0 / secs)
+            (file.size_bytes > 0).then_some(file.size_bytes as f64 * 8.0 / secs)
         })?;
     Some(bits_per_sec / 1_000_000.0)
 }
