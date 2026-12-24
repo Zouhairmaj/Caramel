@@ -279,7 +279,8 @@ fn other_sample_rates_play_without_a_gap() {
 }
 
 /// A cut film starts its sound in the middle of the track (edit list): the picture and the
-/// sound keep the same start as in ffmpeg.
+/// sound both start where the cut was asked. Compared with the whole film, not with ffmpeg's
+/// reading of the cut one: FFmpeg 8 drops the wrong ALAC samples there with several threads.
 #[test]
 fn a_trimmed_file_keeps_its_sound_in_step() {
     let dir = tempdir().unwrap();
@@ -291,13 +292,17 @@ fn a_trimmed_file_keeps_its_sound_in_step() {
             &noise(48_000, "20"),
             &["-c:a", codec, "-ac", "1"],
         );
+        let source = decode_s16(&whole);
         let cut = dir.path().join(format!("cut-{codec}.{ext}"));
         let whole = whole.to_str().unwrap();
         ffmpeg(&["-ss", "7.31", "-i", whole, "-c", "copy"], &cut);
         let out = dir.path().join("out.mp4");
         write_all(&lossless(&cut), &out);
+        let played = decode_s16(&out);
+        assert!(played.len() > 12 * 48_000, "{codec}: cut short");
+        // 7.31 s at 48 kHz.
         assert_eq!(
-            first_difference(&decode_s16(&cut), &decode_s16(&out)),
+            first_difference(&source[350_880..], &played),
             None,
             "{codec}"
         );
