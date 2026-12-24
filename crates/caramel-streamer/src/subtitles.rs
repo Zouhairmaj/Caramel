@@ -19,7 +19,7 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use caramel_core::{CaramelResult, TrackKind, TrackedReader};
+use caramel_core::{CaramelResult, TrackKind, TrackedReader, utf8_or_windows_1252};
 use caramel_probe::disc_film::MediaReader;
 use caramel_probe::ts::SubtitlePages;
 use image::codecs::png::PngEncoder;
@@ -328,23 +328,7 @@ fn parse_ass_events(script: &str) -> Vec<SubtitleCue> {
 fn decode_subtitle_file(bytes: &[u8]) -> String {
     match bytes {
         [0xFE, 0xFF, ..] | [0xFF, 0xFE, ..] | [0xEF, 0xBB, 0xBF, ..] => decode_utf(bytes),
-        _ => match std::str::from_utf8(bytes) {
-            Ok(text) => text.to_owned(),
-            Err(_) => bytes.iter().map(|&b| windows_1252_char(b)).collect(),
-        },
-    }
-}
-
-/// Windows-1252 byte to char (0x80–0x9F hold curly quotes, dashes, `œ`, `€`…).
-fn windows_1252_char(byte: u8) -> char {
-    const HIGH: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
-        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
-        'ž', 'Ÿ',
-    ];
-    match byte {
-        0x80..=0x9F => HIGH[usize::from(byte - 0x80)],
-        _ => char::from(byte),
+        _ => utf8_or_windows_1252(bytes),
     }
 }
 

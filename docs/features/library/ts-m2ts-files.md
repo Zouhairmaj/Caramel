@@ -75,4 +75,4 @@ Automated tests only. Web playback: `crates/caramel-streamer/tests/ts_hls.rs` (a
 ## Links
 
 - Related: [Library folders and automatic rescan](../library/library-folders.md), [Subtitles inside TV recordings and Blu-ray streams](../subtitles/tv-recording-subtitles.md)
-- Depends on: [MKV, MP4 and TS reader (probe)](../engine/media-probe.md), [MKV/MP4 → HLS remux without re-encoding](../playback/hls-remux.md)
+- Depends on: [MKV, MP4, TS and AVI reader (probe)](../engine/media-probe.md), [MKV/MP4 → HLS remux without re-encoding](../playback/hls-remux.md)

@@ -272,6 +272,16 @@ describe('unplayableVideoReason', () => {
     expect(unplayableVideoReason(withCodec('VC1', 'M2TS'), plays([]))).toContain('cannot stream yet');
   });
 
+  it('says that an AVI does not play in a browser, whatever the browser decodes', () => {
+    for (const codec of ['MPEG4', 'MS-MPEG-4', 'H.264']) {
+      expect(unplayableVideoReason(withCodec(codec, 'AVI'), () => true)).toContain('AVI file');
+    }
+    const avi = { specs: { container: 'AVI', videoCodec: 'H.264' }, streamUrl: '/api/v1/stream/x' };
+    const source = getPlaybackSource(avi as unknown as MediaItem, { needsOpusAudio: false });
+    expect(source.url).toBeUndefined();
+    expect(source.message).toContain('AVI file');
+  });
+
   it('says nothing when the codec is unknown', () => {
     expect(unplayableVideoReason({} as MediaItem, plays([]))).toBeUndefined();
   });
