@@ -709,7 +709,7 @@ impl Stream {
         let tail = &recent[recent.len().saturating_sub(4)..];
         let media: f64 = tail.iter().map(|p| p.media_secs).sum();
         let work: f64 = tail.iter().map(|p| p.prep_secs).sum();
-        (work > 0.0 && media > 0.0).then(|| media / work)
+        (work > 0.0 && media > 0.0).then_some(media / work)
     }
 
     fn bitrate_mbps(&self, now: Instant) -> f64 {
