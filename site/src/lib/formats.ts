@@ -56,7 +56,13 @@ export const FORMAT_GROUPS: FormatGroup[] = [
         ),
         apps: { verdict: "Not tested", note: "The film's .m2ts file is sent as is. The parts of a film cut over several are sent one after the other, as one file." },
       },
-      { name: "Disc images", detail: ".iso, DVD folders", web: notYet(), apps: notYet() },
+      {
+        name: "Blu-ray images",
+        detail: ".iso",
+        web: works("The film of an unprotected disc, chosen as in a Blu-ray folder, since 0.6.0-beta.2. A copy-protected disc is left out, and the scan says so."),
+        apps: { verdict: "Not tested", note: "The film is sent as a .m2ts file, not the whole image." },
+      },
+      { name: "DVD images and folders", detail: ".iso, VIDEO_TS", web: notYet("The scan reports a DVD image and doesn't add it."), apps: notYet() },
     ],
   },
   {

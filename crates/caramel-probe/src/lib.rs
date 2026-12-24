@@ -7,14 +7,17 @@
 pub mod bitstream;
 pub mod bluray;
 pub mod disc_film;
+pub mod disc_image;
 pub mod es;
 pub mod latm;
 pub mod mkv;
 pub mod mp4;
 pub mod ts;
+mod udf;
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Arc;
 
 use caramel_core::{CaramelError, CaramelResult, HdrFormat, MkvCuePoint, TrackKind, TrackedReader};
 use serde::{Deserialize, Serialize};
@@ -135,7 +138,7 @@ pub fn probe_file(path: &Path) -> CaramelResult<ProbeResult> {
     let file = MediaReader::open(path)?;
     let size_bytes = file.size()?;
     let film = match &file {
-        MediaReader::Disc(disc) => Some(disc.film().clone()),
+        MediaReader::Disc(disc) => Some(Arc::clone(disc.film())),
         MediaReader::File(_) => None,
     };
     let disc_languages = match &film {

@@ -4,7 +4,7 @@ Everything the Caramel app does, one line per feature: first what you see and us
 
 Status: **stable** (in a stable release), **beta** (in a pre-release, or in `alpha` only), **broken** (in the app but does not work as shown; each has a ticket), **planned** (not in the code yet). Verified: **device** (tried on real hardware or a real app), **tests** (automated tests only), **none** (not checked). *Platforms* says where it runs or where you see it.
 
-134 features (87 for users, 47 inside the app): 105 stable, 27 beta, 2 planned; verified on a device 3, by tests 125, not checked 6. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
+135 features (88 for users, 47 inside the app): 105 stable, 28 beta, 2 planned; verified on a device 3, by tests 126, not checked 6. Last checked against the code: 2026-12-22 (`alpha`@87e8bd1).
 
 How this file is kept: see the `feature-catalog` rule in [`CLAUDE.md`](../CLAUDE.md).
 
@@ -108,6 +108,7 @@ Adding folders, recognising titles, posters and details, collections, categories
 | --- | --- | --- | --- | --- | --- |
 | [Library folders and automatic rescan](features/library/library-folders.md) | Add film and series folders; Caramel scans them and notices files you add, rename or delete. | stable | tests | 0.1.0-beta.1 | web app |
 | [Blu-ray disc folders](features/library/blu-ray-folders.md) | A Blu-ray copied as a folder (BDMV) shows up as one film, named by its folder, with the languages of its tracks, and plays like a .m2ts file, whole even when the disc cuts it over several files. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
+| [Blu-ray disc images (.iso)](features/library/disc-images.md) | The image of an unprotected Blu-ray (.iso) shows up as one film, named by its file, and plays without being mounted or unpacked. | beta | tests | 0.6.0-beta.2 | web app, Jellyfin apps, server |
 | [TS and M2TS files](features/library/ts-m2ts-files.md) | TV recordings, camcorder clips and Blu-ray streams (.ts, .mts, .m2ts) are added to the library with their tracks, languages and length, and play in the web player. | beta | tests | 0.6.0-beta.1 | web app, Jellyfin apps, server |
 | [An unplugged disk deletes nothing](features/library/missing-folder-keeps-titles.md) | A scan while a disk or share is unplugged keeps its titles and their watch history. | stable | tests | 0.3.1-beta.1 | all |
 | [Moved or renamed files keep their history](features/library/moved-files-keep-history.md) | Films and episodes moved or renamed on the disk keep "Watched", their progress and their collections. | stable | tests | 0.3.0-beta.6 | all |
